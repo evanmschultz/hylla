@@ -259,6 +259,22 @@ impl Report {
                     line.push('\n');
                     line.push_str(&r.ingest.not_read.to_string());
                 }
+                // On its own line: an edge missing because a server answered
+                // while loading is invisible in the graph, so the servers that
+                // could have are named with what to do about it.
+                if !r.ingest.servers_without_ready_signal.is_empty() {
+                    let servers: Vec<String> = r
+                        .ingest
+                        .servers_without_ready_signal
+                        .iter()
+                        .map(|s| format!("{} ({})", s.language, s.command))
+                        .collect();
+                    line.push_str(&format!(
+                        "\nWARNING: {} Servers: {}.",
+                        hylla_ingest::NO_READY_SIGNAL_WARNING,
+                        servers.join(", ")
+                    ));
+                }
                 // Last, on its own line: the one thing a reader must not miss
                 // before searching this graph (DL-320 item 4).
                 if let Some(structural) = &r.ingest.structural_only {
@@ -1213,6 +1229,53 @@ mod tests {
             line.contains("NO cross-file edges for") && line.contains("ruby (2 file(s))"),
             "unserved language surfaced on human line: {line}"
         );
+    }
+
+    /// A queried server with no declared ready signal reaches the human output
+    /// by language and command, with what the gap means; an ingest whose
+    /// servers all declared one carries no such line.
+    #[test]
+    fn ingest_human_output_names_servers_without_a_ready_signal() {
+        let report = ingest_report(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                files_ingested: 2,
+                servers_without_ready_signal: vec![
+                    hylla_ingest::ServerWithoutReadySignal {
+                        language: "python".to_string(),
+                        command: "pyright-langserver".to_string(),
+                    },
+                    hylla_ingest::ServerWithoutReadySignal {
+                        language: "typescript".to_string(),
+                        command: "tsc".to_string(),
+                    },
+                ],
+                ..Default::default()
+            },
+            doi_bind_error: None,
+        });
+        let text = report.human();
+        assert!(
+            text.ends_with(&format!(
+                "\nWARNING: {} Servers: python (pyright-langserver), typescript (tsc).",
+                hylla_ingest::NO_READY_SIGNAL_WARNING
+            )),
+            "{text}"
+        );
+        let json = serde_json::to_value(&report).expect("serialize");
+        assert_eq!(
+            json["servers_without_ready_signal"],
+            serde_json::json!([
+                {"language": "python", "command": "pyright-langserver"},
+                {"language": "typescript", "command": "tsc"},
+            ]),
+            "{json}"
+        );
+        let signalled = ingest_report(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport::default(),
+            doi_bind_error: None,
+        })
+        .human();
+        assert!(!signalled.contains("ready signal"), "{signalled}");
     }
 
     /// A unit the declared size divided reaches the human line: its id is gone
