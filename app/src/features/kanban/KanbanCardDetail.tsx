@@ -999,6 +999,8 @@ export function KanbanCardDetail({
   // One store per open card: its blobs are released when the card closes.
   const [store, setStore] = useState<AttachmentStore | null>(null);
   const [viewing, setViewing] = useState<Viewing | null>(null);
+  // Counts the person's answers to "trust this file?" while the card is open.
+  const [answers, setAnswers] = useState(0);
   useEffect(() => {
     setViewing(null);
     if (cardId === null) return;
@@ -1047,6 +1049,8 @@ export function KanbanCardDetail({
       value={{
         store,
         open: (attachment, opener) => setViewing({ attachment, opener }),
+        answers,
+        answered: () => setAnswers((n) => n + 1),
       }}
     >
       <Sheet open={card !== null} onOpenChange={(open) => !open && onClose()}>

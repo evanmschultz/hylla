@@ -74,7 +74,9 @@
 //! [`RETIRED_LANGUAGES_STEP`] removes the shipped C, C++, C#, Java and Ruby
 //! declarations,
 //! which the shipped language set no longer holds, then [`COLUMN_LABEL_STEP`]
-//! `workflow_board_columns.label`, the words a board shows for a column). Each
+//! `workflow_board_columns.label`, the words a board shows for a column, then
+//! [`FILE_TRUST_STEP`] `file_trust`, the owner's answer to whether one file may
+//! be opened to view). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -89,7 +91,11 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = COLUMN_LABEL_STEP;
+pub const SCHEMA_VERSION: i64 = FILE_TRUST_STEP;
+
+/// The version the `file_trust` table step stamps. ONE constant, so its place
+/// in the sequence moves in one place.
+pub(crate) const FILE_TRUST_STEP: i64 = COLUMN_LABEL_STEP + 1;
 
 /// The version the step adding `workflow_board_columns.label` stamps. ONE
 /// constant, so its place in the sequence moves in one place.
@@ -1392,6 +1398,26 @@ fn trust_requests_ddl() -> String {
     )
 }
 
+/// The [`FILE_TRUST_STEP`] table: one row per file the owner decided on, keyed
+/// by its path, with the hash of the content the decision was about so new
+/// content at that path is asked about again. The two `CHECK`s keep out a row
+/// no decision could mean. Additive `CREATE TABLE IF NOT EXISTS` —
+/// self-idempotent. FROZEN once shipped.
+fn file_trust_ddl() -> String {
+    // The total mint, as on `trust_requests`.
+    let uuid = UUID_V4_SQL.replace("abs(random()) % 4", "random() & 3");
+    format!(
+        "CREATE TABLE IF NOT EXISTS file_trust (
+    path       TEXT PRIMARY KEY NOT NULL,
+    sha256     TEXT NOT NULL CHECK (length(sha256) = 64),
+    decision   TEXT NOT NULL CHECK (decision IN ('trusted', 'denied')),
+    decided_at TEXT NOT NULL,
+    uuid       TEXT NOT NULL UNIQUE DEFAULT {uuid}
+);
+"
+    )
+}
+
 /// The v31 tables: every settings.db table created before `uuid` became part
 /// of each new table's shape. Every row in every Hylla database carries a uuid.
 const V31_UUID_TABLES: [&str; 14] = [
@@ -2351,6 +2377,10 @@ async fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), S
                 tx.execute_batch(DDL_COLUMN_LABEL).await.seal()?;
                 tx.execute_batch(DDL_COLUMN_LABEL_SEED).await.seal()?;
             }
+        }
+        from if from == FILE_TRUST_STEP - 1 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            tx.execute_batch(&file_trust_ddl()).await.seal()?;
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
@@ -6099,9 +6129,10 @@ mod tests {
                 TYPE_SPLIT_STEP,
                 RETIRED_LANGUAGES_STEP,
                 COLUMN_LABEL_STEP,
+                FILE_TRUST_STEP,
                 SCHEMA_VERSION,
             ],
-            [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 46],
+            [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 47],
             "a shipped step number never moves; a new step appends"
         );
     }
@@ -6238,6 +6269,60 @@ mod tests {
             ["cpp=/opt/my-clangd", "go=gopls", "ruby=ruby-lsp"],
             "only the shipped servers go; a swapped-in or configured one is the user's"
         );
+    }
+
+    /// A file a released build left at the column-label step gains `file_trust`,
+    /// and a raw insert there carries a uuid (DL-321).
+    #[tokio::test]
+    async fn file_trust_step_upgrades_a_shipped_file() {
+        assert_eq!(COLUMN_LABEL_STEP, 46, "a shipped step number never moves");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build");
+        let early = raw.connect().expect("connect");
+        for from in 0..COLUMN_LABEL_STEP {
+            let tx = begin_migration_tx(&early).await.expect("tx");
+            apply_step(&tx, from).await.expect("shipped step");
+            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+            commit_migration_tx(tx).await.expect("commit");
+        }
+        assert!(
+            !column_exists(&early, "file_trust", "path")
+                .await
+                .expect("probe"),
+            "the prior-version file must lack the table, or this test proves nothing"
+        );
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let hash = "a".repeat(64);
+        db.conn()
+            .execute(
+                "INSERT INTO file_trust (path, sha256, decision, decided_at) \
+                 VALUES ('/w/paper.pdf', ?1, 'denied', '2026-01-01T00:00:00Z')",
+                [hash.as_str()],
+            )
+            .await
+            .expect("insert");
+        let mut rows = db
+            .conn()
+            .query("SELECT uuid FROM file_trust", ())
+            .await
+            .expect("select");
+        let uuid: String = rows
+            .next()
+            .await
+            .expect("row")
+            .expect("one row")
+            .get(0)
+            .expect("uuid");
+        drop(rows);
+        assert_eq!(uuid.len(), 36, "a v4 uuid: {uuid}");
+        assert_every_uuid_mint_is_total(db.conn()).await;
     }
 
     /// A file a released build left at the lsp-status step gains `trust_requests`,

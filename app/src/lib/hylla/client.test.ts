@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createHyllaClient } from "./client";
+import { attachmentTrustOf, createHyllaClient } from "./client";
 import { HyllaClientError } from "./transport";
 import {
   type GraphViewQuery,
@@ -1097,6 +1097,152 @@ describe("attachmentRead over the tauri arm (offline)", () => {
       name: "HyllaClientError",
       kind: "decode",
     });
+  });
+});
+
+/**
+ * The file-trust seam. The desktop holds a file back with a refusal that
+ * carries the file's facts: as an object from the webview's own command and
+ * as that object's JSON text over the phone's link. Both must reach the
+ * prompt as the same typed facts.
+ */
+describe("file trust client seam (offline)", () => {
+  const invokeMock = vi.mocked(invoke);
+  afterEach(() => {
+    vi.restoreAllMocks();
+    invokeMock.mockReset();
+  });
+
+  const trust = {
+    attachment_id: "hylla.work@main/attachment/a1",
+    state: "unknown",
+    file_name: "paper.pdf",
+    path: "/Users/dev/papers/paper.pdf",
+    size: 2048,
+    media_type: "application/pdf",
+    sha256: "0".repeat(64),
+    attached_by: "research-agent",
+    attached_to: "card",
+    card_title: "Read the paper",
+  };
+  const refusal = {
+    error: "The file paper.pdf has not been opened before. Hylla asks first.",
+    detail: "File: /Users/dev/papers/paper.pdf",
+    trust,
+  };
+
+  it.each([
+    ["the desktop's own object", refusal],
+    ["the phone link's JSON text", JSON.stringify(refusal)],
+  ])("a held-back read carries the file's facts from %s", async (_from, thrown) => {
+    invokeMock.mockRejectedValue(thrown);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    const err = await client.attachmentRead("a1", 2048).catch((e) => e);
+    expect(err).toBeInstanceOf(HyllaClientError);
+    expect(err.message).toBe(refusal.error);
+    expect(attachmentTrustOf(err.body?.trust)).toEqual(trust);
+  });
+
+  it("a held-back read over http carries the same facts", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify(refusal), { status: 403 }),
+    );
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+    const err = await client.attachmentRead("a1", 2048).catch((e) => e);
+    expect(err.status).toBe(403);
+    expect(attachmentTrustOf(err.body?.trust)).toEqual(trust);
+  });
+
+  it("reads no facts off anything that is not exactly them", () => {
+    expect(attachmentTrustOf(undefined)).toBeUndefined();
+    expect(attachmentTrustOf("trusted")).toBeUndefined();
+    expect(attachmentTrustOf({ ...trust, state: "maybe" })).toBeUndefined();
+    expect(attachmentTrustOf({ ...trust, path: undefined })).toBeUndefined();
+    expect(attachmentTrustOf({ ...trust, size: "2048" })).toBeUndefined();
+    const { card_title: _none, ...untitled } = trust;
+    expect(attachmentTrustOf(untitled)).toEqual(untitled);
+  });
+
+  it("saves an answer by attachment id on both legs", async () => {
+    const answered = { ...trust, state: "trusted" };
+    invokeMock.mockResolvedValue(answered);
+    const tauri = createHyllaClient({ transport: { kind: "tauri" } });
+    await expect(tauri.attachmentTrustSet("a1", "trusted")).resolves.toEqual(
+      answered,
+    );
+    expect(invokeMock.mock.calls).toEqual([
+      [
+        "hylla_attachment_trust_set",
+        { attachmentId: "a1", decision: "trusted" },
+      ],
+    ]);
+
+    let sent: { path: string; body: unknown } | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      sent = {
+        path: new URL(String(input)).pathname,
+        body: JSON.parse(String(init?.body)),
+      };
+      return new Response(JSON.stringify({ ...trust, state: "denied" }));
+    });
+    const http = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+    await expect(http.attachmentTrustSet("a1", "denied")).resolves.toEqual({
+      ...trust,
+      state: "denied",
+    });
+    expect(sent).toEqual({
+      path: "/attachment_trust",
+      body: { id: "a1", decision: "denied" },
+    });
+  });
+
+  it("fails loud on an answer or a list that is not the declared shape", async () => {
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    invokeMock.mockResolvedValue(null);
+    await expect(
+      client.attachmentTrustSet("a1", "trusted"),
+    ).rejects.toMatchObject({ kind: "decode" });
+    invokeMock.mockResolvedValue([{ path: "/w/a.pdf", decision: "unknown" }]);
+    await expect(client.fileTrustList()).rejects.toMatchObject({
+      kind: "decode",
+    });
+    invokeMock.mockResolvedValue("yes");
+    await expect(client.fileTrustRevoke("/w/a.pdf")).rejects.toMatchObject({
+      kind: "decode",
+    });
+  });
+
+  it("lists and removes file decisions on both legs", async () => {
+    const rows = [
+      { path: "/w/a.pdf", decision: "trusted", decided_at: 1_790_000_000 },
+    ];
+    invokeMock.mockResolvedValueOnce(rows).mockResolvedValueOnce(true);
+    const tauri = createHyllaClient({ transport: { kind: "tauri" } });
+    await expect(tauri.fileTrustList()).resolves.toEqual(rows);
+    await expect(tauri.fileTrustRevoke("/w/a.pdf")).resolves.toBe(true);
+    expect(invokeMock.mock.calls).toEqual([
+      ["hylla_file_trust_list", undefined],
+      ["hylla_file_trust_revoke", { path: "/w/a.pdf" }],
+    ]);
+
+    const asked: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      asked.push(`${init?.method ?? "GET"} ${url.pathname}`);
+      return new Response(
+        JSON.stringify(url.pathname === "/file_trust_list" ? rows : false),
+      );
+    });
+    const http = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+    await expect(http.fileTrustList()).resolves.toEqual(rows);
+    await expect(http.fileTrustRevoke("/w/a.pdf")).resolves.toBe(false);
+    expect(asked).toEqual(["GET /file_trust_list", "POST /file_trust_revoke"]);
   });
 });
 

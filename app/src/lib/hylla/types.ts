@@ -923,6 +923,43 @@ export interface KanbanAttachment {
   author: string;
 }
 
+/**
+ * Whether the owner trusts a linked file to be opened. `changed` means they
+ * decided when the file's content was different, so Hylla asks again;
+ * `unknown` means they were never asked.
+ */
+export type FileTrustState = "trusted" | "denied" | "changed" | "unknown";
+
+/**
+ * What Hylla knows about a linked file it is asked to open — mirror of
+ * `hylla_fe_api::work_board::AttachmentTrust`. It rides the refusal of a read
+ * and is what the "trust this file?" prompt shows.
+ */
+export interface AttachmentTrust {
+  attachment_id: string;
+  state: FileTrustState;
+  file_name: string;
+  /** The file's full path on the desktop. */
+  path: string;
+  size: number;
+  media_type: string;
+  sha256: string;
+  /** The name whoever attached it gave. Hylla cannot check it. */
+  attached_by: string;
+  /** What it hangs on: `card`, `comment`, `question`, `answer`, `outcome`. */
+  attached_to: string;
+  /** The card that belongs to; absent when it has no title. */
+  card_title?: string;
+}
+
+/** One stored file decision — mirror of `hylla_fe_api::work_board::FileTrustRow`. */
+export interface FileTrustRow {
+  path: string;
+  decision: "trusted" | "denied";
+  /** Unix seconds. */
+  decided_at: number;
+}
+
 /** One question with the answers that settle it — mirror of
  * `hylla_fe_api::KanbanQuestion`. Open while `answers` is empty. */
 export interface KanbanQuestion {

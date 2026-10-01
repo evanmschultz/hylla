@@ -11,7 +11,15 @@ import { collectBrowserErrors } from "./console-collectors";
  *
  * SEED CONTRACT — `fixtures/e2e-seed-board.json` writes one card per viewport
  * project keyed `e2e-attach-<project>`, linking a PNG, a Markdown file and a
- * twelve-page PDF. The spec only reads it.
+ * twelve-page PDF, and one keyed `e2e-trust-<project>`, linking one PDF that
+ * only that project uses.
+ *
+ * TRUST — the backend holds a file's bytes back until the person has said
+ * they trust that file, and keeps the answer per file. The three shared files
+ * are answered "trusted" over the backend's own route before the page loads,
+ * which every project may do at once since none ever answers otherwise. The
+ * asking itself is driven through the page, on the per-project file, which is
+ * put back to "not asked" first so a retry starts where the first try did.
  */
 
 const KANBAN_URL = "/kanban.html";
@@ -28,17 +36,56 @@ interface FreeCard {
   attachments: { attachment_id: string; file_name: string }[];
 }
 
-async function attachCard(page: Page, project: string): Promise<FreeCard> {
+async function seededCard(
+  page: Page,
+  key: string,
+  project: string,
+): Promise<FreeCard> {
   const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
   expect(res.ok(), `GET /kanban_board → ${res.status()}`).toBe(true);
   const card = (
     (await res.json()) as { free_cards: FreeCard[] }
-  ).free_cards.find((c) => c.id.endsWith(`/e2e-attach-${project}`));
+  ).free_cards.find((c) => c.id.endsWith(`/${key}-${project}`));
   if (card === undefined)
     throw new Error(
-      `no attachment card seeded for ${project}; the devserver runs without --seed-board`,
+      `no ${key} card seeded for ${project}; the devserver runs without --seed-board`,
     );
   return card;
+}
+
+/** The person's answer about one linked file, as the page would send it. */
+async function answerTrust(
+  page: Page,
+  attachmentId: string,
+  decision: "trusted" | "denied",
+): Promise<{ path: string; state: string }> {
+  const res = await page.request.post(`${BACKEND_URL}/attachment_trust`, {
+    data: { id: attachmentId, decision },
+  });
+  expect(res.ok(), `POST /attachment_trust → ${res.status()}`).toBe(true);
+  return res.json();
+}
+
+/** The card of files every project shares, each already trusted. */
+async function attachCard(page: Page, project: string): Promise<FreeCard> {
+  const card = await seededCard(page, "e2e-attach", project);
+  for (const a of card.attachments) {
+    await answerTrust(page, a.attachment_id, "trusted");
+  }
+  return card;
+}
+
+/** What the backend says when asked for a file's bytes. */
+async function backendRead(
+  page: Page,
+  attachmentId: string,
+): Promise<{ status: number; state?: string }> {
+  const res = await page.request.get(`${BACKEND_URL}/attachment`, {
+    params: { id: attachmentId },
+  });
+  if (res.ok()) return { status: res.status() };
+  const body = (await res.json()) as { trust?: { state?: string } };
+  return { status: res.status(), state: body.trust?.state };
 }
 
 async function openPanel(page: Page, card: FreeCard) {
@@ -276,6 +323,234 @@ test.describe("board card linked files (live devserver)", () => {
 
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
     expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("asks before it opens a file, keeps the answer, and shows nothing of the file until trusted", async ({
+    page,
+  }, testInfo) => {
+    const project = testInfo.project.name;
+    const file = `ask-first-${project}.pdf`;
+    // With its source, so the refusals this test causes can be told from
+    // anything else the browser reports.
+    const errors = collectBrowserErrors(page, { withSource: true });
+    const card = await seededCard(page, "e2e-trust", project);
+    const [attachment] = card.attachments;
+    expect(card.attachments.map((a) => a.file_name)).toEqual([file]);
+    // Back to "not asked", whatever an earlier try left: answer, then undo.
+    const { path } = await answerTrust(
+      page,
+      attachment.attachment_id,
+      "denied",
+    );
+    const undone = await page.request.post(`${BACKEND_URL}/file_trust_revoke`, {
+      data: { path },
+    });
+    expect(await undone.json()).toBe(true);
+    expect(await backendRead(page, attachment.attachment_id)).toEqual({
+      status: 403,
+      state: "unknown",
+    });
+
+    const requested: string[] = [];
+    page.on("request", (r) => requested.push(r.url()));
+    const { detail } = await openPanel(page, card);
+    const files = detail.getByRole("region", { name: "Linked files (1)" });
+    const chip = files.getByRole("button", {
+      name: new RegExp(`^Open linked file ${file.replace(".", "\\.")}, `),
+    });
+    await chip.click();
+
+    // The question, in the viewer's own window, with what Hylla knows.
+    const viewer = page.getByTestId("attachment-viewer");
+    const prompt = viewer.getByTestId("file-trust-prompt");
+    await expect(prompt).toBeVisible();
+    await expect(viewer).toHaveAttribute("data-mode", "ask");
+    await expect(
+      viewer.getByRole("heading", { name: "Trust this file?" }),
+    ).toBeVisible();
+    await expect(prompt).toHaveAttribute("data-trust-state", "unknown");
+    await expect(prompt.getByTestId("file-trust-path")).toHaveText(path);
+    expect(path.endsWith(`/app/tests/e2e/fixtures/${file}`)).toBe(true);
+    const facts = prompt.getByTestId("file-trust-facts");
+    await expect(facts).toContainText(file);
+    await expect(facts).toContainText("PDF (application/pdf)");
+    await expect(facts).toContainText("e2e-orchestrator");
+    await expect(facts).toContainText(`the card “${card.title}”`);
+
+    // Nothing of the file is on the page, and nothing that draws one loaded.
+    await expect(viewer.getByTestId("attachment-pdf")).toHaveCount(0);
+    await expect(viewer.getByTestId("attachment-viewer-body")).toHaveCount(0);
+    await expect(viewer.locator("canvas, iframe, embed, object")).toHaveCount(
+      0,
+    );
+    // The page imports the worker's address (`?url`) at load; the worker
+    // itself is fetched only when a PDF is opened.
+    const drawing = () =>
+      requested.filter(
+        (u) =>
+          /\/pdfjs\//.test(u) || (/pdf\.worker/.test(u) && !u.endsWith("?url")),
+      );
+    expect(drawing()).toEqual([]);
+
+    // The safe answer holds focus; both answers and the explanation are
+    // large enough to press.
+    const deny = viewer.getByRole("button", { name: "Don't open" });
+    const allow = viewer.getByRole("button", { name: "Trust and open" });
+    const why = prompt.getByTestId("file-trust-why");
+    await expect(deny).toBeFocused();
+    for (const target of [deny, allow, why.locator("summary")]) {
+      // The laid-out height: the dialog is still scaling in, which shrinks
+      // what a bounding box reports.
+      const height = await target.evaluate(
+        (el: HTMLElement) => el.offsetHeight,
+      );
+      expect(height).toBeGreaterThanOrEqual(44);
+    }
+    // Every answer is on screen without scrolling the page.
+    await expect(deny).toBeInViewport({ ratio: 1 });
+    await expect(allow).toBeInViewport({ ratio: 1 });
+    const scan = async () => {
+      // A window still fading in is judged on colours it never rests at.
+      await page.evaluate(() =>
+        Promise.all(document.getAnimations().map((a) => a.finished)),
+      );
+      return new AxeBuilder({ page })
+        .include('[data-testid="attachment-viewer"]')
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+        .analyze();
+    };
+    let axe = await scan();
+    expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
+    await page.screenshot({
+      path: testInfo.outputPath(`trust-prompt-closed-${project}.png`),
+    });
+
+    // At 150% the app lays the page out two thirds as large and scales it
+    // up, so this is the question as a zoomed reader meets it.
+    const full = page.viewportSize();
+    if (full === null) throw new Error("the project sets no viewport");
+    const zoomed = {
+      width: Math.round(full.width / 1.5),
+      height: Math.round(full.height / 1.5),
+    };
+    const fits = async () => {
+      const title = viewer.getByRole("heading", { name: "Trust this file?" });
+      for (const part of [title, deny, allow]) {
+        await expect(part).toBeInViewport({ ratio: 1 });
+      }
+      // Nothing runs off the side, in the window or in the part that scrolls.
+      for (const box of [viewer, prompt]) {
+        expect(
+          await box.evaluate((el) => el.scrollWidth - el.clientWidth),
+        ).toBeLessThanOrEqual(0);
+      }
+    };
+    await page.setViewportSize(zoomed);
+    await fits();
+    await page.screenshot({
+      path: testInfo.outputPath(`trust-prompt-closed-150-${project}.png`),
+    });
+
+    // The explanation opens from the keyboard, comes into view, and ends by
+    // asking for help.
+    await expect(why).not.toHaveAttribute("open", "");
+    await why.locator("summary").focus();
+    await page.keyboard.press("Enter");
+    await expect(why).toHaveAttribute("open", "");
+    await expect(why.locator("li").first()).toHaveText(
+      "A file can carry code that attacks the program that opens it.",
+    );
+    await expect(why.locator("li").first()).toBeInViewport({ ratio: 1 });
+    await fits();
+    await page.screenshot({
+      path: testInfo.outputPath(`trust-prompt-why-150-${project}.png`),
+    });
+    await page.setViewportSize(full);
+    const contribute = why.getByTestId("file-trust-contribute");
+    await contribute.scrollIntoViewIfNeeded();
+    await expect(contribute).toBeInViewport({ ratio: 1 });
+    await expect(contribute).toHaveText("github.com/evanmschultz/hylla");
+    await fits();
+    axe = await scan();
+    expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
+    await page.screenshot({
+      path: testInfo.outputPath(`trust-prompt-why-${project}.png`),
+    });
+
+    // Escape answers nothing.
+    await page.keyboard.press("Escape");
+    await expect(viewer).toBeHidden();
+    await expect(chip).toBeFocused();
+    expect((await backendRead(page, attachment.attachment_id)).state).toBe(
+      "unknown",
+    );
+
+    // "Don't open" is kept, on the backend, and the file says so calmly.
+    await chip.click();
+    await viewer.getByRole("button", { name: "Don't open" }).click();
+    await expect(viewer).toBeHidden();
+    await expect(chip).toBeFocused();
+    expect(await backendRead(page, attachment.attachment_id)).toEqual({
+      status: 403,
+      state: "denied",
+    });
+    await chip.click();
+    const calm = viewer.getByTestId("file-trust-denied");
+    await expect(calm).toContainText("You chose not to open this file.");
+    await expect(viewer.getByTestId("file-trust-prompt")).toHaveCount(0);
+    await expect(viewer.locator("canvas")).toHaveCount(0);
+    await expect(page.locator('[role="alert"]')).toHaveCount(0);
+    axe = await scan();
+    expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
+    await page.screenshot({
+      path: testInfo.outputPath(`trust-denied-${project}.png`),
+    });
+
+    // Still nothing that draws a PDF has been fetched.
+    expect(drawing()).toEqual([]);
+
+    // The way back: decide again, trust it, and the file is drawn.
+    await calm.getByRole("button", { name: "Decide again" }).click();
+    await expect(viewer.getByTestId("file-trust-prompt")).toHaveAttribute(
+      "data-trust-state",
+      "denied",
+    );
+    await expect(
+      viewer.getByRole("button", { name: "Don't open" }),
+    ).toBeFocused();
+    await viewer.getByRole("button", { name: "Trust and open" }).click();
+    const pdf = viewer.getByTestId("attachment-pdf");
+    await expect(viewer.getByTestId("pdf-page-count")).toHaveText(
+      "Page 1 of 1",
+    );
+    const first = pdf.locator('[data-pdf-page="1"]');
+    await expect(first).toHaveAttribute("data-drawn", "drawn");
+    await expect(first.locator(".hylla-pdf-text")).toContainText(
+      `Ask-first fixture for ${project}.`,
+    );
+    // Two lines of words: fewer dark pixels than a full page, never none.
+    expect(await inkOn(first)).toBeGreaterThan(100);
+    // What the checks above looked for is what a drawn PDF does fetch.
+    expect(drawing().some((u) => /pdf\.worker/.test(u))).toBe(true);
+    expect((await backendRead(page, attachment.attachment_id)).status).toBe(
+      200,
+    );
+    await viewer.getByRole("button", { name: "Back to card" }).click();
+    await expect(viewer).toBeHidden();
+
+    // Trusted: the next open goes straight to the file.
+    await chip.click();
+    await expect(first).toHaveAttribute("data-drawn", "drawn");
+    await expect(viewer.getByTestId("file-trust-prompt")).toHaveCount(0);
+
+    // The only errors are the browser reporting the reads the backend
+    // held back, and there were some: the page did ask.
+    const heldBack = errors.filter(
+      (e) => /\/attachment\?id=/.test(e) && /\b403\b/.test(e),
+    );
+    expect(heldBack.length).toBeGreaterThan(0);
+    const other = errors.filter((e) => !heldBack.includes(e));
+    expect(other, other.join("\n")).toHaveLength(0);
   });
 });
 

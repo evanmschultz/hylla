@@ -176,6 +176,19 @@ async function openSettings(
       ],
       truncated: false,
     },
+    // The same for the files below the folders: one row of each decision.
+    hylla_file_trust_list: [
+      {
+        path: "/Users/someone/papers/trusted-paper.pdf",
+        decision: "trusted",
+        decided_at: 1_788_256_800,
+      },
+      {
+        path: "/Users/someone/inbox/untrusted-scan.pdf",
+        decision: "denied",
+        decided_at: 1_788_343_200,
+      },
+    ],
   });
   await answerAttachmentLimits(page);
   await page.goto(`/settings.html?tab=${tab}`);

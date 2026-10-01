@@ -222,8 +222,9 @@ mod tests {
 
     /// The committed fixture seeds, per viewport, a board card with a follow-up
     /// the board reads back linked to its original, a card holding one long
-    /// question, a card to delete with no thread, and a card linking to files;
-    /// and, for the phone only, a short question under a title that wraps.
+    /// question, a card to delete with no thread, a card linking to files, and
+    /// a card linking to one file of its own to be asked about; and, for the
+    /// phone only, a short question under a title that wraps.
     #[tokio::test]
     async fn the_shipped_fixture_reads_back_as_board_cards_with_a_follow_up() {
         let (work, settings) = stores().await;
@@ -242,7 +243,7 @@ mod tests {
         let board = hylla_fe_api::work_board::kanban_board(&work, &settings)
             .await
             .expect("board");
-        assert_eq!(board.free_cards.len(), 13, "{:?}", board.free_cards);
+        assert_eq!(board.free_cards.len(), 16, "{:?}", board.free_cards);
         let with_prefix = |prefix: &str| -> Vec<_> {
             board
                 .free_cards
@@ -285,6 +286,20 @@ mod tests {
                 "{card:?}"
             );
         }
+        // One file each, and a different file each: the answer to "trust this
+        // file?" is kept per file, so a shared one would let one viewport's
+        // answer reach another's test.
+        let ask_first: std::collections::BTreeSet<&str> = with_prefix("/e2e-trust-")
+            .iter()
+            .map(|card| {
+                let [only] = card.attachments.as_slice() else {
+                    panic!("one file per ask-first card: {card:?}");
+                };
+                assert_eq!(only.media_type, "application/pdf", "{card:?}");
+                only.sha256.as_str()
+            })
+            .collect();
+        assert_eq!(ask_first.len(), 3, "{ask_first:?}");
         for card in long {
             let [only] = card.questions.as_slice() else {
                 panic!("one question per long card: {:?}", card.questions);

@@ -65,6 +65,22 @@ async function installTauriMock(page: Page): Promise<void> {
           if (!res.ok) throw `${res.status} ${await res.text()}`;
           return res.json();
         }
+        // The files below the folders: the route's own shape is the
+        // command's, so both pass straight through.
+        case "hylla_file_trust_list": {
+          const res = await fetch(`${base}/file_trust_list`);
+          if (!res.ok) throw `${res.status} ${await res.text()}`;
+          return res.json();
+        }
+        case "hylla_file_trust_revoke": {
+          const res = await fetch(`${base}/file_trust_revoke`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ path: payload?.path }),
+          });
+          if (!res.ok) throw `${res.status} ${await res.text()}`;
+          return res.json();
+        }
         // General, where Settings opens, lists these on mount.
         case "hylla_app_store_entries":
         case "pty_list_shells":
@@ -184,6 +200,18 @@ test.describe("Settings > Trusted folders (live devserver, 3 viewports)", () => 
     await expect(row).toBeVisible();
     await expect(row).toContainText("Not trusted");
     await expect(section.locator('[role="alert"]')).toHaveCount(0);
+    // The file decisions load from the live backend below the folders. Which
+    // rows it holds is other specs' doing, so only its having loaded is
+    // judged here: the list or the line that says there is none.
+    const files = section.getByTestId("trusted-files");
+    await expect(
+      files.getByRole("heading", { name: "Files you were asked about" }),
+    ).toBeVisible();
+    await expect(
+      files
+        .getByTestId("trusted-files-list")
+        .or(files.getByTestId("trusted-files-empty")),
+    ).toBeVisible();
     await page.screenshot({
       path: `.playwright-mcp/trusted-folders-${testInfo.project.name}.png`,
       fullPage: true,
