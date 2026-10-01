@@ -155,7 +155,8 @@ test.describe("board card linked files (live devserver)", () => {
 
     const viewer = page.getByTestId("attachment-viewer");
     const pdf = viewer.getByTestId("attachment-pdf");
-    const count = pdf.getByTestId("pdf-page-count");
+    const count = viewer.getByTestId("pdf-page-count");
+    const zoom = viewer.getByTestId("pdf-zoom");
     await expect(count).toHaveText(`Page 1 of ${PDF_PAGES}`);
     const pageN = (n: number) => pdf.locator(`[data-pdf-page="${n}"]`);
     await expect(pageN(1)).toHaveAttribute("data-drawn", "drawn");
@@ -206,6 +207,8 @@ test.describe("board card linked files (live devserver)", () => {
     expect(await inkOn(pageN(9))).toBeGreaterThan(500);
     await expect(count).toHaveText(new RegExp(`^Page [89] of ${PDF_PAGES}$`));
     await expect(pageN(1)).toHaveAttribute("data-drawn", "waiting");
+    expect(await pageAboveControls(viewer)).toBe(0);
+    expect(await inkAboveControls(page, viewer)).toBe(0);
     await page.screenshot({
       path: testInfo.outputPath(`board-attachments-pdf-later-${project}.png`),
     });
@@ -220,10 +223,10 @@ test.describe("board card linked files (live devserver)", () => {
     const fitWidth = await widthOf(9);
     const fitPixels = await pixelsOf(9);
     await viewer.getByRole("button", { name: "Zoom in" }).click();
-    await expect(pdf.getByTestId("pdf-zoom")).toHaveText("125%");
+    await expect(zoom).toHaveText("125%");
     expect(await widthOf(9)).toBeCloseTo(fitWidth * 1.25, 0);
     await expect.poll(() => pixelsOf(9)).toBeGreaterThan(fitPixels);
-    // The controls stay in view while the wider page scrolls under them.
+    // The controls stay in view while the wider page scrolls.
     await expect(viewer.getByRole("toolbar")).toBeInViewport({ ratio: 1 });
 
     // A two-finger spread on the page zooms it further.
@@ -246,14 +249,17 @@ test.describe("board card linked files (live devserver)", () => {
       finger("pointerup", 2, box.left + 200);
       finger("pointerup", 1, box.left + 100);
     });
-    await expect(pdf.getByTestId("pdf-zoom")).toHaveText("250%");
+    await expect(zoom).toHaveText("250%");
     // Drawn again at the new size, not the old picture stretched.
     await expect.poll(() => pixelsOf(9)).toBeGreaterThan(fitPixels * 2.4);
+    // Taken first, so a strip the checks below refuse can be looked at.
     await page.screenshot({
       path: testInfo.outputPath(`board-attachments-pdf-zoomed-${project}.png`),
     });
+    expect(await pageAboveControls(viewer)).toBe(0);
+    expect(await inkAboveControls(page, viewer)).toBe(0);
     await viewer.getByRole("button", { name: "Fit width" }).click();
-    await expect(pdf.getByTestId("pdf-zoom")).toHaveText("100%");
+    await expect(zoom).toHaveText("100%");
     expect(await widthOf(9)).toBeCloseTo(fitWidth, 0);
 
     // Keyboard: the file region takes focus and End reaches the last page.
@@ -308,6 +314,89 @@ test("serves pdf.js its data files from the app, and never the GPL font it carri
   const outside = await head("/pdfjs/wasm/..%2Fpackage.json");
   expect(outside.start).not.toBe('{\n  "');
 });
+
+/**
+ * How far the part of any page that can be seen reaches above the bottom of
+ * the PDF controls, in CSS pixels; zero when no page shows over or above
+ * them. A page showing there reads as a stray strip of text by the page
+ * count.
+ */
+function pageAboveControls(viewer: Locator): Promise<number> {
+  return viewer.evaluate((root) => {
+    const body = root
+      .querySelector('[data-testid="attachment-viewer-body"]')
+      ?.getBoundingClientRect();
+    const bar = root.querySelector('[role="toolbar"]')?.getBoundingClientRect();
+    if (!body || !bar) return Number.NaN;
+    let worst = 0;
+    let seen = 0;
+    for (const page of root.querySelectorAll("[data-pdf-page]")) {
+      const box = page.getBoundingClientRect();
+      // Only the part the file region does not clip can be seen.
+      const top = Math.max(box.top, body.top);
+      if (Math.min(box.bottom, body.bottom) <= top) continue;
+      seen += 1;
+      worst = Math.max(worst, bar.bottom - top);
+    }
+    // No page on screen would make the answer empty, not clean.
+    return seen === 0 ? Number.NaN : worst;
+  });
+}
+
+/**
+ * How many pixels in the first rows of the PDF controls are not the viewer's
+ * own background. Boxes cannot see this: when the viewer sits on a part
+ * pixel, a page can paint into the row the controls start in while every box
+ * still says they touch.
+ */
+async function inkAboveControls(page: Page, viewer: Locator): Promise<number> {
+  const strip = await viewer.evaluate((root) => {
+    const bar = root.querySelector('[role="toolbar"]')?.getBoundingClientRect();
+    if (!bar) return null;
+    return {
+      // Clear of rounded corners; the rows sit in the controls' padding,
+      // above anything they draw.
+      x: Math.ceil(bar.left) + 8,
+      y: Math.floor(bar.top),
+      width: Math.floor(bar.width) - 16,
+      height: 3,
+      background: getComputedStyle(root).backgroundColor,
+    };
+  });
+  if (strip === null) return Number.NaN;
+  const { background, ...clip } = strip;
+  const shot = (await page.screenshot({ clip })).toString("base64");
+  return page.evaluate(
+    async ({ shot, background }) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${shot}`;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return Number.NaN;
+      // The same canvas turns the CSS colour into the bytes to compare with.
+      ctx.fillStyle = background;
+      ctx.fillRect(0, 0, 1, 1);
+      const want = ctx.getImageData(0, 0, 1, 1).data;
+      ctx.drawImage(image, 0, 0);
+      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      let off = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (
+          Math.abs(data[i] - want[0]) > 3 ||
+          Math.abs(data[i + 1] - want[1]) > 3 ||
+          Math.abs(data[i + 2] - want[2]) > 3
+        ) {
+          off += 1;
+        }
+      }
+      return off;
+    },
+    { shot, background },
+  );
+}
 
 /** How many clearly dark pixels the page's picture holds. */
 function inkOn(pdfPage: Locator): Promise<number> {

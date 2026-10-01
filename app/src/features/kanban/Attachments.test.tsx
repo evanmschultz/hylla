@@ -277,10 +277,13 @@ describe("board attachments", () => {
         }),
       );
       const viewer = await screen.findByTestId("attachment-viewer");
-      const shown = await within(viewer).findByTestId("attachment-pdf");
-      expect(within(shown).getByTestId("pdf-page-count").textContent).toBe(
-        "Page 1 of 3",
-      );
+      await within(viewer).findByTestId("attachment-pdf");
+      // The count sits above the region that scrolls, never inside it.
+      expect(
+        within(
+          within(viewer).getByTestId("attachment-viewer-controls"),
+        ).getByTestId("pdf-page-count").textContent,
+      ).toBe("Page 1 of 3");
       expect(
         read.mock.calls.filter(([id]) => id === PAPER.attachment_id),
       ).toEqual([[PAPER.attachment_id, PAPER.size]]);

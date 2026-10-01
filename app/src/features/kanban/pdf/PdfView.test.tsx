@@ -7,7 +7,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { type ReactElement, StrictMode, useRef } from "react";
+import { type ReactElement, StrictMode, useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   outputScale,
@@ -60,10 +60,19 @@ function newCalls(): Calls {
 /** The viewer's scrolling region around the PDF, as the dialog provides it. */
 function Host({ engine }: { engine: PdfEngine }): ReactElement {
   const scroller = useRef<HTMLElement>(null);
+  const [controls, setControls] = useState<HTMLElement | null>(null);
   return (
-    <section ref={scroller} data-testid="scroller">
-      <PdfView data={DATA} scroller={scroller} engine={engine} />
-    </section>
+    <>
+      <div ref={setControls} data-testid="controls" />
+      <section ref={scroller} data-testid="scroller">
+        <PdfView
+          data={DATA}
+          scroller={scroller}
+          controls={controls}
+          engine={engine}
+        />
+      </section>
+    </>
   );
 }
 
@@ -139,9 +148,16 @@ describe("PdfView", () => {
       first: page(1).getAttribute("aria-label"),
       last: page(12).getAttribute("aria-label"),
       toolbar: screen.getByRole("toolbar").getAttribute("aria-label"),
+      // The controls are outside the region that scrolls, so no page can
+      // show above them.
+      controlsOutside: [
+        screen.getByTestId("controls").contains(screen.getByRole("toolbar")),
+        screen.getByTestId("scroller").contains(screen.getByRole("toolbar")),
+      ],
       // Every page holds its place before it is drawn, at the page's shape.
       held: [page(12).style.width, page(12).style.height],
     }).toEqual({
+      controlsOutside: [true, false],
       count: "Page 1 of 12",
       pages: 12,
       first: "Page 1 of 12",

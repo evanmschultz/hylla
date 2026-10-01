@@ -329,10 +329,13 @@ export function AttachmentList({
 function ViewerBody({
   a,
   scroller,
+  controls,
 }: {
   a: KanbanAttachment;
   /** The viewer's scrolling region, which a PDF's pages are fitted to. */
   scroller: RefObject<HTMLElement | null>;
+  /** The place above that region for a file's own controls. */
+  controls: HTMLElement | null;
 }): ReactElement {
   const host = useContext(AttachmentContext);
   const loaded = useLoaded<Viewed>(
@@ -361,7 +364,9 @@ function ViewerBody({
         />
       );
     case "pdf":
-      return <PdfView data={shown.data} scroller={scroller} />;
+      return (
+        <PdfView data={shown.data} scroller={scroller} controls={controls} />
+      );
     case "text":
       return (
         <pre
@@ -426,6 +431,8 @@ export function AttachmentViewer({
 }): ReactElement {
   const attachment = viewing?.attachment ?? null;
   const scroller = useRef<HTMLElement>(null);
+  // State, not a ref: the file's view must render again once this exists.
+  const [controls, setControls] = useState<HTMLElement | null>(null);
   return (
     <Dialog open={attachment !== null} onOpenChange={(o) => !o && onClose()}>
       {attachment !== null && (
@@ -451,6 +458,13 @@ export function AttachmentViewer({
               {`Linked file on the desktop · ${attachment.media_type} · ${formatSize(attachment.size)}`}
             </DialogDescription>
           </DialogHeader>
+          <div
+            ref={setControls}
+            data-testid="attachment-viewer-controls"
+            // Takes back the dialog's gap below it, so a file's controls sit
+            // right on the file and an empty one adds no space.
+            className="-mb-6 shrink-0"
+          />
           <section
             ref={scroller}
             data-testid="attachment-viewer-body"
@@ -460,7 +474,11 @@ export function AttachmentViewer({
             // Both ways: a zoomed PDF page is wider than the viewer.
             className="min-h-0 flex-1 overflow-auto rounded-md focus-visible:outline-2 focus-visible:outline-ring"
           >
-            <ViewerBody a={attachment} scroller={scroller} />
+            <ViewerBody
+              a={attachment}
+              scroller={scroller}
+              controls={controls}
+            />
           </section>
           <DialogFooter className="shrink-0">
             <DialogClose asChild>

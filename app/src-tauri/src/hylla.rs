@@ -1147,6 +1147,71 @@ mod tests {
         assert_eq!(rows[0].meta.display_name, "persist");
     }
 
+    /// The launch is the only caller that moves a saved whole-app list on to
+    /// this release's. Without it a phone given the whole app is refused on
+    /// every screen a newer release adds, and nothing else says so.
+    ///
+    /// Driven through [`build_state_with`] on a real data directory, as a
+    /// quit and relaunch is. A list the user cut down is left as written.
+    #[tokio::test]
+    async fn a_launch_moves_an_earlier_whole_app_list_to_this_release_and_keeps_an_edited_one() {
+        assert_hermetic_env_unset();
+        let earlier = serde_json::from_str::<Vec<Vec<String>>>(include_str!(
+            "../../../crates/hylla-settings/seed/phone_link_full_app_previous.json"
+        ))
+        .expect("the earlier lists parse")
+        .pop()
+        .expect("an earlier list");
+        let full = hylla_settings::shipped_full_app_commands().expect("list");
+        let added = hylla_settings::full_app_missing(&earlier).expect("missing");
+        assert!(
+            !added.is_empty(),
+            "the earlier list already holds everything, so nothing below can move"
+        );
+        let saved = |commands: Vec<String>| hylla_settings::PhoneLink {
+            commands,
+            ..hylla_settings::shipped_phone_link().expect("seed parses")
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let launch = || async {
+            build_state_with(&no_file(), Some(base.clone()))
+                .await
+                .expect("launch")
+        };
+        let held = |state: HyllaState| async move {
+            state
+                .settings
+                .phone_link()
+                .await
+                .expect("read")
+                .expect("a row")
+                .commands
+        };
+
+        let first = launch().await;
+        first
+            .settings
+            .phone_link_set(&saved(earlier.clone()))
+            .await
+            .expect("an earlier release's save");
+        drop(first);
+        let after_earlier = held(launch().await).await;
+
+        let mut edited = earlier;
+        edited.retain(|c| c != "fs_delete");
+        let third = launch().await;
+        third
+            .settings
+            .phone_link_set(&saved(edited.clone()))
+            .await
+            .expect("the user's edit");
+        drop(third);
+        let after_edited = held(launch().await).await;
+
+        assert_eq!((after_earlier, after_edited), (full, edited));
+    }
+
     /// Acceptance (b): a debug build resolves a `-dev`-suffixed root under the
     /// fed base, and `build_state_with` actually materializes both dbs there.
     #[tokio::test]

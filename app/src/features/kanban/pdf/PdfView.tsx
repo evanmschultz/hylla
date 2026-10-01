@@ -23,6 +23,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   openPdf,
   type PdfDocument,
@@ -241,10 +242,12 @@ function Pages({
   doc,
   first,
   scroller,
+  controls,
 }: {
   doc: PdfDocument;
   first: PageSize;
   scroller: RefObject<HTMLElement | null>;
+  controls: HTMLElement | null;
 }): ReactElement {
   const total = doc.pageCount;
   const root = useRef<HTMLDivElement>(null);
@@ -420,6 +423,57 @@ function Pages({
   const atMin = zoom <= ZOOM_MIN;
   const atMax = zoom >= ZOOM_MAX;
   const control = "min-h-11 min-w-11 aria-disabled:opacity-50";
+  const toolbar = (
+    <>
+      <p
+        data-testid="pdf-page-count"
+        className="text-sm font-medium whitespace-nowrap"
+      >
+        {`Page ${current} of ${total}`}
+      </p>
+      <div className="flex items-center gap-1">
+        {/* aria-disabled, not disabled, at a limit: a disabled control
+            drops keyboard focus to the page. */}
+        <Button
+          variant="outline"
+          size="icon"
+          aria-label="Zoom out"
+          aria-disabled={atMin || undefined}
+          className={control}
+          onClick={() => !atMin && zoomTo(zoom / ZOOM_STEP)}
+        >
+          <span aria-hidden="true">−</span>
+        </Button>
+        <span
+          data-testid="pdf-zoom"
+          className="w-12 text-center text-sm tabular-nums"
+        >
+          {`${percent}%`}
+        </span>
+        <Button
+          variant="outline"
+          size="icon"
+          aria-label="Zoom in"
+          aria-disabled={atMax || undefined}
+          className={control}
+          onClick={() => !atMax && zoomTo(zoom * ZOOM_STEP)}
+        >
+          <span aria-hidden="true">+</span>
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          // Short on screen so the controls fit one row on a phone.
+          aria-label="Fit width"
+          aria-disabled={zoom === 1 || undefined}
+          className={control}
+          onClick={() => zoomTo(1)}
+        >
+          Fit
+        </Button>
+      </div>
+    </>
+  );
 
   return (
     <div
@@ -437,63 +491,20 @@ function Pages({
       onPointerUp={onPointerEnd}
       onPointerCancel={onPointerEnd}
     >
-      <div
-        role="toolbar"
-        aria-label="PDF controls"
-        // Held to the viewer's width and its left edge, so the controls stay
-        // put while a zoomed page scrolls sideways under them.
-        style={{ width: viewWidth || undefined }}
-        // The viewer's own surface colour, opaque: pages pass under it.
-        className="sticky top-0 left-0 z-10 flex flex-wrap items-center justify-between gap-1 border-b bg-popover py-1"
-      >
-        <p
-          data-testid="pdf-page-count"
-          className="text-sm font-medium whitespace-nowrap"
-        >
-          {`Page ${current} of ${total}`}
-        </p>
-        <div className="flex items-center gap-1">
-          {/* aria-disabled, not disabled, at a limit: a disabled control
-              drops keyboard focus to the page. */}
-          <Button
-            variant="outline"
-            size="icon"
-            aria-label="Zoom out"
-            aria-disabled={atMin || undefined}
-            className={control}
-            onClick={() => !atMin && zoomTo(zoom / ZOOM_STEP)}
+      {/* Outside the scrolling region. Held to its top instead, the controls
+          miss a row at the edge whenever the dialog sits on a part pixel,
+          and the page shows in that row. */}
+      {controls !== null &&
+        createPortal(
+          <div
+            role="toolbar"
+            aria-label="PDF controls"
+            className="flex flex-wrap items-center justify-between gap-1 border-b py-1"
           >
-            <span aria-hidden="true">−</span>
-          </Button>
-          <span
-            data-testid="pdf-zoom"
-            className="w-12 text-center text-sm tabular-nums"
-          >
-            {`${percent}%`}
-          </span>
-          <Button
-            variant="outline"
-            size="icon"
-            aria-label="Zoom in"
-            aria-disabled={atMax || undefined}
-            className={control}
-            onClick={() => !atMax && zoomTo(zoom * ZOOM_STEP)}
-          >
-            <span aria-hidden="true">+</span>
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            // Short on screen so the controls fit one row on a phone.
-            aria-label="Fit width"
-            aria-disabled={zoom === 1 || undefined}
-            className={control}
-            onClick={() => zoomTo(1)}
-          >
-            Fit
-          </Button>
-        </div>
-      </div>
+            {toolbar}
+          </div>,
+          controls,
+        )}
       <ol
         aria-label="Pages"
         className="m-0 flex list-none flex-col gap-2 p-2"
@@ -521,12 +532,18 @@ function Pages({
 export function PdfView({
   data,
   scroller,
+  controls,
   engine = openPdf,
 }: {
   /** The linked file's bytes, as the attachment read returned them. */
   data: ArrayBuffer;
   /** The viewer's scrolling region: what pages are measured against. */
   scroller: RefObject<HTMLElement | null>;
+  /**
+   * Where the page count and zoom buttons go: an element outside the
+   * scrolling region, so no page can ever show above or under them.
+   */
+  controls: HTMLElement | null;
   /** The PDF engine; a test passes its own. */
   engine?: PdfEngine;
 }): ReactElement {
@@ -552,5 +569,12 @@ export function PdfView({
       </Alert>
     );
   }
-  return <Pages doc={opened.doc} first={opened.first} scroller={scroller} />;
+  return (
+    <Pages
+      doc={opened.doc}
+      first={opened.first}
+      scroller={scroller}
+      controls={controls}
+    />
+  );
 }

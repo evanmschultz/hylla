@@ -3227,6 +3227,59 @@ mod phone_link_host_tests {
         );
     }
 
+    /// The panel's "Allow them" notice is this list and nothing else: empty,
+    /// the user is never told a list they wrote leaves a shipped screen
+    /// refused on the phone. Empty is right only for a phone that may start
+    /// nothing and for the whole app.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_panel_is_told_which_shipped_commands_a_saved_list_leaves_out() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let port = free_port();
+        let (host, _db) = host(dir.path(), None).await;
+        let full = hylla_settings::shipped_full_app_commands().expect("list");
+        let mut fewer = full.clone();
+        fewer.retain(|c| c != "hylla_attachment_read" && c != "fs_delete");
+        let saved = |commands: Vec<String>| {
+            let mut row = link(false, port, 60);
+            row.commands = commands;
+            row
+        };
+        let read = || async {
+            host.settings_view()
+                .await
+                .map(|v| v.missing_shipped)
+                .map_err(|r| r.errors)
+        };
+
+        let no_row = read().await;
+        let nothing = host.save_settings(saved(Vec::new())).await;
+        let nothing = (nothing.map(|v| v.missing_shipped).ok(), read().await);
+        let cut = host.save_settings(saved(fewer)).await;
+        // The order the names come in is not what this locks.
+        let sort = |mut names: Vec<String>| {
+            names.sort();
+            names
+        };
+        let cut = (
+            cut.map(|v| sort(v.missing_shipped)).ok(),
+            read().await.map(sort),
+        );
+        let whole = host.save_settings(saved(full)).await;
+        let whole = (whole.map(|v| v.missing_shipped).ok(), read().await);
+
+        let none = || Vec::<String>::new();
+        let left_out = vec!["fs_delete".to_owned(), "hylla_attachment_read".to_owned()];
+        assert_eq!(
+            (no_row, nothing, cut, whole),
+            (
+                Ok(none()),
+                (Some(none()), Ok(none())),
+                (Some(left_out.clone()), Ok(left_out)),
+                (Some(none()), Ok(none())),
+            )
+        );
+    }
+
     /// A mistyped or stale address saves, but nothing listens: the answer must
     /// say so in words under the switch, never read as on.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
