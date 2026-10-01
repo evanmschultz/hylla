@@ -112,6 +112,12 @@ pub struct LspCandidate {
     /// readiness fails at once while the latest one matches.
     #[serde(default)]
     pub ready_failures: Vec<LspReadyFailure>,
+    /// Declares that this server sends nothing when its load ends and instead
+    /// answers a request about an OPEN document only once it has loaded what
+    /// the answer needs. A candidate with neither this nor a ready signal says
+    /// nothing about when its answers can be trusted, so ingest refuses it.
+    #[serde(default)]
+    pub holds_requests_until_loaded: bool,
 }
 
 /// A server status notification whose LATEST params must match `when` before
@@ -161,6 +167,7 @@ impl LspCandidate {
             experimental_capabilities: None,
             ready_signals: Vec::new(),
             ready_failures: Vec::new(),
+            holds_requests_until_loaded: false,
         }
     }
 }
@@ -396,8 +403,8 @@ async fn current_declaration_hash(
 
 /// Binds a declaration's columns in `(language, command, args, root_markers,
 /// install_hint, fallbacks, initialization_options, send_process_id,
-/// experimental_capabilities, ready_signals, ready_failures, updated_at)`
-/// order.
+/// experimental_capabilities, ready_signals, ready_failures,
+/// holds_requests_until_loaded, updated_at)` order.
 ///
 /// Only the PRIMARY candidate's handshake members take columns; every fallback
 /// carries its own inside the `fallbacks` JSON, so a fallback is declared on
@@ -432,6 +439,7 @@ fn declaration_params(decl: &LspDeclaration, now: String) -> Result<Vec<Value>, 
         json_or_null(&primary.experimental_capabilities)?,
         Value::Text(serde_json::to_string(&primary.ready_signals)?),
         Value::Text(serde_json::to_string(&primary.ready_failures)?),
+        Value::Integer(i64::from(primary.holds_requests_until_loaded)),
         Value::Text(now),
     ])
 }
@@ -439,13 +447,13 @@ fn declaration_params(decl: &LspDeclaration, now: String) -> Result<Vec<Value>, 
 /// The columns a full declaration reads back, in [`row_to_declaration`] order.
 const DECLARATION_SELECT: &str = "language, command, args, root_markers, install_hint, fallbacks, \
      initialization_options, send_process_id, experimental_capabilities, ready_signals, \
-     ready_failures";
+     ready_failures, holds_requests_until_loaded";
 
 /// Upserts a whole declaration from [`declaration_params`].
 const DECLARATION_UPSERT: &str = "INSERT INTO lsp_servers (language, command, args, root_markers, \
      install_hint, fallbacks, initialization_options, send_process_id, experimental_capabilities, \
-     ready_signals, ready_failures, updated_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+     ready_signals, ready_failures, holds_requests_until_loaded, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
      ON CONFLICT(language) DO UPDATE SET
         command = excluded.command, args = excluded.args,
         root_markers = excluded.root_markers,
@@ -455,6 +463,7 @@ const DECLARATION_UPSERT: &str = "INSERT INTO lsp_servers (language, command, ar
         experimental_capabilities = excluded.experimental_capabilities,
         ready_signals = excluded.ready_signals,
         ready_failures = excluded.ready_failures,
+        holds_requests_until_loaded = excluded.holds_requests_until_loaded,
         updated_at = excluded.updated_at";
 
 impl SettingsDb {
@@ -675,7 +684,7 @@ impl SettingsDb {
                     install_hint = excluded.install_hint, fallbacks = '[]',
                     initialization_options = NULL, send_process_id = 1,
                     experimental_capabilities = NULL, ready_signals = '[]',
-                    ready_failures = '[]',
+                    ready_failures = '[]', holds_requests_until_loaded = 0,
                     updated_at = excluded.updated_at",
                     params.clone(),
                 )
@@ -785,6 +794,7 @@ fn row_to_declaration(row: &Row) -> Result<LspDeclaration, SettingsError> {
     let experimental_capabilities: Option<String> = row.get(8).seal()?;
     let ready_signals: String = row.get(9).seal()?;
     let ready_failures: String = row.get(10).seal()?;
+    let holds_requests_until_loaded: i64 = row.get(11).seal()?;
     let mut candidates = Vec::with_capacity(1 + fallbacks.len());
     candidates.push(LspCandidate {
         command: server.command,
@@ -799,6 +809,7 @@ fn row_to_declaration(row: &Row) -> Result<LspDeclaration, SettingsError> {
             .transpose()?,
         ready_signals: serde_json::from_str(&ready_signals)?,
         ready_failures: serde_json::from_str(&ready_failures)?,
+        holds_requests_until_loaded: holds_requests_until_loaded != 0,
     });
     candidates.extend(fallbacks);
     LspDeclaration::new(&server.language, candidates, server.root_markers)
@@ -858,6 +869,7 @@ mod tests {
                 decl.candidates(),
                 [LspCandidate {
                     install_hint: Some("npm install -g typescript@7".into()),
+                    holds_requests_until_loaded: true,
                     ..LspCandidate::new("tsc", vec!["--lsp".into(), "--stdio".into()])
                 }],
                 "{language}"
@@ -968,10 +980,12 @@ mod tests {
     }
 
     /// The TypeScript and Python servers send no notification when their load
-    /// ends, so their shipped rows declare none: a signal nobody sends would
-    /// hold every ingest of that language until its ready deadline.
+    /// ends and hold a request about an open document until they can answer
+    /// it, so their shipped rows declare exactly that and no signal: a signal
+    /// nobody sends would hold every ingest of that language until its ready
+    /// deadline.
     #[tokio::test]
-    async fn servers_that_announce_no_end_of_load_declare_no_signal() {
+    async fn servers_that_announce_no_end_of_load_declare_they_hold_requests() {
         let db = SettingsDb::open_in_memory().await.expect("open");
         db.seed_default_lsp_servers().await.expect("seed");
         for language in ["javascript", "python", "tsx", "typescript"] {
@@ -984,7 +998,68 @@ mod tests {
                     "{language} `{}` declares status notifications nobody measured",
                     c.command
                 );
+                assert!(
+                    c.holds_requests_until_loaded,
+                    "{language} `{}` says nothing about when its answers can be trusted",
+                    c.command
+                );
             }
+        }
+    }
+
+    /// Every shipped candidate says how its readiness is known — a signal it
+    /// announces, or that it holds requests — and never both: a shipped row
+    /// that said neither would refuse every ingest of its language.
+    #[tokio::test]
+    async fn every_shipped_candidate_declares_exactly_one_kind_of_readiness() {
+        for decl in shipped_lsp_declarations().expect("shipped seed parses") {
+            for c in decl.candidates() {
+                assert_ne!(
+                    c.ready_signals.is_empty(),
+                    !c.holds_requests_until_loaded,
+                    "{} `{}`",
+                    decl.language(),
+                    c.command
+                );
+            }
+        }
+        let announces: Vec<String> = shipped_lsp_declarations()
+            .expect("shipped seed parses")
+            .iter()
+            .filter(|d| !d.candidates()[0].ready_signals.is_empty())
+            .map(|d| d.language().to_owned())
+            .collect();
+        assert_eq!(announces, ["go", "rust"]);
+    }
+
+    /// A TypeScript-family or Python row an earlier release wrote declared no
+    /// readiness at all. Unedited, a re-seed gives it the declaration, or
+    /// every ingest of that language on an existing install would refuse; an
+    /// edited one stays the user's.
+    #[tokio::test]
+    async fn an_unedited_earlier_holding_row_takes_the_readiness_declaration() {
+        let fresh = SettingsDb::open_in_memory().await.expect("open");
+        fresh.seed_default_lsp_servers().await.expect("seed");
+        for language in ["javascript", "python", "tsx", "typescript"] {
+            let shipped = fresh.lsp_declaration(language).await.expect("shipped");
+            let mut earlier = shipped.clone();
+            for c in &mut earlier.candidates {
+                c.holds_requests_until_loaded = false;
+            }
+
+            let db = SettingsDb::open_in_memory().await.expect("open");
+            db.lsp_declare(&earlier).await.expect("earlier row");
+            let report = db.seed_default_lsp_servers().await.expect("seed");
+            assert_eq!(report.updated, [language]);
+            assert_eq!(db.lsp_declaration(language).await.expect("row"), shipped);
+
+            let db = SettingsDb::open_in_memory().await.expect("open");
+            let mut edited = earlier.clone();
+            edited.candidates[0].args.push("--verbose".into());
+            db.lsp_declare(&edited).await.expect("edited row");
+            let report = db.seed_default_lsp_servers().await.expect("seed");
+            assert_eq!(report.edited_kept, [language]);
+            assert_eq!(db.lsp_declaration(language).await.expect("row"), edited);
         }
     }
 
@@ -1101,6 +1176,7 @@ mod tests {
                 when: serde_json::json!({"state": "dead"}),
                 message_pointer: None,
             }],
+            holds_requests_until_loaded: true,
             ..LspCandidate::new(command, vec![])
         };
         let decl = LspDeclaration::new("zig", vec![candidate("zls"), candidate("zls-old")], None)

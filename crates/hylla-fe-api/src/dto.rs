@@ -146,6 +146,17 @@ pub enum FeError {
     /// every candidate tried with its install hint. Zero nodes published.
     #[error(transparent)]
     LanguageServerMissing(hylla_ingest::LanguageServerMissing),
+    /// A language server never loaded the project: it reported a failed load,
+    /// or never became ready. The cause is in the user's project, and the
+    /// payload carries the server's own words and where it ran. Zero nodes
+    /// published.
+    #[error(transparent)]
+    LanguageServerNotLoaded(Box<hylla_ingest::ServerNotLoaded>),
+    /// A server's declaration says nothing about how its readiness is known.
+    /// Caller configuration: the message names both things that can be
+    /// declared. Zero nodes published.
+    #[error(transparent)]
+    LanguageServerReadinessUndeclared(hylla_ingest::LanguageServerSessionError),
     /// The walk found files Hylla cannot parse. Caller's to fix with the
     /// call's ignore list; zero nodes published.
     #[error(transparent)]
@@ -816,11 +827,6 @@ pub struct IngestSummary {
     /// a viewer who cannot see the gap reads a partial dependency picture as a
     /// complete one.
     pub unserved_languages: Vec<UnservedLanguage>,
-    /// Language servers this ingest queried that declare no ready signal. If
-    /// one answered while still loading, edges of its language are missing —
-    /// and a missing edge is invisible in the rendered graph. Empty means
-    /// every queried server declared a signal.
-    pub servers_without_ready_signal: Vec<ServerWithoutReadySignal>,
     /// The ignore patterns this call declared.
     pub ignore_patterns: Vec<String>,
     /// Files those patterns left out; not counted in `files_walked`.
@@ -841,16 +847,6 @@ pub struct UnservedLanguage {
     pub language: String,
     /// Files of this language the walk yielded.
     pub files: u64,
-}
-
-/// One queried language server that declares no ready signal — the serde
-/// projection of `hylla_ingest::ServerWithoutReadySignal`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ServerWithoutReadySignal {
-    /// Parser language name, lowercase.
-    pub language: String,
-    /// Server executable, as declared.
-    pub command: String,
 }
 
 /// Enrichment (bottom-up summary) coverage for one artifact.

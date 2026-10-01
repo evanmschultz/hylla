@@ -62,6 +62,12 @@ pub struct ServerCandidate {
     /// Status notifications that fail readiness at once with the server's own
     /// message.
     pub ready_failures: Vec<ReadyFailure>,
+    /// The declaration that this server announces no end of load and instead
+    /// answers a request about an open document only once it has loaded what
+    /// the answer needs. With neither this nor a ready signal nothing says
+    /// when the server's answers can be trusted, and [`readiness_declared`]
+    /// refuses the ingest.
+    pub holds_requests_until_loaded: bool,
 }
 
 impl ServerCandidate {
@@ -77,7 +83,20 @@ impl ServerCandidate {
             experimental_capabilities: None,
             ready_signals: Vec::new(),
             ready_failures: Vec::new(),
+            holds_requests_until_loaded: false,
         }
+    }
+
+    /// How this candidate's readiness is known, in the words a refusal uses.
+    pub(crate) fn readiness(&self) -> String {
+        if self.ready_signals.is_empty() {
+            return "none: the server is declared to hold each request until it has loaded".into();
+        }
+        self.ready_signals
+            .iter()
+            .map(|signal| format!("`{}` reporting {}", signal.method, signal.when))
+            .collect::<Vec<_>>()
+            .join(" and ")
     }
 
     /// `bounds` with this candidate's declared handshake members and status
@@ -377,6 +396,27 @@ pub fn detect<'a>(
         }
     }
     Ok(detected)
+}
+
+/// Refuses when a detected server's declaration says nothing about how its
+/// readiness is known: no ready signal, and no claim that it holds requests
+/// until loaded. Such a server would be queried on a guess, and an answer
+/// given mid-load reads as code with no edges.
+///
+/// # Errors
+/// [`LanguageServerSessionError::ReadinessUndeclared`] naming the first such
+/// server in language order.
+pub fn readiness_declared(detected: &[DetectedServer]) -> Result<(), LanguageServerSessionError> {
+    match detected
+        .iter()
+        .find(|d| d.server.ready_signals.is_empty() && !d.server.holds_requests_until_loaded)
+    {
+        None => Ok(()),
+        Some(undeclared) => Err(LanguageServerSessionError::ReadinessUndeclared {
+            language: undeclared.language.clone(),
+            command: undeclared.server.command.clone(),
+        }),
+    }
 }
 
 /// Refuses when a file of a detected language has none of its language's

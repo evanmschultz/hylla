@@ -6,7 +6,9 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use hylla_settings::{LspServer, LspSessionBounds, SettingsDb, shipped_lsp_session_bounds};
+use hylla_settings::{
+    LspCandidate, LspDeclaration, LspSessionBounds, SettingsDb, shipped_lsp_session_bounds,
+};
 
 const DECLARED_INITIALIZE_MS: u64 = 50;
 
@@ -29,13 +31,19 @@ async fn declare(data_dir: &Path) {
     })
     .await
     .expect("declare bounds");
-    db.lsp_set(&LspServer {
-        language: "rust".into(),
-        command: "sleep".into(),
-        args: vec!["3600".into()],
-        root_markers: None,
-        install_hint: None,
-    })
+    // Declared to hold requests: a row saying nothing about readiness is
+    // refused before any server starts, and the bound under test never fires.
+    db.lsp_declare(
+        &LspDeclaration::new(
+            "rust",
+            vec![LspCandidate {
+                holds_requests_until_loaded: true,
+                ..LspCandidate::new("sleep", vec!["3600".into()])
+            }],
+            None,
+        )
+        .expect("valid declaration"),
+    )
     .await
     .expect("declare never-ready rust server");
 }

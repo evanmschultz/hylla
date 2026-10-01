@@ -230,3 +230,78 @@ test.describe("ingest refuses what it cannot parse", () => {
     expect(unexpected(), unexpected().join("\n")).toHaveLength(0);
   });
 });
+
+/**
+ * A project its language server cannot load refuses the ingest (DL-416): the
+ * real devserver runs the real rust-analyzer on a crate whose dependency is
+ * not there, and the form shows the server's own words. Nothing is ingested,
+ * so every project may run it against the shared corpus.
+ */
+test.describe("ingest refuses a project its language server cannot load", () => {
+  let unloadable: StandaloneRepo;
+
+  test.beforeAll(() => {
+    unloadable = makeStandaloneRepo("ingest-refuse-unloadable");
+    writeFileSync(
+      join(unloadable.path, "Cargo.toml"),
+      '[package]\nname = "unloadable"\nversion = "0.1.0"\nedition = "2021"\n\n[lib]\npath = "lib.rs"\n\n[workspace]\n\n[dependencies]\nabsent = { path = "does-not-exist" }\n',
+    );
+    writeFileSync(
+      join(unloadable.path, "lib.rs"),
+      "pub fn f() -> u32 {\n    g()\n}\n\npub fn g() -> u32 {\n    1\n}\n",
+    );
+  });
+
+  test.afterAll(() => {
+    unloadable.remove();
+  });
+
+  test.afterEach(async ({ page }) => {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  });
+
+  test("the alert carries the server's own message, one fact per line", async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(180_000);
+    await allowCors(page);
+    const consoleErrors = collectBrowserErrors(page);
+    await page.goto(GRAPH_URL);
+    const type = page.getByRole("combobox", { name: "Type", exact: true });
+    await expect(type).toBeEnabled({ timeout: 30_000 });
+    await page.getByTestId("ingest-repo-input").fill(unloadable.path);
+    await type.selectOption("code");
+    await page.getByTestId("ingest-prompt-set").selectOption("default");
+    await page.getByTestId("ingest-submit").click();
+
+    const alert = page.getByTestId("ingest-error");
+    await expect(alert).toBeVisible({ timeout: 120_000 });
+    await expect(alert).toHaveAttribute("role", "alert");
+    await expect(alert).toHaveAttribute("data-tone", "error");
+    await expect(page.getByTestId("ingest-error-headline")).toHaveText(
+      /^rust language server rust-analyzer did not load .+@main: Failed to load workspaces\. No edge was read from it and nothing was published\.$/,
+    );
+    await expect(page.getByTestId("ingest-status")).toHaveCount(0);
+    await page.screenshot({
+      path: `.playwright-mcp/ingest-not-loaded-${testInfo.project.name}.png`,
+      fullPage: true,
+    });
+    await alert.getByText(/^Show all/).click();
+    await expect(alert.getByTestId("ingest-error-heading").first()).toHaveText(
+      "The server reported a failed load through experimental/serverStatus:",
+    );
+    await expect(alert.locator("li").first()).toHaveText(
+      "Failed to load workspaces.",
+    );
+    await expect(alert).toContainText("does-not-exist");
+    await page.screenshot({
+      path: `.playwright-mcp/ingest-not-loaded-open-${testInfo.project.name}.png`,
+      fullPage: true,
+    });
+    await axeClean(page, FORM, '[data-testid="ingest-error"]');
+    const unexpected = consoleErrors.filter(
+      (e) => !e.includes("responded with a status of 400"),
+    );
+    expect(unexpected, unexpected.join("\n")).toHaveLength(0);
+  });
+});

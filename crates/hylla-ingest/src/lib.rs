@@ -22,6 +22,7 @@ pub mod lsp {
     pub mod imports;
     pub mod pool;
     pub mod re_exports;
+    pub mod ready;
     pub mod session;
     pub mod symbols;
     pub mod workspace;
@@ -77,6 +78,7 @@ pub use lsp::detect::{
     ServerCandidate, UnrunnableServer,
 };
 pub use lsp::pool::{LspSessionPool, SessionKey, SessionLease, SessionPoolPolicy};
+pub use lsp::ready::{NotLoaded, ServerNotLoaded};
 pub use lsp::session::{
     LanguageServerSessionError, LspSessions, ServerNotReady, SessionBounds, SessionCloseFailure,
 };
@@ -91,9 +93,8 @@ pub use refutation::{
 };
 pub use report::{
     ContentSplitReport, DeclaredBodyGap, DeclaredBodyGapReason, ImplementsGap, ImplementsGapReason,
-    IngestReport, NO_READY_SIGNAL_WARNING, PlainTextReport, ReExportGap, ReExportGapReason,
-    STRUCTURAL_ONLY_WARNING, ServerWithoutReadySignal, SkipReason, SkippedFile,
-    StructuralOnlyReport, UnservedLanguage,
+    IngestReport, PlainTextReport, ReExportGap, ReExportGapReason, STRUCTURAL_ONLY_WARNING,
+    SkipReason, SkippedFile, StructuralOnlyReport, UnservedLanguage,
 };
 pub use retraction::{
     RetractionError, RetractionEvent, RetractionKind, RetractionSource, normalize_doi,

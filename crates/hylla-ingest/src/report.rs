@@ -1233,26 +1233,6 @@ pub struct UnservedLanguage {
     pub files: u64,
 }
 
-/// One language server this ingest queried whose declaration names no ready
-/// signal, so nothing but a probe said it had finished loading.
-///
-/// A server that answers while it is still loading answers empty, and an empty
-/// answer reads the same as code that calls nothing. Only the server's own
-/// declared signal tells the two apart, so its absence is named.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct ServerWithoutReadySignal {
-    /// Parser language name, lowercase.
-    pub language: String,
-    /// Server executable, as declared.
-    pub command: String,
-}
-
-/// The one wording of what a missing ready signal means, shared by every
-/// surface that reports it.
-pub const NO_READY_SIGNAL_WARNING: &str = "No ready signal is declared for these language \
-     servers. If one answered while it was still loading, calls and other cross-file edges are \
-     missing. Declare a signal with `hylla lsp add <language> --ready-signal`.";
-
 /// Why a served language has no `implements` edges that could be read as
 /// evidence about its code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1382,12 +1362,6 @@ pub struct IngestReport {
     /// language that did.
     #[serde(default)]
     pub unserved_languages: Vec<UnservedLanguage>,
-    /// Servers this ingest queried that declare no ready signal, sorted by
-    /// language. Their edges rest on a probe alone; see
-    /// [`NO_READY_SIGNAL_WARNING`]. Empty means every queried server declared
-    /// one, or none was queried.
-    #[serde(default)]
-    pub servers_without_ready_signal: Vec<ServerWithoutReadySignal>,
     /// Served languages whose `implements` edges were never asked for, and why.
     ///
     /// Zero `implements` edges looks the same whether nothing implements
@@ -2023,10 +1997,6 @@ mod tests {
                 language: "ruby".to_string(),
                 files: 3,
             }],
-            servers_without_ready_signal: vec![ServerWithoutReadySignal {
-                language: "python".to_string(),
-                command: "pyright-langserver".to_string(),
-            }],
             implements_gaps: vec![ImplementsGap {
                 language: "go".to_string(),
                 reason: ImplementsGapReason::NothingDeclaredImplementable,
@@ -2095,15 +2065,7 @@ mod tests {
         old_wire.as_object_mut().unwrap().remove("skip_list");
         old_wire.as_object_mut().unwrap().remove("plain_text");
         old_wire.as_object_mut().unwrap().remove("structural_only");
-        old_wire
-            .as_object_mut()
-            .unwrap()
-            .remove("servers_without_ready_signal");
         let old: IngestReport = serde_json::from_value(old_wire).unwrap();
-        assert!(
-            old.servers_without_ready_signal.is_empty(),
-            "an older report named no server"
-        );
         assert_eq!(
             old.plain_text, None,
             "an older report took no plain-text split"

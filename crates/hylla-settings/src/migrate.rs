@@ -73,7 +73,9 @@
 //! `.split_max_chars`, the break points a type declares, then
 //! [`RETIRED_LANGUAGES_STEP`] removes the shipped C, C++, C#, Java and Ruby
 //! declarations,
-//! which the shipped language set no longer holds). Each
+//! which the shipped language set no longer holds, then [`LSP_HOLDS_STEP`]
+//! `lsp_servers.holds_requests_until_loaded`, the declaration that a server
+//! announcing no end of load answers only once it has loaded). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -88,7 +90,11 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = RETIRED_LANGUAGES_STEP;
+pub const SCHEMA_VERSION: i64 = LSP_HOLDS_STEP;
+
+/// The version the step adding `lsp_servers.holds_requests_until_loaded`
+/// stamps. ONE constant, so its place in the sequence moves in one place.
+pub(crate) const LSP_HOLDS_STEP: i64 = RETIRED_LANGUAGES_STEP + 1;
 
 /// The version the step removing the shipped C, C++, C#, Java and Ruby
 /// declarations stamps. ONE constant, so its place in the sequence moves in one place.
@@ -1187,6 +1193,16 @@ ALTER TABLE lsp_servers ADD COLUMN ready_signals TEXT NOT NULL DEFAULT '[]'
 const DDL_LSP_READY_FAILURES: &str = r#"
 ALTER TABLE lsp_servers ADD COLUMN ready_failures TEXT NOT NULL DEFAULT '[]'
     CHECK (json_valid(ready_failures));
+"#;
+
+/// The [`LSP_HOLDS_STEP`] column: `lsp_servers.holds_requests_until_loaded`,
+/// whether the PRIMARY candidate is declared to answer a request about an open
+/// document only once it has loaded what the answer needs. `0` default: a row
+/// that predates it made no such claim, and a row with neither this nor a
+/// ready signal refuses the ingest rather than be believed. FROZEN once shipped.
+const DDL_LSP_HOLDS_REQUESTS: &str = r#"
+ALTER TABLE lsp_servers ADD COLUMN holds_requests_until_loaded INTEGER NOT NULL DEFAULT 0
+    CHECK (holds_requests_until_loaded IN (0, 1));
 "#;
 
 /// The [`UUID_MINT_TOTAL_STEP`] step: every stored uuid mint — the column
@@ -2305,6 +2321,14 @@ async fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), S
                 if table_exists(tx, table).await? {
                     tx.execute_batch(ddl).await.seal()?;
                 }
+            }
+        }
+        from if from == LSP_HOLDS_STEP - 1 => {
+            // Guarded as on the `4` arm: `ALTER ADD COLUMN` is not self-idempotent.
+            if table_exists(tx, "lsp_servers").await?
+                && !column_exists(tx, "lsp_servers", "holds_requests_until_loaded").await?
+            {
+                tx.execute_batch(DDL_LSP_HOLDS_REQUESTS).await.seal()?;
             }
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
@@ -6036,6 +6060,71 @@ mod tests {
         );
     }
 
+    /// An install the previous release left behind: its TypeScript row is the
+    /// shipped one, untouched, and its Python row was edited. Opening it adds
+    /// the column, and the seed then gives the untouched row the readiness
+    /// declaration — without it every TypeScript ingest on that install would
+    /// refuse — while the edited row stays exactly the user's.
+    #[tokio::test]
+    async fn an_earlier_install_takes_the_readiness_declaration_on_unedited_rows_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build");
+        let early = raw.connect().expect("connect");
+        for from in 0..RETIRED_LANGUAGES_STEP {
+            let tx = begin_migration_tx(&early).await.expect("tx");
+            apply_step(&tx, from).await.expect("shipped step");
+            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+            commit_migration_tx(tx).await.expect("commit");
+        }
+        assert!(
+            !column_exists(&early, "lsp_servers", "holds_requests_until_loaded")
+                .await
+                .expect("probe")
+        );
+        early
+            .execute_batch(
+                r#"INSERT INTO lsp_servers (language, command, args, install_hint, updated_at)
+                   VALUES ('typescript', 'tsc', '["--lsp","--stdio"]',
+                           'npm install -g typescript@7', '2026-01-01T00:00:00Z');
+                   INSERT INTO lsp_servers (language, command, args, install_hint, updated_at)
+                   VALUES ('python', 'pylsp', '[]', 'pip install python-lsp-server',
+                           '2026-01-01T00:00:00Z');"#,
+            )
+            .await
+            .expect("rows the earlier release held");
+        drop(early);
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let before = db.lsp_declaration("typescript").await.expect("typescript");
+        assert!(
+            !before.candidates()[0].holds_requests_until_loaded,
+            "the column alone declares nothing"
+        );
+
+        let report = db.seed_default_lsp_servers().await.expect("seed");
+        assert!(
+            report.updated.contains(&"typescript".to_owned()),
+            "{report:?}"
+        );
+        assert_eq!(report.edited_kept, ["python"], "{report:?}");
+        let typescript = db.lsp_declaration("typescript").await.expect("typescript");
+        assert!(typescript.candidates()[0].holds_requests_until_loaded);
+        let python = db.lsp_declaration("python").await.expect("python");
+        assert_eq!(
+            python.candidates(),
+            [crate::LspCandidate {
+                install_hint: Some("pip install python-lsp-server".into()),
+                ..crate::LspCandidate::new("pylsp", vec![])
+            }]
+        );
+    }
+
     /// Step numbers ship, so their ORDER is locked by value: swapping two steps
     /// would skip a column on every file a released build left between them.
     #[test]
@@ -6053,9 +6142,10 @@ mod tests {
                 NEEDS_HUMAN_STEP,
                 TYPE_SPLIT_STEP,
                 RETIRED_LANGUAGES_STEP,
+                LSP_HOLDS_STEP,
                 SCHEMA_VERSION,
             ],
-            [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 45],
+            [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 46],
             "a shipped step number never moves; a new step appends"
         );
     }

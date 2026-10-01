@@ -854,6 +854,118 @@ async fn a_missing_server_names_it_says_to_install_and_run_again_on_every_host()
     assert_nothing_written(&w, "github.com/hylla-io/server-fe", "fe").await;
 }
 
+/// A server row that says nothing about how its readiness is known refuses on
+/// every host, naming the server and both things that could be declared, and
+/// writes nothing: such a server's answers cannot be told from ones given
+/// before it had loaded.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_declaring_no_readiness_refuses_on_every_host() {
+    let w = world(&[]).await;
+    hylla_test_support::fixtures::write_rust_crate(
+        w.repo.as_std_path(),
+        "pub fn f() -> u32 {\n    1\n}\n",
+    );
+    settings(&w.data_dir)
+        .await
+        .lsp_set(&LspServer {
+            language: "rust".to_owned(),
+            command: "sleep".to_owned(),
+            args: vec!["3600".to_owned()],
+            root_markers: None,
+            install_hint: None,
+        })
+        .await
+        .expect("declare a rust server with no readiness");
+    let named = |host: &str, text: &str| {
+        for part in [
+            "`rust` server `sleep`",
+            "declares no way to know it has loaded",
+            "--ready-signal",
+            "--holds-requests-until-loaded",
+        ] {
+            assert!(text.contains(part), "{host}: {part:?} unnamed in {text}");
+        }
+    };
+
+    let (ok, _, stderr) = cli(&w, &Call::code("github.com/hylla-io/unready-cli"));
+    assert!(!ok, "cli ingested with a server declaring no readiness");
+    named("cli", &stderr);
+    assert_nothing_written(&w, "github.com/hylla-io/unready-cli", "cli").await;
+
+    let response = mcp(&w, &Call::code("github.com/hylla-io/unready-mcp"));
+    named("mcp", &mcp_refusal(&response));
+    assert_nothing_written(&w, "github.com/hylla-io/unready-mcp", "mcp").await;
+
+    let error = fe(&w, &Call::code("github.com/hylla-io/unready-fe"))
+        .await
+        .expect_err("fe ingested with a server declaring no readiness");
+    assert!(
+        matches!(error, FeError::LanguageServerReadinessUndeclared(_)),
+        "{error:?}"
+    );
+    named("fe", &error.to_string());
+    assert_nothing_written(&w, "github.com/hylla-io/unready-fe", "fe").await;
+}
+
+/// A project the shipped rust-analyzer cannot load — a dependency that is not
+/// there — refuses on every host as the caller's to fix, with rust-analyzer's
+/// own message, the artifact and branch, and the stderr that names the
+/// manifest; nothing is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_its_server_cannot_load_refuses_on_every_host() {
+    let w = world(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [lib]\npath = \"lib.rs\"\n\n[workspace]\n\n\
+             [dependencies]\nabsent = { path = \"does-not-exist\" }\n",
+        ),
+        (
+            "lib.rs",
+            "pub fn f() -> u32 {\n    g()\n}\n\npub fn g() -> u32 {\n    1\n}\n",
+        ),
+    ])
+    .await;
+    let named = |host: &str, artifact: &str, text: &str| {
+        for part in [
+            "`rust` language server `rust-analyzer` did not load",
+            artifact,
+            "@main",
+            "through `experimental/serverStatus`:\n- Failed to load workspaces.",
+            "does-not-exist",
+        ] {
+            assert!(text.contains(part), "{host}: {part:?} unnamed in {text}");
+        }
+    };
+
+    let (ok, _, stderr) = cli(&w, &Call::code("github.com/hylla-io/unloadable-cli"));
+    assert!(!ok, "cli ingested a project its server could not load");
+    named("cli", "github.com/hylla-io/unloadable-cli", &stderr);
+    assert_nothing_written(&w, "github.com/hylla-io/unloadable-cli", "cli").await;
+
+    let response = mcp(&w, &Call::code("github.com/hylla-io/unloadable-mcp"));
+    named(
+        "mcp",
+        "github.com/hylla-io/unloadable-mcp",
+        &mcp_refusal(&response),
+    );
+    assert_nothing_written(&w, "github.com/hylla-io/unloadable-mcp", "mcp").await;
+
+    let error = fe(&w, &Call::code("github.com/hylla-io/unloadable-fe"))
+        .await
+        .expect_err("fe ingested a project its server could not load");
+    assert!(
+        matches!(error, FeError::LanguageServerNotLoaded(_)),
+        "{error:?}"
+    );
+    named(
+        "fe",
+        "github.com/hylla-io/unloadable-fe",
+        &error.to_string(),
+    );
+    assert_nothing_written(&w, "github.com/hylla-io/unloadable-fe", "fe").await;
+}
+
 /// A prompt set that serves only `ebook`, named on a `code` ingest, refuses on
 /// every host naming the set, the type and what the set does serve.
 #[tokio::test(flavor = "multi_thread")]

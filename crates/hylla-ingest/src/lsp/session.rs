@@ -42,6 +42,23 @@ pub enum LanguageServerSessionError {
         /// Parser language name.
         language: String,
     },
+    /// A server's declaration says nothing about how its readiness is known,
+    /// so no answer of its could be told from one given before it had loaded.
+    #[error(
+        "ingest refused: `{language}` server `{command}` declares no way to know it has loaded \
+         the project. Nothing was asked of it and nothing was written.\n\
+         Declare one of these with `hylla lsp add {language}`:\n\
+         - The notification the server sends when its load ends: `--ready-signal \
+         '{{\"method\": …, \"when\": …}}'`\n\
+         - That it sends none and holds each request until it can answer: \
+         `--holds-requests-until-loaded`"
+    )]
+    ReadinessUndeclared {
+        /// Parser language name.
+        language: String,
+        /// Executable as declared.
+        command: String,
+    },
     /// A server session is needed and no workspace root is declared, so there
     /// is nowhere to root the servers but the caller's checkout — which they
     /// would write into.
@@ -188,8 +205,24 @@ pub(crate) struct SessionOutput<T> {
     pub(crate) language: String,
     /// Executable as declared.
     pub(crate) command: String,
+    /// Launch arguments as declared.
+    pub(crate) args: Vec<String>,
+    /// The declared way the server's readiness is known.
+    pub(crate) readiness: String,
     /// The work's result.
     pub(crate) output: T,
+}
+
+impl<T> SessionOutput<T> {
+    /// The server this output came from, as a not-loaded refusal names it.
+    pub(crate) fn asked(&self) -> crate::lsp::ready::Asked<'_> {
+        crate::lsp::ready::Asked {
+            language: &self.language,
+            command: &self.command,
+            args: &self.args,
+            readiness: &self.readiness,
+        }
+    }
 }
 
 struct Session {
@@ -374,6 +407,8 @@ impl LspSessions {
             outputs.push(SessionOutput {
                 language: session.language.clone(),
                 command: session.server.command.clone(),
+                args: session.server.args.clone(),
+                readiness: session.server.readiness(),
                 output,
             });
             self.sessions.push(session);

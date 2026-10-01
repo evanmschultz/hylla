@@ -146,6 +146,8 @@ impl IntoResponse for FeError {
             FeError::MissingEmbeddingDeclaration { .. }
             | FeError::UnresolvableContentEmbedding(_)
             | FeError::LanguageServerMissing(_)
+            | FeError::LanguageServerNotLoaded(_)
+            | FeError::LanguageServerReadinessUndeclared(_)
             | FeError::Unparseable(_)
             | FeError::UnsupportedLanguage(_)
             | FeError::TypeDoesNotCover(_)
@@ -399,14 +401,6 @@ fn ingest_summary(report: hylla_ingest::IngestReport) -> IngestSummary {
             .map(|u| crate::dto::UnservedLanguage {
                 language: u.language,
                 files: u.files,
-            })
-            .collect(),
-        servers_without_ready_signal: report
-            .servers_without_ready_signal
-            .into_iter()
-            .map(|s| crate::dto::ServerWithoutReadySignal {
-                language: s.language,
-                command: s.command,
             })
             .collect(),
         ignore_patterns: report.ignore_patterns,
@@ -843,8 +837,10 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> hylla_ingest::Se
         experimental_capabilities,
         ready_signals,
         ready_failures,
+        holds_requests_until_loaded,
     } = declared;
     hylla_ingest::ServerCandidate {
+        holds_requests_until_loaded: *holds_requests_until_loaded,
         command: command.clone(),
         args: args.clone(),
         install_hint: install_hint.clone(),
@@ -5855,7 +5851,6 @@ mod tests {
                 "windows_closed",
                 "embedded",
                 "unserved_languages",
-                "servers_without_ready_signal",
                 "ignore_patterns",
                 "files_ignored_by_call",
                 "not_read",
@@ -5880,25 +5875,5 @@ mod tests {
         let v = serde_json::to_value(ingest_summary(report)).expect("to_value");
         assert_eq!(v["unserved_languages"][0]["language"], "ruby");
         assert_eq!(v["unserved_languages"][0]["files"], 2);
-    }
-
-    /// A server queried without a ready signal reaches the FE wire by language
-    /// and command. A projection that drops it leaves the viewer showing a
-    /// graph whose missing edges nothing explains.
-    #[test]
-    fn ingest_summary_names_every_server_without_a_ready_signal() {
-        let report = hylla_ingest::IngestReport {
-            files_walked: 1,
-            servers_without_ready_signal: vec![hylla_ingest::ServerWithoutReadySignal {
-                language: "python".to_owned(),
-                command: "pyright-langserver".to_owned(),
-            }],
-            ..Default::default()
-        };
-        let v = serde_json::to_value(ingest_summary(report)).expect("to_value");
-        assert_eq!(
-            v["servers_without_ready_signal"],
-            serde_json::json!([{"language": "python", "command": "pyright-langserver"}])
-        );
     }
 }

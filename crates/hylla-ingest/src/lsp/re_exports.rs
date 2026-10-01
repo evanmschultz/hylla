@@ -42,7 +42,11 @@ pub enum ReExportError {
     /// The declarations answers resolve onto could not be gathered.
     #[error(transparent)]
     Symbols(#[from] SymbolError),
-    /// A server refused or failed a readiness probe or definition query.
+    /// A server never loaded the project: it reported a failed load, or never
+    /// became ready.
+    #[error(transparent)]
+    NotLoaded(Box<crate::lsp::ready::ServerNotLoaded>),
+    /// A loaded server refused or failed a definition query.
     #[error("`{language}` server `{command}`: {cause}")]
     Query {
         /// Parser language name.
@@ -254,6 +258,12 @@ pub async fn build(
     let mut pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
     let mut external: BTreeMap<String, usize> = BTreeMap::new();
     for answer in answers {
+        if let Err(failed) = &answer.output
+            && let Some(not_loaded) =
+                crate::lsp::ready::not_loaded(artifact, root, &answer.asked(), failed)
+        {
+            return Err(ReExportError::NotLoaded(not_loaded));
+        }
         let answered = answer.output.map_err(|e| ReExportError::Query {
             language: answer.language.clone(),
             command: answer.command.clone(),

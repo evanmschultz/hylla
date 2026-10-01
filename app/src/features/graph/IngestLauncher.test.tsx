@@ -275,53 +275,6 @@ describe("IngestLauncher", () => {
     expect(read.textContent).toContain("As dependency data: Cargo.lock");
   });
 
-  it("names each server queried without a ready signal, and what that means", async () => {
-    const ingestStart = vi.fn(async () => ({
-      nodes_written: 4,
-      not_read: { groups: [] },
-      servers_without_ready_signal: [
-        { language: "python", command: "pyright-langserver" },
-        { language: "typescript", command: "tsc" },
-      ],
-    }));
-    const { client } = clientWith(ingestStart as never);
-    await renderLauncher(client);
-    await choose("ingest-type", "code");
-    await ingest("/work/mixed");
-
-    const warning = await screen.findByTestId("ingest-no-ready-signal");
-    expect(warning.getAttribute("role")).toBe("alert");
-    expect(warning.getAttribute("data-tone")).toBe("warning");
-    expect(within(warning).getByText("Edges may be missing")).toBeTruthy();
-    expect(
-      within(warning)
-        .getAllByRole("listitem")
-        .slice(0, 2)
-        .map((li) => li.textContent),
-    ).toEqual(["python (pyright-langserver)", "typescript (tsc)"]);
-    expect(warning.querySelector("details")?.hasAttribute("open")).toBe(false);
-    expect(warning.textContent).toContain(
-      "hylla lsp add <language> --ready-signal",
-    );
-    expect(screen.getByTestId("ingest-status").textContent).toContain(
-      "Ingested 4 nodes",
-    );
-  });
-
-  it("shows no ready-signal warning when every server declared one", async () => {
-    const ingestStart = vi.fn(async () => ({
-      nodes_written: 4,
-      not_read: { groups: [] },
-      servers_without_ready_signal: [],
-    }));
-    const { client } = clientWith(ingestStart as never);
-    await renderLauncher(client);
-    await choose("ingest-type", "code");
-    await ingest("/work/rust");
-    await screen.findByTestId("ingest-status");
-    expect(screen.queryByTestId("ingest-no-ready-signal")).toBeNull();
-  });
-
   it("shows no not-read heading when every left-out file is read another way", async () => {
     const ingestStart = vi.fn(async () => ({
       nodes_written: 1,

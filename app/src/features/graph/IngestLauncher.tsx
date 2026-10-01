@@ -11,7 +11,6 @@ import {
   type NotReadGroup,
   type NotReadReason,
   type PromptSetChoice,
-  type ServerWithoutReadySignal,
   type WireErrorBody,
 } from "@/lib/hylla";
 import * as React from "react";
@@ -260,9 +259,6 @@ export function IngestLauncher({
   const [error, setError] = React.useState<string | null>(null);
   const [status, setStatus] = React.useState<string | null>(null);
   const [notRead, setNotRead] = React.useState<NotRead | null>(null);
-  const [unsignalled, setUnsignalled] = React.useState<
-    ServerWithoutReadySignal[]
-  >([]);
   const [busy, setBusy] = React.useState(false);
   const [startedAt, setStartedAt] = React.useState(0);
   const [now, setNow] = React.useState(0);
@@ -325,7 +321,6 @@ export function IngestLauncher({
       setError(null);
       setStatus(null);
       setNotRead(null);
-      setUnsignalled([]);
       setGaveUpAfter(null);
       const patterns = ignore
         .split("\n")
@@ -349,7 +344,6 @@ export function IngestLauncher({
         );
         setStatus(`Ingested ${summary.nodes_written} nodes from ${path}.`);
         setNotRead(summary.not_read);
-        setUnsignalled(summary.servers_without_ready_signal ?? []);
       } catch (err) {
         if (err instanceof HyllaClientError && err.timeoutMs !== undefined) {
           setGaveUpAfter(err.timeoutMs);
@@ -571,33 +565,6 @@ export function IngestLauncher({
             </>
           )}
         </div>
-      )}
-      {unsignalled.length > 0 && (
-        <Alert data-tone="warning" data-testid="ingest-no-ready-signal">
-          <AlertTitle>Edges may be missing</AlertTitle>
-          <AlertDescription>
-            <p>No ready signal declared for:</p>
-            <ul className="list-disc pl-4">
-              {unsignalled.map((s) => (
-                <li key={s.language}>
-                  {s.language} (<code className="font-mono">{s.command}</code>)
-                </li>
-              ))}
-            </ul>
-            <details className="mt-1">
-              <summary className="cursor-pointer">What this means</summary>
-              <ul className="mt-1 list-disc pl-4">
-                <li>A server that is still loading answers empty.</li>
-                <li>Its calls and other cross-file edges are then missing.</li>
-                <li>A ready signal makes the ingest wait for the server.</li>
-              </ul>
-              <p className="mt-1">To declare one:</p>
-              <code className="block break-words font-mono">
-                hylla lsp add &lt;language&gt; --ready-signal
-              </code>
-            </details>
-          </AlertDescription>
-        </Alert>
       )}
       {refusal && (
         <Alert

@@ -293,8 +293,10 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> ServerCandidate 
         experimental_capabilities,
         ready_signals,
         ready_failures,
+        holds_requests_until_loaded,
     } = declared;
     ServerCandidate {
+        holds_requests_until_loaded: *holds_requests_until_loaded,
         command: command.clone(),
         args: args.clone(),
         install_hint: install_hint.clone(),
@@ -463,6 +465,21 @@ impl From<IngestToolError> for rmcp::ErrorData {
                 message,
                 Some(language_server_missing_data(missing)),
             );
+        }
+        // A server that never loaded the project, or whose row cannot say when
+        // it has, is fixed in the caller's project or declaration, and the
+        // message carries the server's own words; `internal_error` would hide
+        // them behind a fault that is not this server's.
+        if let IngestToolError::Ingest(inner) = &err
+            && (inner.server_not_loaded().is_some()
+                || matches!(
+                    inner.as_ref(),
+                    IngestError::LanguageServerSession(
+                        hylla_ingest::LanguageServerSessionError::ReadinessUndeclared { .. }
+                    )
+                ))
+        {
+            return rmcp::ErrorData::invalid_params(message, None);
         }
         // Fixed by the caller's ignore list or a different declaration; the
         // full file lists ride as data, the message stays short.
@@ -1227,28 +1244,6 @@ impl From<hylla_ingest::UnservedLanguage> for UnservedLanguageDto {
     }
 }
 
-/// One language server this ingest queried whose declaration names no ready
-/// signal, wire-shaped — mirrors [`hylla_ingest::ServerWithoutReadySignal`].
-///
-/// A server that answered while still loading answered empty, and an agent
-/// reading the graph cannot tell that from code that calls nothing.
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct ServerWithoutReadySignalDto {
-    /// Parser language name, lowercase.
-    pub language: String,
-    /// Server executable, as declared.
-    pub command: String,
-}
-
-impl From<hylla_ingest::ServerWithoutReadySignal> for ServerWithoutReadySignalDto {
-    fn from(s: hylla_ingest::ServerWithoutReadySignal) -> Self {
-        Self {
-            language: s.language,
-            command: s.command,
-        }
-    }
-}
-
 /// One served language whose `implements` edges were never asked for. Zero such
 /// edges reads the same as "nothing implements anything", so an agent is told
 /// which languages it cannot read that way.
@@ -1479,14 +1474,6 @@ pub struct IngestOutput {
     /// by declaration is absent: it lost nothing, and naming it would bury the
     /// language that did.
     pub unserved_languages: Vec<UnservedLanguageDto>,
-    /// Language servers this ingest queried that declare NO ready signal. If
-    /// one answered while it was still loading, `calls` and other cross-file
-    /// edges of its language are missing, and nothing in the graph shows it.
-    /// Empty means every queried server declared a signal and was waited for.
-    pub servers_without_ready_signal: Vec<ServerWithoutReadySignalDto>,
-    /// What `servers_without_ready_signal` means and how to declare a signal;
-    /// `None` when that list is empty.
-    pub ready_signal_warning: Option<String>,
     /// Served languages whose `implements` edges were never asked for, and why.
     /// Empty means every served language was asked.
     pub implements_gaps: Vec<ImplementsGapDto>,
@@ -1565,13 +1552,6 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
                 .unserved_languages
                 .into_iter()
                 .map(UnservedLanguageDto::from)
-                .collect(),
-            ready_signal_warning: (!r.servers_without_ready_signal.is_empty())
-                .then(|| hylla_ingest::NO_READY_SIGNAL_WARNING.to_owned()),
-            servers_without_ready_signal: r
-                .servers_without_ready_signal
-                .into_iter()
-                .map(ServerWithoutReadySignalDto::from)
                 .collect(),
             implements_gaps: r
                 .implements_gaps
@@ -2893,35 +2873,6 @@ mod tests {
         assert_eq!(json["unserved_languages"][0]["files"], 3);
         assert_eq!(json["unserved_languages"][1]["language"], "zig");
         assert_eq!(json["unserved_languages"][1]["files"], 1);
-    }
-
-    /// An agent reads only this wire, so a server queried without a ready
-    /// signal is named HERE with what that means; an ingest with none says
-    /// neither.
-    #[test]
-    fn ingest_output_names_every_server_without_a_ready_signal_on_the_wire() {
-        let report = hylla_ingest::IngestReport {
-            files_walked: 1,
-            files_ingested: 1,
-            servers_without_ready_signal: vec![hylla_ingest::ServerWithoutReadySignal {
-                language: "python".to_owned(),
-                command: "pyright-langserver".to_owned(),
-            }],
-            ..Default::default()
-        };
-        let json = serde_json::to_value(IngestOutput::from(report)).expect("serialize");
-        assert_eq!(
-            json["servers_without_ready_signal"],
-            serde_json::json!([{"language": "python", "command": "pyright-langserver"}])
-        );
-        assert_eq!(
-            json["ready_signal_warning"],
-            hylla_ingest::NO_READY_SIGNAL_WARNING
-        );
-        let quiet = serde_json::to_value(IngestOutput::from(hylla_ingest::IngestReport::default()))
-            .expect("serialize");
-        assert_eq!(quiet["servers_without_ready_signal"], serde_json::json!([]));
-        assert_eq!(quiet["ready_signal_warning"], serde_json::Value::Null);
     }
 
     /// Go's missing `implements` edges are named on the wire an agent reads,

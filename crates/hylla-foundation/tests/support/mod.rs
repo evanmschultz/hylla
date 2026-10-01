@@ -25,7 +25,7 @@ use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, Edge, EdgeFamily, EdgeQuery, Enrichment, EnrichmentStatus,
     Node, NodeId, NodeQuery, Scope, Snapshot, SnapshotPredicate,
 };
-use hylla_settings::LspServer;
+use hylla_settings::{LspCandidate, LspDeclaration, LspServer};
 use hylla_storage::{CasExpectation, Storage, StorageError};
 use hylla_storage_libsql::LibsqlStorage;
 use tempfile::TempDir;
@@ -417,20 +417,26 @@ impl Foundation {
             .unwrap_or_else(|e| panic!("precondition: fixture ingest failed: {e:#}"))
     }
 
-    /// Declares `language`'s server in this world's settings.db.
+    /// Declares `language`'s server in this world's settings.db, as one that
+    /// holds requests until loaded: a row declaring no readiness is refused
+    /// before the server starts, so a test about what the server then does
+    /// would never reach it.
     pub async fn declare_server(&self, language: &str, command: &str, args: &[&str]) {
         let db = common::open_settings_db(Some(&self.config))
             .await
             .expect("setup: open settings.db");
-        db.lsp_set(&LspServer {
-            language: language.to_owned(),
-            command: command.to_owned(),
-            args: args.iter().map(|a| (*a).to_owned()).collect(),
-            root_markers: None,
-            install_hint: None,
-        })
-        .await
-        .expect("setup: declare language server");
+        let declaration = LspDeclaration::new(
+            language,
+            vec![LspCandidate {
+                holds_requests_until_loaded: true,
+                ..LspCandidate::new(command, args.iter().map(|a| (*a).to_owned()).collect())
+            }],
+            None,
+        )
+        .expect("setup: a valid server declaration");
+        db.lsp_declare(&declaration)
+            .await
+            .expect("setup: declare language server");
     }
 
     pub async fn declared_servers(&self) -> Vec<LspServer> {

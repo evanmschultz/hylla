@@ -11,8 +11,8 @@ use thiserror::Error;
 
 use crate::report::{
     ContentSplitReport, DeclaredBodyGap, EmbeddingReceiptSeed, EmbeddingRuleProvenance,
-    EmbeddingRunReportError, ImplementsGap, IngestReport, ReExportGap, ServerWithoutReadySignal,
-    SkippedFile, UnservedLanguage,
+    EmbeddingRunReportError, ImplementsGap, IngestReport, ReExportGap, SkippedFile,
+    UnservedLanguage,
 };
 use crate::skiplist::SkipListReport;
 use crate::surfaces::lockfile::LockfileDependencyReport;
@@ -34,9 +34,6 @@ pub(crate) struct ReceiptSeed {
     /// the binary that wrote it reported.
     #[serde(default)]
     pub(crate) unserved_languages: Vec<UnservedLanguage>,
-    /// Defaulted for the same reason as `unserved_languages`.
-    #[serde(default)]
-    pub(crate) servers_without_ready_signal: Vec<ServerWithoutReadySignal>,
     /// Defaulted for the same reason as `unserved_languages`.
     #[serde(default)]
     pub(crate) implements_gaps: Vec<ImplementsGap>,
@@ -134,7 +131,6 @@ pub(crate) fn assemble_report(
         windows_closed: applied.windows_closed,
         reconcile: seed.reconcile,
         unserved_languages: seed.unserved_languages,
-        servers_without_ready_signal: seed.servers_without_ready_signal,
         implements_gaps: seed.implements_gaps,
         declared_body_gaps: seed.declared_body_gaps,
         re_export_gaps: seed.re_export_gaps,
@@ -229,7 +225,6 @@ mod tests {
             seed.unserved_languages.is_empty(),
             "the binary that wrote it reported none: {seed:?}"
         );
-        assert!(seed.servers_without_ready_signal.is_empty(), "{seed:?}");
         assert!(seed.implements_gaps.is_empty(), "{seed:?}");
         assert!(seed.declared_body_gaps.is_empty(), "{seed:?}");
         assert!(seed.re_export_gaps.is_empty(), "{seed:?}");
@@ -254,23 +249,23 @@ mod tests {
         assert_eq!(report.implements_gaps, [gap]);
     }
 
-    /// A resumed ingest names the same server without a ready signal the
-    /// interrupted one queried: the resume asks no server, so the seed is the
-    /// only place that fact survives the crash.
+    /// A receipt written by the release that still named servers without a
+    /// ready signal decodes: it holds an interrupted run's only record, and
+    /// the retired member is dropped rather than refusing the resume.
     #[test]
-    fn a_server_without_a_ready_signal_survives_the_checkpoint_into_the_report() {
-        let server = ServerWithoutReadySignal {
-            language: "python".into(),
-            command: "pyright-langserver".into(),
-        };
-        let seed = ReceiptSeed {
-            servers_without_ready_signal: vec![server.clone()],
-            ..seed_carrying(0)
-        };
-        let decoded = decode_seed(&encode_seed(&seed).expect("encode")).expect("decode");
-        let report =
-            assemble_report(decoded, ApplyReport::default(), applied(0)).expect("assemble");
-        assert_eq!(report.servers_without_ready_signal, [server]);
+    fn a_receipt_carrying_the_retired_ready_signal_member_still_decodes() {
+        let seed = seed_carrying(0);
+        let mut wire: serde_json::Value =
+            serde_json::from_slice(&encode_seed(&seed).expect("encode")).expect("json");
+        let payload = wire["payload"]
+            .as_object_mut()
+            .expect("the envelope holds the seed object");
+        payload.insert(
+            "servers_without_ready_signal".into(),
+            serde_json::json!([{"language": "python", "command": "pyright-langserver"}]),
+        );
+        let decoded = decode_seed(&serde_json::to_vec(&wire).expect("bytes")).expect("decode");
+        assert_eq!(decoded, seed);
     }
 
     /// A resumed ingest names the same body-less declaration the interrupted
@@ -321,7 +316,6 @@ mod tests {
             blobs_stored: 0,
             reconcile: ReconcileReport::default(),
             unserved_languages: Vec::new(),
-            servers_without_ready_signal: Vec::new(),
             implements_gaps: Vec::new(),
             declared_body_gaps: Vec::new(),
             re_export_gaps: Vec::new(),

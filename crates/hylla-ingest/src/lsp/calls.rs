@@ -23,6 +23,7 @@ use hylla_model::{
 use thiserror::Error;
 
 use crate::embedding::EmbeddingUnits;
+use crate::lsp::ready::{self, ServerNotLoaded};
 use crate::lsp::session::LspSessions;
 use crate::lsp::symbols::{self, ContainmentDepth, Plan, SymbolError};
 use crate::source::SourceTree;
@@ -49,7 +50,7 @@ pub struct ServerTimedOut {
     pub command: String,
     /// Root-relative file the unanswered request was about.
     pub path: Utf8PathBuf,
-    /// What was asked: the readiness probe or the request method.
+    /// What was asked: the request method.
     pub request: String,
     /// The declared session bound that expired, by its settings name.
     pub bound: &'static str,
@@ -74,7 +75,11 @@ pub enum CallEdgeError {
         /// Parser language name.
         language: String,
     },
-    /// A server did not answer within a declared time bound.
+    /// A server never loaded the project: it reported a failed load, or never
+    /// became ready.
+    #[error(transparent)]
+    NotLoaded(Box<ServerNotLoaded>),
+    /// A loaded server did not answer a request within a declared time bound.
     ///
     /// Its own variant because the remedy differs from every other refusal: the
     /// ingested code is not at fault, and waiting longer or on a quieter
@@ -83,8 +88,8 @@ pub enum CallEdgeError {
     /// that calls nothing.
     #[error(transparent)]
     TimedOut(Box<ServerTimedOut>),
-    /// A server refused or failed a readiness probe or call-hierarchy query
-    /// for a reason other than time.
+    /// A server refused or failed a call-hierarchy query for a reason other
+    /// than time.
     #[error("`{language}` server `{command}`: {cause}")]
     Query {
         /// Parser language name.
@@ -229,6 +234,12 @@ pub async fn build(
             .insert(callee.external(root));
     };
     for answer in answers {
+        if let Err(failed) = &answer.output
+            && let Some(not_loaded) =
+                ready::not_loaded(artifact, root, &answer.asked(), &failed.source)
+        {
+            return Err(CallEdgeError::NotLoaded(not_loaded));
+        }
         let callees = answer
             .output
             .map_err(|failed| refusal(&answer.language, &answer.command, failed))?;
@@ -302,14 +313,11 @@ fn about(path: &Utf8Path) -> impl Fn(LspError) -> Failed + '_ {
     }
 }
 
-/// The typed refusal for one server's failure: an expired declared bound is
-/// told apart from every other cause, because only it is cured by time.
+/// The typed refusal for a loaded server's failure: an expired declared bound
+/// is told apart from every other cause, because only it is cured by time.
 fn refusal(language: &str, command: &str, failed: Failed) -> CallEdgeError {
     let cause = failed.source.to_string();
     let expired = match *failed.source {
-        LspError::ReadyDeadline { after, .. } => {
-            Some(("the readiness probe".to_owned(), "ready_deadline_ms", after))
-        }
         // A single unanswered call is retried by bage and only ever surfaces
         // as this deadline.
         LspError::QueryDeadline { method, after, .. } => {

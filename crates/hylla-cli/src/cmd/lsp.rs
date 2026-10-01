@@ -83,6 +83,11 @@ pub enum LspAction {
         /// more. Readiness fails at once while the latest one matches.
         #[arg(long = "ready-failure")]
         ready_failures: Vec<String>,
+        /// Declares that this server sends nothing when its load ends and
+        /// holds each request about an open file until it can answer. A
+        /// server with neither this nor a `--ready-signal` refuses ingest.
+        #[arg(long = "holds-requests-until-loaded")]
+        holds_requests_until_loaded: bool,
     },
     /// Removes the registration for a language.
     Remove {
@@ -121,6 +126,8 @@ pub struct LspEntry {
     pub ready_signals: Vec<LspReadySignal>,
     /// Declared "failed" status notifications.
     pub ready_failures: Vec<LspReadyFailure>,
+    /// Whether the server is declared to hold requests until it has loaded.
+    pub holds_requests_until_loaded: bool,
 }
 
 /// `hylla lsp`'s typed result, tagged by `action` so `--json` self-describes.
@@ -196,6 +203,7 @@ async fn dispatch(db: &SettingsDb, action: LspAction) -> anyhow::Result<LspRepor
             experimental_capabilities,
             ready_signals,
             ready_failures,
+            holds_requests_until_loaded,
         } => {
             // Parsed before any write, so a typo in a blob refuses the whole
             // registration instead of persisting half of it.
@@ -235,6 +243,7 @@ async fn dispatch(db: &SettingsDb, action: LspAction) -> anyhow::Result<LspRepor
                     experimental_capabilities,
                     ready_signals,
                     ready_failures,
+                    holds_requests_until_loaded,
                     ..LspCandidate::new(command, args)
                 }],
                 Some(root_markers),
@@ -287,6 +296,7 @@ fn to_entry(decl: &LspDeclaration) -> LspEntry {
         experimental_capabilities: primary.experimental_capabilities.clone(),
         ready_signals: primary.ready_signals.clone(),
         ready_failures: primary.ready_failures.clone(),
+        holds_requests_until_loaded: primary.holds_requests_until_loaded,
     }
 }
 
@@ -316,6 +326,7 @@ mod tests {
                 experimental_capabilities: None,
                 ready_signals: vec![],
                 ready_failures: vec![],
+                holds_requests_until_loaded: false,
             },
         )
         .await
@@ -464,6 +475,7 @@ mod tests {
                 experimental_capabilities: None,
                 ready_signals: vec![],
                 ready_failures: vec![],
+                holds_requests_until_loaded: false,
             },
         )
         .await
@@ -480,6 +492,44 @@ mod tests {
         let primary = &primary.candidates()[0];
         assert_eq!(primary.initialization_options, Some(declared));
         assert!(!primary.send_process_id);
+    }
+
+    /// A server that announces no end of load is declared as holding requests
+    /// through the real command tree, and the declaration lands in the store;
+    /// without the flag the row declares no readiness at all.
+    #[tokio::test]
+    async fn holding_requests_is_declared_through_the_operator_door() {
+        let parse = |extra: &[&str]| {
+            let mut argv = vec![
+                "hylla",
+                "lsp",
+                "add",
+                "typescript",
+                "--command",
+                "tsc",
+                "--arg=--lsp",
+                "--root-marker",
+            ];
+            argv.extend_from_slice(extra);
+            match Cli::parse_from(argv).command {
+                Commands::Lsp(LspArgs { action }) => action,
+                other => panic!("expected Lsp, got {other:?}"),
+            }
+        };
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let LspReport::Registered(entry) = dispatch(&db, parse(&["--holds-requests-until-loaded"]))
+            .await
+            .expect("add")
+        else {
+            panic!("expected Registered");
+        };
+        assert!(entry.holds_requests_until_loaded);
+        let stored = db.lsp_declaration("typescript").await.expect("stored");
+        assert!(stored.candidates()[0].holds_requests_until_loaded);
+
+        dispatch(&db, parse(&[])).await.expect("add");
+        let stored = db.lsp_declaration("typescript").await.expect("stored");
+        assert!(!stored.candidates()[0].holds_requests_until_loaded);
     }
 
     /// Status notifications are declarable for any server through the real
@@ -569,6 +619,7 @@ mod tests {
                 experimental_capabilities: None,
                 ready_signals: vec![],
                 ready_failures: vec![],
+                holds_requests_until_loaded: false,
             },
         )
         .await
@@ -601,6 +652,7 @@ mod tests {
                 experimental_capabilities: None,
                 ready_signals: vec![],
                 ready_failures: vec![],
+                holds_requests_until_loaded: false,
             },
         )
         .await
@@ -629,6 +681,7 @@ mod tests {
                 experimental_capabilities: None,
                 ready_signals: vec![],
                 ready_failures: vec![],
+                holds_requests_until_loaded: false,
             },
         )
         .await
@@ -667,8 +720,10 @@ mod tests {
                         experimental_capabilities,
                         ready_signals,
                         ready_failures,
+                        holds_requests_until_loaded,
                     },
             }) => {
+                assert!(!holds_requests_until_loaded, "omitted, so not declared");
                 assert_eq!(install_hint, None);
                 assert_eq!(experimental_capabilities, None);
                 assert!(ready_signals.is_empty() && ready_failures.is_empty());

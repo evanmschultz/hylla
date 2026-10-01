@@ -379,12 +379,6 @@ export interface IngestSummary {
    * language was served.
    */
   unserved_languages: UnservedLanguage[];
-  /**
-   * Language servers this ingest queried that declare no ready signal. If one
-   * answered while still loading, edges of its language are missing. Empty
-   * when every queried server declared one.
-   */
-  servers_without_ready_signal: ServerWithoutReadySignal[];
   /** The ignore patterns this call declared. */
   ignore_patterns: string[];
   /** Files those patterns left out; not counted in `files_walked`. */
@@ -439,12 +433,6 @@ export interface SkipListReport {
 export interface UnservedLanguage {
   language: string;
   files: number;
-}
-
-/** One queried server with no ready signal — `hylla_fe_api::ServerWithoutReadySignal`. */
-export interface ServerWithoutReadySignal {
-  language: string;
-  command: string;
 }
 
 /** Bottom-up summary coverage for one artifact — `hylla_fe_api::EnrichmentCoverage`. */

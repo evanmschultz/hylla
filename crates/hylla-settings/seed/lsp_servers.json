@@ -40,7 +40,19 @@
       {
         "command": "tsc",
         "args": ["--lsp", "--stdio"],
-        "install_hint": "npm install -g typescript@7"
+        "install_hint": "npm install -g typescript@7",
+        "holds_requests_until_loaded": true
+      }
+    ],
+    "previously_shipped": [
+      {
+        "candidates": [
+          {
+            "command": "tsc",
+            "args": ["--lsp", "--stdio"],
+            "install_hint": "npm install -g typescript@7"
+          }
+        ]
       }
     ]
   },
@@ -50,12 +62,14 @@
       {
         "command": "basedpyright-langserver",
         "args": ["--stdio"],
-        "install_hint": "uv tool install basedpyright"
+        "install_hint": "uv tool install basedpyright",
+        "holds_requests_until_loaded": true
       },
       {
         "command": "pyright-langserver",
         "args": ["--stdio"],
-        "install_hint": "npm install -g pyright"
+        "install_hint": "npm install -g pyright",
+        "holds_requests_until_loaded": true
       }
     ]
   },
@@ -108,7 +122,19 @@
       {
         "command": "tsc",
         "args": ["--lsp", "--stdio"],
-        "install_hint": "npm install -g typescript@7"
+        "install_hint": "npm install -g typescript@7",
+        "holds_requests_until_loaded": true
+      }
+    ],
+    "previously_shipped": [
+      {
+        "candidates": [
+          {
+            "command": "tsc",
+            "args": ["--lsp", "--stdio"],
+            "install_hint": "npm install -g typescript@7"
+          }
+        ]
       }
     ]
   },
@@ -118,7 +144,19 @@
       {
         "command": "tsc",
         "args": ["--lsp", "--stdio"],
-        "install_hint": "npm install -g typescript@7"
+        "install_hint": "npm install -g typescript@7",
+        "holds_requests_until_loaded": true
+      }
+    ],
+    "previously_shipped": [
+      {
+        "candidates": [
+          {
+            "command": "tsc",
+            "args": ["--lsp", "--stdio"],
+            "install_hint": "npm install -g typescript@7"
+          }
+        ]
       }
     ]
   }
