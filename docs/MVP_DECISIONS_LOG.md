@@ -15438,3 +15438,28 @@ and how it is undone; the wording of the explanation.
 
 Broken if: a PDF opens, or an ingest starts, from a source the user has not been asked about; a
 denied source is opened or ingested anyway; the prompt offers no explanation.
+
+## DL-421 · WHAT A CODE SUMMARY IS GIVEN, WHAT IT IGNORES, AND THE DOCSTRING-ACCURACY SCORE (dev-ruled 2026-09-30, board 4abd62fe)
+
+The developer states this was always the design and was built in his earlier Go version.
+
+1. EXTERNAL dependency, third-party and standard library alike: its docstring is given to the
+   summary agent as context for the code block that uses it.
+2. INTERNAL dependency: its SUMMARY is given as context, not its docstring.
+3. The summary prompt tells the agent to mostly ignore the docstring of the block it is
+   summarising, and for a container such as a class (language dependent) the docstrings of its
+   members, so the summary comes from the code.
+4. The agent returns a float from 0 to 1: its confidence that the block's own docstring is
+   accurate against the code. It is stored, and it is how documentation drift is found.
+5. The shipped concept prompt asks for CONCEPTS, never keywords, section titles or named entities.
+   Concept edges are weighted down afterwards through sweeps, use, experts and users.
+6. A summary-quality test (a hand-written sample whose expected content real summary agents must
+   produce) runs locally before a push. A second form that runs only when a change touches the
+   shipped default prompts is wanted before release; where it runs is undecided.
+
+Open: where the docstring-accuracy score is stored and whether a submit without it is refused;
+how external documentation is fetched per language.
+
+Broken if: a code block that calls an external or standard-library symbol is summarised without
+that symbol's documentation; an internal dependency contributes its docstring where it has a
+summary; a code summary is stored with no docstring-accuracy score where the block has a docstring.
