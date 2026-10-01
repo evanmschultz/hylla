@@ -345,6 +345,19 @@ fn seed_declarations() -> Result<Vec<ShippedLsp>, SettingsError> {
         .collect()
 }
 
+/// The shipped server declarations, one per language, straight from the seed.
+///
+/// For a caller that must run a server exactly as a fresh install declares it
+/// without opening a settings database: a hand-copied candidate drifts from
+/// the seed, and a server run without its declared ready signal answers empty
+/// while it is still loading.
+///
+/// # Errors
+/// [`SettingsError`] when the shipped seed does not parse or validate.
+pub fn shipped_lsp_declarations() -> Result<Vec<LspDeclaration>, SettingsError> {
+    Ok(seed_declarations()?.into_iter().map(|s| s.decl).collect())
+}
+
 /// The declared body the conffile hash covers: every candidate with every
 /// member, and the root markers — everything but the key and the timestamp.
 fn declared_json(decl: &LspDeclaration) -> serde_json::Value {
@@ -943,6 +956,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The database-free read is the seeded rows themselves, so a caller using
+    /// it runs each server as a fresh install declares it.
+    #[tokio::test]
+    async fn the_shipped_declarations_are_what_a_fresh_install_seeds() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_lsp_servers().await.expect("seed");
+        let seeded = db.lsp_declarations(None).await.expect("list").items;
+        let mut shipped = shipped_lsp_declarations().expect("shipped seed parses");
+        shipped.sort_by(|a, b| a.language().cmp(b.language()));
+        let mut seeded_sorted = seeded;
+        seeded_sorted.sort_by(|a, b| a.language().cmp(b.language()));
+        assert!(!shipped.is_empty());
+        assert_eq!(shipped, seeded_sorted);
     }
 
     /// A rust row an earlier release wrote — with or without root markers —

@@ -99,7 +99,8 @@ pub use lagom_assets::{
     shipped_lagom_policies, shipped_names,
 };
 pub use lsp::{
-    InvalidLspDeclaration, LspCandidate, LspDeclaration, LspReadyFailure, LspReadySignal, LspServer,
+    InvalidLspDeclaration, LspCandidate, LspDeclaration, LspReadyFailure, LspReadySignal,
+    LspServer, shipped_lsp_declarations,
 };
 pub use lsp_session::{
     LSP_SESSION_BOUNDS_KEY, LSP_SESSION_POOL_KEY, LspSessionBounds, LspSessionPoolPolicy,
