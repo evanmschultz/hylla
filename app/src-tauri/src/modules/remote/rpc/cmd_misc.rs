@@ -169,6 +169,9 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
     arm(table, app, "get_launch_dir", |app, _| async move {
         reply(crate::get_launch_dir(managed(&app)?))
     });
+    arm(table, app, "desktop_platform", |_, _| async move {
+        reply(crate::desktop_platform())
+    });
 
     arm(table, app, "history_suggest", |app, input| {
         blocking(move || {
@@ -361,10 +364,11 @@ mod tests {
 
     /// This group as the plan assigns it; the guard reads this list, never the
     /// arms, so a missing arm cannot hide by also being missing here.
-    const GROUP: [&str; 36] = [
+    const GROUP: [&str; 37] = [
         "workspace_authorize",
         "workspace_current_dir",
         "get_launch_dir",
+        "desktop_platform",
         "history_suggest",
         "history_commands",
         "history_record",
@@ -418,7 +422,7 @@ mod tests {
             .collect();
         assert_eq!(
             (admitted.len(), armless),
-            (28, Vec::<&str>::new()),
+            (29, Vec::<&str>::new()),
             "admitted: {admitted:?}"
         );
     }
@@ -615,6 +619,7 @@ mod tests {
                 workspace::workspace_authorize,
                 workspace::workspace_current_dir,
                 crate::get_launch_dir,
+                crate::desktop_platform,
                 history::history_suggest,
                 history::history_commands,
                 history::history_record,
@@ -881,6 +886,7 @@ mod tests {
         );
         same(&mut phone, "pty_has_foreground_job", json!({"id": 4242}));
         same(&mut phone, "pty_shell_name", json!({}));
+        same(&mut phone, "desktop_platform", json!({}));
 
         same(
             &mut phone,

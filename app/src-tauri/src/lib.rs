@@ -31,6 +31,13 @@ fn get_launch_dir(state: State<'_, LaunchDir>) -> Option<String> {
     state.0.lock().expect("LaunchDir mutex poisoned").take()
 }
 
+/// The operating system this desktop runs on. A paired phone asks, because
+/// which keys a keyboard has is the desktop's fact, never the phone's.
+#[tauri::command]
+fn desktop_platform() -> &'static str {
+    std::env::consts::OS
+}
+
 fn parse_launch_dir() -> Option<String> {
     for arg in std::env::args().skip(1) {
         if arg.starts_with('-') {
@@ -1703,6 +1710,7 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         workspace::workspace_authorize,
         workspace::workspace_current_dir,
         get_launch_dir,
+        desktop_platform,
         open_settings_window,
         remote_pairing_show,
         remote_device_revoke,

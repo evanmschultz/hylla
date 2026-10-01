@@ -76,6 +76,17 @@ body {
 }
 
 /*
+ * The terminal's keys are pressed to see what they do in the terminal, so
+ * their sheet stops short of it: below the status bar, and leaving the lines
+ * a program keeps at the bottom — a prompt and its status. The keys scroll
+ * inside the sheet instead, which is what a zoomed phone needs.
+ */
+[data-slot="sheet-content"][data-side="bottom"][data-terminal-keys-sheet] {
+  max-height: calc(var(--vv-height, 100dvh) - var(--safe-top, 0px) - 9rem);
+  overflow-y: hidden;
+}
+
+/*
  * A dialog tall enough to fill that space would put its title under the
  * status bar and its last row under the home bar, so it is centred in what
  * the two leave. With the keyboard up, the keyboard covers the home bar.

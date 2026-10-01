@@ -40,6 +40,20 @@ function install(height: number) {
   return fake;
 }
 
+/** The layout viewport, as a page of this size reports it. */
+function layout(width: number, height: number): void {
+  for (const [name, value] of [
+    ["innerWidth", width],
+    ["innerHeight", height],
+  ] as const) {
+    Object.defineProperty(window, name, {
+      value,
+      configurable: true,
+      writable: true,
+    });
+  }
+}
+
 let frames: FrameRequestCallback[] = [];
 
 function runFrames(): number {
@@ -87,6 +101,55 @@ describe("trackVisualViewport", () => {
     expect(root.style.getPropertyValue("--vv-height")).toBe("520px");
     expect(root.style.getPropertyValue("--vv-top")).toBe("181px");
     stop();
+  });
+
+  // A zoomed page counts the same keyboard in fewer px. An iPhone's landscape
+  // keyboard at 155% is 106 of them, under what one is taken for unzoomed.
+  it("knows a landscape keyboard on a zoomed page", () => {
+    const fake = install(259);
+    layout(564, 259);
+    const page = document.documentElement;
+    page.style.setProperty("--app-zoom", "1.55");
+    const root = document.createElement("div");
+    const stop = trackVisualViewport(root);
+    try {
+      fake.vv.height = 153;
+      fake.fire("resize");
+      runFrames();
+      expect(root.dataset.keyboard).toBe("open");
+    } finally {
+      stop();
+      page.style.removeProperty("--app-zoom");
+    }
+  });
+
+  /**
+   * Measured on an iPhone with a text box focused: WebKit shrank the layout
+   * viewport itself, 874 to 566, the same as the visual one. Measured against
+   * that the keyboard was nothing, so the tab bar stayed up over it and the
+   * keyboard button offered to show a keyboard already showing.
+   */
+  it("knows a keyboard that shrinks the layout viewport with the visual one", () => {
+    const fake = install(874);
+    layout(402, 874);
+    const root = document.createElement("div");
+    const stop = trackVisualViewport(root);
+    try {
+      layout(402, 566);
+      fake.vv.height = 566;
+      fake.fire("resize");
+      runFrames();
+      expect(root.dataset.keyboard).toBe("open");
+
+      // A turned phone starts over: its full height is the new one.
+      layout(874, 402);
+      fake.vv.height = 402;
+      fake.fire("resize");
+      runFrames();
+      expect(root.dataset.keyboard).toBe("closed");
+    } finally {
+      stop();
+    }
   });
 
   it("an event that does not move the box writes nothing", () => {

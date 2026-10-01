@@ -293,6 +293,40 @@ describe("useMirrorFit screen", () => {
   });
 
   /**
+   * Turned with the keyboard up, the phone has no resting height for the new
+   * way round yet. The old one is the other orientation's: said with the new
+   * width it asks for a grid far taller than the screen, or far shorter.
+   */
+  it("a rotation with the keyboard up never says the old orientation's height", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    const box = { width: 390, height: 700 };
+    const el = document.createElement("div");
+    Object.defineProperty(el, "clientWidth", { get: () => box.width });
+    Object.defineProperty(el, "clientHeight", { get: () => box.height });
+    document.body.append(el);
+    renderHook(() => useMirrorFit(10, true, { current: el }));
+    await frame();
+    const root = document.documentElement;
+
+    try {
+      root.dataset.keyboard = "open";
+      box.width = 844;
+      box.height = 150;
+      for (const fn of [...pool.resized]) fn();
+      await frame();
+      await settled();
+    } finally {
+      delete root.dataset.keyboard;
+    }
+
+    const [, , rows] = said.screens[said.screens.length - 1];
+    // 150 px holds about nine rows; the old 700 would have said over forty.
+    expect(rows).toBeGreaterThan(0);
+    expect(rows).toBeLessThan(12);
+    expect(distinct(10)).toHaveLength(2);
+  });
+
+  /**
    * A new font family or letter spacing changes how many columns this screen
    * holds at the same size and box. The desktop takes the screen said last the
    * moment this phone takes control, so a screen measured at the old face
@@ -528,10 +562,263 @@ describe("useMirrorFit opens on the latest output", () => {
     const pin = await pinFor(55, 700);
     expect(el.scrollTop).toBe(pin);
 
+    // A reader's scroll comes with a gesture: a wheel, or a finger moving.
+    fireEvent.wheel(el);
     el.scrollTop = 0;
     pool.term.buffer.active.cursorY = 56;
     await cursorMoves();
 
     expect(el.scrollTop).toBe(0);
+  });
+
+  /**
+   * Between two sizes the view is, for a frame, taller than the grid, and the
+   * browser moves its scroll offset to fit. No finger did that. Read as the
+   * reader looking back, it stopped the view following for good: the keys
+   * sheet opened over a terminal showing its top rows, the prompt out of view.
+   */
+  it("keeps following when the browser, not the reader, moved the view", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    pool.term.rows = 60;
+    pool.term.buffer.active.cursorY = 55;
+    const { el, box } = scroller(390, 700);
+    box.reach = 10_000;
+    renderHook(() => useMirrorFit(14, true, { current: el }));
+    await frame();
+    const pin = await pinFor(55, 700);
+    expect(el.scrollTop).toBe(pin);
+
+    el.scrollTop = 0;
+    await cursorMoves();
+
+    expect(el.scrollTop).toBe(pin);
+  });
+
+  /**
+   * With the keyboard up the view is pinned by its bottom edge and holds a
+   * row and a part: the part showed at the top as a line of text cut in half.
+   */
+  it("clips the part-row at the top while it follows, and not for a reader", async () => {
+    const { useMirrorFit, ROW_CUT_VAR } = await import("./mirrorFit");
+    pool.term.rows = 60;
+    pool.term.buffer.active.cursorY = 55;
+    const { el, box } = scroller(390, 300);
+    box.reach = 10_000;
+    renderHook(() => useMirrorFit(16, true, { current: el }));
+    await frame();
+
+    const row = 1.25 * pool.term.options.fontSize;
+    const over = el.scrollTop % row;
+    expect(over).toBeGreaterThan(1);
+    expect(
+      Number.parseFloat(el.style.getPropertyValue(ROW_CUT_VAR)),
+    ).toBeCloseTo(row - over, 3);
+
+    fireEvent.wheel(el);
+    el.scrollTop = 7;
+    await cursorMoves();
+    expect(el.style.getPropertyValue(ROW_CUT_VAR)).toBe("0px");
+  });
+
+  /**
+   * A full-screen program draws below its cursor: Claude Code keeps two status
+   * lines under the line being typed. Pinned to the cursor row alone, the view
+   * cut them off and the box's bottom edge with them.
+   */
+  it("shows the rows a program keeps under its cursor", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    const { pinScrollTop } = await import("@/mobile/gridFit");
+    pool.term.rows = 60;
+    pool.term.buffer.active.cursorY = 55;
+    const active = pool.term.buffer.active as typeof pool.term.buffer.active & {
+      baseY?: number;
+      getLine?: (y: number) => { translateToString: () => string };
+    };
+    active.baseY = 0;
+    // Two status lines under the prompt's own box edge, then an empty row.
+    active.getLine = (y) => ({
+      translateToString: () => (y <= 58 ? "x" : ""),
+    });
+    const { el, box } = scroller(390, 300);
+    box.reach = 10_000;
+    try {
+      renderHook(() => useMirrorFit(15, true, { current: el }));
+      await frame();
+
+      const row = 1.25 * pool.term.options.fontSize;
+      expect(el.scrollTop).toBe(pinScrollTop(58, row, 60 * row, 300));
+      expect(el.scrollTop).toBeGreaterThan(await pinFor(55, 300));
+    } finally {
+      delete active.baseY;
+      delete active.getLine;
+    }
+  });
+});
+
+describe("useMirrorFit font", () => {
+  const core = pool.term._core as typeof pool.term._core & {
+    _charSizeService?: { width: number; height: number };
+  };
+  const dims = core._renderService.dimensions;
+  const DPR = 3;
+  /** What 1 px of font is worth in glyph advance and line, before any snap. */
+  const GLYPH = { advance: 0.6, line: 1.4 };
+
+  beforeEach(() => {
+    cleanup();
+    const font = () => pool.term.options.fontSize;
+    // The renderer as xterm's WebGL one snaps it: the advance down to a
+    // device pixel, the line up to one.
+    dims.css = {
+      get cell() {
+        return {
+          width: Math.floor(GLYPH.advance * font() * DPR) / DPR,
+          height: Math.ceil(GLYPH.line * font() * DPR) / DPR,
+        };
+      },
+    };
+    core._charSizeService = {
+      get width() {
+        return GLYPH.advance * font();
+      },
+      get height() {
+        return GLYPH.line * font();
+      },
+    };
+  });
+  afterEach(() => {
+    cleanup();
+    dims.css = { cell: { width: 8.4, height: 17.5 } };
+    delete core._charSizeService;
+  });
+
+  const keystroke = async () => {
+    pool.term.buffer.active.cursorX += 1;
+    for (const fn of [...pool.moved]) fn();
+    await frame();
+  };
+
+  /**
+   * Measured on a phone at 3x: a 45-column grid in 378 px went 14, 14.1, 14.2,
+   * 14.3, 14.4, 14.5 — one tenth per key typed — then overflowed and snapped
+   * back to 14, and the view jumped 19 px each time round. The font was chosen
+   * from the cell as drawn, which the renderer had snapped to device pixels at
+   * the font before.
+   */
+  it("holds one font through keystrokes while the drawn cell snaps to device pixels", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    pool.term.cols = 45;
+    pool.term.rows = 20;
+    renderHook(() => useMirrorFit(21, true, { current: view(378, 512) }));
+    await frame();
+    await keystroke();
+    const drawn = pool.term.options.fontSize;
+
+    const seen = new Set<number>();
+    for (let i = 0; i < 12; i++) {
+      await keystroke();
+      seen.add(pool.term.options.fontSize);
+    }
+
+    expect([...seen]).toEqual([drawn]);
+    // And the grid it holds fits the screen it was fitted to.
+    expect(dims.css.cell.width * 45).toBeLessThanOrEqual(378);
+  });
+
+  /**
+   * A font that fills the width exactly sits on a tenth's edge: the glyph
+   * measures a hair wider on one frame than the next, and the fit lands a
+   * tenth lower, then back. Each flip redraws the whole grid mid-sentence.
+   */
+  it("holds one font while the glyph measures a hair either side of a tenth", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    pool.term.cols = 45;
+    pool.term.rows = 20;
+    // 45 columns at 0.6 px a px of font fill 378 px at exactly 14.
+    renderHook(() => useMirrorFit(24, true, { current: view(378, 512) }));
+    await frame();
+    const drawn = pool.term.options.fontSize;
+    expect(drawn).toBe(14);
+
+    const seen = new Set<number>();
+    try {
+      for (let i = 0; i < 8; i++) {
+        GLYPH.advance = i % 2 === 0 ? 0.6004 : 0.6;
+        await keystroke();
+        seen.add(pool.term.options.fontSize);
+      }
+    } finally {
+      GLYPH.advance = 0.6;
+    }
+
+    expect([...seen]).toEqual([drawn]);
+  });
+
+  /**
+   * A terminal this phone controls has the grid this screen asked for, counted
+   * at the reader's font. Fitting that grid again from a measured cell lands a
+   * tenth or two under, and the whole grid draws narrower than the screen.
+   */
+  it("draws this screen's own grid at the reader's font exactly", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    renderHook(() => useMirrorFit(22, true, { current: view(378, 512) }));
+    await frame();
+    const [, cols, rows] = said.screens[said.screens.length - 1];
+
+    pool.term.cols = cols;
+    pool.term.rows = rows;
+    for (const fn of [...pool.resized]) fn();
+    await frame();
+    await keystroke();
+
+    expect(pool.term.options.fontSize).toBe(13);
+  });
+
+  // 150% text is a reader's font above the cap that keeps a small desktop
+  // grid from drawing as billboard text; their own grid was counted at it.
+  it("draws this screen's own grid at a reader's font above the cap", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    setPrefs({ terminalFontSize: 21, phoneTerminalFontSize: 21 });
+    renderHook(() => useMirrorFit(23, true, { current: view(378, 512) }));
+    await frame();
+    const [, cols, rows] = said.screens[said.screens.length - 1];
+
+    pool.term.cols = cols;
+    pool.term.rows = rows;
+    for (const fn of [...pool.resized]) fn();
+    await frame();
+
+    expect(pool.term.options.fontSize).toBe(21);
+  });
+});
+
+describe("useMirrorFit keys sheet", () => {
+  /**
+   * The sheet takes the bottom of the screen as the keyboard does. Read as the
+   * screen itself shrinking, opening it to send one key resized the terminal
+   * under the program the key was for.
+   */
+  it("the keys sheet taking height tells the desktop nothing new", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    const box = { width: 390, height: 700 };
+    const el = document.createElement("div");
+    Object.defineProperty(el, "clientWidth", { get: () => box.width });
+    Object.defineProperty(el, "clientHeight", { get: () => box.height });
+    document.body.append(el);
+    renderHook(() => useMirrorFit(31, true, { current: el }));
+    await frame();
+    const root = document.documentElement;
+
+    try {
+      root.dataset.terminalKeys = "open";
+      box.height = 260;
+      for (const fn of [...pool.resized]) fn();
+      await frame();
+      await settled();
+    } finally {
+      delete root.dataset.terminalKeys;
+    }
+
+    expect(said.screens.filter(([l]) => l === 31)).toHaveLength(1);
   });
 });

@@ -15,6 +15,22 @@ function directive(csp: string, name: string): string[] | null {
   return null;
 }
 
+describe("phone webview keyboard", () => {
+  // WKWebView puts its own previous / next / done bar over the keyboard for
+  // every field. The app's strip already closes the keyboard, so the bar is a
+  // row of the screen spent twice.
+  it("every window turns the system's form bar off", () => {
+    const conf = JSON.parse(readFileSync(CONF, "utf8")) as {
+      app: {
+        windows: { label: string; disableInputAccessoryView?: boolean }[];
+      };
+    };
+    expect(
+      conf.app.windows.map((w) => [w.label, w.disableInputAccessoryView]),
+    ).toEqual([["main", true]]);
+  });
+});
+
 describe("phone webview CSP", () => {
   // The native link carries every desktop socket, so a webview network
   // source could only be a path around the Noise seal.

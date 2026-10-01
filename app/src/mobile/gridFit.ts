@@ -41,6 +41,36 @@ export function gridFontSize(
   return Math.floor(size * 10) / 10;
 }
 
+/** A font step this small draws the same cells, so it is not worth a redraw. */
+export const FONT_DEADBAND = 0.1;
+
+/**
+ * The font to draw at, given the one drawn now. A size that sits on a tenth's
+ * edge measures a hair either side of it from one frame to the next, and each
+ * flip redraws the whole grid under the reader's eyes.
+ */
+export function steadyFontSize(
+  current: number | undefined,
+  wanted: number,
+): number {
+  if (current === undefined) return wanted;
+  return Math.abs(wanted - current) <= FONT_DEADBAND + 1e-9 ? current : wanted;
+}
+
+/**
+ * The row the view's bottom edge rests on. A full-screen program keeps rows
+ * under the cursor — its status lines — so the view goes on to the last row
+ * with anything on it, but never so far that the cursor row leaves the top.
+ */
+export function pinRow(
+  cursorRow: number,
+  lastContentRow: number,
+  rowsInView: number,
+): number {
+  const reach = cursorRow + Math.max(1, Math.floor(rowsInView)) - 1;
+  return Math.max(cursorRow, Math.min(lastContentRow, reach));
+}
+
 /**
  * The grid this screen holds at the reader's own font: what the terminal is
  * resized to when this phone takes control. Null until laid out.
@@ -52,8 +82,9 @@ export function screenGrid(
 ): { cols: number; rows: number } | null {
   if (!(box.width > 0) || !(box.height > 0) || !(fontSize > 0)) return null;
   if (!(cell.advance > 0) || !(cell.line > 0)) return null;
-  const cols = Math.floor(box.width / (cell.advance * fontSize));
-  const rows = Math.floor(box.height / (cell.line * fontSize));
+  // A screen that holds a whole number of cells divides to a hair under it.
+  const cols = Math.floor(box.width / (cell.advance * fontSize) + 1e-6);
+  const rows = Math.floor(box.height / (cell.line * fontSize) + 1e-6);
   return cols > 0 && rows > 0 ? { cols, rows } : null;
 }
 

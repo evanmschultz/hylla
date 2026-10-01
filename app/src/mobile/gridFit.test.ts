@@ -6,12 +6,14 @@ import {
   gridPans,
   MAX_FONT,
   panScrollLeft,
+  pinRow,
   pinScrollTop,
   pinsToCursor,
   READ_MIN_FONT,
   screenGrid,
+  steadyFontSize,
 } from "./gridFit";
-import { barKeyBytes, ctrlChord } from "./keys";
+import { chordAction, ctrlChord, NO_MODS } from "./keys";
 import { viewportBox } from "./viewport";
 
 const CELL = { advance: 0.6, line: 1.25 };
@@ -238,15 +240,78 @@ describe("viewportBox", () => {
   it("a toolbar-sized shrink is not a keyboard", () => {
     expect(viewportBox(874, 800, 0).keyboard).toBe(false);
   });
+
+  /**
+   * Measured on an iPhone 17 Pro in landscape at 155% text: the keyboard is
+   * 164 points of glass, which a page zoomed that far counts as 106 px. Read
+   * as px it was no keyboard: the tab bar stayed up and the terminal got no
+   * rows at all.
+   */
+  it("a landscape keyboard on a zoomed page is still a keyboard", () => {
+    expect(viewportBox(259, 153, 0).keyboard).toBe(false);
+    expect(viewportBox(259, 153, 0, 1.55).keyboard).toBe(true);
+    // The zoom must not make a keyboard of the chrome settling.
+    expect(viewportBox(259, 215, 0, 1.55).keyboard).toBe(false);
+  });
+});
+
+describe("pinRow", () => {
+  // A shell's prompt is the last thing on its screen: the view rests on it.
+  it("is the cursor's row when nothing is drawn under it", () => {
+    expect(pinRow(18, 18, 11)).toBe(18);
+  });
+
+  // Claude Code: the cursor on row 21 of 25, its status lines on 23 and 24.
+  it("goes on to the rows a program draws under its cursor", () => {
+    expect(pinRow(21, 24, 11)).toBe(24);
+  });
+
+  // The line being typed outranks anything under it.
+  it("never takes the cursor's row off the top of the view", () => {
+    expect(pinRow(3, 24, 11)).toBe(13);
+    expect(pinRow(3, 24, 0.4)).toBe(3);
+  });
+});
+
+describe("steadyFontSize", () => {
+  it("keeps the font drawn when the one wanted is a tenth either side", () => {
+    expect(steadyFontSize(14, 13.9)).toBe(14);
+    expect(steadyFontSize(14, 14.1)).toBe(14);
+  });
+
+  it("takes a font that is really different, and the first one", () => {
+    expect(steadyFontSize(14, 13.8)).toBe(13.8);
+    expect(steadyFontSize(11, 14)).toBe(14);
+    expect(steadyFontSize(undefined, 12.3)).toBe(12.3);
+  });
+});
+
+describe("screenGrid at a whole number of cells", () => {
+  // 378 px of 8.4 px cells is 45 of them; in floating point it divides to
+  // 44.99999999999999, and a column lost there is a column of every line.
+  it("counts the last cell a screen holds exactly", () => {
+    expect(
+      screenGrid({ width: 378, height: 500 }, { advance: 0.6, line: 1.25 }, 14)
+        ?.cols,
+    ).toBe(45);
+  });
 });
 
 describe("key mapping", () => {
-  it("bar arrows follow DECCKM and Ctrl", () => {
-    expect(barKeyBytes("up", false, false)).toBe("\x1b[A");
-    expect(barKeyBytes("up", true, false)).toBe("\x1bOA");
-    expect(barKeyBytes("left", true, true)).toBe("\x1b[1;5D");
-    expect(barKeyBytes("esc", false, true)).toBe("\x1b");
-    expect(barKeyBytes("tab", false, false)).toBe("\t");
+  it("arrows follow DECCKM and Ctrl", () => {
+    const at = (applicationCursor: boolean) => ({
+      applicationCursor,
+      altScreen: true,
+      desktopIsMac: false,
+    });
+    const ctrl = { ...NO_MODS, ctrl: true };
+    const data = (a: ReturnType<typeof chordAction>) =>
+      a.kind === "bytes" ? a.data : a.kind;
+    expect(data(chordAction(NO_MODS, "up", at(false)))).toBe("\x1b[A");
+    expect(data(chordAction(NO_MODS, "up", at(true)))).toBe("\x1bOA");
+    expect(data(chordAction(ctrl, "left", at(true)))).toBe("\x1b[1;5D");
+    expect(data(chordAction(ctrl, "esc", at(false)))).toBe("\x1b");
+    expect(data(chordAction(NO_MODS, "tab", at(false)))).toBe("\t");
   });
 
   it("Ctrl chords map letters to C0 and refuse multi-char input", () => {

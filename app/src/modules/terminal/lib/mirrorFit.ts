@@ -5,9 +5,11 @@ import {
   gridPans,
   MAX_FONT,
   panScrollLeft,
+  pinRow,
   pinScrollTop,
   pinsToCursor,
   screenGrid,
+  steadyFontSize,
 } from "@/mobile/gridFit";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
@@ -17,27 +19,82 @@ import {
 } from "@/modules/settings/store";
 import type { Terminal } from "@xterm/xterm";
 import { type RefObject, useEffect, useRef } from "react";
+import { keysSheetOpen } from "./keysSlot";
 import { clampZoom, REFIT_MIN, trackPinch } from "./pinchGesture";
 import { getLiveSlotForLeaf } from "./rendererPool";
 import { reportRemoteScreen } from "./useTerminalSession";
 
+type Core = {
+  _renderService?: {
+    dimensions?: { css?: { cell?: { width: number; height: number } } };
+  };
+  _charSizeService?: { width: number; height: number; hasValidSize?: boolean };
+};
+
 /**
- * Cell size per px of font, read from the renderer that measured this font.
- * Null until the renderer has measured, so no caller scales off a zero cell.
+ * The cell as drawn now, in CSS px. Null until the renderer has measured, so
+ * no caller scales off a zero cell.
  */
-function cellRatio(term: Terminal): CellRatio | null {
-  const dims = (
-    term as unknown as {
-      _core?: {
-        _renderService?: {
-          dimensions?: { css?: { cell?: { width: number; height: number } } };
-        };
-      };
-    }
-  )._core?._renderService?.dimensions?.css?.cell;
+function drawnCell(term: Terminal): { width: number; height: number } | null {
+  const cell = (term as unknown as { _core?: Core })._core?._renderService
+    ?.dimensions?.css?.cell;
+  if (!cell || !(cell.width > 0) || !(cell.height > 0)) return null;
+  return cell;
+}
+
+/** Height of one row as drawn, in CSS px; 0 until the renderer has measured. */
+export function drawnRowHeight(term: Terminal | null | undefined): number {
+  return term ? (drawnCell(term)?.height ?? 0) : 0;
+}
+
+/**
+ * Cell size per px of font. The renderer snaps the cell it draws to device
+ * pixels, so a ratio taken from that cell changes with the font it was drawn
+ * at: a font chosen from it is drawn, re-measured, and chosen differently,
+ * one tenth per keystroke until the grid overflows and snaps back. The glyph
+ * measure under the snap scales with the font, so a font chosen from it holds.
+ */
+function fontRatio(term: Terminal): CellRatio | null {
   const font = term.options.fontSize;
-  if (!dims || !font || dims.width <= 0 || dims.height <= 0) return null;
-  return { advance: dims.width / font, line: dims.height / font };
+  if (!font) return null;
+  const glyph = (term as unknown as { _core?: Core })._core?._charSizeService;
+  if (glyph && glyph.width > 0 && glyph.height > 0) {
+    const lineHeight = term.options.lineHeight ?? 1;
+    return {
+      advance: glyph.width / font,
+      line: (glyph.height * lineHeight) / font,
+    };
+  }
+  const cell = drawnCell(term);
+  return cell ? { advance: cell.width / font, line: cell.height / font } : null;
+}
+
+/**
+ * The ratio a screen is counted in: never under the cell as drawn, so the grid
+ * the desktop is asked for is one this screen holds whichever way the
+ * renderer snapped.
+ */
+function screenRatio(term: Terminal): CellRatio | null {
+  const ratio = fontRatio(term);
+  const cell = drawnCell(term);
+  const font = term.options.fontSize;
+  if (!ratio || !cell || !font) return ratio;
+  return {
+    advance: Math.max(ratio.advance, cell.width / font),
+    line: Math.max(ratio.line, cell.height / font),
+  };
+}
+
+/** The lowest row with anything on it, never above the cursor's own. */
+function lastContentRow(term: Terminal): number {
+  const buffer = term.buffer.active;
+  const cursor = buffer.cursorY;
+  if (typeof buffer.getLine !== "function") return cursor;
+  for (let row = term.rows - 1; row > cursor; row--) {
+    const line = buffer.getLine(buffer.baseY + row);
+    if (line && line.translateToString(true).length > 0) return row;
+  }
+  return cursor;
 }
 
 /**
@@ -47,6 +104,9 @@ function cellRatio(term: Terminal): CellRatio | null {
  * control. Longer than iOS's keyboard animation.
  */
 export const SCREEN_SETTLE_MS = 300;
+
+/** Height of the part-row at the view's top that the pane clips away. */
+export const ROW_CUT_VAR = "--mirror-row-cut";
 
 type FontPrefs = Parameters<typeof terminalBaseFontSize>[0];
 
@@ -85,7 +145,9 @@ export function useMirrorFit(
   const pinchRef = useRef(1);
   // The keyboard takes HEIGHT only, so the font is sized off the height the
   // view has with the keyboard shut; otherwise typing would reflow the text.
-  const restHeightRef = useRef(0);
+  // Kept with the width it was measured at: a height from before a rotation
+  // is another screen's.
+  const restRef = useRef({ width: 0, height: 0 });
 
   useEffect(() => {
     if (!active) return;
@@ -97,6 +159,14 @@ export function useMirrorFit(
     let subs: { dispose(): void }[] = [];
     let lastHeight = 0;
     let following = true;
+    // A finger or a wheel moved the view since it was last placed.
+    let readerMoved = false;
+    const onReader = () => {
+      readerMoved = true;
+      schedule();
+    };
+    view.addEventListener("wheel", onReader, { passive: true });
+    view.addEventListener("touchmove", onReader, { passive: true });
     // Where the view actually landed the last time it was pinned, clamped or not.
     let pinnedAt: number | null = null;
     // The box and font the screen was last measured for. The cell a renderer
@@ -105,21 +175,26 @@ export function useMirrorFit(
     // measuring again on every layout makes the screen chase its own echo, and
     // while this phone has control each echo is another resize of the PTY.
     let measured = "";
+    // The grid last said to the desktop: what this phone's own terminal is.
+    let said: { cols: number; rows: number } | null = null;
     // The view's size once it last held still for `SCREEN_SETTLE_MS`, and the
     // size it is moving to now. Only a settled size is said.
     let settled: string | null = null;
     let pending: string | null = null;
     let settleTimer: ReturnType<typeof setTimeout> | null = null;
 
+    // The keys sheet takes height as the keyboard does, and counts as one.
     const keyboardOpen = () =>
-      document.documentElement.dataset.keyboard === "open";
+      document.documentElement.dataset.keyboard === "open" || keysSheetOpen();
 
     const settle = (): void => {
       settleTimer = null;
       const height = view.clientHeight;
       settled = `${view.clientWidth}x${height}`;
       pending = null;
-      if (height > 0 && !keyboardOpen()) restHeightRef.current = height;
+      if (height > 0 && !keyboardOpen()) {
+        restRef.current = { width: view.clientWidth, height };
+      }
       schedule();
     };
 
@@ -132,7 +207,7 @@ export function useMirrorFit(
         bound = term;
         subs = [term.onCursorMove(schedule), term.onResize(schedule)];
       }
-      const ratio = cellRatio(term);
+      const ratio = fontRatio(term);
       if (!ratio) return;
 
       const width = view.clientWidth;
@@ -141,7 +216,7 @@ export function useMirrorFit(
       if (settled === null) {
         // The first measure has nothing to settle from.
         settled = shape;
-        if (height > 0 && !keyboardOpen()) restHeightRef.current = height;
+        if (height > 0 && !keyboardOpen()) restRef.current = { width, height };
       } else if (shape !== settled && shape !== pending) {
         // Re-armed only by a new size, so output streaming through a size
         // that is holding still cannot hold the settle off forever.
@@ -156,47 +231,67 @@ export function useMirrorFit(
       }
       // Said before it is needed, owner or not, so the desktop already knows
       // this screen the moment this phone takes the terminal.
-      const box = { width, height: restHeightRef.current || height };
+      const rest = restRef.current.width === width ? restRef.current.height : 0;
+      const box = { width, height: rest || height };
       const prefs = usePreferencesStore.getState();
       const font = terminalBaseFontSize(prefs);
       const key = `${box.width}x${box.height}@${fontMetrics(prefs)}`;
       if (shape === settled && key !== measured) {
-        const screen = screenGrid(box, ratio, font);
+        const screen = screenGrid(box, screenRatio(term) ?? ratio, font);
         if (screen) {
           measured = key;
+          said = screen;
           reportRemoteScreen(leafId, screen.cols, screen.rows);
         }
       }
       // The font follows the view at once; only what the desktop is told
       // waits. The keyboard takes height only, so it never reflows the text.
-      const base = gridFontSize(
-        "read",
-        {
-          width,
-          height: keyboardOpen() ? restHeightRef.current || height : height,
-        },
-        term.cols,
-        term.rows,
-        ratio,
-      );
+      // A grid of this screen's own asking was counted at the reader's font,
+      // so that font draws it: fitting it again from a measured cell can only
+      // land near it, and a tenth under is a visibly narrower grid.
+      const own =
+        said !== null && term.cols === said.cols && term.rows === said.rows;
+      const base = own
+        ? font
+        : gridFontSize(
+            "read",
+            {
+              width,
+              height: keyboardOpen() ? rest || height : height,
+            },
+            term.cols,
+            term.rows,
+            ratio,
+          );
       if (base === null) return;
       const scaled = base * pinchRef.current;
-      const size =
-        Math.round(Math.min(MAX_FONT, Math.max(FIT_MIN_FONT, scaled)) * 10) /
-        10;
+      // The cap keeps a small desktop grid from drawing as billboard text; a
+      // reader who chose a larger font than that chose it.
+      const cap = own ? Math.max(MAX_FONT, font) : MAX_FONT;
+      const size = steadyFontSize(
+        term.options.fontSize,
+        Math.round(Math.min(cap, Math.max(FIT_MIN_FONT, scaled)) * 10) / 10,
+      );
       if (term.options.fontSize !== size) term.options.fontSize = size;
 
-      const rowHeight = ratio.line * size;
-      const colWidth = ratio.advance * size;
+      // Scrolled by the rows as drawn, read after the font is set: an estimate
+      // a pixel a row out puts the line being typed half under the view's edge.
+      const cell = drawnCell(term);
+      const rowHeight = cell?.height ?? ratio.line * size;
+      const colWidth = cell?.width ?? ratio.advance * size;
       const top = pinScrollTop(
-        term.buffer.active.cursorY,
+        pinRow(
+          term.buffer.active.cursorY,
+          lastContentRow(term),
+          height / rowHeight,
+        ),
         rowHeight,
         term.rows * rowHeight,
         height,
       );
       const resized = lastHeight !== height;
       lastHeight = height;
-      following = pinsToCursor(
+      const pins = pinsToCursor(
         resized,
         following,
         view.scrollTop,
@@ -204,10 +299,24 @@ export function useMirrorFit(
         rowHeight,
         pinnedAt,
       );
+      // Only the reader stops the view following. The browser moves a
+      // scroll offset too, when the view is briefly taller than the grid on
+      // its way between two sizes, and that offset is nobody looking back.
+      following = readerMoved ? pins : following || pins;
+      readerMoved = false;
       if (following) {
         view.scrollTop = top;
         pinnedAt = view.scrollTop;
       }
+      // A view pinned by its bottom edge rarely holds a whole number of rows,
+      // and the part of a row left at the top reads as broken text. While the
+      // view follows, that part is clipped; a reader scrolling by hand keeps
+      // every pixel.
+      const over = following ? view.scrollTop % rowHeight : 0;
+      view.style.setProperty(
+        ROW_CUT_VAR,
+        over > 0.5 && rowHeight - over > 0.5 ? `${rowHeight - over}px` : "0px",
+      );
       if (gridPans(width, term.cols, ratio.advance, size)) {
         view.scrollLeft = panScrollLeft(
           term.buffer.active.cursorX,
@@ -248,6 +357,8 @@ export function useMirrorFit(
       if (settleTimer !== null) clearTimeout(settleTimer);
       for (const s of subs) s.dispose();
       observer.disconnect();
+      view.removeEventListener("wheel", onReader);
+      view.removeEventListener("touchmove", onReader);
       unprefs();
       unpinch();
     };

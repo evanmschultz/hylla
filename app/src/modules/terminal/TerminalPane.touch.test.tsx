@@ -1,0 +1,126 @@
+// @vitest-environment jsdom
+
+import { fireEvent } from "@testing-library/dom";
+import { cleanup, render } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { RemoteTarget } from "./lib/remote-bridge";
+
+const ROW = 20;
+
+const world = vi.hoisted(() => ({
+  phone: false,
+  scrolled: [] as number[],
+}));
+
+vi.mock("@/modules/theme", () => ({
+  useTheme: () => ({
+    resolvedMode: "light",
+    effectiveThemeId: "t",
+    customThemes: [],
+  }),
+}));
+vi.mock("@/modules/settings/settingsSheet", () => ({
+  isPhoneBuild: () => world.phone,
+}));
+vi.mock("./block/BlockOverlay", () => ({ BlockOverlay: () => null }));
+vi.mock("./block/BlockWatermark", () => ({ BlockWatermark: () => null }));
+vi.mock("./TerminalOwnerCursor", () => ({
+  LeafOwnerCursor: () => null,
+  TerminalOwnerCursor: () => null,
+}));
+vi.mock("./lib/mirrorFit", () => ({
+  ROW_CUT_VAR: "--mirror-row-cut",
+  useMirrorFit: () => {},
+  drawnRowHeight: () => 20,
+}));
+vi.mock("./lib/rendererPool", () => ({
+  getLiveSlotForLeaf: () => ({
+    term: {
+      rows: 25,
+      buffer: { active: { type: "normal" } },
+      scrollLines: (n: number) => world.scrolled.push(n),
+    },
+  }),
+}));
+vi.mock("./lib/useTerminalSession", () => ({
+  focusLeafInput: () => {},
+  submitToLeaf: () => {},
+  useTerminalSession: () => ({
+    applyTheme: () => {},
+    write: () => {},
+    focus: () => {},
+    getBuffer: () => null,
+    getSelection: () => null,
+    blockMode: "raw",
+  }),
+}));
+
+const finger = (y: number) => ({ touches: [{ clientX: 200, clientY: y }] });
+
+/** One finger down, dragged five rows down the screen, and lifted. */
+function dragDown(el: Element) {
+  fireEvent.touchStart(el, finger(100));
+  fireEvent.touchMove(el, finger(150));
+  fireEvent.touchMove(el, finger(100 + 5 * ROW));
+  fireEvent.touchEnd(el, { touches: [] });
+}
+
+async function pane(remote?: RemoteTarget) {
+  const { TerminalPane } = await import("./TerminalPane");
+  const { container } = render(
+    <TerminalPane leafId={1} visible remote={remote} />,
+  );
+  return container;
+}
+
+/** The element a plain pane draws its grid in: the wrapper's first child. */
+function grid(root: HTMLElement): Element {
+  const el = root.firstElementChild?.firstElementChild;
+  if (!el) throw new Error("the pane drew no grid element");
+  return el;
+}
+
+afterEach(() => {
+  cleanup();
+  world.phone = false;
+  world.scrolled.length = 0;
+});
+
+/**
+ * xterm binds no touch event, so the drag reaches the terminal's history only
+ * because this pane binds it. The gesture's own tests pass with the binding
+ * gone; these are the ones that do not.
+ */
+describe("TerminalPane touch scrolling", () => {
+  it("a drag on a mirrored pane scrolls the terminal's history", async () => {
+    const root = await pane({ sessionId: 7 } as unknown as RemoteTarget);
+    const scroller = root.querySelector("[data-mirror-scroll]");
+    expect(scroller).not.toBeNull();
+    // A pane already at its top, as a browser holds it: it cannot go further,
+    // so the drag is the history's.
+    Object.defineProperty(scroller, "scrollTop", { get: () => 0, set() {} });
+
+    dragDown(scroller as Element);
+
+    expect(world.scrolled.reduce((a, b) => a + b, 0)).toBe(-5);
+  }, 60_000);
+
+  it("a drag on the phone's own terminal scrolls its history", async () => {
+    world.phone = true;
+    const root = await pane();
+    const surface = grid(root);
+
+    dragDown(surface);
+
+    expect(world.scrolled.reduce((a, b) => a + b, 0)).toBe(-5);
+  });
+
+  // A desktop window has a wheel; a touch there is left to the browser.
+  it("the desktop's own terminal binds no drag", async () => {
+    const root = await pane();
+
+    dragDown(grid(root));
+
+    expect(world.scrolled).toEqual([]);
+  });
+});

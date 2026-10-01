@@ -20,6 +20,7 @@
   "shell_bg_list",
   "wsl_list_distros", "wsl_default_distro", "wsl_home",
   "workspace_authorize", "workspace_current_dir", "get_launch_dir",
+  "desktop_platform",
   "agent_enable_hooks", "agent_hooks_status",
   "history_suggest", "history_commands", "history_record", "history_list",
   "hylla_list_artifacts", "hylla_graph_view", "hylla_search",

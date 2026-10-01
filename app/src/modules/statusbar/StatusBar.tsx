@@ -16,6 +16,7 @@ import {
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { LspStatusPill } from "@/modules/lsp";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
+import { setTerminalKeysSlot } from "@/modules/terminal/lib/keysSlot";
 import type { WorkspaceEnv } from "@/modules/workspace";
 import {
   FloppyDiskIcon,
@@ -127,6 +128,9 @@ export function StatusBar({
             Save
           </Button>
         ) : null}
+        {/* The terminal puts its keys button here: the strip has width to
+            spare, and a row of its own would cost the terminal two rows. */}
+        <div ref={setTerminalKeysSlot} className="flex shrink-0 items-center" />
         <Popover>
           <PopoverTrigger asChild>
             <Button
