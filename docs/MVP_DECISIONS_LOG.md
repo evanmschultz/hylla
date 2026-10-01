@@ -15546,3 +15546,19 @@ defines; changing a variable leaves some surface unchanged; two components resty
 
 Broken if: an open card closes, or its typed text is lost, because of a change the person did not
 make; a card open on the person's screen is deleted without their answer.
+
+## DL-427 · A PUSH MAY GO AHEAD ON LOAD FLAKES THAT PASS A STRICT RE-RUN (dev-ruled 2026-10-01, board 1362158b)
+
+Amends the pre-push gate rule that only a full clean run allows a push.
+
+1. Only a failure that looks like load is re-run: a timeout, a binary missing while something
+   rebuilds it, a lock wait. A wrong value is never load; it is fixed.
+2. The re-run names the exact test, keeps the first failure's log, records the machine load, and
+   must pass three times in a row.
+3. Every flake gets a board card so its cause is found.
+4. The gate script performs this itself and prints `GATE_RESULT: PASS` only when items 1 and 2
+   hold. No agent waves a red through by hand. Until the script does it, the orchestrator applies
+   items 1 to 3 by hand and records each on the board.
+
+Broken if: a deterministic failure is re-run to green; a push follows a red that was not re-run
+under these rules; a flake leaves no card.
