@@ -247,7 +247,10 @@ its subsystem.**
   CODE"; non-LSP ingest stays static (isolated gix, repo config denied). Per-artifact trust and
   sandboxing are roadmap (RM19/RM20/RM23). (2) **GDD/editing: TRUSTED repos only**, via the MVP trust
   popup; falsifiers hunt exec vulns on ingest/static/PDF surfaces, not GDD. Hostile PDF: pure-Rust
-  pre-parse gate; sandboxed worker is roadmap (RM22, SPEC §12.24).
+  pre-parse gate; sandboxed worker is roadmap (RM22, SPEC §12.24). (3) **EVERYTHING THAT COULD
+  CARRY MALWARE ASKS "DO YOU TRUST THIS SOURCE?" FIRST (DL-420)** — ingesting, and opening a file
+  to view it: approve or deny, an expandable why, an invitation to help make it safe. Sandboxing
+  stays roadmap; the prompt is the MVP answer, and it amends "no trust machinery" in (1).
 - **Comms rigor**: outward claims are paper posture — only what is DONE, reproducible method and
   data, gaps acknowledged.
 - **Vulnerability = cross-surface JOIN** of SARIF findings, never re-detection. Open quality
