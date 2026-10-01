@@ -427,6 +427,49 @@ mod ci_tests {
 }
 
 #[cfg(test)]
+mod env_namespace_tests {
+    /// The product reads every `HYLLA_`-prefixed variable as configuration, and suites that pin
+    /// a declared route refuse to run while one is set. A tooling knob under that prefix, set
+    /// for a push, is inherited by every test the push spawns and fails them. Ranging over the
+    /// sources keeps a new knob out of the prefix too.
+    #[test]
+    fn no_xtask_source_names_a_variable_in_the_product_namespace() {
+        // Built from parts so this file does not contain the literal it hunts.
+        let needle = format!("\"{}_", "HYLLA");
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut read = 0;
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(&src).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            read += 1;
+            let text = std::fs::read_to_string(&path).unwrap();
+            for (n, line) in text.lines().enumerate() {
+                // An escaped quote is fixture source text inside a string, not a name xtask reads.
+                let opens_a_literal = line
+                    .match_indices(&needle)
+                    .any(|(at, _)| !line[..at].ends_with('\\'));
+                if opens_a_literal {
+                    found.push(format!("{}:{}: {}", path.display(), n + 1, line.trim()));
+                }
+            }
+        }
+        assert!(
+            read > 10,
+            "read only {read} sources under {}",
+            src.display()
+        );
+        assert!(
+            found.is_empty(),
+            "name these XTASK_…:\n{}",
+            found.join("\n")
+        );
+    }
+}
+
+#[cfg(test)]
 mod root_tests {
     use super::*;
 
