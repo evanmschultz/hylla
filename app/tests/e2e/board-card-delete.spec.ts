@@ -132,10 +132,34 @@ test.describe("board card delete (live devserver)", () => {
     });
     await expect(ask).toBeVisible();
     await expect(ask).toContainText("This can't be undone.");
-    await expect(ask).toContainText("Nothing else is attached to it.");
+    // An empty card still says what a delete takes, in words, then the count.
+    await expect(ask).toContainText(
+      "Its questions, answers, comments and outcomes go with it.",
+    );
+    await expect(ask).toContainText("On it now: none of these.");
     const cancel = ask.getByRole("button", { name: "Cancel" });
     // The safe choice holds focus, so Enter alone never deletes.
     await expect(cancel).toBeFocused();
+    // Stacked, as on a phone, Cancel is the lower button, nearest the thumb,
+    // with room between the two so a short reach does not land on Delete.
+    // Polled: the dialog grows to its size as it opens.
+    const confirm = ask.getByRole("button", { name: "Delete card" });
+    const viewport = page.viewportSize();
+    if (viewport !== null && viewport.width < 640) {
+      await expect
+        .poll(async () => {
+          const c = await cancel.boundingBox();
+          const d = await confirm.boundingBox();
+          return c === null || d === null ? -1 : c.y - (d.y + d.height);
+        })
+        .toBeGreaterThanOrEqual(15);
+    }
+    expect(
+      Number(await cancel.evaluate((el) => getComputedStyle(el).fontWeight)),
+      "Cancel is the heavier of the two",
+    ).toBeGreaterThan(
+      Number(await confirm.evaluate((el) => getComputedStyle(el).fontWeight)),
+    );
     const axe = await new AxeBuilder({ page })
       .include('[role="alertdialog"]')
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])

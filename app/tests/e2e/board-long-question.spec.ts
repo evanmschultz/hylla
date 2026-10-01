@@ -167,13 +167,29 @@ test.describe("long board question (live devserver)", () => {
     ).toBeLessThanOrEqual(1);
     await shot("long-question-sticky");
 
-    // Untouched, the box grows with its text, measured from real layout: six
-    // lines are at least 120px of text at the smallest line height here.
+    // Untouched, the box is one line and grows with its text, measured from
+    // real layout: six lines are at least 120px of text at the smallest line
+    // height here. It stops at its share of the screen and scrolls inside.
     const heightOf = async () => (await box.boundingBox())?.height ?? 0;
-    expect(await heightOf()).toBeCloseTo(96, 0);
+    const oneLine = await heightOf();
+    expect(oneLine, "one line of text and its padding").toBeLessThanOrEqual(52);
+    expect(oneLine).toBeGreaterThanOrEqual(40);
     for (let i = 0; i < 5; i++) await page.keyboard.type("\nAnother line.");
     await expect.poll(heightOf).toBeGreaterThan(120);
-    expect(await heightOf()).toBeLessThanOrEqual(240);
+    const share = (page.viewportSize()?.height ?? 0) * 0.4;
+    for (let i = 0; i < 20; i++) await page.keyboard.type("\nMore.");
+    await expect.poll(heightOf).toBeGreaterThan(oneLine * 3);
+    expect(await heightOf()).toBeLessThanOrEqual(share + 1);
+    expect(
+      await box.evaluate((el) => el.scrollHeight > el.clientHeight + 1),
+      "past its share of the screen the text scrolls inside the box",
+    ).toBe(true);
+    // Text taken away gives the room back, down to one line.
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.type("Short again.");
+    await expect.poll(heightOf).toBeCloseTo(oneLine, 0);
+    for (let i = 0; i < 5; i++) await page.keyboard.type("\nAnother line.");
+    await expect.poll(heightOf).toBeGreaterThan(120);
 
     // The resize handle is reached by keyboard, and shows it has focus.
     const handle = form.getByRole("separator", { name: "Resize answer box" });
@@ -223,8 +239,8 @@ test.describe("long board question (live devserver)", () => {
     await shot("long-question-largest-box");
     // And back down to its minimum, whatever it holds.
     await page.keyboard.press("Home");
-    await expect(handle).toHaveAttribute("aria-valuenow", "96");
-    await expect.poll(heightOf).toBeCloseTo(96, 0);
+    await expect(handle).toHaveAttribute("aria-valuenow", "48");
+    await expect.poll(heightOf).toBeCloseTo(48, 0);
 
     // The panel's width: a desktop choice, from `sm` up.
     const widthHandle = detail.getByRole("separator", { name: "Resize panel" });

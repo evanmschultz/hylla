@@ -1,0 +1,100 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
+
+/**
+ * Text typed into a field is kept until it is sent or the user deletes it
+ * (DL-422 item 3). Leaving the screen, the app going to the background, a
+ * dropped link and a relaunch all leave it where it was.
+ *
+ * Kept in this device's `localStorage`, as the editor's unsaved buffers are
+ * (`modules/editor/lib/drafts.ts`). A write there is done when the call
+ * returns, so a field can save on every key and nothing waits to be flushed
+ * when iOS kills the app. It is the user's own typed text, in the clear, on
+ * the device it was typed on; a field that takes a secret must not use this.
+ */
+const PREFIX = "hylla:field-draft:";
+
+/** One field's name: the surface, then what on it the text is for. */
+export function fieldDraftKey(surface: string, ...ids: string[]): string {
+  return [surface, ...ids.map(encodeURIComponent)].join(":");
+}
+
+function storage(): Storage | null {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** The kept text, or "" when none is kept or the store cannot be read. */
+export function readFieldDraft(key: string): string {
+  try {
+    return storage()?.getItem(PREFIX + key) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Keeps `text`; an empty field keeps nothing. Throws what the store throws,
+ * so a caller can say the text is not being kept rather than lose it quietly.
+ */
+export function writeFieldDraft(key: string, text: string): void {
+  const store = storage();
+  if (text === "") {
+    store?.removeItem(PREFIX + key);
+    return;
+  }
+  if (store === null) throw new Error("this device has no local storage");
+  store.setItem(PREFIX + key, text);
+}
+
+export function clearFieldDraft(key: string): void {
+  try {
+    storage()?.removeItem(PREFIX + key);
+  } catch {
+    // Nothing kept can be removed from a store that cannot be reached.
+  }
+}
+
+const NOT_KEPT_ID = "field-draft-not-kept";
+
+/**
+ * A field's text, kept under `key` on every change.
+ *
+ * @returns the text, its setter, and `sent`, called once the text has been
+ *   sent: the kept copy is removed then and at no other time
+ */
+export function useFieldDraft(
+  key: string,
+): [string, (text: string) => void, () => void] {
+  const [text, setText] = useState(() => readFieldDraft(key));
+  const warned = useRef(false);
+  // A field re-used for another key shows that key's text, never the last one's.
+  const shownKey = useRef(key);
+  useEffect(() => {
+    if (shownKey.current === key) return;
+    shownKey.current = key;
+    setText(readFieldDraft(key));
+  }, [key]);
+
+  const set = useCallback(
+    (next: string) => {
+      setText(next);
+      try {
+        writeFieldDraft(key, next);
+      } catch (e) {
+        if (warned.current) return;
+        warned.current = true;
+        toast.error("What you type here is not being kept", {
+          id: NOT_KEPT_ID,
+          description: `Send it before you leave this screen. ${e instanceof Error ? e.message : String(e)}`,
+        });
+      }
+    },
+    [key],
+  );
+  const sent = useCallback(() => clearFieldDraft(key), [key]);
+  return [text, set, sent];
+}

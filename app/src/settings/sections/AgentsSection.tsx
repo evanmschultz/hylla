@@ -416,7 +416,7 @@ function AgentEditorDialog({
                 setDraft({ ...draft, instructions: e.target.value })
               }
               placeholder="Persona & rules. Appended to Hylla's core system prompt."
-              className="min-h-40 resize-y text-[0.75rem] leading-relaxed"
+              className="text-[0.75rem] leading-relaxed"
             />
           </div>
         </div>
@@ -545,7 +545,7 @@ function SnippetEditorDialog({
               value={draft.content}
               onChange={(e) => setDraft({ ...draft, content: e.target.value })}
               placeholder="Inserted into the prompt as a <snippet> block when you use #handle."
-              className="min-h-40 resize-y font-mono text-[0.71875rem] leading-relaxed"
+              className="font-mono text-[0.71875rem] leading-relaxed"
             />
           </div>
         </div>
@@ -592,7 +592,7 @@ function CustomInstructionsBlock({ value }: { value: string }) {
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
         placeholder="e.g. Always reply in concise bullet points. Prefer pnpm over npm. My machine is an M-series Mac."
-        className="min-h-[100px] resize-y bg-card/60 font-sans text-[0.75rem] leading-relaxed border border-border"
+        className="bg-card/60 font-sans text-[0.75rem] leading-relaxed border border-border"
       />
     </div>
   );

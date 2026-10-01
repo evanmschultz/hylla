@@ -720,7 +720,6 @@ export function PhoneLinkSettingsForm({
               <Textarea
                 id={commandsId}
                 value={commands}
-                rows={6}
                 spellCheck={false}
                 disabled={current === null}
                 onChange={(e) => editCommands(e.target.value)}

@@ -204,21 +204,91 @@ test.describe("answering a board question (live devserver)", () => {
         scrolled.keyboardTop + 0.5,
       );
 
-      // Scrolling back up brings the header back, with Close.
+      // The box growing a line moves nothing above it: the line being read
+      // stays where it is, mid-question, and only the box's top edge rises.
+      const mark = detail
+        .getByTestId("kanban-card-body")
+        .locator("details[open] > div")
+        .first();
+      const markTop = () =>
+        mark.evaluate((el) => el.getBoundingClientRect().top);
+      const boxHeight = async () => (await box.boundingBox())?.height ?? 0;
+      const mid = await layout(page);
+      expect(
+        mid.scrollable - mid.scrollTop,
+        "not at the end of the card",
+      ).toBeGreaterThan(100);
+      const readAt = await markTop();
+      const oneLine = await boxHeight();
+      const tops: number[] = [];
+      for (const line of ["\nSecond line.", "\nThird line."]) {
+        await page.keyboard.type(line);
+        tops.push(await markTop());
+      }
+      await expect.poll(boxHeight).toBeGreaterThan(oneLine + 30);
+      tops.push(await markTop());
+      expect(
+        tops.map((top) => Math.abs(top - readAt) <= 1),
+        `the question moved as the box grew: ${readAt} → ${tops.join(", ")}`,
+      ).toEqual([true, true, true]);
+      const grown = await layout(page);
+      expect(grown.formBottom).toBeLessThanOrEqual(grown.keyboardTop + 0.5);
+      await shot("3b-box-grown");
+      const axeGrown = await new AxeBuilder({ page })
+        .include('[data-testid="kanban-card-detail"]')
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+        .analyze();
+      expect(
+        axeGrown.violations,
+        JSON.stringify(axeGrown.violations, null, 2),
+      ).toEqual([]);
+
+      // Scrolling back up to re-read keeps the header away: the room is the
+      // question's while an answer is typed above the keyboard.
       await wheel(page, -60);
-      await expect.poll(async () => (await layout(page)).head).toBe("shown");
+      await expect
+        .poll(async () => (await layout(page)).scrollTop)
+        .toBeLessThan(mid.scrollTop - 30);
+      await wheel(page, -400);
+      await expect.poll(async () => (await layout(page)).scrollTop).toBe(0);
+      // And a pull down at the top.
+      await wheel(page, -120);
       await shot("4-scrolled-up");
+      expect((await layout(page)).head).toBe("hidden");
+      expect(
+        questionReadable(await layout(page)),
+        "the question's first lines, not a header, fill the room",
+      ).toBe("readable");
+
+      // One line in its place says which card this is and brings it back.
+      const bar = detail.getByTestId("kanban-card-head-bar");
+      await expect(bar).toBeVisible();
+      await expect(bar).toHaveAccessibleName(
+        new RegExp(`^Show header:\\s*${card.title.replace(/[()]/g, "\\$&")}$`),
+      );
+      expect(
+        (await bar.boundingBox())?.height ?? 0,
+        "a 44pt target",
+      ).toBeGreaterThanOrEqual(44);
+      await bar.click();
+      await expect.poll(async () => (await layout(page)).head).toBe("shown");
+      await shot("4b-header-back");
       const back = await layout(page);
       expect(back.headerPx).toBeGreaterThan(40);
       expect(back.closeShown).toBe(true);
       await expect(title).toBeVisible();
+      await expect(bar).toHaveCount(0);
+      // Back in the box, as a tap on it is.
+      await box.focus();
 
       // The next key typed gives the room back to the question.
       await expect(box).toBeFocused();
       await page.keyboard.type(" More.");
       await expect.poll(async () => (await layout(page)).head).toBe("hidden");
       // The key that sent the header away is still typed.
-      await expect(box).toHaveValue("B, with a note. More.");
+      await expect(box).toHaveValue(
+        "B, with a note.\nSecond line.\nThird line. More.",
+      );
 
       // A tap on the question brings the header back too, and a tap back in
       // the box sends it away again.
@@ -226,7 +296,10 @@ test.describe("answering a board question (live devserver)", () => {
       await expect.poll(async () => (await layout(page)).head).toBe("shown");
       await box.click();
       await expect.poll(async () => (await layout(page)).head).toBe("hidden");
-      await page.keyboard.press("End");
+      // The tap put the caret where it landed; carry on from the end.
+      await box.evaluate((el: HTMLTextAreaElement) =>
+        el.setSelectionRange(el.value.length, el.value.length),
+      );
       await page.keyboard.type(" And more.");
 
       // By keyboard: focus reaching Close brings the header back with it.
@@ -244,11 +317,58 @@ test.describe("answering a board question (live devserver)", () => {
       await expect.poll(async () => (await layout(page)).head).toBe("shown");
       await shot("5-keyboard-away");
 
-      await expect(box).toHaveValue("B, with a note. More. And more.");
+      await expect(box).toHaveValue(
+        "B, with a note.\nSecond line.\nThird line. More. And more.",
+      );
       await expect(page.locator('[role="alert"]')).toHaveCount(0);
       expect(errors, errors.join("\n")).toHaveLength(0);
     });
   }
+
+  test("an unsent answer is kept through closing the card and reloading the page, until it is deleted", async ({
+    page,
+  }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const card = await longCard(page, testInfo);
+    const { detail, box } = await open(page, card, false);
+    const typed = "Half an answer,\nwritten before the link dropped.";
+    const oneLine = (await box.boundingBox())?.height ?? 0;
+    expect(oneLine, "the box starts as one line").toBeLessThanOrEqual(52);
+    await page.keyboard.type(typed);
+    await expect(box).toHaveValue(typed);
+
+    // Closed and opened again: the text is where it was left.
+    await page.keyboard.press("Escape");
+    await expect(detail).toBeHidden();
+    await page.locator(`[data-board-card-id="${card.id}"]`).click();
+    await expect(box).toHaveValue(typed);
+    await expect(box).toBeFocused();
+    // Carried on from where it stopped, and shown whole.
+    expect(
+      await box.evaluate((el: HTMLTextAreaElement) => el.selectionStart),
+    ).toBe(typed.length);
+    expect((await box.boundingBox())?.height ?? 0).toBeGreaterThan(oneLine);
+
+    // The page gone and back, as the app is after a relaunch.
+    await page.reload();
+    await page.locator(`[data-board-card-id="${card.id}"]`).click();
+    await expect(box).toHaveValue(typed);
+    await page.screenshot({
+      path: testInfo.outputPath(`draft-kept-${testInfo.project.name}.png`),
+    });
+
+    // Deleting it is the developer's own to do, and it stays deleted.
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.press("Backspace");
+    await expect(box).toHaveValue("");
+    await page.reload();
+    await page.locator(`[data-board-card-id="${card.id}"]`).click();
+    await expect(box).toHaveValue("");
+    await expect
+      .poll(async () => (await box.boundingBox())?.height ?? 0)
+      .toBeCloseTo(oneLine, 0);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
 
   test("reading down a long question hides the header, and reading back up returns it, without moving the text", async ({
     page,
@@ -353,8 +473,11 @@ test.describe("answering a board question (live devserver)", () => {
       (await board(page)).free_cards.some((c) => c.id === card.id),
       "one tap deletes nothing",
     ).toBe(true);
-    await expect(ask).toContainText("You lose the card and everything on it.");
-    await expect(ask).toContainText("1 question (1 still open)");
+    await expect(ask).toContainText("You lose the card.");
+    await expect(ask).toContainText(
+      "Its questions, answers, comments and outcomes go with it.",
+    );
+    await expect(ask).toContainText("On it now: 1 question (1 still open).");
     await expect(ask).toContainText("This can't be undone.");
     const cancel = ask.getByRole("button", { name: "Cancel" });
     const confirm = ask.getByRole("button", { name: "Delete card" });

@@ -18,10 +18,13 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { questionText } from "./board";
 import {
+  answerDraftKey,
   answeredMessage,
+  DELETE_TAKES,
   type DetailCard,
   KanbanCardDetail,
   refusalReason,
@@ -29,7 +32,16 @@ import {
   threadSummary,
 } from "./KanbanCardDetail";
 
-afterEach(cleanup);
+// An unsent answer is kept on the device: each test gets a store of its own,
+// so one test's answer never opens in the next.
+let kept: Storage;
+beforeEach(() => {
+  kept = stubDraftStorage();
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 const CARD_ID = "hylla.work@main/card/r1:draft";
 const OPEN_Q = "hylla.work@main/question/q-open";
@@ -323,28 +335,78 @@ describe("the header gives its room to the question", () => {
     expect(head()).toBe("shown");
   });
 
-  it("comes back at a pull down from the top, where there is nothing to scroll up through", async () => {
+  const touchAt = (clientY: number) => {
+    const touch = { clientX: 50, clientY };
+    return { touches: [touch], changedTouches: [touch] };
+  };
+
+  it("comes back at a pull down from the top, where there is nothing to scroll up through", () => {
     const { body, head } = opened();
-    await waitFor(() =>
-      expect(document.activeElement).toBe(screen.getByLabelText(Q_BOX)),
-    );
-    await keyboard("open");
+    scrollTo(body, 300);
     expect(head()).toBe("hidden");
-    expect(body.scrollTop).toBe(0);
+    scrollTo(body, 0, false);
+    expect(head()).toBe("hidden");
     fireEvent.wheel(body, { deltaY: -40 });
     expect(head()).toBe("shown");
 
-    fireEvent.input(screen.getByLabelText(Q_BOX), { target: { value: "F" } });
-    await waitFor(() => expect(head()).toBe("hidden"));
-    const at = (clientY: number) => {
-      const touch = { clientX: 50, clientY };
-      return { touches: [touch], changedTouches: [touch] };
-    };
-    fireEvent.touchStart(body, at(100));
-    fireEvent.touchMove(body, at(110));
+    scrollTo(body, 300);
+    scrollTo(body, 0, false);
     expect(head()).toBe("hidden");
-    fireEvent.touchMove(body, at(140));
+    fireEvent.touchStart(body, touchAt(100));
+    fireEvent.touchMove(body, touchAt(110));
+    expect(head()).toBe("hidden");
+    fireEvent.touchMove(body, touchAt(140));
     expect(head()).toBe("shown");
+  });
+
+  it("stays away through every scroll while an answer is typed above the keyboard", async () => {
+    const { body, head } = opened();
+    const box = screen.getByLabelText(Q_BOX);
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    await keyboard("open");
+    expect(head()).toBe("hidden");
+
+    // Reading on down the question, then back up it: the room stays the
+    // question's.
+    scrollTo(body, 300);
+    scrollTo(body, 120);
+    expect(head()).toBe("hidden");
+    // At the top, a pull down by wheel or by finger does not bring it back.
+    scrollTo(body, 0);
+    fireEvent.wheel(body, { deltaY: -40 });
+    fireEvent.touchStart(body, touchAt(100));
+    fireEvent.touchMove(body, touchAt(160));
+    fireEvent.touchEnd(body, touchAt(160));
+    expect(head()).toBe("hidden");
+
+    // With the keyboard gone the same scroll is the reader asking for it.
+    await keyboard("closed");
+    expect(head()).toBe("shown");
+  });
+
+  it("shows one line in the header's place, which brings the header and Close back", async () => {
+    const { panel, head } = opened();
+    const box = screen.getByLabelText(Q_BOX);
+    expect(screen.queryByTestId("kanban-card-head-bar")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    await keyboard("open");
+    expect(head()).toBe("hidden");
+
+    const bar = screen.getByRole("button", {
+      name: /^Show header:\s*Release name$/,
+    });
+    expect(bar).toBe(screen.getByTestId("kanban-card-head-bar"));
+    // Ahead of the card's text, never inside what scrolls.
+    expect(screen.getByTestId("kanban-card-body").contains(bar)).toBe(false);
+    expect(bar.className).toMatch(/min-h-\[44px\]/);
+
+    fireEvent.click(bar);
+    expect(head()).toBe("shown");
+    expect(screen.queryByTestId("kanban-card-head-bar")).toBeNull();
+    expect(within(panel).getByRole("button", { name: "Close" })).toBeTruthy();
+    // The next key typed gives the room back.
+    fireEvent.input(box, { target: { value: "F" } });
+    await waitFor(() => expect(head()).toBe("hidden"));
   });
 
   it("comes back to say the answer was saved", async () => {
@@ -464,6 +526,136 @@ describe("KanbanCardDetail", () => {
       });
     });
     expect(answer).not.toHaveBeenCalled();
+  });
+});
+
+describe("an unsent answer is kept", () => {
+  const Q_BOX = "Your answer to: Which name should the release use?";
+  const FOLLOW_BOX = "Your answer to: Show it in the title bar?";
+  const value = (label: string) =>
+    (screen.getByLabelText(label) as HTMLTextAreaElement).value;
+
+  it("through closing the card and opening it again, each question's its own", () => {
+    renderPanel(vi.fn(), boardCard());
+    fireEvent.change(screen.getByLabelText(Q_BOX), {
+      target: { value: "Fjord, because" },
+    });
+    fireEvent.change(screen.getByLabelText(FOLLOW_BOX), {
+      target: { value: "yes" },
+    });
+
+    // The card closed: its panel is gone, and the page with it on a relaunch.
+    cleanup();
+    expect(screen.queryByLabelText(Q_BOX)).toBeNull();
+    renderPanel(vi.fn(), boardCard());
+    expect(value(Q_BOX)).toBe("Fjord, because");
+    expect(value(FOLLOW_BOX)).toBe("yes");
+    expect(
+      (
+        within(
+          screen.getByRole("listitem", {
+            name: "Which name should the release use?",
+          }),
+        ).getByRole("button", { name: "Send answer" }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
+  });
+
+  it("apart from every other card's", () => {
+    renderPanel(vi.fn(), boardCard());
+    fireEvent.change(screen.getByLabelText(Q_BOX), {
+      target: { value: "Fjord" },
+    });
+    cleanup();
+    renderPanel(vi.fn(), { ...boardCard(), id: "hylla.work@main/card/other" });
+    expect(value(Q_BOX)).toBe("");
+  });
+
+  it("through a send the computer never got", async () => {
+    const answer = vi.fn().mockRejectedValue(
+      new HyllaClientError("tauri", "the phone is not connected", {
+        cause: new RemoteNotConnected("the phone is not connected"),
+      }),
+    );
+    renderPanel(answer, boardCard());
+    fireEvent.change(screen.getByLabelText(Q_BOX), {
+      target: { value: "Fjord" },
+    });
+    await act(async () => {
+      fireEvent.keyDown(screen.getByLabelText(Q_BOX), {
+        key: "Enter",
+        ctrlKey: true,
+      });
+    });
+    expect(screen.getByRole("alert").textContent).toContain("Not sent");
+    cleanup();
+    renderPanel(vi.fn(), boardCard());
+    expect(value(Q_BOX)).toBe("Fjord");
+  });
+
+  it("until it is sent, and no longer", async () => {
+    const answer = vi.fn().mockResolvedValue(boardOutcome);
+    renderPanel(answer, boardCard());
+    fireEvent.change(screen.getByLabelText(Q_BOX), {
+      target: { value: "Fjord" },
+    });
+    expect(kept.length).toBe(1);
+    await act(async () => {
+      fireEvent.keyDown(screen.getByLabelText(Q_BOX), {
+        key: "Enter",
+        ctrlKey: true,
+      });
+    });
+    expect(answer).toHaveBeenCalledWith(BOARD_ID, FIRST_Q, "Fjord");
+    expect(kept.length).toBe(0);
+    // The board has not re-read yet: the same open question holds no old text.
+    cleanup();
+    renderPanel(vi.fn(), boardCard());
+    expect(value(Q_BOX)).toBe("");
+  });
+
+  it("until the developer deletes it themselves", () => {
+    renderPanel(vi.fn(), boardCard());
+    const box = screen.getByLabelText(Q_BOX);
+    fireEvent.change(box, { target: { value: "Fjord" } });
+    fireEvent.change(box, { target: { value: "" } });
+    expect(kept.length).toBe(0);
+  });
+
+  it("under the card and the question it answers", () => {
+    expect(answerDraftKey(BOARD_ID, FIRST_Q)).not.toBe(
+      answerDraftKey(BOARD_ID, FOLLOW_Q),
+    );
+    // An id may hold the separator; two pairs must never share a key.
+    expect(answerDraftKey("a:b", "c")).not.toBe(answerDraftKey("a", "b:c"));
+  });
+});
+
+describe("the keyboard shortcut hint", () => {
+  const HINT = "Ctrl+Enter or ⌘+Enter sends.";
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("shows on the desktop build and describes the box", () => {
+    renderPanel(vi.fn());
+    const hint = screen.getByText(HINT);
+    expect(screen.getByLabelText(BOX).getAttribute("aria-describedby")).toBe(
+      hint.id,
+    );
+  });
+
+  it("is absent on the phone build, which has no such keys, at any width", () => {
+    vi.stubEnv("MODE", "mobile");
+    renderPanel(vi.fn());
+    expect(screen.queryByText(HINT)).toBeNull();
+    // Nothing is left pointing at a hint that is not there.
+    expect(
+      screen.getByLabelText(BOX).getAttribute("aria-describedby"),
+    ).toBeNull();
+    expect(screen.getByTestId("kanban-card-detail").textContent).not.toMatch(
+      /Ctrl|⌘|Cmd/,
+    );
   });
 });
 
@@ -643,13 +835,20 @@ describe("deleting a card", () => {
     fireEvent.click(screen.getByRole("button", { name: DELETE }));
 
     const ask = await screen.findByRole("alertdialog", { name: CONFIRM });
-    expect(ask.textContent).toContain(
-      "You lose the card and everything on it.",
-    );
+    expect(ask.textContent).toContain("You lose the card.");
+    expect(ask.textContent).toContain(DELETE_TAKES);
     expect(ask.textContent).toContain("This can't be undone.");
     expect(ask.textContent).toContain(
-      "Its 3 questions (2 still open) and 1 answer go with it.",
+      "On it now: 3 questions (2 still open) and 1 answer.",
     );
+    // Cancel is the last button, nearest the thumb when they stack, and the
+    // heavier one; the gap keeps a short thumb off Delete.
+    const buttons = within(ask).getAllByRole("button");
+    expect(buttons.map((b) => b.textContent)).toEqual(["Cancel", DELETE]);
+    const footer = ask.querySelector('[data-slot="alert-dialog-footer"]');
+    expect(footer?.className).toMatch(/\bflex-col-reverse\b/);
+    expect(footer?.className).toMatch(/(^| )gap-4( |$)/);
+    expect(buttons[0].className).toMatch(/\bfont-semibold\b/);
     expect(
       within(ask)
         .getByRole("button", { name: DELETE })
@@ -712,7 +911,7 @@ describe("deleting a card", () => {
     ];
     rerender(<KanbanCardDetail card={later} {...props} />);
     expect(ask.textContent).toContain(
-      "Its 3 questions (2 still open) and 1 answer go with it.",
+      "On it now: 3 questions (2 still open) and 1 answer.",
     );
 
     await act(async () => {
@@ -761,13 +960,23 @@ describe("threadSummary", () => {
   });
   const entry = (id: string) => ({ id, author: "a", body: "b" });
 
-  it("says plainly when nothing else goes", () => {
-    expect(threadSummary(empty())).toBe("Nothing else is attached to it.");
+  it("says the card holds none of them, in words", () => {
+    expect(threadSummary(empty())).toBe("On it now: none of these.");
   });
 
-  it("counts each kind, and a single item takes a single verb", () => {
+  it("an empty card's question still says what a delete takes", async () => {
+    renderPanel(vi.fn(), empty());
+    fireEvent.click(screen.getByRole("button", { name: "Delete card" }));
+    const ask = await screen.findByRole("alertdialog");
+    expect(ask.textContent).toContain(
+      "Its questions, answers, comments and outcomes go with it.",
+    );
+    expect(ask.textContent).toContain("On it now: none of these.");
+  });
+
+  it("counts each kind", () => {
     expect(threadSummary({ ...empty(), comments: [entry("c")] })).toBe(
-      "Its 1 comment goes with it.",
+      "On it now: 1 comment.",
     );
     expect(
       threadSummary({
@@ -776,7 +985,7 @@ describe("threadSummary", () => {
         outcomes: [entry("o")],
       }),
     ).toBe(
-      "Its 3 questions (2 still open), 1 answer, 2 comments and 1 outcome go with it.",
+      "On it now: 3 questions (2 still open), 1 answer, 2 comments and 1 outcome.",
     );
   });
 });

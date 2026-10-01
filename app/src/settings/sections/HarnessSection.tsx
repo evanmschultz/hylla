@@ -400,7 +400,6 @@ export function HarnessSection() {
             <Field label="argv (one argument per line)" htmlFor="harness-argv">
               <Textarea
                 id="harness-argv"
-                rows={4}
                 spellCheck={false}
                 data-testid="harness-field-argv"
                 placeholder={"claude\n-p\ntwo words"}
@@ -414,7 +413,6 @@ export function HarnessSection() {
             >
               <Textarea
                 id="harness-env-names"
-                rows={4}
                 spellCheck={false}
                 data-testid="harness-field-env_names"
                 aria-describedby="harness-env-names-hint"
@@ -445,7 +443,6 @@ export function HarnessSection() {
             <Field label="MCP seed (JSON)" htmlFor="harness-mcp-seed">
               <Textarea
                 id="harness-mcp-seed"
-                rows={4}
                 spellCheck={false}
                 data-testid="harness-field-mcp_seed"
                 placeholder={'{"mcpServers": {}}'}

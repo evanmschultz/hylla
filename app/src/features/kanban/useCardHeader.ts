@@ -9,6 +9,10 @@
  * tap on the card's text, the keyboard going away, or focus reaching one of
  * its controls, which is how a keyboard or a screen reader gets to them.
  *
+ * While an answer is typed above the keyboard, scrolling does not bring it
+ * back: the reader is going back over the question. The one-line bar the
+ * panel shows in its place does (`show`).
+ *
  * Only the reader's own scrolling counts. The panel scrolls by itself to keep
  * the typed line in view and to reach a linked question, and a header that
  * answered those would flicker under the typing.
@@ -75,6 +79,8 @@ function isAnswerBox(panel: HTMLElement, el: EventTarget | null): boolean {
 export interface CardHeader {
   /** The header takes no room and is not drawn; it is still read out. */
   hidden: boolean;
+  /** Brings the header back, for the control shown in its place. */
+  show: () => void;
 }
 
 /**
@@ -138,6 +144,11 @@ export function useCardHeader(
       ownScrollUntil = performance.now() + OWN_SCROLL_MS;
     };
     const body = () => panel.querySelector<HTMLElement>(BODY);
+    // An answer is being typed above the keyboard. The little room left is
+    // the question's: scrolling back up it is re-reading, and a header that
+    // came back then would take most of the lines being re-read.
+    const answering = () =>
+      keyboardUp() && isAnswerBox(panel, document.activeElement);
 
     const onScroll = (e: Event) => {
       const el = body();
@@ -168,7 +179,7 @@ export function useCardHeader(
       // the text back after the header moves is a scroll too, and can land
       // while their own scroll is still running; it never agrees with them.
       if (by < 0) {
-        if (ownWay !== "down") flip(false);
+        if (ownWay !== "down" && !answering()) flip(false);
         return;
       }
       if (ownWay === "up") return;
@@ -184,7 +195,8 @@ export function useCardHeader(
     const onWheel = (e: WheelEvent) => {
       if (e.deltaY === 0) return;
       own(e.deltaY > 0 ? "down" : "up");
-      if (e.deltaY < 0 && (body()?.scrollTop ?? 0) <= 0) flip(false);
+      if (e.deltaY < 0 && (body()?.scrollTop ?? 0) <= 0 && !answering())
+        flip(false);
     };
     const onTouchStart = (e: TouchEvent) => {
       touchStartY = e.touches[0]?.clientY ?? null;
@@ -197,7 +209,11 @@ export function useCardHeader(
       // A finger moving up the screen reads on down the card.
       if (y !== touchLastY) own(y < touchLastY ? "down" : "up");
       touchLastY = y;
-      if (y - touchStartY > PULL_PX && (body()?.scrollTop ?? 0) <= 0)
+      if (
+        y - touchStartY > PULL_PX &&
+        (body()?.scrollTop ?? 0) <= 0 &&
+        !answering()
+      )
         flip(false);
     };
     const onTouchEnd = () => {
@@ -302,5 +318,6 @@ export function useCardHeader(
     };
   }, [panel, flip]);
 
-  return { hidden };
+  const show = useCallback(() => flip(false), [flip]);
+  return { hidden, show };
 }
