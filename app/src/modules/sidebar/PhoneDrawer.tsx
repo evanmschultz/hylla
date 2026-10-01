@@ -49,13 +49,15 @@ export function PhoneDrawer({
   onSelectView,
   footer,
 }: Props) {
+  const isLead = (view: SidebarViewId) => lead.some((p) => p.id === view);
   const panels = [
     ...lead,
+    // A lead view stands in for the sidebar panel of the same id, so the
+    // drawer never lists one thing twice.
     ...[...primary.panels, ...secondary.panels].filter(
-      (p) => !KIND_OF_VIEW.has(p.id),
+      (p) => !KIND_OF_VIEW.has(p.id) && !isLead(p.id),
     ),
   ];
-  const isLead = (view: SidebarViewId) => lead.some((p) => p.id === view);
   return (
     <SidebarDock
       label="Sidebar"

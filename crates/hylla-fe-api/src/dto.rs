@@ -816,6 +816,11 @@ pub struct IngestSummary {
     /// a viewer who cannot see the gap reads a partial dependency picture as a
     /// complete one.
     pub unserved_languages: Vec<UnservedLanguage>,
+    /// Language servers this ingest queried that declare no ready signal. If
+    /// one answered while still loading, edges of its language are missing —
+    /// and a missing edge is invisible in the rendered graph. Empty means
+    /// every queried server declared a signal.
+    pub servers_without_ready_signal: Vec<ServerWithoutReadySignal>,
     /// The ignore patterns this call declared.
     pub ignore_patterns: Vec<String>,
     /// Files those patterns left out; not counted in `files_walked`.
@@ -836,6 +841,16 @@ pub struct UnservedLanguage {
     pub language: String,
     /// Files of this language the walk yielded.
     pub files: u64,
+}
+
+/// One queried language server that declares no ready signal — the serde
+/// projection of `hylla_ingest::ServerWithoutReadySignal`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ServerWithoutReadySignal {
+    /// Parser language name, lowercase.
+    pub language: String,
+    /// Server executable, as declared.
+    pub command: String,
 }
 
 /// Enrichment (bottom-up summary) coverage for one artifact.

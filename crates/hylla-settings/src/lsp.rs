@@ -914,7 +914,7 @@ mod tests {
 
     /// The shipped rust-analyzer row asks for its status notifications and
     /// waits on them: without the wait a probe passes mid-load and the server
-    /// answers empty. Every other shipped row declares none.
+    /// answers empty.
     #[tokio::test]
     async fn rust_analyzer_waits_for_its_own_quiescent_status() {
         let db = SettingsDb::open_in_memory().await.expect("open");
@@ -942,19 +942,87 @@ mod tests {
                 message_pointer: Some("/message".into()),
             }]
         );
-        for decl in db.lsp_declarations(None).await.expect("list").items {
-            if decl.language() == "rust" {
-                continue;
-            }
+    }
+
+    /// The shipped gopls row waits for gopls's own end-of-load message. gopls
+    /// sends it as `window/showMessage` to a client that does not claim
+    /// work-done progress, which is the client it gets, so no capability is
+    /// declared beside it.
+    #[tokio::test]
+    async fn gopls_waits_for_its_own_finished_loading_message() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_lsp_servers().await.expect("seed");
+        let go = db.lsp_declaration("go").await.expect("go");
+        let [primary] = go.candidates() else {
+            panic!("one go candidate: {go:?}");
+        };
+        assert_eq!(primary.experimental_capabilities, None);
+        assert_eq!(
+            primary.ready_signals,
+            [LspReadySignal {
+                method: "window/showMessage".into(),
+                when: serde_json::json!({"message": "Finished loading packages."}),
+            }]
+        );
+        assert!(primary.ready_failures.is_empty());
+    }
+
+    /// The TypeScript and Python servers send no notification when their load
+    /// ends, so their shipped rows declare none: a signal nobody sends would
+    /// hold every ingest of that language until its ready deadline.
+    #[tokio::test]
+    async fn servers_that_announce_no_end_of_load_declare_no_signal() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_lsp_servers().await.expect("seed");
+        for language in ["javascript", "python", "tsx", "typescript"] {
+            let decl = db.lsp_declaration(language).await.expect("declared");
             for c in decl.candidates() {
                 assert!(
                     c.experimental_capabilities.is_none()
                         && c.ready_signals.is_empty()
                         && c.ready_failures.is_empty(),
-                    "{} declares status notifications nobody measured",
-                    decl.language()
+                    "{language} `{}` declares status notifications nobody measured",
+                    c.command
                 );
             }
+        }
+    }
+
+    /// A go row an earlier release wrote — with or without root markers — is
+    /// unedited, so a re-seed gives it the ready signal; an edited one stays
+    /// the user's.
+    #[tokio::test]
+    async fn an_unedited_earlier_go_row_takes_the_ready_signal() {
+        let earlier = |markers: Option<Vec<String>>| {
+            LspDeclaration::new(
+                "go",
+                vec![LspCandidate {
+                    install_hint: Some("go install golang.org/x/tools/gopls@latest".into()),
+                    ..LspCandidate::new("gopls", vec![])
+                }],
+                markers,
+            )
+            .expect("valid")
+        };
+        let fresh = SettingsDb::open_in_memory().await.expect("open");
+        fresh.seed_default_lsp_servers().await.expect("seed");
+        let shipped = fresh.lsp_declaration("go").await.expect("go");
+        for markers in [Some(vec!["go.mod".into(), "go.work".into()]), None] {
+            let db = SettingsDb::open_in_memory().await.expect("open");
+            db.lsp_declare(&earlier(markers.clone()))
+                .await
+                .expect("earlier row");
+            let report = db.seed_default_lsp_servers().await.expect("seed");
+            assert_eq!(report.updated, ["go"], "{markers:?}");
+            assert_eq!(db.lsp_declaration("go").await.expect("go"), shipped);
+
+            let db = SettingsDb::open_in_memory().await.expect("open");
+            let mut edited = earlier(markers.clone());
+            edited.candidates[0].args = vec!["-remote=auto".into()];
+            db.lsp_declare(&edited).await.expect("edited row");
+            let report = db.seed_default_lsp_servers().await.expect("seed");
+            assert_eq!(report.edited_kept, ["go"], "{markers:?}");
+            assert_eq!(db.lsp_declaration("go").await.expect("go"), edited);
         }
     }
 

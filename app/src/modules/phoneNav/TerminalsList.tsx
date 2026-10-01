@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { HyllaSidebarPanel } from "@/modules/sidebar/panels";
 import { PhoneDrawerSection } from "@/modules/sidebar/PhoneDrawerSection";
+import { tabMirroring } from "@/modules/tabs/lib/shellTabs";
 import { labelFor } from "@/modules/tabs/lib/tabLabel";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
@@ -22,7 +23,8 @@ type Props = {
 /**
  * Every terminal in one list, in words: the ones open here first, then the
  * ones running on the computer. A terminal is found by what it is, never by
- * which desktop session number a drawer footer happened to list it under.
+ * which desktop session number a drawer footer happened to list it under, and
+ * each has one row: a computer terminal open here is listed here only.
  */
 export function TerminalsList({
   terminals,
@@ -85,7 +87,15 @@ export function TerminalsList({
             </ul>
           )}
         </section>
-        <PhoneDrawerSection desktop={desktop} />
+        <PhoneDrawerSection
+          desktop={desktop}
+          isOpenHere={(s) =>
+            tabMirroring(terminals, {
+              sessionId: s.id,
+              shellPid: s.shell_pid,
+            }) !== null
+          }
+        />
       </div>
     </section>
   );

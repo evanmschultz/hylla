@@ -5,10 +5,34 @@
       {
         "command": "gopls",
         "args": [],
-        "install_hint": "go install golang.org/x/tools/gopls@latest"
+        "install_hint": "go install golang.org/x/tools/gopls@latest",
+        "ready_signals": [
+          { "method": "window/showMessage", "when": { "message": "Finished loading packages." } }
+        ]
       }
     ],
-    "root_markers": ["go.mod", "go.work"]
+    "root_markers": ["go.mod", "go.work"],
+    "previously_shipped": [
+      {
+        "candidates": [
+          {
+            "command": "gopls",
+            "args": [],
+            "install_hint": "go install golang.org/x/tools/gopls@latest"
+          }
+        ],
+        "root_markers": ["go.mod", "go.work"]
+      },
+      {
+        "candidates": [
+          {
+            "command": "gopls",
+            "args": [],
+            "install_hint": "go install golang.org/x/tools/gopls@latest"
+          }
+        ]
+      }
+    ]
   },
   {
     "language": "javascript",

@@ -70,12 +70,15 @@ its subsystem.**
   - In scope, a compiled constant a user cannot override is a violation even when its value is right
     (DL-196, DL-197). The one ruled exception: a summary is ALWAYS embedded (DL-320 item 3).
   - **Calling an agent is JUST running a CLI command**: one declared `argv` with user-written
-    placeholders; a new harness needs a definition, never a recompile.
+    placeholders; a new harness needing a definition, never a recompile, is the intent, not an MVP
+    claim (DL-417).
   - **Isolation is NOT an exception**: per-agent settings/CLAUDE.md/MCP is the REQUIRED default
     definition. Users may keep a harness's built-in workflows.
   - **Lagom is dual-purpose AND cross-harness**: authority gating (narrow-only merge) plus
     user-definable settings translation between harnesses (DL-158; translation half unbuilt — derive
-    from code). Other conformance defects: HANDOFF.
+    from code). **MVP IS CLAUDE CODE ONLY, PROVEN (DL-417)**: no other harness is proven, supported
+    or claimed before release; user-built translation for other harnesses is after MVP, and with it
+    every hardcoded Claude Code conversion is removed. Other conformance defects: HANDOFF.
 - **CODE INGEST IS LSP-FIRST, LEVEL-BUILT, ROOT-RELATIVE, BRANCH-TRUE AND SUMMARY-EMBEDDED (DL-345,
   DL-346, DL-348 items 1-10). THESE ARE THE FOUNDATION**; everything in the corpus stands on them.
   The model is the developer's own 2023 fenec/python_parser work and his 2025 PLAN.md (`d726cd0f`),

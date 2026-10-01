@@ -7,8 +7,8 @@
 Local-first knowledge-graph workbench: ingest code/docs/papers → versioned graph (embedded
 libsql), enrich bottom-up w/ grounded summaries, map cross-domain concepts, serve grounded
 context to AI agents over MCP; + agent-orchestration layer (workflows, fusion, audit) + Tauri
-desktop app (terax fork). Users BYO harness (Claude Code, Codex, omp, …) + API keys; Hylla
-builds NO LLM infrastructure.
+desktop app (terax fork). Users BYO harness + API keys; Hylla builds NO LLM infrastructure.
+MVP supports Claude Code only (DL-417, below).
 
 > **THIS SECTION IS NORMATIVE ARCHITECTURE — WHAT HYLLA MUST BE. IT IS NOT A STATUS REPORT.**
 > Where the implementation does not yet conform, that is a defect tracked in `docs/HANDOFF.md`,
@@ -39,6 +39,7 @@ Decided, load-bearing every wave:
   **Calling an agent is JUST running a CLI command.** ONE `argv` list the user declares, with
   user-written placeholders Hylla substitutes (run dir, settings path, MCP config). Harnesses change
   fast, so nothing about them is compiled in — a new harness needs a definition, never a recompile.
+  That is the intent, not an MVP deliverable or claim (DL-417).
   **Isolation is NOT an exception**: per-agent settings/CLAUDE.md/MCP is the REQUIRED default
   workflow definition. Users run agents wherever they want; the shared-context
   problem only arises when agents share a directory. If a user wants a harness's built-in workflows,
@@ -46,6 +47,13 @@ Decided, load-bearing every wave:
   **Lagom is dual-purpose AND cross-harness**: authority gating (narrow-only merge) plus per-agent
   settings/instruction TRANSLATION between harnesses (Claude Code ↔ Codex ↔ any grouping), with the
   translations themselves user-definable (DL-158 — the translation half is unbuilt; HANDOFF carries no entry, so derive its state from the code).
+  **MVP IS CLAUDE CODE ONLY, PROVEN (DL-417).** Codex and omp are out of MVP: no other harness is
+  proven, supported or claimed before release, though unproven adapter code and seed profiles for
+  both exist. A compiled Claude Code conversion exists today. After
+  MVP, users build the translation between harnesses themselves, and every hardcoded Claude Code
+  conversion is removed. Until then, Claude Code's settings live in the shipped, user-editable
+  default definition, never in a compiled rule that refuses a user's own settings. The direct,
+  harness-free agent loop for workflows is after MVP.
   *The open conformance defects against this rule are inventoried in `docs/HANDOFF.md`, except the
   translation half above, whose state is derived from the code.*
 - **CODE INGEST IS LSP-FIRST, LEVEL-BUILT, ROOT-RELATIVE, BRANCH-TRUE AND SUMMARY-EMBEDDED (DL-345,

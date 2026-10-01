@@ -15317,3 +15317,79 @@ ingests code; a trait impl named after its trait; a doc listing a non-MVP langua
 
 Broken if: a new `*libsql*` crate or type; a px font size outside the justified allow-list; a
 question asked under another author that the orchestrator waits on.
+
+## DL-414 · THE PERSON HAS A USERNAME THEY SET, AND THE BOARD IS A KANBAN BOARD FOR THEM (dev-ruled 2026-09-30, board 25469e82, 7a432ca1)
+
+1. At first sign-in the person chooses a username. Everything they author on the board runs under
+   it. The compiled word `developer` (`app/src-tauri/src/hylla.rs`, `DEVELOPER`) is a defect.
+2. Each user also has a UUID. Locally, agents address their user by the plain-text name, so no
+   tokens are spent on ids; Hylla translates name to identity.
+3. MVP builds the foundation only: the chosen username, not hardcoded. Linking that identity to
+   Discord, Slack, Jira and teams is after MVP and attaches to the same identity.
+4. Before MVP the person can, on desktop and phone: make, edit, move, comment on, attach to and
+   archive cards, and send a card with `@` to the orchestrator, a running agent or a user, where
+   only the one tagged receives it. It blocks release (7a432ca1).
+
+Open: whether the person adds and renames columns from the app; the shape of the `sent to` field.
+
+Broken if: a card or answer authored by a person carries a name they did not choose; a person
+cannot create or edit a card from the app; an `@`-sent card reaches anyone but its target.
+
+## DL-415 · COMMENTS ON ANY NODE, AND THE DEVELOPER TESTS RELEASE FEATURES HIMSELF (dev-ruled 2026-09-30, board 7a432ca1)
+
+1. The user, the orchestrator, or anyone holding communication authority for that level can add a
+   comment to a node. It starts with GDD nodes (the code and Markdown being developed) and extends
+   to every node kind.
+2. It is required before release, not necessarily now.
+3. A requirement the developer holds as obvious is written down as a requirement. An agent or
+   orchestrator treating it as understood is how it went unbuilt.
+4. Before release the developer tests each release-blocking feature himself. A workflow's tests and
+   an orchestrator's claim are not his acceptance.
+
+Open: where a node comment is stored and how authority per level is declared.
+
+Broken if: a GDD node cannot take a comment from the user or the orchestrator; a release-blocking
+card is closed as accepted without the developer's own test recorded on it.
+
+## DL-416 · NO STRUCTURAL INGEST UNTIL THE LANGUAGE SERVER HAS LOADED; ITS FAILURE IS THE USER'S ERROR TO SEE (dev-ruled 2026-09-30, board a7710442)
+
+1. The structural phase of a code ingest never runs before the language server has loaded the
+   whole project. Without the server there are no proper code edges, so there is no ingest.
+2. Each server is handled the way that server really works; readiness comes from the server, never
+   from a time Hylla picks.
+3. A server that fails to load (malformed code, a syntax error, anything) refuses the ingest loudly.
+   The error carries the exact location, the server's own message and every piece of context Hylla
+   holds, so the user can fix the cause.
+4. "Edges may be missing" is not an outcome. An ingest either has the server's answers or refuses.
+   This retires the report field and warning added in `50cab3c0b`.
+
+Open, asked on the board: what bounds a server that never answers and never fails.
+
+Broken if: an ingest publishes code edges from a server that had not finished loading; a server
+load failure ends as a warning, a partial graph or an error with no location.
+
+## DL-417 · MVP IS CLAUDE CODE ONLY, PROVEN; OTHER HARNESSES AND USER-BUILT TRANSLATION ARE AFTER MVP (dev-ruled 2026-09-30, board 5d096ef7)
+
+1. The developer never ruled that Hylla works with any harness at MVP; harnesses change too fast
+   for that. MVP is Claude Code, proven. Codex and omp are out of MVP. Claude Code can run OpenAI
+   models through OpenAI's own sign-in, which covers that need.
+2. After MVP: users adapt the conversion between harnesses themselves, so Hylla never hardcodes
+   one. That work includes removing every hardcoded Claude Code conversion, with other cleanup.
+3. Until then, Claude Code's settings live in the shipped, user-editable default definition, never
+   in a compiled rule that refuses a user's own settings (the 2026-09-28 correction stands).
+4. This narrows the MVP reading of DL-158 and of "a new harness needs a definition, never a
+   recompile": both stay the intent, neither is an MVP deliverable or claim.
+5. The direct, harness-free agent loop for workflows follows from item 1: after MVP.
+
+Broken if: MVP work, tests or claims target a harness other than Claude Code; a doc says Hylla
+supports another harness today; a compiled rule overrides a user's declared harness settings.
+
+## DL-418 · CARGO-SHEAR APPROVED AS A DEV TOOL; GRAPHIFY SKIPS THE 72-HOUR WAIT (dev-ruled 2026-09-30, board f45dbc63)
+
+1. `cargo-shear` `=1.14.0` is approved as a development and CI tool, never shipped, so an unused
+   dependency fails the gate (DL-401). Age, yank and advisory state are re-checked at install.
+2. Graphify is exempt from the 72-hour wait: it is development scaffolding, never shipped, and the
+   comparison against it is always against its newest version.
+
+Broken if: `cargo-shear` reaches a shipped binary's dependency tree; the exemption is used for any
+dependency other than graphify.
