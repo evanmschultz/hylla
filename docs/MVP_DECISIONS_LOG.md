@@ -15334,3 +15334,19 @@ Open: whether the person adds and renames columns from the app; the shape of the
 
 Broken if: a card or answer authored by a person carries a name they did not choose; a person
 cannot create or edit a card from the app; an `@`-sent card reaches anyone but its target.
+
+## DL-415 · COMMENTS ON ANY NODE, AND THE DEVELOPER TESTS RELEASE FEATURES HIMSELF (dev-ruled 2026-09-30, board 7a432ca1)
+
+1. The user, the orchestrator, or anyone holding communication authority for that level can add a
+   comment to a node. It starts with GDD nodes (the code and Markdown being developed) and extends
+   to every node kind.
+2. It is required before release, not necessarily now.
+3. A requirement the developer holds as obvious is written down as a requirement. An agent or
+   orchestrator treating it as understood is how it went unbuilt.
+4. Before release the developer tests each release-blocking feature himself. A workflow's tests and
+   an orchestrator's claim are not his acceptance.
+
+Open: where a node comment is stored and how authority per level is declared.
+
+Broken if: a GDD node cannot take a comment from the user or the orchestrator; a release-blocking
+card is closed as accepted without the developer's own test recorded on it.
