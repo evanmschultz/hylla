@@ -2,6 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { BACKEND_URL } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
+import { expectInsideScroller } from "./steady";
 
 /**
  * Files a board card links to, opened from its panel against the LIVE
@@ -465,6 +466,37 @@ test.describe("board card linked files (live devserver)", () => {
     await page.screenshot({
       path: testInfo.outputPath(`trust-prompt-why-150-${project}.png`),
     });
+    // An iPhone 17 Pro at 150%: the reasons outgrow the room and scroll.
+    // Which file, and where it is, stay in view however far: read to the
+    // end, the answer is still about a named file.
+    await page.setViewportSize({ width: 268, height: 583 });
+    const held = prompt.getByTestId("file-trust-pinned");
+    await expect(held).toHaveAttribute("data-pinned", "");
+    const scrolled = await prompt.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      return el.scrollTop;
+    });
+    // It scrolled, so the facts were held, not merely never moved.
+    expect(scrolled).toBeGreaterThan(40);
+    await expectInsideScroller(page, "file-trust-pinned", "file-trust-prompt");
+    await expect(held.getByText(file, { exact: true })).toBeInViewport({
+      ratio: 1,
+    });
+    await expect(prompt.getByTestId("file-trust-path")).toBeInViewport({
+      ratio: 1,
+    });
+    await fits();
+    await page.screenshot({
+      path: testInfo.outputPath(`trust-prompt-why-scrolled-150-${project}.png`),
+    });
+    // On a screen too short to show a reason under the held facts, they are
+    // not held: the reasons would otherwise never be readable at all.
+    await page.setViewportSize({ width: 250, height: 445 });
+    await expect(held).not.toHaveAttribute("data-pinned");
+    await prompt.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await page.setViewportSize(zoomed);
     await page.setViewportSize(full);
     const contribute = why.getByTestId("file-trust-contribute");
     await contribute.scrollIntoViewIfNeeded();

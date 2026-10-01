@@ -299,6 +299,37 @@ describe("a card open while somebody else changes the board", () => {
     expect(screen.getByRole("dialog", { name: "Release name" })).toBe(panel);
   }, 15_000);
 
+  it("shows text stranded on a question someone closed, when the card then leaves the board", async () => {
+    const { change } = await openAndType();
+    change((c) => ({
+      ...c,
+      questions: [
+        {
+          ...c.questions[0],
+          answers: [{ id: "a1", author: "orchestrator", body: "Withdrawn." }],
+        },
+      ],
+    }));
+    await screen.findByTestId("kanban-answer-closed", undefined, NEXT_READ);
+    change(() => null);
+    const ask = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    expect(ask.textContent).not.toContain("You had typed nothing into it.");
+    expect(ask.textContent).toContain(
+      "What you typed was not sent. It is kept here to copy.",
+    );
+    expect(
+      (
+        within(ask).getByLabelText(
+          "Your unsent answer to: Which name?",
+        ) as HTMLTextAreaElement
+      ).value,
+    ).toBe(TYPED);
+  }, 15_000);
+
   it("closes the card only on the reader's own word, and keeps the text on the device", async () => {
     const { change } = await openAndType();
     change(() => null);

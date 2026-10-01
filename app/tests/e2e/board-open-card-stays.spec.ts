@@ -1,5 +1,4 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
-
 import { collectBrowserErrors } from "./console-collectors";
 import { workWrite, workWrites } from "./work-writes";
 

@@ -1135,16 +1135,26 @@ interface Unsent {
   text: string;
 }
 
-/** Every open question's unsent text on a card. */
+/**
+ * Every question's unsent text on a card: what was typed for an open
+ * question, and what was left stranded on one someone else closed.
+ */
 export function unsentOn(card: DetailCard): Unsent[] {
   return card.questions
-    .filter((q) => q.answers.length === 0)
     .map((q) => ({
-      questionId: q.id,
-      headline: questionText(q).headline,
+      question: q,
       text: readFieldDraft(answerDraftKey(card.id, q.id)),
     }))
-    .filter((u) => u.text.trim() !== "");
+    .filter(
+      ({ question, text }) =>
+        text.trim() !== "" &&
+        (question.answers.length === 0 || strandedOn(question, text)),
+    )
+    .map(({ question, text }) => ({
+      questionId: question.id,
+      headline: questionText(question).headline,
+      text,
+    }));
 }
 
 /**

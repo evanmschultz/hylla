@@ -26,6 +26,7 @@ import {
   answeredMessage,
   DELETE_TAKES,
   type DetailCard,
+  HOLD_TO_SELECT_MS,
   KanbanCardDetail,
   refusalReason,
   threadIds,
@@ -1374,5 +1375,145 @@ describe("questionText", () => {
       headline: "first",
       detail: "rest",
     });
+  });
+});
+
+/**
+ * A card opens with its answer box focused, so on a phone the keyboard is up
+ * at the first touch. The panel and each question take focus themselves; a
+ * touch on their text used to move focus to them and put the keyboard away.
+ */
+describe("touching the card's text while an answer is typed, on a phone", () => {
+  const Q_BOX = "Your answer to: Which name should the release use?";
+  const HEADLINE = "Which name should the release use?";
+  const finger = (x: number, y: number) => ({
+    touches: [{ clientX: x, clientY: y }],
+    changedTouches: [{ clientX: x, clientY: y }],
+  });
+  const lifted = { touches: [], changedTouches: [{ clientX: 0, clientY: 0 }] };
+  const headline = (panel: HTMLElement) =>
+    within(panel).getByRole("heading", { name: HEADLINE });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  });
+
+  async function typing(mode: "mobile" | "desktop") {
+    if (mode === "mobile") vi.stubEnv("MODE", "mobile");
+    renderPanel(vi.fn(), boardCard());
+    const box = screen.getByLabelText(Q_BOX) as HTMLTextAreaElement;
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    const panel = screen.getByTestId("kanban-card-detail");
+    return { box, panel };
+  }
+
+  it("a press on plain text, or on Show full question, leaves focus in the box", async () => {
+    const { box, panel } = await typing("mobile");
+    // `fireEvent` answers false when the press's default, moving focus, was
+    // stopped.
+    expect(fireEvent.mouseDown(headline(panel))).toBe(false);
+    const more = within(panel).getAllByText("Show full question")[0];
+    expect(fireEvent.mouseDown(more)).toBe(false);
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("a press on a control still reaches it", async () => {
+    const { panel } = await typing("mobile");
+    expect(
+      fireEvent.mouseDown(
+        within(panel).getAllByRole("button", { name: "Send answer" })[0],
+      ),
+    ).toBe(true);
+    expect(
+      fireEvent.mouseDown(
+        screen.getByLabelText("Your answer to: Show it in the title bar?"),
+      ),
+    ).toBe(true);
+  });
+
+  it("with a mouse the same press is left alone: it starts a selection", async () => {
+    const { panel } = await typing("desktop");
+    expect(fireEvent.mouseDown(headline(panel))).toBe(true);
+  });
+
+  it("a finger held on the text lets the box go, so the text can be selected", async () => {
+    const { box, panel } = await typing("mobile");
+    vi.useFakeTimers();
+    const text = headline(panel);
+    fireEvent.touchStart(text, finger(100, 100));
+    act(() => {
+      vi.advanceTimersByTime(HOLD_TO_SELECT_MS - 1);
+    });
+    expect(document.activeElement).toBe(box);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(document.activeElement).not.toBe(box);
+  });
+
+  it("a tap and a scroll are not a hold: the box keeps focus", async () => {
+    const { box, panel } = await typing("mobile");
+    vi.useFakeTimers();
+    const text = headline(panel);
+
+    fireEvent.touchStart(text, finger(100, 100));
+    fireEvent.touchEnd(text, lifted);
+    act(() => {
+      vi.advanceTimersByTime(HOLD_TO_SELECT_MS * 2);
+    });
+    expect(document.activeElement).toBe(box);
+
+    fireEvent.touchStart(text, finger(100, 100));
+    fireEvent.touchMove(text, finger(100, 60));
+    act(() => {
+      vi.advanceTimersByTime(HOLD_TO_SELECT_MS * 2);
+    });
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("a hold on the box itself, or on a button, lets nothing go", async () => {
+    const { box, panel } = await typing("mobile");
+    vi.useFakeTimers();
+    for (const target of [
+      box,
+      within(panel).getAllByRole("button", { name: "Send answer" })[0],
+    ]) {
+      fireEvent.touchStart(target, finger(100, 100));
+      act(() => {
+        vi.advanceTimersByTime(HOLD_TO_SELECT_MS * 2);
+      });
+      expect(document.activeElement).toBe(box);
+      fireEvent.touchEnd(target, lifted);
+    }
+  });
+});
+
+describe("an answer box opened on a kept answer", () => {
+  it("puts the caret after the kept text, to carry on from where it stopped", async () => {
+    const KEPT = "Fjord, because it is";
+    kept.setItem(`hylla:field-draft:${answerDraftKey(CARD_ID, OPEN_Q)}`, KEPT);
+    // WebKit leaves the caret before the first word of a box focused by
+    // script; jsdom puts it after the last. The start is forced here so a
+    // focus that places nothing reads as WebKit's.
+    const focus = HTMLTextAreaElement.prototype.focus;
+    const spy = vi
+      .spyOn(HTMLTextAreaElement.prototype, "focus")
+      .mockImplementation(function (this: HTMLTextAreaElement) {
+        focus.call(this);
+        this.setSelectionRange(0, 0);
+      });
+    try {
+      renderPanel(vi.fn());
+      const box = screen.getByLabelText(BOX) as HTMLTextAreaElement;
+      await waitFor(() => expect(document.activeElement).toBe(box));
+      expect(box.value).toBe(KEPT);
+      expect([box.selectionStart, box.selectionEnd]).toEqual([
+        KEPT.length,
+        KEPT.length,
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

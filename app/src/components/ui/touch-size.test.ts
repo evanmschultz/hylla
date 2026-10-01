@@ -40,7 +40,7 @@ function filesUnder(dir: string): string[] {
 }
 
 /** Each opening tag of a shared button in `source`, whole. */
-export function buttonTags(source: string): string[] {
+function buttonTags(source: string): string[] {
   const tags: string[] = [];
   const open = new RegExp(`<(?:${BUTTON_TAGS.join("|")})(?=[\\s>/])`, "g");
   for (const match of source.matchAll(open)) {
@@ -63,7 +63,7 @@ export function buttonTags(source: string): string[] {
 }
 
 /** Every button in `source` that sizes itself by hand, as `tag: class`. */
-export function handSized(source: string): string[] {
+function handSized(source: string): string[] {
   const found: string[] = [];
   for (const tag of buttonTags(source)) {
     const own = HAND_SIZED.exec(tag);
@@ -71,7 +71,7 @@ export function handSized(source: string): string[] {
       found.push(`${tag.split(/\s/)[0]}: ${own[0]}`);
       continue;
     }
-    const expr = /className=\{([^]*?)\}\s*(?=[\w/>-])/.exec(tag)?.[1] ?? "";
+    const expr = /className=\{([\s\S]*?)\}\s*(?=[\w/>-])/.exec(tag)?.[1] ?? "";
     for (const name of new Set(expr.match(/\b[A-Za-z_$][\w$]*\b/g) ?? [])) {
       const init = new RegExp(
         `(?:const|let)\\s+${name.replace(/\$/g, "\\$")}\\s*=([^;]*);`,

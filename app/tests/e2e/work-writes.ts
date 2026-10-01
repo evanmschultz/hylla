@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-
 import { HYLLA_CLI, pinnedBinary } from "../e2e-bins";
 import embeddingsDeclarationEnv from "./fixtures/embedding-declaration.json" with {
   type: "json",

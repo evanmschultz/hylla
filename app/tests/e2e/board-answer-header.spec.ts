@@ -491,7 +491,9 @@ test.describe("answering a board question (live devserver)", () => {
         })
         .toBeGreaterThanOrEqual(44);
     }
-    await expect(confirm).toHaveAttribute("data-variant", "destructive");
+    // The filled button is the safe one; the one that destroys is outlined.
+    await expect(cancel).toHaveAttribute("data-variant", "default");
+    await expect(confirm).toHaveAttribute("data-variant", "outline");
     const axe = await new AxeBuilder({ page })
       .include('[data-testid="kanban-card-detail"]')
       .include('[role="alertdialog"]')
