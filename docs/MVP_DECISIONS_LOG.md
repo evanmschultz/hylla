@@ -15367,3 +15367,19 @@ Open, asked on the board: what bounds a server that never answers and never fail
 
 Broken if: an ingest publishes code edges from a server that had not finished loading; a server
 load failure ends as a warning, a partial graph or an error with no location.
+
+## DL-417 · MVP IS CLAUDE CODE ONLY, PROVEN; OTHER HARNESSES AND USER-BUILT TRANSLATION ARE AFTER MVP (dev-ruled 2026-09-30, board 5d096ef7)
+
+1. The developer never ruled that Hylla works with any harness at MVP; harnesses change too fast
+   for that. MVP is Claude Code, proven. Codex and omp are out of MVP. Claude Code can run OpenAI
+   models through OpenAI's own sign-in, which covers that need.
+2. After MVP: users adapt the conversion between harnesses themselves, so Hylla never hardcodes
+   one. That work includes removing every hardcoded Claude Code conversion, with other cleanup.
+3. Until then, Claude Code's settings live in the shipped, user-editable default definition, never
+   in a compiled rule that refuses a user's own settings (the 2026-09-28 correction stands).
+4. This narrows the MVP reading of DL-158 and of "a new harness needs a definition, never a
+   recompile": both stay the intent, neither is an MVP deliverable or claim.
+5. The direct, harness-free agent loop for workflows follows from item 1: after MVP.
+
+Broken if: MVP work, tests or claims target a harness other than Claude Code; a doc says Hylla
+supports another harness today; a compiled rule overrides a user's declared harness settings.
