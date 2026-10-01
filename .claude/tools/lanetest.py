@@ -14,6 +14,11 @@ command that creates a simulator exits at once, so naming the device after it ma
 reapable before anyone uses it. A detached `sleep <ttl>` owns the device instead: the TTL is how long
 the device may outlive everything, and releasing the lane kills the keeper first.
 
+WHY RELEASE ALSO STOPS WHAT NOBODY RECORDED: a lane app starts its terminal-sessions daemon by
+re-executing itself; the daemon detaches, outlives the app and holds the data dir. It is stopped
+only when its executable is inside this job's own build dirs AND it holds this job's test dir
+(`_stop_strays`), by TERM alone.
+
 `release` is the one teardown land.py and `reap.py sweep` both call. It refuses a dir it did not
 mint (no marker, wrong job in the marker, a symlink, not a direct child of the root, a protected
 name), keeps a dir some process still holds, and touches simulators only for a dir it minted —
@@ -283,6 +288,68 @@ def _stop(rec, report, dry_run):
         report["killed"].append(label)
 
 
+def _holders(text, path):
+    """The pids an `lsof -Fn` listing shows holding an open file or cwd at or inside `path`."""
+    real = os.path.realpath(path)
+    roots = [real] + ([real[len("/private"):]] if real.startswith("/private/") else [])
+    pids, pid = set(), None
+    for line in (text or "").splitlines():
+        if line.startswith("p"):
+            pid = int(line[1:]) if line[1:].isdigit() else None
+        elif line.startswith("n") and pid is not None \
+                and any(line[1:] == r or line[1:].startswith(r + os.sep) for r in roots):
+            pids.add(pid)
+    return pids
+
+
+def _lane_build_dirs(job, root):
+    """The job's own cargo target dirs, resolved; never one `reap.protected_refusal` names."""
+    dirs = [os.path.join(root, reap.LANE_PREFIX + job + s) for s in reap.LANE_BUILD_SUFFIXES]
+    return [os.path.realpath(d) for d in dirs if not reap.protected_refusal(d)]
+
+
+def _stop_strays(job, path, root, text, report, dry_run):
+    """TERM what the lane's own binaries left holding its test dir. Returns how many it signalled.
+
+    WHY: a lane app re-executes itself as its terminal-sessions daemon, which detaches and outlives
+    the app, so no launcher ever saw its pid to record it. It kept the data dir open and release
+    kept the dir for it, forever. Ours only when BOTH hold: its executable is inside one of this
+    job's build dirs, and it holds a file in this job's test dir. An installed or Dev app runs
+    from neither, and the protected build dir is never in the list.
+    WHY TERM ONLY: a pid nobody recorded is proven ours by what `ps` and `lsof` say now, a weaker
+    proof than a recorded identity; one that ignores TERM is reported, never forced.
+    """
+    builds = _lane_build_dirs(job, root)
+    signalled = 0
+    for pid in sorted(_holders(text, path)):
+        now = identity(pid) if pid > 1 and pid != os.getpid() else None
+        if now is None:
+            continue
+        exe = os.path.realpath(now[1])
+        if not any(exe.startswith(d + os.sep) for d in builds):
+            continue
+        label = f"pid {pid} (unrecorded, {os.path.basename(exe)})"
+        if dry_run:
+            report["killed"].append(label)
+            continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            continue
+        except PermissionError as e:
+            report["failed"].append((label, str(e)))
+            continue
+        signalled += 1
+        deadline = time.monotonic() + TERM_GRACE_S
+        while identity(pid) == now and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if identity(pid) == now:
+            report["failed"].append((label, "still running after SIGTERM; not forced"))
+        else:
+            report["killed"].append(label)
+    return signalled
+
+
 def _release_sims(job, report, dry_run, sim_runner):
     try:
         import devices
@@ -303,7 +370,8 @@ def _release_sims(job, report, dry_run, sim_runner):
 
 
 def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None):
-    """Kill the job's recorded processes, delete its simulators, then delete its test dir.
+    """Kill the job's recorded processes, delete its simulators, stop what its own binaries left
+    holding the test dir (`_stop_strays`), then delete the dir.
 
     Returns {"killed", "gone", "sims", "deleted", "kept", "failed", "notes"}. Every refusal keeps.
     """
@@ -336,8 +404,14 @@ def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None
         report["kept"].append((path, "a recorded process could not be proven ours; dir kept"))
         return report
     root_real = os.path.realpath(root)
-    held = reap.held_refusal(path, root_real, reap._held_paths((lsof or reap.lsof_snapshot)(),
-                                                                root_real))
+    snapshot = lsof or reap.lsof_snapshot
+    text = snapshot()
+    if _stop_strays(job, path, root, text, report, dry_run):
+        # What the first listing showed held is stale once a holder is gone.
+        text = snapshot()
+    if report["failed"]:
+        return report
+    held = reap.held_refusal(path, root_real, reap._held_paths(text, root_real))
     if held:
         report["kept"].append((path, held))
         return report

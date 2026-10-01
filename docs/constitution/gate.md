@@ -99,6 +99,14 @@ step size     env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask size
 # passes, or an unlisted one that fails, is red. Needs the declared language servers on PATH.
 step foundation env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask foundation
 
+# THE TWO FRONTEND JOBS, through the SAME entry points the pre-push hook and hosted CI call, so
+# this gate cannot pass what they refuse. `frontend-static`: tsc over src and e2e, biome lint and
+# format, and `licence lists current`. `frontend-unit`: vitest in app/ and in mobile/.
+# OUTSIDE GATE_BLIND_SURFACES: a lockfile bump with no Rust change can turn either red.
+# Both need `pnpm install --frozen-lockfile` in app/ AND mobile/; without it they refuse, exit 1.
+step frontend-static env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask ci-job frontend-static
+step frontend-unit   env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask ci-job frontend-unit
+
 # THE TWO BLIND SURFACES — inside the run, so a failure reaches the verdict.
 # Set GATE_BLIND_SURFACES=0 to skip, and NAME the skip; they are slow and a
 # Rust-only change does not need them.
@@ -109,9 +117,7 @@ if [ "${GATE_BLIND_SURFACES:-1}" = 1 ]; then
     --manifest-path app/src-tauri/Cargo.toml --all-targets
   step tauri-test  env CARGO_TARGET_DIR="$GATE_ROOT/hylla-gate-tauri" cargo nextest run \
     --manifest-path app/src-tauri/Cargo.toml --no-fail-fast
-  # The src project has no runtime consumer, so it is checked here by name (DL-335);
-  # `test:e2e` below checks only the e2e project.
-  step fe-types env -C app node_modules/.bin/tsc --noEmit -p tsconfig.json
+  # `test:e2e` type-checks only the e2e project; the src project is `frontend-static`'s, above.
   step e2e   env -C app pnpm test:e2e
 else
   echo "SKIPPED TIER: tauri + e2e (GATE_BLIND_SURFACES=0)"
@@ -237,12 +243,11 @@ both are (DL-335); a rule left at `warn` enforces nothing.
 away from the only file that violates it checks ZERO files and reports green (DL-335). Vendored
 shadcn and ai-elements files are therefore in scope; a violation in one is fixed by a typed wrapper
 in `modules/` or a reasoned `@ts-expect-error`, never by a hand-edit a regeneration discards.
-**⚠ `biome` OVER `tests/` WAS NEVER PART OF THIS GATE, so do not describe CI as duplicating it.** The
-§2.1 recipe's FE steps are `fe-types` (`tsc --noEmit -p tsconfig.json` over the application source)
-and `step e2e env -C app pnpm test:e2e`, and `test:e2e` is
-`tsc --noEmit -p tsconfig.e2e.json && playwright test` — **no biome anywhere.** So the lint half was
-enforced by NEITHER root CI nor this gate until `frontend-static` landed; only the tsc half was ever
-covered here. **Do not read a green `frontend-static` as "the frontend lints clean".**
+**THE §2.1 RECIPE RUNS `frontend-static` AND `frontend-unit` ITSELF**, by `cargo xtask ci-job <job>`,
+so tsc, biome, the licence lists and vitest reach `GATE_RESULT` and not only the pre-push hook. Its
+other FE step is `step e2e env -C app pnpm test:e2e`, which is
+`tsc --noEmit -p tsconfig.e2e.json && playwright test`. **Do not read a green `frontend-static` as
+"the frontend lints clean"** — see (1) and (2) above.
 
 **NEVER READ THE GATE'S STATUS THROUGH A PIPELINE OR A TRAILING `echo`. Redirect to a log and read
 the `GATE_RESULT` token out of it** — the token is the verdict. **A wrapper ending

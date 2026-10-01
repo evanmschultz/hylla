@@ -300,6 +300,116 @@ def warm_lane_runs_its_own_code():
         fail(f"the lane's build reached back into the seed (seed binary prints {seed_out!r})")
 
 
+BAKER_BUILD = """fn main() {
+    let out = std::env::var("OUT_DIR").unwrap();
+    std::fs::write(format!("{out}/data.txt"), "x").unwrap();
+    std::fs::write(format!("{out}/list"), format!("{out}/data.txt")).unwrap();
+    println!("cargo:LIST={out}/list");
+    println!("cargo:rerun-if-env-changed=BAKER_NEVER_SET");
+}
+"""
+READER_BUILD = """fn main() {
+    let list = std::env::var("DEP_BAKER_LIST").unwrap();
+    let data = std::fs::read_to_string(&list).unwrap();
+    if let Err(e) = std::fs::read_to_string(data.trim()) {
+        panic!("baked path {data}: {e}");
+    }
+}
+"""
+
+
+def make_baked_case(name):
+    """(repo, root): a local `app` whose build script reads a file list a REGISTRY package's build
+    script wrote, holding that package's absolute OUT_DIR: tauri's permission lists, in small.
+
+    `baker` comes from a directory source standing in for crates.io at one fixed path outside the
+    repo, so it is not a local package and no checkout changes its fingerprint.
+    """
+    base = tempfile.mkdtemp(dir=BOX, prefix=name + "-")
+    repo, root, vendor = (os.path.join(base, d) for d in ("main", "scratch", "vendor"))
+    os.makedirs(root)
+    write(f"{vendor}/baker/Cargo.toml", '[package]\nname = "baker"\nversion = "0.1.0"\n'
+          'edition = "2021"\nlinks = "baker"\nbuild = "build.rs"\n')
+    write(f"{vendor}/baker/build.rs", BAKER_BUILD)
+    write(f"{vendor}/baker/src/lib.rs", "")
+    write(f"{vendor}/baker/.cargo-checksum.json", json.dumps({"files": {}, "package": "0" * 64}))
+    write(f"{repo}/.cargo/config.toml", '[source.crates-io]\nreplace-with = "vendored"\n'
+          f'[source.vendored]\ndirectory = "{vendor}"\n')
+    write(f"{repo}/Cargo.toml", '[workspace]\nmembers = ["app"]\nresolver = "2"\n')
+    write(f"{repo}/app/Cargo.toml", '[package]\nname = "app"\nversion = "0.0.0"\nedition = "2021"\n'
+          'build = "build.rs"\n[dependencies]\nbaker = "=0.1.0"\n')
+    write(f"{repo}/app/build.rs", READER_BUILD)
+    write(f"{repo}/app/src/main.rs", "fn main() {}\n")
+    write(f"{repo}/.gitignore", "/target\ngraphify-out/\n")
+    subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=repo, check=True,
+                   capture_output=True)
+    git("init", "-q", "-b", "main", cwd=repo)
+    git("config", "user.email", "t@t", cwd=repo)
+    git("config", "user.name", "t", cwd=repo)
+    git("add", "-A", cwd=repo)
+    git("commit", "-q", "-m", "feat(x): baked", cwd=repo)
+    reap.init_root(root, repo=repo)
+    os.environ[reap.SCRATCH_VAR] = root
+    return repo, root
+
+
+def in_another_process(fn):
+    """Run `fn` in a forked child, so it sees another pid; returns its error text, or None.
+
+    A refresh names its build dir after its pid: two in one process build at ONE path, which is
+    exactly the case where a baked path happens to resolve.
+    """
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r)
+        try:
+            fn()
+        except BaseException as e:  # noqa: BLE001 - the parent asserts on it
+            os.write(w, f"{type(e).__name__}: {e}".encode()[-4000:] or b"failed")
+        os._exit(0)
+    os.close(w)
+    with os.fdopen(r, "rb") as fh:
+        text = fh.read().decode(errors="replace")
+    os.waitpid(pid, 0)
+    return text or None
+
+
+def baked_paths_are_rebuilt_in_every_clone():
+    """A registry package whose build script bakes its OUT_DIR into a file is rebuilt in the
+    refresh's clone and in the lane's: left Fresh, a dependant reads paths of the dir the seed was
+    built in, which the swap renamed away."""
+    repo, root = make_baked_case("baked")
+    saved = lanes.PATH_BAKED
+    lanes.PATH_BAKED = {**saved, "workspace": ["baker"]}
+    try:
+        lanes.refresh(repo, ["workspace"], root)
+        seed = lanes.seed_path(root, "workspace")
+        lists = [os.path.join(d, "list") for d, _, files in os.walk(seed) if "list" in files]
+        baked = [open(p).read() for p in lists]
+        # The premise, on the seed itself: without it nothing below could tell a fix from no bug.
+        if len(baked) != 1 or f"build-workspace-{os.getpid()}" not in baked[0] \
+                or os.path.exists(baked[0]):
+            return fail(f"control: the seed's baked list is not a dead build-dir path: {baked}")
+        err = in_another_process(lambda: lanes.refresh(repo, ["workspace"], root))
+        if err:
+            fail(f"a second refresh, cloned from a seed with baked paths, failed: {err[-600:]}")
+        lane, targets = new(repo, "baked", ["workspace"], root, pnpm=False)
+        p = subprocess.run(["cargo", "build", "--locked", "--offline"], cwd=lane,
+                           env=lanes.cargo_env(targets["workspace"]), capture_output=True, text=True)
+        if p.returncode:
+            fail(f"a lane cloned from a seed with baked paths cannot build: {p.stderr[-600:]}")
+        lanes.PATH_BAKED = {**saved, "workspace": ["no-such-package"]}
+        _, err = attempt(lambda: lanes.clean_baked(lane, targets["workspace"], "workspace"))
+        if not isinstance(err, lanes.LaneError):
+            fail("cleaning a path-baked package the resolve does not hold passed quietly")
+    finally:
+        lanes.PATH_BAKED = saved
+    for s in ("tauri", "mobile"):
+        if "tauri" not in lanes.PATH_BAKED[s]:
+            fail(f"the {s} set no longer cleans tauri, whose permission lists bake its OUT_DIR")
+
+
 def graph_sources(checkout):
     with open(lanegraph.graph_json(checkout)) as fh:
         return {n.get("source_file") or "" for n in json.load(fh)["nodes"]}
@@ -674,7 +784,8 @@ def main():
                  dead_refresh_leftovers_cleared, sweep_keeps_seeds, identities_never_collide,
                  seed_child_symlink_refused, locked_lane_is_recoverable, owner_is_never_guessed,
                  short_disk_refused_before_any_write, lane_env_matches_the_seed,
-                 lane_dirs_carry_cargos_tag, lane_has_its_own_graph):
+                 lane_dirs_carry_cargos_tag, lane_has_its_own_graph,
+                 baked_paths_are_rebuilt_in_every_clone):
         try:
             case()
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
