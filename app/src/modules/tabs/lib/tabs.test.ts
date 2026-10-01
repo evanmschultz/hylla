@@ -220,6 +220,45 @@ describe("desktop sessions in the drawer", () => {
     expect(write).toBeUndefined();
   });
 
+  it("opening a shell that is already open goes to its tab", async () => {
+    viewport(true);
+    const { useTabs } = await load();
+    const { desktopSession } = await import(
+      "@/modules/sidebar/lib/desktopSession"
+    );
+    const { result } = renderHook(() => useTabs());
+    const open = (sessionId: number, shellPid: number) => {
+      let id = -1;
+      act(() => {
+        id = result.current.attachDesktopSessionTab({
+          ...desktopSession("iPhone"),
+          sessionId,
+          shellPid,
+        });
+      });
+      return id;
+    };
+    const mirrors = () =>
+      result.current.tabs.filter(
+        (t) => t.kind === "terminal" && t.remote !== undefined,
+      );
+
+    const first = open(7, 4242);
+    const other = open(8, 4300);
+    expect(result.current.activeId).toBe(other);
+    // The same shell again, twice: no new tab, and the first one is shown.
+    expect(open(7, 4242)).toBe(first);
+    expect(open(7, 4242)).toBe(first);
+    expect(mirrors()).toHaveLength(2);
+    expect(result.current.activeId).toBe(first);
+
+    // The desktop restarted and gave the number to another shell: that is a
+    // different terminal, so it gets its own tab.
+    const reused = open(7, 5555);
+    expect(reused).not.toBe(first);
+    expect(mirrors()).toHaveLength(3);
+  });
+
   it("typing into an attached session writes to that desktop pty", async () => {
     invoke.mockResolvedValue(null);
     const { desktopSession } = await import(

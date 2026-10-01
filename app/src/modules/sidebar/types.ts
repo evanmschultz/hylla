@@ -7,6 +7,12 @@ import type { ReactNode } from "react";
  */
 export type SidebarViewId = string;
 
+/**
+ * The view that lists the terminals. One id on the desktop and the phone, so
+ * the phone's own list stands in for the sidebar's rather than beside it.
+ */
+export const TERMINALS_VIEW: SidebarViewId = "terminals";
+
 /** Two sidebars. Which side each sits on is the declaration's, not the code's. */
 export type SidebarGroupId = "primary" | "secondary";
 

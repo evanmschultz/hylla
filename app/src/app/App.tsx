@@ -109,6 +109,11 @@ import {
   useTerminalFileDrop,
   writeToSession,
 } from "@/modules/terminal";
+import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
+import {
+  ptyIdForLeaf,
+  subscribeAnyPtyId,
+} from "@/modules/terminal/lib/useTerminalSession";
 import { ThemeProvider, useThemeFileEditing } from "@/modules/theme";
 import { adoptFeatureTabs } from "@/modules/workbench/adoptTabs";
 import { KeptView } from "@/modules/workbench/keepAlive";
@@ -183,6 +188,9 @@ function focusedMainView(): string | null {
     null
   );
 }
+
+/** Which shell each pane runs, as the sidebar's terminal list reads it. */
+const TERMINAL_SHELLS = { of: ptyIdForLeaf, subscribe: subscribeAnyPtyId };
 
 /** Only the phone mirrors desktop sessions, so only it can bring one back. */
 const REATTACH_DESKTOP_SESSION: ReattachDesktopSession | undefined =
@@ -612,7 +620,17 @@ export default function App() {
       isPhoneBuild()
         ? {
             device: thisDevice(),
-            onAttach: closeDrawerAfter(attachDesktopSessionTab),
+            onAttach: closeDrawerAfter((remote: RemoteTarget) => {
+              const tabId = attachDesktopSessionTab(remote);
+              // A shell already open is shown where it is, which may be
+              // another space; a new tab is made in this one.
+              const space = tabsRef.current.find(
+                (t) => t.id === tabId,
+              )?.spaceId;
+              if (space && space !== useSpaces.getState().activeId) {
+                useSpaces.getState().setActive(space);
+              }
+            }),
           }
         : null,
     [closeDrawerAfter, attachDesktopSessionTab],
@@ -1536,6 +1554,13 @@ export default function App() {
     onOpenDiff: closeDrawerAfter(openGitDiffTab),
     onOpenGitGraph: closeDrawerAfter(openGitGraphFromContext),
     onNavigateToPath: cdInNewTab,
+    terminals: {
+      tabs,
+      activeId,
+      onPick: closeDrawerAfter(jumpToTab),
+      onNew: closeDrawerAfter(openNewTab),
+      shells: TERMINAL_SHELLS,
+    },
     featurePanel: (kind, label) =>
       compact ? (
         <FeatureLaunchPanel
