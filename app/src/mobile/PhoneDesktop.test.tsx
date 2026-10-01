@@ -6,6 +6,7 @@ import {
   linkNotices,
   linkStatus,
   onLinkStatus,
+  requestRedial,
   sayLinkNotice,
 } from "@/lib/remote/linkStatus";
 import { FakeNativeLink } from "@/lib/remote/nativeLinkFake.test-support";
@@ -1053,9 +1054,8 @@ describe("the phone reconnects by itself", () => {
     expect([
       band.textContent?.includes("desktop 11"),
       within(band).getAllByRole("button").length,
-      /\bh-11\b/.test(dismiss.className),
-      /\bmin-w-11\b/.test(dismiss.className),
-    ]).toEqual([true, 1, true, true]);
+      dismiss.getAttribute("data-size"),
+    ]).toEqual([true, 1, "touch"]);
   });
 
   // The state this leg must not have: a dot reading Connected over a socket
@@ -1452,5 +1452,70 @@ describe("a held link says what is true, and what to do about it", () => {
     await waitFor(() => expect(dot()).toContain("Paused"));
     expect(screen.queryByText(DIALLING)).toBe(null);
     expect(screen.getByText(/on hold/i)).toBeTruthy();
+  });
+});
+
+/**
+ * A terminal that says it is not live offers Reconnect (`MirrorNotLive`),
+ * which asks this screen to dial. It is a person's word, as the band's own
+ * button is, so it dials at once and hands back the declared budget. It never
+ * dials a link the user holds or a phone that is locked: neither is a state a
+ * dial gets out of, and a dial there would be refused or would undo the hold.
+ */
+describe("a terminal's Reconnect", () => {
+  // The spec above leaves a slow dial in flight, and the one IPC handler
+  // answers it from whichever desktop is current: it would open, then close,
+  // a link on this spec's desktop. It is let land first, on one thrown away.
+  beforeEach(async () => {
+    await sleep(250);
+    desktop = new Desktop();
+  });
+
+  /** A link the phone has given up on: every declared attempt spent. */
+  async function givenUp(): Promise<number> {
+    await live();
+    desktop.link.unreachable = true;
+    act(() => desktop.link.end({ kind: "error", message: "no signal" }));
+    await waitFor(() => expect(dot()).toContain("Disconnected"), {
+      timeout: 2000,
+    });
+    expect(desktop.dials).toBe(1 + POLICY.attempts);
+    // Reachable again: a dial that is made now gets through.
+    desktop.link.unreachable = false;
+    return desktop.dials;
+  }
+
+  it("dials a link the phone gave up on", async () => {
+    boot();
+    const spent = await givenUp();
+    act(() => requestRedial());
+    await waitFor(() => expect(desktop.dials).toBe(spent + 1));
+    await live();
+  });
+
+  it("dials nothing while the user holds the link", async () => {
+    boot();
+    const spent = await givenUp();
+    tapDot();
+    fireEvent.click(screen.getByRole("button", { name: /^pause$/i }));
+    await waitFor(() => expect(dot()).toContain("Paused"));
+
+    act(() => requestRedial());
+    await sleep(POLICY.maxMs * 4);
+    expect(desktop.dials).toBe(spent);
+    expect(dot()).toContain("Paused");
+  });
+
+  it("dials nothing while the phone is locked", async () => {
+    const view = boot();
+    const spent = await givenUp();
+    act(() => view.rerender(phone(DECLARED, true)));
+    const before = [dot(), bands()];
+
+    act(() => requestRedial());
+    await sleep(POLICY.maxMs * 4);
+    expect(desktop.dials).toBe(spent);
+    // Nothing on screen moved either: the ask was not taken up at all.
+    expect([dot(), bands()]).toEqual(before);
   });
 });

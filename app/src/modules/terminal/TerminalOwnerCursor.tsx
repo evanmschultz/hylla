@@ -100,7 +100,7 @@ export function TerminalOwnerCursor({
               {/* Always the word: a dot alone says nothing to a reader who
                   does not already know what it stands for. A narrow strip
                   puts it on a line of its own under the name. */}
-              <span>Yours</span>
+              <span data-testid="terminal-owner-word">Yours</span>
             </span>,
             strip,
           )

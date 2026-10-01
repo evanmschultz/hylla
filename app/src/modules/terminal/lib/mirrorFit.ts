@@ -162,12 +162,34 @@ export function useMirrorFit(
     let following = true;
     // A finger or a wheel moved the view since it was last placed.
     let readerMoved = false;
+    // A finger is moving the view right now. It is the reader's until they let
+    // go: a slow drag moves less than a row between two frames, and a view
+    // still that near its pin would be put back on every one of them, so the
+    // drag would never leave the prompt.
+    let dragging = false;
     const onReader = () => {
       readerMoved = true;
       schedule();
     };
+    const onDrag = () => {
+      dragging = true;
+      onReader();
+    };
+    const onLift = () => {
+      if (!dragging) return;
+      dragging = false;
+      schedule();
+    };
     view.addEventListener("wheel", onReader, { passive: true });
-    view.addEventListener("touchmove", onReader, { passive: true });
+    view.addEventListener("touchmove", onDrag, { passive: true });
+    view.addEventListener("touchend", onLift, { passive: true });
+    view.addEventListener("touchcancel", onLift, { passive: true });
+    // A flick keeps the view moving after the finger lifts, with no touch to
+    // say so. Carried down past the prompt it would rest on the empty rows
+    // under it: every move is looked at, and one that reaches the prompt
+    // again is held there.
+    const onScroll = () => schedule();
+    view.addEventListener("scroll", onScroll, { passive: true });
     // Where the view actually landed the last time it was pinned, clamped or not.
     let pinnedAt: number | null = null;
     // The same sideways: where the pan last put the view, and whether the
@@ -340,7 +362,8 @@ export function useMirrorFit(
       // Only the reader stops the view following. The browser moves a
       // scroll offset too, when the view is briefly taller than the grid on
       // its way between two sizes, and that offset is nobody looking back.
-      following = readerMoved ? pins : following || pins;
+      // Let go within a row of the pin, the view follows again.
+      following = dragging ? false : readerMoved ? pins : following || pins;
       const touched = readerMoved;
       readerMoved = false;
       if (following) {
@@ -412,7 +435,10 @@ export function useMirrorFit(
       for (const s of subs) s.dispose();
       observer.disconnect();
       view.removeEventListener("wheel", onReader);
-      view.removeEventListener("touchmove", onReader);
+      view.removeEventListener("touchmove", onDrag);
+      view.removeEventListener("touchend", onLift);
+      view.removeEventListener("touchcancel", onLift);
+      view.removeEventListener("scroll", onScroll);
       unprefs();
       unpinch();
     };

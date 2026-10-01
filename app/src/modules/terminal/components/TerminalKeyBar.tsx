@@ -1,7 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { KeyboardDownGlyph } from "@/components/ui/keyboard-down-glyph";
+import { Textarea } from "@/components/ui/textarea";
 import { appliedZoom } from "@/lib/useZoom";
-import { cn } from "@/lib/utils";
 import {
   restingLayoutHeight,
   type ViewportBox,
@@ -51,9 +51,6 @@ import { TerminalKeySheet } from "./TerminalKeySheet";
 const LONG_PRESS_MS = 500;
 /** A finger drifting further than this is a scroll, not a long-press. */
 const TOUCH_SLOP_PX = 10;
-
-/** 44 pt: the smallest target a finger hits reliably. */
-const KEY = "h-11 min-w-11 shrink-0 px-2.5 font-mono text-sm select-none";
 
 /** Ctrl+L: every shell and TUI repaints on it. */
 const REDRAW = "\x0c";
@@ -112,9 +109,10 @@ function KeyboardKey({ leafId, up }: { leafId: number; up: boolean }) {
   return (
     <Button
       variant="outline"
-      className={cn(KEY, "px-0")}
+      size="icon-touch"
       aria-label={label}
       title={label}
+      data-testid="terminal-keyboard-toggle"
       onMouseDown={keepFocus}
       onClick={() => {
         if (up) hideSoftKeyboard(field());
@@ -260,7 +258,9 @@ export function TerminalKeyBar({ leafId }: Props) {
     >
       <Button
         variant={armed ? "default" : "outline"}
-        className={KEY}
+        size="touch"
+        className="font-mono"
+        data-testid="terminal-keys-open"
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={armed ? `Keys. ${armed} held for the next key.` : "Keys"}
@@ -277,10 +277,9 @@ export function TerminalKeyBar({ leafId }: Props) {
     <>
       {composing ? (
         <div className="flex shrink-0 flex-col gap-1 border-t bg-background p-1">
-          <textarea
+          <Textarea
             ref={composeRef}
             aria-label="Compose"
-            rows={3}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             // Commands must arrive as typed; the keyboard's dictation key is
@@ -288,22 +287,21 @@ export function TerminalKeyBar({ leafId }: Props) {
             autoCorrect="off"
             autoCapitalize="off"
             spellCheck={false}
-            className="w-full resize-none rounded-md border bg-background p-2 text-base"
           />
           <div className="flex justify-end gap-1">
-            <Button variant="ghost" className="h-11" onClick={closeCompose}>
+            <Button variant="ghost" size="touch" onClick={closeCompose}>
               Cancel
             </Button>
             <Button
               variant="outline"
-              className="h-11"
+              size="touch"
               title="Paste into the line without pressing Return"
               onClick={() => deliverCompose(false)}
             >
               Insert
             </Button>
             <Button
-              className="h-11"
+              size="touch"
               title="Paste and press Return"
               onClick={() => deliverCompose(true)}
             >
@@ -316,7 +314,7 @@ export function TerminalKeyBar({ leafId }: Props) {
         createPortal(buttons, slot)
       ) : (
         // No status strip to borrow from: the buttons take a strip of their own.
-        <div className="flex shrink-0 justify-end border-t bg-background px-1">
+        <div className="flex shrink-0 justify-end border-t bg-background p-1">
           {buttons}
         </div>
       )}
@@ -481,7 +479,8 @@ function CopyWord({
 }) {
   return (
     <Button
-      className="fixed z-50 h-11 -translate-x-1/2 -translate-y-full shadow-md"
+      size="touch"
+      className="fixed z-50 -translate-x-1/2 -translate-y-full shadow-md"
       style={{ left: at.x, top: at.y - 12 }}
       onMouseDown={keepFocus}
       onClick={() => {

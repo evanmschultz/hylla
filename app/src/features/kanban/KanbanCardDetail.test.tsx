@@ -849,17 +849,26 @@ describe("deleting a card", () => {
     expect(footer?.className).toMatch(/\bflex-col-reverse\b/);
     expect(footer?.className).toMatch(/(^| )gap-4( |$)/);
     expect(buttons[0].className).toMatch(/\bfont-semibold\b/);
+    // The filled button is the safe one. Delete, which stacks above it on a
+    // phone, is outlined: the eye's first landing is never the destroyer.
     expect(
-      within(ask)
-        .getByRole("button", { name: DELETE })
-        .getAttribute("data-variant"),
-    ).toBe("destructive");
-    // The safe choice holds focus, so Enter never deletes by accident.
+      buttons.map((b) => [
+        b.getAttribute("data-variant"),
+        b.getAttribute("data-size"),
+      ]),
+    ).toEqual([
+      ["default", "touch"],
+      ["outline", "touch"],
+    ]);
+    // The safe choice holds focus, so Enter never deletes by accident, and it
+    // shows its ring though no key moved focus there.
     await waitFor(() =>
       expect(document.activeElement).toBe(
         within(ask).getByRole("button", { name: "Cancel" }),
       ),
     );
+    expect(buttons[0].hasAttribute("data-focus-ring")).toBe(true);
+    expect(buttons[1].hasAttribute("data-focus-ring")).toBe(false);
     fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(remove).not.toHaveBeenCalled();

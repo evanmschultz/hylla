@@ -33,7 +33,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
+import { Button, focusWithRing } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { clampSize, ResizeHandle } from "@/components/ui/resize-handle";
 import {
@@ -54,7 +54,7 @@ import {
   type KanbanFreeCard,
   type KanbanQuestion,
 } from "@/lib/hylla";
-import { fieldDraftKey, useFieldDraft } from "@/lib/fieldDraft";
+import { fieldDraftKey, readFieldDraft, useFieldDraft } from "@/lib/fieldDraft";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { usePreferredSize } from "@/modules/workbench/usePreferredSize";
@@ -342,7 +342,60 @@ function linkAway(err: unknown): boolean {
   return err instanceof HyllaClientError && neverSent(err.cause);
 }
 
-/** The answer box for one open question. */
+/**
+ * Puts `text` on the clipboard and says so. Where the clipboard refuses, it
+ * says that instead: the text beside it can still be selected by hand.
+ */
+function CopyText({ text }: { text: string }): ReactElement {
+  const [said, setSaid] = useState<"copied" | "refused" | null>(null);
+  return (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        size="touch"
+        onClick={() => {
+          const done = navigator.clipboard?.writeText(text);
+          if (done === undefined) setSaid("refused");
+          else
+            done.then(
+              () => setSaid("copied"),
+              () => setSaid("refused"),
+            );
+        }}
+      >
+        Copy my text
+      </Button>
+      {/* Always mounted: a live region inserted with its text is not announced. */}
+      <span role="status" className="text-sm text-muted-foreground">
+        {said === "copied"
+          ? "Copied."
+          : said === "refused"
+            ? "Couldn't copy. Select the text and copy it."
+            : null}
+      </span>
+    </>
+  );
+}
+
+/**
+ * Whether `text`, typed for `question` and never sent, is stranded on it: the
+ * question has answers and none of them is this text. An answer of the same
+ * words is the text having landed after all, as a slow send can.
+ */
+export function strandedOn(question: KanbanQuestion, text: string): boolean {
+  if (question.answers.length === 0 || text.trim() === "") return false;
+  return !question.answers.some((a) => a.body.trim() === text.trim());
+}
+
+/** A question's kept answer: the text, its setter, and "it was sent". */
+type AnswerDraft = ReturnType<typeof useFieldDraft>;
+
+/**
+ * The answer box for one question. `closed` is a question someone else
+ * answered or withdrew while this box held text: the box stays, with the text
+ * still in it, and says so instead of offering to send.
+ */
 function AnswerForm({
   cardId,
   question,
@@ -354,6 +407,8 @@ function AnswerForm({
   misses,
   boardError,
   boxRef,
+  draft,
+  closed = false,
 }: {
   cardId: string;
   question: KanbanQuestion;
@@ -365,13 +420,15 @@ function AnswerForm({
   misses: number;
   boardError: string | null;
   boxRef?: Ref<HTMLTextAreaElement>;
+  /**
+   * Kept on the device until sent: closing the card, leaving the screen, a
+   * dropped link and a relaunch all leave the answer as it was typed.
+   */
+  draft: AnswerDraft;
+  closed?: boolean;
 }): ReactElement | null {
   const boxId = useId();
-  // Kept on the device until sent: closing the card, leaving the screen, a
-  // dropped link and a relaunch all leave the answer as it was typed.
-  const [text, setText, draftSent] = useFieldDraft(
-    answerDraftKey(cardId, question.id),
-  );
+  const [text, setText, draftSent] = draft;
   const [state, setState] = useState<AnswerState>({ kind: "idle" });
   const [chosen, choose] = usePreferredSize(ANSWER_HEIGHT_KEY);
   const form = useRef<HTMLFormElement | null>(null);
@@ -450,12 +507,14 @@ function AnswerForm({
   }
 
   const submit = async (): Promise<void> => {
-    if (!sendable) return;
+    if (!sendable || closed) return;
     setState({ kind: "sending" });
     try {
       const outcome = await client.kanbanCardAnswer(cardId, question.id, text);
-      // Sent: the one moment the kept copy goes.
+      // Sent: the one moment the kept copy goes, and the text with it, so
+      // the answered question never reads as holding an unsent answer.
       draftSent();
+      setText("");
       setState({ kind: "answered" });
       onAnswered(outcome);
     } catch (err) {
@@ -517,7 +576,7 @@ function AnswerForm({
         onChange={(e) => setText(e.target.value)}
         onKeyDown={onKeyDown}
         disabled={sending}
-        aria-describedby={shortcutHint ? `${boxId}-hint` : undefined}
+        aria-describedby={shortcutHint && !closed ? `${boxId}-hint` : undefined}
         // One line until there is more to say, so the question stays in
         // view; a height the developer dragged it to is kept as it is.
         autoGrow={fixed === null}
@@ -570,29 +629,54 @@ function AnswerForm({
           <Button
             type="button"
             variant="ghost"
-            size="icon"
+            size="icon-touch"
             aria-label="Dismiss this error"
-            className="size-11 shrink-0"
             onClick={() => setState({ kind: "idle" })}
           >
             <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
           </Button>
         </Alert>
       )}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <Button type="submit" disabled={!sendable}>
-          {state.kind === "checking"
-            ? "Checking…"
-            : state.kind === "sending"
-              ? "Sending…"
-              : "Send answer"}
-        </Button>
-        {shortcutHint && (
-          <p id={`${boxId}-hint`} className="text-xs text-muted-foreground">
-            Ctrl+Enter or ⌘+Enter sends.
+      {closed ? (
+        <>
+          {/* One idea per line: what happened, what became of the text. */}
+          <p
+            role="status"
+            data-testid="kanban-answer-closed"
+            className="text-sm font-medium"
+          >
+            Someone else answered or withdrew this question.
+            <br />
+            Your text was not sent. It is kept here to copy.
           </p>
-        )}
-      </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <CopyText text={text} />
+            <Button
+              type="button"
+              variant="ghost"
+              size="touch"
+              onClick={() => setText("")}
+            >
+              Discard my text
+            </Button>
+          </div>
+        </>
+      ) : (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <Button type="submit" disabled={!sendable}>
+            {state.kind === "checking"
+              ? "Checking…"
+              : state.kind === "sending"
+                ? "Sending…"
+                : "Send answer"}
+          </Button>
+          {shortcutHint && (
+            <p id={`${boxId}-hint`} className="text-xs text-muted-foreground">
+              Ctrl+Enter or ⌘+Enter sends.
+            </p>
+          )}
+        </div>
+      )}
     </form>
   );
 }
@@ -626,6 +710,91 @@ function focusLinkedQuestion(questionId: string): boolean {
   else focusAnswerBox(box);
   item.scrollIntoView?.({ block: "center" });
   return true;
+}
+
+/** What a press must still reach: it types, or it acts on being focused. */
+const TAKES_FOCUS =
+  'input, textarea, select, button, a, label, [role="button"], [role="separator"], [contenteditable]';
+
+/**
+ * Whether a press on the card should leave focus where it is. The panel and
+ * each question take focus themselves, for a jump or a tapped push to land
+ * on. So a tap on plain text moves focus to them, off the answer box, and the
+ * phone's keyboard goes away: reading on, or opening "Show full question",
+ * hides what was being typed into. While a box in the card is being typed in,
+ * a press on anything that is not itself a control keeps the box focused.
+ *
+ * The phone build only: with a mouse, the same press starts a drag selection.
+ */
+export function keepsTypingFocus(
+  panel: HTMLElement,
+  target: EventTarget | null,
+  active: Element | null,
+): boolean {
+  if (!isPhoneBuild()) return false;
+  if (!(active instanceof HTMLTextAreaElement) || !panel.contains(active)) {
+    return false;
+  }
+  if (!(target instanceof Element) || !panel.contains(target)) return false;
+  return target.closest(TAKES_FOCUS) === null;
+}
+
+/** A press held this long is a hold, not a tap. */
+export const HOLD_TO_SELECT_MS = 400;
+/** A finger drifting further than this is a scroll, not a hold. */
+const HOLD_SLOP_PX = 10;
+
+/**
+ * A finger HELD on the card's text while a box is being typed in puts the
+ * keyboard away. iOS selects no text outside a field that has focus, however
+ * long the press, so holding to select would do nothing at all; with the
+ * field let go, the next hold selects. A tap or a scroll is not a hold and
+ * leaves the keyboard up (`keepsTypingFocus`).
+ */
+function useHoldPutsKeyboardAway(panel: HTMLElement | null): void {
+  useEffect(() => {
+    if (panel === null || !isPhoneBuild()) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let from: { x: number; y: number } | null = null;
+    const cancel = () => {
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+    };
+    const onStart = (e: TouchEvent) => {
+      cancel();
+      const touch = e.touches[0];
+      if (e.touches.length !== 1 || touch === undefined) return;
+      if (!keepsTypingFocus(panel, e.target, document.activeElement)) return;
+      from = { x: touch.clientX, y: touch.clientY };
+      timer = setTimeout(() => {
+        timer = null;
+        const typing = document.activeElement;
+        if (typing instanceof HTMLTextAreaElement && panel.contains(typing))
+          typing.blur();
+      }, HOLD_TO_SELECT_MS);
+    };
+    const onMove = (e: TouchEvent) => {
+      const touch = e.touches[0];
+      if (timer === null || from === null || touch === undefined) return;
+      if (
+        Math.hypot(touch.clientX - from.x, touch.clientY - from.y) >
+        HOLD_SLOP_PX
+      )
+        cancel();
+    };
+    const opts = { passive: true } as const;
+    panel.addEventListener("touchstart", onStart, opts);
+    panel.addEventListener("touchmove", onMove, opts);
+    panel.addEventListener("touchend", cancel, opts);
+    panel.addEventListener("touchcancel", cancel, opts);
+    return () => {
+      cancel();
+      panel.removeEventListener("touchstart", onStart);
+      panel.removeEventListener("touchmove", onMove);
+      panel.removeEventListener("touchend", cancel);
+      panel.removeEventListener("touchcancel", cancel);
+    };
+  }, [panel]);
 }
 
 /**
@@ -669,6 +838,16 @@ function QuestionItem({
   const open = question.answers.length === 0;
   const { headline, detail } = questionText(question);
   const headingId = useId();
+  const draft = useFieldDraft(answerDraftKey(cardId, question.id));
+  const [text, , draftSent] = draft;
+  // Text typed here and never sent, on a question someone else has closed:
+  // its box stays, so the text is still on screen to read and copy.
+  const stranded = strandedOn(question, text);
+  // Kept text on a closed question that is not stranded is this reader's own
+  // answer, landed after its send gave up: sent, so the kept copy goes.
+  useEffect(() => {
+    if (!open && !stranded) draftSent();
+  }, [open, stranded, draftSent]);
   const priorIndex =
     question.caused_by === null
       ? -1
@@ -711,7 +890,16 @@ function QuestionItem({
       )}
       {detail !== null && <More summary="Show full question">{detail}</More>}
       <AttachmentList attachments={question.attachments} />
-      {open ? (
+      {!open && (
+        <ul aria-label="Answer" className="flex flex-col gap-1">
+          {question.answers.map((a) => (
+            <Entry key={a.id} entry={a} />
+          ))}
+        </ul>
+      )}
+      {/* One element for both states, so the box, its text, its focus and
+          the keyboard under it all stay when the question closes. */}
+      {(open || stranded) && (
         <AnswerForm
           cardId={cardId}
           question={question}
@@ -723,13 +911,9 @@ function QuestionItem({
           misses={misses}
           boardError={boardError}
           boxRef={boxRef}
+          draft={draft}
+          closed={!open}
         />
-      ) : (
-        <ul aria-label="Answer" className="flex flex-col gap-1">
-          {question.answers.map((a) => (
-            <Entry key={a.id} entry={a} />
-          ))}
-        </ul>
       )}
     </li>
   );
@@ -822,10 +1006,13 @@ function DeleteCard({
   card,
   client,
   onDeleted,
+  onDeleting,
 }: {
   card: KanbanFreeCard;
   client: HyllaClient;
   onDeleted: (title: string) => void;
+  /** Told while this reader's own delete is on its way. */
+  onDeleting: (underway: boolean) => void;
 }): ReactElement {
   const [state, setState] = useState<DeleteState>({ kind: "idle" });
   const [asked, setAsked] = useState<KanbanFreeCard | null>(null);
@@ -834,11 +1021,13 @@ function DeleteCard({
 
   const confirm = async (): Promise<void> => {
     setState({ kind: "deleting" });
+    onDeleting(true);
     try {
       await client.kanbanCardDelete(shown.id, shown.version, threadIds(shown));
       setState({ kind: "idle" });
       onDeleted(shown.title);
     } catch (err) {
+      onDeleting(false);
       setState({
         kind: "failed",
         message: err instanceof Error ? err.message : String(err),
@@ -873,12 +1062,10 @@ function DeleteCard({
         )}
         <AlertDialog onOpenChange={(open) => setAsked(open ? card : null)}>
           <AlertDialogTrigger asChild>
-            {/* Outlined, not filled: the filled red is kept for the button
-              that really deletes. 44 pt is the smallest target a finger
-              hits reliably, in px so a smaller font size cannot shrink it. */}
             <Button
               variant="outline"
-              className="min-h-[44px] text-destructive"
+              size="touch"
+              className="text-destructive"
               disabled={deleting}
             >
               <HugeiconsIcon icon={Delete02Icon} aria-hidden="true" />
@@ -889,9 +1076,10 @@ function DeleteCard({
             onOpenAutoFocus={(e) => {
               // Land on Cancel: the destructive choice must be a deliberate move.
               e.preventDefault();
-              (e.currentTarget as HTMLElement)
-                .querySelector<HTMLElement>("[data-delete-cancel]")
-                ?.focus();
+              const cancel = (
+                e.currentTarget as HTMLElement
+              ).querySelector<HTMLElement>("[data-delete-cancel]");
+              if (cancel !== null) focusWithRing(cancel);
             }}
           >
             <AlertDialogHeader>
@@ -911,18 +1099,23 @@ function DeleteCard({
               </AlertDialogDescription>
             </AlertDialogHeader>
             {/* Stacked, as on a phone, Cancel is last: nearest the thumb,
-                where iOS puts it, and the heavier of the two. The wider gap
-                keeps a thumb that falls short of Cancel off Delete. */}
+                where iOS puts it, and the filled, heavier one of the two.
+                Delete is outlined above it, so the button the eye lands on
+                first is never the one that destroys. The wider gap keeps a
+                thumb that falls short of Cancel off Delete. */}
             <AlertDialogFooter className="gap-4 sm:gap-2">
               <AlertDialogCancel
                 data-delete-cancel
-                className="min-h-[44px] font-semibold"
+                variant="default"
+                size="touch"
+                className="font-semibold"
               >
                 Cancel
               </AlertDialogCancel>
               <AlertDialogAction
-                variant="destructive"
-                className="min-h-[44px]"
+                variant="outline"
+                size="touch"
+                className="text-destructive"
                 onClick={() => void confirm()}
               >
                 Delete card
@@ -935,8 +1128,106 @@ function DeleteCard({
   );
 }
 
+/** A question's headline beside the text typed for it and never sent. */
+interface Unsent {
+  questionId: string;
+  headline: string;
+  text: string;
+}
+
+/** Every open question's unsent text on a card. */
+export function unsentOn(card: DetailCard): Unsent[] {
+  return card.questions
+    .filter((q) => q.answers.length === 0)
+    .map((q) => ({
+      questionId: q.id,
+      headline: questionText(q).headline,
+      text: readFieldDraft(answerDraftKey(card.id, q.id)),
+    }))
+    .filter((u) => u.text.trim() !== "");
+}
+
+/**
+ * Said over a card that someone else archived or deleted while it was open.
+ * The card is not closed for the reader: they are told, shown what they typed
+ * so it can be copied, and choose. Keeping it open holds focus, so Enter on a
+ * question that just appeared closes nothing.
+ */
+function CardGone({
+  card,
+  open,
+  onKeep,
+  onClose,
+}: {
+  card: DetailCard;
+  open: boolean;
+  onKeep: () => void;
+  onClose: () => void;
+}): ReactElement {
+  const unsent = open ? unsentOn(card) : [];
+  return (
+    <AlertDialog open={open} onOpenChange={(next) => !next && onKeep()}>
+      <AlertDialogContent
+        data-testid="kanban-card-gone-ask"
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          const keep = (
+            e.currentTarget as HTMLElement
+          ).querySelector<HTMLElement>("[data-gone-keep]");
+          if (keep !== null) focusWithRing(keep);
+        }}
+      >
+        <AlertDialogHeader>
+          <AlertDialogTitle className="break-words">
+            This card is no longer on the board
+          </AlertDialogTitle>
+          <AlertDialogDescription className="w-full">
+            Someone archived or deleted it while you had it open.
+            <br />
+            {unsent.length === 0
+              ? "You had typed nothing into it."
+              : "What you typed was not sent. It is kept here to copy."}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        {unsent.length > 0 && (
+          <ul className="flex flex-col gap-3">
+            {unsent.map((u) => (
+              <li key={u.questionId} className="flex flex-col gap-1.5">
+                <p className="text-sm break-words">{u.headline}</p>
+                <Textarea
+                  readOnly
+                  value={u.text}
+                  aria-label={`Your unsent answer to: ${u.headline}`}
+                />
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <CopyText text={u.text} />
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+        <AlertDialogFooter className="gap-4 sm:gap-2">
+          <AlertDialogCancel
+            data-gone-keep
+            variant="default"
+            size="touch"
+            className="font-semibold"
+          >
+            Keep it open
+          </AlertDialogCancel>
+          <AlertDialogAction variant="outline" size="touch" onClick={onClose}>
+            Close the card
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
 /**
  * @param card the card shown; `null` closes the panel
+ * @param gone the card left the board while open: archived or deleted by
+ *   someone else. It stays on screen as it last was, and says so.
  * @param onClose the developer dismissed the panel (Esc, overlay, close button)
  * @param onAnswered an answer was accepted, so the board is stale
  * @param onDeleted a board card was deleted; receives its title
@@ -950,6 +1241,7 @@ function DeleteCard({
  */
 export function KanbanCardDetail({
   card,
+  gone = false,
   client,
   onClose,
   onAnswered,
@@ -963,6 +1255,7 @@ export function KanbanCardDetail({
   columns = NO_COLUMNS,
 }: {
   card: DetailCard | null;
+  gone?: boolean;
   /** The board's declared columns, for the words the card's column shows by. */
   columns?: readonly KanbanColumn[];
   client: HyllaClient;
@@ -1030,10 +1323,27 @@ export function KanbanCardDetail({
 
   const cardFiles = card?.attachments ?? [];
 
+  // This reader's own delete takes the card off the board too, a moment
+  // before the panel closes on it; that is not someone else's doing.
+  const [deleting, setDeleting] = useState(false);
+  const left = gone && !deleting;
+  // The card the reader chose to keep open after being told it is gone.
+  const [keptId, setKeptId] = useState<string | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new card starts untold.
+  useEffect(() => {
+    setKeptId(null);
+    setDeleting(false);
+  }, [cardId]);
+  // Back on the board, as an unarchive puts it: a later leaving is told anew.
+  useEffect(() => {
+    if (!gone) setKeptId(null);
+  }, [gone]);
+
   // Re-decided when the keyboard or a turn resizes the panel, and when the
   // card's header or answer box may have changed.
   const [panel, setPanel] = useState<HTMLElement | null>(null);
   const head = useCardHeader(panel, cardId);
+  useHoldPutsKeyboardAway(panel);
   useLayoutEffect(() => {
     if (panel !== null) markTightPanel(panel);
   });
@@ -1100,6 +1410,16 @@ export function KanbanCardDetail({
               (e.currentTarget as HTMLElement).focus();
             }}
             onCloseAutoFocus={onCloseAutoFocus}
+            onMouseDown={(e) => {
+              if (
+                keepsTypingFocus(
+                  e.currentTarget,
+                  e.target,
+                  document.activeElement,
+                )
+              )
+                e.preventDefault();
+            }}
           >
             <SheetHeader
               className="pr-16"
@@ -1171,6 +1491,18 @@ export function KanbanCardDetail({
                 head.hidden ? "pt-3" : ""
               }`}
             >
+              {left && (
+                <p
+                  role="status"
+                  data-testid="kanban-card-gone"
+                  className="rounded-md bg-muted p-3 text-sm"
+                >
+                  This card is no longer on the board.
+                  <br />
+                  Someone archived or deleted it. An answer sent from here is
+                  refused.
+                </p>
+              )}
               {isBoardCard(card) && card.body.trim() !== "" && (
                 <More summary="About this card">{card.body}</More>
               )}
@@ -1224,6 +1556,7 @@ export function KanbanCardDetail({
                   card={card}
                   client={client}
                   onDeleted={onDeleted}
+                  onDeleting={setDeleting}
                 />
               )}
               <div aria-hidden className="h-2 shrink-0" />
@@ -1231,6 +1564,12 @@ export function KanbanCardDetail({
             <AttachmentViewer
               viewing={viewing}
               onClose={() => setViewing(null)}
+            />
+            <CardGone
+              card={card}
+              open={left && keptId !== card.id}
+              onKeep={() => setKeptId(card.id)}
+              onClose={onClose}
             />
             {widthChoice && (
               <ResizeHandle

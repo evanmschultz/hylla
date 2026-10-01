@@ -15,7 +15,7 @@
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
+import { Button, focusWithRing } from "@/components/ui/button";
 import {
   DialogDescription,
   DialogFooter,
@@ -93,23 +93,49 @@ export function FileTrustFacts({
   sizeLabel: string;
 }): ReactElement {
   return (
-    <dl data-testid="file-trust-facts" className="flex flex-col gap-2">
-      <Fact label="File">{trust.file_name}</Fact>
-      <Fact label="Where it is">
-        <code
-          data-testid="file-trust-path"
-          className="block rounded-md bg-muted px-2 py-1 font-mono text-xs break-all"
-        >
-          {trust.path}
-        </code>
-      </Fact>
-      <Fact label="Size and type">
-        {`${sizeLabel} · ${TYPE_WORD[kind]} (${trust.media_type})`}
-      </Fact>
-      <Fact label="Attached by">{trust.attached_by}</Fact>
-      <Fact label="Attached to">{attachedTo(trust)}</Fact>
-    </dl>
+    <div data-testid="file-trust-facts" className="flex flex-col gap-2">
+      {/* Which file, and where it is, stay in view while the rest scrolls
+          under them: they are what the answer is about, and on a phone the
+          reasons below are longer than the space left. */}
+      <dl
+        data-testid="file-trust-pinned"
+        className="sticky top-0 z-10 flex flex-col gap-2 bg-popover pb-2"
+      >
+        <Fact label="File">{trust.file_name}</Fact>
+        <Fact label="Where it is">
+          <code
+            data-testid="file-trust-path"
+            className="block rounded-md bg-muted px-2 py-1 font-mono text-xs break-all"
+          >
+            {trust.path}
+          </code>
+        </Fact>
+      </dl>
+      <dl className="flex flex-col gap-2">
+        <Fact label="Size and type">
+          {`${sizeLabel} · ${TYPE_WORD[kind]} (${trust.media_type})`}
+        </Fact>
+        <Fact label="Attached by">{trust.attached_by}</Fact>
+        <Fact label="Attached to">{attachedTo(trust)}</Fact>
+      </dl>
+    </div>
   );
+}
+
+/**
+ * Brings the just-opened reasons up to the pinned facts, never over them:
+ * below the fold of the part that scrolls, opening them would otherwise look
+ * like nothing happened.
+ */
+function revealUnderPinned(opened: HTMLElement): void {
+  const scroller = opened.closest<HTMLElement>(
+    '[data-testid="file-trust-prompt"]',
+  );
+  const pinned = scroller?.querySelector('[data-testid="file-trust-pinned"]');
+  if (scroller == null || pinned == null) return;
+  const by =
+    opened.getBoundingClientRect().top - pinned.getBoundingClientRect().bottom;
+  if (by > 0) scroller.scrollTop += by;
 }
 
 /**
@@ -121,11 +147,8 @@ export function WhyHyllaAsks({ kind }: { kind: FileViewerKind }): ReactElement {
     <details
       data-testid="file-trust-why"
       className="group"
-      // On a phone the reasons open below the fold of the part that scrolls;
-      // without this, opening them looks like nothing happened.
       onToggle={(e) => {
-        const opened = e.currentTarget;
-        if (opened.open) opened.scrollIntoView?.({ block: "start" });
+        if (e.currentTarget.open) revealUnderPinned(e.currentTarget);
       }}
     >
       {/* inline-flex drops the native marker, so the chevron shows it opens.
@@ -191,10 +214,11 @@ export function FileTrustPrompt({
   onDeny,
 }: FileTrustPromptProps): ReactElement {
   // The safe answer holds focus, so Enter on a prompt that just appeared
-  // never opens the file.
+  // never opens the file; and it shows that it does, however the prompt was
+  // opened.
   const deny = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    deny.current?.focus();
+    if (deny.current !== null) focusWithRing(deny.current);
   }, []);
   return (
     <>
@@ -241,11 +265,14 @@ export function FileTrustPrompt({
           </Alert>
         )}
       </section>
+      {/* The safe answer is the filled one, and stacked on a phone it is the
+          lower one, nearest the thumb. Opening the file is the outlined one
+          above it: reached on purpose, never by the eye's first landing. */}
       <DialogFooter className="shrink-0">
         <Button
           ref={deny}
-          variant="outline"
-          className="min-h-11 aria-disabled:opacity-50"
+          size="touch"
+          className="aria-disabled:opacity-50"
           onClick={onDeny}
           aria-disabled={busy}
           data-testid="file-trust-deny"
@@ -253,7 +280,9 @@ export function FileTrustPrompt({
           Don&apos;t open
         </Button>
         <Button
-          className="min-h-11 aria-disabled:opacity-50"
+          variant="outline"
+          size="touch"
+          className="aria-disabled:opacity-50"
           onClick={onTrust}
           aria-disabled={busy}
           data-testid="file-trust-allow"
@@ -283,7 +312,7 @@ export function FileNotOpened({
       <p>
         {`Hylla will not open ${trust.file_name} until you say you trust it.`}
       </p>
-      <Button variant="outline" className="min-h-11" onClick={onReconsider}>
+      <Button variant="outline" size="touch" onClick={onReconsider}>
         Decide again
       </Button>
     </div>

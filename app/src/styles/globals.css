@@ -205,6 +205,11 @@
   --safe-right: calc(env(safe-area-inset-right) / var(--app-zoom));
   --safe-bottom: calc(env(safe-area-inset-bottom) / var(--app-zoom));
   --safe-left: calc(env(safe-area-inset-left) / var(--app-zoom));
+  /* The side of a control a finger presses: 44 pt on the glass, the smallest
+   * target hit reliably. A zoomed page's px are larger than a point, so it
+   * takes fewer of them, never fewer than a label needs. Every touch-size
+   * control reads this (`Button` size `touch`), so none restates it. */
+  --touch-target: max(2rem, calc(44px / var(--app-zoom)));
 }
 
 html[data-chrome="borderless"] .hylla-bg-surface {
@@ -273,6 +278,15 @@ html[data-chrome="borderless"] #settings-root {
   width: 0 !important;
   height: 0 !important;
   display: none !important;
+}
+/*
+ * A mirrored terminal's grid sits in a pane that scrolls. xterm keeps helper
+ * elements beside the grid that reach far below it, and unclipped they make
+ * the pane scroll on into empty space under the last row. Downward only: a
+ * grid wider than the pane is panned sideways, and must not be cut.
+ */
+[data-mirror-scroll] .xterm {
+  overflow-y: clip;
 }
 .xterm,
 .xterm-screen,

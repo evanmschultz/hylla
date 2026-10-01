@@ -612,12 +612,7 @@ export function PhoneDesktop({
               <p key={line}>{line}</p>
             ))}
           </div>
-          {/* 44 pt: the smallest target a finger hits reliably. */}
-          <Button
-            variant="outline"
-            className="h-11 min-w-11"
-            onClick={clearLinkNotices}
-          >
+          <Button variant="outline" size="touch" onClick={clearLinkNotices}>
             Dismiss
           </Button>
         </div>

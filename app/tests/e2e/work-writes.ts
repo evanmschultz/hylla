@@ -1,0 +1,103 @@
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+
+import { HYLLA_CLI, pinnedBinary } from "../e2e-bins";
+import embeddingsDeclarationEnv from "./fixtures/embedding-declaration.json" with {
+  type: "json",
+};
+
+/**
+ * Board writes made by SOMEONE ELSE: the product's own `hylla serve`, over
+ * stdio, against the work graph the harness devserver reads. This is how an
+ * orchestrator changes the board while a person has a card open, so a spec
+ * about that uses the same door rather than a route the app itself calls.
+ */
+
+/** One tool call: its name and its arguments. */
+export type WorkCall = readonly [tool: string, args: Record<string, unknown>];
+
+interface RpcAnswer {
+  id?: number;
+  result?: { structuredContent?: unknown };
+  error?: { message?: string };
+}
+
+/** The data dir whose `work.db` the devserver serves (`playwright.config.ts`). */
+function dataDir(): string {
+  const workDb = process.env.HYLLA_WORK_DB;
+  if (workDb === undefined || workDb === "")
+    throw new Error(
+      "HYLLA_WORK_DB is unset: playwright.config.ts exports it; run the suite through it",
+    );
+  return path.dirname(workDb);
+}
+
+/**
+ * Runs `calls` in order in one serve session and returns each structured
+ * result. A refused call throws with the server's own message.
+ */
+export function workWrites(
+  calls: readonly WorkCall[],
+  /** A card's own agent, for the tools only a card-pinned serve answers. */
+  pin?: { cardKey: string; agentId: string },
+): unknown[] {
+  const lines = [
+    {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-11-25",
+        capabilities: {},
+        clientInfo: { name: "hylla-e2e-work-writes", version: "0.1.0" },
+      },
+    },
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    ...calls.map(([name, args], i) => ({
+      jsonrpc: "2.0",
+      id: i + 2,
+      method: "tools/call",
+      params: { name, arguments: args },
+    })),
+  ];
+  const args =
+    pin === undefined
+      ? ["serve"]
+      : ["serve", "--card-id", pin.cardKey, "--agent-id", pin.agentId];
+  const run = spawnSync(pinnedBinary(HYLLA_CLI), args, {
+    input: `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`,
+    encoding: "utf8",
+    timeout: 120_000,
+    env: {
+      PATH: process.env.PATH ?? "",
+      // Serve refuses to start with no embedding route declared; no call
+      // here embeds.
+      ...embeddingsDeclarationEnv,
+      HYLLA_DATA_DIR: dataDir(),
+    },
+  });
+  const answers = new Map<number, RpcAnswer>();
+  for (const line of (run.stdout ?? "").split("\n")) {
+    if (!line.startsWith("{")) continue;
+    const answer = JSON.parse(line) as RpcAnswer;
+    if (typeof answer.id === "number") answers.set(answer.id, answer);
+  }
+  return calls.map(([name], i) => {
+    const answer = answers.get(i + 2);
+    if (answer === undefined)
+      throw new Error(
+        `hylla serve gave no answer to ${name}; stderr: ${(run.stderr ?? "").slice(-2000)}`,
+      );
+    if (answer.error !== undefined)
+      throw new Error(`${name} refused: ${answer.error.message}`);
+    return answer.result?.structuredContent;
+  });
+}
+
+/** One call, for the common case. */
+export function workWrite(
+  tool: string,
+  args: Record<string, unknown>,
+): unknown {
+  return workWrites([[tool, args]])[0];
+}

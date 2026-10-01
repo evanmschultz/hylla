@@ -1,7 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { applyWebviewZoom, useWebviewZoom } from "@/lib/useZoom";
-import { cn } from "@/lib/utils";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { setZoomLevel, ZOOM_MAX, zoomMin } from "@/modules/settings/store";
 import { useShortcutLabel } from "@/modules/shortcuts";
@@ -36,10 +35,9 @@ export function ZoomSetting({ phone }: { phone: boolean }) {
   const min = zoomMin();
   const percent = asPercent(shown);
   // The same 12px text as the section's other controls.
-  const target = cn(
-    "text-[0.75rem] aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
-    phone ? "h-11 min-w-11" : "h-8",
-  );
+  const target =
+    "text-[0.75rem] aria-disabled:cursor-not-allowed aria-disabled:opacity-50";
+  const size = phone ? "touch" : "sm";
   const keys = [
     [useShortcutLabel("view.zoomIn"), "bigger"],
     [useShortcutLabel("view.zoomOut"), "smaller"],
@@ -99,7 +97,7 @@ export function ZoomSetting({ phone }: { phone: boolean }) {
           <Button
             type="button"
             variant="outline"
-            size="sm"
+            size={size}
             className={target}
             aria-disabled={atMin || undefined}
             onClick={() => {
@@ -111,7 +109,7 @@ export function ZoomSetting({ phone }: { phone: boolean }) {
           <Button
             type="button"
             variant="outline"
-            size="sm"
+            size={size}
             className={target}
             aria-disabled={atMax || undefined}
             onClick={() => {
@@ -123,7 +121,7 @@ export function ZoomSetting({ phone }: { phone: boolean }) {
           <Button
             type="button"
             variant="ghost"
-            size="sm"
+            size={size}
             className={target}
             aria-disabled={atReset || undefined}
             onClick={() => {
@@ -145,7 +143,7 @@ export function ZoomSetting({ phone }: { phone: boolean }) {
             <Button
               type="button"
               variant="outline"
-              size="sm"
+              size={size}
               className={target}
               // A second refusal replaces this alert's text; nothing is lost.
               onClick={() =>

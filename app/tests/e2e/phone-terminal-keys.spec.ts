@@ -27,27 +27,45 @@ function oneProjectPerEngine(info: TestInfo): void {
   );
 }
 
-async function phonePage(page: Page, zoom: number): Promise<void> {
+async function phonePage(
+  page: Page,
+  zoom: number,
+  sideways = false,
+): Promise<void> {
+  const screen = sideways
+    ? { width: PHONE.height, height: PHONE.width }
+    : PHONE;
   // The phone lays its page out 1/zoom as wide and scales it up.
   await page.setViewportSize({
-    width: Math.round(PHONE.width / zoom),
-    height: Math.round(PHONE.height / zoom),
+    width: Math.round(screen.width / zoom),
+    height: Math.round(screen.height / zoom),
   });
   await page.goto("/kanban.html", { waitUntil: "load" });
   // What the phone writes once its webview has taken the zoom (`useZoom.ts`):
   // sizes kept at 44 pt on the glass are read from it.
-  // And the screen it keeps clear of: the status bar and the home bar take
-  // 62 and 34 points of an iPhone 17 Pro, more of a zoomed page's px.
-  await page.evaluate((z) => {
-    const root = document.documentElement.style;
-    root.setProperty("--app-zoom", String(z));
-    root.setProperty("--safe-top", `${62 / z}px`);
-    root.setProperty("--safe-bottom", `${34 / z}px`);
-  }, zoom);
+  // And the screen it keeps clear of: upright, the status bar and the home
+  // bar take 62 and 34 points of an iPhone 17 Pro; sideways, the notch takes
+  // 62 at each side and the home bar 21. More of a zoomed page's px.
+  await page.evaluate(
+    ([z, turned]) => {
+      const root = document.documentElement.style;
+      const pt = (n: number) => `${n / (z as number)}px`;
+      root.setProperty("--app-zoom", String(z));
+      root.setProperty("--safe-top", pt(turned ? 0 : 62));
+      root.setProperty("--safe-bottom", pt(turned ? 21 : 34));
+      root.setProperty("--safe-left", pt(turned ? 62 : 0));
+      root.setProperty("--safe-right", pt(turned ? 62 : 0));
+    },
+    [zoom, sideways] as const,
+  );
 }
 
-async function mount(page: Page, zoom: number): Promise<void> {
-  await phonePage(page, zoom);
+async function mount(
+  page: Page,
+  zoom: number,
+  sideways = false,
+): Promise<void> {
+  await phonePage(page, zoom, sideways);
   await page.addScriptTag({
     type: "module",
     content:
@@ -199,6 +217,64 @@ for (const zoom of [1, 1.5, 1.55]) {
       expect(await sent(page)).toHaveLength(1);
 
       expect(errors, errors.join("\n")).toHaveLength(0);
+    });
+
+    /**
+     * Sideways the screen is about 400 pt tall, and a zoomed page counts that
+     * in fewer px. Held to the room the upright rule leaves, the sheet showed
+     * its title row and its Send row and no key at all, with nothing to
+     * scroll. It keeps the height a row of keys needs, and the rest scroll.
+     */
+    test("sideways, the keys are on screen and the rest scroll into reach", async ({
+      page,
+    }, info) => {
+      oneProjectPerEngine(info);
+      await mount(page, zoom, true);
+      await page.getByRole("button", { name: "Keys" }).click();
+      const sheet = page.getByRole("dialog", { name: "Keys" });
+      await expect(sheet).toBeVisible();
+      await expect
+        .poll(() =>
+          sheet.evaluate((el) =>
+            el.getAnimations().every((a) => a.playState === "finished"),
+          ),
+        )
+        .toBe(true);
+
+      // Close and Send stay on screen, as upright.
+      const viewport = page.viewportSize();
+      for (const name of ["Close", "Send"]) {
+        const box = await sheet.getByRole("button", { name }).boundingBox();
+        expect(box?.y ?? -1, name).toBeGreaterThanOrEqual(0);
+        expect((box?.y ?? 0) + (box?.height ?? 0), name).toBeLessThanOrEqual(
+          viewport?.height ?? 0,
+        );
+      }
+      // The first row of keys shows whole, with no scrolling.
+      for (const name of ["Escape", "Tab", "Left", "Down", "Up", "Right"]) {
+        await expectInsideScroller(page, key(name), "terminal-keys-scroller");
+      }
+      // The last key and the last of "More" are a scroll away, no further.
+      const scroller = page.getByTestId("terminal-keys-scroller");
+      await page.getByTestId(key("K")).scrollIntoViewIfNeeded();
+      await expectInsideScroller(page, key("K"), "terminal-keys-scroller");
+      await scroller.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+      const redraw = await sheet
+        .getByRole("button", { name: "Redraw" })
+        .boundingBox();
+      const frame = await scroller.boundingBox();
+      expect(
+        (redraw?.y ?? 0) + (redraw?.height ?? 0),
+        "Redraw's bottom edge",
+      ).toBeLessThanOrEqual((frame?.y ?? 0) + (frame?.height ?? 0) + 0.5);
+
+      await page.screenshot({
+        path: info.outputPath(
+          `terminal-keys-sideways-${zoom}-${info.project.name}.png`,
+        ),
+      });
     });
 
     /**

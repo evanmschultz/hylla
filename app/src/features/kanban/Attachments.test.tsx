@@ -725,14 +725,24 @@ describe("trust this file?", () => {
           .getAllByRole("button")
           .map((b) => b.textContent?.trim()),
       ).toEqual(["Don't open", "Trust and open", "Close"]);
-      expect(document.activeElement).toBe(
-        within(viewer).getByRole("button", { name: "Don't open" }),
-      );
-      for (const b of within(viewer).getAllByTestId(
-        /^file-trust-(deny|allow)$/,
-      )) {
-        expect(b.className.split(/\s+/)).toContain("min-h-11");
-      }
+      const deny = within(viewer).getByRole("button", { name: "Don't open" });
+      expect(document.activeElement).toBe(deny);
+      // It shows that it holds focus, though no key moved focus there.
+      expect(deny.hasAttribute("data-focus-ring")).toBe(true);
+      // Both are touch-size. The safe answer is the filled one; opening the
+      // file, which stacks above it on a phone, is outlined.
+      expect(
+        within(viewer)
+          .getAllByTestId(/^file-trust-(deny|allow)$/)
+          .map((b) => [
+            b.dataset.testid,
+            b.getAttribute("data-variant"),
+            b.getAttribute("data-size"),
+          ]),
+      ).toEqual([
+        ["file-trust-deny", "default", "touch"],
+        ["file-trust-allow", "outline", "touch"],
+      ]);
       expect(desktop.attachmentTrustSet).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllEnvs();
