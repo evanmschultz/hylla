@@ -1,5 +1,10 @@
 # HYLLA.md — the constitution
 
+> **SLOW IS SMOOTH, AND SMOOTH IS FAST. WE NEED IT TO BE RIGHT.**
+> "Slow" means METHODICAL AND DELIBERATE, never idle: find the cause before the fix, prove it by
+> watching it fail, and land one verified piece at a time. Keep moving, in parallel where it is
+> wise, because time matters — but a fast wrong step costs more than a careful right one.
+
 > **TWO TIERS.** This file states every rule in brief and loads into every session. Full text, WHY
 > and worked detail live in `docs/constitution/*.md` — same authority, NOT auto-loaded. Each section
 > names its detail file and when to read it. **Where a line here is narrower than its detail file,
@@ -70,7 +75,9 @@ its subsystem.**
     definition. Users may keep a harness's built-in workflows.
   - **Lagom is dual-purpose AND cross-harness**: authority gating (narrow-only merge) plus
     user-definable settings translation between harnesses (DL-158; translation half unbuilt — derive
-    from code). Other conformance defects: HANDOFF.
+    from code). **MVP IS CLAUDE CODE ONLY, PROVEN (DL-417)**: no other harness is built, tested or
+    claimed before release; user-built translation for other harnesses is after MVP, and with it
+    every hardcoded Claude Code conversion is removed. Other conformance defects: HANDOFF.
 - **CODE INGEST IS LSP-FIRST, LEVEL-BUILT, ROOT-RELATIVE, BRANCH-TRUE AND SUMMARY-EMBEDDED (DL-345,
   DL-346, DL-348 items 1-10). THESE ARE THE FOUNDATION**; everything in the corpus stands on them.
   The model is the developer's own 2023 fenec/python_parser work and his 2025 PLAN.md (`d726cd0f`),

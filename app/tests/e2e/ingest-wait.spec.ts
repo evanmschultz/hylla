@@ -151,6 +151,59 @@ test.describe("an ingest waits the declared time", () => {
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
   });
 
+  // The reply is held here, never sent on: the form's rendering is the
+  // property, and which servers a real ingest names is proven in `hylla-ingest`.
+  test("a landed ingest names the servers queried without a ready signal", async ({
+    page,
+  }, testInfo) => {
+    const consoleErrors = collectBrowserErrors(page);
+    await routeBackend(page, async (route, path) => {
+      if (path !== "/ingest") return false;
+      await route.fulfill({
+        status: 200,
+        headers: { "content-type": "application/json", ...CORS },
+        body: JSON.stringify({
+          files_walked: 2,
+          files_ingested: 2,
+          files_skipped: 0,
+          nodes_written: 4,
+          edges_written: 1,
+          not_read: { groups: [] },
+          servers_without_ready_signal: [
+            { language: "python", command: "pyright-langserver" },
+            { language: "typescript", command: "tsc" },
+          ],
+        }),
+      });
+      return true;
+    });
+
+    await page.goto(GRAPH_URL);
+    await fillForm(page, repo.path);
+    await page.getByTestId("ingest-submit").click();
+
+    const warning = page.getByTestId("ingest-no-ready-signal");
+    await expect(warning).toBeVisible({ timeout: 10_000 });
+    await expect(warning).toHaveAttribute("role", "alert");
+    await expect(warning).toHaveAttribute("data-tone", "warning");
+    await expect(warning).toContainText("Edges may be missing");
+    await expect(warning).toContainText("python (pyright-langserver)");
+    await expect(warning).toContainText("typescript (tsc)");
+    await expect(page.getByTestId("ingest-status")).toContainText(
+      "Ingested 4 nodes",
+    );
+    await warning.getByText("What this means").click();
+    await expect(warning).toContainText(
+      "hylla lsp add <language> --ready-signal",
+    );
+    await axeClean(page, FORM, '[data-testid="ingest-no-ready-signal"]');
+    await page.screenshot({
+      path: `.playwright-mcp/ingest-no-ready-signal-${testInfo.project.name}.png`,
+      fullPage: true,
+    });
+    expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
+  });
+
   test("a declared wait that runs out says the ingest may still be running", async ({
     page,
   }, testInfo) => {

@@ -831,7 +831,7 @@ mod tests {
         );
     }
 
-    const HOLDER_ENV: &str = "HYLLA_TEST_REUSED_HOLDER_DIR";
+    const HOLDER_ENV: &str = "XTASK_TEST_REUSED_HOLDER_DIR";
     const HOLDER_TOOK: &str = "HOLDER took the reused checkout";
 
     /// The first push of [`a_reused_checkout_in_use_is_not_handed_to_a_second_push`]: takes the

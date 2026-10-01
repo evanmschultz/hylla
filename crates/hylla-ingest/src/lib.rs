@@ -91,8 +91,9 @@ pub use refutation::{
 };
 pub use report::{
     ContentSplitReport, DeclaredBodyGap, DeclaredBodyGapReason, ImplementsGap, ImplementsGapReason,
-    IngestReport, PlainTextReport, ReExportGap, ReExportGapReason, STRUCTURAL_ONLY_WARNING,
-    SkipReason, SkippedFile, StructuralOnlyReport, UnservedLanguage,
+    IngestReport, NO_READY_SIGNAL_WARNING, PlainTextReport, ReExportGap, ReExportGapReason,
+    STRUCTURAL_ONLY_WARNING, ServerWithoutReadySignal, SkipReason, SkippedFile,
+    StructuralOnlyReport, UnservedLanguage,
 };
 pub use retraction::{
     RetractionError, RetractionEvent, RetractionKind, RetractionSource, normalize_doi,

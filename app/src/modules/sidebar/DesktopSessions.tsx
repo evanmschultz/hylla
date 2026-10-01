@@ -11,6 +11,12 @@ import {
 type Props = {
   device: string;
   onAttach: (target: RemoteTarget) => void;
+  /**
+   * Whether a session already has a tab on this phone. Such a session is
+   * listed with the phone's own terminals, so it is left out here: one shell
+   * gets one row.
+   */
+  isOpenHere?: (session: DesktopSessionInfo) => boolean;
 };
 
 type Listing =
@@ -18,8 +24,8 @@ type Listing =
   | { kind: "ready"; sessions: DesktopSessionInfo[] }
   | { kind: "failed"; reason: string };
 
-/** The desktop's own terminals; a row mirrors that session in a new tab. */
-export function DesktopSessions({ device, onAttach }: Props) {
+/** The desktop's terminals not yet open here; a row mirrors that session in a tab. */
+export function DesktopSessions({ device, onAttach, isOpenHere }: Props) {
   const [listing, setListing] = useState<Listing>({ kind: "loading" });
 
   const refresh = useCallback(() => {
@@ -31,6 +37,11 @@ export function DesktopSessions({ device, onAttach }: Props) {
   }, []);
 
   useEffect(refresh, [refresh]);
+
+  const elsewhere =
+    listing.kind === "ready"
+      ? listing.sessions.filter((s) => !isOpenHere?.(s))
+      : [];
 
   return (
     <section
@@ -69,9 +80,13 @@ export function DesktopSessions({ device, onAttach }: Props) {
         <p className="px-2 text-sm text-muted-foreground">
           No terminals shared from the computer.
         </p>
+      ) : elsewhere.length === 0 ? (
+        <p className="px-2 text-sm text-muted-foreground">
+          All of them are open on this phone.
+        </p>
       ) : (
         <ul className="flex flex-col">
-          {listing.sessions.map((s) => (
+          {elsewhere.map((s) => (
             <li key={s.id}>
               <button
                 type="button"

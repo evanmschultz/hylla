@@ -190,6 +190,81 @@ def held_dir_kept():
         fail("release killed a process it never recorded")
 
 
+def lane_binary(root, job):
+    """A real executable inside `job`'s tauri build dir, where a lane app's binary lives."""
+    d = os.path.join(root, reap.LANE_PREFIX + job + reap.TAURI, "debug")
+    os.makedirs(d, exist_ok=True)
+    exe = os.path.join(d, f"Hylla Test {job}")
+    if not os.path.exists(exe):
+        # Compiled here: macOS kills a COPY of a system binary on exec, so `/bin/sleep` cannot
+        # be made to run from another path.
+        subprocess.run(["cc", "-x", "c", "-", "-o", exe], check=True, capture_output=True, text=True,
+                       input="#include <unistd.h>\nint main(void) { sleep(300); return 0; }\n")
+    return exe
+
+
+def daemon(exe, holding=None):
+    """`exe` detached as the sessions daemon is: its own session, cwd elsewhere, never recorded,
+    and (with `holding`) a log open inside that dir."""
+    out = open(os.path.join(holding, "sessions-daemon.log"), "ab") if holding else None
+    try:
+        p = subprocess.Popen([exe], cwd=BOX, stdin=subprocess.DEVNULL,
+                             stdout=out or subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+    finally:
+        if out:
+            out.close()
+    spawned.append(p.pid)
+    return p.pid
+
+
+def unrecorded_daemon_stopped():
+    """The lane app's own daemon, which nothing recorded, is stopped and the dir goes; a process
+    is ours only by BOTH its executable's build dir and the test dir it holds."""
+    root = new_root("stray")
+    app = sleeper("stray", root)
+    _, data = lt.ensure("stray", root)
+    mine = daemon(lane_binary(root, "stray"), data)
+    idle = daemon(lane_binary(root, "stray"))
+    sibling = daemon(lane_binary(root, "stray2"), data)
+    time.sleep(0.3)
+    text = lsof_now()
+    # The recorded app holds its own log there too.
+    if lt._holders(text, lt.testdir("stray", root)) != {app, mine, sibling}:
+        return fail(f"control: lsof does not show exactly the holders of the test dir: "
+                    f"{lt._holders(text, lt.testdir('stray', root))} vs {app}, {mine}, {sibling}")
+    dry = lt.release("stray", root, dry_run=True, sim_runner=FakeSim([]), lsof=lsof_now)
+    if not all(alive(p) for p in (app, mine)) or not any("unrecorded" in k for k in dry["killed"]):
+        fail(f"a dry run stopped something, or did not name the unrecorded daemon: {dry}")
+    rep = lt.release("stray", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    time.sleep(0.2)
+    if alive(app) or alive(mine):
+        fail(f"release left the lane's app or its unrecorded daemon running: {rep}")
+    if not alive(idle):
+        fail("release stopped a lane binary that holds nothing in the test dir")
+    if not alive(sibling):
+        fail("release stopped ANOTHER lane's binary because it held this lane's test dir")
+    if not os.path.isdir(data):
+        fail("release deleted a test dir another lane's process still holds")
+    os.kill(sibling, 9)
+    time.sleep(0.3)
+    rep = lt.release("stray", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    if os.path.lexists(lt.testdir("stray", root)):
+        fail(f"release kept the test dir once its daemon was stopped: {rep}")
+
+    # The developer's Dev app runs from the protected build dir: never signalled, whatever it holds.
+    _, dev_data = lt.ensure("dev-phone", root)
+    dev = daemon(lane_binary(root, "dev-phone"), dev_data)
+    time.sleep(0.3)
+    rep = lt.release("dev-phone", root, sim_runner=FakeSim([]), lsof=lsof_now)
+    if not alive(dev) or not os.path.isdir(dev_data):
+        fail(f"release signalled a process running from the protected Dev build dir: {rep}")
+
+    listing = f"p10\nfcwd\nn/elsewhere\np11\nf3\nn{data}/x.log\np12\nn{data}-other/x\np13\nn{data}\n"
+    if lt._holders(listing, data) != {11, 13}:
+        fail(f"_holders read {lt._holders(listing, data)} from a listing holding 11 and 13")
+
+
 def library_state_cleared():
     """The OS state a lane app wrote under its identifier goes; stable and dev state never does."""
     root = new_root("lib")
@@ -421,7 +496,7 @@ def main():
                  held_dir_kept, library_state_cleared, keeper_needs_ttl,
                  sweep_releases_only_dead_lanes, job_names_map_one_to_one, identifiers_are_exact,
                  unusable_pids_refused, truly_reused_pid_survives, library_symlinks_kept,
-                 recheck_before_rmtree, ensure_refuses_existing):
+                 recheck_before_rmtree, ensure_refuses_existing, unrecorded_daemon_stopped):
         try:
             case()
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip

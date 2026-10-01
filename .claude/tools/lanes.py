@@ -41,6 +41,13 @@ older than a checkout made after the seed was built: a second line, not a guaran
 lane under the gate's CARGO_INCREMENTAL=0 (the seed's) with older sources ran main's code without
 the clean; under the default incremental the profile alone happened to force a rebuild.
 
+WHY `cargo clean -p` ON PATH_BAKED TOO, IN EVERY CLONE: a build script may write its own absolute
+OUT_DIR into a file a dependant's build script reads (tauri's `*-permission-files` lists). Cargo
+rewrites the old dir in a moved unit's cached OUTPUT, never inside files, and the unit stays Fresh,
+so a clone serves paths of the dir the seed was BUILT in (`build-<set>-<pid>`), which the swap
+renamed away. Measured in a lane and in a refresh: `failed to read plugin permissions ... No such
+file`. Cleaning the package makes its script run again where the clone lives.
+
 WHY A STAMP: a seed built from another Cargo.lock, toolchain or profile env rebuilds silently in
 every lane. `<seed>/.hylla-seed.json` records the lock hash, `rustc -vV`, the profile env, main's
 commit and the steps built. `new` REFUSES a stale seed and names `seed refresh`;
@@ -141,6 +148,11 @@ STEPS = {
         ("tests", ["cargo", "nextest", "run", "--locked", "--no-run"]),
     ],
 }
+
+# Registry packages whose build script bakes its absolute OUT_DIR into files a dependant reads:
+# stale in every clone, so cleaned in every clone (module docstring). A name the set's resolve
+# lacks fails the clean loudly.
+PATH_BAKED = {"workspace": [], "tauri": ["tauri"], "mobile": ["tauri"]}
 
 # The frontend dirs `tauri/custom-protocol` embeds at compile time. A seed needs only that they
 # exist: the app crate is local, so every lane recompiles it against its own frontend.
@@ -438,6 +450,7 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
     _placeholder_frontend(src, set_name)
     times = {}
     try:
+        clean_baked(src, build, set_name)
         env = cargo_env(build)
         override = os.path.join(src, f".seed-override-{set_name}.json")
         with open(override, "w", encoding="utf-8") as fh:
@@ -497,13 +510,25 @@ def local_packages(checkout, set_name):
     return names
 
 
-def clean_local(checkout, target, set_name):
-    """`cargo clean -p` every local package in `target`. Returns the names cleaned."""
-    names = local_packages(checkout, set_name)
+def _clean_packages(checkout, target, set_name, names):
     argv = ["cargo", "clean"]
     for n in names:
         argv += ["-p", n]
     _run(_argv(set_name, argv)[0], checkout, cargo_env(target))
+
+
+def clean_baked(checkout, target, set_name):
+    """`cargo clean -p` the set's PATH_BAKED packages in `target`, a clone. Returns the names."""
+    names = list(PATH_BAKED[set_name])
+    if names:
+        _clean_packages(checkout, target, set_name, names)
+    return names
+
+
+def clean_local(checkout, target, set_name):
+    """`cargo clean -p` every local package in `target`. Returns the names cleaned."""
+    names = local_packages(checkout, set_name)
+    _clean_packages(checkout, target, set_name, names)
     return names
 
 
@@ -598,7 +623,9 @@ def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", o
         _say(f"ok tauri: pinned in {reap.write_cargo_pin(lane, targets['tauri'])}")
     for s, t in targets.items():
         names = clean_local(lane, t, s)
-        _say(f"ok {s}: cleaned {len(names)} local packages")
+        baked = clean_baked(lane, t, s)
+        _say(f"ok {s}: cleaned {len(names)} local packages"
+             + (f" and path-baked {', '.join(baked)}" if baked else ""))
     if pnpm:
         for sub, needed in (("app", "tauri" in sets or "workspace" in sets),
                             ("mobile", "mobile" in sets)):

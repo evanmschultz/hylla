@@ -192,6 +192,17 @@ MUST_MATCH = [
     # multi-line message leaves only the whole-text pass to see the commit.
     'git status;\ngit commit -m "subject\nbody"',
     'git status &&\ngit commit -m "subject\nbody"',
+    # A bare newline is the only separator, and the multi-line message leaves
+    # only the whole-text pass to see the commit.
+    'echo hi\ngit commit -m "a\nb"',
+    'cd /repo\ngit commit -m "subject\n\nbody"',
+    # A trailing comment must end at its newline, not swallow it.
+    'echo x # c\ngit commit -m "a\nb"',
+    '# stage first\ngit add -A\ngit commit -m "a\nb"',
+    # A quote character inside a comment must not pair with a later one.
+    'echo x # it\'s\ngit commit -m "a\nb" # it\'s',
+    # A `#` in mid-word is not a comment in a shell.
+    'echo a#b\ngit commit -m "a\nb"',
 ]
 
 MUST_NOT_MATCH = [
@@ -210,6 +221,14 @@ MUST_NOT_MATCH = [
     # Multi-line text that is QUOTED is a mention, whichever line it starts on.
     "rg -n 'first line\nsecond: git commit-tree' docs/",
     'echo "one\ntwo git status"',
+    # A commit named only inside a comment is a mention, on any line.
+    "ls # x; git commit",
+    "ls # x && git commit -m y\ngit status",
+    '# git commit -m "a\n# b"\ngit status',
+    "echo hi # git commit",
+    # A quoted `#` is text, so the quoted separator after it stays text too.
+    'echo "a # b\ngit commit"',
+    "rg -n '# x; git commit' docs/",
 ]
 
 

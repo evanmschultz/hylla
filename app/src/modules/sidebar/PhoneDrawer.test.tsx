@@ -10,6 +10,7 @@ import { type ComponentProps, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PhoneDrawer } from "./PhoneDrawer";
 import type { HyllaSidebarPanel, SidebarPanelContext } from "./panels";
+import { TERMINALS_VIEW } from "./types";
 
 afterEach(cleanup);
 
@@ -116,10 +117,16 @@ describe("the phone's drawer", () => {
   // and never handed to the docks, which have no such panel.
   it("lists a lead view first and keeps it from the docks", () => {
     const onSelectView = vi.fn();
-    const terms = panel("phone-terminals", "Terminals", Note01Icon, "primary");
+    const terms = panel(TERMINALS_VIEW, "Terminals", Note01Icon, "primary");
+    // The sidebar's own terminal list, as the desktop draws it: the phone's
+    // stands in for it, so the rail names Terminals once.
+    const docked = {
+      ...panel(TERMINALS_VIEW, "Terminals", Note01Icon, "primary"),
+      render: () => <p>The desktop's list</p>,
+    };
     render(
       <Drawer
-        primary={{ panels: [files], activeView: "explorer" }}
+        primary={{ panels: [files, docked], activeView: "explorer" }}
         secondary={{ panels: [], activeView: null }}
         lead={[terms]}
         onSelectView={onSelectView}
@@ -133,6 +140,7 @@ describe("the phone's drawer", () => {
     ).toEqual(["Terminals", "Files"]);
     fireEvent.click(screen.getByRole("button", { name: "Terminals" }));
     expect(screen.getByText("Terminals panel")).toBeTruthy();
+    expect(screen.queryByText("The desktop's list")).toBeNull();
     expect(onSelectView).not.toHaveBeenCalled();
     // A wrapping rail on the phone: words, never icons alone.
     expect(rail.getAttribute("data-labels")).toBe("shown");

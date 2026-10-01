@@ -38,7 +38,7 @@ pub(crate) const PACKAGE: &str = "hylla-foundation";
 const LOAD_PER_CORE_BOUND: f64 = 4.0;
 
 /// Declares the 1-minute load-average ceiling, overriding the derived one.
-const MAX_LOAD_ENV: &str = "HYLLA_FOUNDATION_MAX_LOAD";
+const MAX_LOAD_ENV: &str = "XTASK_FOUNDATION_MAX_LOAD";
 
 /// `cargo xtask foundation [nextest args…]`: run the suite, then hold it to
 /// the known-red list. Extra args pass through to `cargo nextest run`.
@@ -110,7 +110,7 @@ fn quiet_machine() -> Result<String> {
     // still refuses, one minute later.
     let mut load = load_average().context(
         "foundation: the machine's load average could not be read, so contention cannot be ruled \
-         out; declare a ceiling in HYLLA_FOUNDATION_MAX_LOAD to run anyway",
+         out; declare a ceiling in XTASK_FOUNDATION_MAX_LOAD to run anyway",
     )?;
     let settle = std::time::Instant::now();
     while load > ceiling && settle.elapsed() < SETTLE_WINDOW {

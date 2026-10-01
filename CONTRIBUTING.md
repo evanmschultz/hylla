@@ -111,7 +111,7 @@ command, so a local green is the CI result without spending runner minutes. Run 
   [act](https://nektos.github.io/act/) from the hook: any change under `.github/`, any path with a
   `linux` directory component, and any file containing `target_os = "linux"`. The exact act
   arguments are `act_args` in `xtask/src/act.rs`: the host's own container architecture
-  (`HYLLA_ACT_ARCH` overrides it), and a container that mirrors a hosted runner — non-root user
+  (`XTASK_ACT_ARCH` overrides it), and a container that mirrors a hosted runner — non-root user
   `runner` with sudo (`catthehacker/ubuntu:runner-latest`) under a real init (`--init`). If act or
   a running Docker daemon is missing, the hook
   STOPS and says so — it never skips. The hook uses a standalone `act` on PATH, else the GitHub CLI
@@ -124,8 +124,10 @@ command, so a local green is the CI result without spending runner minutes. Run 
     a push holds it: cargo then rebuilds only what the push changed.
   - A job from any other checkout, your working tree included, removes our crates' builds first,
     every job. Cargo cannot see an edit made while a job runs, so an old build could pass it.
-  - `HYLLA_ACT_LOCK_WAIT_SECS` sets how long a run waits for another run to finish. Not set, a
+  - `XTASK_ACT_LOCK_WAIT_SECS` sets how long a run waits for another run to finish. Not set, a
     run that finds the lock taken fails at once.
+  - Tooling variables are named `XTASK_…`, never `HYLLA_…`: Hylla reads every `HYLLA_…` variable
+    as configuration, and tests that pin their configuration refuse to run while one is set.
   - A killed push leaves its job container running; act does not remove it. The next run finds
     it, fails before touching the volume, and prints the exact `docker rm -f …` command. Run it
     if no other push is running, then push again.
