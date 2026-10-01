@@ -282,6 +282,43 @@ test.describe("two sidebars", () => {
   }
 
   /**
+   * THE RUNNING TERMINALS ARE ONE CLICK AWAY, IN WORDS. The Workspace rail
+   * names a Terminals panel beside Files; it lists every terminal tab, and a
+   * row goes to that terminal.
+   */
+  test("the Workspace sidebar lists the terminals and goes to one", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "desktop-1280x800",
+      "the docked Workspace rail is the subject; one wide window shows it",
+    );
+    await openShell(page);
+    const rail = page.getByRole("toolbar", { name: "Workspace panels" });
+    await rail.getByRole("button", { name: "Terminals" }).click();
+    const list = page
+      .getByRole("complementary", { name: "Workspace" })
+      .getByTestId("sidebar-terminals");
+    await expect(
+      list.getByRole("heading", { name: "Terminals" }),
+    ).toBeVisible();
+    const rows = list.locator("li button");
+    await expect(rows).toHaveCount(1);
+
+    // A second terminal is a second row, and the new one is the open one.
+    await list.getByRole("button", { name: "New terminal" }).click();
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(1)).toHaveAttribute("aria-current", "page");
+    await page.screenshot({
+      path: testInfo.outputPath("sidebar-terminals.png"),
+    });
+
+    await rows.nth(0).click();
+    await expect(rows.nth(0)).toHaveAttribute("aria-current", "page");
+    await expect(rows.nth(1)).not.toHaveAttribute("aria-current", "page");
+  });
+
+  /**
    * PHONE CHROME IS KEYED TO THE BUILD, NEVER TO WIDTH. This runs at every
    * viewport, 375 included: the drawer belongs to the mobile build and a narrow
    * desktop window must keep the docked layout.

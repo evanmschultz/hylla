@@ -1,9 +1,8 @@
-import type { SidebarViewId } from "@/modules/sidebar/types";
+import { type SidebarViewId, TERMINALS_VIEW } from "@/modules/sidebar/types";
 import { useCallback, useRef, useState } from "react";
 import type { DrawerShowing } from "./route";
 
-/** The drawer's view that lists the terminals. Phone only. */
-export const TERMINALS_VIEW: SidebarViewId = "phone-terminals";
+export { TERMINALS_VIEW };
 
 export type PhoneDrawerControl = {
   /** The view the drawer was last asked for; null before any ask. */

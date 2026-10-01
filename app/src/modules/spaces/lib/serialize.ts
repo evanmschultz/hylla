@@ -1,4 +1,5 @@
 import { VIEW_NAME } from "@/lib/viewNames";
+import { tabMirroring } from "@/modules/tabs/lib/shellTabs";
 import type {
   EditorTab,
   FeatureKind,
@@ -330,7 +331,17 @@ export function hydrateTabs(
   for (const s of serialized) {
     try {
       const tab = hydrateTab(s, spaceId, allocId, reattach);
-      if (tab) out.push(tab);
+      if (!tab) continue;
+      // A saved list can hold one desktop shell several times; it comes back
+      // as one tab, since each copy would open the same terminal.
+      if (
+        tab.kind === "terminal" &&
+        tab.remote !== undefined &&
+        tabMirroring(out, tab.remote) !== null
+      ) {
+        continue;
+      }
+      out.push(tab);
     } catch {
       // Skip corrupted entries rather than failing the whole restore.
     }

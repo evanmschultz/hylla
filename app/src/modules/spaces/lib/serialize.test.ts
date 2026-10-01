@@ -92,6 +92,24 @@ describe("relaunch keeps phone tabs", () => {
     }).toEqual({ asked: [[1, 4242]], pid: 4242 });
   });
 
+  it("brings one desktop shell saved several times back as one tab", () => {
+    const connection = {} as RemoteTarget["connection"];
+    const back = hydrateTabs(
+      [
+        { kind: "desktop-session", sessionId: 2, shellPid: 200 },
+        { kind: "desktop-session", sessionId: 2, shellPid: 200 },
+        { kind: "desktop-session", sessionId: 3, shellPid: 300 },
+        { kind: "desktop-session", sessionId: 2, shellPid: 200 },
+      ],
+      "s1",
+      counter(),
+      (sessionId, shellPid) => ({ connection, sessionId, shellPid }),
+    );
+    expect(
+      back.map((t) => (t.kind === "terminal" ? t.remote?.sessionId : null)),
+    ).toEqual([2, 3]);
+  });
+
   it("restore_without_a_desktop_link_skips_session_tabs", () => {
     const back = hydrateTabs(
       [{ kind: "desktop-session", sessionId: 7 }],
