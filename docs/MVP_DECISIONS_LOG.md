@@ -15520,3 +15520,17 @@ after creation (both wait for the projects talk).
 
 Broken if: a card with an unfinished blocker moves into a started or finished column; the refusal
 does not name the blocker; the started/finished meaning of a column is compiled.
+
+## DL-425 · ONE SET OF CSS VARIABLES, USED EVERYWHERE; FRONT-END CLEANUP BEFORE RELEASE (dev-ruled 2026-10-01, board 7a432ca1)
+
+1. Shape, spacing, size, colour and type come from ONE set of CSS variables, used by every
+   control. A new control takes the existing variables; it does not bring its own radius, padding
+   or colour.
+2. The variables are what settings change, so a setting changes every surface at once.
+3. The same variables are what applets and their templates build on, which is why this is
+   settled before applets.
+4. Work is not done twice and code that is not needed is not added: a look that exists is reused.
+5. A cleanup of the front-end TypeScript and CSS to meet this is owed before release.
+
+Broken if: a shipped control hardcodes a radius, spacing, size or colour that a variable already
+defines; changing a variable leaves some surface unchanged; two components restyle the same thing.
