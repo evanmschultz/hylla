@@ -123,7 +123,7 @@ for (const zoom of [1, 1.5, 2]) {
 
       // The header names the open terminal whole, however big the zoom.
       const title = page.getByRole("button", { name: /^Tabs \(/ });
-      await expect(title).toContainText("desktop 1");
+      await expect(title).toContainText("Terminal 1");
       const cut = await title
         .locator("span")
         .first()
@@ -163,7 +163,7 @@ for (const zoom of [1, 1.5, 2]) {
         "aria-expanded",
         "true",
       );
-      await drawer.getByRole("button", { name: "desktop 1" }).click();
+      await drawer.getByRole("button", { name: /^Terminal 1/ }).click();
       await expect(drawer).toBeHidden();
       await expect(
         bar.getByRole("button", { name: "Terminals" }),
@@ -202,10 +202,26 @@ for (const zoom of [1, 1.5, 2]) {
       await expect(
         sheet.getByRole("button", { name: "New terminal" }),
       ).toBeVisible();
-      const rows = sheet
-        .getByRole("region", { name: "Open on this phone" })
-        .getByRole("button");
-      await expect(rows).toHaveText(["shell", "desktop 1"]);
+      // ONE list: a terminal never runs on the phone, so nothing splits them
+      // into the phone's and the computer's. Each row names its terminal and
+      // the computer it runs on, and the one on screen says so.
+      const list = sheet.getByTestId("terminals-list");
+      await expect(list.getByRole("list")).toHaveCount(1);
+      await expect(list).not.toContainText(/this phone|your computer/i);
+      const rows = sheet.getByTestId("terminal-rows").getByRole("button");
+      await expect(rows).toHaveText([
+        /^Terminal 1on the paired computerOn screen$/,
+        /^Terminal 3on the paired computer$/,
+      ]);
+      // Each line of a row is whole on the glass, at every zoom.
+      const cutLines = await rows.evaluateAll((els) =>
+        els.flatMap((e) =>
+          [...e.querySelectorAll("span")]
+            .filter((s) => s.scrollWidth > s.clientWidth + 1)
+            .map((s) => s.textContent),
+        ),
+      );
+      expect(cutLines, "row text cut short").toEqual([]);
       for (const box of await rows.evaluateAll((els) =>
         els.map((e) => e.getBoundingClientRect().height),
       )) {
@@ -248,7 +264,7 @@ for (const zoom of [1, 1.5, 2]) {
         .analyze();
       expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
 
-      await rows.filter({ hasText: "shell" }).click();
+      await rows.filter({ hasText: "Terminal 3" }).click();
       await expect(sheet).toBeHidden();
       expect(await routes(page)).toEqual(["drawer open", "jump 1"]);
     });

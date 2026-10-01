@@ -51,15 +51,18 @@ function SheetContent({
   children,
   side = "right",
   showCloseButton = true,
+  overlayClassName,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
   side?: "top" | "right" | "bottom" | "left";
   showCloseButton?: boolean;
+  /** For a sheet whose page behind must stay readable while it is open. */
+  overlayClassName?: string;
 }) {
   const phone = isPhoneBuild();
   return (
     <SheetPortal>
-      <SheetOverlay />
+      <SheetOverlay className={overlayClassName} />
       <SheetPrimitive.Content
         data-slot="sheet-content"
         data-side={side}
@@ -82,6 +85,8 @@ function SheetContent({
           <SheetPrimitive.Close data-slot="sheet-close" asChild>
             <Button
               variant="ghost"
+              // Its own mark: the button's slot name replaces the close's.
+              data-sheet-close=""
               className={cn(
                 "absolute right-4 bg-secondary",
                 // A sheet that reaches the top of the screen puts its close

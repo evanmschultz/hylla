@@ -7,12 +7,10 @@
  *
  * Images show as thumbnails, everything else as a chip. Opening one shows a
  * viewer that reads the file afresh, so a file changed or deleted since the
- * card opened says so at once. Images and text render in Hylla. A PDF opens
- * in the computer's PDF viewer, from a copy the desktop has checked is still
- * the PDF attached: a PDF frame inside Hylla would run outside the page's
- * sandbox. Any other type is refused in plain words and never handed to
- * another app, because an app's default handler can run a script or an
- * installer.
+ * card opened says so at once. Images, text and PDFs all render in Hylla, on
+ * the desktop and the phone alike, and closing the viewer returns to the
+ * card. No file is handed to another app: any other type is refused in plain
+ * words, because an app's default handler can run a script or an installer.
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -31,16 +29,18 @@ import {
   HyllaClientError,
   type KanbanAttachment,
 } from "@/lib/hylla";
-import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { ArrowRight01Icon, Link01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   createContext,
   type ReactElement,
+  type RefObject,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from "react";
+import { PdfView } from "./pdf/PdfView";
 
 /** How the viewer shows a media type. */
 export type AttachmentView = "image" | "text" | "pdf" | "other";
@@ -74,13 +74,6 @@ export function LinkMark({ size = 14 }: { size?: number }): ReactElement {
 export const NOT_SHOWN =
   "Hylla shows images, text and PDF files. This file is another type, so Hylla does not open it.";
 
-/** Said beside the button that opens a PDF on the desktop. */
-export const PDF_ON_DESKTOP = "PDF files open in your computer's PDF viewer.";
-
-/** Said on the phone, which has no PDF viewer Hylla can hand a file to. */
-export const PDF_ON_PHONE =
-  "The phone does not open PDF files. Open this card on the desktop to read it.";
-
 /** A size a reader takes in at a glance. */
 export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -111,7 +104,7 @@ function refusalOf(e: unknown): Refusal {
 export type Viewed =
   | { kind: "image"; url: string }
   | { kind: "text"; text: string }
-  | { kind: "pdf" }
+  | { kind: "pdf"; data: ArrayBuffer }
   | { kind: "refused"; refusal: Refusal };
 
 /**
@@ -122,10 +115,8 @@ export type Viewed =
 export interface AttachmentStore {
   /** A thumbnail's image, read once per card open. */
   url(a: KanbanAttachment): Promise<string>;
-  /** The file as the viewer shows it, read now. A PDF is not read here. */
+  /** The file as the viewer shows it, read now. */
   view(a: KanbanAttachment): Promise<Viewed>;
-  /** Opens a PDF in the computer's PDF viewer; the desktop checks it first. */
-  openPdf(a: KanbanAttachment): Promise<void>;
   /**
    * Releases one image the viewer showed. Every view reads afresh, so
    * without this each view of a large image stays in memory until the card
@@ -140,10 +131,10 @@ export function createAttachmentStore(client: HyllaClient): AttachmentStore {
   const thumbnails = new Map<string, Promise<string>>();
   const minted: string[] = [];
   let disposed = false;
-  const read = async (a: KanbanAttachment): Promise<Blob> => {
-    const bytes = await client.attachmentRead(a.attachment_id, a.size);
-    return new Blob([bytes], { type: a.media_type });
-  };
+  const bytesOf = (a: KanbanAttachment): Promise<ArrayBuffer> =>
+    client.attachmentRead(a.attachment_id, a.size);
+  const read = async (a: KanbanAttachment): Promise<Blob> =>
+    new Blob([await bytesOf(a)], { type: a.media_type });
   const mint = (b: Blob): string => {
     if (disposed) throw new Error("The card was closed.");
     const url = URL.createObjectURL(b);
@@ -166,15 +157,13 @@ export function createAttachmentStore(client: HyllaClient): AttachmentStore {
       if (shown === "other") {
         return { kind: "refused", refusal: { message: NOT_SHOWN } };
       }
-      // The desktop reads and checks a PDF when it is opened, not before.
-      if (shown === "pdf") return { kind: "pdf" };
+      // A PDF is shown from the linked file's own bytes, held in memory: no
+      // blob URL, because nothing but Hylla's viewer is given them.
+      if (shown === "pdf") return { kind: "pdf", data: await bytesOf(a) };
       const b = await read(a);
       return shown === "image"
         ? { kind: "image", url: mint(b) }
         : { kind: "text", text: await b.text() };
-    },
-    openPdf(a) {
-      return client.attachmentOpenPdf(a.attachment_id);
     },
     release(url) {
       const at = minted.indexOf(url);
@@ -337,7 +326,17 @@ export function AttachmentList({
  * The file as it is now. Mounted afresh each time the viewer opens, so every
  * view is a new read.
  */
-function ViewerBody({ a }: { a: KanbanAttachment }): ReactElement {
+function ViewerBody({
+  a,
+  scroller,
+  controls,
+}: {
+  a: KanbanAttachment;
+  /** The viewer's scrolling region, which a PDF's pages are fitted to. */
+  scroller: RefObject<HTMLElement | null>;
+  /** The place above that region for a file's own controls. */
+  controls: HTMLElement | null;
+}): ReactElement {
   const host = useContext(AttachmentContext);
   const loaded = useLoaded<Viewed>(
     (s) => s.view(a),
@@ -365,7 +364,9 @@ function ViewerBody({ a }: { a: KanbanAttachment }): ReactElement {
         />
       );
     case "pdf":
-      return <PdfOpener a={a} />;
+      return (
+        <PdfView data={shown.data} scroller={scroller} controls={controls} />
+      );
     case "text":
       return (
         <pre
@@ -376,60 +377,6 @@ function ViewerBody({ a }: { a: KanbanAttachment }): ReactElement {
         </pre>
       );
   }
-}
-
-type Opening =
-  | { kind: "idle" }
-  | { kind: "opening" }
-  | { kind: "opened" }
-  | { kind: "failed"; refusal: Refusal };
-
-/**
- * A PDF's one action: open it in the computer's PDF viewer. The phone says
- * where to read it instead, keyed to the phone build, never to width.
- */
-function PdfOpener({ a }: { a: KanbanAttachment }): ReactElement {
-  const host = useContext(AttachmentContext);
-  const [opening, setOpening] = useState<Opening>({ kind: "idle" });
-  if (isPhoneBuild()) {
-    return (
-      <p data-testid="attachment-pdf" className="text-sm">
-        {PDF_ON_PHONE}
-      </p>
-    );
-  }
-  const open = () => {
-    const store = host?.store;
-    if (!store) return;
-    setOpening({ kind: "opening" });
-    store.openPdf(a).then(
-      () => setOpening({ kind: "opened" }),
-      (e: unknown) => setOpening({ kind: "failed", refusal: refusalOf(e) }),
-    );
-  };
-  return (
-    <div data-testid="attachment-pdf" className="flex flex-col gap-3">
-      <p className="text-sm">{PDF_ON_DESKTOP}</p>
-      <Button
-        className="min-h-11 self-start"
-        disabled={opening.kind === "opening"}
-        onClick={open}
-      >
-        Open in PDF viewer
-      </Button>
-      {opening.kind === "opening" && (
-        <p role="status" className="text-sm text-muted-foreground">
-          Opening…
-        </p>
-      )}
-      {opening.kind === "opened" && (
-        <p role="status" className="text-sm text-muted-foreground">
-          Opened in your PDF viewer.
-        </p>
-      )}
-      {opening.kind === "failed" && <Refused refusal={opening.refusal} />}
-    </div>
-  );
 }
 
 /**
@@ -483,13 +430,18 @@ export function AttachmentViewer({
   onClose: () => void;
 }): ReactElement {
   const attachment = viewing?.attachment ?? null;
+  const scroller = useRef<HTMLElement>(null);
+  // State, not a ref: the file's view must render again once this exists.
+  const [controls, setControls] = useState<HTMLElement | null>(null);
   return (
     <Dialog open={attachment !== null} onOpenChange={(o) => !o && onClose()}>
       {attachment !== null && (
         <DialogContent
           data-testid="attachment-viewer"
           data-attachment-id={attachment.attachment_id}
-          className="flex max-h-[92vh] flex-col overflow-hidden sm:max-w-3xl"
+          // Nearly edge to edge on a phone: a page of a PDF fitted to a
+          // narrower viewer is too small to read.
+          className="flex max-h-[92vh] flex-col overflow-hidden max-sm:max-w-[calc(100%-1rem)] max-sm:px-3 sm:max-w-3xl"
           onCloseAutoFocus={(e) => {
             const opener = viewing?.opener;
             if (opener?.isConnected) {
@@ -506,14 +458,27 @@ export function AttachmentViewer({
               {`Linked file on the desktop · ${attachment.media_type} · ${formatSize(attachment.size)}`}
             </DialogDescription>
           </DialogHeader>
+          <div
+            ref={setControls}
+            data-testid="attachment-viewer-controls"
+            // Takes back the dialog's gap below it, so a file's controls sit
+            // right on the file and an empty one adds no space.
+            className="-mb-6 shrink-0"
+          />
           <section
+            ref={scroller}
             data-testid="attachment-viewer-body"
             aria-label={`${attachment.file_name} contents`}
             // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region must take keyboard focus to scroll
             tabIndex={0}
-            className="min-h-0 flex-1 overflow-y-auto rounded-md focus-visible:outline-2 focus-visible:outline-ring"
+            // Both ways: a zoomed PDF page is wider than the viewer.
+            className="min-h-0 flex-1 overflow-auto rounded-md focus-visible:outline-2 focus-visible:outline-ring"
           >
-            <ViewerBody a={attachment} />
+            <ViewerBody
+              a={attachment}
+              scroller={scroller}
+              controls={controls}
+            />
           </section>
           <DialogFooter className="shrink-0">
             <DialogClose asChild>

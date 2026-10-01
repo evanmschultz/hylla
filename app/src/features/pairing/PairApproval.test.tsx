@@ -95,6 +95,7 @@ function row(commands: string[]) {
     problem: null,
     shipped: { ...saved, enabled: false, listen: null, commands: [] },
     fullAppCommands: FULL_APP,
+    missingShipped: [],
     suggestedPort: 4960,
     alwaysAllowed: [],
   });

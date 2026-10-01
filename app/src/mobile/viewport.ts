@@ -1,3 +1,5 @@
+import { appliedZoom } from "@/lib/useZoom";
+
 /**
  * iOS keeps the layout viewport full-height when the soft keyboard opens and
  * shrinks only the visual viewport, shifting it by `offsetTop`. The app shell
@@ -6,20 +8,53 @@
  */
 export type ViewportBox = { top: number; height: number; keyboard: boolean };
 
-/** A shrink smaller than this is browser chrome settling, not a keyboard. */
+/**
+ * A shrink smaller than this, in screen points, is browser chrome settling,
+ * not a keyboard. A phone's landscape keyboard is about 160 points tall.
+ */
 const KEYBOARD_MIN = 120;
 
+/**
+ * `zoom` is the page's own: the keyboard keeps its size on the glass while a
+ * zoomed page's px grow, so the same keyboard measures fewer of them.
+ */
 export function viewportBox(
   layoutHeight: number,
   visualHeight: number,
   visualOffsetTop: number,
+  zoom = 1,
 ): ViewportBox {
   const height = Math.max(0, Math.round(visualHeight));
   return {
     top: Math.max(0, Math.round(visualOffsetTop)),
     height,
-    keyboard: layoutHeight - height > KEYBOARD_MIN,
+    keyboard: (layoutHeight - height) * zoom > KEYBOARD_MIN,
   };
+}
+
+let resting = { width: 0, height: 0 };
+
+/**
+ * The layout viewport's height with no keyboard up: the tallest it has been
+ * at this width. WebKit does not always leave the layout viewport alone: with
+ * some fields focused it shrinks it to the visual one, and a keyboard measured
+ * against that is no keyboard at all. A new width is a turned or re-zoomed
+ * page, whose heights start over.
+ */
+export function restingLayoutHeight(): number {
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  if (resting.width !== width || height > resting.height) {
+    resting = { width, height };
+  }
+  return resting.height;
+}
+
+/** How much of the screen's height the keyboard covers now, in CSS px. */
+export function keyboardInset(): number {
+  const vv = window.visualViewport;
+  if (!vv) return 0;
+  return Math.max(0, restingLayoutHeight() - vv.height - vv.offsetTop);
 }
 
 /**
@@ -422,13 +457,17 @@ export function trackVisualViewport(root: HTMLElement): () => void {
   let mounted = false;
   const write = () => {
     frame = 0;
-    const box = viewportBox(window.innerHeight, vv.height, vv.offsetTop);
+    // One height for both: WebKit can report the layout viewport as short as
+    // the visual one while a keyboard is up, which would read as no keyboard
+    // and put overlays under it.
+    const layout = restingLayoutHeight();
+    const box = viewportBox(layout, vv.height, vv.offsetTop, appliedZoom());
     const next = `${box.top}/${box.height}/${box.keyboard}`;
     if (next === last) return;
     last = next;
     // Overlays portal outside the shell, so they are told where the keyboard
     // starts rather than inheriting the shell's box.
-    const bottom = Math.max(0, window.innerHeight - box.top - box.height);
+    const bottom = Math.max(0, layout - box.top - box.height);
     root.style.setProperty("--vv-top", `${box.top}px`);
     root.style.setProperty("--vv-height", `${box.height}px`);
     root.style.setProperty("--vv-bottom", `${Math.round(bottom)}px`);

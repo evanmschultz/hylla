@@ -350,15 +350,13 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     await page.setViewportSize(zoomed);
     const { detail } = await openOnPhone(page, card);
 
-    // The card's column, a name with no space to wrap at, clear of Delete.
+    // The card's column line clear of Close, the one control left beside it.
     const under = await detail.evaluate((panel) => {
-      const del = [...panel.querySelectorAll("button")].find((b) =>
-        b.textContent?.includes("Delete card"),
-      );
+      const del = panel.querySelector(":scope > [data-sheet-close]");
       const words = [...panel.querySelectorAll("p")].find((p) =>
         p.textContent?.startsWith("In "),
       );
-      if (!del || !words) return "no Delete or no column line";
+      if (!del || !words) return "no Close or no column line";
       const b = del.getBoundingClientRect();
       const range = document.createRange();
       range.selectNodeContents(words);
@@ -367,7 +365,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
           Math.min(r.right, b.right) - Math.max(r.left, b.left) > 1 &&
           Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top) > 1,
       );
-      return hit ? `"${words.textContent}" runs under Delete` : "clear";
+      return hit ? `"${words.textContent}" runs under Close` : "clear";
     });
     expect(under).toBe("clear");
 
@@ -443,21 +441,23 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
       1.9,
     );
 
-    const remove = detail.getByRole("button", { name: /^Delete card/ });
     await showKeyboard(page, Math.round(405 / 1.5));
     await expectLineShown(page, "on opening the keyboard");
     await expectSendShown(page, "Send on opening the keyboard");
-    // The header gives way: the title keeps one line, and the column and
-    // Delete wait for the keyboard to go. The panel is still named by it.
+    // The header gives way altogether while the answer is typed, and waits
+    // for the keyboard to go. The panel is still named by its title.
     const titleLines = () =>
       title.evaluate(
         (el) =>
           el.getBoundingClientRect().height /
           Number.parseFloat(getComputedStyle(el).lineHeight),
       );
-    expect(await titleLines()).toBeLessThan(1.1);
-    await expect(title).toBeVisible();
-    await expect(remove).toBeHidden();
+    const header = detail.locator('[data-slot="sheet-header"]');
+    await expect(detail).toHaveAttribute("data-card-head", "hidden");
+    expect(
+      await header.evaluate((el) => el.getBoundingClientRect().height),
+    ).toBeLessThanOrEqual(1);
+    await expect(title).toBeAttached();
     await expect(detail).toHaveAccessibleName(
       (await title.textContent()) ?? "",
     );
@@ -479,12 +479,21 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
       ),
     });
 
-    // Put away, everything the header held is back: the whole title, the
-    // column, Delete.
+    // Put away, everything the header held is back: the whole title and the
+    // column. Delete was never in it: it ends the card's body.
     await box.blur();
     await showKeyboard(page, 0);
-    await expect(remove).toBeVisible();
-    expect(await titleLines()).toBeGreaterThanOrEqual(1.9);
+    await expect(detail).toHaveAttribute("data-card-head", "shown");
+    await expect(detail.getByText(/^In /)).toBeVisible();
+    await expect.poll(titleLines).toBeGreaterThanOrEqual(1.9);
+    await expect(
+      detail.locator(
+        '[data-testid="kanban-card-body"] [data-testid="kanban-card-delete"]',
+      ),
+    ).toBeAttached();
+    await expect(
+      detail.locator('[data-slot="sheet-header"] button'),
+    ).toHaveCount(0);
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
@@ -672,9 +681,9 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     });
     const { detail, box } = await openOnPhone(page, card);
     const title = detail.locator('[data-slot="sheet-title"]');
-    const remove = detail.getByRole("button", { name: /^Delete card/ });
+    const column = detail.locator('[data-slot="sheet-description"]');
     await expect(title).toBeVisible();
-    await expect(remove).toBeVisible();
+    await expect(column).toBeVisible();
     const header = detail.locator('[data-slot="sheet-header"]');
     const headerHeight = () =>
       header.evaluate((el) => el.getBoundingClientRect().height);
@@ -721,7 +730,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     await expect(detail).toHaveAccessibleName(
       (await title.textContent()) ?? "",
     );
-    await expect(remove).toBeHidden();
+    await expect(detail).toHaveAttribute("data-card-head", "hidden");
     await expect(
       detail.getByRole("separator", { name: "Resize answer box" }),
     ).toBeHidden();
@@ -740,16 +749,17 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     await box.blur();
     await showKeyboard(page, 0);
     await expect.poll(headerHeight).toBe(headerPx);
-    await expect(remove).toBeVisible();
+    await expect(column).toBeVisible();
     await expect(box).toHaveValue(LINES.join("\n"));
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 
   /**
-   * A sideways iPad leaves about 320 pt above its keyboard: room for the
-   * header and the box together, so the header stays.
+   * A sideways iPad leaves about 320 pt above its keyboard. The header still
+   * gives its room to the question while the answer is typed, and the answer
+   * box keeps its grip and label: the strip is not short enough to drop them.
    */
-  test("landscape tablet: a strip with room for both keeps the header", async ({
+  test("landscape tablet: the header gives way and the answer box keeps its grip", async ({
     page,
   }, testInfo) => {
     const viewport = testInfo.project.use.viewport;
@@ -767,10 +777,9 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
       height: viewport.width,
     });
     const { detail } = await openOnPhone(page, card);
-    const remove = detail.getByRole("button", { name: /^Delete card/ });
     await showKeyboard(page, viewport.width - 320);
     await expect(page.locator("html")).toHaveAttribute("data-keyboard", "open");
-    await expect(remove).toBeVisible();
+    await expect(detail).toHaveAttribute("data-card-head", "hidden");
     await expect(
       detail.getByRole("separator", { name: "Resize answer box" }),
     ).toBeVisible();

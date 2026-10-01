@@ -277,7 +277,11 @@ mod tests {
             kinds.sort_unstable();
             assert_eq!(
                 kinds,
-                [("128x128.png", "image/png"), ("README.md", "text/markdown")],
+                [
+                    ("128x128.png", "image/png"),
+                    ("README.md", "text/markdown"),
+                    ("twelve-pages.pdf", "application/pdf"),
+                ],
                 "{card:?}"
             );
         }

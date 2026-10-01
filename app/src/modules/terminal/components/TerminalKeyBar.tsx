@@ -1,7 +1,9 @@
 import { Button } from "@/components/ui/button";
+import { KeyboardDownGlyph } from "@/components/ui/keyboard-down-glyph";
+import { appliedZoom } from "@/lib/useZoom";
 import { cn } from "@/lib/utils";
 import {
-  shellPinnedToVisualViewport,
+  restingLayoutHeight,
   type ViewportBox,
   viewportBox,
 } from "@/mobile/viewport";
@@ -11,25 +13,24 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type RefObject,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
+import { useDesktopPlatform } from "../lib/desktopPlatform";
 import {
-  applyTypedModifiers,
-  type BarKey,
-  barKeyBytes,
-  consumeModifiers,
+  type ChordAction,
+  type ChordContext,
   getModifiers,
-  lockModifier,
-  type Modifier,
   pasteBytes,
   resetModifiers,
   subscribeModifiers,
   tapModifier,
   wordAt,
 } from "../lib/keyBar";
+import { KEYS_OPEN_FLAG, useTerminalKeysSlot } from "../lib/keysSlot";
 import { clampZoom, MAGNIFY_MIN, trackPinch } from "../lib/pinchGesture";
 import { focusSlot, getSlotForLeaf } from "../lib/rendererPool";
 import {
@@ -45,44 +46,20 @@ import {
 } from "../lib/terminalClipboard";
 import { writeToSession } from "../lib/useTerminalSession";
 import { NerdFontNotice } from "./NerdFontNotice";
+import { TerminalKeySheet } from "./TerminalKeySheet";
 
-/** Apple's own hold-to-repeat cadence, which Blink also uses. */
-const REPEAT_DELAY_MS = 500;
-const REPEAT_EVERY_MS = 100;
 const LONG_PRESS_MS = 500;
 /** A finger drifting further than this is a scroll, not a long-press. */
 const TOUCH_SLOP_PX = 10;
-/** 44 pt keys plus the row's padding; the spacer holds it while the row floats. */
-const ROW_HEIGHT = "h-[52px]";
 
-const ARROWS: { key: BarKey; label: string; glyph: string }[] = [
-  { key: "left", label: "Left", glyph: "←" },
-  { key: "down", label: "Down", glyph: "↓" },
-  { key: "up", label: "Up", glyph: "↑" },
-  { key: "right", label: "Right", glyph: "→" },
-];
-
-const SYMBOLS: { text: string; label: string }[] = [
-  { text: "|", label: "Pipe" },
-  { text: "/", label: "Slash" },
-  { text: "-", label: "Dash" },
-  { text: "~", label: "Tilde" },
-];
-
+/** 44 pt: the smallest target a finger hits reliably. */
 const KEY = "h-11 min-w-11 shrink-0 px-2.5 font-mono text-sm select-none";
 
-/** Ctrl+L: every shell and TUI repaints on it, so no armed modifier applies. */
+/** Ctrl+L: every shell and TUI repaints on it. */
 const REDRAW = "\x0c";
 
 // A key that took focus would drop the soft keyboard mid-sequence.
 const keepFocus = (e: { preventDefault: () => void }) => e.preventDefault();
-
-function sendKey(leafId: number, key: BarKey): void {
-  const appCursor =
-    getSlotForLeaf(leafId)?.term.modes.applicationCursorKeysMode ?? false;
-  const { ctrl, alt } = consumeModifiers();
-  writeToSession(leafId, barKeyBytes(key, appCursor, ctrl, alt));
-}
 
 /** Return rides in the same write so it can never overtake the paste. */
 function sendPaste(leafId: number, text: string, enter = false): void {
@@ -98,7 +75,14 @@ function useKeyboardBox(): ViewportBox | null {
     const vv = window.visualViewport;
     if (!vv) return;
     const apply = () =>
-      setBox(viewportBox(window.innerHeight, vv.height, vv.offsetTop));
+      setBox(
+        viewportBox(
+          restingLayoutHeight(),
+          vv.height,
+          vv.offsetTop,
+          appliedZoom(),
+        ),
+      );
     apply();
     vv.addEventListener("resize", apply);
     vv.addEventListener("scroll", apply);
@@ -108,195 +92,6 @@ function useKeyboardBox(): ViewportBox | null {
     };
   }, []);
   return box;
-}
-
-/** Which edges the row continues past, so the fade never lies about an end. */
-export function overflowEdges(
-  scrollLeft: number,
-  scrollWidth: number,
-  clientWidth: number,
-): "none" | "start" | "end" | "both" {
-  // Sub-pixel layout leaves a fraction at either end; a fade there is a lie.
-  const slack = 1;
-  const start = scrollLeft > slack;
-  const end = scrollLeft + clientWidth < scrollWidth - slack;
-  if (start && end) return "both";
-  if (start) return "start";
-  if (end) return "end";
-  return "none";
-}
-
-/**
- * iOS paints no resting scrollbar, so a row of keys clipped at the screen edge
- * reads as CUT OFF rather than scrollable, and the keys past the edge are never
- * looked for. The fade is the only thing that says there are more.
- */
-export function useOverflowEdges(
-  row: RefObject<HTMLDivElement | null>,
-): string {
-  const [edges, setEdges] = useState("none");
-  useEffect(() => {
-    const el = row.current;
-    if (!el) return;
-    const read = () =>
-      setEdges(overflowEdges(el.scrollLeft, el.scrollWidth, el.clientWidth));
-    read();
-    el.addEventListener("scroll", read, { passive: true });
-    const ro = new ResizeObserver(read);
-    // The row is parent-sized, so its own box never moves when the KEYS do.
-    // Every label is JetBrains Mono at `font-display: swap`, so the real font
-    // arrives after the first paint and rewidths all of them at once; watching
-    // only the row would leave the fade pointing at an end that had moved.
-    ro.observe(el);
-    for (const key of Array.from(el.children)) ro.observe(key);
-    return () => {
-      el.removeEventListener("scroll", read);
-      ro.disconnect();
-    };
-  }, [row]);
-  return edges;
-}
-
-function ModifierKey({ name, label }: { name: Modifier; label: string }) {
-  const state = useSyncExternalStore(
-    subscribeModifiers,
-    () => getModifiers()[name],
-  );
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const locked = useRef(false);
-  const stop = () => {
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = null;
-  };
-  useEffect(
-    () => () => {
-      if (timer.current) clearTimeout(timer.current);
-    },
-    [],
-  );
-  return (
-    <Button
-      variant={state === "off" ? "outline" : "default"}
-      className={cn(
-        KEY,
-        state === "once" && "bg-primary/60",
-        state === "locked" && "underline decoration-2 underline-offset-4",
-      )}
-      aria-pressed={state !== "off"}
-      data-state={state}
-      title={
-        state === "locked"
-          ? `${label} locked; tap to release`
-          : `${label}: tap for one key, hold to lock`
-      }
-      onMouseDown={keepFocus}
-      onContextMenu={keepFocus}
-      onPointerDown={() => {
-        locked.current = false;
-        stop();
-        timer.current = setTimeout(() => {
-          locked.current = true;
-          lockModifier(name);
-        }, LONG_PRESS_MS);
-      }}
-      onPointerUp={stop}
-      onPointerCancel={stop}
-      onPointerLeave={stop}
-      onClick={() => {
-        if (locked.current) {
-          locked.current = false;
-          return;
-        }
-        tapModifier(name);
-      }}
-    >
-      {label}
-    </Button>
-  );
-}
-
-function ArrowKey({
-  leafId,
-  arrow,
-}: {
-  leafId: number;
-  arrow: (typeof ARROWS)[number];
-}) {
-  const delay = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const every = useRef<ReturnType<typeof setInterval> | null>(null);
-  const sentByPointer = useRef(false);
-  const stop = () => {
-    if (delay.current) clearTimeout(delay.current);
-    if (every.current) clearInterval(every.current);
-    delay.current = null;
-    every.current = null;
-  };
-  useEffect(
-    () => () => {
-      if (delay.current) clearTimeout(delay.current);
-      if (every.current) clearInterval(every.current);
-    },
-    [],
-  );
-  return (
-    <Button
-      variant="outline"
-      className={KEY}
-      aria-label={arrow.label}
-      onMouseDown={keepFocus}
-      onContextMenu={keepFocus}
-      onPointerDown={() => {
-        stop();
-        sentByPointer.current = true;
-        sendKey(leafId, arrow.key);
-        delay.current = setTimeout(() => {
-          sendKey(leafId, arrow.key);
-          every.current = setInterval(
-            () => sendKey(leafId, arrow.key),
-            REPEAT_EVERY_MS,
-          );
-        }, REPEAT_DELAY_MS);
-      }}
-      onPointerUp={stop}
-      onPointerCancel={stop}
-      onPointerLeave={stop}
-      onClick={() => {
-        // A hardware-keyboard or assistive activation has no pointer press.
-        if (sentByPointer.current) {
-          sentByPointer.current = false;
-          return;
-        }
-        sendKey(leafId, arrow.key);
-      }}
-    >
-      {arrow.glyph}
-    </Button>
-  );
-}
-
-/**
- * iOS's own dismiss glyph (SF Symbol `keyboard.chevron.compact.down`), drawn
- * here because the icon set has no keyboard-down, and a reader looks for the
- * shape the system taught them rather than for a word.
- */
-function KeyboardDownGlyph() {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 24 24"
-      width={22}
-      height={22}
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.6}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <rect x="2.5" y="3" width="19" height="12.5" rx="2.2" />
-      <path d="M6 7h.01M9.3 7h.01M12.6 7h.01M15.9 7h.01M18 7h.01M6.6 10h.01M9.9 10h.01M13.2 10h.01M16.5 10h.01M8 12.6h8" />
-      <path d="M9 18.5l3 2.3 3-2.3" />
-    </svg>
-  );
 }
 
 /**
@@ -335,27 +130,112 @@ function KeyboardKey({ leafId, up }: { leafId: number; up: boolean }) {
   );
 }
 
+/** "Ctrl" or "Ctrl Alt" while held for the next typed key; else nothing. */
+function useArmed(): string {
+  return useSyncExternalStore(subscribeModifiers, () => {
+    const mods = getModifiers();
+    return [mods.ctrl !== "off" ? "Ctrl" : "", mods.alt !== "off" ? "Alt" : ""]
+      .filter(Boolean)
+      .join(" ");
+  });
+}
+
 type Props = { leafId: number };
 
 /**
- * The keys a phone keyboard lacks, pinned to the keyboard's top edge while it
- * is up and left in place when it is down so Esc/Ctrl stay one tap away.
+ * The keys a phone keyboard lacks, behind one button. A standing row of them
+ * took two rows from every terminal, and a full-screen program's prompt and
+ * status lines were what it pushed out of view.
  */
 export function TerminalKeyBar({ leafId }: Props) {
   const box = useKeyboardBox();
-  // Inside a pinned shell the row already sits on the keyboard; floating it
-  // would strand its spacer as a blank strip above it.
-  const floating = box?.keyboard === true && !shellPinnedToVisualViewport();
+  const slot = useTerminalKeysSlot();
+  const desktopIsMac = useDesktopPlatform() === "macos";
+  const armed = useArmed();
+  const [open, setOpen] = useState(false);
+  const [sheetHeight, setSheetHeight] = useState(0);
+  const [pad, setPad] = useState(0);
   const [composing, setComposing] = useState(false);
   const [draft, setDraft] = useState("");
   const composeRef = useRef<HTMLTextAreaElement>(null);
-  const keyRow = useRef<HTMLDivElement>(null);
-  const edges = useOverflowEdges(keyRow);
+  const padRef = useRef<HTMLDivElement>(null);
+  // Whether closing the sheet should hand the keyboard back.
+  const keyboardWasUp = useRef(false);
 
-  // An armed modifier must not outlive the bar that shows it.
-  useEffect(() => resetModifiers, []);
+  // An armed modifier, and the sheet's hold on the terminal's height, must
+  // not outlive the terminal they belong to.
+  useEffect(
+    () => () => {
+      resetModifiers();
+      delete document.documentElement.dataset[KEYS_OPEN_FLAG];
+    },
+    [],
+  );
+
+  const setSheet = (next: boolean, refocus = true) => {
+    if (next === open) return;
+    if (next) {
+      keyboardWasUp.current = box?.keyboard === true;
+      // Before focus moves: the keyboard dropping must not read as this
+      // screen growing, which would resize the terminal.
+      document.documentElement.dataset[KEYS_OPEN_FLAG] = "open";
+      setOpen(true);
+      return;
+    }
+    delete document.documentElement.dataset[KEYS_OPEN_FLAG];
+    // Committed before the focus below: an open sheet traps focus and would
+    // pull it straight back.
+    flushSync(() => setOpen(false));
+    // Inside the closing tap: iOS raises the keyboard only for a gesture.
+    if (refocus && keyboardWasUp.current && !softKeyboardHidden()) {
+      focusSlot(leafId);
+    }
+  };
+
+  // The sheet covers the bottom of the screen. The terminal ends above it,
+  // so a key's effect on the prompt is seen while the sheet is still open.
+  useLayoutEffect(() => {
+    const column = padRef.current?.parentElement;
+    if (!open || sheetHeight === 0 || !column) {
+      setPad(0);
+      return;
+    }
+    const measure = () => {
+      const below = window.innerHeight - column.getBoundingClientRect().bottom;
+      setPad(Math.max(0, Math.round(sheetHeight - below)));
+    };
+    measure();
+    // The column's own box moves after the sheet opens: the keyboard the
+    // sheet replaced is still sliding away, and the tab bar it hid returns.
+    // The pad sits inside the column, so it never moves the box it reads.
+    const ro = new ResizeObserver(measure);
+    ro.observe(column);
+    return () => ro.disconnect();
+  }, [open, sheetHeight]);
+
+  const context = (): ChordContext => {
+    const term = getSlotForLeaf(leafId)?.term;
+    return {
+      applicationCursor: term?.modes.applicationCursorKeysMode ?? false,
+      altScreen: term?.buffer?.active?.type === "alternate",
+      desktopIsMac,
+    };
+  };
+
+  const act = (action: Exclude<ChordAction, { kind: "none" }>) => {
+    if (action.kind === "bytes") {
+      writeToSession(leafId, action.data);
+    } else if (action.kind === "paste") {
+      void readTerminalClipboard().then((t) => sendPaste(leafId, t));
+    } else {
+      const term = getSlotForLeaf(leafId)?.term;
+      const text = term?.getSelection() ?? "";
+      if (text) void writeTerminalClipboard(text);
+    }
+  };
 
   const openCompose = () => {
+    setSheet(false, false);
     // Focus inside the tap itself: iOS raises the keyboard only for a gesture.
     flushSync(() => setComposing(true));
     composeRef.current?.focus();
@@ -372,24 +252,31 @@ export function TerminalKeyBar({ leafId }: Props) {
     closeCompose();
   };
 
-  const bar = (
+  const buttons = (
     <div
-      className={cn(
-        "border-t bg-background",
-        floating && "fixed inset-x-0 z-50 -translate-y-full",
-      )}
-      style={
-        floating && box
-          ? {
-              top: box.top + box.height,
-              paddingLeft: "var(--safe-left)",
-              paddingRight: "var(--safe-right)",
-            }
-          : undefined
-      }
+      role="toolbar"
+      aria-label="Terminal keys"
+      className="flex shrink-0 items-center gap-1"
     >
+      <Button
+        variant={armed ? "default" : "outline"}
+        className={KEY}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={armed ? `Keys. ${armed} held for the next key.` : "Keys"}
+        onMouseDown={keepFocus}
+        onClick={() => setSheet(true)}
+      >
+        {armed ? `${armed} +` : "Keys"}
+      </Button>
+      <KeyboardKey leafId={leafId} up={box?.keyboard === true} />
+    </div>
+  );
+
+  return (
+    <>
       {composing ? (
-        <div className="flex flex-col gap-1 border-b p-1">
+        <div className="flex shrink-0 flex-col gap-1 border-t bg-background p-1">
           <textarea
             ref={composeRef}
             aria-label="Compose"
@@ -425,104 +312,41 @@ export function TerminalKeyBar({ leafId }: Props) {
           </div>
         </div>
       ) : null}
-      <div
-        role="toolbar"
-        aria-label="Terminal keys"
-        className={cn(ROW_HEIGHT, "flex items-center gap-1.5 py-1 pr-1")}
-      >
-        <div
-          ref={keyRow}
-          data-overflow={edges}
-          className={cn(
-            "flex min-w-0 flex-1 items-center gap-1.5 self-stretch overflow-x-auto overscroll-x-contain pl-1 [-webkit-touch-callout:none]",
-            "[scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
-            "data-[overflow=end]:[mask-image:linear-gradient(to_right,#000_calc(100%-2rem),transparent)]",
-            "data-[overflow=start]:[mask-image:linear-gradient(to_left,#000_calc(100%-2rem),transparent)]",
-            "data-[overflow=both]:[mask-image:linear-gradient(to_right,transparent,#000_2rem,#000_calc(100%-2rem),transparent)]",
-          )}
-        >
-          <Button
-            variant="outline"
-            className={KEY}
-            onMouseDown={keepFocus}
-            onClick={() => sendKey(leafId, "esc")}
-          >
-            Esc
-          </Button>
-          {/* The phone cannot force a repaint, so a desynced grid would stay broken. */}
-          <Button
-            variant="outline"
-            className={KEY}
-            title="Repaint the screen"
-            onMouseDown={keepFocus}
-            onClick={() => writeToSession(leafId, REDRAW)}
-          >
-            Redraw
-          </Button>
-          <ModifierKey name="ctrl" label="Ctrl" />
-          <ModifierKey name="alt" label="Alt" />
-          <Button
-            variant="outline"
-            className={KEY}
-            onMouseDown={keepFocus}
-            onClick={() => sendKey(leafId, "tab")}
-          >
-            Tab
-          </Button>
-          <Button
-            variant="outline"
-            className={KEY}
-            aria-label="Shift-Tab"
-            onMouseDown={keepFocus}
-            onClick={() => sendKey(leafId, "shift-tab")}
-          >
-            ⇧Tab
-          </Button>
-          {ARROWS.map((a) => (
-            <ArrowKey key={a.key} leafId={leafId} arrow={a} />
-          ))}
-          {SYMBOLS.map((s) => (
-            <Button
-              key={s.label}
-              variant="outline"
-              className={KEY}
-              aria-label={s.label}
-              onMouseDown={keepFocus}
-              onClick={() =>
-                writeToSession(leafId, applyTypedModifiers(s.text))
-              }
-            >
-              {s.text}
-            </Button>
-          ))}
-          <Button
-            variant="outline"
-            className={KEY}
-            onMouseDown={keepFocus}
-            onClick={() => {
-              void readTerminalClipboard().then((t) => sendPaste(leafId, t));
-            }}
-          >
-            Paste
-          </Button>
-          <Button
-            variant={composing ? "default" : "outline"}
-            className={KEY}
-            aria-expanded={composing}
-            onClick={() => (composing ? closeCompose() : openCompose())}
-          >
-            Compose
-          </Button>
+      {slot ? (
+        createPortal(buttons, slot)
+      ) : (
+        // No status strip to borrow from: the buttons take a strip of their own.
+        <div className="flex shrink-0 justify-end border-t bg-background px-1">
+          {buttons}
         </div>
-        {/* Outside the scroller: the one key that must never be past the edge. */}
-        <KeyboardKey leafId={leafId} up={box?.keyboard === true} />
-      </div>
-    </div>
+      )}
+      <div
+        ref={padRef}
+        aria-hidden="true"
+        data-testid="terminal-keys-pad"
+        className="shrink-0"
+        style={{ height: pad }}
+      />
+      <TerminalKeySheet
+        open={open}
+        onOpenChange={(next) => setSheet(next)}
+        context={context}
+        desktopIsMac={desktopIsMac}
+        onAction={act}
+        onArm={(mods) => {
+          resetModifiers();
+          if (mods.ctrl) tapModifier("ctrl");
+          if (mods.alt) tapModifier("alt");
+        }}
+        onPaste={() =>
+          void readTerminalClipboard().then((t) => sendPaste(leafId, t))
+        }
+        onCompose={openCompose}
+        onRedraw={() => writeToSession(leafId, REDRAW)}
+        onHeight={setSheetHeight}
+      />
+    </>
   );
-
-  // While floating, the spacer holds the row's height so lifting it onto the
-  // keyboard never resizes the grid, and so never resizes the pty.
-  return <div className={cn("shrink-0", floating && ROW_HEIGHT)}>{bar}</div>;
 }
 
 /**
@@ -544,9 +368,9 @@ function useTerminalGestures(
     const el = surface?.current;
     if (!el) return;
     // A transformed element is not clipped by its own overflow, so the scaled
-    // surface would paint over the key bar and the chrome around it. The clip
-    // that bounds it has to sit on the parent, and only while the fingers are
-    // down: a standing clip would cut anything a pane wants to overhang with.
+    // surface would paint over the chrome around it. The clip that bounds it
+    // has to sit on the parent, and only while the fingers are down: a
+    // standing clip would cut anything a pane wants to overhang with.
     const clip = el.parentElement;
     const unpinch = trackPinch(el, {
       onStart: (at) => {
@@ -691,9 +515,9 @@ function PhoneTerminalControls({
 }
 
 /**
- * Mounts the key bar and touch gestures for the focused pane of the active
- * terminal tab. `compact` is the phone BUILD (useCompactLayout), never a
- * width, so a narrow desktop window gets neither the bar nor the gestures.
+ * Mounts the keys button and touch gestures for the focused pane of the
+ * active terminal tab. `compact` is the phone BUILD (useCompactLayout), never
+ * a width, so a narrow desktop window gets neither.
  */
 export function ActiveTerminalKeyBar({
   tabs,

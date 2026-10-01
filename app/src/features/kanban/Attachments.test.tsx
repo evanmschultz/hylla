@@ -31,14 +31,34 @@ import {
   formatSize,
   LINK_NOTE,
   NOT_SHOWN,
-  PDF_ON_DESKTOP,
-  PDF_ON_PHONE,
 } from "./Attachments";
 import { attachmentCount } from "./board";
 import { KanbanBoardView } from "./KanbanBoardView";
 import { KanbanCardDetail } from "./KanbanCardDetail";
+import type { PdfDocument } from "./pdf/pdfEngine";
+
+// pdf.js needs a real canvas and a worker, which jsdom has neither of; the
+// real engine is driven in Playwright. Here the viewer's own wiring is tested.
+const pdfEngine = vi.hoisted(() => ({ openPdf: vi.fn() }));
+vi.mock("./pdf/pdfEngine", async (original) => ({
+  ...(await original<typeof import("./pdf/pdfEngine")>()),
+  openPdf: pdfEngine.openPdf,
+}));
+
+function fakeDocument(pageCount: number): PdfDocument {
+  return {
+    pageCount,
+    page: async () => ({
+      width: 600,
+      height: 800,
+      draw: () => ({ done: Promise.resolve(), cancel: () => {} }),
+    }),
+    close: () => {},
+  };
+}
 
 afterEach(cleanup);
+afterEach(() => pdfEngine.openPdf.mockReset());
 
 // jsdom has no blob URLs; each one minted is recorded so a test can see it released.
 const minted: string[] = [];
@@ -95,14 +115,8 @@ function boardCard(): KanbanFreeCard {
   };
 }
 
-function panel(
-  attachmentRead: HyllaClient["attachmentRead"],
-  attachmentOpenPdf: HyllaClient["attachmentOpenPdf"] = vi.fn(async () => {}),
-) {
-  const client = {
-    attachmentRead,
-    attachmentOpenPdf,
-  } as unknown as HyllaClient;
+function panel(attachmentRead: HyllaClient["attachmentRead"]) {
+  const client = { attachmentRead } as unknown as HyllaClient;
   render(
     <KanbanCardDetail
       card={boardCard()}
@@ -243,80 +257,73 @@ describe("board attachments", () => {
     ).toHaveLength(0);
   });
 
-  it("opens a PDF in the computer's viewer, never in a frame inside Hylla", async () => {
-    const read = vi.fn(async (_id: string) => bytes("png"));
-    const openPdf = vi.fn(async (_id: string) => {});
-    panel(read, openPdf);
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Open linked file paper.pdf, 2.0 KB",
-      }),
-    );
-    const viewer = await screen.findByTestId("attachment-viewer");
-    const pdf = await within(viewer).findByTestId("attachment-pdf");
-    expect(pdf.textContent).toContain(PDF_ON_DESKTOP);
-    expect(document.querySelector("iframe")).toBeNull();
-    expect(openPdf).not.toHaveBeenCalled();
-
-    fireEvent.click(
-      within(viewer).getByRole("button", { name: "Open in PDF viewer" }),
-    );
-    expect(
-      (await within(viewer).findByText("Opened in your PDF viewer."))
-        .textContent,
-    ).toBe("Opened in your PDF viewer.");
-    expect(openPdf.mock.calls).toEqual([[PAPER.attachment_id]]);
-    // The desktop reads and checks the PDF itself; the page never holds it.
-    expect(
-      read.mock.calls.filter(([id]) => id === PAPER.attachment_id),
-    ).toHaveLength(0);
-    expect(document.querySelector("iframe")).toBeNull();
-  });
-
-  it("says plainly when the desktop refuses to open a PDF", async () => {
-    const message =
-      "The file paper.pdf is not a PDF, so Hylla will not open it in another app.";
-    panel(
-      vi.fn(async () => bytes("png")),
-      vi.fn(async () => Promise.reject(new Error(message))),
-    );
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Open linked file paper.pdf, 2.0 KB",
-      }),
-    );
-    const viewer = await screen.findByTestId("attachment-viewer");
-    fireEvent.click(
-      await within(viewer).findByRole("button", { name: "Open in PDF viewer" }),
-    );
-    const alert = await within(viewer).findByRole("alert");
-    expect(alert.getAttribute("data-tone")).toBe("error");
-    expect(alert.textContent).toContain(message);
-  });
-
-  it("on the phone, says to read a PDF on the desktop and offers no opener", async () => {
-    vi.stubEnv("MODE", "mobile");
+  // The same viewer on both builds: the bytes of the linked file, read by id
+  // through the one attachment read, shown in Hylla, and handed to nothing else.
+  it.each([
+    ["desktop", "development"],
+    ["phone", "mobile"],
+  ])("shows a PDF in Hylla's own viewer on the %s, from the bytes it read", async (_where, mode) => {
+    vi.stubEnv("MODE", mode);
     try {
-      const openPdf = vi.fn(async (_id: string) => {});
-      panel(
-        vi.fn(async () => bytes("png")),
-        openPdf,
-      );
+      const pdf = bytes("%PDF-1.7 the paper");
+      const read = vi.fn(async (_id: string) => pdf);
+      pdfEngine.openPdf.mockResolvedValue(fakeDocument(3));
+      panel(read);
+      // The card's image thumbnails mint theirs first; the PDF adds none.
+      await waitFor(() => expect(minted).toHaveLength(2));
       fireEvent.click(
         screen.getByRole("button", {
           name: "Open linked file paper.pdf, 2.0 KB",
         }),
       );
       const viewer = await screen.findByTestId("attachment-viewer");
-      const pdf = await within(viewer).findByTestId("attachment-pdf");
-      expect(pdf.textContent).toBe(PDF_ON_PHONE);
+      await within(viewer).findByTestId("attachment-pdf");
+      // The count sits above the region that scrolls, never inside it.
       expect(
-        within(viewer).queryByRole("button", { name: "Open in PDF viewer" }),
-      ).toBeNull();
-      expect(openPdf).not.toHaveBeenCalled();
+        within(
+          within(viewer).getByTestId("attachment-viewer-controls"),
+        ).getByTestId("pdf-page-count").textContent,
+      ).toBe("Page 1 of 3");
+      expect(
+        read.mock.calls.filter(([id]) => id === PAPER.attachment_id),
+      ).toEqual([[PAPER.attachment_id, PAPER.size]]);
+      expect(pdfEngine.openPdf.mock.calls).toEqual([[pdf]]);
+      // Nothing leaves Hylla: no frame, no blob URL, no way out to another app.
+      expect(document.querySelector("iframe, embed, object")).toBeNull();
+      expect(minted).toHaveLength(2);
+      expect(
+        within(viewer)
+          .getAllByRole("button")
+          .map((b) => b.getAttribute("aria-label") ?? b.textContent?.trim()),
+      ).toEqual(["Zoom out", "Zoom in", "Fit width", "Back to card", "Close"]);
+
+      fireEvent.click(
+        within(viewer).getByRole("button", { name: "Back to card" }),
+      );
+      await waitFor(() =>
+        expect(screen.queryByTestId("attachment-viewer")).toBeNull(),
+      );
+      expect(screen.getByTestId("kanban-card-detail")).toBeTruthy();
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it("says in plain words when a PDF is over the size limit, and opens no engine", async () => {
+    const message =
+      'The file paper.pdf is over the 1.0 KB limit for board files. To read it, raise "Largest attachment" in Hylla\'s Settings on your computer.';
+    panel(vi.fn(async () => Promise.reject(new Error(message))));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Open linked file paper.pdf, 2.0 KB",
+      }),
+    );
+    const viewer = await screen.findByTestId("attachment-viewer");
+    const alert = await within(viewer).findByRole("alert");
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(alert.textContent).toContain(message);
+    expect(alert.textContent).not.toContain("does not open PDF");
+    expect(pdfEngine.openPdf).not.toHaveBeenCalled();
   });
 
   it("says a file changed on the next view, without reopening the card", async () => {

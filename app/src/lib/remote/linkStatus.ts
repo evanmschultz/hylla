@@ -27,6 +27,24 @@ export function onLinkStatus(fn: (status: LinkStatus) => void): () => void {
   };
 }
 
+const redialListeners = new Set<() => void>();
+
+/**
+ * A person asking for the link back, from wherever its absence is shown: a
+ * terminal that says it is not live offers the way out beside the words. The
+ * owner of the link decides what a dial is; nothing here dials.
+ */
+export function requestRedial(): void {
+  for (const fn of [...redialListeners]) fn();
+}
+
+export function onRedialRequest(fn: () => void): () => void {
+  redialListeners.add(fn);
+  return () => {
+    redialListeners.delete(fn);
+  };
+}
+
 /**
  * What the link cost the reader, said where the link is: typing it held past
  * the declared wait, for one. Terminal text would outlive the link in the

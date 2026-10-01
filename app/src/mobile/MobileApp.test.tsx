@@ -1204,11 +1204,11 @@ describe("phone boot", () => {
     fireEvent.click(tab("Terminals"));
     const drawer = await screen.findByRole("dialog", { name: "Sidebar" });
     const list = within(drawer).getByTestId("terminals-list");
-    const here = within(list).getByRole("region", {
-      name: "Open on this phone",
-    });
+    const here = await within(list).findByTestId("terminal-rows");
     const rows = within(here).getAllByRole("button");
     expect(rows.length).toBeGreaterThan(0);
+    // One list: nothing splits the terminals between a phone and a computer.
+    expect(list.textContent).not.toMatch(/this phone|your computer/i);
     fireEvent.click(rows[0] as HTMLElement);
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Sidebar" })).toBe(null),
@@ -1250,7 +1250,7 @@ describe("phone boot", () => {
     });
     expect(socket.calls.map((c) => c.cmd)).toContain("remote_sessions");
     // The header and the status bar both name it, by the one name it has.
-    expect((await screen.findAllByText(/desktop 11/)).length).toBeGreaterThan(
+    expect((await screen.findAllByText(/Terminal 11/)).length).toBeGreaterThan(
       0,
     );
   }, 90_000);
@@ -1292,7 +1292,7 @@ describe("phone boot", () => {
     await waitFor(
       () =>
         expect(document.body.textContent).toContain(
-          "Closed “desktop 5”: the desktop no longer has that terminal.",
+          "Closed “Terminal 5”: the desktop no longer has that terminal.",
         ),
       { timeout: 20_000 },
     );

@@ -120,8 +120,6 @@ pub struct HyllaState {
     /// The desktop hosts the starter too: the developer begins a declared run here, presenting a
     /// capability minted on the CLI.
     workflow_start: WorkflowStarter,
-    /// Where a verified PDF attachment is copied for the system viewer.
-    attachment_copies: std::path::PathBuf,
     /// Verified attachment bytes while a reader asks for them in parts.
     part_reads: crate::attachments::PartReads,
 }
@@ -135,11 +133,6 @@ impl HyllaState {
     /// Borrows the starter a declared run begins through.
     pub(crate) fn workflow_start(&self) -> &WorkflowStarter {
         &self.workflow_start
-    }
-
-    /// The folder verified PDF copies are written to for the system viewer.
-    pub(crate) fn attachment_copies(&self) -> &std::path::Path {
-        &self.attachment_copies
     }
 
     /// The attachment reads being served in parts.
@@ -701,8 +694,7 @@ async fn build_state_from(
         .await
         .map_err(|e| StoreOpenError::at(&audit_path, e))?;
     let gate = own_gate()?;
-    let attachment_copies = dirs.attachment_copies().path.into_std_path_buf();
-    crate::attachments::clear_copies(&attachment_copies);
+    crate::attachments::clear_copies(dirs.attachment_copies().path.as_std_path());
     let workflow_start = WorkflowStarter::new(
         settings.clone(),
         audit.clone(),
@@ -729,7 +721,6 @@ async fn build_state_from(
         work,
         card_answer,
         workflow_start,
-        attachment_copies,
         part_reads: crate::attachments::PartReads::default(),
     })
 }
@@ -809,6 +800,23 @@ async fn seed_and_capture_donor(
         .chain(ingest.edited_kept)
         .collect();
     settings.seed_default_phone_link().await?;
+    // A phone given the whole app must gain a command this release adds, or
+    // the screen that needs it is refused on the phone alone.
+    match settings.phone_link_follow_full_app().await? {
+        hylla_settings::FullAppFollow::Updated { added } => log::info!(
+            "hylla: the phone's whole-app list gained what this release ships: {}",
+            added.join(", ")
+        ),
+        hylla_settings::FullAppFollow::EditedKept { missing } if !missing.is_empty() => {
+            log::warn!(
+                "hylla: your list of what the phone may start is kept; it leaves out {} shipped \
+                 command(s): {}. Allow them in Settings > Pairing.",
+                missing.len(),
+                missing.join(", ")
+            );
+        }
+        _ => {}
+    }
     settings.seed_default_address_order().await?;
     // Insert-if-absent: an attachment read refuses without a declared limit.
     settings.seed_default_attachment_limits().await?;
@@ -956,7 +964,6 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Libsq
     let dirs = resolve_data_dirs(&cascade, None).expect("resolve");
     assert!(dirs.root.path.as_std_path().starts_with(root));
     std::fs::create_dir_all(dirs.root.path.as_std_path()).expect("root");
-    let attachment_copies = dirs.attachment_copies().path.into_std_path_buf();
     let audit = AuditDb::open_in_memory().await.expect("audit");
     let gate = own_gate().expect("the test binary is the gate");
     let workflow_start = WorkflowStarter::new(
@@ -990,7 +997,6 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Libsq
             .expect("work schema"),
             card_answer,
             workflow_start,
-            attachment_copies,
             part_reads: crate::attachments::PartReads::default(),
         },
         storage,
@@ -1139,6 +1145,71 @@ mod tests {
         let rows = list_artifacts_impl(&state2).await.expect("list 2");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].meta.display_name, "persist");
+    }
+
+    /// The launch is the only caller that moves a saved whole-app list on to
+    /// this release's. Without it a phone given the whole app is refused on
+    /// every screen a newer release adds, and nothing else says so.
+    ///
+    /// Driven through [`build_state_with`] on a real data directory, as a
+    /// quit and relaunch is. A list the user cut down is left as written.
+    #[tokio::test]
+    async fn a_launch_moves_an_earlier_whole_app_list_to_this_release_and_keeps_an_edited_one() {
+        assert_hermetic_env_unset();
+        let earlier = serde_json::from_str::<Vec<Vec<String>>>(include_str!(
+            "../../../crates/hylla-settings/seed/phone_link_full_app_previous.json"
+        ))
+        .expect("the earlier lists parse")
+        .pop()
+        .expect("an earlier list");
+        let full = hylla_settings::shipped_full_app_commands().expect("list");
+        let added = hylla_settings::full_app_missing(&earlier).expect("missing");
+        assert!(
+            !added.is_empty(),
+            "the earlier list already holds everything, so nothing below can move"
+        );
+        let saved = |commands: Vec<String>| hylla_settings::PhoneLink {
+            commands,
+            ..hylla_settings::shipped_phone_link().expect("seed parses")
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let launch = || async {
+            build_state_with(&no_file(), Some(base.clone()))
+                .await
+                .expect("launch")
+        };
+        let held = |state: HyllaState| async move {
+            state
+                .settings
+                .phone_link()
+                .await
+                .expect("read")
+                .expect("a row")
+                .commands
+        };
+
+        let first = launch().await;
+        first
+            .settings
+            .phone_link_set(&saved(earlier.clone()))
+            .await
+            .expect("an earlier release's save");
+        drop(first);
+        let after_earlier = held(launch().await).await;
+
+        let mut edited = earlier;
+        edited.retain(|c| c != "fs_delete");
+        let third = launch().await;
+        third
+            .settings
+            .phone_link_set(&saved(edited.clone()))
+            .await
+            .expect("the user's edit");
+        drop(third);
+        let after_edited = held(launch().await).await;
+
+        assert_eq!((after_earlier, after_edited), (full, edited));
     }
 
     /// Acceptance (b): a debug build resolves a `-dev`-suffixed root under the

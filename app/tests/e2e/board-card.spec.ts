@@ -69,7 +69,12 @@ test.describe("board card (live devserver)", () => {
     );
     // Named up top too: on a phone its column can sit off-screen.
     const waiting = page.locator(`[data-waiting-card-id="${card.id}"]`);
-    await expect(waiting).toHaveAccessibleName(`Answer ${card.title}, 2 open`);
+    await expect(waiting).toHaveAccessibleName(`${card.title}, 2 open`);
+    // The title as written, nothing in front of it.
+    await expect(waiting.locator("[data-waiting-title]")).toHaveText(
+      card.title,
+      { useInnerText: true },
+    );
     await expect(waiting).toBeInViewport();
     await page.screenshot({
       path: testInfo.outputPath(`board-card-board-${project}.png`),
@@ -84,7 +89,9 @@ test.describe("board card (live devserver)", () => {
     await expect(
       detail.getByRole("heading", { name: card.title, exact: true }),
     ).toBeVisible();
-    await expect(detail).toContainText(`In ${card.column}`);
+    // The column's declared words, never its id.
+    expect(card.column).toBe("waiting_on_human");
+    await expect(detail).toContainText("In Waiting on you");
     await expect(detail).not.toContainText("Run ");
 
     const q1 = detail.getByRole("listitem", { name: FIRST });

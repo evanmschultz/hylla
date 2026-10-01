@@ -21,7 +21,8 @@
       {
         "label": "main",
         "title": "Hylla",
-        "url": "mobile.html"
+        "url": "mobile.html",
+        "disableInputAccessoryView": true
       }
     ],
     "security": {

@@ -493,7 +493,7 @@ export function IngestLauncher({
               aria-label="Patterns to leave out"
               aria-describedby={ignoreHintId}
               data-testid="ingest-ignore"
-              className="min-h-12 text-xs"
+              className="text-xs"
               disabled={busy}
             />
           </label>

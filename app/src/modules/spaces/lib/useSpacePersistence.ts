@@ -72,6 +72,15 @@ export function useSpacePersistence({
       last.current.set(spaceId, { json, activeTabIndex });
       void saveState(spaceId, { tabs: serialized, activeTabIndex });
     }
+
+    // A space left with no tab at all is saved as empty. Its saved tabs would
+    // otherwise stay in the file for good: the ones the reader closed, and the
+    // copies of a terminal that came back once, in another space.
+    for (const [spaceId, prev] of last.current) {
+      if (groups.has(spaceId) || prev.json === "[]") continue;
+      last.current.set(spaceId, { json: "[]", activeTabIndex: 0 });
+      void saveState(spaceId, { tabs: [], activeTabIndex: 0 });
+    }
   }, []);
 
   // A leaf binding a shell changes no tab, yet a reload needs it saved.

@@ -96,6 +96,7 @@ import {
   useWindowTitle,
   useWorkspaceCwd,
 } from "@/modules/tabs";
+import { sessionName } from "@/modules/tabs/lib/sessionName";
 import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
 import {
   clearFocusedTerminal,
@@ -375,10 +376,16 @@ export default function App() {
         leafIds(tab.paneTree).length === 1 &&
         !now.some((t) => t.id !== tab.id && t.spaceId === tab.spaceId);
       if (lastInSpace) openFeatureTab("kanban");
+      // Read before the pane closes, and said by the name the terminal list
+      // gave it: a line naming it by its folder names nothing the reader saw
+      // in that list.
+      const pty = ptyIdForLeaf(leafId);
+      const name =
+        tab.customTitle ?? (pty === null ? tab.title : sessionName(pty));
       closePaneByLeaf(leafId);
       sayLinkNotice(
         `gone-leaf:${leafId}`,
-        `Closed “${tab.customTitle ?? tab.title}”: the desktop no longer has that terminal.`,
+        `Closed “${name}”: the desktop no longer has that terminal.`,
       );
     });
   }, [closePaneByLeaf, openFeatureTab]);
@@ -950,7 +957,7 @@ export default function App() {
   // The same name its tab and the terminal list give it.
   const activeSessionName =
     activeTab?.kind === "terminal" && activeTab.remote !== undefined
-      ? `desktop ${activeTab.remote.sessionId}`
+      ? sessionName(activeTab.remote.sessionId)
       : null;
 
   const activeFilePath = (() => {
@@ -1759,6 +1766,7 @@ export default function App() {
                             onPick: closeDrawerAfter(jumpToTab),
                             onNew: closeDrawerAfter(openNewTab),
                             desktop: desktopSessions,
+                            shells: TERMINAL_SHELLS,
                           }),
                         ]
                       : []

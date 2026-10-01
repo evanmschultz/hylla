@@ -73,7 +73,8 @@
 //! `.split_max_chars`, the break points a type declares, then
 //! [`RETIRED_LANGUAGES_STEP`] removes the shipped C, C++, C#, Java and Ruby
 //! declarations,
-//! which the shipped language set no longer holds). Each
+//! which the shipped language set no longer holds, then [`COLUMN_LABEL_STEP`]
+//! `workflow_board_columns.label`, the words a board shows for a column). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -88,7 +89,11 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = RETIRED_LANGUAGES_STEP;
+pub const SCHEMA_VERSION: i64 = COLUMN_LABEL_STEP;
+
+/// The version the step adding `workflow_board_columns.label` stamps. ONE
+/// constant, so its place in the sequence moves in one place.
+pub(crate) const COLUMN_LABEL_STEP: i64 = RETIRED_LANGUAGES_STEP + 1;
 
 /// The version the step removing the shipped C, C++, C#, Java and Ruby
 /// declarations stamps. ONE constant, so its place in the sequence moves in one place.
@@ -1129,6 +1134,35 @@ ALTER TABLE workflow_board_columns ADD COLUMN needs_human INTEGER NOT NULL DEFAU
 /// shipped.
 const DDL_NEEDS_HUMAN_SEED: &str = r#"
 UPDATE workflow_board_columns SET needs_human = 1 WHERE name = 'waiting_on_human';
+"#;
+
+/// The [`COLUMN_LABEL_STEP`] column: `workflow_board_columns.label`, the words a
+/// board shows for the column. Its `name` is an id that cards and events store,
+/// so it cannot be reworded; the label can. NULL is a column declared with no
+/// label, which a board shows by its name. FROZEN once shipped.
+const DDL_COLUMN_LABEL: &str = r#"
+ALTER TABLE workflow_board_columns ADD COLUMN label TEXT
+    CHECK (label IS NULL OR length(trim(label)) > 0);
+"#;
+
+/// The [`COLUMN_LABEL_STEP`] seed: plain words for the shipped columns. A seeded
+/// default like the v18 rows, and the user may reword any of them. Only a row
+/// with no label is written, so a column the user declared under a shipped name
+/// keeps whatever it holds. FROZEN once shipped.
+const DDL_COLUMN_LABEL_SEED: &str = r#"
+UPDATE workflow_board_columns SET label = CASE name
+    WHEN 'backlog' THEN 'Backlog'
+    WHEN 'ready' THEN 'Ready'
+    WHEN 'running' THEN 'Running'
+    WHEN 'blocked' THEN 'Blocked'
+    WHEN 'waiting_on_human' THEN 'Waiting on you'
+    WHEN 'failed' THEN 'Failed'
+    WHEN 'skipped' THEN 'Skipped'
+    WHEN 'done' THEN 'Done'
+END
+WHERE label IS NULL
+  AND name IN ('backlog', 'ready', 'running', 'blocked', 'waiting_on_human',
+               'failed', 'skipped', 'done');
 "#;
 
 /// The [`PHONE_LINK_RECHECK_STEP`] step: a `phone_link` row written before `tuning.settings_recheck_ms`
@@ -2305,6 +2339,17 @@ async fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), S
                 if table_exists(tx, table).await? {
                     tx.execute_batch(ddl).await.seal()?;
                 }
+            }
+        }
+        from if from == COLUMN_LABEL_STEP - 1 => {
+            // Guarded as on the `NEEDS_HUMAN_STEP` arm: `ALTER ADD COLUMN` is not
+            // self-idempotent, and the seed rides the guard so a replay never
+            // rewrites a label the user cleared.
+            if table_exists(tx, "workflow_board_columns").await?
+                && !column_exists(tx, "workflow_board_columns", "label").await?
+            {
+                tx.execute_batch(DDL_COLUMN_LABEL).await.seal()?;
+                tx.execute_batch(DDL_COLUMN_LABEL_SEED).await.seal()?;
             }
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
@@ -6053,9 +6098,10 @@ mod tests {
                 NEEDS_HUMAN_STEP,
                 TYPE_SPLIT_STEP,
                 RETIRED_LANGUAGES_STEP,
+                COLUMN_LABEL_STEP,
                 SCHEMA_VERSION,
             ],
-            [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 45],
+            [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 46],
             "a shipped step number never moves; a new step appends"
         );
     }
