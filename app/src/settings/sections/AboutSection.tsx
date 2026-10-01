@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { REPO_URL } from "@/lib/repository";
 import { listBuiltinThemes } from "@/modules/theme/themes";
 import { GithubIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -21,8 +22,6 @@ import {
   type LoadTexts,
   useLicenceDialog,
 } from "./about/LicenceTextDialog";
-
-const REPO_URL = "https://github.com/evanmschultz/hylla";
 
 /** "A, B and C". */
 function joinNames(names: string[]): string {

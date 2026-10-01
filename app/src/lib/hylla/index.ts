@@ -4,7 +4,11 @@
  * the wire surface has ONE audited boundary.
  */
 
-export { createHyllaClient, type HyllaClient } from "./client";
+export {
+  attachmentTrustOf,
+  createHyllaClient,
+  type HyllaClient,
+} from "./client";
 export {
   DEFAULT_FE_API_URL,
   HyllaClientError,

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use futures::TryStreamExt;
 use hylla_model::{ArtifactRef, EdgeQuery, ModelError, Node, NodeId, NodeQuery, Scope};
-use hylla_settings::{SettingsDb, SettingsError};
+use hylla_settings::{FileTrust, SettingsDb, SettingsError, TrustDecision};
 use hylla_storage::StorageError;
 use hylla_work::{WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
@@ -44,6 +44,10 @@ pub enum KanbanBoardError {
         "No attachment size limit is set, so Hylla cannot check this file's size before reading it. Set \"Largest attachment\" in Settings."
     )]
     AttachmentLimitsUndeclared,
+    /// The owner has not said this file may be opened, so its bytes are not
+    /// read. Carries what the prompt shows.
+    #[error("{} is not trusted to be opened ({})", .0.file_name, .0.state)]
+    AttachmentUntrusted(Box<AttachmentTrust>),
     /// Work-graph failure.
     #[error(transparent)]
     Work(#[from] WorkError),
@@ -161,31 +165,257 @@ pub async fn attachment_meta(
     attachment_of(&work.attachment(&id).await?)
 }
 
-/// One attachment's record and bytes, looked up by its id and nothing else,
+/// Whether the owner trusts `file` to be opened. With [`record_file_trust`]
+/// this is the whole unit of trust: one file, by its path and content hash.
+/// Trusting a folder or a project instead changes these two functions and
+/// nothing that calls them.
+async fn file_trust(
+    settings: &SettingsDb,
+    file: &hylla_work::AttachmentFile,
+) -> Result<FileTrust, SettingsError> {
+    settings.file_trust_check(file.path(), file.sha256()).await
+}
+
+/// Records the owner's answer about `file`. See [`file_trust`].
+async fn record_file_trust(
+    settings: &SettingsDb,
+    file: &hylla_work::AttachmentFile,
+    decision: TrustDecision,
+) -> Result<(), SettingsError> {
+    settings
+        .file_trust_set(file.path(), file.sha256(), decision)
+        .await
+}
+
+/// What Hylla knows about a linked file and whether the owner trusts it: what
+/// the "trust this file?" prompt shows. Read from the work graph and the
+/// stored decisions; the file itself is not touched.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AttachmentTrust {
+    /// Work-graph node id of the attachment.
+    pub attachment_id: String,
+    /// `trusted`, `denied`, `changed` (decided when the content was
+    /// different) or `unknown` (never asked).
+    pub state: String,
+    /// The file's name, its last path segment.
+    pub file_name: String,
+    /// The file's full path on the desktop.
+    pub path: String,
+    /// Size in bytes when attached.
+    pub size: u64,
+    /// Media type, e.g. `application/pdf`.
+    pub media_type: String,
+    /// Lowercase hex SHA-256 when attached.
+    pub sha256: String,
+    /// The name whoever attached it gave. Hylla records it and cannot check it.
+    pub attached_by: String,
+    /// The kind of node it hangs on: `card`, `comment`, `question`, `answer`
+    /// or `outcome`.
+    pub attached_to: String,
+    /// The title of the card that node belongs to; absent when the card has
+    /// no title or cannot be reached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_title: Option<String>,
+}
+
+fn trust_state(trust: FileTrust) -> &'static str {
+    match trust {
+        FileTrust::Trusted => "trusted",
+        FileTrust::Denied => "denied",
+        FileTrust::Changed => "changed",
+        FileTrust::Unknown => "unknown",
+    }
+}
+
+/// The node an attachment hangs on, and the card that node belongs to.
+async fn attached_to(
+    work: &WorkGraph,
+    attachment: &NodeId,
+) -> Result<(WorkNodeKind, Option<String>), KanbanBoardError> {
+    let target = work
+        .edges_from(attachment)
+        .await?
+        .into_iter()
+        .find(|e| e.kind == WorkEdgeKind::AttachedTo)
+        .ok_or_else(|| corrupt(attachment, "attachment hangs on nothing"))?
+        .to;
+    let mut node = work.node(&target).await?;
+    let kind = node.kind;
+    // An answer is two steps from its card; anything further is not a shape
+    // the board writes, and the prompt then names no card rather than guess.
+    for _ in 0..2 {
+        if node.kind == WorkNodeKind::Card {
+            break;
+        }
+        let up = work
+            .edges_from(&node.id)
+            .await?
+            .into_iter()
+            .find(|e| matches!(e.kind, WorkEdgeKind::On | WorkEdgeKind::Answers));
+        match up {
+            Some(edge) => node = work.node(&edge.to).await?,
+            None => return Ok((kind, None)),
+        }
+    }
+    let title = (node.kind == WorkNodeKind::Card)
+        .then_some(node.title)
+        .flatten();
+    Ok((kind, title))
+}
+
+async fn trust_facts(
+    work: &WorkGraph,
+    node: &WorkNode,
+    trust: FileTrust,
+) -> Result<AttachmentTrust, KanbanBoardError> {
+    let file = node
+        .attachment
+        .as_ref()
+        .ok_or_else(|| corrupt(&node.id, "attachment node carries no file"))?;
+    let (on, card_title) = attached_to(work, &node.id).await?;
+    Ok(AttachmentTrust {
+        attachment_id: node.id.as_str().to_owned(),
+        state: trust_state(trust).to_owned(),
+        file_name: file.file_name().to_owned(),
+        path: file.path().to_owned(),
+        size: file.size(),
+        media_type: file.media_type().to_owned(),
+        sha256: file.sha256().to_owned(),
+        attached_by: node.author.as_str().to_owned(),
+        attached_to: match on {
+            WorkNodeKind::Card => "card",
+            WorkNodeKind::Comment => "comment",
+            WorkNodeKind::Question => "question",
+            WorkNodeKind::Answer => "answer",
+            WorkNodeKind::Outcome => "outcome",
+            // No write hangs a file on any other kind; its stored name says
+            // which, rather than a wrong plain word.
+            other => other.as_str(),
+        }
+        .to_owned(),
+        card_title,
+    })
+}
+
+fn attachment_node_id(attachment_id: &str) -> Result<NodeId, KanbanBoardError> {
+    crate::parse_node_id(attachment_id).map_err(|_| {
+        KanbanBoardError::Work(WorkError::UnknownAttachment {
+            id: attachment_id.to_owned(),
+        })
+    })
+}
+
+fn file_of(node: &WorkNode) -> Result<&hylla_work::AttachmentFile, KanbanBoardError> {
+    node.attachment
+        .as_ref()
+        .ok_or_else(|| corrupt(&node.id, "attachment node carries no file"))
+}
+
+/// Records the owner's answer for attachment `attachment_id` and returns the
+/// file's facts with its new state. The file is named by its attachment id
+/// only, so a decision can be made only about a file a card already links.
+///
+/// THIS IS THE OWNER'S ANSWER. Only a surface a person answers on may call
+/// it; no agent tool does.
+///
+/// # Errors
+/// An id that names no attachment, a decision of `Unknown`, or a storage
+/// failure.
+pub async fn attachment_trust_set(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    attachment_id: &str,
+    decision: TrustDecision,
+) -> Result<AttachmentTrust, KanbanBoardError> {
+    let node = work.attachment(&attachment_node_id(attachment_id)?).await?;
+    let file = file_of(&node)?;
+    record_file_trust(settings, file, decision).await?;
+    let now = file_trust(settings, file).await?;
+    trust_facts(work, &node, now).await
+}
+
+/// The owner's answer from its wire word. Only the two answers a person can
+/// give parse; anything else is refused in words, before any write.
+///
+/// # Errors
+/// The refusal, naming the two words.
+pub fn owner_decision(word: &str) -> Result<TrustDecision, String> {
+    match word {
+        "trusted" => Ok(TrustDecision::Trusted),
+        "denied" => Ok(TrustDecision::Denied),
+        other => Err(format!(
+            "unknown decision {other:?} (expected \"trusted\" or \"denied\")"
+        )),
+    }
+}
+
+/// One stored file decision, for the Settings list.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FileTrustRow {
+    /// The file's full path.
+    pub path: String,
+    /// `trusted` or `denied`.
+    pub decision: String,
+    /// When it was decided, Unix seconds.
+    pub decided_at: i64,
+}
+
+/// Every stored file decision, by path.
+///
+/// # Errors
+/// A malformed row or a storage failure.
+pub async fn file_trust_rows(settings: &SettingsDb) -> Result<Vec<FileTrustRow>, SettingsError> {
+    Ok(settings
+        .file_trust_list()
+        .await?
+        .into_iter()
+        .map(|row| FileTrustRow {
+            path: row.path.into_string(),
+            decision: match row.decision {
+                TrustDecision::Trusted => "trusted",
+                // `Unknown` is never stored; a row that is not trusted is
+                // shown as not trusted.
+                TrustDecision::Denied | TrustDecision::Unknown => "denied",
+            }
+            .to_owned(),
+            decided_at: row.decided_at.unix_timestamp(),
+        })
+        .collect())
+}
+
+/// One attachment's record and bytes, looked up by its id and nothing else.
+/// Refused unless the owner trusts the file, before the file is touched; then
 /// checked against the size limit `settings` declares before a byte is read,
 /// then verified against the size and hash recorded when it was attached.
 /// The bytes are held in memory only; nothing is written.
 ///
+/// Every reader of a linked file's bytes, on the desktop, the phone and the
+/// dev server, comes through here, so the trust check cannot be skipped by
+/// choosing another reader.
+///
 /// # Errors
-/// An id that names no attachment, no declared limit, a file over it, a file
-/// gone or changed since it was attached, or a storage failure; each says
-/// which in plain words.
+/// An id that names no attachment, no declared limit, a file the owner has
+/// not trusted, a file over the limit, a file gone or changed since it was
+/// attached, or a storage failure; each says which in plain words.
 pub async fn attachment_read(
     work: &WorkGraph,
     settings: &SettingsDb,
     attachment_id: &str,
 ) -> Result<(KanbanAttachment, Vec<u8>), KanbanBoardError> {
-    let id = crate::parse_node_id(attachment_id).map_err(|_| {
-        KanbanBoardError::Work(WorkError::UnknownAttachment {
-            id: attachment_id.to_owned(),
-        })
-    })?;
+    let id = attachment_node_id(attachment_id)?;
     let limits = settings
         .attachment_limits()
         .await?
         .ok_or(KanbanBoardError::AttachmentLimitsUndeclared)?;
+    let record = work.attachment(&id).await?;
+    let trust = file_trust(settings, file_of(&record)?).await?;
+    if trust != FileTrust::Trusted {
+        return Err(KanbanBoardError::AttachmentUntrusted(Box::new(
+            trust_facts(work, &record, trust).await?,
+        )));
+    }
     let policy = hylla_work::AttachPolicy::new(limits.max_bytes);
-    let (node, bytes) = work.read_attachment(&id, &policy).await?;
+    let (node, bytes) = work.read_attachment(&record.id, &policy).await?;
     Ok((attachment_of(&node)?, bytes))
 }
 
@@ -201,6 +431,11 @@ pub struct AttachmentRefusal {
     /// The full text behind "More"; absent when there is nothing more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Present only when the file was refused for want of the owner's trust:
+    /// what the "trust this file?" prompt shows. A client branches on this
+    /// field, never on the words. Boxed so a refusal stays a small error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust: Option<Box<AttachmentTrust>>,
 }
 
 impl AttachmentRefusal {
@@ -210,6 +445,7 @@ impl AttachmentRefusal {
         Self {
             error: error.into(),
             detail: None,
+            trust: None,
         }
     }
 
@@ -219,7 +455,20 @@ impl AttachmentRefusal {
         Self {
             error: error.into(),
             detail: Some(detail.into()),
+            trust: None,
         }
+    }
+}
+
+/// The short words for a file the owner has not trusted, by its state. They
+/// name the file, never its path, so the phone can show them as they are.
+#[must_use]
+pub fn untrusted_words(trust: &AttachmentTrust) -> String {
+    let file = sentence(&the_file(&trust.path));
+    match trust.state.as_str() {
+        "denied" => format!("You chose not to open {}.", the_file(&trust.path)),
+        "changed" => format!("{file} changed since you decided. Hylla asks again."),
+        _ => format!("{file} has not been opened before. Hylla asks first."),
     }
 }
 
@@ -253,6 +502,13 @@ pub fn sentence(s: &str) -> String {
 pub fn attachment_refusal(e: &KanbanBoardError) -> AttachmentRefusal {
     use hylla_work::WorkError as W;
     let (error, detail) = match e {
+        KanbanBoardError::AttachmentUntrusted(trust) => {
+            return AttachmentRefusal {
+                error: untrusted_words(trust),
+                detail: Some(format!("File: {}", trust.path)),
+                trust: Some(trust.clone()),
+            };
+        }
         KanbanBoardError::Work(W::AttachmentGone { path, reason }) => (
             sentence(&format!(
                 "{} was moved or deleted after it was attached.",
@@ -1126,6 +1382,9 @@ mod tests {
             Err(KanbanBoardError::AttachmentLimitsUndeclared)
         ));
         settings.seed_default_attachment_limits().await.unwrap();
+        attachment_trust_set(&work, &settings, &a.attachment_id, TrustDecision::Trusted)
+            .await
+            .unwrap();
 
         let (meta, bytes) = attachment_read(&work, &settings, &a.attachment_id)
             .await
@@ -1147,6 +1406,196 @@ mod tests {
         assert!(matches!(
             attachment_read(&work, &settings, &a.attachment_id).await,
             Err(KanbanBoardError::Work(WorkError::AttachmentTooLarge { .. }))
+        ));
+    }
+
+    /// No reader gets a linked file's bytes until the owner trusts that file.
+    /// The refusal carries what the prompt shows; a denial is kept in the
+    /// settings file; new content at the same path is asked about again; and
+    /// attaching, by anyone, grants nothing.
+    #[tokio::test]
+    async fn a_linked_file_is_read_only_once_the_owner_trusts_it() {
+        let data = tempfile::tempdir().unwrap();
+        let settings_path =
+            camino::Utf8PathBuf::from_path_buf(data.path().join("settings.db")).unwrap();
+        let settings = SettingsDb::open(&settings_path).await.expect("settings");
+        settings.seed_default_attachment_limits().await.unwrap();
+        let work = WorkGraph::from_storage(std::sync::Arc::new(
+            LibsqlStorage::open_local(data.path().join("work.db"))
+                .await
+                .expect("work.db"),
+        ))
+        .await
+        .expect("schema");
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+        let card = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "k".into(),
+                    author: Author::new("orch").unwrap(),
+                    title: "Read the paper".into(),
+                    column: "todo".into(),
+                    body: String::new(),
+                },
+                &cols,
+            )
+            .await
+            .unwrap();
+        let comment = work
+            .create(
+                node(WorkNodeKind::Comment, "c", "see"),
+                &[(WorkEdgeKind::On, card.id.clone())],
+            )
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("paper.pdf");
+        std::fs::write(&pdf, b"%PDF-1.7\nfirst").unwrap();
+        let policy = hylla_work::AttachPolicy::new(
+            hylla_settings::shipped_attachment_limits()
+                .unwrap()
+                .max_bytes,
+        );
+        let probe = || hylla_work::AttachmentFile::probe(&pdf, None, &policy).unwrap();
+        let attached = work
+            .attach(&card.id, Author::new("research-agent").unwrap(), probe())
+            .await
+            .unwrap();
+        let id = attached.id.as_str();
+
+        // Attached by an agent, never answered: refused, with the facts.
+        let untrusted = |got: Result<(KanbanAttachment, Vec<u8>), KanbanBoardError>| match got {
+            Err(KanbanBoardError::AttachmentUntrusted(trust)) => *trust,
+            Err(other) => panic!("refused for another reason: {other}"),
+            Ok((_, bytes)) => panic!("{} bytes of an untrusted file were read", bytes.len()),
+        };
+        let asked = untrusted(attachment_read(&work, &settings, id).await);
+        let recorded = probe();
+        assert_eq!(
+            asked,
+            AttachmentTrust {
+                attachment_id: id.to_owned(),
+                state: "unknown".into(),
+                file_name: "paper.pdf".into(),
+                path: recorded.path().to_owned(),
+                size: 14,
+                media_type: "application/pdf".into(),
+                sha256: recorded.sha256().to_owned(),
+                attached_by: "research-agent".into(),
+                attached_to: "card".into(),
+                card_title: Some("Read the paper".into()),
+            }
+        );
+        let refusal = attachment_refusal(&KanbanBoardError::AttachmentUntrusted(Box::new(
+            asked.clone(),
+        )));
+        assert_eq!(
+            refusal.error,
+            "The file paper.pdf has not been opened before. Hylla asks first."
+        );
+        assert_eq!(refusal.trust, Some(Box::new(asked)));
+        assert!(settings.file_trust_list().await.unwrap().is_empty());
+
+        // "Don't open" is kept, in the settings file, across a restart.
+        let denied = attachment_trust_set(&work, &settings, id, TrustDecision::Denied)
+            .await
+            .unwrap();
+        assert_eq!(denied.state, "denied");
+        drop(settings);
+        let settings = SettingsDb::open(&settings_path).await.expect("reopen");
+        let still = untrusted(attachment_read(&work, &settings, id).await);
+        assert_eq!(still.state, "denied");
+        assert_eq!(
+            untrusted_words(&still),
+            "You chose not to open the file paper.pdf."
+        );
+
+        // The owner's yes opens it, and keeps opening it.
+        let trusted = attachment_trust_set(&work, &settings, id, TrustDecision::Trusted)
+            .await
+            .unwrap();
+        assert_eq!(trusted.state, "trusted");
+        for _ in 0..2 {
+            let (_, bytes) = attachment_read(&work, &settings, id).await.unwrap();
+            assert_eq!(bytes, b"%PDF-1.7\nfirst");
+        }
+        // One file, one row: another link to the same file is trusted too,
+        // and says which card it belongs to through its comment.
+        let again = work
+            .attach(&comment.id, Author::new("orch").unwrap(), probe())
+            .await
+            .unwrap();
+        assert!(
+            attachment_read(&work, &settings, again.id.as_str())
+                .await
+                .is_ok()
+        );
+
+        // The trusted file is still bound by every other check.
+        settings
+            .attachment_limits_set(&hylla_settings::AttachmentLimits {
+                max_bytes: std::num::NonZeroU64::new(4).unwrap(),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            attachment_read(&work, &settings, id).await,
+            Err(KanbanBoardError::Work(WorkError::AttachmentTooLarge { .. }))
+        ));
+        settings
+            .attachment_limits_set(&hylla_settings::shipped_attachment_limits().unwrap())
+            .await
+            .unwrap();
+
+        // New content at the same path: the old link says the file changed on
+        // disk, and a link to the new content is asked about again.
+        std::fs::write(&pdf, b"%PDF-1.7\nsecond").unwrap();
+        assert!(matches!(
+            attachment_read(&work, &settings, id).await,
+            Err(KanbanBoardError::Work(WorkError::AttachmentChanged { .. }))
+        ));
+        let newer = work
+            .attach(&comment.id, Author::new("orch").unwrap(), probe())
+            .await
+            .unwrap();
+        let changed = untrusted(attachment_read(&work, &settings, newer.id.as_str()).await);
+        assert_eq!(
+            (
+                changed.state.as_str(),
+                changed.attached_to.as_str(),
+                changed.card_title.as_deref()
+            ),
+            ("changed", "comment", Some("Read the paper"))
+        );
+        assert_eq!(
+            untrusted_words(&changed),
+            "The file paper.pdf changed since you decided. Hylla asks again."
+        );
+
+        // Undo in Settings: the file is back to never asked.
+        assert_eq!(
+            file_trust_rows(&settings)
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| (r.path.as_str(), r.decision.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(recorded.path(), "trusted")]
+        );
+        assert!(settings.file_trust_revoke(recorded.path()).await.unwrap());
+        assert_eq!(
+            untrusted(attachment_read(&work, &settings, newer.id.as_str()).await).state,
+            "unknown"
+        );
+
+        // Only the two answers a person can give are answers.
+        assert_eq!(owner_decision("trusted"), Ok(TrustDecision::Trusted));
+        assert_eq!(owner_decision("denied"), Ok(TrustDecision::Denied));
+        assert!(owner_decision("unknown").is_err());
+        assert!(owner_decision("").is_err());
+        assert!(matches!(
+            attachment_trust_set(&work, &settings, card.id.as_str(), TrustDecision::Trusted).await,
+            Err(KanbanBoardError::Work(WorkError::UnknownAttachment { .. }))
         ));
     }
 

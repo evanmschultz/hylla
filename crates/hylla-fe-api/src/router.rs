@@ -248,6 +248,9 @@ pub fn router(state: RouterState) -> Router {
         .route("/workflow_run", post(workflow_run_route))
         .route("/kanban_board", get(kanban_board_route))
         .route("/attachment", get(attachment_route))
+        .route("/attachment_trust", post(attachment_trust_set_route))
+        .route("/file_trust_list", get(file_trust_list))
+        .route("/file_trust_revoke", post(file_trust_revoke))
         .route("/attachment_limits", get(attachment_limits_get))
         .route("/attachment_limits_set", post(attachment_limits_set))
         .route("/card_answer", post(card_answer_route))
@@ -469,12 +472,64 @@ async fn attachment_route(
                 // A settings gap the reader can fix, refused in the same words
                 // the desktop app shows, never a server fault.
                 KanbanBoardError::AttachmentLimitsUndeclared => StatusCode::CONFLICT,
+                // Not a fault: the owner has not said yes. The body carries
+                // what the prompt shows.
+                KanbanBoardError::AttachmentUntrusted(_) => StatusCode::FORBIDDEN,
                 _ => return Err(e.into()),
             };
             let refusal = crate::work_board::attachment_refusal(&e);
             Ok((status, Json(refusal)).into_response())
         }
     }
+}
+
+/// `{ "id", "decision": "trusted|denied" }` for `POST /attachment_trust`.
+#[derive(Deserialize)]
+struct AttachmentTrustReq {
+    id: String,
+    decision: String,
+}
+
+/// `POST /attachment_trust`: the owner's answer about one linked file, named
+/// by attachment id only. Answers the file's facts with its new state. An
+/// unknown id is a 404; a `decision` outside the two is a 400 before any write.
+async fn attachment_trust_set_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<AttachmentTrustReq>,
+) -> Result<Json<crate::work_board::AttachmentTrust>, SettingsHttpError> {
+    let decision =
+        crate::work_board::owner_decision(&req.decision).map_err(SettingsHttpError::Bad)?;
+    let _write = state.settings_write.lock().await;
+    match crate::work_board::attachment_trust_set(&state.work, &state.settings, &req.id, decision)
+        .await
+    {
+        Ok(trust) => Ok(Json(trust)),
+        Err(KanbanBoardError::Work(hylla_work::WorkError::UnknownAttachment { .. })) => Err(
+            SettingsHttpError::NotFound("This file is no longer on the board.".to_owned()),
+        ),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// `GET /file_trust_list`: every stored file decision, fully drained.
+async fn file_trust_list(
+    State(state): State<RouterState>,
+) -> Result<Json<Vec<crate::work_board::FileTrustRow>>, SettingsHttpError> {
+    Ok(Json(
+        crate::work_board::file_trust_rows(&state.settings).await?,
+    ))
+}
+
+/// `POST /file_trust_revoke { path }`: removes the decision stored for exactly
+/// `path`, so the next open asks. Answers `true` when one existed.
+async fn file_trust_revoke(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<TrustCheckReq>,
+) -> Result<Json<bool>, SettingsHttpError> {
+    let _write = state.settings_write.lock().await;
+    Ok(Json(
+        state.settings.file_trust_revoke(req.path.as_str()).await?,
+    ))
 }
 
 /// The board attachment size limit on the wire; `max_bytes` is absent from
@@ -648,6 +703,7 @@ impl From<KanbanBoardError> for SettingsHttpError {
             KanbanBoardError::Settings(e) => SettingsHttpError::Settings(e),
             other @ (KanbanBoardError::Corrupt { .. }
             | KanbanBoardError::AttachmentLimitsUndeclared
+            | KanbanBoardError::AttachmentUntrusted(_)
             | KanbanBoardError::Work(_)
             | KanbanBoardError::Storage(_)
             | KanbanBoardError::Model(_)) => SettingsHttpError::Internal(other.to_string()),
@@ -2264,6 +2320,53 @@ mod tests {
                     .expect("request"),
             )
         };
+
+        // Not yet trusted: a 403 whose body is the prompt's facts, no bytes.
+        let asked = get(attached.id.as_str()).await.expect("infallible");
+        assert_eq!(asked.status(), StatusCode::FORBIDDEN);
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(asked.into_body(), 64 * 1024)
+                .await
+                .expect("body"),
+        )
+        .expect("a JSON refusal");
+        assert_eq!(
+            body["error"],
+            "The file shot.png has not been opened before. Hylla asks first."
+        );
+        assert_eq!(body["trust"]["state"], "unknown");
+        assert_eq!(body["trust"]["attached_by"], "orch");
+        assert_eq!(body["trust"]["card_title"], "C");
+        assert_eq!(
+            body["trust"]["path"].as_str().map(std::path::Path::new),
+            png.canonicalize().ok().as_deref()
+        );
+        let answer = |id: &str, decision: &str| {
+            oneshot(
+                app.clone(),
+                axum::http::Request::post("/attachment_trust")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({"id": id, "decision": decision}).to_string(),
+                    ))
+                    .expect("request"),
+            )
+        };
+        for (id, decision, status) in [
+            (attached.id.as_str(), "unknown", StatusCode::BAD_REQUEST),
+            (attached.id.as_str(), "yes", StatusCode::BAD_REQUEST),
+            (card.id.as_str(), "trusted", StatusCode::NOT_FOUND),
+            (attached.id.as_str(), "denied", StatusCode::OK),
+        ] {
+            let got = answer(id, decision).await.expect("infallible");
+            assert_eq!(got.status(), status, "{id} {decision}");
+        }
+        let denied = get(attached.id.as_str()).await.expect("infallible");
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        let trusted = answer(attached.id.as_str(), "trusted")
+            .await
+            .expect("infallible");
+        assert_eq!(trusted.status(), StatusCode::OK);
 
         let ok = get(attached.id.as_str()).await.expect("infallible");
         assert_eq!(ok.status(), StatusCode::OK);

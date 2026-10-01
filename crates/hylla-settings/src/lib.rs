@@ -36,6 +36,7 @@ mod enrich_claim;
 mod enrich_kinds;
 mod error;
 mod event_log;
+mod file_trust;
 mod gate;
 mod granularity;
 mod harness;
@@ -86,6 +87,7 @@ pub use enrich_kinds::{
 pub(crate) use error::SealDriverError;
 pub use error::{BackendError, SettingsError};
 pub use event_log::EventRow;
+pub use file_trust::{FileDecision, FileTrust};
 pub use gate::{GateOpen, GateRow, GateStatus, ReplayBinding};
 pub use granularity::{GranularityError, NodeTypeGranularity};
 pub use harness::{
@@ -331,7 +333,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 46);
+        assert_eq!(v, 47);
 
         for table in [
             "settings",
@@ -361,6 +363,7 @@ mod tests {
             "prompt_group_types",
             "artifact_type_default_prompt",
             "trust_requests",
+            "file_trust",
         ] {
             let mut rows = db
                 .conn()

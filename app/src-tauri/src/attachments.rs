@@ -2,9 +2,10 @@
 //!
 //! Every command takes an ATTACHMENT ID and nothing else. The path comes from
 //! the work graph's record, so no caller, the phone included, can name a file
-//! of its own choosing; the size is checked against the declared limit before
-//! a byte is read; and the bytes are served only while they still hash to what
-//! was attached.
+//! of its own choosing; no byte is read until the owner said they trust that
+//! file; the size is checked against the declared limit before a byte is
+//! read; and the bytes are served only while they still hash to what was
+//! attached.
 //!
 //! No file is handed to another app, and none is copied: the viewer in Hylla
 //! shows the bytes read here, on the desktop and on the phone.
@@ -15,7 +16,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hylla_fe_api::work_board::{
-    attachment_read, attachment_refusal, sentence, the_file, AttachmentRefusal, KanbanBoardError,
+    attachment_read, attachment_refusal, attachment_trust_set, file_trust_rows, owner_decision,
+    sentence, the_file, AttachmentRefusal, AttachmentTrust, FileTrustRow, KanbanBoardError,
 };
 use hylla_fe_api::WorkError;
 use hylla_settings::{AttachmentLimits, SettingsDb};
@@ -175,6 +177,11 @@ fn past_end(file_name: &str) -> String {
 /// folder too, so the phone is told only that the computer says why, and the
 /// computer logs the full text. "Your computer", never "the desktop": on a
 /// Mac that reads as the Desktop folder.
+///
+/// One refusal is the exception: a file the owner has not trusted yet. Its
+/// short words still name no path, but the facts beside them do, because the
+/// phone asks the owner the same "trust this file?" question and the path is
+/// what they are asked to trust.
 fn phone_words(e: &KanbanBoardError) -> String {
     match e {
         KanbanBoardError::Work(WorkError::AttachmentTooLarge { path, max_bytes, .. }) => sentence(&format!(
@@ -198,6 +205,13 @@ fn phone_words(e: &KanbanBoardError) -> String {
         KanbanBoardError::Work(WorkError::UnknownAttachment { .. }) => {
             "This file is no longer on the board.".to_owned()
         }
+        // The one refusal the phone gets whole, as its JSON text: the phone
+        // shows the same "trust this file?" prompt the computer does, and the
+        // owner cannot decide about a file without seeing which file it is.
+        KanbanBoardError::AttachmentUntrusted(_) => {
+            let refusal = attachment_refusal(e);
+            serde_json::to_string(&refusal).unwrap_or(refusal.error)
+        }
         other => {
             log::warn!("hylla: the phone could not read an attachment: {other}");
             "Hylla could not read this file. Open the card in Hylla on your computer to see why.".to_owned()
@@ -217,6 +231,60 @@ pub async fn hylla_attachment_read(
     attachment_part_desktop(&state, &attachment_id, offset, usize::MAX)
         .await
         .map(tauri::ipc::Response::new)
+}
+
+/// Tauri-free core of [`hylla_attachment_trust_set`].
+pub(crate) async fn attachment_trust_set_impl(
+    state: &HyllaState,
+    attachment_id: &str,
+    decision: &str,
+) -> Result<AttachmentTrust, AttachmentRefusal> {
+    let decision = owner_decision(decision).map_err(AttachmentRefusal::plain)?;
+    // A read in parts began under the earlier answer; the next part must
+    // meet the new one.
+    state.part_reads().release(attachment_id);
+    attachment_trust_set(state.work(), state.settings(), attachment_id, decision)
+        .await
+        .map_err(|e| attachment_refusal(&e))
+}
+
+/// The owner's answer to "trust this file?" for one linked file, named by its
+/// attachment id and nothing else: `decision` is `trusted` or `denied`.
+/// Answers the file's facts with its new state.
+///
+/// Only the app calls this, on the computer or the paired phone, when a
+/// person presses a button in the prompt. No agent tool reaches it.
+#[tauri::command]
+pub async fn hylla_attachment_trust_set(
+    state: State<'_, HyllaState>,
+    attachment_id: String,
+    decision: String,
+) -> Result<AttachmentTrust, AttachmentRefusal> {
+    attachment_trust_set_impl(&state, &attachment_id, &decision).await
+}
+
+/// Every file decision the owner has made, for Settings.
+#[tauri::command]
+pub async fn hylla_file_trust_list(
+    state: State<'_, HyllaState>,
+) -> Result<Vec<FileTrustRow>, String> {
+    file_trust_rows(state.settings())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Removes the decision stored for exactly `path`; `true` when one existed.
+/// It grants nothing: the file is back to not asked about.
+#[tauri::command]
+pub async fn hylla_file_trust_revoke(
+    state: State<'_, HyllaState>,
+    path: String,
+) -> Result<bool, String> {
+    state
+        .settings()
+        .file_trust_revoke(camino::Utf8PathBuf::from(path))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Removes the folder of PDF copies. Nothing writes one: a PDF is read from
@@ -324,8 +392,115 @@ mod tests {
         assert!(!copies.exists());
     }
 
-    /// Attaches `path` to a new card.
+    /// Attaches `path` to a new card, and answers "trust this file?" with yes
+    /// as the owner would, so the test reads what it attached.
     async fn attach(state: &HyllaState, path: &Path) -> hylla_fe_api::WorkNode {
+        let node = attach_unasked(state, path).await;
+        attachment_trust_set_impl(state, node.id.as_str(), "trusted")
+            .await
+            .expect("the owner trusts the file");
+        node
+    }
+
+    /// The prompt's facts from a refusal, or a panic saying what came instead.
+    fn asked(refusal: AttachmentRefusal) -> AttachmentTrust {
+        *refusal
+            .trust
+            .unwrap_or_else(|| panic!("refused for another reason: {}", refusal.error))
+    }
+
+    /// The gate itself: on the desktop and over the phone's link, a linked
+    /// file's bytes are refused until the owner says yes; "no" is kept; and
+    /// both readers refuse in the same typed way, with the same facts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_reader_gets_a_file_the_owner_has_not_trusted() {
+        let root = tempfile::tempdir().expect("root");
+        let (state, _storage) = crate::hylla::test_state(root.path()).await;
+        let files = tempfile::tempdir().expect("files");
+        let pdf = files.path().join("paper.pdf");
+        let bytes: Vec<u8> = b"%PDF-1.7\n"
+            .iter()
+            .copied()
+            .chain((0..5000u32).map(|i| (i % 251) as u8))
+            .collect();
+        std::fs::write(&pdf, &bytes).expect("pdf");
+        let node = attach_unasked(&state, &pdf).await;
+        let id = node.id.as_str();
+
+        async fn both_refuse(state: &HyllaState, id: &str) -> AttachmentTrust {
+            let desktop = attachment_bytes(state, id)
+                .await
+                .expect_err("the desktop refuses");
+            let phone = phone_attachment_part(state, id, 0, 2048)
+                .await
+                .expect_err("the phone refuses");
+            // The phone's refusal is the desktop's, as JSON text.
+            let phone: AttachmentRefusal =
+                serde_json::from_str(&phone).expect("the phone's refusal is structured");
+            assert_eq!(phone, desktop);
+            asked(desktop)
+        }
+        let both = |state| both_refuse(state, id);
+
+        let first = both(&state).await;
+        assert_eq!(first.state, "unknown");
+        assert_eq!(first.file_name, "paper.pdf");
+        assert_eq!(first.attached_by, "orchestrator");
+        assert_eq!(first.attached_to, "card");
+        assert_eq!(first.card_title.as_deref(), Some("Files"));
+        assert_eq!(
+            std::path::Path::new(&first.path),
+            pdf.canonicalize().expect("real path")
+        );
+        assert_eq!(state.part_reads().held(), 0, "nothing was read");
+        // A later part with nothing held is a new read, so it is gated too.
+        assert!(phone_attachment_part(&state, id, 2048, 2048).await.is_err());
+
+        // An answer that is not one of the two is refused, and decides nothing.
+        for bad in ["unknown", "yes", ""] {
+            let refused = attachment_trust_set_impl(&state, id, bad)
+                .await
+                .expect_err("not an answer");
+            assert!(refused.error.contains("expected"), "{}", refused.error);
+        }
+        assert_eq!(both(&state).await.state, "unknown");
+
+        // "Don't open" is kept.
+        let denied = attachment_trust_set_impl(&state, id, "denied")
+            .await
+            .expect("deny");
+        assert_eq!(denied.state, "denied");
+        assert_eq!(both(&state).await.state, "denied");
+        assert_eq!(both(&state).await.state, "denied");
+
+        // "Trust and open" opens it, on both.
+        let trusted = attachment_trust_set_impl(&state, id, "trusted")
+            .await
+            .expect("trust");
+        assert_eq!(trusted.state, "trusted");
+        assert_eq!(attachment_bytes(&state, id).await.expect("whole"), bytes);
+        assert_eq!(phone_parts(&state, id, 2048).await.concat(), bytes);
+
+        // Changing the answer while the phone is part way through a file
+        // stops the rest of it.
+        let part = phone_attachment_part(&state, id, 0, 2048)
+            .await
+            .expect("the first part");
+        assert_eq!(part.len(), 2048);
+        assert_eq!(state.part_reads().held(), 1);
+        attachment_trust_set_impl(&state, id, "denied")
+            .await
+            .expect("deny");
+        assert_eq!(state.part_reads().held(), 0);
+        let rest = phone_attachment_part(&state, id, 2048, 2048)
+            .await
+            .expect_err("the rest is refused");
+        let rest: AttachmentRefusal = serde_json::from_str(&rest).expect("structured");
+        assert_eq!(asked(rest).state, "denied");
+    }
+
+    /// Attaches `path` to a new card. Attaching answers nothing.
+    async fn attach_unasked(state: &HyllaState, path: &Path) -> hylla_fe_api::WorkNode {
         let author = || hylla_fe_api::Author::new("orchestrator").expect("author");
         let card = state
             .work()

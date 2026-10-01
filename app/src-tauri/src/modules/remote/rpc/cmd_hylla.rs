@@ -13,7 +13,7 @@ use tauri::{AppHandle, Manager, Runtime, State};
 
 use super::{Args, Reply, Table};
 use crate::hylla::{self, HyllaState};
-use crate::{settings_cmds, settings_groups, trust};
+use crate::{attachments, settings_cmds, settings_groups, trust};
 
 /// One named argument of one command, deserialized as Tauri's `CommandItem`
 /// does, so the phone meets the webview's refusals word for word.
@@ -167,6 +167,10 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         trust::hylla_trust_check("path"),
         trust::hylla_trust_set("path", "kind", "decision"),
         trust::hylla_trust_list("limit"),
+        // The owner's answer about one linked file, by attachment id only:
+        // the phone shows the same prompt the computer does. Listing and
+        // removing decisions stay on the computer, where Settings shows them.
+        attachments::hylla_attachment_trust_set("attachmentId", "decision"),
         settings_cmds::hylla_harness_list(),
         settings_cmds::hylla_harness_upsert("profile"),
         settings_cmds::hylla_harness_delete("name"),
@@ -235,7 +239,7 @@ mod tests {
     use crate::hylla::{self, HyllaState};
     use crate::modules::remote::mock_app_handle;
     use crate::modules::remote::testing::{self, Served};
-    use crate::{settings_cmds, settings_groups, trust};
+    use crate::{attachments, settings_cmds, settings_groups, trust};
 
     type Ws = testing::Phone;
 
@@ -551,6 +555,79 @@ mod tests {
         pairs.push(("hylla_card_answer", r, d));
 
         let attachment = seed_attachment(st().work(), root.path()).await;
+        // Not asked yet: both are refused, with the same facts.
+        let r = p
+            .call(
+                "hylla_attachment_read",
+                json!({"attachmentId": attachment.id.as_str(), "offset": 0}),
+            )
+            .await;
+        let d = seen_typed(
+            crate::attachments::attachment_part_desktop(
+                &st(),
+                attachment.id.as_str(),
+                0,
+                usize::MAX,
+            )
+            .await,
+        );
+        assert!(
+            matches!(&r, Err(m) if m.contains("\"state\":\"unknown\"")),
+            "an unasked file is refused with its facts: {r:?}"
+        );
+        pairs.push(("hylla_attachment_read(not asked)", r, d));
+        let r = p
+            .call(
+                "hylla_attachment_trust_set",
+                json!({"attachmentId": attachment.id.as_str(), "decision": "trusted"}),
+            )
+            .await;
+        let d = seen_typed(
+            attachments::hylla_attachment_trust_set(
+                st(),
+                attachment.id.as_str().to_owned(),
+                "trusted".into(),
+            )
+            .await,
+        );
+        assert!(
+            matches!(&r, Ok(v) if v["state"] == "trusted"),
+            "the owner's yes lands from the phone: {r:?}"
+        );
+        pairs.push(("hylla_attachment_trust_set", r, d));
+        let r = p
+            .call(
+                "hylla_attachment_trust_set",
+                json!({"attachmentId": attachment.id.as_str(), "decision": "unknown"}),
+            )
+            .await;
+        let d = seen_typed(
+            attachments::hylla_attachment_trust_set(
+                st(),
+                attachment.id.as_str().to_owned(),
+                "unknown".into(),
+            )
+            .await,
+        );
+        assert!(r.is_err(), "only yes or no is an answer: {r:?}");
+        pairs.push(("hylla_attachment_trust_set(not an answer)", r, d));
+        // The answer is one row on the computer; the phone has no command
+        // that lists or removes it.
+        assert_eq!(
+            attachments::hylla_file_trust_list(st())
+                .await
+                .expect("list")
+                .iter()
+                .map(|row| row.decision.as_str())
+                .collect::<Vec<_>>(),
+            ["trusted"]
+        );
+        for desktop_only in ["hylla_file_trust_list", "hylla_file_trust_revoke"] {
+            assert!(
+                !registered().contains(desktop_only),
+                "{desktop_only} is on the phone's table"
+            );
+        }
         let r = p
             .call(
                 "hylla_attachment_read",
@@ -1052,15 +1129,90 @@ mod tests {
             .path()
             .to_owned();
 
-        let server = testing::serve(&declaration("hylla_attachment_read"), &handle)
-            .await
-            .expect("a whole declaration starts")
-            .expect("a declared bind yields a server");
+        let server = testing::serve(
+            &declaration("hylla_attachment_read,hylla_attachment_trust_set"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
         let mut p = Phone {
             ws: phone(&server).await,
             next_id: 0,
         };
         let read = |id: &str| json!({"attachmentId": id, "offset": 0});
+        let answer = |id: &str, decision: &str| json!({"attachmentId": id, "decision": decision});
+        // The refusal's `trust` object, or a panic saying what came instead.
+        let asked = |got: Result<Value, String>| -> Value {
+            let text = got.expect_err("an untrusted file is never read");
+            let refusal: Value = serde_json::from_str(&text)
+                .unwrap_or_else(|_| panic!("the refusal is not structured: {text}"));
+            assert!(refusal["error"].is_string(), "{refusal}");
+            refusal["trust"].clone()
+        };
+
+        // Nobody was asked: the phone gets the prompt's facts and no bytes.
+        let facts = asked(
+            p.call("hylla_attachment_read", read(attachment.id.as_str()))
+                .await,
+        );
+        assert_eq!(
+            (
+                &facts["state"],
+                &facts["file_name"],
+                &facts["attached_by"],
+                &facts["card_title"],
+                facts["path"].as_str(),
+            ),
+            (
+                &json!("unknown"),
+                &json!("shot.png"),
+                &json!("orchestrator"),
+                &json!("Shots"),
+                Some(path.as_str()),
+            )
+        );
+        // "Don't open", answered on the phone, is kept on the computer.
+        let denied = p
+            .call(
+                "hylla_attachment_trust_set",
+                answer(attachment.id.as_str(), "denied"),
+            )
+            .await
+            .expect("the answer lands");
+        assert_eq!(denied["state"], "denied");
+        for _ in 0..2 {
+            let again = asked(
+                p.call("hylla_attachment_read", read(attachment.id.as_str()))
+                    .await,
+            );
+            assert_eq!(again["state"], "denied");
+        }
+        assert_eq!(
+            st().settings()
+                .file_trust_check(path.as_str(), facts["sha256"].as_str().expect("hash"))
+                .await
+                .expect("check"),
+            hylla_settings::FileTrust::Denied
+        );
+        // No answer can be given about anything but a linked file.
+        for other in [path.as_str(), "hylla.work@main/card/shots"] {
+            let refused = p
+                .call("hylla_attachment_trust_set", answer(other, "trusted"))
+                .await;
+            assert!(
+                matches!(&refused, Err(m) if m.contains("no longer on the board")),
+                "{other}: {refused:?}"
+            );
+        }
+        let trusted = p
+            .call(
+                "hylla_attachment_trust_set",
+                answer(attachment.id.as_str(), "trusted"),
+            )
+            .await
+            .expect("the answer lands");
+        assert_eq!(trusted["state"], "trusted");
 
         let got = p
             .call("hylla_attachment_read", read(attachment.id.as_str()))
@@ -1126,6 +1278,12 @@ mod tests {
             )
             .await
             .expect("attach");
+        p.call(
+            "hylla_attachment_trust_set",
+            answer(big_node.id.as_str(), "trusted"),
+        )
+        .await
+        .expect("the owner trusts the larger file");
         let part = |offset: usize| json!({"attachmentId": big_node.id.as_str(), "offset": offset});
         let bytes_of =
             |v: Value| -> Vec<u8> { serde_json::from_value(v).expect("an answer of bytes") };

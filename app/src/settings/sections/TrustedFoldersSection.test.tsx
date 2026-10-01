@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { TrustedPath } from "@/lib/hylla";
+import type { FileTrustRow, TrustedPath } from "@/lib/hylla";
 import {
   act,
   cleanup,
@@ -13,9 +13,16 @@ import { TrustedFoldersSection } from "./TrustedFoldersSection";
 
 afterEach(cleanup);
 
-function clientWith(start: TrustedPath[]) {
+function clientWith(start: TrustedPath[], startFiles: FileTrustRow[] = []) {
   const rows = { current: start };
+  const files = { current: startFiles };
   return {
+    fileTrustList: vi.fn(async () => files.current),
+    fileTrustRevoke: vi.fn(async (path: string) => {
+      const before = files.current.length;
+      files.current = files.current.filter((r) => r.path !== path);
+      return files.current.length < before;
+    }),
     trustList: vi.fn(async () => ({ items: rows.current, truncated: false })),
     trustRevoke: vi.fn(async (path: string) => {
       const before = rows.current.length;
@@ -90,6 +97,71 @@ describe("TrustedFoldersSection", () => {
     expect(alert.getAttribute("role")).toBe("alert");
     expect(alert.textContent).toContain("settings.db locked");
     expect(screen.getAllByTestId("trusted-folder-row")).toHaveLength(1);
+  });
+
+  const PAPER: FileTrustRow = {
+    path: "/w/papers/paper.pdf",
+    decision: "trusted",
+    decided_at: 1_790_000_000,
+  };
+  const SCAN: FileTrustRow = {
+    path: "/w/inbox/scan.pdf",
+    decision: "denied",
+    decided_at: 1_790_000_000,
+  };
+
+  it("lists each file decision apart from the folders, in plain words", async () => {
+    await mount(clientWith([TRUSTED], [SCAN, PAPER]));
+    expect(screen.getAllByTestId("trusted-folder-row")).toHaveLength(1);
+    const rows = screen.getAllByTestId("trusted-file-row");
+    expect(
+      rows.map((r) => [
+        r.getAttribute("data-path"),
+        r.getAttribute("data-decision"),
+      ]),
+    ).toEqual([
+      ["/w/inbox/scan.pdf", "denied"],
+      ["/w/papers/paper.pdf", "trusted"],
+    ]);
+    expect(rows[0].textContent).toContain(
+      "Not trusted: Hylla does not open it",
+    );
+    expect(rows[1].textContent).toContain("Trusted: Hylla opens it");
+  });
+
+  it("remove undoes a file decision, and only that one", async () => {
+    const client = clientWith([TRUSTED], [SCAN, PAPER]);
+    await mount(client);
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Remove decision for /w/inbox/scan.pdf",
+        }),
+      );
+    });
+    expect(client.fileTrustRevoke.mock.calls).toEqual([["/w/inbox/scan.pdf"]]);
+    expect(client.trustRevoke).not.toHaveBeenCalled();
+    expect(
+      screen
+        .getAllByTestId("trusted-file-row")
+        .map((r) => r.getAttribute("data-path")),
+    ).toEqual(["/w/papers/paper.pdf"]);
+    expect(screen.getAllByTestId("trusted-folder-row")).toHaveLength(1);
+  });
+
+  it("says when no file has been asked about, and alerts when the list cannot load", async () => {
+    await mount(clientWith([]));
+    expect(screen.getByTestId("trusted-files-empty").textContent).toBe(
+      "No decisions yet. Hylla asks the first time you open a file.",
+    );
+    cleanup();
+    const client = clientWith([]);
+    client.fileTrustList.mockRejectedValueOnce(new Error("unreadable"));
+    await mount(client);
+    expect(
+      screen.getByTestId("trusted-files-load-error").getAttribute("role"),
+    ).toBe("alert");
+    expect(screen.queryByTestId("trusted-files-empty")).toBeNull();
   });
 
   it("a failed load is an alert, never an empty list", async () => {

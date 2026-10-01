@@ -22,6 +22,7 @@ import {
 import type {
   ArtifactRef,
   ArtifactSummary,
+  AttachmentTrust,
   CardAnswerOutcome,
   CardDeleteOutcome,
   ConfidenceTier,
@@ -29,6 +30,7 @@ import type {
   EdgeFamily,
   EnrichmentCoverage,
   EnrichmentStatus,
+  FileTrustRow,
   GraphHead,
   GraphStats,
   GraphView,
@@ -145,6 +147,38 @@ function parseMaxBytes(wire: AttachmentLimitsWire): number {
     "decode",
     `attachment limit came back as ${JSON.stringify(wire)}, not a positive whole number of bytes`,
   );
+}
+
+/**
+ * `raw` as an {@link AttachmentTrust}, or `undefined` when it is not one. Read
+ * off a refusal as well as off an answer, so a refusal with no such object is
+ * simply another kind of refusal.
+ */
+export function attachmentTrustOf(raw: unknown): AttachmentTrust | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const t = raw as Record<string, unknown>;
+  const text = (k: string) => typeof t[k] === "string";
+  const state = t.state;
+  if (
+    (state === "trusted" ||
+      state === "denied" ||
+      state === "changed" ||
+      state === "unknown") &&
+    [
+      "attachment_id",
+      "file_name",
+      "path",
+      "media_type",
+      "sha256",
+      "attached_by",
+      "attached_to",
+    ].every(text) &&
+    typeof t.size === "number" &&
+    (t.card_title === undefined || typeof t.card_title === "string")
+  ) {
+    return raw as AttachmentTrust;
+  }
+  return undefined;
 }
 
 /** Narrows a raw trust-kind wire token to {@link TrustKind}, fail-loud on else. */
@@ -495,6 +529,22 @@ export interface HyllaClient {
    * gone, changed or too large raises a {@link HyllaClientError} saying which.
    */
   attachmentRead(attachmentId: string, size: number): Promise<ArrayBuffer>;
+  /**
+   * Records the person's answer to "trust this file?" for one linked file,
+   * named by its attachment id. Resolves to the file's facts with its new
+   * state. Call it only from a button a person pressed.
+   */
+  attachmentTrustSet(
+    attachmentId: string,
+    decision: "trusted" | "denied",
+  ): Promise<AttachmentTrust>;
+  /** Every file decision the person has made, by path. */
+  fileTrustList(): Promise<FileTrustRow[]>;
+  /**
+   * Removes the decision for exactly `path`; `true` when one existed. The
+   * file is back to not asked about.
+   */
+  fileTrustRevoke(path: string): Promise<boolean>;
   /**
    * The largest file, in bytes, a board card may attach or read back, or
    * `null` when none is declared (every attach then refuses).
@@ -1051,6 +1101,70 @@ class HyllaTransportClient implements HyllaClient {
       at += part.byteLength;
     }
     return whole.buffer;
+  }
+
+  async attachmentTrustSet(
+    attachmentId: string,
+    decision: "trusted" | "denied",
+  ): Promise<AttachmentTrust> {
+    const t = this.transport;
+    const trust =
+      t.kind === "tauri"
+        ? await tauriInvoke<unknown>("hylla_attachment_trust_set", {
+            attachmentId,
+            decision,
+          })
+        : await httpRequest<unknown>(t.baseUrl, "/attachment_trust", {
+            body: { id: attachmentId, decision },
+          });
+    const parsed = attachmentTrustOf(trust);
+    if (parsed === undefined) {
+      throw new HyllaClientError(
+        "decode",
+        `the trust answer came back as ${JSON.stringify(trust)}`,
+      );
+    }
+    return parsed;
+  }
+
+  async fileTrustList(): Promise<FileTrustRow[]> {
+    const t = this.transport;
+    const rows =
+      t.kind === "tauri"
+        ? await tauriInvoke<unknown>("hylla_file_trust_list")
+        : await httpRequest<unknown>(t.baseUrl, "/file_trust_list");
+    if (
+      !Array.isArray(rows) ||
+      !rows.every(
+        (r) =>
+          typeof r?.path === "string" &&
+          (r.decision === "trusted" || r.decision === "denied") &&
+          typeof r.decided_at === "number",
+      )
+    ) {
+      throw new HyllaClientError(
+        "decode",
+        `file decisions came back as ${JSON.stringify(rows)}`,
+      );
+    }
+    return rows as FileTrustRow[];
+  }
+
+  async fileTrustRevoke(path: string): Promise<boolean> {
+    const t = this.transport;
+    const removed =
+      t.kind === "tauri"
+        ? await tauriInvoke<unknown>("hylla_file_trust_revoke", { path })
+        : await httpRequest<unknown>(t.baseUrl, "/file_trust_revoke", {
+            body: { path },
+          });
+    if (typeof removed !== "boolean") {
+      throw new HyllaClientError(
+        "decode",
+        `file trust revoke came back as ${JSON.stringify(removed)}, not true/false`,
+      );
+    }
+    return removed;
   }
 
   async attachmentLimitsGet(): Promise<number | null> {

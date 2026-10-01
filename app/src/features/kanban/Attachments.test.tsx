@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+  type AttachmentTrust,
   type HyllaClient,
   HyllaClientError,
   type KanbanAttachment,
@@ -588,6 +589,386 @@ describe("board attachments", () => {
     await waitFor(() => expect(minted.length).toBeGreaterThan(0));
     cleanup();
     expect(revoked.sort()).toEqual([...minted].sort());
+  });
+});
+
+/** What the desktop knows about `a`, as it rides a held-back read. */
+function facts(
+  a: KanbanAttachment,
+  state: AttachmentTrust["state"],
+): AttachmentTrust {
+  return {
+    attachment_id: a.attachment_id,
+    state,
+    file_name: a.file_name,
+    path: `/Users/dev/papers/${a.file_name}`,
+    size: a.size,
+    media_type: a.media_type,
+    sha256: a.sha256,
+    attached_by: "research-agent",
+    attached_to: "card",
+    card_title: "Screenshots",
+  };
+}
+
+/**
+ * A desktop that holds every file back until the person trusts it, as the
+ * real one does: an untrusted read rejects with the file's facts and no
+ * bytes. `start` is each file's state before the card opens.
+ */
+function gatedDesktop(start: Record<string, AttachmentTrust["state"]> = {}) {
+  const all = [SHOT, NOTES, ZIP, ON_COMMENT, PAPER];
+  const states = new Map(Object.entries(start));
+  const stateOf = (id: string) => states.get(id) ?? "unknown";
+  const attachmentRead = vi.fn(async (id: string, _size: number) => {
+    const a = all.find((f) => f.attachment_id === id);
+    if (a === undefined) throw new Error(`no such file ${id}`);
+    const state = stateOf(id);
+    if (state !== "trusted") {
+      const error = `The file ${a.file_name} has not been opened before. Hylla asks first.`;
+      throw new HyllaClientError("tauri", error, {
+        body: { error, trust: facts(a, state) },
+      });
+    }
+    return bytes(`bytes of ${a.file_name}`);
+  });
+  const attachmentTrustSet = vi.fn(
+    async (id: string, decision: "trusted" | "denied") => {
+      const a = all.find((f) => f.attachment_id === id);
+      if (a === undefined) throw new Error(`no such file ${id}`);
+      states.set(id, decision);
+      return facts(a, decision);
+    },
+  );
+  return { attachmentRead, attachmentTrustSet };
+}
+
+function gatedPanel(desktop: ReturnType<typeof gatedDesktop>) {
+  render(
+    <KanbanCardDetail
+      card={boardCard()}
+      client={desktop as unknown as HyllaClient}
+      onAnswered={vi.fn()}
+      onClose={vi.fn()}
+      onDeleted={vi.fn()}
+    />,
+  );
+}
+
+const PAPER_CHIP = "Open linked file paper.pdf, 2.0 KB";
+
+describe("trust this file?", () => {
+  // The same question on both builds: the phone asks over its link.
+  it.each([
+    ["desktop", "development"],
+    ["phone", "mobile"],
+  ])("asks before a PDF opens on the %s, shows what Hylla knows, and puts nothing of the file on the page", async (_where, mode) => {
+    vi.stubEnv("MODE", mode);
+    try {
+      const desktop = gatedDesktop();
+      pdfEngine.openPdf.mockResolvedValue(fakeDocument(3));
+      gatedPanel(desktop);
+      fireEvent.click(screen.getByRole("button", { name: PAPER_CHIP }));
+      const viewer = await screen.findByTestId("attachment-viewer");
+      const prompt = await within(viewer).findByTestId("file-trust-prompt");
+
+      expect(viewer.getAttribute("data-mode")).toBe("ask");
+      expect(
+        within(viewer).getByRole("heading", { name: "Trust this file?" }),
+      ).toBeTruthy();
+      expect(
+        document.getElementById(viewer.getAttribute("aria-describedby") ?? "")
+          ?.textContent,
+      ).toBe(
+        "Hylla has not opened this file before. Open it only if you trust where it came from.",
+      );
+      // Every fact, as a labelled pair.
+      const pairs = [
+        ...within(prompt)
+          .getByTestId("file-trust-facts")
+          .querySelectorAll("dt"),
+      ].map((dt) => [dt.textContent, dt.nextElementSibling?.textContent]);
+      expect(pairs).toEqual([
+        ["File", "paper.pdf"],
+        ["Where it is", "/Users/dev/papers/paper.pdf"],
+        ["Size and type", "2.0 KB · PDF (application/pdf)"],
+        ["Attached by", "research-agent"],
+        ["Attached to", "the card “Screenshots”"],
+      ]);
+      expect(prompt.textContent).toContain(
+        "Hylla cannot make a bad file safe.",
+      );
+      // Where the answer is changed: the phone's Settings has no trust list.
+      expect(
+        within(prompt).getByTestId("file-trust-remembered").textContent,
+      ).toBe(
+        `Hylla remembers your answer for this file. If the file changes, it asks again. ${
+          mode === "mobile"
+            ? "Change your answer in Hylla's Settings on your computer."
+            : "Change your answer in Settings > Trusted folders."
+        }`,
+      );
+
+      // Nothing of the file: no engine, no page, no file region, no frame.
+      expect(pdfEngine.openPdf).not.toHaveBeenCalled();
+      expect(within(viewer).queryByTestId("attachment-pdf")).toBeNull();
+      expect(within(viewer).queryByTestId("attachment-viewer-body")).toBeNull();
+      expect(
+        document.querySelector("iframe, embed, object, canvas"),
+      ).toBeNull();
+      // A question, not a failure.
+      expect(within(viewer).queryByRole("alert")).toBeNull();
+
+      // Two answers, the safe one holding focus; Close leaves it undecided.
+      expect(
+        within(viewer)
+          .getAllByRole("button")
+          .map((b) => b.textContent?.trim()),
+      ).toEqual(["Don't open", "Trust and open", "Close"]);
+      expect(document.activeElement).toBe(
+        within(viewer).getByRole("button", { name: "Don't open" }),
+      );
+      for (const b of within(viewer).getAllByTestId(
+        /^file-trust-(deny|allow)$/,
+      )) {
+        expect(b.className.split(/\s+/)).toContain("min-h-11");
+      }
+      expect(desktop.attachmentTrustSet).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("explains why it asks, closed until opened, and ends by asking for help", async () => {
+    gatedPanel(gatedDesktop());
+    fireEvent.click(screen.getByRole("button", { name: PAPER_CHIP }));
+    const why = (await screen.findByTestId(
+      "file-trust-why",
+    )) as HTMLDetailsElement;
+    expect(why.open).toBe(false);
+    const summary = why.querySelector("summary");
+    expect(summary?.textContent).toBe("Why does Hylla ask?");
+    expect(summary?.className.split(/\s+/)).toContain("min-h-11");
+    expect([...why.querySelectorAll("li")].map((li) => li.textContent)).toEqual(
+      [
+        "A file can carry code that attacks the program that opens it.",
+        "Hylla opens this file inside the app, with pdf.js, its PDF viewer.",
+        "Hylla does not run scripts that are inside a PDF.",
+        "A bug in the viewer could still let a bad file do harm.",
+        "Hylla does not put the viewer in a sandbox yet.",
+        "So Hylla does not open a file until you say you trust it.",
+      ],
+    );
+    // The last thing it says.
+    expect(why.lastElementChild?.textContent).toBe(
+      "Know how to make this safe for any file? Help build it at github.com/evanmschultz/hylla.",
+    );
+    // Plain text: the repository is not public, so no link leads nowhere.
+    expect(why.querySelector("a")).toBeNull();
+    fireEvent.click(within(why).getByText("Why does Hylla ask?"));
+    expect(why.open).toBe(true);
+  });
+
+  it("says how an image and a text file are opened, with no PDF line", async () => {
+    gatedPanel(gatedDesktop());
+    const lines = async (name: string) => {
+      fireEvent.click(screen.getByRole("button", { name }));
+      const why = await screen.findByTestId("file-trust-why");
+      const text = [...why.querySelectorAll("li")].map((li) => li.textContent);
+      fireEvent.keyDown(screen.getByTestId("attachment-viewer"), {
+        key: "Escape",
+      });
+      await waitFor(() =>
+        expect(screen.queryByTestId("attachment-viewer")).toBeNull(),
+      );
+      return text;
+    };
+    const image = await lines("Open linked file shot.png");
+    expect(image[1]).toBe(
+      "Hylla opens this file inside the app, with its image viewer.",
+    );
+    const text = await lines("Open linked file notes.md, 2.0 KB");
+    expect(text[1]).toBe(
+      "Hylla shows this file inside the app, as plain text.",
+    );
+    for (const said of [image, text]) {
+      expect(said).toHaveLength(5);
+      expect(said.join(" ")).not.toContain("PDF");
+    }
+  });
+
+  it("Escape answers nothing: the file stays unopened and is asked about again", async () => {
+    const desktop = gatedDesktop();
+    gatedPanel(desktop);
+    const chip = screen.getByRole("button", { name: PAPER_CHIP });
+    fireEvent.click(chip);
+    const viewer = await screen.findByTestId("attachment-viewer");
+    await within(viewer).findByTestId("file-trust-prompt");
+    fireEvent.keyDown(viewer, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByTestId("attachment-viewer")).toBeNull(),
+    );
+    expect(desktop.attachmentTrustSet).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(chip);
+    fireEvent.click(chip);
+    expect(
+      (await screen.findByTestId("file-trust-prompt")).getAttribute(
+        "data-trust-state",
+      ),
+    ).toBe("unknown");
+  });
+
+  it("Trust and open saves the answer once, opens the file, and does not ask again", async () => {
+    const desktop = gatedDesktop();
+    pdfEngine.openPdf.mockResolvedValue(fakeDocument(3));
+    gatedPanel(desktop);
+    const chip = screen.getByRole("button", { name: PAPER_CHIP });
+    fireEvent.click(chip);
+    const viewer = await screen.findByTestId("attachment-viewer");
+    const allow = await within(viewer).findByRole("button", {
+      name: "Trust and open",
+    });
+    // A double press lands before the buttons show as waiting.
+    fireEvent.click(allow);
+    fireEvent.click(allow);
+    await within(viewer).findByTestId("attachment-pdf");
+    expect(desktop.attachmentTrustSet.mock.calls).toEqual([
+      [PAPER.attachment_id, "trusted"],
+    ]);
+    expect(viewer.getAttribute("data-mode")).toBe("file");
+    expect(within(viewer).queryByTestId("file-trust-prompt")).toBeNull();
+    expect(pdfEngine.openPdf).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(
+      within(viewer).getByRole("button", { name: "Back to card" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByTestId("attachment-viewer")).toBeNull(),
+    );
+    fireEvent.click(chip);
+    await within(await screen.findByTestId("attachment-viewer")).findByTestId(
+      "attachment-pdf",
+    );
+    expect(screen.queryByTestId("file-trust-prompt")).toBeNull();
+    expect(desktop.attachmentTrustSet).toHaveBeenCalledTimes(1);
+  });
+
+  it("Don't open is kept: the file says so calmly, and can be decided again", async () => {
+    const desktop = gatedDesktop();
+    pdfEngine.openPdf.mockResolvedValue(fakeDocument(3));
+    gatedPanel(desktop);
+    const chip = screen.getByRole("button", { name: PAPER_CHIP });
+    fireEvent.click(chip);
+    fireEvent.click(await screen.findByRole("button", { name: "Don't open" }));
+    await waitFor(() =>
+      expect(screen.queryByTestId("attachment-viewer")).toBeNull(),
+    );
+    expect(desktop.attachmentTrustSet.mock.calls).toEqual([
+      [PAPER.attachment_id, "denied"],
+    ]);
+    expect(document.activeElement).toBe(chip);
+
+    // Opened again, it does not ask and it does not open.
+    fireEvent.click(chip);
+    const viewer = await screen.findByTestId("attachment-viewer");
+    const calm = await within(viewer).findByTestId("file-trust-denied");
+    expect(calm.getAttribute("role")).toBe("status");
+    expect(calm.textContent).toContain("You chose not to open this file.");
+    expect(calm.textContent).toContain(
+      "Hylla will not open paper.pdf until you say you trust it.",
+    );
+    expect(within(viewer).queryByRole("alert")).toBeNull();
+    expect(within(viewer).queryByTestId("file-trust-prompt")).toBeNull();
+    expect(pdfEngine.openPdf).not.toHaveBeenCalled();
+    within(viewer).getByRole("button", { name: "Back to card" });
+
+    // The way back.
+    fireEvent.click(within(calm).getByRole("button", { name: "Decide again" }));
+    const prompt = await within(viewer).findByTestId("file-trust-prompt");
+    expect(prompt.getAttribute("data-trust-state")).toBe("denied");
+    expect(
+      document.getElementById(viewer.getAttribute("aria-describedby") ?? "")
+        ?.textContent,
+    ).toBe(
+      "You chose not to open this file. You can change that here. Open it only if you trust where it came from.",
+    );
+    fireEvent.click(
+      within(viewer).getByRole("button", { name: "Trust and open" }),
+    );
+    await within(viewer).findByTestId("attachment-pdf");
+    expect(desktop.attachmentTrustSet.mock.calls[1]).toEqual([
+      PAPER.attachment_id,
+      "trusted",
+    ]);
+  });
+
+  it("asks again, saying the file changed, when its content is not what was decided on", async () => {
+    gatedPanel(gatedDesktop({ [PAPER.attachment_id]: "changed" }));
+    fireEvent.click(screen.getByRole("button", { name: PAPER_CHIP }));
+    const viewer = await screen.findByTestId("attachment-viewer");
+    const prompt = await within(viewer).findByTestId("file-trust-prompt");
+    expect(prompt.getAttribute("data-trust-state")).toBe("changed");
+    expect(
+      document.getElementById(viewer.getAttribute("aria-describedby") ?? "")
+        ?.textContent,
+    ).toBe(
+      "This file changed since you last decided. So Hylla asks again. Open it only if you trust where it came from.",
+    );
+  });
+
+  it("an answer that could not be saved is an alert, and the question stays", async () => {
+    const desktop = gatedDesktop();
+    desktop.attachmentTrustSet.mockRejectedValueOnce(
+      new Error("settings.db locked"),
+    );
+    pdfEngine.openPdf.mockResolvedValue(fakeDocument(3));
+    gatedPanel(desktop);
+    fireEvent.click(screen.getByRole("button", { name: PAPER_CHIP }));
+    const viewer = await screen.findByTestId("attachment-viewer");
+    const allow = await within(viewer).findByRole("button", {
+      name: "Trust and open",
+    });
+    fireEvent.click(allow);
+    const alert = await within(viewer).findByTestId("file-trust-error");
+    expect(alert.getAttribute("role")).toBe("alert");
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(alert.textContent).toContain("settings.db locked");
+    expect(pdfEngine.openPdf).not.toHaveBeenCalled();
+    // Still a question, and it can be answered.
+    await waitFor(() =>
+      expect(allow.getAttribute("aria-disabled")).toBe("false"),
+    );
+    fireEvent.click(allow);
+    await within(viewer).findByTestId("attachment-pdf");
+  });
+
+  it("leaves a thumbnail empty until its image is trusted, then shows it", async () => {
+    const desktop = gatedDesktop();
+    gatedPanel(desktop);
+    const thumb = screen.getByRole("button", {
+      name: "Open linked file shot.png",
+    });
+    await within(thumb).findByText("Not opened yet");
+    expect(thumb.querySelector("img")).toBeNull();
+    expect(minted).toHaveLength(0);
+
+    fireEvent.click(thumb);
+    const viewer = await screen.findByTestId("attachment-viewer");
+    fireEvent.click(
+      await within(viewer).findByRole("button", { name: "Trust and open" }),
+    );
+    await within(viewer).findByRole("img", { name: "shot.png" });
+    await waitFor(() => expect(thumb.querySelector("img")).toBeTruthy());
+    // The other image was not answered for, so it stays empty. The open
+    // viewer hides the card from the accessibility tree, hence `hidden`.
+    expect(
+      within(
+        screen.getByRole("button", {
+          name: "Open linked file detail.png",
+          hidden: true,
+        }),
+      ).getByText("Not opened yet"),
+    ).toBeTruthy();
   });
 });
 

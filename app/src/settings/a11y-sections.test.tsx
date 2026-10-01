@@ -176,6 +176,20 @@ const SECTIONS: readonly Section[] = [
       const client = {
         trustList: async () => ({ items: TRUSTED, truncated: false }),
         trustRevoke: async () => true,
+        // Both file decisions too, for the same reason.
+        fileTrustList: async () => [
+          {
+            path: "/w/papers/paper.pdf",
+            decision: "trusted" as const,
+            decided_at: 1_790_000_000,
+          },
+          {
+            path: "/w/inbox/scan.pdf",
+            decision: "denied" as const,
+            decided_at: 1_790_000_000,
+          },
+        ],
+        fileTrustRevoke: async () => true,
       };
       return () => <TrustedFoldersSection client={client} />;
     },
