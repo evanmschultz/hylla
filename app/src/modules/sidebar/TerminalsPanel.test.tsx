@@ -10,6 +10,23 @@ const reads = {
   subscribe: () => () => {},
 };
 
+/** The devices on the link, and who last used each terminal. */
+const link = {
+  live: [] as { connection: number; deviceId: string; label: string }[],
+  owners: new Map<number, unknown>(),
+};
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: async (cmd: string, args?: { id?: number }) => {
+    if (cmd === "remote_connections") return link.live;
+    if (cmd === "terminal_owner")
+      return link.owners.get(args?.id ?? -1) ?? null;
+    return null;
+  },
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async () => () => {},
+}));
+
 import { SIDEBAR_PANELS } from "./panels";
 import { TerminalsPanel } from "./TerminalsPanel";
 import { TERMINALS_VIEW } from "./types";
@@ -17,6 +34,8 @@ import { TERMINALS_VIEW } from "./types";
 afterEach(() => {
   cleanup();
   shells.clear();
+  link.live = [];
+  link.owners.clear();
 });
 
 const leaf = (id: number) => ({ kind: "leaf" as const, id });
@@ -50,6 +69,18 @@ const tabs = [
     paneTree: leaf(50),
     activeLeafId: 50,
   },
+  // Restored with its live shell and not shown yet: a paired phone already
+  // lists that shell, so this list must name it before the tab is opened.
+  {
+    id: 6,
+    kind: "terminal",
+    spaceId: "s",
+    title: "shell",
+    customTitle: "logs",
+    cold: true,
+    paneTree: { kind: "leaf", id: 60, pty: 9 },
+    activeLeafId: 60,
+  },
 ] as unknown as Tab[];
 
 describe("the desktop's list of terminals", () => {
@@ -78,20 +109,69 @@ describe("the desktop's list of terminals", () => {
     ];
     // Terminals only, in tab order; a split tab names each of its shells, and
     // one whose shell has not started carries no phone name.
+    // The same words the phone's list uses, so one terminal is found on both.
     expect(
       rows.map((b) =>
-        [...b.querySelectorAll("span")].map((s) => s.textContent),
+        [...b.querySelectorAll("span")]
+          .filter((s) => s.childElementCount === 0)
+          .map((s) => s.textContent),
       ),
     ).toEqual([
-      ["hylla", "desktop 1"],
-      ["build", "desktop 4, desktop 6"],
+      ["hylla", "Terminal 1"],
+      ["build", "Terminal 4, Terminal 6", "On screen"],
       ["shell"],
+      ["logs", "Terminal 9"],
     ]);
+    expect(document.body.textContent).not.toMatch(/desktop \d/);
     expect(rows[1].getAttribute("aria-current")).toBe("page");
     expect(rows[0].getAttribute("aria-current")).toBeNull();
 
     fireEvent.click(rows[0]);
     expect(onPick).toHaveBeenCalledWith(2);
+  });
+
+  it("says who is in a terminal while a phone is on the link, in the phone list's words", async () => {
+    shells.set(20, 1);
+    shells.set(30, 4);
+    link.live = [{ connection: 7, deviceId: "d", label: "iPhone" }];
+    const phone = { device: "iPhone", connection: 7 };
+    const mac = { device: "this Mac", connection: 0 };
+    link.owners.set(1, { pty: 1, holder: null, holdMs: 400, owner: phone });
+    link.owners.set(4, { pty: 4, holder: null, holdMs: 400, owner: mac });
+    render(
+      <TerminalsPanel
+        tabs={tabs}
+        activeId={3}
+        onPick={vi.fn()}
+        onNew={vi.fn()}
+        shells={reads}
+      />,
+    );
+    expect(await screen.findByText("iPhone has control")).toBeTruthy();
+    // This computer's own terminal is the reader's.
+    expect(await screen.findByText("Yours")).toBeTruthy();
+  });
+
+  it("says nothing about who is in a terminal no other device can reach", async () => {
+    shells.set(20, 1);
+    link.owners.set(1, {
+      pty: 1,
+      holder: null,
+      holdMs: 400,
+      owner: { device: "this Mac", connection: 0 },
+    });
+    render(
+      <TerminalsPanel
+        tabs={tabs}
+        activeId={2}
+        onPick={vi.fn()}
+        onNew={vi.fn()}
+        shells={reads}
+      />,
+    );
+    await screen.findByText("Terminal 1");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByTestId("session-word")).toBeNull();
   });
 
   it("says so when there is none, and starts one", () => {

@@ -54,8 +54,26 @@ describe("relaunch keeps phone tabs", () => {
         remote: { connection, sessionId: 7 },
       }),
     ]);
-    expect(saved).toEqual([
-      { kind: "desktop-session", sessionId: 7, customTitle: "desktop 7" },
+    // The name a build gave the terminal is not saved: only a reader's own is.
+    expect(saved).toEqual([{ kind: "desktop-session", sessionId: 7 }]);
+    expect(
+      serializeTabs([
+        term({
+          id: 1,
+          title: "Terminal 7",
+          customTitle: "Terminal 7",
+          remote: { connection, sessionId: 7 },
+        }),
+        term({
+          id: 2,
+          title: "deploy",
+          customTitle: "deploy",
+          remote: { connection, sessionId: 8 },
+        }),
+      ]),
+    ).toEqual([
+      { kind: "desktop-session", sessionId: 7 },
+      { kind: "desktop-session", sessionId: 8, customTitle: "deploy" },
     ]);
     const asked: number[] = [];
     const back = hydrateTabs(saved, "s1", counter(), (sessionId) => {
@@ -68,8 +86,26 @@ describe("relaunch keeps phone tabs", () => {
     expect(tab.kind).toBe("terminal");
     if (tab.kind !== "terminal") return;
     expect(tab.remote?.sessionId).toBe(7);
-    expect(tab.title).toBe("desktop 7");
+    expect(tab.title).toBe("Terminal 7");
     expect(tab.cold).toBe(true);
+
+    // A file an earlier build wrote names the terminal in that build's words;
+    // it comes back under this build's, and a reader's own name comes back.
+    const earlier = hydrateTabs(
+      [
+        { kind: "desktop-session", sessionId: 7, customTitle: "desktop 7" },
+        { kind: "desktop-session", sessionId: 8, customTitle: "deploy" },
+        { kind: "desktop-session", sessionId: 9, customTitle: "desktop 7" },
+      ],
+      "s1",
+      counter(),
+      (sessionId) => ({ connection, sessionId }),
+    );
+    expect(earlier.map((t) => t.title)).toEqual([
+      "Terminal 7",
+      "deploy",
+      "desktop 7",
+    ]);
   });
 
   it("keeps which shell a desktop tab showed, so a reused number is caught", () => {

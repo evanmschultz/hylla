@@ -122,6 +122,28 @@ describe("the pair screen a reader meets first", () => {
     ]);
   });
 
+  // The field shows only dots, so nothing on the glass says a second paste
+  // landed after the first. Two links run together are a link no computer
+  // made, refused every time as "not a Hylla pairing code".
+  it("a second paste replaces the first, so the field always holds one link", async () => {
+    const onPair = vi.fn(async (_link: string, _label: string) => {});
+    show({ onPair });
+    const field = screen.getByLabelText(/pairing link/i) as HTMLInputElement;
+    const paste = (text: string) =>
+      fireEvent.paste(field, { clipboardData: { getData: () => text } });
+    const link = "http://10.0.0.2:4960/#v=2&k=aa";
+
+    paste(link);
+    expect(field.value).toBe(link);
+    paste(`${link}\n`);
+    expect(field.value).toBe(link);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Pair" }));
+    });
+    expect(onPair.mock.calls[0][0]).toBe(link);
+  });
+
   it("scans even with the name cleared, sending the platform name instead", async () => {
     const onPair = vi.fn(async (_link: string, _label: string) => {});
     show({ onPair, scanner: camera({ scan: async () => "LINK" }) });

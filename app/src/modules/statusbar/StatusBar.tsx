@@ -16,6 +16,10 @@ import {
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { LspStatusPill } from "@/modules/lsp";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
+import {
+  setTerminalKeysSlot,
+  setTerminalOwnerSlot,
+} from "@/modules/terminal/lib/keysSlot";
 import type { WorkspaceEnv } from "@/modules/workspace";
 import {
   FloppyDiskIcon,
@@ -90,14 +94,25 @@ export function StatusBar({
 
   if (compact) {
     return (
-      <footer className="flex h-11 shrink-0 items-center gap-1 border-t border-border/60 bg-card/60 pl-3 text-[0.6875rem]">
-        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+      <footer
+        data-phone-status
+        className="@container flex h-11 shrink-0 items-center gap-1 border-t border-border/60 bg-card/60 pl-3 text-[0.6875rem]"
+      >
+        {/* A strip too narrow for the name and who holds it side by side, as
+            under a big text size, stacks them: both stay words on the glass. */}
+        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden @max-[22rem]:flex-col @max-[22rem]:items-start @max-[22rem]:justify-center @max-[22rem]:gap-0 @max-[22rem]:leading-tight">
           <CwdBreadcrumb
             cwd={cwd}
             filePath={filePath}
             home={home}
             onCd={onCd}
             fallbackLabel={fallbackLabel}
+          />
+          {/* Who holds the terminal named beside it: over the terminal, the
+              mark covered the first line of its output. */}
+          <div
+            ref={setTerminalOwnerSlot}
+            className="flex shrink-0 items-center empty:hidden"
           />
           {privateActive ? (
             <span
@@ -127,6 +142,13 @@ export function StatusBar({
             Save
           </Button>
         ) : null}
+        {/* The terminal puts its keys button here: the strip has width to
+            spare, and a row of its own would cost the terminal two rows. */}
+        <div
+          ref={setTerminalKeysSlot}
+          data-keys-slot
+          className="flex shrink-0 items-center"
+        />
         <Popover>
           <PopoverTrigger asChild>
             <Button

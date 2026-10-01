@@ -76,6 +76,23 @@ body {
 }
 
 /*
+ * The terminal's keys are pressed to see what they do in the terminal, so
+ * their sheet stops short of it: below the status bar, and leaving the lines
+ * a program keeps at the bottom — a prompt and its status. The keys scroll
+ * inside the sheet instead, which is what a zoomed phone needs.
+ */
+[data-slot="sheet-content"][data-side="bottom"][data-terminal-keys-sheet] {
+  max-height: calc(var(--vv-height, 100dvh) - var(--safe-top, 0px) - 9rem);
+  overflow-y: hidden;
+  /*
+   * A key is 44 pt on the glass. A zoomed page's px are larger than a point,
+   * so it takes fewer of them, never fewer than its label needs. Held at
+   * 44 px, a 155% phone showed the modifiers and one row of keys.
+   */
+  --key: max(2rem, calc(2.75rem / var(--app-zoom, 1)));
+}
+
+/*
  * A dialog tall enough to fill that space would put its title under the
  * status bar and its last row under the home bar, so it is centred in what
  * the two leave. With the keyboard up, the keyboard covers the home bar.
@@ -206,4 +223,116 @@ html[data-keyboard="open"] [data-card-tight] [data-card-head-extra] {
     grid-row: 1;
   }
 }
+}
+
+/*
+ * Sideways, a phone's screen is about twenty terminal rows tall before
+ * anything else is drawn. The notice about prompt icons waits for the phone
+ * to be turned back. With the keyboard up the header goes too: it costs two
+ * of the handful of rows the keyboard leaves, and a full-screen program's
+ * prompt does not fit in what remains. Putting the keyboard away brings it
+ * back. A header being typed into, as its search is, stays.
+ */
+@media (orientation: landscape) and (max-height: 500px) {
+  [data-nerd-notice] {
+    display: none;
+  }
+
+  html[data-keyboard="open"] [data-phone-header]:not(:focus-within) {
+    display: none;
+  }
+
+  /*
+   * With the keyboard up the strip under the terminal costs two more of those
+   * rows, and all it must offer there is the terminal's two buttons. They
+   * float over the terminal's bottom-right corner and the strip gives its
+   * height back. Only a strip that holds those buttons: an editor's strip
+   * carries Save, and keeps its row.
+   */
+  html[data-keyboard="open"] [data-phone-status]:has([data-keys-slot] > *) {
+    position: absolute;
+    /* Full width, ended right: the strip is a size container, so it has no
+       width of its own to shrink to and its buttons would hang off its edge. */
+    left: 0;
+    right: 0;
+    justify-content: flex-end;
+    bottom: 0;
+    z-index: 30;
+    height: auto;
+    padding: 0 0.25rem 0.25rem 0;
+    border: 0;
+    background: transparent;
+    /* Only the buttons take a finger; the terminal under the rest still does. */
+    pointer-events: none;
+  }
+
+  html[data-keyboard="open"]
+    [data-phone-status]:has([data-keys-slot] > *)
+    > :not([data-keys-slot]) {
+    display: none;
+  }
+
+  html[data-keyboard="open"] [data-phone-status] > [data-keys-slot] {
+    pointer-events: auto;
+  }
+
+  /* Over terminal text, a see-through button reads as part of the text. */
+  html[data-keyboard="open"]
+    [data-phone-status]:has([data-keys-slot] > *)
+    [data-keys-slot]
+    button {
+    background: var(--background);
+  }
+
+  /*
+   * A link that is up has nothing to say that is worth a row here. Every other
+   * state keeps its line: a link that is down is exactly what must be read.
+   */
+  html[data-keyboard="open"] [data-link-row][data-link-tone="live"] {
+    display: none;
+  }
+
+  /*
+   * The tab bar as an iPhone draws its own sideways: each word beside its
+   * icon, one line tall. Still 44 pt on the glass, which a zoomed page reaches
+   * in fewer px.
+   */
+  [data-testid="phone-tab-bar"] > button {
+    flex-direction: row;
+    gap: 0.375rem;
+    min-height: max(2rem, calc(2.75rem / var(--app-zoom, 1)));
+    max-width: 12rem;
+  }
+
+  /*
+   * The keys sheet has width to spare here and no height: the modifiers sit
+   * on the title's line, and what is being sent beside the buttons that send
+   * it, so two rows of keys show between them.
+   */
+  [data-terminal-keys-sheet] [data-keys-hold] {
+    flex: 1 1 0;
+    order: 1;
+  }
+
+  [data-terminal-keys-sheet] [data-keys-hold] > section {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  [data-terminal-keys-sheet] [data-keys-close] {
+    order: 2;
+  }
+
+  [data-terminal-keys-sheet] [data-keys-foot] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 0.75rem;
+    align-items: center;
+  }
+
+  [data-terminal-keys-sheet] [data-keys-foot] > :last-child {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
 }

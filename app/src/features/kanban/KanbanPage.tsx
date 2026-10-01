@@ -399,7 +399,7 @@ export default function KanbanPage({
                 <Button
                   variant="outline"
                   data-waiting-card-id={card.id}
-                  aria-label={`Answer ${card.title}, ${open} open`}
+                  aria-label={`${card.title}, ${open} open`}
                   onClick={(e) => {
                     opener.current = e.currentTarget;
                     setNotice(null);
@@ -408,7 +408,9 @@ export default function KanbanPage({
                   }}
                   className="h-auto max-w-full whitespace-normal text-left"
                 >
-                  <span className="break-words">Answer {card.title}</span>
+                  <span className="break-words" data-waiting-title>
+                    {card.title}
+                  </span>
                   <Badge variant="secondary">{open} open</Badge>
                 </Button>
               </li>

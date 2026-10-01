@@ -195,6 +195,17 @@ export function PairScreen({
                 setCode(e.target.value);
                 setScanProblem(null);
               }}
+              // The field holds one link and shows only dots, so a second
+              // paste must replace the first. Appended, the two read as one
+              // link no desktop made, refused every time with nothing on the
+              // glass to show why.
+              onPaste={(e) => {
+                const pasted = e.clipboardData.getData("text");
+                if (pasted === "") return;
+                e.preventDefault();
+                setCode(pasted.trim());
+                setScanProblem(null);
+              }}
               autoCapitalize="off"
               autoCorrect="off"
               autoComplete="off"

@@ -79,6 +79,15 @@ export interface RemoteConnection {
   attach(sessionId: number): void;
   sendInput(data: string | Uint8Array): void;
   close(): void;
+  /**
+   * Whether the attached session's output is reaching this view right now.
+   * False while the link is away and until the attach over a new link has
+   * answered: the screen is then the last one sent, not the terminal as it is.
+   * Absent on a connection that cannot outlive its link.
+   */
+  readonly streaming?: boolean;
+  /** Hears every change of {@link streaming}; returns the unsubscribe. */
+  onStreaming?(fn: (streaming: boolean) => void): () => void;
 }
 
 /**

@@ -4,7 +4,7 @@
 //! table. Every surface that writes it — the desktop app and MCP — goes through
 //! [`SettingsDb::phone_link_set`], so the refusals below hold on every path.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::net::SocketAddr;
 
@@ -326,7 +326,7 @@ pub enum FullAppFollow {
 /// One hash per SET of commands: the panel compares the whole app as a set,
 /// so order and a repeat must not read as an edit.
 fn commands_hash(commands: &[String]) -> Result<String, SettingsError> {
-    let set: std::collections::BTreeSet<&str> = commands.iter().map(String::as_str).collect();
+    let set: BTreeSet<&str> = commands.iter().map(String::as_str).collect();
     canonical_hash(&serde_json::json!(set))
 }
 
@@ -493,6 +493,10 @@ impl SettingsDb {
             Some(recorded) => recorded == held,
             None => previous.contains(&held),
         };
+        // No save writes a name twice, so a row that has one was written
+        // around the save and is its owner's.
+        let names: BTreeSet<&str> = link.commands.iter().map(String::as_str).collect();
+        let unedited = unedited && names.len() == link.commands.len();
         if !unedited {
             tx.rollback().await.seal()?;
             return Ok(FullAppFollow::EditedKept {
@@ -770,6 +774,72 @@ mod tests {
                 ),
                 (stamped, true),
                 "{row}"
+            );
+        }
+    }
+
+    /// The earlier lists hold each list once, all inside this release's, and
+    /// the release before this one's among them: this release's less the two
+    /// commands it adds.
+    #[test]
+    fn the_earlier_whole_app_lists_are_distinct_and_grow_into_this_one() {
+        let sets: Vec<BTreeSet<String>> = earlier_full_app_lists()
+            .into_iter()
+            .map(|list| list.into_iter().collect())
+            .collect();
+        let shipped: BTreeSet<String> = shipped_full_app_commands()
+            .expect("list parses")
+            .into_iter()
+            .collect();
+        let distinct: BTreeSet<&BTreeSet<String>> = sets.iter().collect();
+        let mut before_this = shipped.clone();
+        let added = ["desktop_name", "desktop_platform"].map(|c| before_this.remove(c));
+        assert_eq!(
+            (
+                sets.len(),
+                distinct.len(),
+                sets.iter().all(|list| list.is_subset(&shipped)),
+                added,
+                sets.contains(&before_this),
+            ),
+            (6, 6, true, [true, true], true)
+        );
+    }
+
+    /// An edited list is its owner's: one command more, one fewer, one alone,
+    /// or one named twice, and the follow leaves the row and its stamp exactly
+    /// as they were.
+    #[tokio::test]
+    async fn an_edited_whole_app_list_is_left_exactly_as_it_was() {
+        let newest = earlier_full_app_lists().pop().expect("at least one");
+        let mut more = newest.clone();
+        more.push("pty_extra".to_owned());
+        let fewer = newest[1..].to_vec();
+        // A doubled name never validates, so every row is written around the
+        // save, as a build with no record of the choice left it.
+        let mut twice = newest.clone();
+        twice.push(newest[0].clone());
+        for stored in [more, fewer, vec!["pty_open".to_owned()], twice] {
+            let db = SettingsDb::open_in_memory().await.expect("open");
+            let saved = PhoneLink {
+                commands: stored.clone(),
+                ..on("100.64.0.1:4960")
+            };
+            db.setting_set(PHONE_LINK_KEY, &serde_json::to_value(&saved).expect("json"))
+                .await
+                .expect("the old row is written");
+            let before = raw_row(db.conn()).await;
+
+            let follow = db.phone_link_follow_full_app().await.expect("follow");
+
+            assert_eq!(
+                (
+                    matches!(follow, FullAppFollow::EditedKept { .. }),
+                    raw_row(db.conn()).await
+                ),
+                (true, before),
+                "{} commands: {follow:?}",
+                stored.len()
             );
         }
     }

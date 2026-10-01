@@ -11,6 +11,7 @@ import {
   onPairingEnd,
   sayLinkNotice,
 } from "@/lib/remote/linkStatus";
+import { sessionName } from "@/modules/tabs/lib/sessionName";
 import { rememberMyConnection } from "@/modules/terminal/lib/terminalOwner";
 import { invoke, transformCallback } from "@tauri-apps/api/core";
 
@@ -92,8 +93,21 @@ export function pastWaitLimit(waitedMs: number, limitMs: number): boolean {
 
 /** Shown to whoever this device's typing lock refuses, so it must name one. */
 export function thisDevice(): string {
-  const platform = typeof navigator === "undefined" ? "" : navigator.platform;
-  return platform.trim() || "phone";
+  if (typeof navigator === "undefined") return "phone";
+  const platform = navigator.platform.trim();
+  // An iPad asks for desktop pages by calling itself a Mac. A Mac has no
+  // touch screen, so one with several touch points is the iPad saying so.
+  if (platform === "MacIntel" && navigator.maxTouchPoints > 1) return "iPad";
+  return platform || "phone";
+}
+
+/**
+ * The holder, never under a name this reader also answers to: the desktop
+ * labels connections, not devices, so a phone that reconnected carries the
+ * label of the phone reading this.
+ */
+export function whoHasIt(device: string): string {
+  return device === thisDevice() ? "Someone else" : device;
 }
 
 /** Tauri's wire form of a Channel argument (`Channel.toJSON`). */
@@ -199,9 +213,21 @@ export function desktopSession(device: string): {
     for (const fn of listeners[type]) fn(payload);
   };
 
+  // Whether this view's own stream is up on the link that is up now. The link
+  // being live is not enough: until the attach over it has answered, nothing
+  // the desktop prints reaches this view.
+  let streaming = false;
+  const streamingListeners = new Set<(streaming: boolean) => void>();
+  const setStreaming = (next: boolean) => {
+    if (next === streaming) return;
+    streaming = next;
+    for (const fn of [...streamingListeners]) fn(next);
+  };
+
   const end = (info: CloseInfo) => {
     if (state === "closed") return;
     state = "closed";
+    setStreaming(false);
     if (resend !== null) clearTimeout(resend);
     resend = null;
     if (offline !== null) clearTimeout(offline);
@@ -257,7 +283,7 @@ export function desktopSession(device: string): {
     if (place === "link") {
       sayLinkNotice(
         `pty:${ptyId}`,
-        `Typing in desktop ${ptyId} was not sent: ${why}.`,
+        `Typing in ${ptyId === null ? "the terminal" : sessionName(ptyId)} was not sent: ${why}.`,
       );
     } else notice(`${why}; your typing was not sent`);
   };
@@ -406,6 +432,7 @@ export function desktopSession(device: string): {
     const gen = ++generation;
     const sessionId = ptyId;
     if (sessionId === null) return;
+    setStreaming(false);
     let next = 0;
     const held = new Map<number, ChannelMessage | ChannelEnd>();
     const receive = (raw: ChannelMessage | ChannelEnd) => {
@@ -430,6 +457,8 @@ export function desktopSession(device: string): {
           );
           return;
         }
+        // The first frame may overtake the attach's own reply.
+        setStreaming(true);
         emit("frame", frame);
       }
     };
@@ -442,6 +471,7 @@ export function desktopSession(device: string): {
     }).then(
       (reply: unknown) => {
         if (gen !== generation) return;
+        if (state === "attached" && linkLive) setStreaming(true);
         waitLimitMs = declaredWaitLimit(reply);
         limitKnown = true;
         // Without it this phone cannot tell its own hold from the other end's,
@@ -489,6 +519,7 @@ export function desktopSession(device: string): {
         if (state !== "attached") return;
         if (status !== "live") {
           linkLive = false;
+          setStreaming(false);
           // The clock is the head keystroke's, so it starts where `flush`
           // starts it: when something is queued into an away link. An absence
           // with an empty queue held nothing, and charging it would spend the
@@ -520,6 +551,15 @@ export function desktopSession(device: string): {
     },
     close() {
       end({ kind: "normal", code: 1000, reason: "" });
+    },
+    get streaming() {
+      return streaming;
+    },
+    onStreaming(fn) {
+      streamingListeners.add(fn);
+      return () => {
+        streamingListeners.delete(fn);
+      };
     },
   };
 

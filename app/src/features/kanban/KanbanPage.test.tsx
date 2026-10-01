@@ -488,8 +488,13 @@ describe("KanbanPage board card", () => {
     render(<KanbanPage client={client} />);
     const waiting = await screen.findByTestId("kanban-waiting");
     const answer = within(waiting).getByRole("button", {
-      name: "Answer Release name, 1 open",
+      name: "Release name, 1 open",
     });
+    // The card's title as written, nothing in front of it.
+    expect(answer.querySelector("[data-waiting-title]")?.textContent).toBe(
+      "Release name",
+    );
+    expect(answer.textContent).toBe("Release name1 open");
     fireEvent.click(answer);
     await screen.findByRole("dialog", { name: "Release name" });
 

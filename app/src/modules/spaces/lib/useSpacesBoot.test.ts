@@ -56,7 +56,87 @@ vi.mock("@/modules/terminal/lib/useTerminalSession", () => ({
 }));
 
 import { detachForReload } from "@/modules/terminal/lib/reattach";
-import { useSpacesBoot } from "./useSpacesBoot";
+import type { SerializedTab } from "./serialize";
+import type { SpaceMeta } from "./store";
+import { hydrateSpaces, useSpacesBoot } from "./useSpacesBoot";
+
+function space(id: string): SpaceMeta {
+  return {
+    id,
+    name: id,
+    root: null,
+    env: { kind: "local" },
+    createdAt: 0,
+    updatedAt: 0,
+  };
+}
+
+/** The desktop shells a space's tabs mirror, in order. */
+function mirrored(tabs: Tab[], spaceId: string): number[] {
+  return tabs
+    .filter((t) => t.spaceId === spaceId)
+    .map((t) => (t as TerminalTab).remote?.sessionId ?? -1);
+}
+
+describe("restoring a desktop shell saved in two spaces", () => {
+  const desktop = (sessionId: number, shellPid?: number): SerializedTab => ({
+    kind: "desktop-session",
+    sessionId,
+    ...(shellPid !== undefined && { shellPid }),
+  });
+  const reattach = (sessionId: number, shellPid?: number) => ({
+    sessionId,
+    shellPid,
+    connection: {} as never,
+  });
+  const restore = (
+    saved: Record<string, SerializedTab[]>,
+    activeId: string | null,
+  ) => {
+    let next = 1;
+    return hydrateSpaces(
+      Object.keys(saved).map(space),
+      new Map(Object.entries(saved).map(([id, tabs]) => [id, { tabs }])),
+      activeId,
+      () => next++,
+      reattach,
+    );
+  };
+
+  /**
+   * One shell is one terminal on the phone. Restored once per space that
+   * saved it, the list showed it twice and each copy typed into the same
+   * shell.
+   */
+  it("brings it back once, in the first space that holds it", () => {
+    const tabs = restore(
+      { a: [desktop(6, 4242), desktop(7)], b: [desktop(6, 4242), desktop(8)] },
+      null,
+    );
+
+    expect([mirrored(tabs, "a"), mirrored(tabs, "b")]).toEqual([[6, 7], [8]]);
+  });
+
+  // The copy the reader left on screen is the one in the space being opened.
+  it("keeps the copy in the space being opened", () => {
+    const tabs = restore(
+      { a: [desktop(6, 4242), desktop(7)], b: [desktop(6, 4242), desktop(8)] },
+      "b",
+    );
+
+    expect([mirrored(tabs, "a"), mirrored(tabs, "b")]).toEqual([[7], [6, 8]]);
+    // Still listed space by space, in the spaces' own order.
+    expect(tabs.map((t) => t.spaceId)).toEqual(["a", "b", "b"]);
+  });
+
+  // The desktop numbers its terminals afresh each launch: one number with two
+  // known processes is two shells, and both come back.
+  it("keeps two shells that only share a number", () => {
+    const tabs = restore({ a: [desktop(6, 4242)], b: [desktop(6, 5151)] }, "a");
+
+    expect([mirrored(tabs, "a"), mirrored(tabs, "b")]).toEqual([[6], [6]]);
+  });
+});
 
 async function boot(): Promise<Tab[]> {
   await detachForReload();

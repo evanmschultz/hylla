@@ -8,6 +8,7 @@ import {
   clearLinkNotices,
   linkNotices,
   onLinkNotices,
+  onRedialRequest,
 } from "@/lib/remote/linkStatus";
 import type { PhoneLinkError } from "@/lib/remote/nativeLink";
 import type { RpcClient } from "@/lib/remote/rpcClient";
@@ -372,6 +373,18 @@ export function PhoneDesktop({
     };
   }, [desktop.host, desktop.fingerprint, generation, paused, noteFault]);
 
+  // A terminal that says it is not live offers Reconnect: a person's word, as
+  // the band's own button is. Never while paused or locked: neither is a state
+  // a dial gets out of.
+  React.useEffect(
+    () =>
+      onRedialRequest(() => {
+        if (paused || lockedRef.current) return;
+        dialNow();
+      }),
+    [paused, dialNow],
+  );
+
   // The unlock itself is the user's act: a link the lock held back, or one the
   // native lock closed, dials on it.
   const wasLocked = React.useRef(locked);
@@ -526,6 +539,8 @@ export function PhoneDesktop({
       <div
         role="status"
         aria-label="Encrypted link"
+        data-link-row
+        data-link-tone={tone}
         className="flex shrink-0 items-center justify-center px-3"
       >
         <LinkDot

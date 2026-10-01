@@ -9,8 +9,12 @@ import {
 } from "react";
 import { BlockOverlay } from "./block/BlockOverlay";
 import { BlockWatermark } from "./block/BlockWatermark";
-import { useMirrorFit } from "./lib/mirrorFit";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
+import { drawnRowHeight, ROW_CUT_VAR, useMirrorFit } from "./lib/mirrorFit";
 import type { RemoteTarget } from "./lib/remote-bridge";
+import { getLiveSlotForLeaf } from "./lib/rendererPool";
+import { trackTouchScroll } from "./lib/touchScroll";
+import { LinkLiveCover, MirrorLiveCover } from "./MirrorNotLive";
 import { LeafOwnerCursor, TerminalOwnerCursor } from "./TerminalOwnerCursor";
 import {
   focusLeafInput,
@@ -63,6 +67,22 @@ export const TerminalPane = memo(
     const { resolvedMode, effectiveThemeId, customThemes } = useTheme();
 
     useMirrorFit(leafId, remote !== undefined && visible, scrollRef);
+
+    // A mirrored pane exists only on a phone; the phone's own terminals need
+    // the same drag, and a desktop build keeps its wheel.
+    const mirrored = remote !== undefined;
+    const touch = !blocks && (mirrored || isPhoneBuild());
+    useEffect(() => {
+      if (!touch || !visible) return;
+      const el = mirrored ? scrollRef.current : containerRef.current;
+      if (!el) return;
+      const term = () => getLiveSlotForLeaf(leafId)?.term;
+      return trackTouchScroll(el, {
+        scroller: mirrored ? () => scrollRef.current : undefined,
+        term,
+        rowHeight: () => drawnRowHeight(term()),
+      });
+    }, [leafId, visible, touch, mirrored]);
 
     const session = useTerminalSession({
       leafId,
@@ -127,6 +147,7 @@ export const TerminalPane = memo(
             <LeafOwnerCursor
               leafId={leafId}
               onTap={() => focusLeafInput(leafId)}
+              inStrip={visible && focused}
             />
             <BlockWatermark
               leafId={leafId}
@@ -159,24 +180,51 @@ export const TerminalPane = memo(
             ref={scrollRef}
             data-mirror-scroll
             className="h-full w-full overflow-auto"
-            // pan-x pan-y leaves the browser its scrolling and keeps the pinch,
-            // which sizes the font here rather than zooming the page.
-            style={{ touchAction: "pan-x pan-y" }}
+            // The drag is handled here, not by the browser: at the pane's end
+            // it goes on into the terminal's history, where a native scroll
+            // would only rubber-band. The pinch sizes the font, never the page.
+            style={{
+              touchAction: "none",
+              clipPath: `inset(var(${ROW_CUT_VAR}, 0px) 0 0 0)`,
+            }}
           >
             <div ref={containerRef} className="h-full w-full" />
           </div>
-          <TerminalOwnerCursor
-            pty={remote.sessionId}
-            onTap={() => session.focus()}
-          />
+          {/* Who has control is said only of a live screen: one that is not
+              the terminal as it is now has no control to take. */}
+          <MirrorLiveCover connection={remote.connection}>
+            <TerminalOwnerCursor
+              pty={remote.sessionId}
+              onTap={() => session.focus()}
+              inStrip={visible}
+            />
+          </MirrorLiveCover>
         </div>
       );
     }
 
     return (
       <div className="relative h-full w-full" style={hideStyle}>
-        <div ref={containerRef} className="h-full w-full" />
-        <LeafOwnerCursor leafId={leafId} onTap={() => session.focus()} />
+        <div
+          ref={containerRef}
+          className="h-full w-full"
+          style={touch ? { touchAction: "none" } : undefined}
+        />
+        {isPhoneBuild() ? (
+          <LinkLiveCover>
+            <LeafOwnerCursor
+              leafId={leafId}
+              onTap={() => session.focus()}
+              inStrip={visible && focused}
+            />
+          </LinkLiveCover>
+        ) : (
+          <LeafOwnerCursor
+            leafId={leafId}
+            onTap={() => session.focus()}
+            inStrip={visible && focused}
+          />
+        )}
       </div>
     );
   }),

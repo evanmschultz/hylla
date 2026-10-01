@@ -480,12 +480,16 @@ function bindSlot(slot: Slot, p: AcquireParams): void {
         console.warn("[hylla] snapshot replay failed:", e);
       }
     }
-    if (p.altScreen) {
+    if (p.altScreen && p.ownsSize) {
       // TUI output is incremental cursor-positioned updates that can't be
       // replayed on top of a stale snapshot; the SIGWINCH kick below makes
       // the TUI redraw from scratch instead.
       p.drainRing(() => {});
     } else {
+      // A leaf that does not own its size cannot kick the program into a
+      // redraw, so what arrived while it had no slot is all it will ever get:
+      // dropped, the screen stays as it was when the slot was taken, for as
+      // long as the program has nothing new to say about each cell.
       p.drainRing((bytes) => slot.term.write(bytes));
     }
     try {
@@ -521,7 +525,7 @@ function bindSlot(slot: Slot, p: AcquireParams): void {
 
   applyCursorBlinkOnSlot(slot, adapter?.isLeafFocused(p.leafId) ?? false);
 
-  if (!fast && p.altScreen && !p.shellExited) {
+  if (!fast && p.altScreen && p.ownsSize && !p.shellExited) {
     adapter?.resolveLeaf(p.leafId)?.kickPty(slot.term.cols, slot.term.rows);
   }
 

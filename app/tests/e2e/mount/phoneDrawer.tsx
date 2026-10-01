@@ -43,6 +43,7 @@ function Drawer() {
           onPick: () => {},
           onNew: () => {},
           desktop: null,
+          shells: { of: () => null, subscribe: () => () => {} },
         }),
       ]}
       ctx={{} as SidebarPanelContext}

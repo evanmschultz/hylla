@@ -7,9 +7,11 @@ import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import {
   heldBy,
   heldByOther,
-  thisDevice,
+  whoHasIt,
 } from "@/modules/sidebar/lib/desktopSession";
 import * as React from "react";
+import { createPortal } from "react-dom";
+import { useTerminalOwnerSlot } from "./lib/keysSlot";
 import {
   DESKTOP_DEVICE,
   DESKTOP_NAME,
@@ -32,14 +34,7 @@ export function refusalText(refusal: unknown): string {
   return `${who === DESKTOP_DEVICE ? DESKTOP_NAME : who} is typing. Try again.`;
 }
 
-/**
- * The holder, never under a name this reader also answers to: the desktop
- * labels connections, not devices, so a phone that reconnected carries the
- * label of the phone reading this.
- */
-export function whoHasIt(device: string): string {
-  return device === thisDevice() ? "Someone else" : device;
-}
+export { whoHasIt };
 
 /**
  * Who has this terminal, drawn over the terminal and nothing else: every other
@@ -51,6 +46,7 @@ export function whoHasIt(device: string): string {
 export function TerminalOwnerCursor({
   pty,
   onTap,
+  inStrip = true,
 }: {
   pty: number | null;
   /**
@@ -59,7 +55,10 @@ export function TerminalOwnerCursor({
    * the blur, which stays up.
    */
   onTap?: () => void;
+  /** This terminal is the one on screen, so the strip's mark is its own. */
+  inStrip?: boolean;
 }): React.ReactElement | null {
+  const strip = useTerminalOwnerSlot();
   const [state, setState] = React.useState<OwnerState>({ held: "nobody" });
   const [refused, setRefused] = React.useState<string | null>(null);
 
@@ -80,16 +79,40 @@ export function TerminalOwnerCursor({
   if (pty === null || state.held === "nobody") return null;
 
   if (state.held === "me") {
+    const dot = (
+      <span
+        aria-hidden="true"
+        className="size-1.5 shrink-0 rounded-full bg-emerald-500"
+      />
+    );
+    // Beside the terminal's name where a strip offers the place: there it
+    // covers nothing. One strip serves every tab, so only the terminal on
+    // screen speaks in it.
+    if (strip) {
+      return inStrip
+        ? createPortal(
+            <span
+              data-testid="terminal-owner-dot"
+              data-held="me"
+              className="pointer-events-none inline-flex shrink-0 items-center gap-1.5 text-muted-foreground"
+            >
+              {dot}
+              {/* Always the word: a dot alone says nothing to a reader who
+                  does not already know what it stands for. A narrow strip
+                  puts it on a line of its own under the name. */}
+              <span>Yours</span>
+            </span>,
+            strip,
+          )
+        : null;
+    }
     return (
       <span
         data-testid="terminal-owner-dot"
         data-held="me"
         className="pointer-events-none absolute right-2 top-2 z-10 inline-flex items-center gap-1.5 rounded-full bg-background/80 px-1.5 py-0.5 text-[0.625rem] text-muted-foreground"
       >
-        <span
-          aria-hidden="true"
-          className="size-1.5 shrink-0 rounded-full bg-emerald-500"
-        />
+        {dot}
         <span>Yours</span>
       </span>
     );
@@ -179,9 +202,11 @@ export function sharedWithAnotherDevice(live: LiveConnection[]): boolean {
 export function LeafOwnerCursor({
   leafId,
   onTap,
+  inStrip,
 }: {
   leafId: number;
   onTap?: () => void;
+  inStrip?: boolean;
 }): React.ReactElement | null {
   const pty = React.useSyncExternalStore(
     React.useCallback((cb) => subscribePtyId(leafId, cb), [leafId]),
@@ -190,5 +215,5 @@ export function LeafOwnerCursor({
   );
   const { live } = usePhoneLink(tauriPhoneLinkClient);
   if (!sharedWithAnotherDevice(live)) return null;
-  return <TerminalOwnerCursor pty={pty} onTap={onTap} />;
+  return <TerminalOwnerCursor pty={pty} onTap={onTap} inStrip={inStrip} />;
 }
