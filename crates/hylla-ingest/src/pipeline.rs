@@ -68,7 +68,7 @@ use crate::parser::{FileFacts, FileParser};
 use crate::plan::{PlanGate, PlanRefusal, plan_kinds};
 use crate::report::{
     ContentSplitReport, EmbeddingReceiptSeed, EmbeddingRuleProvenance, EmbeddingRunReportError,
-    IngestReport, UnservedLanguage,
+    IngestReport, ServerWithoutReadySignal, UnservedLanguage,
 };
 use crate::runner::{
     self, BageBuildError, FileBuildOutput, FileOutcome, RunFileError, run_bage_file,
@@ -1873,6 +1873,20 @@ where
             );
         }
 
+        // A server with no declared ready signal is gated by a probe alone, and
+        // a probe passes on a server that is still loading. Its empty answers
+        // then read as code that calls nothing, so the server is NAMED: the
+        // graph alone cannot show which edges rest on that weaker gate.
+        let servers_without_ready_signal = servers_without_ready_signal(&detected);
+        if !servers_without_ready_signal.is_empty() {
+            tracing::warn!(
+                artifact = %artifact,
+                servers = ?servers_without_ready_signal,
+                "language servers queried with no declared ready signal: edges may be missing \
+                 if one answered while loading"
+            );
+        }
+
         // Build-surface walkers (S4): the main structural walk deliberately
         // routes lockfiles/workflows/Dockerfiles AWAY from itself via
         // `crate::surfaces::classify` (EXCLUSIVE routing) — so these three
@@ -2460,6 +2474,7 @@ where
             blobs_stored,
             reconcile,
             unserved_languages,
+            servers_without_ready_signal,
             implements_gaps,
             declared_body_gaps,
             re_export_gaps,
@@ -2786,6 +2801,20 @@ fn unserved_languages(
     counts
         .into_iter()
         .map(|(language, files)| UnservedLanguage { language, files })
+        .collect()
+}
+
+/// The queried servers whose declaration names no ready signal, in language
+/// order. Read off the DECLARATION, never a list of server names, so a server
+/// declared tomorrow is reported or not by what its own row says.
+fn servers_without_ready_signal(detected: &[DetectedServer]) -> Vec<ServerWithoutReadySignal> {
+    detected
+        .iter()
+        .filter(|d| d.server.ready_signals.is_empty())
+        .map(|d| ServerWithoutReadySignal {
+            language: d.language.clone(),
+            command: d.server.command.clone(),
+        })
         .collect()
 }
 
@@ -5253,12 +5282,9 @@ while True:
     /// loading for `load`, never answering `mute`, and declaring the status
     /// notification it reports the end of its load with.
     fn loading_server(dir: &TempDir, load: std::time::Duration, mute: &str) -> LanguageServers {
-        let script = dir.path().join("loading_server.py");
-        std::fs::write(&script, LOADING_SERVER).expect("write server script");
         let status = "experimental/serverStatus";
-        LanguageServers::new([(
-            "rust".to_owned(),
-            vec![crate::lsp::detect::ServerCandidate {
+        loading_server_declared(dir, load, mute, |candidate| {
+            crate::lsp::detect::ServerCandidate {
                 experimental_capabilities: Some(
                     serde_json::json!({"serverStatusNotification": true}),
                 ),
@@ -5266,18 +5292,97 @@ while True:
                     method: status.to_owned(),
                     when: serde_json::json!({"quiescent": true}),
                 }],
-                ..crate::lsp::detect::ServerCandidate::new(
-                    "python3",
-                    vec![
-                        "-B".to_owned(),
-                        script.to_string_lossy().into_owned(),
-                        load.as_millis().to_string(),
-                        mute.to_owned(),
-                    ],
-                )
-            }],
+                ..candidate
+            }
+        })
+    }
+
+    /// [`LOADING_SERVER`] declared as the rust server with whatever status
+    /// declaration `declare` adds to its bare candidate.
+    fn loading_server_declared(
+        dir: &TempDir,
+        load: std::time::Duration,
+        mute: &str,
+        declare: impl FnOnce(crate::lsp::detect::ServerCandidate) -> crate::lsp::detect::ServerCandidate,
+    ) -> LanguageServers {
+        let script = dir.path().join("loading_server.py");
+        std::fs::write(&script, LOADING_SERVER).expect("write server script");
+        LanguageServers::new([(
+            "rust".to_owned(),
+            vec![declare(crate::lsp::detect::ServerCandidate::new(
+                "python3",
+                vec![
+                    "-B".to_owned(),
+                    script.to_string_lossy().into_owned(),
+                    load.as_millis().to_string(),
+                    mute.to_owned(),
+                ],
+            ))],
         )])
         .with_language_requirements(shipped_requirements())
+    }
+
+    /// The `calls` edges of `artifact` as (caller name, callee name).
+    async fn call_edges(storage: &LibsqlStorage, artifact: &ArtifactRef) -> Vec<(String, String)> {
+        let scope = Scope::Artifact(artifact.clone());
+        let mut names = BTreeMap::new();
+        let mut rows = storage.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        while let Some(node) = rows.next().await {
+            let node = node.expect("node row");
+            names.insert(node.core.id.to_string(), node.core.name.to_string());
+        }
+        let mut calls = Vec::new();
+        let mut rows = storage.edges(hylla_model::EdgeQuery {
+            scope: Some(scope),
+            ..Default::default()
+        });
+        while let Some(edge) = rows.next().await {
+            let edge = edge.expect("edge row");
+            if edge.relation_kind.as_deref() == Some("calls") {
+                calls.push((
+                    names[&edge.from.to_string()].clone(),
+                    names[&edge.to.to_string()].clone(),
+                ));
+            }
+        }
+        calls
+    }
+
+    /// A server declared with NO ready signal is gated by the probe alone, so
+    /// one still loading answers "calls nothing" and the graph is published
+    /// without the edge. The report NAMES that server, so the missing edge is
+    /// never mistaken for code that calls nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_with_no_declared_ready_signal_is_named_in_the_report() {
+        let scripts = TempDir::new().expect("tempdir");
+        let artifact = ArtifactRef::new("github.com/me/unsignalled", "main").unwrap();
+        let (storage, outcome) = ingest_with_loading_server(
+            loading_server_declared(
+                &scripts,
+                std::time::Duration::from_secs(3600),
+                "",
+                |candidate| candidate,
+            ),
+            session_bounds(std::time::Duration::from_secs(30)),
+            &artifact,
+        )
+        .await;
+        let report = outcome.expect("the probe passes on a server that is still loading");
+        assert_eq!(
+            report.servers_without_ready_signal,
+            [crate::report::ServerWithoutReadySignal {
+                language: "rust".to_owned(),
+                command: "python3".to_owned(),
+            }]
+        );
+        assert_eq!(
+            call_edges(&storage, &artifact).await,
+            [],
+            "this server answers empty while loading: the gap the report names"
+        );
     }
 
     /// Ingests [`LOADING_LIB`] with `servers` under `bounds`; the storage is
@@ -5326,34 +5431,14 @@ while True:
             &artifact,
         )
         .await;
-        outcome.expect("ingest with a server that finishes loading");
-
-        let scope = Scope::Artifact(artifact);
-        let mut names = BTreeMap::new();
-        let mut rows = storage.nodes(NodeQuery {
-            scope: Some(scope.clone()),
-            ..Default::default()
-        });
-        while let Some(node) = rows.next().await {
-            let node = node.expect("node row");
-            names.insert(node.core.id.to_string(), node.core.name.to_string());
-        }
-        let mut calls = Vec::new();
-        let mut rows = storage.edges(hylla_model::EdgeQuery {
-            scope: Some(scope),
-            ..Default::default()
-        });
-        while let Some(edge) = rows.next().await {
-            let edge = edge.expect("edge row");
-            if edge.relation_kind.as_deref() == Some("calls") {
-                calls.push((
-                    names[&edge.from.to_string()].clone(),
-                    names[&edge.to.to_string()].clone(),
-                ));
-            }
-        }
+        let report = outcome.expect("ingest with a server that finishes loading");
         assert_eq!(
-            calls,
+            report.servers_without_ready_signal,
+            [],
+            "a server that declares its ready signal is not reported"
+        );
+        assert_eq!(
+            call_edges(&storage, &artifact).await,
             [("caller".to_owned(), "callee".to_owned())],
             "the call pass ran before the server finished loading"
         );

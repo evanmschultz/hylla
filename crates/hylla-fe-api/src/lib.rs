@@ -59,8 +59,9 @@ pub use dto::{
     GraphNode, GraphView, GraphViewQuery, IngestChoices, IngestRequest, IngestSummary,
     IngestTypeDefaultRequest, KanbanAttachment, KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry,
     KanbanFreeCard, KanbanQuestion, KanbanRun, NodeDetail, PromptSetChoice, SearchRequest,
-    UnservedLanguage, VectorMode, VectorRefusal, WorkflowEvent, WorkflowEventPage,
-    WorkflowStartOutcome, WorkflowStartRequest, parse_node_id, passes_decl_level_filter,
+    ServerWithoutReadySignal, UnservedLanguage, VectorMode, VectorRefusal, WorkflowEvent,
+    WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest, parse_node_id,
+    passes_decl_level_filter,
 };
 /// DL-163: the ONE path by which `app/src-tauri` reaches the shared
 /// content-embedding resolver.
