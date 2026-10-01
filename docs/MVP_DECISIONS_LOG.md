@@ -15463,3 +15463,19 @@ how external documentation is fetched per language.
 Broken if: a code block that calls an external or standard-library symbol is summarised without
 that symbol's documentation; an internal dependency contributes its docstring where it has a
 summary; a code summary is stored with no docstring-accuracy score where the block has a docstring.
+
+## DL-422 · A LOST LINK IS SHOWN EVERYWHERE AND HEALS ITSELF; TYPED TEXT IS NEVER LOST (dev-ruled 2026-09-30, board 7a432ca1)
+
+1. When the phone or tablet loses its connection to the desktop, that is shown on whatever screen
+   the user is on, not only on the board screen.
+2. The app tries to reconnect by itself and reconnects the moment the desktop is reachable. A
+   "try again" button is a fallback, never the only way back.
+3. Text typed into a field is kept until the user deletes it or sends it. Leaving the screen,
+   switching apps or losing the link does not discard it.
+4. Wanted, timing open: text typed for the board and for every other communication surface is
+   held on the desktop, as a terminal's input is, so work started on one connected device can be
+   continued and finished on another. Whether surfaces beyond the terminal get this before release
+   is a question to research and answer before release.
+
+Broken if: a link loss is visible on one screen only; the user must press a button to reconnect
+while the desktop is reachable; navigating away from a field loses its unsent text.
