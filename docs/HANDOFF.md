@@ -40,7 +40,7 @@ cargo xtask foundation                  # the founding red list, live
   wins for core logic; mobile→desktop only for MVP, two-way undecided. **He asked to be talked to
   before any of it is built** — a conversation, not a ticket.
 - **How a declared effort reaches a spawned CLI harness.** The HTTP half is being wired; how effort
-  reaches `claude` or `codex` argv is his call, since each takes it differently or not at all. Named
+  reaches `claude` argv is his call; other harnesses are after MVP (DL-417). Named
   in `docs/DEFERRED.md` AF59.
 - **Q6: language servers execute repository code.** A trust binding would narrow DL-250, so it is
   his alone.

@@ -515,7 +515,7 @@ Skill definitions authored as files and loaded through the config cascade, so co
 
 ### DES-151 — RunDir skill seeding
 
-`hylla-harness` places the rendered agent-protocol skill in every Hylla-spawned agent's RunDir at the harness-appropriate discovery path — a per-harness destination matrix, with a discovery test per supported harness proving the harness actually finds it there.
+`hylla-harness` places the rendered agent-protocol skill in every Hylla-spawned agent's RunDir at the harness-appropriate discovery path — a per-harness destination matrix, with a discovery test per supported harness proving the harness actually finds it there. MVP supports Claude Code only; rows for any other harness are after MVP (DL-417).
 *F:* a Hylla-spawned RunDir lacking the seeded skill.
 
 ### DES-152 — Qualified-identifier tokenization and behaviour-carrier ranking
@@ -703,8 +703,8 @@ Research-backed rejections a code reader would misjudge: **wasm is not viable** 
 **INV-203 — No silent substitution.** A value the user declared that the runner cannot honour is a typed hard failure, never a replacement. What the default pins, it pins visibly.
 *F:* any declared value the runner replaces without a typed hard failure. *G:* GATE-OWED `runner_never_substitutes_a_declared_value`.
 
-**INV-204 — Calling an agent is just running a CLI command.** ONE user-written `argv` with Hylla-substituted placeholders (run dir, settings path, MCP config). Hylla parses no shell, injects no flag the user did not write, and hard-fails with the harness's real error. A new harness needs a DEFINITION, never a recompile.
-*F:* a harness requiring a recompile; any flag Hylla injects that the user did not write. *G:* `crates/hylla-settings` harness-profile schema tests.
+**INV-204 — Calling an agent is just running a CLI command.** ONE user-written `argv` with Hylla-substituted placeholders (run dir, settings path, MCP config). Hylla parses no shell, injects no flag the user did not write, and hard-fails with the harness's real error. A new harness needs a DEFINITION, never a recompile — the intent; MVP scope is Claude Code only, and any other harness is after MVP (DL-417).
+*F:* any flag Hylla injects that the user did not write; and, after MVP only, a harness requiring a recompile. *G:* `crates/hylla-settings` harness-profile schema tests.
 
 **INV-205 — A declared env VALUE is REFUSED, never stored.** Key NAMES persist in settings.db; values are supplied at spawn time from the environment. Every write path rejects before serialization, naming only the offending VARIABLES.
 *F:* an env value reaching settings.db or any serializer. *G:* `reject_env_values` (`crates/hylla-settings/src/harness.rs:304`) + the permanent, never-`#[ignore]`d on-disk lock `crates/hylla-settings/tests/secret_on_disk.rs`.
@@ -767,7 +767,7 @@ Promotion of the bage unit-level path to default is gated on a BLIND evaluation,
 
 ### DES-182 — Cross-harness lagom translation
 
-Per-agent settings and instruction TRANSLATION between harnesses (Claude Code ↔ Codex ↔ any grouping), the translations themselves user-definable — lagom's second purpose, orthogonal to authority gating (INV-201) and not satisfied by it.
+Per-agent settings and instruction TRANSLATION between harnesses (Claude Code ↔ Codex ↔ any grouping), the translations themselves user-definable — lagom's second purpose, orthogonal to authority gating (INV-201) and not satisfied by it. AFTER MVP (DL-417): MVP is Claude Code only; users build the translation, and every hardcoded Claude Code conversion is removed with it.
 
 ### DES-183 — Engine resume and replay
 

@@ -1,7 +1,9 @@
 # Harness declarations — what Hylla captures, and where it gets weaker
 
 A harness is an external headless CLI agent Hylla launches: `claude -p`,
-`codex exec`, `omp -p`, or your own. A declaration
+`codex exec`, `omp -p`, or your own. **Claude Code is the only harness MVP
+supports; the `codex_jsonl` and `text` paths below are parsers tested on captured
+streams, unproven end to end, and not support.** A declaration
 ([`HarnessProfile`](../../crates/hylla-harness/src/profile.rs)) describes the
 command, its timeout, its auth, and its **output mode** — which of Hylla's
 stdout parsers normalizes the run into events.
@@ -13,7 +15,8 @@ its own tests today; `hylla workflow` validates a definition and spawns
 nothing. Everything below is what happens *when a caller drives that path* —
 wiring it to a user-facing command is in progress, not done.
 
-**A harness whose stdout format Hylla ships no parser for still runs.** Declare
+**A harness whose stdout format Hylla ships no parser for is designed to still
+run; none is proven end to end.** Declare
 `output_mode = "text"` and the run spawns, is bounded by its timeout, is
 cancelled and reaped the same way, and lands an audit row like any other. You
 do not need a parser to use a harness.
