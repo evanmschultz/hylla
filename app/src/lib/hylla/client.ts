@@ -496,12 +496,6 @@ export interface HyllaClient {
    */
   attachmentRead(attachmentId: string, size: number): Promise<ArrayBuffer>;
   /**
-   * Opens a PDF attachment, by its id alone, in the computer's PDF viewer:
-   * the desktop verifies it is still the PDF attached and opens a copy of it.
-   * Only the desktop app can; elsewhere it raises a {@link HyllaClientError}.
-   */
-  attachmentOpenPdf(attachmentId: string): Promise<void>;
-  /**
    * The largest file, in bytes, a board card may attach or read back, or
    * `null` when none is declared (every attach then refuses).
    */
@@ -1057,19 +1051,6 @@ class HyllaTransportClient implements HyllaClient {
       at += part.byteLength;
     }
     return whole.buffer;
-  }
-
-  async attachmentOpenPdf(attachmentId: string): Promise<void> {
-    const t = this.transport;
-    if (t.kind !== "tauri") {
-      // Only the desktop process can start the computer's PDF viewer.
-      throw new HyllaClientError(
-        "http",
-        "Opening a PDF needs the Hylla desktop app.",
-        { status: 501 },
-      );
-    }
-    await tauriInvoke("hylla_attachment_open_pdf", { attachmentId });
   }
 
   async attachmentLimitsGet(): Promise<number | null> {

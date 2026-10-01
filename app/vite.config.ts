@@ -1,6 +1,7 @@
 import babel from "@rolldown/plugin-babel";
 import tailwindcss from "@tailwindcss/vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
+import { readdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import {
@@ -62,6 +63,83 @@ function mobileIpcRedirect(): Plugin {
   };
 }
 
+const PDFJS_ROOT = path.dirname(require.resolve("pdfjs-dist/package.json"));
+
+/**
+ * The data files pdf.js fetches by NAME while it reads a PDF: character maps,
+ * the standard fonts a PDF may leave out, and the image decoders that run
+ * without WebAssembly. A hashed import cannot serve a name pdf.js builds
+ * itself, so they are served at `/pdfjs/` in dev and written there in a build.
+ * From the app's own origin on purpose: the viewer must work offline and under
+ * a CSP that admits no other source.
+ */
+const PDFJS_DATA: Readonly<Record<string, (file: string) => boolean>> = {
+  // Each folder's licence files ship beside what they cover.
+  cmaps: (file) => file.endsWith(".bcmap") || file.startsWith("LICENSE"),
+  // The Foxit fonts only. pdf.js also carries Liberation Sans, which is
+  // licensed under the GPL: it must never be served or shipped, so a PDF
+  // that leaves Helvetica out is drawn with the device's own font instead.
+  standard_fonts: (file) => file.endsWith(".pfb") || file === "LICENSE_FOXIT",
+  wasm: (file) =>
+    file.endsWith("_nowasm_fallback.js") ||
+    /^LICENSE_(PDFJS_)?(JBIG2|OPENJPEG)$/.test(file),
+};
+
+function pdfjsData(): Plugin {
+  const MIME: Record<string, string> = {
+    ".js": "text/javascript",
+    ".bcmap": "application/octet-stream",
+    ".pfb": "application/octet-stream",
+  };
+  return {
+    name: "hylla:pdfjs-data",
+    configureServer(server) {
+      server.middlewares.use("/pdfjs", (req, res, next) => {
+        const [dir, file, ...rest] = decodeURIComponent(
+          (req.url ?? "").split("?")[0],
+        )
+          .split("/")
+          .filter(Boolean);
+        // One exact name inside one declared folder: nothing else under
+        // node_modules is reachable through this route.
+        if (
+          rest.length > 0 ||
+          !dir ||
+          !file ||
+          !Object.hasOwn(PDFJS_DATA, dir) ||
+          file !== path.basename(file) ||
+          !PDFJS_DATA[dir](file)
+        ) {
+          next();
+          return;
+        }
+        readFile(path.join(PDFJS_ROOT, dir, file)).then(
+          (bytes) => {
+            res.setHeader(
+              "Content-Type",
+              MIME[path.extname(file)] ?? "application/octet-stream",
+            );
+            res.end(bytes);
+          },
+          () => next(),
+        );
+      });
+    },
+    async generateBundle() {
+      for (const [dir, wanted] of Object.entries(PDFJS_DATA)) {
+        for (const file of await readdir(path.join(PDFJS_ROOT, dir))) {
+          if (!wanted(file)) continue;
+          this.emitFile({
+            type: "asset",
+            fileName: `pdfjs/${dir}/${file}`,
+            source: await readFile(path.join(PDFJS_ROOT, dir, file)),
+          });
+        }
+      }
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig(
   async ({ mode }): Promise<UserConfig> => ({
@@ -74,6 +152,7 @@ export default defineConfig(
       }),
       react(),
       tailwindcss(),
+      pdfjsData(),
       ...(mode === "mobile" ? [mobileIpcRedirect()] : []),
       // Module-graph inspector at /__inspect (who-imports-what, per-plugin
       // transforms). Opt-in via `pnpm dev:inspect`, never in a production build.

@@ -1,0 +1,56 @@
+/*
+ * The words of a PDF page, laid over its picture so they can be selected and
+ * read aloud. pdf.js places each run and sizes it from these variables; the
+ * text itself stays invisible because the picture already shows it.
+ */
+.hylla-pdf-text {
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-align: initial;
+  text-size-adjust: none;
+  -webkit-text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+}
+
+.hylla-pdf-text :is(span, br) {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.hylla-pdf-text > :not(.markedContent),
+.hylla-pdf-text .markedContent span:not(.markedContent) {
+  --font-height: 0;
+  --scale-x: 1;
+  --rotate: 0deg;
+
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x))
+    scale(var(--min-font-size-inv));
+}
+
+.hylla-pdf-text .markedContent {
+  display: contents;
+}
+
+.hylla-pdf-text ::selection {
+  color: transparent;
+  background: color-mix(in srgb, Highlight, transparent 50%);
+}
+
+.hylla-pdf-text .endOfContent {
+  display: none;
+}

@@ -245,10 +245,9 @@ impl DataDirs {
         }
     }
 
-    /// Where the desktop writes a verified copy of an attached PDF for the
-    /// system viewer to open: a copy with a `.pdf` name opens in the PDF
-    /// viewer whatever the original was called, and cannot be swapped between
-    /// the check and the open. Hylla-owned scratch, emptied at launch.
+    /// Where a release that opened PDFs in another app copied them. Nothing
+    /// writes here; the desktop removes the folder at launch so no copy of a
+    /// user's file outlives that release.
     pub fn attachment_copies(&self) -> ResolvedPath {
         ResolvedPath {
             path: self.root.path.join("attachment-copies"),

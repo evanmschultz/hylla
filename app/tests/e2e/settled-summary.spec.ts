@@ -179,6 +179,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "corpus-scope.ts": "not-readiness",
   "cors.spec.ts": "not-readiness",
   "fixtures/embedding-declaration.json": "not-readiness",
+  "fixtures/make-twelve-pages.py": "not-readiness",
+  "fixtures/twelve-pages.pdf": "not-readiness",
   "fonts.spec.ts": "not-readiness",
   "graph-canvas.spec.ts": "not-readiness",
   "graph-data.spec.ts": claimant(1),

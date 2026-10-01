@@ -10,15 +10,19 @@ use std::net::SocketAddr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::seed::{SeedRow, seed_set};
+use crate::migrate::{begin_migration_tx, commit_migration_tx};
+use crate::seed::{SeedRow, canonical_hash, record_shipped, seed_record, seed_set};
 use crate::util;
-use crate::{SettingsDb, SettingsError};
+use crate::{SealDriverError, SettingsDb, SettingsError};
 
 /// The `settings` key holding [`PhoneLink`].
 pub const PHONE_LINK_KEY: &str = "phone_link";
 
 const SEED_PHONE_LINK: &str = include_str!("../seed/phone_link.json");
 const SEED_FULL_APP: &str = include_str!("../seed/phone_link_full_app.json");
+/// Every whole-app list an earlier release shipped, so a row still holding one
+/// is known to be the unedited choice although nothing recorded it.
+const SEED_FULL_APP_PREVIOUS: &str = include_str!("../seed/phone_link_full_app_previous.json");
 const SEED_SUGGESTED_PORT: &str = include_str!("../seed/phone_link_suggested_port.json");
 const SEED_TAILSCALE: &str = include_str!("../seed/phone_link_tailscale.json");
 
@@ -299,6 +303,50 @@ pub fn shipped_full_app_commands() -> Result<Vec<String>, SettingsError> {
     Ok(serde_json::from_str(SEED_FULL_APP)?)
 }
 
+/// The `shipped_seed_rows` set and key the whole-app choice is recorded under.
+const FULL_APP_SEED_SET: &str = "phone_link_commands";
+const FULL_APP_SEED_KEY: &str = "full_app";
+
+/// What following the shipped whole-app list did to the stored row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FullAppFollow {
+    /// No row, an unreadable one, or a phone that may start nothing: the
+    /// whole app was never chosen, so there is nothing to follow.
+    NotChosen,
+    /// The row already holds this release's whole-app list.
+    Current,
+    /// The row held an earlier release's whole-app list and now holds this
+    /// one's; `added` names what it gained.
+    Updated { added: Vec<String> },
+    /// The user's own list, kept as it is; `missing` names the shipped
+    /// commands it leaves out.
+    EditedKept { missing: Vec<String> },
+}
+
+/// One hash per SET of commands: the panel compares the whole app as a set,
+/// so order and a repeat must not read as an edit.
+fn commands_hash(commands: &[String]) -> Result<String, SettingsError> {
+    let set: std::collections::BTreeSet<&str> = commands.iter().map(String::as_str).collect();
+    canonical_hash(&serde_json::json!(set))
+}
+
+/// The shipped whole-app commands `commands` leaves out, in shipped order.
+/// Empty for a phone that may start nothing: that is the shipped choice, not
+/// a list with something missing.
+///
+/// # Errors
+/// [`SettingsError::Json`] when the shipped list does not parse.
+pub fn full_app_missing(commands: &[String]) -> Result<Vec<String>, SettingsError> {
+    if commands.is_empty() {
+        return Ok(Vec::new());
+    }
+    let held: HashSet<&str> = commands.iter().map(String::as_str).collect();
+    Ok(shipped_full_app_commands()?
+        .into_iter()
+        .filter(|c| !held.contains(c.as_str()))
+        .collect())
+}
+
 /// The port an address choice is offered with when none is typed yet. Only a
 /// suggestion: never applied unless an address is picked, and editable after.
 ///
@@ -384,7 +432,88 @@ impl SettingsDb {
         link.validate().map_err(PhoneLinkError::Invalid)?;
         let value = serde_json::to_value(link).map_err(SettingsError::from)?;
         self.setting_set(PHONE_LINK_KEY, &value).await?;
+        // Recorded at the save, not only at the next launch: the next launch
+        // may be a newer release, which must still read this row as unedited.
+        let held = commands_hash(&link.commands)?;
+        if held == commands_hash(&shipped_full_app_commands()?)? {
+            let now = util::now_rfc3339()?;
+            let tx = begin_migration_tx(self.conn()).await?;
+            record_shipped(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY, &held, &now).await?;
+            commit_migration_tx(tx).await?;
+        }
         Ok(())
+    }
+
+    /// Moves a row that holds an earlier release's whole-app list to this
+    /// release's, in one transaction, so a command a newer release ships
+    /// reaches a phone that was given the whole app. A list the user wrote is
+    /// kept, and what it leaves out is named.
+    ///
+    /// # Errors
+    /// A malformed shipped seed, timestamp, or driver failures.
+    pub async fn phone_link_follow_full_app(&self) -> Result<FullAppFollow, SettingsError> {
+        let full = shipped_full_app_commands()?;
+        let shipped = commands_hash(&full)?;
+        let previous = serde_json::from_str::<Vec<Vec<String>>>(SEED_FULL_APP_PREVIOUS)?
+            .iter()
+            .map(|list| commands_hash(list))
+            .collect::<Result<Vec<_>, _>>()?;
+        let now = util::now_rfc3339()?;
+        let tx = begin_migration_tx(self.conn()).await?;
+        let stored = {
+            let mut rows = tx
+                .query(
+                    "SELECT value FROM settings WHERE key = ?1",
+                    [PHONE_LINK_KEY],
+                )
+                .await
+                .seal()?;
+            match rows.next().await.seal()? {
+                Some(row) => Some(row.get::<String>(0).seal()?),
+                None => None,
+            }
+        };
+        // A row that does not parse is left to the read path, which names it.
+        let link = stored.and_then(|text| serde_json::from_str::<PhoneLink>(&text).ok());
+        let Some(mut link) = link.filter(|l| !l.commands.is_empty()) else {
+            tx.rollback().await.seal()?;
+            return Ok(FullAppFollow::NotChosen);
+        };
+        let held = commands_hash(&link.commands)?;
+        if held == shipped {
+            record_shipped(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY, &shipped, &now).await?;
+            commit_migration_tx(tx).await?;
+            return Ok(FullAppFollow::Current);
+        }
+        let recorded = seed_record(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY).await?;
+        // A record is what this install last held as the whole app, so it
+        // alone decides. The earlier lists stand in only where no release
+        // recorded one: a list cut down by hand can equal an earlier list.
+        let unedited = match recorded.flatten() {
+            Some(recorded) => recorded == held,
+            None => previous.contains(&held),
+        };
+        if !unedited {
+            tx.rollback().await.seal()?;
+            return Ok(FullAppFollow::EditedKept {
+                missing: full_app_missing(&link.commands)?,
+            });
+        }
+        let added = full_app_missing(&link.commands)?;
+        link.commands = full;
+        tx.execute(
+            "UPDATE settings SET value = ?1, updated_at = ?2 WHERE key = ?3",
+            [
+                libsql::Value::Text(serde_json::to_string(&link)?),
+                libsql::Value::Text(now.clone()),
+                libsql::Value::Text(PHONE_LINK_KEY.to_owned()),
+            ],
+        )
+        .await
+        .seal()?;
+        record_shipped(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY, &shipped, &now).await?;
+        commit_migration_tx(tx).await?;
+        Ok(FullAppFollow::Updated { added })
     }
 }
 
@@ -691,6 +820,146 @@ mod tests {
         assert_eq!(
             db.phone_link().await.expect("read"),
             Some(on("127.0.0.1:4960"))
+        );
+    }
+
+    fn earlier_full_app_lists() -> Vec<Vec<String>> {
+        serde_json::from_str(SEED_FULL_APP_PREVIOUS).expect("the earlier lists parse")
+    }
+
+    /// Every earlier list is a real earlier list: valid, and not this
+    /// release's, or the follow could never move a row off it.
+    #[test]
+    fn every_earlier_whole_app_list_is_valid_and_differs_from_this_one() {
+        let now = commands_hash(&shipped_full_app_commands().expect("list")).expect("hash");
+        let earlier = earlier_full_app_lists();
+        assert!(!earlier.is_empty());
+        for list in earlier {
+            let link = PhoneLink {
+                commands: list.clone(),
+                ..on("127.0.0.1:4960")
+            };
+            assert_eq!(link.validate(), Ok(()));
+            assert_ne!(commands_hash(&list).expect("hash"), now);
+        }
+    }
+
+    /// A phone given the whole app by an earlier release gains what this
+    /// release ships, whatever order the row holds it in, and keeps every
+    /// other field; the next launch finds nothing to do.
+    #[tokio::test]
+    async fn a_row_holding_an_earlier_whole_app_list_gains_the_new_shipped_commands() {
+        for mut earlier in earlier_full_app_lists() {
+            let db = SettingsDb::open_in_memory().await.expect("open");
+            let expected_added = full_app_missing(&earlier).expect("missing");
+            assert!(!expected_added.is_empty());
+            earlier.reverse();
+            let saved = PhoneLink {
+                commands: earlier,
+                ..on("100.64.0.1:4960")
+            };
+            db.phone_link_set(&saved)
+                .await
+                .expect("an earlier release's save");
+
+            let follow = db.phone_link_follow_full_app().await.expect("follow");
+            assert_eq!(
+                follow,
+                FullAppFollow::Updated {
+                    added: expected_added
+                }
+            );
+            assert_eq!(
+                db.phone_link().await.expect("read"),
+                Some(PhoneLink {
+                    commands: shipped_full_app_commands().expect("list"),
+                    ..saved
+                })
+            );
+            assert_eq!(
+                db.phone_link_follow_full_app().await.expect("again"),
+                FullAppFollow::Current
+            );
+        }
+    }
+
+    /// A list the user wrote is kept byte for byte and what it leaves out is
+    /// named; a phone that may start nothing, and a missing row, are not
+    /// touched and miss nothing.
+    #[tokio::test]
+    async fn an_edited_list_is_kept_and_what_it_leaves_out_is_named() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        assert_eq!(
+            db.phone_link_follow_full_app().await.expect("no row"),
+            FullAppFollow::NotChosen
+        );
+        db.seed_default_phone_link().await.expect("seed");
+        assert_eq!(
+            db.phone_link_follow_full_app().await.expect("nothing"),
+            FullAppFollow::NotChosen
+        );
+        assert_eq!(
+            full_app_missing(&[]).expect("missing"),
+            Vec::<String>::new()
+        );
+
+        // The whole app as an earlier release shipped it, less one command
+        // the user took out: an edit, not that release's list.
+        let mut edited = earlier_full_app_lists().pop().expect("an earlier list");
+        edited.retain(|c| c != "fs_delete");
+        let saved = PhoneLink {
+            commands: edited.clone(),
+            ..on("100.64.0.1:4960")
+        };
+        db.phone_link_set(&saved).await.expect("save");
+        let before = raw_row(db.conn()).await;
+        let follow = db.phone_link_follow_full_app().await.expect("follow");
+        let FullAppFollow::EditedKept { missing } = follow else {
+            panic!("an edited list is kept: {follow:?}");
+        };
+        assert!(missing.iter().any(|c| c == "fs_delete"), "{missing:?}");
+        assert_eq!(missing, full_app_missing(&edited).expect("missing"));
+        assert!(missing.len() >= 2, "the newer shipped command is named too");
+        assert_eq!(raw_row(db.conn()).await, before);
+    }
+
+    /// The whole app saved by this release is recorded at the save, so a
+    /// later edit reads as an edit and the unedited row as current.
+    #[tokio::test]
+    async fn saving_the_whole_app_records_it_so_only_a_later_edit_reads_as_one() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let full = shipped_full_app_commands().expect("list");
+        let whole = PhoneLink {
+            commands: full.clone(),
+            ..on("100.64.0.1:4960")
+        };
+        db.phone_link_set(&whole).await.expect("save");
+        let tx = begin_migration_tx(db.conn()).await.expect("tx");
+        assert_eq!(
+            seed_record(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY)
+                .await
+                .expect("record"),
+            Some(Some(commands_hash(&full).expect("hash")))
+        );
+        commit_migration_tx(tx).await.expect("commit");
+        assert_eq!(
+            db.phone_link_follow_full_app().await.expect("follow"),
+            FullAppFollow::Current
+        );
+
+        let mut fewer = full;
+        fewer.retain(|c| c != "hylla_attachment_read");
+        db.phone_link_set(&PhoneLink {
+            commands: fewer,
+            ..whole
+        })
+        .await
+        .expect("edit");
+        assert_eq!(
+            db.phone_link_follow_full_app().await.expect("follow"),
+            FullAppFollow::EditedKept {
+                missing: vec!["hylla_attachment_read".to_owned()]
+            }
         );
     }
 
