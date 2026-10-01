@@ -20,8 +20,13 @@ import {
 const REPEAT_DELAY_MS = 500;
 const REPEAT_EVERY_MS = 100;
 
-/** 44 pt: the smallest target a finger hits reliably. */
-const KEY = "h-11 min-w-11 shrink-0 px-3 font-mono text-sm select-none";
+/**
+ * A key's side, set by the phone's stylesheet (`phoneInputs.css`): 44 pt on
+ * the glass, the smallest target a finger hits reliably, which a zoomed page
+ * reaches in fewer px. A page with no such sheet keeps 44 px.
+ */
+const SIZED = "h-(--key,2.75rem) min-w-(--key,2.75rem)";
+const KEY = `${SIZED} shrink-0 px-2.5 font-mono text-sm select-none`;
 
 type KeyDef = {
   /** What a screen reader says, and what tells two keys apart. */
@@ -146,6 +151,7 @@ function KeyButton({
     <Button
       variant={picked ? "default" : "outline"}
       className={KEY}
+      data-testid={`terminal-key-${def.name}`}
       aria-label={def.name}
       aria-pressed={picking ? picked : undefined}
       onContextMenu={(e) => e.preventDefault()}
@@ -276,15 +282,42 @@ export function TerminalKeySheet({
         // button under the sheet would not raise the keyboard.
         onCloseAutoFocus={(e) => e.preventDefault()}
         data-terminal-keys-sheet
-        className="gap-2.5 rounded-t-xl pt-2 pb-[max(0.5rem,var(--safe-bottom))] pl-[max(0.75rem,var(--safe-left))] pr-[max(0.75rem,var(--safe-right))]"
+        className="gap-2 rounded-t-xl pt-2 pb-[max(0.5rem,var(--safe-bottom))] pl-[max(0.75rem,var(--safe-left))] pr-[max(0.75rem,var(--safe-right))]"
       >
-        <div className="flex shrink-0 items-center justify-between gap-2">
+        {/* The modifiers stay put with Close: what is held is read against
+            every key below it, however far those scroll. Upright they take
+            a line of their own under the title; sideways there is width for
+            one line and no height for two (`phoneInputs.css`). */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
           <SheetTitle>Keys</SheetTitle>
           <SheetClose asChild>
-            <Button variant="outline" className="h-11 min-w-11 px-4">
+            <Button
+              data-keys-close
+              variant="outline"
+              className={`${SIZED} px-4`}
+            >
               Close
             </Button>
           </SheetClose>
+          <div data-keys-hold className="basis-full">
+            <Group title="Hold">
+              {MODS.filter((m) => m.mod !== "cmd" || desktopIsMac).map((m) => (
+                <Button
+                  key={m.mod}
+                  variant={mods[m.mod] ? "default" : "outline"}
+                  className={KEY}
+                  data-testid={`terminal-key-${m.name}`}
+                  aria-label={m.name}
+                  aria-pressed={mods[m.mod]}
+                  onClick={() =>
+                    setMods((now) => ({ ...now, [m.mod]: !now[m.mod] }))
+                  }
+                >
+                  {m.label}
+                </Button>
+              ))}
+            </Group>
+          </div>
         </div>
         <SheetDescription className="sr-only">
           Send a key or a key combination to the terminal.
@@ -292,24 +325,10 @@ export function TerminalKeySheet({
 
         {/* On a zoomed phone the keys outgrow the screen. They scroll here,
             up and down, so Close above and Send below never leave it. */}
-        <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain">
-          <Group title="Hold">
-            {MODS.filter((m) => m.mod !== "cmd" || desktopIsMac).map((m) => (
-              <Button
-                key={m.mod}
-                variant={mods[m.mod] ? "default" : "outline"}
-                className={KEY}
-                aria-label={m.name}
-                aria-pressed={mods[m.mod]}
-                onClick={() =>
-                  setMods((now) => ({ ...now, [m.mod]: !now[m.mod] }))
-                }
-              >
-                {m.label}
-              </Button>
-            ))}
-          </Group>
-
+        <div
+          data-testid="terminal-keys-scroller"
+          className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain"
+        >
           <Group title="Key">
             {KEYS.map((k) => (
               <KeyButton
@@ -350,11 +369,13 @@ export function TerminalKeySheet({
           </Group>
         </div>
 
-        <div className="flex shrink-0 flex-col gap-1.5">
+        <div data-keys-foot className="flex shrink-0 flex-col gap-1">
           <p
             role="status"
             data-testid="chord-preview"
-            className="min-h-5 text-sm"
+            // One line of one height, whatever it says: a taller line, or a
+            // second one, moves every key above it.
+            className="h-5 truncate text-sm leading-5"
           >
             {!holding ? (
               "Tap a key to send it."
@@ -373,13 +394,13 @@ export function TerminalKeySheet({
           <p
             role={holding && blocked ? "alert" : undefined}
             data-tone={holding && blocked ? "error" : undefined}
-            className="min-h-4 text-destructive text-xs"
+            className="h-4 text-destructive text-xs leading-4"
           >
             {holding && blocked ? blocked : null}
           </p>
           <div className="flex flex-wrap gap-1.5">
             <Button
-              className="h-11 min-w-14 flex-1 px-3"
+              className="h-(--key,2.75rem) min-w-14 flex-1 px-3"
               disabled={!canSend}
               onClick={() => {
                 if (action === null || action.kind === "none") return;
@@ -392,7 +413,7 @@ export function TerminalKeySheet({
             </Button>
             <Button
               variant="outline"
-              className="h-11 shrink-0 px-3"
+              className="h-(--key,2.75rem) shrink-0 px-3"
               disabled={!canArm}
               title="Hold these for the next key typed on the keyboard"
               onClick={() => {
@@ -405,7 +426,7 @@ export function TerminalKeySheet({
             </Button>
             <Button
               variant="ghost"
-              className="h-11 shrink-0 px-2"
+              className="h-(--key,2.75rem) min-w-(--key,2.75rem) shrink-0 px-2"
               disabled={!holding}
               onClick={reset}
             >

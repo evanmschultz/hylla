@@ -10,6 +10,8 @@ import {
   thisDevice,
 } from "@/modules/sidebar/lib/desktopSession";
 import * as React from "react";
+import { createPortal } from "react-dom";
+import { useTerminalOwnerSlot } from "./lib/keysSlot";
 import {
   DESKTOP_DEVICE,
   DESKTOP_NAME,
@@ -51,6 +53,7 @@ export function whoHasIt(device: string): string {
 export function TerminalOwnerCursor({
   pty,
   onTap,
+  inStrip = true,
 }: {
   pty: number | null;
   /**
@@ -59,7 +62,10 @@ export function TerminalOwnerCursor({
    * the blur, which stays up.
    */
   onTap?: () => void;
+  /** This terminal is the one on screen, so the strip's mark is its own. */
+  inStrip?: boolean;
 }): React.ReactElement | null {
+  const strip = useTerminalOwnerSlot();
   const [state, setState] = React.useState<OwnerState>({ held: "nobody" });
   const [refused, setRefused] = React.useState<string | null>(null);
 
@@ -80,16 +86,40 @@ export function TerminalOwnerCursor({
   if (pty === null || state.held === "nobody") return null;
 
   if (state.held === "me") {
+    const dot = (
+      <span
+        aria-hidden="true"
+        className="size-1.5 shrink-0 rounded-full bg-emerald-500"
+      />
+    );
+    // Beside the terminal's name where a strip offers the place: there it
+    // covers nothing. One strip serves every tab, so only the terminal on
+    // screen speaks in it.
+    if (strip) {
+      return inStrip
+        ? createPortal(
+            <span
+              data-testid="terminal-owner-dot"
+              data-held="me"
+              className="pointer-events-none inline-flex shrink-0 items-center gap-1.5 text-muted-foreground"
+            >
+              {dot}
+              {/* A strip too narrow for the word keeps the terminal's name
+                  whole and the word for a screen reader: under a big zoom the
+                  two together cut the name to its first letters. */}
+              <span className="@max-[22rem]:sr-only">Yours</span>
+            </span>,
+            strip,
+          )
+        : null;
+    }
     return (
       <span
         data-testid="terminal-owner-dot"
         data-held="me"
         className="pointer-events-none absolute right-2 top-2 z-10 inline-flex items-center gap-1.5 rounded-full bg-background/80 px-1.5 py-0.5 text-[0.625rem] text-muted-foreground"
       >
-        <span
-          aria-hidden="true"
-          className="size-1.5 shrink-0 rounded-full bg-emerald-500"
-        />
+        {dot}
         <span>Yours</span>
       </span>
     );
@@ -179,9 +209,11 @@ export function sharedWithAnotherDevice(live: LiveConnection[]): boolean {
 export function LeafOwnerCursor({
   leafId,
   onTap,
+  inStrip,
 }: {
   leafId: number;
   onTap?: () => void;
+  inStrip?: boolean;
 }): React.ReactElement | null {
   const pty = React.useSyncExternalStore(
     React.useCallback((cb) => subscribePtyId(leafId, cb), [leafId]),
@@ -190,5 +222,5 @@ export function LeafOwnerCursor({
   );
   const { live } = usePhoneLink(tauriPhoneLinkClient);
   if (!sharedWithAnotherDevice(live)) return null;
-  return <TerminalOwnerCursor pty={pty} onTap={onTap} />;
+  return <TerminalOwnerCursor pty={pty} onTap={onTap} inStrip={inStrip} />;
 }

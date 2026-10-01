@@ -4,21 +4,23 @@
 //! table. Every surface that writes it — the desktop app and MCP — goes through
 //! [`SettingsDb::phone_link_set`], so the refusals below hold on every path.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::net::SocketAddr;
 
+use libsql::Transaction;
 use serde::{Deserialize, Serialize};
 
 use crate::seed::{SeedRow, seed_set};
 use crate::util;
-use crate::{SettingsDb, SettingsError};
+use crate::{SealDriverError, SettingsDb, SettingsError};
 
 /// The `settings` key holding [`PhoneLink`].
 pub const PHONE_LINK_KEY: &str = "phone_link";
 
 const SEED_PHONE_LINK: &str = include_str!("../seed/phone_link.json");
 const SEED_FULL_APP: &str = include_str!("../seed/phone_link_full_app.json");
+const SEED_FULL_APP_EARLIER: &str = include_str!("../seed/phone_link_full_app_earlier.json");
 const SEED_SUGGESTED_PORT: &str = include_str!("../seed/phone_link_suggested_port.json");
 const SEED_TAILSCALE: &str = include_str!("../seed/phone_link_tailscale.json");
 
@@ -297,6 +299,80 @@ pub fn shipped_phone_link() -> Result<PhoneLink, SettingsError> {
 /// [`SettingsError::Json`] when the shipped list does not parse.
 pub fn shipped_full_app_commands() -> Result<Vec<String>, SettingsError> {
     Ok(serde_json::from_str(SEED_FULL_APP)?)
+}
+
+/// The full-app lists earlier builds offered: the first, and what each later
+/// one added to the one before.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EarlierFullApp {
+    first: Vec<String>,
+    then: Vec<Vec<String>>,
+}
+
+/// Every full-app list an earlier build offered, oldest first.
+fn earlier_full_app_lists() -> Result<Vec<BTreeSet<String>>, SettingsError> {
+    let seed: EarlierFullApp = serde_json::from_str(SEED_FULL_APP_EARLIER)?;
+    let mut list: BTreeSet<String> = seed.first.into_iter().collect();
+    let mut all = vec![list.clone()];
+    for added in seed.then {
+        list.extend(added);
+        all.push(list.clone());
+    }
+    Ok(all)
+}
+
+/// Moves a link that holds an earlier build's full-app list, unedited, to the
+/// list this build ships. A phone chosen to be the whole app would otherwise
+/// keep refusing every command added since its owner made that choice.
+///
+/// A list that matches no earlier one was edited, and is its owner's: it is
+/// left exactly as it is, as is a row that does not read as a link at all.
+pub(crate) async fn take_shipped_full_app(
+    tx: &Transaction,
+    now: &str,
+) -> Result<(), SettingsError> {
+    let mut rows = tx
+        .query(
+            "SELECT value FROM settings WHERE key = ?1",
+            [PHONE_LINK_KEY],
+        )
+        .await
+        .seal()?;
+    let Some(row) = rows.next().await.seal()? else {
+        return Ok(());
+    };
+    let text: String = row.get(0).seal()?;
+    drop(rows);
+    let Ok(mut link) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Ok(());
+    };
+    let Some(stored) = link.get("commands").and_then(|c| c.as_array()) else {
+        return Ok(());
+    };
+    let names: Option<BTreeSet<String>> = stored
+        .iter()
+        .map(|c| c.as_str().map(str::to_owned))
+        .collect();
+    let earlier = earlier_full_app_lists()?;
+    // A list naming one command twice is not one any build wrote.
+    let unedited =
+        names.is_some_and(|names| names.len() == stored.len() && earlier.contains(&names));
+    if !unedited {
+        return Ok(());
+    }
+    link["commands"] = serde_json::to_value(shipped_full_app_commands()?)?;
+    tx.execute(
+        "UPDATE settings SET value = ?1, updated_at = ?2 WHERE key = ?3",
+        [
+            libsql::Value::Text(serde_json::to_string(&link)?),
+            libsql::Value::Text(now.to_owned()),
+            libsql::Value::Text(PHONE_LINK_KEY.to_owned()),
+        ],
+    )
+    .await
+    .seal()?;
+    Ok(())
 }
 
 /// The port an address choice is offered with when none is typed yet. Only a
@@ -643,6 +719,136 @@ mod tests {
                 "{row}"
             );
         }
+    }
+
+    /// A file stamped just before the full-app step, holding a link whose
+    /// commands are `commands`, as an earlier build saved it.
+    async fn pre_full_app_file(
+        commands: &[String],
+    ) -> (tempfile::TempDir, camino::Utf8PathBuf, PhoneLink) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf-8 path");
+        let saved = PhoneLink {
+            commands: commands.to_vec(),
+            ..on("100.64.0.1:4960")
+        };
+        let db = SettingsDb::open(&path).await.expect("open");
+        db.setting_set(PHONE_LINK_KEY, &serde_json::to_value(&saved).expect("json"))
+            .await
+            .expect("the old row is written");
+        db.conn()
+            .execute_batch(&format!(
+                "PRAGMA user_version = {}",
+                crate::migrate::PHONE_FULL_APP_STEP - 1
+            ))
+            .await
+            .expect("the file predates the step");
+        (dir, path, saved)
+    }
+
+    /// The newest earlier list is the shipped one less what this build added,
+    /// so a link paired on the build before this one is among those moved.
+    #[test]
+    fn the_earlier_full_app_lists_grow_into_the_shipped_one() {
+        let earlier = earlier_full_app_lists().expect("the seed parses");
+        let shipped: BTreeSet<String> = shipped_full_app_commands()
+            .expect("list parses")
+            .into_iter()
+            .collect();
+        let newest = earlier.last().expect("at least one");
+        let added: Vec<&String> = shipped.difference(newest).collect();
+        assert_eq!(
+            (
+                earlier.len(),
+                earlier.iter().all(|list| list.is_subset(&shipped)),
+                earlier.contains(&shipped),
+                added,
+            ),
+            (5, true, false, vec![&"desktop_platform".to_owned()])
+        );
+    }
+
+    /// A phone made the whole app on any earlier build gains what this build
+    /// added, with no re-pairing and nothing else in the row touched.
+    #[tokio::test]
+    async fn an_unedited_earlier_full_app_list_takes_the_shipped_one() {
+        let shipped = shipped_full_app_commands().expect("list parses");
+        for earlier in earlier_full_app_lists().expect("the seed parses") {
+            // Saved in another order: the panel compares the list as a set.
+            let stored: Vec<String> = earlier.into_iter().rev().collect();
+            let (_dir, path, saved) = pre_full_app_file(&stored).await;
+
+            let db = SettingsDb::open(&path).await.expect("reopen migrates");
+
+            assert_eq!(
+                db.phone_link().await.expect("reads cleanly"),
+                Some(PhoneLink {
+                    commands: shipped.clone(),
+                    ..saved
+                }),
+                "{} commands",
+                stored.len()
+            );
+        }
+    }
+
+    /// An edited list is its owner's: one command more, one fewer, none at
+    /// all, or one named twice, and the step leaves the row and its stamp
+    /// exactly as they were.
+    #[tokio::test]
+    async fn an_edited_full_app_list_is_left_exactly_as_it_was() {
+        let newest: Vec<String> = earlier_full_app_lists()
+            .expect("the seed parses")
+            .pop()
+            .expect("at least one")
+            .into_iter()
+            .collect();
+        let mut more = newest.clone();
+        more.push("pty_extra".to_owned());
+        let fewer = newest[1..].to_vec();
+        let mut twice = newest.clone();
+        twice.push(newest[0].clone());
+        for stored in [more, fewer, Vec::new(), vec!["pty_open".to_owned()]] {
+            let (_dir, path, _) = pre_full_app_file(&stored).await;
+            let unmigrated = libsql::Builder::new_local(path.as_std_path())
+                .build()
+                .await
+                .expect("raw open")
+                .connect()
+                .expect("connect");
+            let before = raw_row(&unmigrated).await;
+
+            let db = SettingsDb::open(&path).await.expect("reopen migrates");
+
+            assert_eq!(
+                raw_row(db.conn()).await,
+                before,
+                "{} commands",
+                stored.len()
+            );
+        }
+        // A doubled name never validates, so it is written around the check.
+        let (_dir, path, _) = pre_full_app_file(&newest).await;
+        let unmigrated = libsql::Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("raw open")
+            .connect()
+            .expect("connect");
+        unmigrated
+            .execute(
+                "UPDATE settings SET value = json_set(value, '$.commands', json(?1)) WHERE key = ?2",
+                [
+                    serde_json::to_string(&twice).expect("json"),
+                    PHONE_LINK_KEY.to_owned(),
+                ],
+            )
+            .await
+            .expect("the doubled list is written");
+        let before = raw_row(&unmigrated).await;
+        let db = SettingsDb::open(&path).await.expect("reopen migrates");
+        assert_eq!(raw_row(db.conn()).await, before);
     }
 
     #[test]

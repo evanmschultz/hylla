@@ -53,8 +53,12 @@ export type ChordAction =
   | { kind: "copy" }
   | { kind: "none"; why: string };
 
-/** A terminal is sent bytes; a Mac keeps most Cmd chords for its own menus. */
-const MAC_KEEPS = "The Mac keeps this shortcut. A terminal never gets it.";
+/**
+ * A terminal is sent bytes; a Mac keeps most Cmd chords for its own menus.
+ * One line on a zoomed phone: the keys sheet holds one line for it, and a
+ * second would push every key up from under the finger.
+ */
+const MAC_KEEPS = "The Mac keeps this shortcut.";
 
 const ARROW_KEY = {
   up: "ArrowUp",

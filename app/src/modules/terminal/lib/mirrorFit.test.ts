@@ -19,7 +19,10 @@ const pool = vi.hoisted(() => {
     cols: 80,
     rows: 24,
     options: { fontSize: 14 } as { fontSize: number },
-    buffer: { active: { cursorX: 0, cursorY: 0 } },
+    buffer: {
+      active: { cursorX: 0, cursorY: 0 },
+      onBufferChange: () => ({ dispose: () => {} }),
+    },
     onCursorMove: (fn: () => void) => {
       moved.add(fn);
       return { dispose: () => moved.delete(fn) };
@@ -108,9 +111,9 @@ afterEach(() => {
   pool.term.cols = 80;
   pool.term.rows = 24;
   pool.term.buffer.active.cursorY = 0;
-  pool.term._core._renderService.dimensions.css.cell = {
-    width: 8.4,
-    height: 17.5,
+  // The whole object: a case may have put a cell that follows the font here.
+  pool.term._core._renderService.dimensions.css = {
+    cell: { width: 8.4, height: 17.5 },
   };
   said.screens.length = 0;
   prefs.now = { ...prefs.base };
@@ -293,37 +296,151 @@ describe("useMirrorFit screen", () => {
   });
 
   /**
-   * Turned with the keyboard up, the phone has no resting height for the new
-   * way round yet. The old one is the other orientation's: said with the new
-   * width it asks for a grid far taller than the screen, or far shorter.
+   * A view whose box the test moves, as a turn or a keyboard moves it.
    */
-  it("a rotation with the keyboard up never says the old orientation's height", async () => {
-    const { useMirrorFit } = await import("./mirrorFit");
-    const box = { width: 390, height: 700 };
+  function movable(width: number, height: number) {
+    // A renderer's cell scales with the font it draws at, so a row stays
+    // 16.25 px of screen at the reader's 13 px whatever the grid is drawn at.
+    const dims = pool.term._core._renderService.dimensions;
+    dims.css = {
+      get cell() {
+        const font = pool.term.options.fontSize;
+        return { width: 0.6 * font, height: 1.25 * font };
+      },
+    };
+    const box = { width, height };
     const el = document.createElement("div");
     Object.defineProperty(el, "clientWidth", { get: () => box.width });
     Object.defineProperty(el, "clientHeight", { get: () => box.height });
     document.body.append(el);
-    renderHook(() => useMirrorFit(10, true, { current: el }));
-    await frame();
-    const root = document.documentElement;
-
-    try {
-      root.dataset.keyboard = "open";
-      box.width = 844;
-      box.height = 150;
+    const move = async (to: Partial<typeof box>) => {
+      Object.assign(box, to);
       for (const fn of [...pool.resized]) fn();
       await frame();
       await settled();
+    };
+    return { el, move };
+  }
+
+  /** The window as iOS reports it: the keyboard shortens only the visual part. */
+  function screenOf(width: number, height: number, keyboard: number) {
+    const was = {
+      w: Object.getOwnPropertyDescriptor(window, "innerWidth"),
+      h: Object.getOwnPropertyDescriptor(window, "innerHeight"),
+      vv: Object.getOwnPropertyDescriptor(window, "visualViewport"),
+    };
+    const set = (key: string, value: unknown) =>
+      Object.defineProperty(window, key, { configurable: true, value });
+    set("innerWidth", width);
+    set("innerHeight", height);
+    set("visualViewport", { height: height - keyboard, offsetTop: 0 });
+    return () => {
+      for (const [key, d] of [
+        ["innerWidth", was.w],
+        ["innerHeight", was.h],
+        ["visualViewport", was.vv],
+      ] as const) {
+        if (d) Object.defineProperty(window, key, d);
+        else delete (window as unknown as Record<string, unknown>)[key];
+      }
+    };
+  }
+
+  const lastRows = (leaf: number) =>
+    said.screens.filter(([l]) => l === leaf).pop()?.[2];
+
+  /**
+   * Turned with the keyboard up, the phone has no resting height for the new
+   * way round yet. The old one is the other orientation's, and the strip the
+   * keyboard leaves is not the screen: measured on a phone, that strip was
+   * said as five rows, and a prompt box does not fit in five. The screen is
+   * the strip and what the keyboard covers.
+   */
+  it("a rotation with the keyboard up says the screen, not the strip the keyboard leaves", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    const { el, move } = movable(390, 700);
+    renderHook(() => useMirrorFit(10, true, { current: el }));
+    await frame();
+    const root = document.documentElement;
+    // Sideways: 390 px tall, 240 of them under the keyboard.
+    const restore = screenOf(844, 390, 240);
+
+    try {
+      root.dataset.keyboard = "open";
+      await move({ width: 844, height: 114 });
+    } finally {
+      delete root.dataset.keyboard;
+      restore();
+    }
+
+    // 114 px is seven rows and the old 700 forty-three; 114 + 240 is these.
+    expect(lastRows(10)).toBe(21);
+    expect(distinct(10)).toHaveLength(2);
+  });
+
+  /**
+   * Turned back with the keyboard still up, the height this way round was
+   * measured before the first turn, so nothing is guessed and the desktop is
+   * told the screen it was told then.
+   */
+  it("a turn back with the keyboard up says the height measured that way round", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    const { el, move } = movable(390, 700);
+    renderHook(() => useMirrorFit(17, true, { current: el }));
+    await frame();
+    const upright = lastRows(17);
+    const root = document.documentElement;
+
+    try {
+      await move({ width: 844, height: 300 });
+      root.dataset.keyboard = "open";
+      await move({ width: 844, height: 114 });
+      await move({ width: 390, height: 380 });
     } finally {
       delete root.dataset.keyboard;
     }
 
-    const [, , rows] = said.screens[said.screens.length - 1];
-    // 150 px holds about nine rows; the old 700 would have said over forty.
-    expect(rows).toBeGreaterThan(0);
-    expect(rows).toBeLessThan(12);
-    expect(distinct(10)).toHaveLength(2);
+    expect(lastRows(17)).toBe(upright);
+    expect(distinct(17)).toHaveLength(2);
+  });
+
+  /**
+   * A full-screen program anchors its prompt to the last row and its newest
+   * output to the first. Drawn for the rows the keyboard covers too, the rows
+   * left on screen were the empty ones between: early in a session the reply
+   * just written was out of view. It is drawn for the rows that show, and for
+   * the whole screen again once the keyboard goes.
+   */
+  it("a full-screen program is drawn for the rows the keyboard leaves", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    const { el, move } = movable(390, 700);
+    renderHook(() => useMirrorFit(18, true, { current: el }));
+    await frame();
+    const whole = lastRows(18);
+    const active = pool.term.buffer.active as { type?: string };
+    const root = document.documentElement;
+
+    try {
+      active.type = "alternate";
+      root.dataset.keyboard = "open";
+      await move({ height: 380 });
+      // 380 px at 16.25 px a row.
+      expect(lastRows(18)).toBe(23);
+
+      // The keys sheet stands in for the keyboard and is taller than it.
+      delete root.dataset.keyboard;
+      root.dataset.terminalKeys = "open";
+      await move({ height: 200 });
+      expect(lastRows(18)).toBe(23);
+
+      delete root.dataset.terminalKeys;
+      await move({ height: 700 });
+      expect(lastRows(18)).toBe(whole);
+    } finally {
+      delete active.type;
+      delete root.dataset.keyboard;
+      delete root.dataset.terminalKeys;
+    }
   });
 
   /**

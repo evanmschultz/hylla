@@ -146,6 +146,7 @@ export const TerminalPane = memo(
             <LeafOwnerCursor
               leafId={leafId}
               onTap={() => focusLeafInput(leafId)}
+              inStrip={visible && focused}
             />
             <BlockWatermark
               leafId={leafId}
@@ -191,6 +192,7 @@ export const TerminalPane = memo(
           <TerminalOwnerCursor
             pty={remote.sessionId}
             onTap={() => session.focus()}
+            inStrip={visible}
           />
         </div>
       );
@@ -203,7 +205,11 @@ export const TerminalPane = memo(
           className="h-full w-full"
           style={touch ? { touchAction: "none" } : undefined}
         />
-        <LeafOwnerCursor leafId={leafId} onTap={() => session.focus()} />
+        <LeafOwnerCursor
+          leafId={leafId}
+          onTap={() => session.focus()}
+          inStrip={visible && focused}
+        />
       </div>
     );
   }),

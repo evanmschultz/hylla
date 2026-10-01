@@ -37,9 +37,11 @@ export function NerdFontNotice() {
     <div
       role="status"
       aria-label="Prompt icons"
+      data-nerd-notice
       // Out of the way while the keyboard or the keys sheet holds half the
-      // screen: what is left is for the line being typed, and the notice
-      // waits, undismissed, for the full screen to come back.
+      // screen, and on a phone held sideways (`phoneInputs.css`): what is left
+      // is for the line being typed, and the notice waits, undismissed, for
+      // the full screen to come back.
       className="flex items-center gap-2 border-t bg-muted/40 px-2 py-1 text-xs text-muted-foreground [[data-keyboard=open]_&]:hidden [[data-terminal-keys=open]_&]:hidden"
     >
       <span className="min-w-0 flex-1">

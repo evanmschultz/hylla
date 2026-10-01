@@ -1,3 +1,4 @@
+import { onLinkStatus } from "@/lib/remote/linkStatus";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 
@@ -33,11 +34,20 @@ export function useDesktopPlatform(): string | null {
   const [os, setOs] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    void desktopPlatform().then((answer) => {
-      if (live) setOs(answer);
+    const ask = () =>
+      void desktopPlatform().then((answer) => {
+        if (live && answer !== null) setOs(answer);
+      });
+    ask();
+    // A desktop that did not answer may be one that was since updated or had
+    // its command list changed: each new link is a new chance to hear it,
+    // with the terminal still on screen.
+    const off = onLinkStatus((status) => {
+      if (status === "live") ask();
     });
     return () => {
       live = false;
+      off();
     };
   }, []);
   return os;

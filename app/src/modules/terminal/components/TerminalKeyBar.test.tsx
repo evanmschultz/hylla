@@ -667,6 +667,33 @@ describe("TerminalKeyBar", () => {
     }
   });
 
+  /**
+   * A desktop paired before it could say what it is refuses the question.
+   * Updated, it answers, and the phone asks again on the link that comes back
+   * rather than waiting for the terminal to be closed and opened.
+   */
+  it("offers Cmd once an updated desktop answers on a new link", async () => {
+    const { setLinkStatus } = await import("@/lib/remote/linkStatus");
+    const { forgetDesktopPlatform } = await import("../lib/desktopPlatform");
+    forgetDesktopPlatform();
+    desktopOs = null;
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    await act(async () => {});
+    expect(within(sheet()).queryByRole("button", { name: "Command" })).toBe(
+      null,
+    );
+
+    desktopOs = "macos";
+    await act(async () => {
+      setLinkStatus("lost");
+      setLinkStatus("live");
+    });
+
+    await waitFor(() => expect(inSheet("Command")).toBeTruthy());
+  });
+
   it("says why a Cmd chord cannot be sent, and sends the ones a terminal gets", async () => {
     desktopOs = "macos";
     const leafId = await liveLeaf();
@@ -678,10 +705,10 @@ describe("TerminalKeyBar", () => {
     expect((inSheet("Send") as HTMLButtonElement).disabled).toBe(true);
     expect(within(sheet()).getByRole("alert").textContent).toMatch(/Mac keeps/);
 
-    // Cmd+Left at a shell prompt is the line's start, as on the Mac itself.
+    // Cmd+Left is the line's start, sent as the Mac's own terminal sends it.
     fireEvent.click(inSheet("Left"));
     fireEvent.click(inSheet("Send"));
-    expect(writes).toEqual(["\x01"]);
+    expect(writes).toEqual(["\x1bOH"]);
   });
 
   it("holds Ctrl for the next key typed on the soft keyboard", async () => {

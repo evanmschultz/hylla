@@ -108,6 +108,66 @@ describe("the terminal ownership cursor", () => {
   });
 
   /**
+   * Over the terminal the mark sat on the first line of its output. Where the
+   * strip under the terminal offers a place beside the terminal's name, the
+   * mark is drawn there and nothing is drawn over the terminal.
+   */
+  it("says so in the strip beside the terminal's name, not over the terminal", async () => {
+    const { setTerminalOwnerSlot } = await import("./lib/keysSlot");
+    const strip = document.createElement("div");
+    document.body.append(strip);
+    setTerminalOwnerSlot(strip);
+    try {
+      const mod = await import("./TerminalOwnerCursor");
+      const { container } = render(
+        <mod.TerminalOwnerCursor pty={PTY} onTap={() => {}} />,
+      );
+      emit({ payload: word(0, "this Mac") });
+
+      const dot = await screen.findByTestId("terminal-owner-dot");
+      expect([
+        dot.textContent,
+        dot.parentElement === strip,
+        container.contains(dot),
+        dot.className.includes("absolute"),
+        dot.className.includes("pointer-events-none"),
+      ]).toEqual(["Yours", true, false, false, true]);
+    } finally {
+      setTerminalOwnerSlot(null);
+      strip.remove();
+    }
+  });
+
+  /**
+   * One strip serves every tab. A terminal that is not the one on screen
+   * holding control too would put a second mark in it, about a terminal the
+   * reader is not looking at.
+   */
+  it("a terminal that is not on screen puts nothing in the strip", async () => {
+    const { setTerminalOwnerSlot } = await import("./lib/keysSlot");
+    const strip = document.createElement("div");
+    document.body.append(strip);
+    setTerminalOwnerSlot(strip);
+    try {
+      const mod = await import("./TerminalOwnerCursor");
+      render(
+        <>
+          <mod.TerminalOwnerCursor pty={PTY} inStrip={false} />
+          <mod.TerminalOwnerCursor pty={PTY} />
+        </>,
+      );
+      emit({ payload: word(0, "this Mac") });
+
+      await screen.findByTestId("terminal-owner-dot");
+      expect(screen.getAllByTestId("terminal-owner-dot")).toHaveLength(1);
+      expect(strip.children).toHaveLength(1);
+    } finally {
+      setTerminalOwnerSlot(null);
+      strip.remove();
+    }
+  });
+
+  /**
    * THE BLUR MUST NOT TRAP THE KEYBOARD. Typing in the terminal underneath is
    * how control comes back, so focus stays there: the blur is never a tab stop
    * and a press on it never moves focus onto it.

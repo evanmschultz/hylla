@@ -320,11 +320,17 @@ export function freshTerminalTab(
   };
 }
 
+/**
+ * `restored` is every tab already brought back for other spaces. One desktop
+ * shell is one terminal whichever space it was saved in: opening it looks
+ * across all of them, so restoring it must too.
+ */
 export function hydrateTabs(
   serialized: SerializedTab[],
   spaceId: string,
   allocId: () => number,
   reattach?: ReattachDesktopSession,
+  restored: readonly Tab[] = [],
 ): Tab[] {
   if (!Array.isArray(serialized)) return [];
   const out: Tab[] = [];
@@ -337,7 +343,8 @@ export function hydrateTabs(
       if (
         tab.kind === "terminal" &&
         tab.remote !== undefined &&
-        tabMirroring(out, tab.remote) !== null
+        (tabMirroring(out, tab.remote) !== null ||
+          tabMirroring(restored, tab.remote) !== null)
       ) {
         continue;
       }

@@ -72,7 +72,10 @@ export function PhoneHeader({
   return (
     // Wraps rather than squeezes: under a big zoom the buttons drop to a row
     // of their own, so the name of the open tab keeps room to be read whole.
-    <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-end gap-0.5 border-b border-border/60 bg-card px-0.5 select-none">
+    <div
+      data-phone-header
+      className="flex min-h-11 shrink-0 flex-wrap items-center justify-end gap-0.5 border-b border-border/60 bg-card px-0.5 select-none"
+    >
       <TabSheet
         tabs={tabs}
         activeId={activeId}

@@ -84,6 +84,12 @@ body {
 [data-slot="sheet-content"][data-side="bottom"][data-terminal-keys-sheet] {
   max-height: calc(var(--vv-height, 100dvh) - var(--safe-top, 0px) - 9rem);
   overflow-y: hidden;
+  /*
+   * A key is 44 pt on the glass. A zoomed page's px are larger than a point,
+   * so it takes fewer of them, never fewer than its label needs. Held at
+   * 44 px, a 155% phone showed the modifiers and one row of keys.
+   */
+  --key: max(2rem, calc(2.75rem / var(--app-zoom, 1)));
 }
 
 /*
@@ -215,4 +221,66 @@ html[data-keyboard="open"] [data-card-tight] [data-card-head-extra] {
     grid-row: 1;
   }
 }
+}
+
+/*
+ * Sideways, a phone's screen is about twenty terminal rows tall before
+ * anything else is drawn. The notice about prompt icons waits for the phone
+ * to be turned back. With the keyboard up the header goes too: it costs two
+ * of the handful of rows the keyboard leaves, and a full-screen program's
+ * prompt does not fit in what remains. Putting the keyboard away brings it
+ * back. A header being typed into, as its search is, stays.
+ */
+@media (orientation: landscape) and (max-height: 500px) {
+  [data-nerd-notice] {
+    display: none;
+  }
+
+  html[data-keyboard="open"] [data-phone-header]:not(:focus-within) {
+    display: none;
+  }
+
+  /*
+   * The tab bar as an iPhone draws its own sideways: each word beside its
+   * icon, one line tall. Still 44 pt on the glass, which a zoomed page reaches
+   * in fewer px.
+   */
+  [data-testid="phone-tab-bar"] > button {
+    flex-direction: row;
+    gap: 0.375rem;
+    min-height: max(2rem, calc(2.75rem / var(--app-zoom, 1)));
+    max-width: 12rem;
+  }
+
+  /*
+   * The keys sheet has width to spare here and no height: the modifiers sit
+   * on the title's line, and what is being sent beside the buttons that send
+   * it, so two rows of keys show between them.
+   */
+  [data-terminal-keys-sheet] [data-keys-hold] {
+    flex: 1 1 0;
+    order: 1;
+  }
+
+  [data-terminal-keys-sheet] [data-keys-hold] > section {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  [data-terminal-keys-sheet] [data-keys-close] {
+    order: 2;
+  }
+
+  [data-terminal-keys-sheet] [data-keys-foot] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 0.75rem;
+    align-items: center;
+  }
+
+  [data-terminal-keys-sheet] [data-keys-foot] > :last-child {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
 }

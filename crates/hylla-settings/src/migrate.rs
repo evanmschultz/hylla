@@ -73,7 +73,9 @@
 //! `.split_max_chars`, the break points a type declares, then
 //! [`RETIRED_LANGUAGES_STEP`] removes the shipped C, C++, C#, Java and Ruby
 //! declarations,
-//! which the shipped language set no longer holds). Each
+//! which the shipped language set no longer holds, then
+//! [`PHONE_FULL_APP_STEP`] moves a `phone_link` row holding an earlier
+//! build's full-app command list, unedited, to the shipped one). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -88,7 +90,12 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = RETIRED_LANGUAGES_STEP;
+pub const SCHEMA_VERSION: i64 = PHONE_FULL_APP_STEP;
+
+/// The version the step moving an unedited full-app `phone_link` list to the
+/// shipped one stamps. ONE constant, so its place in the sequence moves in one
+/// place.
+pub(crate) const PHONE_FULL_APP_STEP: i64 = RETIRED_LANGUAGES_STEP + 1;
 
 /// The version the step removing the shipped C, C++, C#, Java and Ruby
 /// declarations stamps. ONE constant, so its place in the sequence moves in one place.
@@ -2305,6 +2312,14 @@ async fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), S
                 if table_exists(tx, table).await? {
                     tx.execute_batch(ddl).await.seal()?;
                 }
+            }
+        }
+        from if from == PHONE_FULL_APP_STEP - 1 => {
+            // TABLE guard as on the `15` arm: a file without `settings` has no
+            // link to move. Idempotent: a list already moved matches no
+            // earlier one.
+            if table_exists(tx, "settings").await? {
+                crate::phone_link::take_shipped_full_app(tx, &util::now_rfc3339()?).await?;
             }
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
@@ -6053,9 +6068,10 @@ mod tests {
                 NEEDS_HUMAN_STEP,
                 TYPE_SPLIT_STEP,
                 RETIRED_LANGUAGES_STEP,
+                PHONE_FULL_APP_STEP,
                 SCHEMA_VERSION,
             ],
-            [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 45],
+            [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 46],
             "a shipped step number never moves; a new step appends"
         );
     }

@@ -1,6 +1,8 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
+import { expectInsideScroller, expectNoOverlap, expectSteady } from "./steady";
+import { installTauriStub } from "./tauri-stub";
 
 /**
  * THE TERMINAL'S KEYS SHEET in a real browser: it opens, a combination is
@@ -25,13 +27,27 @@ function oneProjectPerEngine(info: TestInfo): void {
   );
 }
 
-async function mount(page: Page, zoom: number): Promise<void> {
+async function phonePage(page: Page, zoom: number): Promise<void> {
   // The phone lays its page out 1/zoom as wide and scales it up.
   await page.setViewportSize({
     width: Math.round(PHONE.width / zoom),
     height: Math.round(PHONE.height / zoom),
   });
   await page.goto("/kanban.html", { waitUntil: "load" });
+  // What the phone writes once its webview has taken the zoom (`useZoom.ts`):
+  // sizes kept at 44 pt on the glass are read from it.
+  // And the screen it keeps clear of: the status bar and the home bar take
+  // 62 and 34 points of an iPhone 17 Pro, more of a zoomed page's px.
+  await page.evaluate((z) => {
+    const root = document.documentElement.style;
+    root.setProperty("--app-zoom", String(z));
+    root.setProperty("--safe-top", `${62 / z}px`);
+    root.setProperty("--safe-bottom", `${34 / z}px`);
+  }, zoom);
+}
+
+async function mount(page: Page, zoom: number): Promise<void> {
+  await phonePage(page, zoom);
   await page.addScriptTag({
     type: "module",
     content:
@@ -45,7 +61,35 @@ async function mount(page: Page, zoom: number): Promise<void> {
 
 const sent = (page: Page) => page.evaluate(() => window.__terminalKeys);
 
-for (const zoom of [1, 1.5]) {
+/** The keys a terminal is driven with: reachable without scrolling the sheet. */
+const COMMON = [
+  "Escape",
+  "Tab",
+  "Left",
+  "Down",
+  "Up",
+  "Right",
+  "Enter",
+  "Backspace",
+  "Space",
+  "C",
+];
+const key = (name: string) => `terminal-key-${name}`;
+
+/** The fill a person sees, once any colour change has finished. */
+async function settledFill(page: Page, testId: string): Promise<string> {
+  const el = page.getByTestId(testId);
+  await expect
+    .poll(() =>
+      el.evaluate((node) =>
+        node.getAnimations().every((a) => a.playState === "finished"),
+      ),
+    )
+    .toBe(true);
+  return el.evaluate((node) => getComputedStyle(node).backgroundColor);
+}
+
+for (const zoom of [1, 1.5, 1.55]) {
   test.describe(`the terminal's keys sheet at ${zoom * 100}%`, () => {
     // WebKit alone spends most of the 30 s default mounting under a loaded
     // host; the steps themselves are short.
@@ -92,15 +136,52 @@ for (const zoom of [1, 1.5]) {
         );
       }
 
+      // An iPhone 17 Pro at its largest text: every common key shows without
+      // scrolling the sheet, which showed one row of them before.
+      for (const name of COMMON) {
+        await expectInsideScroller(page, key(name), "terminal-keys-scroller");
+      }
+
+      // The sheet is anchored at the bottom, so a line appearing in it moves
+      // every key above from under the finger. Holding a modifier, picking a
+      // key and being told a combination cannot be sent move none of them.
+      const watched = ["Control", "Command", "Escape", "C", "D"].map(key);
+      // One pixel, and no more: every button sinks a pixel while it is
+      // pressed (`button.tsx`), and a run caught the pressed key 0.03 px into
+      // that. A key carried off by a new line moves twelve.
+      const PRESS = 1;
+      await expectSteady(
+        page,
+        watched,
+        async () => {
+          await page.getByTestId(key("Command")).click();
+          await page.getByTestId(key("D")).click();
+          await expect(sheet.getByRole("alert")).toContainText("Mac keeps");
+          await sheet.getByRole("button", { name: "Clear" }).click();
+          await expect(sheet.getByRole("alert")).toHaveCount(0);
+        },
+        PRESS,
+      );
+
       const send = sheet.getByRole("button", { name: "Send", exact: true });
       await expect(send).toBeDisabled();
       await sheet.getByRole("button", { name: "Control" }).click();
       const c = sheet.getByRole("button", { name: "C", exact: true });
-      await c.scrollIntoViewIfNeeded();
       await c.click();
       await expect(sheet.getByTestId("chord-preview")).toHaveText("Ctrl + C");
       // Picked, not sent: the combination is read first.
       expect(await sent(page)).toEqual([]);
+
+      // A finger lifts; a mouse left over the key keeps it in its hover
+      // colour, which is not what the phone shows. Seen as a person sees it:
+      // the picked key filled like the held modifier, the others not.
+      await page.mouse.move(0, 0);
+      const [picked, held, other] = [
+        await settledFill(page, key("C")),
+        await settledFill(page, key("Control")),
+        await settledFill(page, key("D")),
+      ];
+      expect([picked === held, picked === other]).toEqual([true, false]);
 
       await page.screenshot({
         path: info.outputPath(`terminal-keys-${zoom}-${info.project.name}.png`),
@@ -118,6 +199,41 @@ for (const zoom of [1, 1.5]) {
       expect(await sent(page)).toHaveLength(1);
 
       expect(errors, errors.join("\n")).toHaveLength(0);
+    });
+
+    /**
+     * The mark that says this device holds the terminal sat over the
+     * terminal's top right corner, on the first line of its output. It is in
+     * the strip under the terminal, beside the terminal's name, and covers no
+     * part of the terminal at all.
+     */
+    test("the mark for who holds the terminal covers none of its text", async ({
+      page,
+    }, info) => {
+      oneProjectPerEngine(info);
+      await installTauriStub(page);
+      await phonePage(page, zoom);
+      await page.addScriptTag({
+        type: "module",
+        content:
+          'import { mountTerminalOwner } from "/tests/e2e/mount/terminalOwner.tsx"; mountTerminalOwner();',
+      });
+      const mark = page.getByTestId("terminal-owner-dot");
+      await expect(mark).toBeVisible({ timeout: 30_000 });
+      await page.evaluate(() => document.fonts.ready);
+
+      await expectNoOverlap(page, "terminal-owner-dot", "owner-terminal-text");
+      await expectInsideScroller(page, "terminal-owner-dot", "owner-strip");
+      // The word is the mark's name, read out whether or not there is room
+      // to draw it beside the terminal's name.
+      await expect(mark).toHaveText("Yours");
+      await expect(page.getByTestId("owner-strip")).toContainText("desktop 6");
+
+      await page.screenshot({
+        path: info.outputPath(
+          `terminal-owner-${zoom}-${info.project.name}.png`,
+        ),
+      });
     });
   });
 }

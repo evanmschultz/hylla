@@ -50,6 +50,13 @@ export function restingLayoutHeight(): number {
   return resting.height;
 }
 
+/** How much of the screen's height the keyboard covers now, in CSS px. */
+export function keyboardInset(): number {
+  const vv = window.visualViewport;
+  if (!vv) return 0;
+  return Math.max(0, restingLayoutHeight() - vv.height - vv.offsetTop);
+}
+
 /**
  * True once `trackVisualViewport` owns the document root: the shell then ends
  * at the keyboard's top edge, so nothing inside it needs to float onto it.

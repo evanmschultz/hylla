@@ -21,6 +21,7 @@ import {
   freshTerminalTab,
   hydrateTabs,
   type ReattachDesktopSession,
+  type SerializedTab,
 } from "./serialize";
 import { loadAll, type SpaceMeta, saveActiveId, saveSpacesList } from "./store";
 import { useSpaces } from "./useSpaces";
@@ -63,6 +64,33 @@ function recoveredTabs(
     });
   }
   return out;
+}
+
+/**
+ * Every space's saved tabs. A desktop shell saved in two spaces comes back
+ * once: in the space being opened if it is there, since that is the copy the
+ * reader left on screen, else in the first space that holds it.
+ */
+export function hydrateSpaces(
+  spaces: readonly SpaceMeta[],
+  states: ReadonlyMap<string, { tabs: SerializedTab[] }>,
+  activeId: string | null,
+  allocId: () => number,
+  reattach?: ReattachDesktopSession,
+): Tab[] {
+  const bySpace = new Map<string, Tab[]>();
+  const kept: Tab[] = [];
+  const first = spaces.filter((s) => s.id === activeId);
+  const rest = spaces.filter((s) => s.id !== activeId);
+  for (const space of [...first, ...rest]) {
+    const st = states.get(space.id);
+    if (!st) continue;
+    const tabs = hydrateTabs(st.tabs, space.id, allocId, reattach, kept);
+    bySpace.set(space.id, tabs);
+    kept.push(...tabs);
+  }
+  // Back in the spaces' own order, which is the order they are listed in.
+  return spaces.flatMap((space) => bySpace.get(space.id) ?? []);
 }
 
 function uniqueCwds(tabs: Tab[]): string[] {
@@ -125,14 +153,13 @@ export function useSpacesBoot({
           return;
         }
 
-        const hydrated: Tab[] = [];
-        for (const space of spaces) {
-          const st = states.get(space.id);
-          if (!st) continue;
-          hydrated.push(
-            ...hydrateTabs(st.tabs, space.id, allocId, reattachDesktopSession),
-          );
-        }
+        const hydrated = hydrateSpaces(
+          spaces,
+          states,
+          activeId,
+          allocId,
+          reattachDesktopSession,
+        );
         const {
           tabs: restored,
           claims,

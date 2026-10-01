@@ -69,19 +69,22 @@ describe("chordAction", () => {
    * into bytes or a clipboard act, and the phone sends exactly those.
    */
   it("Cmd sends what the Mac's own terminal sends, and nothing else", () => {
-    // At a shell prompt: readline's line start, line end and kill-line.
-    expect(sent(mods("cmd"), "left", SHELL)).toBe("\x01");
-    expect(sent(mods("cmd"), "right", SHELL)).toBe("\x05");
-    expect(sent(mods("cmd"), "backspace", SHELL)).toBe("\x15");
-    // In a full-screen program: xterm's own Meta-arrow report.
-    expect(sent(mods("cmd"), "left")).toBe("\x1b[1;9D");
+    // Line start, line end and clear-the-line, as the desktop's keymap sends
+    // them (`keymap.ts`): Home, End, and End then Ctrl+U.
+    expect(sent(mods("cmd"), "left", SHELL)).toBe("\x1bOH");
+    expect(sent(mods("cmd"), "right", SHELL)).toBe("\x1bOF");
+    expect(sent(mods("cmd"), "backspace", SHELL)).toBe("\x1bOF\x15");
+    // A Cmd chord has no encoding a program could read, so a full-screen
+    // program is sent the same; an arrow Cmd means nothing on keeps xterm's
+    // own Meta report.
+    expect(sent(mods("cmd"), "left")).toBe("\x1bOH");
     expect(sent(mods("cmd"), "up")).toBe("\x1b[1;9A");
     expect(sent(mods("cmd"), "v")).toBe("paste");
     expect(sent(mods("cmd"), "c")).toBe("copy");
     for (const key of ["d", "w", "k", "tab", "enter", "esc", "space"]) {
       expect(chordAction(mods("cmd"), key, TUI)).toEqual({
         kind: "none",
-        why: "The Mac keeps this shortcut. A terminal never gets it.",
+        why: "The Mac keeps this shortcut.",
       });
     }
   });

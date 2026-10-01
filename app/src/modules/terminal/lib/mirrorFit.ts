@@ -11,6 +11,7 @@ import {
   screenGrid,
   steadyFontSize,
 } from "@/mobile/gridFit";
+import { keyboardInset } from "@/mobile/viewport";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
   terminalBaseFontSize,
@@ -145,9 +146,9 @@ export function useMirrorFit(
   const pinchRef = useRef(1);
   // The keyboard takes HEIGHT only, so the font is sized off the height the
   // view has with the keyboard shut; otherwise typing would reflow the text.
-  // Kept with the width it was measured at: a height from before a rotation
-  // is another screen's.
-  const restRef = useRef({ width: 0, height: 0 });
+  // Kept per width: a height from before a rotation is another screen's, and
+  // turning back finds the one measured there.
+  const restRef = useRef(new Map<number, number>());
 
   useEffect(() => {
     if (!active) return;
@@ -187,13 +188,36 @@ export function useMirrorFit(
     const keyboardOpen = () =>
       document.documentElement.dataset.keyboard === "open" || keysSheetOpen();
 
+    /**
+     * The height the desktop is told this screen has, or null to leave what it
+     * was last told. Nothing covering the view: the view. Under the keyboard, a
+     * full-screen program is drawn for the rows that show: it anchors its
+     * prompt to the last row and its newest output to the first, and the rows
+     * between are the ones left on screen. A scrolling shell keeps the rows it
+     * has with the keyboard shut, so a keyboard coming and going resizes
+     * nothing. Where that height was never seen at this width, as after a turn
+     * with the keyboard up, it is the view plus what the keyboard covers: a
+     * few rows over, never the handful the keyboard leaves. The keys sheet is
+     * gone in a moment and resizes nothing either way.
+     */
+    const screenHeight = (
+      term: Terminal,
+      height: number,
+      rest: number,
+    ): number | null => {
+      if (!keyboardOpen()) return height;
+      if (keysSheetOpen()) return null;
+      if (term.buffer.active.type === "alternate") return height;
+      return rest || height + keyboardInset();
+    };
+
     const settle = (): void => {
       settleTimer = null;
       const height = view.clientHeight;
       settled = `${view.clientWidth}x${height}`;
       pending = null;
       if (height > 0 && !keyboardOpen()) {
-        restRef.current = { width: view.clientWidth, height };
+        restRef.current.set(view.clientWidth, height);
       }
       schedule();
     };
@@ -205,7 +229,13 @@ export function useMirrorFit(
       if (bound !== term) {
         for (const s of subs) s.dispose();
         bound = term;
-        subs = [term.onCursorMove(schedule), term.onResize(schedule)];
+        subs = [
+          term.onCursorMove(schedule),
+          term.onResize(schedule),
+          // A program taking or leaving the whole screen changes which rows
+          // the desktop is told this screen has.
+          term.buffer.onBufferChange(schedule),
+        ];
       }
       const ratio = fontRatio(term);
       if (!ratio) return;
@@ -216,7 +246,7 @@ export function useMirrorFit(
       if (settled === null) {
         // The first measure has nothing to settle from.
         settled = shape;
-        if (height > 0 && !keyboardOpen()) restRef.current = { width, height };
+        if (height > 0 && !keyboardOpen()) restRef.current.set(width, height);
       } else if (shape !== settled && shape !== pending) {
         // Re-armed only by a new size, so output streaming through a size
         // that is holding still cannot hold the settle off forever.
@@ -231,13 +261,17 @@ export function useMirrorFit(
       }
       // Said before it is needed, owner or not, so the desktop already knows
       // this screen the moment this phone takes the terminal.
-      const rest = restRef.current.width === width ? restRef.current.height : 0;
-      const box = { width, height: rest || height };
+      const rest = restRef.current.get(width) ?? 0;
       const prefs = usePreferencesStore.getState();
       const font = terminalBaseFontSize(prefs);
-      const key = `${box.width}x${box.height}@${fontMetrics(prefs)}`;
-      if (shape === settled && key !== measured) {
-        const screen = screenGrid(box, screenRatio(term) ?? ratio, font);
+      const tall = screenHeight(term, height, rest);
+      const key = `${width}x${tall}@${fontMetrics(prefs)}`;
+      if (tall !== null && shape === settled && key !== measured) {
+        const screen = screenGrid(
+          { width, height: tall },
+          screenRatio(term) ?? ratio,
+          font,
+        );
         if (screen) {
           measured = key;
           said = screen;

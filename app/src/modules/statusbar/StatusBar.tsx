@@ -16,7 +16,10 @@ import {
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { LspStatusPill } from "@/modules/lsp";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
-import { setTerminalKeysSlot } from "@/modules/terminal/lib/keysSlot";
+import {
+  setTerminalKeysSlot,
+  setTerminalOwnerSlot,
+} from "@/modules/terminal/lib/keysSlot";
 import type { WorkspaceEnv } from "@/modules/workspace";
 import {
   FloppyDiskIcon,
@@ -91,7 +94,7 @@ export function StatusBar({
 
   if (compact) {
     return (
-      <footer className="flex h-11 shrink-0 items-center gap-1 border-t border-border/60 bg-card/60 pl-3 text-[0.6875rem]">
+      <footer className="@container flex h-11 shrink-0 items-center gap-1 border-t border-border/60 bg-card/60 pl-3 text-[0.6875rem]">
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
           <CwdBreadcrumb
             cwd={cwd}
@@ -99,6 +102,12 @@ export function StatusBar({
             home={home}
             onCd={onCd}
             fallbackLabel={fallbackLabel}
+          />
+          {/* Who holds the terminal named beside it: over the terminal, the
+              mark covered the first line of its output. */}
+          <div
+            ref={setTerminalOwnerSlot}
+            className="flex shrink-0 items-center empty:hidden"
           />
           {privateActive ? (
             <span

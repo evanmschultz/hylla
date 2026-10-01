@@ -1,5 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
+import { expectSteady } from "./steady";
 
 /**
  * The phone terminal's typing in a real WebKit: each key reaches the terminal
@@ -31,6 +32,7 @@ async function mountTerminals(page: Page): Promise<void> {
       "  document.body.append(host);",
       "  const term = new Terminal();",
       "  term.open(host);",
+      '  term.element.querySelector(".xterm-screen").dataset.testid = id + "-screen";',
       "  const sent = [];",
       "  term.onData((d) => sent.push(d));",
       "  if (phone) term.attachCustomKeyEventHandler((e) => !takePhoneKey(term, e));",
@@ -77,7 +79,12 @@ test.describe("typing into the phone's terminal", () => {
     expect(plain.sent).toBe(TYPED);
     expect(plain.field).not.toBe("");
 
-    const phone = await typeInto(page, "phone");
+    // The grid holds still under the keys: a view that shifts as each one
+    // lands is read as the terminal jumping.
+    let phone = { sent: "", field: null as string | null };
+    await expectSteady(page, ["phone-screen"], async () => {
+      phone = await typeInto(page, "phone");
+    });
     expect(phone.sent).toBe(TYPED);
     expect(phone.field).toBe("");
 

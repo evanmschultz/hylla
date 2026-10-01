@@ -27,6 +27,23 @@ export function useTerminalKeysSlot(): HTMLElement | null {
 }
 
 /**
+ * Where the strip says who holds the terminal, beside its name. Drawn over
+ * the terminal instead, the mark sat on the first line of its output.
+ */
+let ownerSlot: HTMLElement | null = null;
+
+/** A ref callback, as `setTerminalKeysSlot` is. */
+export function setTerminalOwnerSlot(el: HTMLElement | null): void {
+  if (ownerSlot === el) return;
+  ownerSlot = el;
+  for (const fn of [...listeners]) fn();
+}
+
+export function useTerminalOwnerSlot(): HTMLElement | null {
+  return useSyncExternalStore(subscribe, () => ownerSlot);
+}
+
+/**
  * True while the keys sheet holds the bottom of the screen. It takes height
  * from the terminal the way the soft keyboard does, and must no more resize
  * the terminal than the keyboard may.
