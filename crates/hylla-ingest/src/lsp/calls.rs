@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bage::lsp::{Client, LspError, SymbolLocation, byte_offset};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -31,6 +32,33 @@ pub use crate::lsp::symbols::first_import_uses;
 /// Provenance of every edge this pass builds.
 pub const LSP_CALLS_PROVENANCE: &str = "lsp.call_hierarchy@0.1.0";
 
+/// What [`CallEdgeError::TimedOut`] says: which server, about which file, and
+/// which declared bound expired.
+#[derive(Debug, Error)]
+#[error(
+    "`{language}` server `{command}` did not answer {request} for {path} within the declared \
+     {bound} = {} ms. This is a time limit on this system, not a defect in the ingested code, \
+     and nothing was published: retry when the machine is less loaded, or declare a longer \
+     {bound}. Last seen: {cause}",
+    after.as_millis()
+)]
+pub struct ServerTimedOut {
+    /// Parser language name.
+    pub language: String,
+    /// Executable as declared.
+    pub command: String,
+    /// Root-relative file the unanswered request was about.
+    pub path: Utf8PathBuf,
+    /// What was asked: the readiness probe or the request method.
+    pub request: String,
+    /// The declared session bound that expired, by its settings name.
+    pub bound: &'static str,
+    /// The declared value of `bound`.
+    pub after: Duration,
+    /// bage's refusal, verbatim.
+    pub cause: String,
+}
+
 /// The call pass could not build its edges.
 #[derive(Debug, Error)]
 pub enum CallEdgeError {
@@ -46,8 +74,17 @@ pub enum CallEdgeError {
         /// Parser language name.
         language: String,
     },
+    /// A server did not answer within a declared time bound.
+    ///
+    /// Its own variant because the remedy differs from every other refusal: the
+    /// ingested code is not at fault, and waiting longer or on a quieter
+    /// machine can succeed. Read as an empty answer it would publish a graph
+    /// with no `calls` edges, which nothing downstream could tell from code
+    /// that calls nothing.
+    #[error(transparent)]
+    TimedOut(Box<ServerTimedOut>),
     /// A server refused or failed a readiness probe or call-hierarchy query
-    /// within its declared bounds.
+    /// for a reason other than time.
     #[error("`{language}` server `{command}`: {cause}")]
     Query {
         /// Parser language name.
@@ -192,11 +229,9 @@ pub async fn build(
             .insert(callee.external(root));
     };
     for answer in answers {
-        let callees = answer.output.map_err(|e| CallEdgeError::Query {
-            language: answer.language.clone(),
-            command: answer.command.clone(),
-            cause: e.to_string(),
-        })?;
+        let callees = answer
+            .output
+            .map_err(|failed| refusal(&answer.language, &answer.command, failed))?;
         let Some(units) = by_language.get(&answer.language) else {
             callees
                 .iter()
@@ -251,6 +286,55 @@ pub async fn build(
     })
 }
 
+/// A server failure and the root-relative file being asked about when it
+/// happened. bage's time-bound errors name a request method but not always a
+/// file, and a refusal a user can act on names both.
+struct Failed {
+    path: Utf8PathBuf,
+    source: Box<LspError>,
+}
+
+/// Binds a file to whatever its request fails with.
+fn about(path: &Utf8Path) -> impl Fn(LspError) -> Failed + '_ {
+    move |source| Failed {
+        path: path.to_owned(),
+        source: Box::new(source),
+    }
+}
+
+/// The typed refusal for one server's failure: an expired declared bound is
+/// told apart from every other cause, because only it is cured by time.
+fn refusal(language: &str, command: &str, failed: Failed) -> CallEdgeError {
+    let cause = failed.source.to_string();
+    let expired = match *failed.source {
+        LspError::ReadyDeadline { after, .. } => {
+            Some(("the readiness probe".to_owned(), "ready_deadline_ms", after))
+        }
+        // A single unanswered call is retried by bage and only ever surfaces
+        // as this deadline.
+        LspError::QueryDeadline { method, after, .. } => {
+            Some((format!("`{method}`"), "query_deadline_ms", after))
+        }
+        _ => None,
+    };
+    match expired {
+        Some((request, bound, after)) => CallEdgeError::TimedOut(Box::new(ServerTimedOut {
+            language: language.to_owned(),
+            command: command.to_owned(),
+            path: failed.path,
+            request,
+            bound,
+            after,
+            cause,
+        })),
+        None => CallEdgeError::Query {
+            language: language.to_owned(),
+            command: command.to_owned(),
+            cause,
+        },
+    }
+}
+
 /// Runs on the blocking pool: gate, then every query of one language.
 fn outgoing(
     client: &mut Client,
@@ -258,7 +342,7 @@ fn outgoing(
     language: &str,
     plan: &Plan,
     texts: &BTreeMap<(String, Utf8PathBuf), String>,
-) -> Result<Vec<Callee>, LspError> {
+) -> Result<Vec<Callee>, Failed> {
     let text = |path: &Utf8Path| {
         texts
             .get(&(language.to_owned(), path.to_owned()))
@@ -268,28 +352,33 @@ fn outgoing(
     let Some(probe) = symbols::readiness_probe(plan) else {
         return Ok(Vec::new());
     };
-    client.await_ready(
-        root.join(&probe.path).as_str(),
-        text(&probe.path),
-        probe.line,
-        probe.character,
-    )?;
+    client
+        .await_ready(
+            root.join(&probe.path).as_str(),
+            text(&probe.path),
+            probe.line,
+            probe.character,
+        )
+        .map_err(about(&probe.path))?;
     let mut callees = Vec::new();
     let mut progress = symbols::QueryProgress::new("calls", language, plan.queries.len());
     for query in &plan.queries {
         progress.tick();
-        let targets = client.prepare_call_hierarchy(
-            root.join(&query.path).as_str(),
-            text(&query.path),
-            query.line,
-            query.character,
-        )?;
+        let failed = about(&query.path);
+        let targets = client
+            .prepare_call_hierarchy(
+                root.join(&query.path).as_str(),
+                text(&query.path),
+                query.line,
+                query.character,
+            )
+            .map_err(&failed)?;
         let caller = text(&query.path).as_bytes();
         for target in targets {
-            if !declares(query, root, caller, &target.location)? {
+            if !declares(query, root, caller, &target.location).map_err(&failed)? {
                 continue;
             }
-            for call in client.outgoing_calls(&target)? {
+            for call in client.outgoing_calls(&target).map_err(&failed)? {
                 // One callee per SITE: a unit that calls the same callee from
                 // two places may have been split between them, and one row per
                 // callee could only name one of the two pieces.
@@ -304,7 +393,8 @@ fn outgoing(
                         byte_offset(caller, site.start_line, site.start_char)
                             .map(|byte| Some(byte as u64))
                     })
-                    .collect::<Result<_, _>>()?;
+                    .collect::<Result<_, _>>()
+                    .map_err(&failed)?;
                 if sites.is_empty() {
                     sites.push(None);
                 }
