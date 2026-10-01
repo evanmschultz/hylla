@@ -1,5 +1,10 @@
 # HYLLA.md — the constitution
 
+> **SLOW IS SMOOTH, AND SMOOTH IS FAST. WE NEED IT TO BE RIGHT.**
+> "Slow" means METHODICAL AND DELIBERATE, never idle: find the cause before the fix, prove it by
+> watching it fail, and land one verified piece at a time. Keep moving, in parallel where it is
+> wise, because time matters — but a fast wrong step costs more than a careful right one.
+
 > **TWO TIERS.** This file states every rule in brief and loads into every session. Full text, WHY
 > and worked detail live in `docs/constitution/*.md` — same authority, NOT auto-loaded. Each section
 > names its detail file and when to read it. **Where a line here is narrower than its detail file,
