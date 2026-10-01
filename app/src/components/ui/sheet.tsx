@@ -82,6 +82,8 @@ function SheetContent({
           <SheetPrimitive.Close data-slot="sheet-close" asChild>
             <Button
               variant="ghost"
+              // Its own mark: the button's slot name replaces the close's.
+              data-sheet-close=""
               className={cn(
                 "absolute right-4 bg-secondary",
                 // A sheet that reaches the top of the screen puts its close

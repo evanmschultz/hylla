@@ -1364,6 +1364,16 @@ mod tests {
                     Ok((hit, miss))
                 })
             }),
+            ("vocab_column_set_label", |db, tag| {
+                Box::pin(async move {
+                    db.vocab_column_declare(&tag, 1).await?;
+                    let hit = db.vocab_column_set_label(&tag, Some("Label")).await?;
+                    let miss = db
+                        .vocab_column_set_label(&format!("{tag}-absent"), Some("Label"))
+                        .await?;
+                    Ok((hit, miss))
+                })
+            }),
             ("vocab_event_retire", |db, tag| {
                 Box::pin(async move {
                     db.vocab_event_declare(&tag, "run", None).await?;
@@ -1704,7 +1714,7 @@ mod tests {
             let answer = (write.run)(db.clone(), tag).await;
             answers.push((write.name, answer.map_err(|e| e.to_string())));
         }
-        assert_eq!(answers.len(), 19, "every converted site is driven");
+        assert_eq!(answers.len(), 20, "every converted site is driven");
         let wrong: Vec<_> = answers
             .iter()
             .filter(|(_, answer)| *answer != Ok((true, false)))

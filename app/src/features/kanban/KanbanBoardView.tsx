@@ -1,10 +1,10 @@
 /**
  * The column strip for ONE run plus every board card, rendered from the
  * work-graph board DTO. Columns
- * are the declaration's, in declared order, under their declared names — this
+ * are the declaration's, in declared order, under their declared labels — this
  * component knows none of them. A card whose column is undeclared is refused in
- * a visible `[role="alert"]` naming that column (HYLLA.md §9), never dropped and
- * never given an improvised column.
+ * a visible `[role="alert"]` naming that column by its id, which is what has to
+ * be declared (HYLLA.md §9), never dropped and never given an improvised column.
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -150,15 +150,19 @@ export function KanbanBoardView({
       {/* Horizontal scroll-snap column strip: the strip owns the overflow so
           the page body never grows a horizontal scrollbar at any column count. */}
       <div className="flex min-h-0 flex-1 snap-x snap-mandatory gap-3 overflow-x-auto pb-2">
-        {layout.columns.map(({ name, cards, boardCards }) => (
+        {layout.columns.map(({ name, label, cards, boardCards }) => (
           <section
             key={name}
+            // The id is what cards and specs join on; the label is what a
+            // person reads.
             data-column={name}
-            aria-label={name}
+            aria-label={label}
             className="flex w-[78%] shrink-0 snap-start flex-col gap-2 rounded-lg border bg-card/40 p-2 @min-[28rem]:w-[44%] @min-[40rem]:w-56"
           >
             <div className="flex items-center justify-between px-1">
-              <span className="text-sm font-medium">{name}</span>
+              <span data-column-label="" className="text-sm font-medium">
+                {label}
+              </span>
               <Badge variant="outline" data-testid={`kanban-count-${name}`}>
                 {cards.length + boardCards.length}
               </Badge>

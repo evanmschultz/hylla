@@ -858,7 +858,10 @@ export interface WorkflowEvent {
 
 /** One declared board column — mirror of `hylla_fe_api::KanbanColumn`. */
 export interface KanbanColumn {
+  /** The id a card's `column` holds. */
   name: string;
+  /** The declared words to show for it; absent or `null` when none are declared. */
+  label?: string | null;
   position: number;
 }
 

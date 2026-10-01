@@ -997,8 +997,10 @@ pub struct KanbanAttachment {
 /// One declared board column.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanColumn {
-    /// Column name as declared.
+    /// Column name as declared: the id a card's `column` holds.
     pub name: String,
+    /// The declared words to show for it; `None` when none are declared.
+    pub label: Option<String>,
     /// Declared display position.
     pub position: i64,
 }

@@ -559,6 +559,7 @@ pub async fn kanban_board(
         .into_iter()
         .map(|c| KanbanColumn {
             name: c.name,
+            label: c.label,
             position: c.position,
         })
         .collect();
@@ -789,6 +790,34 @@ mod tests {
             author: Author::new("board-test").expect("author"),
             body: body.to_owned(),
         }
+    }
+
+    /// A column's declared label reaches the DTO beside its id, and a column
+    /// declared with none says so rather than carrying words made up here.
+    #[tokio::test]
+    async fn board_carries_each_columns_declared_label() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings.vocab_column_declare("triage", 1010).await.unwrap();
+        settings.vocab_column_declare("intake", 1000).await.unwrap();
+        assert!(
+            settings
+                .vocab_column_set_label("triage", Some("Sort these"))
+                .await
+                .unwrap()
+        );
+        let board = kanban_board(&work().await, &settings).await.expect("board");
+        let label = |name: &str| {
+            board
+                .columns
+                .iter()
+                .find(|c| c.name == name)
+                .expect("declared")
+                .label
+                .clone()
+        };
+        assert_eq!(label("waiting_on_human").as_deref(), Some("Waiting on you"));
+        assert_eq!(label("triage").as_deref(), Some("Sort these"));
+        assert_eq!(label("intake"), None);
     }
 
     /// THE NAMED TEST: a declared column no compiled list ever named reaches the

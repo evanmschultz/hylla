@@ -1,6 +1,32 @@
 import type { WorkflowEvent, WorkflowEventName } from "@/lib/hylla/types";
 import { describe, expect, it } from "vitest";
-import { deriveRuns } from "./board";
+import { columnLabel, deriveRuns } from "./board";
+
+describe("columnLabel", () => {
+  const columns = [
+    { name: "waiting_on_human", label: "Waiting on you", position: 0 },
+    { name: "in_review", label: null, position: 1 },
+    { name: "Needs Evan", position: 2 },
+    { name: "blank_label", label: "  ", position: 3 },
+  ];
+
+  it("shows the declared label", () => {
+    expect(columnLabel(columns, "waiting_on_human")).toBe("Waiting on you");
+  });
+
+  it("reads a column declared with no label from its own id", () => {
+    expect(columnLabel(columns, "in_review")).toBe("In review");
+    expect(columnLabel(columns, "Needs Evan")).toBe("Needs Evan");
+    expect(columnLabel(columns, "blank_label")).toBe("Blank label");
+  });
+
+  it("reads an undeclared id the same way, and never invents words for one", () => {
+    expect(columnLabel(columns, "some-other_place")).toBe("Some other place");
+    // The shipped ids get no words here: only the declaration gives them.
+    expect(columnLabel([], "waiting_on_human")).toBe("Waiting on human");
+    expect(columnLabel([], "___")).toBe("___");
+  });
+});
 
 /** Builds a step-targeted event (id order == insertion == emission order). */
 function stepEvent(

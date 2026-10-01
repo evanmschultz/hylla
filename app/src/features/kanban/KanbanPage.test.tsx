@@ -16,11 +16,19 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import KanbanPage from "./KanbanPage";
 import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
 
-afterEach(cleanup);
+// An unsent answer is kept on the device: each test gets a store of its own.
+beforeEach(() => {
+  stubDraftStorage();
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 const CARD_ID = "hylla.work@main/card/r1:draft";
 const Q_ID = "hylla.work@main/question/q1";
@@ -393,7 +401,7 @@ describe("KanbanPage board card", () => {
     });
     const reads = kanbanBoard.mock.calls.length;
     await act(async () => {
-      fireEvent.click(within(ask).getByRole("button", { name: "Delete" }));
+      fireEvent.click(within(ask).getByRole("button", { name: "Delete card" }));
     });
 
     expect(kanbanCardDelete).toHaveBeenCalledWith(BOARD_CARD, "v1", [BOARD_Q]);
@@ -449,7 +457,7 @@ describe("KanbanPage board card", () => {
       name: "Delete “Release name”?",
     });
     await act(async () => {
-      fireEvent.click(within(ask).getByRole("button", { name: "Delete" }));
+      fireEvent.click(within(ask).getByRole("button", { name: "Delete card" }));
     });
     const notice = screen.getByTestId("kanban-notice");
     await waitFor(() =>

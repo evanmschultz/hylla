@@ -442,6 +442,7 @@ export default function KanbanPage({
           />
           <KanbanCardDetail
             card={openCard}
+            columns={board.columns}
             client={seam}
             focusQuestionId={focusQuestionId}
             onClose={() => {

@@ -20,8 +20,10 @@ use crate::{SealDriverError, SettingsDb, SettingsError};
 /// One declared kanban column.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoardColumnDecl {
-    /// Primary key: the column name as the board renders it.
+    /// Primary key: the id cards and events store.
     pub name: String,
+    /// The words a board shows for the column; `None` shows the name.
+    pub label: Option<String>,
     /// Display order, ascending.
     pub position: i64,
     /// Whether a board card entering this column asks the developer: a phone
@@ -88,6 +90,35 @@ impl SettingsDb {
             || {
                 self.conn().query(
                     "UPDATE workflow_board_columns SET needs_human = ?2 WHERE name = ?1
+                     RETURNING name",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
+        Ok(affected > 0)
+    }
+
+    /// Declares the words a board shows for column `name`; `None` clears them,
+    /// so the board shows the name. Returns `false`, writing nothing, when no
+    /// such column is declared.
+    ///
+    /// # Errors
+    /// Driver failures, including the `CHECK` refusing a blank label.
+    pub async fn vocab_column_set_label(
+        &self,
+        name: &str,
+        label: Option<&str>,
+    ) -> Result<bool, SettingsError> {
+        let params = vec![
+            Value::Text(name.to_string()),
+            label.map_or(Value::Null, |l| Value::Text(l.to_string())),
+        ];
+        let affected = count_returned_with_lock_retry(
+            || {
+                self.conn().query(
+                    "UPDATE workflow_board_columns SET label = ?2 WHERE name = ?1
                      RETURNING name",
                     params.clone(),
                 )
@@ -204,7 +235,7 @@ impl SettingsDb {
     ) -> Result<Listing<BoardColumnDecl>, SettingsError> {
         util::list_drained(
             self.conn(),
-            "SELECT name, position, needs_human, uuid FROM workflow_board_columns \
+            "SELECT name, position, needs_human, uuid, label FROM workflow_board_columns \
              ORDER BY position, name",
             limit,
             row_to_column_decl,
@@ -226,6 +257,7 @@ fn row_to_column_decl(row: &Row) -> Result<BoardColumnDecl, SettingsError> {
     let needs_human: i64 = row.get(2).seal()?;
     Ok(BoardColumnDecl {
         name: row.get(0).seal()?,
+        label: row.get::<Option<String>>(4).seal()?,
         position: row.get(1).seal()?,
         needs_human: needs_human != 0,
         uuid: row.get(3).seal()?,
@@ -352,6 +384,138 @@ mod tests {
                 .iter()
                 .all(|c| !c.needs_human),
             "a replay must not turn the user's choice back on"
+        );
+    }
+
+    /// Every shipped column carries plain words; a column the user declares
+    /// carries none until they give it some, and a blank label is refused.
+    #[tokio::test]
+    async fn labels_are_seeded_on_the_shipped_columns_and_editable() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let labels = |cols: Vec<BoardColumnDecl>| {
+            cols.into_iter()
+                .map(|c| (c.name, c.label))
+                .collect::<Vec<_>>()
+        };
+        let seeded = labels(db.vocab_column_list(None).await.expect("list").items);
+        let expected = [
+            ("backlog", "Backlog"),
+            ("ready", "Ready"),
+            ("running", "Running"),
+            ("blocked", "Blocked"),
+            ("waiting_on_human", "Waiting on you"),
+            ("failed", "Failed"),
+            ("skipped", "Skipped"),
+            ("done", "Done"),
+        ]
+        .map(|(n, l)| (n.to_owned(), Some(l.to_owned())));
+        assert_eq!(seeded, expected);
+
+        db.vocab_column_declare("Needs Evan", 9)
+            .await
+            .expect("declare");
+        let own = |cols: Vec<BoardColumnDecl>| {
+            cols.into_iter()
+                .find(|c| c.name == "Needs Evan")
+                .expect("declared")
+                .label
+        };
+        assert_eq!(
+            own(db.vocab_column_list(None).await.expect("list").items),
+            None
+        );
+        assert!(
+            db.vocab_column_set_label("Needs Evan", Some("For Evan"))
+                .await
+                .expect("set")
+        );
+        db.vocab_column_declare("Needs Evan", 10)
+            .await
+            .expect("re-position");
+        assert_eq!(
+            own(db.vocab_column_list(None).await.expect("list").items).as_deref(),
+            Some("For Evan"),
+            "a redeclare keeps it"
+        );
+        assert!(
+            db.vocab_column_set_label("Needs Evan", Some("  "))
+                .await
+                .is_err(),
+            "a blank label is refused"
+        );
+        assert!(
+            db.vocab_column_set_label("Needs Evan", None)
+                .await
+                .expect("clear")
+        );
+        assert_eq!(
+            own(db.vocab_column_list(None).await.expect("list").items),
+            None
+        );
+        assert!(
+            !db.vocab_column_set_label("no-such-column", Some("X"))
+                .await
+                .expect("set"),
+            "an undeclared column is reported, never created"
+        );
+    }
+
+    /// A file from before the step gains the column with the shipped labels,
+    /// and a column the user declared gains none; a replay over a file that has
+    /// the column keeps a label the user reworded or cleared.
+    #[tokio::test]
+    async fn the_label_step_seeds_an_old_file_and_keeps_a_choice_on_replay() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let db = SettingsDb::open(&path).await.expect("open");
+        db.vocab_column_declare("Needs Evan", 9)
+            .await
+            .expect("declare");
+        db.conn()
+            .execute_batch(
+                "ALTER TABLE workflow_board_columns DROP COLUMN label; \
+                 PRAGMA user_version = 45;",
+            )
+            .await
+            .expect("an old file");
+        drop(db);
+        let label_of = |cols: &[BoardColumnDecl], name: &str| {
+            cols.iter()
+                .find(|c| c.name == name)
+                .expect("declared")
+                .label
+                .clone()
+        };
+        let db = SettingsDb::open(&path).await.expect("upgrade");
+        let cols = db.vocab_column_list(None).await.expect("list").items;
+        assert_eq!(
+            label_of(&cols, "waiting_on_human").as_deref(),
+            Some("Waiting on you")
+        );
+        assert_eq!(label_of(&cols, "Needs Evan"), None);
+
+        db.vocab_column_set_label("waiting_on_human", Some("Needs me"))
+            .await
+            .expect("reword");
+        db.vocab_column_set_label("done", None)
+            .await
+            .expect("clear");
+        db.conn()
+            .execute_batch("PRAGMA user_version = 45;")
+            .await
+            .expect("rewind");
+        drop(db);
+        let db = SettingsDb::open(&path).await.expect("replay");
+        let cols = db.vocab_column_list(None).await.expect("list").items;
+        assert_eq!(
+            label_of(&cols, "waiting_on_human").as_deref(),
+            Some("Needs me")
+        );
+        assert_eq!(
+            label_of(&cols, "done"),
+            None,
+            "a replay must not put back a label the user cleared"
         );
     }
 
