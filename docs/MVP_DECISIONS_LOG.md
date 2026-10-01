@@ -15317,3 +15317,20 @@ ingests code; a trait impl named after its trait; a doc listing a non-MVP langua
 
 Broken if: a new `*libsql*` crate or type; a px font size outside the justified allow-list; a
 question asked under another author that the orchestrator waits on.
+
+## DL-414 · THE PERSON HAS A USERNAME THEY SET, AND THE BOARD IS A KANBAN BOARD FOR THEM (dev-ruled 2026-09-30, board 25469e82, 7a432ca1)
+
+1. At first sign-in the person chooses a username. Everything they author on the board runs under
+   it. The compiled word `developer` (`app/src-tauri/src/hylla.rs`, `DEVELOPER`) is a defect.
+2. Each user also has a UUID. Locally, agents address their user by the plain-text name, so no
+   tokens are spent on ids; Hylla translates name to identity.
+3. MVP builds the foundation only: the chosen username, not hardcoded. Linking that identity to
+   Discord, Slack, Jira and teams is after MVP and attaches to the same identity.
+4. Before MVP the person can, on desktop and phone: make, edit, move, comment on, attach to and
+   archive cards, and send a card with `@` to the orchestrator, a running agent or a user, where
+   only the one tagged receives it. It blocks release (7a432ca1).
+
+Open: whether the person adds and renames columns from the app; the shape of the `sent to` field.
+
+Broken if: a card or answer authored by a person carries a name they did not choose; a person
+cannot create or edit a card from the app; an `@`-sent card reaches anyone but its target.
