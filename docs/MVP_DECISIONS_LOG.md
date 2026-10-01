@@ -15393,3 +15393,25 @@ supports another harness today; a compiled rule overrides a user's declared harn
 
 Broken if: `cargo-shear` reaches a shipped binary's dependency tree; the exemption is used for any
 dependency other than graphify.
+
+## DL-419 · WHAT A PROJECT IS, BRANCHES FOR ANYTHING, APPLETS ARE MVP, WHO OWNS A SETTING (dev-ruled 2026-09-30, board 46bb4de8)
+
+1. A project is a repo, a directory, an artifact, or however the user defines it inside reasonable
+   constraints Hylla sets. It is not defined as a board node. The projects design (board c31ba9cc)
+   is to be talked through with the developer before anything is built on it.
+2. A project has branches in git's sense: the same work, diverged, to be merged. For code Hylla
+   knows how. For anything else (a children's book, a thesis) the user decides how to merge; Hylla
+   gives the tool that collapses a branch back to `main` in the artifact's graph.
+3. A merge keeps the history. The closing `_end` fields (version, snapshot, and git hash where
+   there is one) are updated, as git would. Where git cannot be relied on because the content is
+   not code, Hylla follows git's model.
+4. Applets are MVP and in full: several examples, several templates. Their design is a later
+   session, after more of the base works.
+5. Settings split by owner. Visual settings (theme, fonts and the like) belong to each device:
+   phone, iPad and desktop may each differ. Every other setting (prompt templates, workflows and
+   so on) is owned by the desktop; a phone may change one only over a live connection.
+
+Open: the reasonable constraints on a user-defined project; the design talk for items 1 to 4.
+
+Broken if: a non-visual setting is stored on or edited from a phone with no live link; a merge
+drops history; MVP ships without applets.
