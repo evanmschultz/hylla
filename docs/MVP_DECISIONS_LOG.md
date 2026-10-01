@@ -15534,3 +15534,15 @@ does not name the blocker; the started/finished meaning of a column is compiled.
 
 Broken if: a shipped control hardcodes a radius, spacing, size or colour that a variable already
 defines; changing a variable leaves some surface unchanged; two components restyle the same thing.
+
+## DL-426 · NOTHING DISAPPEARS WHILE THE PERSON HAS IT OPEN (dev-ruled 2026-10-01, board 7a432ca1)
+
+1. A card the person has open and is active in never disappears from under them, whoever or
+   whatever changed the board. This holds even if deleting cards without approval is allowed.
+2. When something would remove or replace what they have open, the app asks them in a modal to
+   approve or deny it; their typed text is kept either way.
+3. To be discussed, not ruled: whether deleting a board item always raises a notice in the app
+   and needs the person's approval.
+
+Broken if: an open card closes, or its typed text is lost, because of a change the person did not
+make; a card open on the person's screen is deleted without their answer.
