@@ -15479,3 +15479,29 @@ summary; a code summary is stored with no docstring-accuracy score where the blo
 
 Broken if: a link loss is visible on one screen only; the user must press a button to reconnect
 while the desktop is reachable; navigating away from a field loses its unsent text.
+
+## DL-423 · SUMMARY CONTEXT IS NEVER STORED AND IS PER BLOCK; THE BOARD CAN BE EMBEDDED, SCOPED (dev-ruled 2026-09-30, board 4abd62fe)
+
+Sharpens DL-421 and overrules two orchestrator readings of it.
+
+1. External documentation given to a summary agent is CONTEXT IN THE PROMPT, placed in a clearly
+   marked part of the prompt template. It is NOT stored on the node. Hylla does not duplicate what
+   a search can find.
+2. A block gets an external dependency's documentation ONLY when that block itself uses the
+   dependency. A file-level import used by one function is context for that function alone.
+   Tree-sitter and the language server give this; Hylla uses them for it.
+3. The docstring-accuracy score IS stored, so "accuracy below X" is a query (DL-421 item 4).
+4. A block's own doc comment belongs to that block. Where the parse attaches it elsewhere, that
+   is a defect in how Hylla uses the parser, fixed at the parser.
+5. The shipped prompts are to be reviewed by the developer, each with what it is for and why,
+   then rewritten. One sentence per prompt is not acceptable.
+6. Board content can be embedded, as a declared option, so search over the work graph can use
+   vectors as it uses graph navigation. A board query is scoped exactly as a corpus query is (by
+   database, artifact, version, snapshot, git hash): it never returns another project's or
+   branch's content.
+
+Open: when external documentation is fetched, given it is not stored (summaries run after
+ingest); whether corpus query scoping is today as strict as item 6 assumes.
+
+Broken if: external documentation is persisted on a node; a block receives documentation for a
+dependency it does not use; a board search returns content from outside its scope.
