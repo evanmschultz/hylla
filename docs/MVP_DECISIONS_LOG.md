@@ -15415,3 +15415,26 @@ Open: the reasonable constraints on a user-defined project; the design talk for 
 
 Broken if: a non-visual setting is stored on or edited from a phone with no live link; a merge
 drops history; MVP ships without applets.
+
+## DL-420 · ANYTHING THAT COULD CARRY MALWARE ASKS "DO YOU TRUST THIS SOURCE?" FIRST (dev-ruled 2026-09-30, board 5bb2c03f)
+
+1. The policy covers ingestion, opening a file to view it (PDFs and the rest), and every other
+   path by which hostile content could run or leak.
+2. Before the first such action on a source the user is asked whether they trust it, as VS Code
+   asks for a folder, with the extra facts Hylla holds about the source. They approve or deny.
+3. The prompt carries an expandable explanation of why Hylla does not allow it by default, and
+   ends by inviting contributions to the repository that would make it safe regardless.
+4. Once trusted, the action proceeds. The remaining risk is stated to the user as a risk; real
+   containment (sandboxing) is roadmap.
+5. Files must be viewable on desktop and phone; the prompt is the gate, not a refusal to view.
+6. The developer's `isEvalSupported: false` condition on pdf.js was aimed at ingestion; the viewer
+   keeps code generation from PDF content off (`useWasm: false`) as defence in depth.
+
+This supersedes the "ingest gets no trust gate" reading of DL-250 and the orchestrator's ruling
+of that on board 4d8d690a: ingest asks too.
+
+Open: what a "source" is (a file, its folder, an artifact, a repo); where the answer is stored
+and how it is undone; the wording of the explanation.
+
+Broken if: a PDF opens, or an ingest starts, from a source the user has not been asked about; a
+denied source is opened or ingested anyway; the prompt offers no explanation.
