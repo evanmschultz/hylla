@@ -87,7 +87,46 @@ def _lex(text: str, newline_separates: bool) -> list[str]:
     lexer.whitespace_split = True
     if newline_separates:
         lexer.whitespace = " \t\r"
+        # shlex ends a comment by discarding the rest of the line, newline
+        # included, and starts one at a `#` in mid-word. Both hide the command
+        # on the next line, so this pass is handed text with its comments
+        # already removed and reads every remaining `#` as the shell does.
+        lexer.commenters = ""
     return list(lexer)
+
+
+def _strip_comments(text: str) -> str:
+    """Drop each shell comment and keep the newline that ends it.
+
+    A `#` starts a comment only unquoted and at the start of a word. Removing
+    just the comment's own text means a quote character inside it cannot pair
+    with one in a later command, and `ls # x; git commit` stays one command.
+    """
+    out: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if ch == "\\" and quote == '"' and i + 1 < len(text):
+                out.append(text[i:i + 2])
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+        elif ch == "\\" and i + 1 < len(text):
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and (i == 0 or text[i - 1] in " \t\r\n;&|()"):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def _is_operator(token: str) -> bool:
@@ -129,7 +168,7 @@ def _segments(command: str) -> tuple[list[list[str]], list[str]]:
     out: list[list[str]] = []
     whole_lexed = True
     try:
-        out += _split(_lex(text, newline_separates=True))
+        out += _split(_lex(_strip_comments(text), newline_separates=True))
     except ValueError:
         whole_lexed = False
     unread: list[str] = []
