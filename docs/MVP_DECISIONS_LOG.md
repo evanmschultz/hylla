@@ -15383,3 +15383,13 @@ load failure ends as a warning, a partial graph or an error with no location.
 
 Broken if: MVP work, tests or claims target a harness other than Claude Code; a doc says Hylla
 supports another harness today; a compiled rule overrides a user's declared harness settings.
+
+## DL-418 · CARGO-SHEAR APPROVED AS A DEV TOOL; GRAPHIFY SKIPS THE 72-HOUR WAIT (dev-ruled 2026-09-30, board f45dbc63)
+
+1. `cargo-shear` `=1.14.0` is approved as a development and CI tool, never shipped, so an unused
+   dependency fails the gate (DL-401). Age, yank and advisory state are re-checked at install.
+2. Graphify is exempt from the 72-hour wait: it is development scaffolding, never shipped, and the
+   comparison against it is always against its newest version.
+
+Broken if: `cargo-shear` reaches a shipped binary's dependency tree; the exemption is used for any
+dependency other than graphify.
