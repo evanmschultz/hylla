@@ -1,0 +1,319 @@
+import { expect, type Page, test, type TestInfo } from "@playwright/test";
+
+import { BACKEND_ADDR, BACKEND_URL } from "./backend";
+import { collectBrowserErrors } from "./console-collectors";
+import { installTauriShellBridge } from "./tauri-shell-bridge";
+
+/**
+ * TEXT ON THE PHONE CAN BE SELECTED AND COPIED: what a person reads is
+ * selectable, what a person presses is not, and nothing cancels the touch a
+ * long-press starts with. Against the LIVE devserver (HYLLA.md §9).
+ *
+ * The phone build's own page needs a paired desktop, so this opens the board
+ * and the settings page Vite serves and loads the phone entry's stylesheet and
+ * listeners on them (`src/mobile/main.tsx`). Each case first reads the page
+ * WITHOUT that stylesheet and expects the text to be unselectable: a check
+ * that cannot see the old behaviour proves nothing about the new one.
+ *
+ * A browser has no long-press, no selection handles and no system Copy menu.
+ * Those are seen on the simulator; this is the gate that keeps the page from
+ * refusing them.
+ *
+ * SEED CONTRACT — `fixtures/e2e-seed-board.json` writes one card per viewport
+ * size keyed `e2e-long-<device>-<width>x<height>`. This spec only reads it and
+ * never answers, so every engine at that size, and a retry, finds it as seeded.
+ */
+
+const KANBAN_URL = "/kanban.html";
+const HEADLINE = "Which way should long board questions be shown?";
+
+interface FreeCard {
+  id: string;
+  questions: { answers: unknown[] }[];
+}
+
+async function longCard(page: Page, testInfo: TestInfo): Promise<FreeCard> {
+  const viewport = testInfo.project.use.viewport;
+  if (viewport == null) throw new Error("the project declares no viewport");
+  const size = `${viewport.width}x${viewport.height}`;
+  const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
+  expect(res.ok(), `GET /kanban_board → ${res.status()}`).toBe(true);
+  const board = (await res.json()) as { free_cards: FreeCard[] };
+  const card = board.free_cards.find(
+    (c) => c.id.includes("/e2e-long-") && c.id.endsWith(`-${size}`),
+  );
+  if (card === undefined)
+    throw new Error(
+      `no long card seeded for ${size}; the devserver runs without --seed-board`,
+    );
+  return card;
+}
+
+/** Loaded as the phone entry loads them; Vite serves the modules as source. */
+async function loadPhoneEntry(page: Page): Promise<void> {
+  await page.addScriptTag({
+    type: "module",
+    content: [
+      'import "/src/mobile/phoneInputs.css";',
+      'import "/src/mobile/phoneSelect.css";',
+      'import { trackVisualViewport } from "/src/mobile/viewport.ts";',
+      'import { trackBackSwipe } from "/src/mobile/backSwipe.ts";',
+      'import { keepSelectionDrag } from "/src/mobile/selectionDrag.ts";',
+      "trackVisualViewport(document.documentElement);",
+      "keepSelectionDrag(window);",
+      "trackBackSwipe(document, () => {});",
+      'document.documentElement.setAttribute("data-phone-entry", "");',
+    ].join("\n"),
+  });
+  await expect(page.locator("html")).toHaveAttribute("data-phone-entry", "");
+}
+
+interface Survey {
+  /** Visible text a person reads that the page refuses to select. */
+  unselectable: string[];
+  /** Visible text outside any control, selectable or not. */
+  readable: number;
+  /** Visible controls whose label could be selected. */
+  selectableControls: string[];
+  controls: number;
+  /** Visible text fields that refuse selection. */
+  deadFields: string[];
+  fields: number;
+}
+
+/**
+ * Every visible text node under `rootSelector`, sorted by whether a person
+ * reads it or presses it. Ranges over the page rather than naming elements, so
+ * text added later is covered without a new line here.
+ */
+function survey(page: Page, rootSelector: string): Promise<Survey> {
+  return page.evaluate((selector) => {
+    const CONTROL =
+      'button, label, summary, select, nav, canvas, [role="button"], [role="tab"], [role="tablist"], [role="menu"], [role="option"], [role="switch"], [role="checkbox"], [role="radio"], [role="slider"], [role="separator"], [draggable="true"], .xterm';
+    const FIELD = 'input, textarea, [contenteditable="true"]';
+    // `auto` takes the parent's answer, and engines differ on whether the
+    // computed value already says so.
+    const effective = (el: Element | null): string => {
+      for (let at = el; at !== null; at = at.parentElement) {
+        const cs = getComputedStyle(at);
+        const v =
+          cs.getPropertyValue("-webkit-user-select") ||
+          cs.getPropertyValue("user-select");
+        if (v !== "" && v !== "auto") return v;
+      }
+      return "text";
+    };
+    const root = document.querySelector(selector);
+    if (root === null) throw new Error(`no ${selector}`);
+    const out = {
+      unselectable: [] as string[],
+      readable: 0,
+      selectableControls: [] as string[],
+      controls: 0,
+      deadFields: [] as string[],
+      fields: 0,
+    };
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n !== null; n = walker.nextNode()) {
+      const text = (n.textContent ?? "").trim();
+      const el = n.parentElement;
+      if (text === "" || el === null) continue;
+      if (el.closest("script, style") !== null) continue;
+      if (!el.checkVisibility({ visibilityProperty: true })) continue;
+      const said = `<${el.tagName.toLowerCase()}> ${text.slice(0, 40)}`;
+      if (el.closest(FIELD) !== null) continue;
+      if (el.closest(CONTROL) !== null) {
+        out.controls++;
+        if (effective(el) !== "none") out.selectableControls.push(said);
+        continue;
+      }
+      out.readable++;
+      if (effective(el) === "none") out.unselectable.push(said);
+    }
+    for (const field of root.querySelectorAll(FIELD)) {
+      if (!field.checkVisibility({ visibilityProperty: true })) continue;
+      out.fields++;
+      if (effective(field) === "none")
+        out.deadFields.push(field.tagName.toLowerCase());
+    }
+    return out;
+  }, rootSelector);
+}
+
+/**
+ * Whether the page cancels a finger dragged sideways across the question's
+ * heading while its text is selected, as a selection handle's drag is. The
+ * selection is set by script, so this reads the same with selection off.
+ */
+function handleDragCancelled(page: Page): Promise<boolean> {
+  return page
+    .getByTestId("kanban-card-detail")
+    .getByRole("heading", { name: HEADLINE })
+    .evaluate((el) => {
+      // Anchored in the text node, as a long-press anchors it: the lock lets
+      // a selection anchored on the element itself through.
+      const text = el.firstChild;
+      if (!(text instanceof Text)) throw new Error("heading holds no text");
+      const range = document.createRange();
+      range.setStart(text, 0);
+      range.setEnd(text, 5);
+      const selection = getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      const r = el.getBoundingClientRect();
+      const send = (type: string, dx: number) => {
+        const at = { clientX: r.left + 12 + dx, clientY: r.top + 10 };
+        const e = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(e, "touches", { value: [at] });
+        Object.defineProperty(e, "changedTouches", { value: [at] });
+        el.dispatchEvent(e);
+        return e.defaultPrevented;
+      };
+      send("touchstart", 0);
+      const cancelled = send("touchmove", 40);
+      send("touchend", 40);
+      selection?.removeAllRanges();
+      return cancelled;
+    });
+}
+
+/** The word a double-click on the question's heading selects. */
+async function doubleClickWord(page: Page): Promise<string> {
+  const heading = page
+    .getByTestId("kanban-card-detail")
+    .getByRole("heading", { name: HEADLINE });
+  await page.evaluate(() => getSelection()?.removeAllRanges());
+  const box = await heading.boundingBox();
+  if (box === null) throw new Error("heading not laid out");
+  // Inside the first word, whatever the line wraps to.
+  await page.mouse.dblclick(box.x + 12, box.y + 10);
+  return page.evaluate(() => (getSelection()?.toString() ?? "").trim());
+}
+
+test.describe("phone: text selects and copies (live devserver)", () => {
+  test("a board card's text selects, its controls do not, and a copy pastes", async ({
+    page,
+  }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const card = await longCard(page, testInfo);
+    await page.goto(KANBAN_URL);
+    const opener = page.locator(`[data-board-card-id="${card.id}"]`);
+    await expect(opener).toBeVisible({ timeout: 30_000 });
+    await opener.click();
+    const detail = page.getByTestId("kanban-card-detail");
+    const question = detail.getByRole("listitem", { name: HEADLINE });
+    const box = question.getByRole("textbox", {
+      name: `Your answer to: ${HEADLINE}`,
+    });
+    await expect(box).toBeFocused();
+    await question.getByText("Show full question").click();
+    // Text in no landmark, paragraph or heading: what the page's own default
+    // decides, which everything on the card is nested too deep to show.
+    await page.evaluate(() => {
+      const bare = document.createElement("div");
+      bare.innerHTML = "<span>Text in a bare element</span>";
+      document.body.appendChild(bare);
+    });
+
+    // Without the phone's stylesheet: the old behaviour, which this must see.
+    const before = await survey(page, "body");
+    expect(before.readable, "the card shows text to read").toBeGreaterThan(8);
+    expect(
+      before.unselectable.length,
+      "the desktop page selects no read text",
+    ).toBe(before.readable);
+    expect(await doubleClickWord(page), "nothing selects").toBe("");
+    expect(
+      await handleDragCancelled(page),
+      "the panel's scroll lock cancels a handle's drag",
+    ).toBe(true);
+
+    await loadPhoneEntry(page);
+    expect(
+      await handleDragCancelled(page),
+      "a handle's drag reaches the handle",
+    ).toBe(false);
+
+    const after = await survey(page, "body");
+    expect(after.readable).toBeGreaterThan(8);
+    expect(after.unselectable, "every read text selects").toEqual([]);
+    expect(after.controls, "the card shows controls").toBeGreaterThan(3);
+    expect(after.selectableControls, "no control's label selects").toEqual([]);
+    expect(after.fields).toBeGreaterThan(0);
+    expect(after.deadFields, "every field takes a selection").toEqual([]);
+
+    // The gesture itself: a double-click is the mouse's word selection.
+    const word = await doubleClickWord(page);
+    expect(word, "a word of the question is selected").toBe("Which");
+    await page.screenshot({
+      path: testInfo.outputPath(`selected-${testInfo.project.name}.png`),
+    });
+
+    // Nothing on the page cancels the events a long-press is made of.
+    const cancelled = await detail
+      .getByRole("heading", { name: HEADLINE })
+      .evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const touch = { clientX: r.left + 12, clientY: r.top + 10 };
+        return [
+          "touchstart",
+          "touchmove",
+          "touchend",
+          "pointerdown",
+          "mousedown",
+          "selectstart",
+          "contextmenu",
+        ].filter((type) => {
+          const e = new Event(type, { bubbles: true, cancelable: true });
+          const touches = type === "touchend" ? [] : [touch];
+          Object.defineProperty(e, "touches", { value: touches });
+          Object.defineProperty(e, "changedTouches", { value: [touch] });
+          el.dispatchEvent(e);
+          return e.defaultPrevented;
+        });
+      });
+    expect(cancelled, "events a handler cancelled over read text").toEqual([]);
+
+    // Copy what is selected, paste it into the answer box.
+    expect(await doubleClickWord(page)).toBe("Which");
+    await page.keyboard.press("ControlOrMeta+c");
+    await box.click();
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect(box).toHaveValue("Which");
+    await page.screenshot({
+      path: testInfo.outputPath(`pasted-${testInfo.project.name}.png`),
+    });
+
+    await expect(page.locator('[role="alert"]')).toHaveCount(0);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("settings text selects under a region that turns selection off", async ({
+    page,
+  }) => {
+    await installTauriShellBridge(page, BACKEND_ADDR, {
+      hylla_shipped_differences: "GET /shipped_differences",
+      hylla_shipped_reset: "POST /shipped_reset",
+    });
+    await page.goto("/settings.html?tab=about", { waitUntil: "load" });
+    await expect(page.getByRole("tabpanel")).toBeVisible({ timeout: 30_000 });
+
+    const before = await survey(page, "main");
+    expect(before.readable, "the page shows text to read").toBeGreaterThan(2);
+    expect(before.unselectable.length).toBeGreaterThan(0);
+
+    await loadPhoneEntry(page);
+
+    // The page is still filling in, so the two counts need not match.
+    const after = await survey(page, "main");
+    expect(after.readable).toBeGreaterThan(2);
+    expect(after.unselectable, "every read text selects").toEqual([]);
+    expect(after.selectableControls, "no control's label selects").toEqual([]);
+    expect(after.deadFields).toEqual([]);
+
+    // The tab strip is chrome, and stays so.
+    const chrome = await survey(page, "header");
+    expect(chrome.controls).toBeGreaterThan(0);
+    expect(chrome.selectableControls).toEqual([]);
+  });
+});
