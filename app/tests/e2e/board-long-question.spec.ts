@@ -308,11 +308,34 @@ test.describe("long board question (live devserver)", () => {
         el.scrollTop = el.scrollHeight;
       });
       await box.focus();
-      const before = await body.evaluate((el) => el.scrollTop);
+      // The card ends with its Delete section, so at the very end the box is
+      // out of sight and the engine brings it back, WebKit a frame after the
+      // focus. The place it settles is what typing must not move.
+      const settled = () =>
+        body.evaluate(
+          (el) =>
+            new Promise<number>((done) =>
+              requestAnimationFrame(() =>
+                requestAnimationFrame(() => done(el.scrollTop)),
+              ),
+            ),
+        );
+      let before = await settled();
+      await expect
+        .poll(async () => {
+          const was = before;
+          before = await settled();
+          return Math.abs(before - was);
+        })
+        .toBeLessThanOrEqual(1);
       await page.keyboard.type("A.");
       await expect(box).toHaveValue("A.");
+      const head = await page
+        .getByTestId("kanban-card-detail")
+        .getAttribute("data-card-head");
       expect(
         Math.abs((await body.evaluate((el) => el.scrollTop)) - before),
+        `scrolled from ${before} with the header ${head}`,
       ).toBeLessThanOrEqual(1);
 
       expect(

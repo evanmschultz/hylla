@@ -393,7 +393,7 @@ describe("KanbanPage board card", () => {
     });
     const reads = kanbanBoard.mock.calls.length;
     await act(async () => {
-      fireEvent.click(within(ask).getByRole("button", { name: "Delete" }));
+      fireEvent.click(within(ask).getByRole("button", { name: "Delete card" }));
     });
 
     expect(kanbanCardDelete).toHaveBeenCalledWith(BOARD_CARD, "v1", [BOARD_Q]);
@@ -449,7 +449,7 @@ describe("KanbanPage board card", () => {
       name: "Delete “Release name”?",
     });
     await act(async () => {
-      fireEvent.click(within(ask).getByRole("button", { name: "Delete" }));
+      fireEvent.click(within(ask).getByRole("button", { name: "Delete card" }));
     });
     const notice = screen.getByTestId("kanban-notice");
     await waitFor(() =>

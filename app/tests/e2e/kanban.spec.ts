@@ -239,7 +239,7 @@ test.describe("kanban board (live devserver)", () => {
     await expect(
       detail.getByRole("heading", { name: "approval_step" }),
     ).toBeVisible();
-    await expect(detail).toContainText(`Run ${runId} · waiting_on_human`);
+    await expect(detail).toContainText(`Run ${runId} · Waiting on you`);
     // A projected card carries no thread: the panel says so rather than rendering blank.
     await expect(detail.getByText("No questions.")).toBeVisible();
     await expect(detail.getByText("No comments.")).toBeVisible();

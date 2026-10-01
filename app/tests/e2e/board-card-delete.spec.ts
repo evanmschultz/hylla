@@ -47,6 +47,14 @@ async function openPanel(page: Page, card: FreeCard) {
   await page.keyboard.press("Enter");
   const detail = page.getByTestId("kanban-card-detail");
   await expect(detail).toBeVisible();
+  // Delete ends the card, closed until asked for; opened by keyboard, as a
+  // person without a pointer would.
+  const more = detail.getByText("Delete this card", { exact: true });
+  await expect(
+    detail.getByRole("button", { name: "Delete card" }),
+  ).toBeHidden();
+  await more.focus();
+  await page.keyboard.press("Enter");
   return { button, detail };
 }
 

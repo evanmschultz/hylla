@@ -442,7 +442,7 @@ export default defineConfig({
     ].map(([width, height]) => ({
       name: `webkit-${width}x${height}`,
       testMatch:
-        /(board-long-question|phone-keyboard-typing|phone-nav|phone-terminal-typing|zoom)\.spec\.ts$/,
+        /(board-answer-header|board-long-question|phone-keyboard-typing|phone-nav|phone-terminal-typing|zoom)\.spec\.ts$/,
       use: {
         ...devices["Desktop Safari"],
         viewport: { width, height },

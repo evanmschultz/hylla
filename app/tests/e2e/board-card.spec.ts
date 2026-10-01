@@ -84,7 +84,9 @@ test.describe("board card (live devserver)", () => {
     await expect(
       detail.getByRole("heading", { name: card.title, exact: true }),
     ).toBeVisible();
-    await expect(detail).toContainText(`In ${card.column}`);
+    // The column's declared words, never its id.
+    expect(card.column).toBe("waiting_on_human");
+    await expect(detail).toContainText("In Waiting on you");
     await expect(detail).not.toContainText("Run ");
 
     const q1 = detail.getByRole("listitem", { name: FIRST });

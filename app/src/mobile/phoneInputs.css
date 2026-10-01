@@ -111,8 +111,10 @@ html[data-keyboard="open"] [data-slot="alert-dialog-content"] {
 /*
  * Upright on a zoomed phone, a title that wraps can leave the body too short
  * for the answer box and its Send (`data-card-tight`, `markTightPanel`). The
- * title keeps one line beside the close, level with it, and the column and
- * Delete give way until the keyboard goes.
+ * title keeps one line beside the close, level with it, and the column gives
+ * way until the keyboard goes. This is the header brought back by a tap or a
+ * scroll with the keyboard still up; while an answer is typed it is away
+ * altogether (`useCardHeader`).
  *
  * Ahead of the sideways rules below, at the same specificity: where both
  * apply, the header gives way entirely, as they say.
