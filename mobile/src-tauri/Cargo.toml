@@ -15,10 +15,10 @@ name = "hylla_mobile_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "=2.6.3", features = [] }
+tauri-build = { version = "=2.7.0", features = [] }
 
 [dependencies]
-tauri = { version = "=2.11.5", features = [] }
+tauri = { version = "=2.12.0", features = [] }
 # The webview only deletes the pairing link an older build stored here.
 tauri-plugin-store = "=2.4.5"
 serde = { version = "=1.0.229", features = ["derive"] }
@@ -35,6 +35,6 @@ security-framework = "=3.7.0"
 tauri-plugin-barcode-scanner = "=2.4.6"
 
 [dev-dependencies]
-tauri = { version = "=2.11.5", features = ["test"] }
+tauri = { version = "=2.12.0", features = ["test"] }
 # The shared in-process desktop responder the link command tests pair and resume against.
 hylla-remote-link = { path = "../../crates/hylla-remote-link", features = ["test-responder"] }
