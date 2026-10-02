@@ -16039,3 +16039,19 @@ The developer: "make an exception for this one only and this time only. bump to 
 2. This is a single exception. It sets no rule for yanked versions; the next one is asked again.
 
 Broken if: this entry is cited to move any other dependency inside 72 hours.
+
+## DL-452 · BOARD CARDS: NEWEST FIRST, DRAGGABLE, COLOURED BY KIND, WITH ATTENTION MARKS (dev-ruled 2026-10-02, chat)
+
+Adds to DL-434.
+
+1. Cards in a column, the waiting column included, are ordered by when they arrived, newest at the
+   top. The person can still drag a card to another place, and that place is kept.
+2. A card can carry a colour, chosen in its metadata when it is created. The choices come from the
+   theme; the user can configure the set of options in settings.
+3. Kinds of card (question, note, command, attention and the others) are colour coded so they can
+   be told apart at a glance.
+4. Anything on the board that needs the person shows the usual marks an app uses for that: a dot or
+   a count, on the card, the column and the way into the board.
+
+Broken if: a column orders by anything but arrival unless the person dragged; a card colour is a
+hand-written value outside the theme; a card waiting on the person carries no mark.
