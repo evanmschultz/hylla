@@ -41,9 +41,10 @@
 > `docs/PLATFORM_VISION.md`. **If this file is NARROWER than the record it summarizes, the record
 > wins and THIS file is what must be corrected. A clause present in a record and absent here is a
 > DEFECT HERE, never a repeal — reversal requires a new dated ruling naming what it supersedes.**
-> Any §1 edit summarizing a ruling cites the record's `file:line` and is diffed clause-by-clause
-> against it. `docs/PLATFORM_VISION.md:200-204` is PROTECTED — do not edit. Line identities drift:
-> locate the persistence, omp and fusion rulings by their text before citing any of them.
+> Any §1 edit summarizing a ruling cites the record by DL number or heading and is diffed
+> clause-by-clause against it. `docs/PLATFORM_VISION.md` is NOT protected: it is a summary, and the
+> decisions log wins (DL-449). **A document points at another by HEADING or a searchable phrase,
+> never by line range**: line identities drift, so locate a ruling by its text before citing it.
 >
 > `AGENTS.md` was DELETED 2026-08-04 (developer decision); do not recreate it. `CLAUDE.md` in
 > both bare root and `main/` = POINTER to this file, carries no independent rules. Any other
