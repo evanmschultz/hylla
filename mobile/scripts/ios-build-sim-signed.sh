@@ -217,6 +217,18 @@ restore() {
 trap restore EXIT
 
 if ((device)); then
+  # On Xcode 27 a release-configuration Swift package keeps the swift-rs
+  # runtime's C exports (retain_object, release_object, string_from_bytes) local
+  # to its archive, and swift-rs 1.0.8 re-exports only the package's own, so the
+  # release build fails at link (Brendonovich/swift-rs#81, tauri-apps/tauri#16130).
+  # swift-rs picks the Swift configuration from cargo's DEBUG, and debug info in
+  # the release profile is the one switch that reaches it: Rust stays optimized
+  # and the Swift packages build in debug, where those exports are global.
+  #
+  # The cost is in what ships: Tauri's Swift logger is always on in debug, so the
+  # app's stdout and stderr reach the device's system log. Remove this once a
+  # swift-rs release exports its runtime in release builds.
+  export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only
   echo "ios-build-sim-signed: building for a device, signed"
   node_modules/.bin/tauri ios build "$@"
   exit 0
