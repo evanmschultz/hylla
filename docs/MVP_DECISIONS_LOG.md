@@ -15972,3 +15972,18 @@ forward."
 
 Broken if: a handoff, queue or status file is created; a governing document tells a reader to get
 state from a prose file.
+
+## DL-448 · A COMMAND THAT GOES SILENT IS REPORTED TO THE PERSON, NEVER STOPPED BY HYLLA (dev-ruled 2026-10-02, board 1723b372)
+
+Part of the answer to a macOS permission prompt freezing an agent with nobody at the Mac. The
+developer chose NOTIFY.
+
+1. When a command an agent runs prints nothing for longer than a time the user declares, Hylla
+   tells the person, on the phone too, that it may be waiting on the Mac, and offers a control to
+   stop it.
+2. Hylla does not stop the command by itself. Silence is not proof of a prompt: a long build, a
+   slow test and a server meant to keep running are silent too.
+3. The time is a declared setting, never compiled.
+
+Broken if: Hylla cancels a silent command on its own; the time limit cannot be changed; no notice
+reaches the phone.
