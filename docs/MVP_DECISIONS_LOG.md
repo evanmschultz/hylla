@@ -15662,3 +15662,43 @@ give you a prompt to confirm the action."
 
 Broken if: a note card can only be left or deleted; archive or delete acts on one tap; an "Ok" on a
 status note is recorded as a ruling.
+
+## DL-433 · A PROJECT THAT CANNOT LOAD, OR A SOURCE FILE WITH A SYNTAX ERROR, STOPS THE INGEST; A TYPE ERROR DOES NOT (dev-ruled 2026-10-02, board 55c63a2a)
+
+Settles the "fails" half of DL-416. The developer took the recommended option, SYNTAX: "Your recs
+look good!"
+
+1. The ingest is refused when the language server reports that the PROJECT cannot load: a broken
+   project file, a dependency that cannot be resolved.
+2. The ingest is refused when any source file has a SYNTAX error. A file that does not parse cannot
+   give correct edges; measured, servers answer empty or wrong for it with no error.
+3. A type error or a lint warning does not refuse. Measured: it changed no answer on any server.
+4. Every refusal names the file, the line where the server gives one, the server's own message and
+   what Hylla knows, and nothing is written.
+5. Which diagnostics count as syntax is a DECLARED rule per language server, matched on the fields
+   that server sets; severity alone cannot tell syntax from type errors.
+
+Still open: what stops a server that never answers and never fails (board Q4).
+
+Broken if: an ingest publishes from a project with a file that does not parse; a type error refuses
+an ingest; a refusal carries no server message; a syntax rule is compiled in.
+
+## DL-434 · THE CARD HEADER HIDES ON SCROLL; ONE "CARD ACTIONS" CONTROL CHANGES STATE; STATUS IS COLOURED AND TAPPABLE; THE PHONE BOARD SHOWS ONE COLUMN (dev-ruled 2026-10-02, board 55c63a2a)
+
+Replaces the sticky card header (the developer: "the wrong solution on my part") and amends DL-432
+item 1.
+
+1. The card header hides when the card is scrolled. A small see-through bar stays at the top with
+   the close control and, on its left, a control that brings the header back. When pressed, the
+   header returns with an OPAQUE background, so its text is never mixed with the card's content.
+2. There is no lone Archive button and no lone Delete button. One card-actions control holds every
+   change of state: move one column left, move one right, move to a named column, archive, delete.
+   Archive and delete still ask to confirm.
+3. The column a card is in is shown as its STATUS on the header's line, in a colour that depends on
+   the column and the theme. Tapping the status opens the same change-of-state choices.
+4. On the phone the board shows ONE column at a time and the person swipes between columns, as
+   Trello's mobile app does.
+
+Broken if: the header covers card text while scrolling; the restored header is see-through; archive
+or delete sits beside the close control as its own button; a status has no colour or cannot be
+tapped; the phone board shows several columns side by side.
