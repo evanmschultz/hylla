@@ -15820,6 +15820,10 @@ agent appears on the board as a second agent without the user declaring it.
 4. A scheduled daily read of the harness maker's documentation on channels runs and reports any
    change, so Hylla's launch definitions and documentation stay current.
 
+5. Hylla confirms that a mention was received and saves that receipt on the card. Every comment
+   and every other item on a card carries its own small record for audit: who sent it, when, to
+   whom, and its receipt.
+
 How the channel is switched on is a property of the harness and may change; it lives in the
 declared agent definition and the documentation, never in compiled code.
 
