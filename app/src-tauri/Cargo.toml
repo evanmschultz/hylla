@@ -73,7 +73,7 @@ hylla-settings = { path = "../../crates/hylla-settings" }
 # IPC boundary, so a malformed definition never reaches `workflow_defs`.
 hylla-workflow = { path = "../../crates/hylla-workflow" }
 hylla-storage = { path = "../../crates/hylla-storage" }
-hylla-storage-sqlite = { path = "../../crates/hylla-storage-libsql" }
+hylla-storage-sqlite = { path = "../../crates/hylla-storage-sqlite" }
 hylla-search = { path = "../../crates/hylla-search" }
 hylla-config = { path = "../../crates/hylla-config" }
 # `main` answers `serve` through the CLI's own entry, so the agents this app spawns get their MCP

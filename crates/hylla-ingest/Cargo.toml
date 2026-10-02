@@ -56,7 +56,7 @@ hylla-ingest = { path = ".", features = ["test-doubles"] }
 # once it requires a `BoundedEmbedder`. Dev-dep-only feature ⇒ the hatch is absent from
 # any shipped binary.
 hylla-llm = { path = "../hylla-llm", features = ["test-doubles"] }
-hylla-storage-sqlite = { path = "../hylla-storage-libsql" }
+hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 hylla-test-support = { path = "../hylla-test-support" }
 # Prompt coverage is graded against the SHIPPED registry itself, never a second
 # list of keys a test author maintains. Dev-dep only — ingest resolves no prompt.

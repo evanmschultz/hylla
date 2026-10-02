@@ -20,7 +20,7 @@ hylla-ingest = { path = "../hylla-ingest" }
 hylla-model = { path = "../hylla-model" }
 hylla-search = { path = "../hylla-search" }
 hylla-storage = { path = "../hylla-storage" }
-hylla-storage-sqlite = { path = "../hylla-storage-libsql" }
+hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

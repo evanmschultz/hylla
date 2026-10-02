@@ -15,7 +15,7 @@ hylla-storage = { path = "../hylla-storage" }
 # FeApi surface. Only the `devserver` bin binds a concrete adapter; gate it
 # behind the `devserver` feature (+ [[bin]] required-features). Tests use the
 # adapter via dev-dependencies, independent of this optional prod dep.
-hylla-storage-sqlite = { path = "../hylla-storage-libsql", optional = true }
+hylla-storage-sqlite = { path = "../hylla-storage-sqlite", optional = true }
 # `router` feature only (D2): trust/settings HTTP shims.
 hylla-settings = { path = "../hylla-settings", optional = true }
 # `work-board` feature only: the ingest profile gate's settings.db implementation.
@@ -100,7 +100,7 @@ hylla-test-support = { path = "../hylla-test-support" }
 hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
 # Real adapter for the crate's #[cfg(test)] suite (api.rs), independent of the
 # optional prod dep gated by the `devserver` feature.
-hylla-storage-sqlite = { path = "../hylla-storage-libsql" }
+hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 tempfile = { workspace = true }
 # The card-answer suite declares the gated workflow it suspends.
 hylla-workflow = { path = "../hylla-workflow" }

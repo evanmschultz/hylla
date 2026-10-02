@@ -28,7 +28,7 @@ async-trait = { workspace = true }
 camino = { workspace = true }
 hylla-audit = { path = "../hylla-audit" }
 hylla-settings = { path = "../hylla-settings" }
-hylla-storage-sqlite = { path = "../hylla-storage-libsql" }
+hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 hylla-work = { path = "../hylla-work" }
 # Dev-only: the fixture's own tests assert the emitted declaration PARSES.
 # Substring checks cannot see malformed TOML, and this crate must not depend on

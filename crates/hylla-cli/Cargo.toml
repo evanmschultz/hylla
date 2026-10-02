@@ -15,7 +15,7 @@ path = "src/main.rs"
 [dependencies]
 hylla-model = { path = "../hylla-model" }
 hylla-storage = { path = "../hylla-storage" }
-hylla-storage-sqlite = { path = "../hylla-storage-libsql" }
+hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 hylla-blob-fs = { path = "../hylla-blob-fs" }
 hylla-doc = { path = "../hylla-doc" }
 camino = { workspace = true }

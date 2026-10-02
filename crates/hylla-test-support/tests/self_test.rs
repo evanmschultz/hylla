@@ -3442,7 +3442,7 @@ fn clobber_details_take_their_bound_label_from_the_port() {
     let backends = [
         (
             "adapter",
-            vec![crates_dir.join("hylla-storage-libsql").join("src")],
+            vec![crates_dir.join("hylla-storage-sqlite").join("src")],
         ),
         (
             "double",

@@ -26,7 +26,7 @@ hylla-model = { path = "../hylla-model" }
 hylla-search = { path = "../hylla-search" }
 hylla-settings = { path = "../hylla-settings" }
 hylla-storage = { path = "../hylla-storage" }
-hylla-storage-sqlite = { path = "../hylla-storage-libsql" }
+hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 hylla-test-support = { path = "../hylla-test-support" }
 anyhow = { workspace = true }
 async-trait = { workspace = true }

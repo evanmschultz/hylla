@@ -63,7 +63,7 @@ tracing = { workspace = true }
 hylla-llm = { path = "../hylla-llm", features = ["test-doubles"] }
 hylla-test-support = { path = "../hylla-test-support" }
 # the real adapter every tool suite runs against; no production edge needs it.
-hylla-storage-sqlite = { path = "../hylla-storage-libsql" }
+hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 # A prompt test renders the body a fresh install HAS, seeded through the
 # production pass, never one the test wrote for itself. Dev-dep only; acyclic —
 # hylla-workflow carries no hylla-mcp edge.
