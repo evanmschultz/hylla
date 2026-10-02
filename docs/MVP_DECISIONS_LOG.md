@@ -15987,3 +15987,71 @@ developer chose NOTIFY.
 
 Broken if: Hylla cancels a silent command on its own; the time limit cannot be changed; no notice
 reaches the phone.
+
+## DL-449 · THE VISION FILE IS NOT PROTECTED AND IS REWRITTEN LEAN; DOCUMENTS POINT BY HEADING, NEVER BY LINE RANGE (dev-ruled 2026-10-02, chat)
+
+Answers the ruling DL-205 item 3 left owed (what the protected line range of
+`docs/PLATFORM_VISION.md` covers). The range had drifted across three different rulings and kept
+stale text frozen.
+
+1. No part of `docs/PLATFORM_VISION.md` is protected. It is a summary of intent; this log wins
+   wherever the two differ.
+2. The file is rewritten to today's rulings, as terse as possible: fragments, jargon, each line
+   citing its decision. The developer: "Make it lean as hell... Jargon, contextually deep wording
+   only!"
+3. A governing document points at another by a heading or a searchable phrase, never by a line
+   range. The developer: "It should be more like a header or something that makes it clear where
+   things are for RG grepping."
+
+Broken if: a governing document cites a line range as a pointer; the vision file states something
+a later decision overrode; an intent from the old vision file is dropped without a record.
+
+## DL-450 · NO WORKING AGENT AND NO ORCHESTRATOR GETS SYSTEM-WIDE ACCESS; A SEPARATE, USER-SUPERVISED SYSTEM AGENT HOLDS IT (dev-ruled 2026-10-02, board 7fd03a82)
+
+Answers the question whether Hylla should offer Full Disk Access so macOS stops prompting. The
+developer: "Letting all agents get system access is effing STUPID. even letting orchs get it is
+effing STUPID. It should be a separate process with really hard and strict rules and it needs the
+users permission and oversight!!"
+
+1. Wide system access is never given to the agents that do the work, nor to orchestrators. They
+   stay limited to their directory and to what their level and kind allow, as the user declares.
+2. One separate SYSTEM AGENT may hold wider access. It is its own process, with its own rewritten
+   system prompt and a very small tool set; lagom lets it do little beyond talking to orchestrators.
+3. It acts only with the user's permission: it gets the context for a request from the
+   orchestrator of the asking level through the board, tells the user, and the user says yes or no.
+4. It has its own board and its own database. Every action, conversation and reason is recorded
+   there, searchable by SQL and by embedding, as an audit log.
+5. Users are told what it is for, in plain words.
+
+Open, to be designed with the developer: whether it runs fresh for each request with no memory, or
+as a running process the user can close and restart to wipe; how a standing allowance is expressed;
+and how macOS attributes a permission to it and not to Hylla itself.
+
+Broken if: a working agent or an orchestrator can read outside what it was declared; the system
+agent acts without the user's yes; an action of the system agent leaves no record.
+
+## DL-451 · ONE EXCEPTION TO THE 72-HOUR RULE: `yoke-derive` 0.8.4, TO LEAVE A YANKED VERSION (dev-ruled 2026-10-02, board 6b47789e)
+
+The developer: "make an exception for this one only and this time only. bump to 0.8.4 now."
+
+1. `yoke-derive` moves from 0.8.3, which its authors yanked, to 0.8.4 in `mobile/src-tauri`, two
+   days after 0.8.4 was published.
+2. This is a single exception. It sets no rule for yanked versions; the next one is asked again.
+
+Broken if: this entry is cited to move any other dependency inside 72 hours.
+
+## DL-452 · BOARD CARDS: NEWEST FIRST, DRAGGABLE, COLOURED BY KIND, WITH ATTENTION MARKS (dev-ruled 2026-10-02, chat)
+
+Adds to DL-434.
+
+1. Cards in a column, the waiting column included, are ordered by when they arrived, newest at the
+   top. The person can still drag a card to another place, and that place is kept.
+2. A card can carry a colour, chosen in its metadata when it is created. The choices come from the
+   theme; the user can configure the set of options in settings.
+3. Kinds of card (question, note, command, attention and the others) are colour coded so they can
+   be told apart at a glance.
+4. Anything on the board that needs the person shows the usual marks an app uses for that: a dot or
+   a count, on the card, the column and the way into the board.
+
+Broken if: a column orders by anything but arrival unless the person dragged; a card colour is a
+hand-written value outside the theme; a card waiting on the person carries no mark.
