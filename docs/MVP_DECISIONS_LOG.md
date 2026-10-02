@@ -15943,3 +15943,17 @@ and once this is done, we won't need to migrate again."
 Broken if: the real data is migrated without a copy made first; the result is not compared with
 the copy; migration code for libsql is still on main once the lane after the swap has landed; a
 pre-MVP lane builds an upgrade path for installs that do not exist.
+
+## DL-446 · THE JAVASCRIPT BUNDLE HAS NO SIZE LIMIT (dev-ruled 2026-10-02, chat)
+
+The developer, on a governing line about the fork's JS size-limit values: "we got rid of the size
+limit." No earlier entry recorded that; this one does. It retires the JS size-limit goals that
+DL-111 kept as regression tripwires.
+
+1. The front-end bundle has no size limit and no size check.
+2. The `size-limit` script, its packages and its configuration file are removed from `app/`.
+3. Binary size stays a report that never fails a gate (DL-401); that is a different thing and is
+   unchanged.
+
+Broken if: a document presents a JS size goal as a rule; a gate or script measures the bundle
+against a limit.
