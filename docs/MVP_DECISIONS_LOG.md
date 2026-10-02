@@ -15859,3 +15859,28 @@ time!"
 
 Broken if: a docs-only change runs a test tier; a front-end-only change runs cargo tests; a change
 the map does not cover is pushed without the full gate; a skipped tier is not named.
+
+## DL-441 · A LANGUAGE SERVER THAT HANGS IS STOPPED BY A LIMIT THE USER DECLARES (dev-ruled 2026-10-02, board c70d4b56)
+
+Completes DL-416 and DL-433 for the case they did not cover: a server that never says it loaded,
+never says it failed, and never answers. The developer chose DECLARED.
+
+1. Hylla compiles in no time limit. Each language server's definition carries a limit the user
+   declares, editable, per server, and it may be set to "no limit".
+2. When the declared limit passes, the ingest refuses loudly and shows what the server last said.
+   Nothing is written.
+3. While Hylla waits, it shows that it is waiting and what the server last said.
+
+Broken if: a hung server makes an ingest wait in silence; a limit is compiled in; the refusal does
+not show the server's last message.
+
+## DL-442 · CODEX AND OMP ARE HIDDEN UNTIL THE HARNESS TRANSLATION WORK REPLACES THEM (dev-ruled 2026-10-02, board ecb23f59)
+
+Follows DL-417 (MVP is Claude Code only). The developer chose HIDE.
+
+1. Hylla stops shipping the Codex and omp profiles and deny sets. A fresh install lists Claude Code
+   only.
+2. The adapter code for both stays in the tree, unused, until the post-MVP translation work decides
+   what replaces it. Nothing claims either works.
+
+Broken if: a fresh install offers Codex or omp; a document or screen says either is supported.
