@@ -16074,3 +16074,20 @@ Dictated text going straight into the live terminal is not built; Compose covers
 
 Broken if: Compose can be reached only through the Keys sheet; the live terminal changes a typed
 command; Compose ships with autocorrect or capitals off by default.
+
+Item 4 was recorded from the developer's report, not from an answer. He confirmed it afterwards
+("you took my report as ruling correct this time. next time ask!"). A report is never recorded as a
+ruling again without asking.
+
+## DL-454 · PHONE FILE SIDEBAR: TAPPING A FOLDER MOVES YOU INTO IT (dev-ruled 2026-10-02, chat)
+
+1. On the phone, tapping a folder in the file sidebar opens that folder: the list becomes that
+   folder's direct children, and nothing else. It does not expand in place as a nested list.
+2. A back control returns to the folder above. The model is Yazi, or any file browser on a small
+   screen.
+3. It is built in the very next front-end wave.
+
+Not ruled: the desktop sidebar, which keeps its tree.
+
+Broken if: tapping a folder on the phone grows a nested list in place; there is no way back to the
+parent folder.
