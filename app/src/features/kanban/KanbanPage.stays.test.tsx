@@ -7,6 +7,7 @@ import {
   type KanbanBoard,
   type KanbanFreeCard,
 } from "@/lib/hylla";
+import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import {
   act,
   cleanup,
@@ -41,8 +42,11 @@ const CARD = "hylla.work@main/card/k1";
 const Q = "hylla.work@main/question/k1-q1";
 const BOX = "Your answer to: Which name?";
 const TYPED = "Fjord, because it is short.";
-/** Any wording that says a text was not sent. */
-const UNSENT_CLAIM = /not sent|did not send|unsent/i;
+/** Any wording that says a text was not sent, or did not reach the desktop. */
+const UNSENT_CLAIM =
+  /not sent|did not send|unsent|not arrive|does not show it|send it again/i;
+/** Wording that says who closed a question, which the device cannot know. */
+const WHO_CLOSED_CLAIM = /someone else/i;
 /** Whether anything shown or named under `el` says a text was not sent. */
 function saysUnsent(el: HTMLElement): boolean {
   return (
@@ -54,6 +58,44 @@ function saysUnsent(el: HTMLElement): boolean {
 }
 /** Longer than one poll, so the next read has landed. */
 const NEXT_READ = { timeout: POLL_INTERVAL_MS * 3 };
+
+type Edit = (card: KanbanFreeCard) => KanbanFreeCard | null;
+/** Somebody else closing the question with words that are not the reader's. */
+const withdrawn: Edit = (c) => ({
+  ...c,
+  questions: [
+    {
+      ...c.questions[0],
+      answers: [{ id: "a1", author: "orchestrator", body: "Withdrawn." }],
+    },
+  ],
+});
+/** The card as a read holds it while its delete is being written. */
+const threadless: Edit = (c) => ({
+  ...c,
+  questions: [],
+  comments: [],
+  outcomes: [],
+});
+/** Text on the device for a question of the card that the card never shows. */
+function keepForGoneQuestion(name: string): void {
+  kept.setItem(
+    `hylla:field-draft:${answerDraftKey(CARD, `hylla.work@main/question/${name}`)}`,
+    `typed for ${name}`,
+  );
+}
+const NO_REPLY = () =>
+  new HyllaClientError(
+    "tauri",
+    "invoke hylla_card_answer timed out after 10000ms",
+    { timeoutMs: 10000 },
+  );
+
+/** A send made while the phone's link was down: it never left the phone. */
+const LINK_DOWN = () =>
+  new HyllaClientError("tauri", "invoke hylla_card_answer failed", {
+    cause: new RemoteNotConnected("hylla_card_answer"),
+  });
 
 function freeCard(): KanbanFreeCard {
   return {
@@ -112,7 +154,7 @@ async function openAndType() {
     TYPED,
   );
   /** Somebody else's change, seen at the next read. */
-  const change = (edit: (card: KanbanFreeCard) => KanbanFreeCard | null) => {
+  const change = (edit: Edit) => {
     const next = edit(world.cards[0] ?? freeCard());
     world.cards = next === null ? [] : [next];
   };
@@ -177,7 +219,7 @@ describe("a card open while somebody else changes the board", () => {
     expect(box.value).toBe(TYPED);
   });
 
-  it("says a question was closed by someone else, and keeps the same box with the text", async () => {
+  it("says a question was closed, and keeps the same box with the text", async () => {
     const { panel, box, change } = await openAndType();
     change((c) => ({
       ...c,
@@ -194,7 +236,7 @@ describe("a card open while somebody else changes the board", () => {
       NEXT_READ,
     );
     expect(closed.textContent).toBe(
-      "Someone else answered or withdrew this question.Your text was not sent. It is kept here to copy.",
+      "This question was answered or withdrawn.Your text is kept here to copy.",
     );
     // The same element: focus, the keyboard under it and the text all stay.
     expect(screen.getByLabelText(BOX)).toBe(box);
@@ -286,11 +328,9 @@ describe("a card open while somebody else changes the board", () => {
     expect(ask.textContent).toContain(
       "Someone archived or deleted it while you had it open.",
     );
-    expect(ask.textContent).toContain(
-      "What you typed was not sent. It is kept here to copy.",
-    );
+    expect(ask.textContent).toContain("What you typed is kept here to copy.");
     const keptBox = within(ask).getByLabelText(
-      "Your unsent answer to: Which name?",
+      "Your text for: Which name?",
     ) as HTMLTextAreaElement;
     expect(keptBox.value).toBe(TYPED);
     expect(keptBox.readOnly).toBe(true);
@@ -333,14 +373,12 @@ describe("a card open while somebody else changes the board", () => {
       { name: "This card is no longer on the board" },
       NEXT_READ,
     );
-    expect(ask.textContent).not.toContain("You had typed nothing into it.");
-    expect(ask.textContent).toContain(
-      "What you typed was not sent. It is kept here to copy.",
-    );
+    expect(ask.textContent).not.toContain("Nothing you typed is kept here.");
+    expect(ask.textContent).toContain("What you typed is kept here to copy.");
     expect(
       (
         within(ask).getByLabelText(
-          "Your unsent answer to: Which name?",
+          "Your text for: Which name?",
         ) as HTMLTextAreaElement
       ).value,
     ).toBe(TYPED);
@@ -379,11 +417,11 @@ describe("a card open while somebody else changes the board", () => {
       { name: "This card is no longer on the board" },
       NEXT_READ,
     );
-    expect(ask.textContent).not.toContain("You had typed nothing into it.");
+    expect(ask.textContent).not.toContain("Nothing you typed is kept here.");
     expect(
       (
         within(ask).getByLabelText(
-          "Your unsent answer to: Which name?",
+          "Your text for: Which name?",
         ) as HTMLTextAreaElement
       ).value,
     ).toBe(TYPED);
@@ -443,7 +481,7 @@ describe("a card open while somebody else changes the board", () => {
     expect(kept.getItem(`hylla:field-draft:${answerDraftKey(CARD, Q)}`)).toBe(
       TYPED,
     );
-    expect(ask.textContent).not.toContain("You had typed nothing into it.");
+    expect(ask.textContent).not.toContain("Nothing you typed is kept here.");
     expect(ask.textContent).toContain("What you typed is kept here to copy.");
     expect(ask.textContent).toContain("Its question is no longer shown.");
     expect(saysUnsent(ask)).toBe(false);
@@ -473,11 +511,7 @@ describe("a card open while somebody else changes the board", () => {
     expect(saysUnsent(reopened)).toBe(false);
   }, 15_000);
 
-  /**
-   * Text whose question is gone may be an answer that did land. A card that
-   * also holds text for an open question says "unsent" of that text alone.
-   */
-  it("claims nothing was unsent over text whose question is gone, beside text whose question is open", async () => {
+  it("names text whose question is open by its question, beside text whose question is gone", async () => {
     const GONE_Q = "hylla.work@main/question/k1-gone";
     kept.setItem(
       `hylla:field-draft:${answerDraftKey(CARD, GONE_Q)}`,
@@ -499,10 +533,10 @@ describe("a card open while somebody else changes the board", () => {
       within(ask)
         .getAllByRole("textbox")
         .map((box) => box.getAttribute("aria-label")),
-    ).toEqual(["Your unsent answer to: Which name?", "Your kept text"]);
+    ).toEqual(["Your text for: Which name?", "Your kept text"]);
   }, 15_000);
 
-  it("numbers several texts whose questions are gone, and calls none of them unsent", async () => {
+  it("numbers several texts whose questions are gone", async () => {
     for (const gone of ["k1-gone-a", "k1-gone-b"]) {
       kept.setItem(
         `hylla:field-draft:${answerDraftKey(CARD, `hylla.work@main/question/${gone}`)}`,
@@ -531,19 +565,10 @@ describe("a card open while somebody else changes the board", () => {
     expect(saysUnsent(ask)).toBe(false);
   }, 15_000);
 
-  /**
-   * A send that got no reply may have landed: an agent can take the answer
-   * and archive its card before the next read. Nothing then says the text
-   * was not sent.
-   */
-  it("claims nothing was unsent over text whose send got no reply, when the card then leaves the board", async () => {
+  it("shows text whose send got no reply, when the card then leaves the board", async () => {
     const { change, client } = await openAndType();
     (client.kanbanCardAnswer as ReturnType<typeof vi.fn>).mockRejectedValue(
-      new HyllaClientError(
-        "tauri",
-        "invoke hylla_card_answer timed out after 10000ms",
-        { timeoutMs: 10000 },
-      ),
+      NO_REPLY(),
     );
     change(() => null);
     await act(async () => {
@@ -560,7 +585,7 @@ describe("a card open while somebody else changes the board", () => {
     expect(
       (
         within(ask).getByLabelText(
-          "Your kept answer to: Which name?",
+          "Your text for: Which name?",
         ) as HTMLTextAreaElement
       ).value,
     ).toBe(TYPED);
@@ -588,27 +613,40 @@ describe("a card open while somebody else changes the board", () => {
   });
 
   /**
-   * A store that throws has not said nothing is kept. Saying "you had typed
-   * nothing" over it tells a reader their text is gone when it may not be.
+   * A store that throws, or is not there, has not said nothing is kept, and
+   * has not said anything was typed either. Only that it could not be asked
+   * is known.
    */
-  it("says the kept text could not be read when the store throws, never that nothing was typed", async () => {
-    const { change } = await openAndType();
-    kept.key = () => {
-      throw new Error("the store is locked");
-    };
-    change(() => null);
-    const ask = await screen.findByRole(
-      "alertdialog",
-      { name: "This card is no longer on the board" },
-      NEXT_READ,
-    );
-    expect(ask.textContent).toContain(
-      "Hylla could not read what you had typed.",
-    );
-    expect(ask.textContent).not.toContain("You had typed nothing into it.");
-    expect(ask.textContent).not.toMatch(UNSENT_CLAIM);
-    expect(within(ask).queryAllByRole("textbox")).toEqual([]);
-  }, 15_000);
+  it.each([
+    [
+      "throws",
+      () => {
+        kept.key = () => {
+          throw new Error("the store is locked");
+        };
+      },
+    ],
+    ["is not there", () => vi.stubGlobal("localStorage", undefined)],
+  ])(
+    "says only that it could not check, when the store %s",
+    async (_how, breakStore) => {
+      const { change } = await openAndType();
+      breakStore();
+      change(() => null);
+      const ask = await screen.findByRole(
+        "alertdialog",
+        { name: "This card is no longer on the board" },
+        NEXT_READ,
+      );
+      expect(
+        within(ask).getByText(/Someone archived or deleted it/).textContent,
+      ).toBe(
+        "Someone archived or deleted it while you had it open.Hylla could not check for text you typed.",
+      );
+      expect(within(ask).queryAllByRole("textbox")).toEqual([]);
+    },
+    15_000,
+  );
 
   /**
    * The other side of the same sentence: the reader is told they typed
@@ -625,8 +663,8 @@ describe("a card open while somebody else changes the board", () => {
       { name: "This card is no longer on the board" },
       NEXT_READ,
     );
-    expect(ask.textContent).toContain("You had typed nothing into it.");
-    expect(ask.textContent).not.toContain("What you typed was not sent.");
+    expect(ask.textContent).toContain("Nothing you typed is kept here.");
+    expect(ask.textContent).not.toContain("What you typed");
     expect(within(ask).queryAllByRole("textbox")).toEqual([]);
     expect(within(ask).queryByRole("button", { name: "Copy my text" })).toBe(
       null,
@@ -646,8 +684,8 @@ describe("a card open while somebody else changes the board", () => {
       { name: "This card is no longer on the board" },
       NEXT_READ,
     );
-    expect(ask.textContent).toContain("You had typed nothing into it.");
-    expect(ask.textContent).not.toContain("What you typed was not sent.");
+    expect(ask.textContent).toContain("Nothing you typed is kept here.");
+    expect(ask.textContent).not.toContain("What you typed");
     expect(within(ask).queryAllByRole("textbox")).toEqual([]);
   }, 15_000);
 
@@ -696,7 +734,7 @@ describe("a card open while somebody else changes the board", () => {
       { name: "This card is no longer on the board" },
       NEXT_READ,
     );
-    expect(ask.textContent).toContain("You had typed nothing into it.");
+    expect(ask.textContent).toContain("Nothing you typed is kept here.");
     expect(within(ask).queryAllByRole("textbox")).toEqual([]);
     // The other cards' text is untouched, for the cards it was typed on.
     expect(kept.length).toBe(2);
@@ -715,7 +753,251 @@ describe("a card open while somebody else changes the board", () => {
       { name: "This card is no longer on the board" },
       NEXT_READ,
     );
-    expect(ask.textContent).toContain("You had typed nothing into it.");
+    expect(ask.textContent).toContain("Nothing you typed is kept here.");
+    expect(within(ask).queryAllByRole("textbox")).toEqual([]);
+  }, 15_000);
+
+  /**
+   * Nothing on the device can tell whether kept text reached the desktop: a
+   * send that got no reply may have landed, and a question that is gone may
+   * have taken an answer first. So no ordering says it was not sent.
+   */
+  it.each<[string, () => Promise<void>]>([
+    [
+      "typed for an open question",
+      async () => {
+        const { change } = await openAndType();
+        change(() => null);
+      },
+    ],
+    [
+      "stranded on a question someone else closed",
+      async () => {
+        const { panel, change } = await openAndType();
+        change(withdrawn);
+        await screen.findByTestId("kanban-answer-closed", undefined, NEXT_READ);
+        expect(saysUnsent(panel)).toBe(false);
+        change(() => null);
+      },
+    ],
+    [
+      "on a card read without its thread just before",
+      async () => {
+        const { change, client } = await openAndType();
+        const read = client.kanbanBoard as ReturnType<typeof vi.fn>;
+        const asked = read.mock.calls.length;
+        change(threadless);
+        await waitFor(
+          () => expect(read.mock.calls.length).toBeGreaterThan(asked),
+          NEXT_READ,
+        );
+        change(() => null);
+      },
+    ],
+    [
+      "on a card reopened onto a read without its thread",
+      async () => {
+        const { panel, change } = await openAndType();
+        fireEvent.keyDown(panel, { key: "Escape" });
+        await waitFor(() =>
+          expect(screen.queryByRole("dialog", { name: "Release name" })).toBe(
+            null,
+          ),
+        );
+        change(threadless);
+        fireEvent.click(
+          await screen.findByRole(
+            "button",
+            { name: "Open Release name" },
+            NEXT_READ,
+          ),
+        );
+        const reopened = await screen.findByRole("dialog", {
+          name: "Release name",
+        });
+        expect(within(reopened).getByLabelText("Your kept text")).toBeTruthy();
+        expect(saysUnsent(reopened)).toBe(false);
+        change(() => null);
+      },
+    ],
+    [
+      "for a question that is gone, beside text for an open one",
+      async () => {
+        keepForGoneQuestion("k1-gone");
+        const { panel, change } = await openAndType();
+        expect(saysUnsent(panel)).toBe(false);
+        change(() => null);
+      },
+    ],
+    [
+      "for two questions that are gone",
+      async () => {
+        keepForGoneQuestion("k1-gone-a");
+        keepForGoneQuestion("k1-gone-b");
+        const { panel, change } = await openAndType();
+        expect(saysUnsent(panel)).toBe(false);
+        change(() => null);
+      },
+    ],
+    [
+      "sent, with no reply",
+      async () => {
+        const { change, client } = await openAndType();
+        (client.kanbanCardAnswer as ReturnType<typeof vi.fn>).mockRejectedValue(
+          NO_REPLY(),
+        );
+        change(() => null);
+        await act(async () => {
+          fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+        });
+      },
+    ],
+    [
+      "sent with no reply, then changed",
+      async () => {
+        const { panel, box, change, client } = await openAndType();
+        (client.kanbanCardAnswer as ReturnType<typeof vi.fn>).mockRejectedValue(
+          NO_REPLY(),
+        );
+        await act(async () => {
+          fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+        });
+        // The box is locked until a read shows the board lacks the answer.
+        await within(panel).findByRole("alert", undefined, NEXT_READ);
+        fireEvent.change(box, { target: { value: `${TYPED} Or Lagom.` } });
+        expect(box.value).toBe(`${TYPED} Or Lagom.`);
+        change(() => null);
+      },
+    ],
+    [
+      "sent with no reply, then sent again with the link down",
+      async () => {
+        const { panel, change, client } = await openAndType();
+        (client.kanbanCardAnswer as ReturnType<typeof vi.fn>)
+          .mockRejectedValueOnce(NO_REPLY())
+          .mockRejectedValue(LINK_DOWN());
+        await act(async () => {
+          fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+        });
+        await within(panel).findByRole("alert", undefined, NEXT_READ);
+        await act(async () => {
+          fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+        });
+        expect(client.kanbanCardAnswer).toHaveBeenCalledTimes(2);
+        // The second send never left; the first, of the same text, may have.
+        expect(within(panel).getByRole("alert").textContent).toContain(
+          "can't reach your computer",
+        );
+        change(() => null);
+      },
+    ],
+    [
+      "sent with no reply, and the board could not be read to check",
+      async () => {
+        const { panel, change, client } = await openAndType();
+        const read = client.kanbanBoard as ReturnType<typeof vi.fn>;
+        (
+          client.kanbanCardAnswer as ReturnType<typeof vi.fn>
+        ).mockImplementation(async () => {
+          read.mockRejectedValueOnce(
+            new HyllaClientError("http", "500 /kanban_board: store locked", {
+              status: 500,
+            }),
+          );
+          throw NO_REPLY();
+        });
+        await act(async () => {
+          fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+        });
+        const alert = await within(panel).findByRole(
+          "alert",
+          undefined,
+          NEXT_READ,
+        );
+        expect(alert.textContent).toContain("store locked");
+        change(() => null);
+      },
+    ],
+    [
+      "sent with no reply, changed, and the first send then landed",
+      async () => {
+        const { panel, box, change, client } = await openAndType();
+        (client.kanbanCardAnswer as ReturnType<typeof vi.fn>).mockRejectedValue(
+          NO_REPLY(),
+        );
+        await act(async () => {
+          fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+        });
+        await within(panel).findByRole("alert", undefined, NEXT_READ);
+        fireEvent.change(box, { target: { value: `${TYPED} Or Lagom.` } });
+        change((c) => ({
+          ...c,
+          questions: [
+            {
+              ...c.questions[0],
+              answers: [{ id: "a1", author: "developer", body: TYPED }],
+            },
+          ],
+        }));
+        // The reader's own answer, shown above the box their newer text is in.
+        await screen.findByTestId("kanban-answer-closed", undefined, NEXT_READ);
+        expect(saysUnsent(panel)).toBe(false);
+        expect(panel.textContent).not.toMatch(WHO_CLOSED_CLAIM);
+        change(() => null);
+      },
+    ],
+  ])(
+    "never says kept text was not sent: text %s",
+    async (_which, leave) => {
+      await leave();
+      const ask = await screen.findByRole(
+        "alertdialog",
+        { name: "This card is no longer on the board" },
+        NEXT_READ,
+      );
+      expect(ask.textContent).toContain("What you typed is kept here to copy.");
+      expect(within(ask).getAllByRole("textbox").length).toBeGreaterThan(0);
+      expect(saysUnsent(ask)).toBe(false);
+      // The card kept open behind it says no more than the question about it.
+      fireEvent.click(
+        within(ask).getByRole("button", { name: "Keep it open" }),
+      );
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).toBe(null));
+      expect(screen.getByTestId("kanban-card-gone")).toBeTruthy();
+      expect(saysUnsent(document.body)).toBe(false);
+      expect(document.body.textContent).not.toMatch(WHO_CLOSED_CLAIM);
+    },
+    15_000,
+  );
+
+  /**
+   * A send the desktop saved leaves nothing kept, and the reader did type.
+   * So the card leaving says what is kept, never what was typed.
+   */
+  it("does not say nothing was typed, when the typed answer was sent and saved before the card left", async () => {
+    const { change, client } = await openAndType();
+    (client.kanbanCardAnswer as ReturnType<typeof vi.fn>).mockResolvedValue({
+      answer_id: "hylla.work@main/answer/k1-q1",
+      run_id: null,
+      step_key: null,
+      run_status: null,
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    });
+    expect(kept.length).toBe(0);
+    change(() => null);
+    const ask = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    expect(
+      within(ask).getByText(/Someone archived or deleted it/).textContent,
+    ).toBe(
+      "Someone archived or deleted it while you had it open.Nothing you typed is kept here.",
+    );
+    expect(ask.textContent).not.toMatch(/typed nothing/i);
     expect(within(ask).queryAllByRole("textbox")).toEqual([]);
   }, 15_000);
 

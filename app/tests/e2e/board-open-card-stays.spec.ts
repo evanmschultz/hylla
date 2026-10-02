@@ -169,9 +169,10 @@ test.describe("an open card stays open (live devserver)", () => {
     const closed = detail.getByTestId("kanban-answer-closed");
     await expect(closed).toBeVisible({ timeout: 15_000 });
     await expect(closed).toContainText(
-      "Someone else answered or withdrew this question.",
+      "This question was answered or withdrawn.",
     );
-    await expect(closed).toContainText("Your text was not sent.");
+    await expect(closed).toContainText("Your text is kept here to copy.");
+    await expect(closed).not.toContainText(/not sent|did not send|unsent/i);
     // The same box, still holding the text, still selectable.
     await expect(box).toHaveValue(TYPED);
     await expect(box).toBeFocused();
@@ -238,8 +239,10 @@ test.describe("an open card stays open (live devserver)", () => {
       });
       await expect(gone).toBeVisible();
       await expect(gone).toContainText("archived or deleted");
+      await expect(gone).toContainText("What you typed is kept here to copy.");
+      await expect(gone).not.toContainText(/not sent|did not send|unsent/i);
       const kept = gone.getByRole("textbox", {
-        name: `Your unsent answer to: ${HEADLINE}`,
+        name: `Your text for: ${HEADLINE}`,
       });
       await expect(kept).toHaveValue(TYPED);
       await expect(

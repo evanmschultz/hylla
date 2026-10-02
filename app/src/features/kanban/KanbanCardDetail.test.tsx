@@ -28,12 +28,12 @@ import {
   type DetailCard,
   HOLD_TO_SELECT_MS,
   KanbanCardDetail,
+  keptOn,
   lostThread,
   refusalReason,
   scrollToShow,
   threadIds,
   threadSummary,
-  unsentOn,
 } from "./KanbanCardDetail";
 
 // An unsent answer is kept on the device: each test gets a store of its own,
@@ -591,7 +591,7 @@ describe("an unsent answer is kept", () => {
         ctrlKey: true,
       });
     });
-    expect(screen.getByRole("alert").textContent).toContain("Not sent");
+    expect(screen.getByRole("alert").textContent).toContain("The link is down");
     cleanup();
     renderPanel(vi.fn(), boardCard());
     expect(value(Q_BOX)).toBe("Fjord");
@@ -1067,9 +1067,6 @@ describe("an answer that fails", () => {
       { timeoutMs: 10000 },
     );
 
-  /** Where a send that got no reply leaves the words it sent. */
-  const NO_REPLY = `hylla:field-draft:${answerDraftKey(CARD_ID, OPEN_Q)}:no-reply`;
-
   /** The card as the next board read returns it: a fresh object every read. */
   function answeredCard(): KanbanCard {
     const c = card();
@@ -1159,7 +1156,7 @@ describe("an answer that fails", () => {
     const item = screen.getByRole("listitem", { name: "may I publish?" });
     expect(item.textContent).toContain("Answered");
     expect(item.textContent).toContain("late");
-    // Landed: neither the text nor the note of its unanswered send is kept.
+    // Landed: the kept copy goes.
     await waitFor(() => expect(kept.length).toBe(0));
   });
 
@@ -1170,7 +1167,8 @@ describe("an answer that fails", () => {
       .mockResolvedValue(outcome);
     const { show } = mount(answer);
     await send("late");
-    expect(kept.getItem(NO_REPLY)).toBe("late");
+    // Only the answer itself is kept: nothing notes the send beside it.
+    expect(kept.length).toBe(1);
     act(() => show(card()));
 
     await act(async () => {
@@ -1188,7 +1186,11 @@ describe("an answer that fails", () => {
 
     const alert = screen.getByRole("alert");
     expect(alert.getAttribute("data-tone")).toBe("error");
-    expect(alert.textContent).toContain("did not arrive");
+    // One read without the answer does not settle it: it can still land.
+    expect(alert.textContent).toContain(
+      "No reply to your answerThe desktop did not reply, so Hylla cannot tell if your answer was saved. Your text is kept.",
+    );
+    expect(alert.textContent).not.toMatch(/not arrive|does not show it/i);
     expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).value).toBe(
       "late",
     );
@@ -1202,7 +1204,10 @@ describe("an answer that fails", () => {
 
     expect(screen.queryByTestId("kanban-answer-checking")).toBeNull();
     const alert = screen.getByRole("alert");
-    expect(alert.textContent).toContain("did not arrive");
+    expect(alert.textContent).toContain(
+      "No reply to your answerThe desktop did not reply, and the board could not be read to check. Your text is kept.",
+    );
+    expect(alert.textContent).not.toMatch(/send it again/i);
     expect(alert.textContent).toContain("store locked");
     const box = screen.getByLabelText(BOX) as HTMLTextAreaElement;
     expect(box.value).toBe("late");
@@ -1288,8 +1293,11 @@ describe("an answer that fails", () => {
     await send("late");
 
     const alert = screen.getByRole("alert");
-    expect(alert.textContent).toContain("Not sent");
-    expect(alert.textContent).toContain("can't reach your computer");
+    expect(alert.textContent).toContain(
+      "The link is downThe phone can't reach your computer right now. Your text is kept.",
+    );
+    // An earlier send of the same text may have landed.
+    expect(alert.textContent).not.toMatch(/not sent|send it again/i);
     expect(alert.textContent).not.toContain("refused");
     expect(alert.textContent).not.toContain("invoke");
     expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).value).toBe(
@@ -1338,14 +1346,14 @@ describe("an answer that fails", () => {
     act(() => show(card()));
 
     const alert = screen.getByRole("alert");
-    expect(alert.textContent).toContain("did not arrive");
+    expect(alert.textContent).toContain("No reply to your answer");
     expect(alert.textContent).not.toContain("Not sent");
     expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).value).toBe(
       "late",
     );
   });
 
-  it("a link that was already down when sending says Not sent", async () => {
+  it("a link that was already down when sending says the link is down", async () => {
     mount(
       vi.fn().mockRejectedValue(
         new HyllaClientError("tauri", "invoke hylla_card_answer failed", {
@@ -1360,7 +1368,7 @@ describe("an answer that fails", () => {
     );
     await send("late");
 
-    expect(screen.getByRole("alert").textContent).toContain("Not sent");
+    expect(screen.getByRole("alert").textContent).toContain("The link is down");
   });
 
   it("a new attempt clears the last attempt's error", async () => {
@@ -1714,78 +1722,49 @@ describe("touching the card's text while an answer is typed, on a phone", () => 
   });
 });
 
-describe("unsentOn", () => {
+describe("keptOn", () => {
   const DONE_Q = "hylla.work@main/question/q-done";
   const keep = (questionId: string, text: string) =>
     kept.setItem(
       `hylla:field-draft:${answerDraftKey(CARD_ID, questionId)}`,
       text,
     );
-  /** A send of `text` to the question that got no reply. */
-  const gotNoReply = (questionId: string, text: string) =>
-    kept.setItem(
-      `hylla:field-draft:${answerDraftKey(CARD_ID, questionId)}:no-reply`,
-      text,
-    );
 
   it("lists text kept for a question nobody has answered", () => {
     keep(OPEN_Q, "yes, publish");
-    expect(unsentOn(card())).toEqual([
+    expect(keptOn(card())).toEqual([
       {
         questionId: OPEN_Q,
         headline: "may I publish?",
         text: "yes, publish",
-        maybeSent: false,
       },
     ]);
   });
 
-  // A send that got no reply may have landed, so its words may be sent.
-  it("marks kept text as maybe sent when a send of those words got no reply", () => {
-    keep(OPEN_Q, "yes, publish");
-    gotNoReply(OPEN_Q, " yes, publish ");
-    expect(unsentOn(card())).toEqual([
-      {
-        questionId: OPEN_Q,
-        headline: "may I publish?",
-        text: "yes, publish",
-        maybeSent: true,
-      },
-    ]);
-  });
-
-  it("does not mark kept text that was changed after the send that got no reply", () => {
-    keep(OPEN_Q, "yes, publish on Monday");
-    gotNoReply(OPEN_Q, "yes, publish");
-    expect(unsentOn(card())?.map((u) => u.maybeSent)).toEqual([false]);
-  });
-
-  // The same words as the answer are the text having landed: sent, not unsent.
+  // The same words as the answer are the text having landed.
   it("leaves out kept text that is the answer its question now holds", () => {
     keep(DONE_Q, " main ");
-    expect(unsentOn(card())).toEqual([]);
+    expect(keptOn(card())).toEqual([]);
   });
 
   it("lists kept text stranded on a question answered with other words", () => {
     keep(DONE_Q, "the release branch");
-    expect(unsentOn(card())).toEqual([
+    expect(keptOn(card())).toEqual([
       {
         questionId: DONE_Q,
         headline: "which branch?",
         text: "the release branch",
-        maybeSent: false,
       },
     ]);
   });
 
   it("lists text whose question the card no longer holds, under no headline", () => {
     keep("hylla.work@main/question/q-gone", "typed for a lost question");
-    expect(unsentOn(card())).toEqual([
+    expect(keptOn(card())).toEqual([
       {
         questionId: "hylla.work@main/question/q-gone",
         headline: null,
         text: "typed for a lost question",
-        maybeSent: true,
       },
     ]);
   });
@@ -1795,7 +1774,7 @@ describe("unsentOn", () => {
     kept.key = () => {
       throw new Error("the store is locked");
     };
-    expect(unsentOn(card())).toBe(null);
+    expect(keptOn(card())).toBe(null);
   });
 });
 
