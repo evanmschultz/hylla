@@ -12,23 +12,21 @@
   A property that is NOT visual — an MCP tool contract, search or graph-stats output, ingest, GDD,
   an audit row — is proven by driving the REAL BINARY over stdio from a Rust integration test
   (`crates/hylla-cli/tests/serve_audit_wired.rs` is the worked example). That runs in the normal
-  cargo suite: no browser, no port, no devserver, no HMR, and it escapes the e2e tier's measured
-  structural flake — `playwright.config.ts` self-builds the devserver with no `CARGO_TARGET_DIR`, so
-  ANY concurrent cargo agent takes the package-cache lock and the webServer times out, presenting as
-  a viewport-specific FE defect. **Playwright REMAINS REQUIRED, and is the only instrument that can
+  cargo suite: no browser, no port, no devserver, no HMR. **Playwright REMAINS REQUIRED, and is the only instrument that can
   see, anything about rendering: the three breakpoints, a11y, the Cosmos graph canvas, and visible
   error surfaces.** *This is a rule about INSTRUMENT CHOICE FOR NEW WORK. No existing spec has been
   audited for portability and NONE has moved; a spec migrates only after someone checks it does not
   depend on the browser path, one at a time.*
 - **A DEVSERVER TEST PROVES NOTHING ABOUT THE DESKTOP APP.** The devserver leg is HTTP; the Tauri leg
-  is IPC. Both remain workspace-blind (`Cargo.toml:5` excludes `app/src-tauri`), so a change to a
-  `pub` fe-api signature or to a Tauri command needs its own `--manifest-path app/src-tauri` check
-  and suite — neither Playwright nor a stdio probe covers it.
+  is IPC. The workspace gate sees neither Tauri crate (the root `Cargo.toml` excludes `app/src-tauri`
+  and `mobile/src-tauri`), so a change to a `pub` fe-api signature or to a Tauri command needs its
+  own `--manifest-path` check and suite for each Tauri crate it reaches — neither Playwright nor a
+  stdio probe covers it.
 - Error surfaces: assert `[role="alert"]`/`[data-tone="error"]`, not just console.
 - Graph view = a PROPER navigable knowledge-graph rendering (WebGL-grade, D2): fast layout +
   pan/zoom/select/expand nav at real corpus scale (thousands of nodes), NEVER empty/fixture
-  states; research real React/WebGL graph stacks FIRST + pick best — right deps > small bundle
-  (size-limit bump authorized); NEVER port the old Solid renderer. **Renderer RULED =
+  states; research real React/WebGL graph stacks FIRST + pick best — right deps > small bundle;
+  NEVER port the old Solid renderer. **Renderer RULED =
   `@cosmos.gl/graph` GPU (DL-95/96), and DL-323 item 3 RULED the move to `3.4.1` — a ruling to bump,
   NOT a landed pin: the shipped pin and the scale spec's expected version are what the bytes say, and
   the candidate still owes its §2 freshness verification. The same ruling requires the scale-capture

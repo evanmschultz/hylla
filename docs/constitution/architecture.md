@@ -4,22 +4,25 @@
 > "this file" and "this section" below mean the constitution and its §1. Read the matching bullet
 > before working on the subsystem it names.
 
-Local-first knowledge-graph workbench: ingest code/docs/papers → versioned graph (embedded
-libsql), enrich bottom-up w/ grounded summaries, map cross-domain concepts, serve grounded
+Local-first knowledge-graph workbench: ingest code/docs/papers → versioned graph (embedded stock
+SQLite, DL-363), enrich bottom-up w/ grounded summaries, map cross-domain concepts, serve grounded
 context to AI agents over MCP; + agent-orchestration layer (workflows, fusion, audit) + Tauri
 desktop app (terax fork). Users BYO harness + API keys; Hylla builds NO LLM infrastructure.
 MVP supports Claude Code only (DL-417, below).
 
 > **THIS SECTION IS NORMATIVE ARCHITECTURE — WHAT HYLLA MUST BE. IT IS NOT A STATUS REPORT.**
-> Where the implementation does not yet conform, that is a defect tracked in `docs/HANDOFF.md`,
-> never a repeal. **NEVER cite this section as evidence that something is SHIPPED.**
+> Where the implementation does not yet conform, that is a defect to fix, never a repeal.
+> **NEVER cite this section as evidence that something is SHIPPED.**
 > Per DL-203, a fact lives in exactly ONE file: ratified intent = `docs/MVP_DECISIONS_LOG.md`
 > (resolve by DL NUMBER) · current state = `docs/HANDOFF.md` · normative detail = `SPEC.md` ·
-> process = THIS FILE (cascade is RETIRED and its docs deleted, DL-355). This section STOPS SUMMARIZING RULINGS: it states the
+> process = THIS FILE (cascade is RETIRED and its docs deleted, DL-355).
+> What `docs/HANDOFF.md` holds is in its own header. **Whether state moves off it is a RULING
+> OWED.** Never read conformance from this file: derive it from the code.
+> This section STOPS SUMMARIZING RULINGS: it states the
 > invariant and cites the DL. When a summary here and its DL entry disagree, **the DL entry wins
 > and this file is the defect.**
 
-Decided, load-bearing every wave:
+Decided and load-bearing:
 
 - **HYLLA HARDCODES NOTHING — IT ENFORCES DECLARATIONS AND FAILS LOUD. This is the first rule;
   everything below is subordinate to it.**
@@ -31,9 +34,8 @@ Decided, load-bearing every wave:
   declared actually happened — and HARD-FAILS passing the real error UP, never hiding or papering
   over it.** Our own defaults ship as **downloadable, user-editable DEFINITIONS**, never as
   compiled-in behaviour. The analogy is a type-safe language: do nearly anything, but be told when
-  you broke your OWN stated intention, or when something silent happened. This is SPEC §1.1.4
-  *primitives-not-policy* generalized from agent kinds to workflow/fusion/hook/isolation/taxonomy
-  kinds. Within that scope, a compiled constant a user cannot override by declaration is a
+  you broke your OWN stated intention, or when something silent happened. This is SPEC INV-001.
+  Within that scope, a compiled constant a user cannot override by declaration is a
   violation even when its VALUE is the one we want (DL-196, DL-197); inside it, the only exceptions
   are ones the developer has ruled fixed — today: a summary is ALWAYS embedded (DL-320 item 3, below).
   **Calling an agent is JUST running a CLI command.** ONE `argv` list the user declares, with
@@ -46,16 +48,17 @@ Decided, load-bearing every wave:
   they keep them — THEY decide. Our defaults strip that bloat from spawned-agent context.
   **Lagom is dual-purpose AND cross-harness**: authority gating (narrow-only merge) plus per-agent
   settings/instruction TRANSLATION between harnesses (Claude Code ↔ Codex ↔ any grouping), with the
-  translations themselves user-definable (DL-158 — the translation half is unbuilt; HANDOFF carries no entry, so derive its state from the code).
+  translations themselves user-definable (DL-158 — the state of the translation half is derived from
+  the code).
   **MVP IS CLAUDE CODE ONLY, PROVEN (DL-417).** Codex and omp are out of MVP: no other harness is
-  proven, supported or claimed before release, though unproven adapter code and seed profiles for
-  both exist. A compiled Claude Code conversion exists today. After
+  proven, supported or claimed before release. Hylla MUST ship no Codex or omp profile or deny
+  set, and their adapter code stays unused until the translation work decides what replaces it
+  (DL-442); whether the seeds are gone is state: read `crates/hylla-settings/seed/`. A compiled Claude Code conversion exists today. After
   MVP, users build the translation between harnesses themselves, and every hardcoded Claude Code
   conversion is removed. Until then, Claude Code's settings live in the shipped, user-editable
   default definition, never in a compiled rule that refuses a user's own settings. The direct,
   harness-free agent loop for workflows is after MVP.
-  *The open conformance defects against this rule are inventoried in `docs/HANDOFF.md`, except the
-  translation half above, whose state is derived from the code.*
+  *Conformance to this rule is state: derive it from the code, never from this file.*
 - **CODE INGEST IS LSP-FIRST, LEVEL-BUILT, ROOT-RELATIVE, BRANCH-TRUE AND SUMMARY-EMBEDDED (DL-345,
   DL-346, DL-348 items 1-10). THESE ARE THE FOUNDATION; EVERYTHING ELSE IN THE CORPUS STANDS ON
   THEM.** The model is the developer's own 2023 fenec/python_parser work and his 2025 PLAN.md
@@ -100,16 +103,16 @@ Decided, load-bearing every wave:
   against known-good baselines, including a graphify head-to-head (DL-348 item 9). (10) Foundation
   tests on a real sample artifact stay red until the founding behaviour exists, and no one may mark
   them done or skip them (DL-348 item 10). (11) Every agent uses Context7 as evidence (§8).
-  **Only the developer defers or drops a ruled requirement, project-wide (DL-348 item 11);** an
-  orchestrator or planner deferral is void. *Broken if: the clauses of DL-345, DL-346 and DL-348
+  **Only the developer defers or drops a ruled requirement, project-wide (DL-348 item 11);** any
+  other deferral is void. *Broken if: the clauses of DL-345, DL-346 and DL-348
   items 1-10.*
-- **Provider-not-decider CORE (SPEC §1.1.20, amended 2026-07-12).** Core crates supply grounded
+- **Provider-not-decider CORE (SPEC INV-004).** Core crates supply grounded
   graph context; skills return graph-group + findings + `suggested_next` + UNKNOWNS — NEVER
   verdicts. HARNESS LAYER (workflow engine, harness runner, fusion, audit) = separate crates ON
   TOP; provider purity = core-crate-boundary invariant, not repo-wide ban.
 - **Skill = graph-pull/graph-nav primitive** (DL-45; no `debrief` aliases). Wire `hylla_skill_run`/`hylla_skill_list`, crate `hylla-skill`, types
   `SkillDef`/`SkillResult`, CLI `hylla skill`. Skills traverse the static graph (tier-1 + tier-2
-  nodes, §6.2) to surface state + prevent-before-it-happens findings — never verdicts.
+  nodes) to surface state + prevent-before-it-happens findings — never verdicts.
 - **Concept mapping = cross-domain concept groups**: embeddings PREFILTER + LLM pairwise VERDICT
   (both, never slug-match) over ENFORCED bottom-up summaries grounded in ALL containment
   children. Graph-native exact sense identity: exact corpus `NodeId` authoritative; immutable slug
@@ -121,13 +124,20 @@ Decided, load-bearing every wave:
   **partial per-scope lowering is FORBIDDEN**. Per-model thresholds, never universal constants.
   *Unit sequencing (CS1, E7b, E7c, E8) lives in `docs/MVP_EXECUTION_PLAN.md` under DL-113, DL-117
   and DL-119 — including fresh-anchor production CAS, E7c's MCP ownership, and the bar that
-  cross-artifact polysemous correctness may NOT be claimed until E8 lands; status in HANDOFF.*
+  cross-artifact polysemous correctness may NOT be claimed until E8 lands.*
 - **Summary enforcement**: `hylla_enrichment_context` + `hylla_submit_summary` +
   `hylla_enrichment_ready` (ready-NOW per-node feed, never level batches), containment-scoped
-  child-completeness gate. Enrichment agent-driven by default (§1.1.24). **ALL summary and concept
+  child-completeness gate. Enrichment agent-driven by default (SPEC INV-095). **ALL summary and concept
   GENERATION MUST run as spawned harness agents; `ChatModel` MUST NOT be the generation path, and
-  MCP sampling is neither the default nor a fast path (DL-193).** Conformance state: HANDOFF §1.
-- **Storage = ONE trait, ONE adapter: embedded libsql.** Two bands, each with its own general
+  MCP sampling is neither the default nor a fast path (DL-193).** Conformance is state: derive it
+  from the code.
+- **Storage = ONE trait, ONE adapter. RULED: stock SQLite only (DL-363).** Every Hylla database —
+  corpus, settings, audit, work — runs on stock SQLite, and the conversion is complete before MVP:
+  no libsql or Turso crate, type, name, SQL function or index kind remains. Everything the adapter
+  does survives the move with the same port contract suite green: FTS5, exact and approximate
+  vector search, temporal windows, CAS, validate-all-before-any-write apply, crash recovery. What
+  replaces the libsql vector index is a planning decision, recorded with its licence, pin and
+  evidence. **The engine in the tree today is state: read `Cargo.toml`.** Two bands, each with its own general
   write unit. **COMMITTED band:** `apply(ChangeSet)` — the only general committed-band write unit —
   plus `apply_cas` (typed guarded intents, incl. exact concept mutation CAS) and `promote_working`
   (GDD-commit atomic promotion: re-stamp closes + open committed + delete working residue in ONE
@@ -142,7 +152,7 @@ Decided, load-bearing every wave:
   write unit.
   **Reads cursor-drained by default.** Explicit `limit` = truncation only, and truncation is ALWAYS
   REPORTED. Search tools = thin projections over storage search capability. Nebula seam guard: no
-  caller assumes libsql-FTS5/free-transaction semantics. **Production corpus adapters MUST expose
+  caller assumes one engine's FTS5 or free-transaction semantics (SPEC INV-030). **Production corpus adapters MUST expose
   vector capability** (EMBEDDINGS REQUIRED, below): a vector-less adapter may satisfy the ABSTRACT
   storage seam, but ingest REJECTS it before mutation.
 - **Versioning = REAL time-travel.** Window-closing in atomic `apply()`, typed temporal predicates
@@ -184,11 +194,10 @@ Decided, load-bearing every wave:
   **Refutation FLAGS and BUBBLES; it NEVER force-recomputes.** A refuted node and its outgoing edges
   are marked, and the mark propagates TRANSITIVELY along ACTUAL dependency edges toward dependants —
   bounded by dependency, never by topological proximity. A dependant receives a review flag and a
-  credibility reduction, never an automatic rewrite. **⚠ THE PROPAGATION IS DESIGN, NOT SHIPPED
-  BEHAVIOUR: no production writer sets `Enrichment.review_due`, nothing propagates, and the column is
-  unindexed. Conformance lives in `docs/HANDOFF.md`, never here.** What DOES ship: `veracity` as a
-  range-validated float in 0..1 on nodes and edges, and a retraction sync (`hylla ingest retractions`,
-  Crossref/OpenAlex/Retraction-Watch) writing a FIXED THREE-VALUE map over retraction kinds — already
+  credibility reduction, never an automatic rewrite. **Which surfaces flag and bubble is state:
+  derive it from `crates/hylla-ingest/src/refutation.rs` and its callers, never from this file.**
+  `veracity` is a range-validated float in 0..1 on nodes and edges, and the retraction sync
+  (Crossref/OpenAlex/Retraction-Watch) writes a FIXED THREE-VALUE map over retraction kinds —
   graded, not a boolean, and not to be simplified into one. Grading BEYOND that fixed map, declaration
   of its constants, and a community-legitimacy mechanism for who may refute are roadmap
   (`docs/DEFERRED.md` RM28, RM29). **Hylla claims no corpus-scale determination of scientific veracity
@@ -237,7 +246,7 @@ Decided, load-bearing every wave:
   under an explicit recorded override, committing inside the candidate-apply transaction (SPEC
   INV-077). **A read failure REFUSES too**: an unreadable band read as "no session" restores the
   destructive sweep through the back door. **Never use ingest as cleanup.** Conformance is state —
-  derive it from `docs/HANDOFF.md` and the code, never from this file.
+  derive it from the code, never from this file.
 - **Workflows**: declarative **USER-DECLARED**-typed DAG skeleton (serde JSON, settings.db,
   FE-renderable, auto-triggers user-declared agent types) + rquickjs-sandboxed JS hooks
   (capability-scoped: injected hylla ops only; ops/memory/timeout caps). **Node PRIMITIVES**:
@@ -272,7 +281,7 @@ Decided, load-bearing every wave:
   default definitions, never compiled enums (DL-312 supersedes DL-10 OQ5/OQ6 on closure only — the
   researched content survives as seed rows).** An undeclared name is refused LOUDLY, which is stronger
   than a closed list because it also refuses what a closed list never anticipated.
-- **Harness runner + universal agent isolation (SPEC §1.1.30, §14.1)**: EVERY agent Hylla launches —
+- **Harness runner + universal agent isolation (SPEC INV-200)**: EVERY agent Hylla launches —
   workflow, fusion, judge, AND hylla-internal enrichment/summary + concept-mapping — runs in its OWN
   short-lived isolated tmp dir w/ own settings.json + own lagom-gated MCP config — **the REQUIRED
   default workflow definition, which MUST be test-proven to harden.** Users declare otherwise if
@@ -305,9 +314,9 @@ Decided, load-bearing every wave:
   serialization, naming the offending VARIABLES only, and the refusal MUST carry a permanent
   never-`#[ignore]`d on-disk CI lock. **Deserializers remain an exfiltration surface and parse
   boundaries outside `hylla-settings` are UNAUDITED (DL-169).** Provenance: DL-164. Erase scope,
-  conformance and the bounded residuals: derive from the code; `docs/HANDOFF.md` carries no entry.
+  conformance and the bounded residuals: derive from the code.
   Embeddings = own openai-compat adapter (user-configured); everything customizable.
-- **Agent tool-call audit (SPEC §1.1.31, §14.5)**: every hylla-spawned agent's full tool-call stream
+- **Agent tool-call audit (SPEC INV-213, INV-214)**: every hylla-spawned agent's full tool-call stream
   → durable `audit.db` (its own db, distinct from corpus, settings and work), settable retention window,
   queryable per workflow/agent/run; ground truth for honesty checks. Rundir transcript promotes to
   audit.db on completion before GC.
@@ -322,7 +331,7 @@ Decided, load-bearing every wave:
   ingest = atomic apply + run journal → wipe+redo; enrichment = per-node durable completion → ready
   feed re-emits ONLY incomplete nodes on restart (never re-spend tokens on done summaries).
   **All three legs are REQUIRED contracts. All three are MET, each with an executed restart proof;
-  conformance per leg is derived from the code and each leg's restart proof; `docs/HANDOFF.md` carries no entry.** Enrichment's completion is a PERSISTED NODE
+  conformance per leg is derived from the code and each leg's restart proof.** Enrichment's completion is a PERSISTED NODE
   FIELD, not a side store: the ready predicate reads `node.enrichment` from the committed band, so a
   restart re-offers only unsummarized nodes. **A keyword grep is not a conformance oracle in either
   direction** — do not argue this leg's state from the presence OR absence of `durable`/`resume`.
@@ -336,7 +345,8 @@ Decided, load-bearing every wave:
   interpolates untrusted content without it — editable and improvable, never loseable by omission.
   This reduces the injection surface; it does not close it, and nothing here claims otherwise.
 - **SEVEN INVARIANTS**: NO SILENT CAPS · SEARCH-FIRST · AGENT-DRIVEN ENRICHMENT default ·
-  PER-MODEL THRESHOLDS · GENERATED TOOL DOCS (SPEC §1.1.22–26) · **ENFORCE-THE-DECLARATION** —
+  PER-MODEL THRESHOLDS · GENERATED TOOL DOCS (SPEC INV-003, INV-124, INV-095, INV-116, INV-141, in
+  that order) · **ENFORCE-THE-DECLARATION** —
   Hylla hardcodes no workflow/fusion/review/hook/isolation/taxonomy policy; it enforces what the
   user declared and hard-fails, surfacing the real error, when it cannot — · **EMBEDDINGS ALWAYS**
   (outside an explicitly declared, LABELLED structural-only ingest — DL-320 item 4; a summary is
@@ -374,7 +384,7 @@ Decided, load-bearing every wave:
   invariant is about eligible content, never a raw row count.
   **WHY:** vector search IS the differentiator — graphify cannot do vector search at all, so parity
   is the FLOOR and embeddings are how we pass it; and the embeddings PREFILTER is load-bearing for
-  concept mapping (SPEC §4.3.2 = prefilter AND LLM verdict, never slug-match alone).
+  concept mapping (SPEC INV-122: prefilter AND LLM verdict, never slug-match alone).
   *Broken if: an embedding-enabled ingest containing ELIGIBLE content that publishes a node with
   no embedding; an embedding-enabled surface accepting a missing embedding declaration; a
   structural-only graph whose nodes or artifact metadata do not state the absence of embeddings and
@@ -399,15 +409,14 @@ Decided, load-bearing every wave:
   nowhere to put it. *Broken if: an embedding failure that does not stop the process; an
   `Embedder` reachable in any build without a timeout bound.*
 - **Embeddings guard + tiering + usage skills (DL-41)**: per-model `max_input_tokens` pre-flight
-  guard, typed per-item InputTooLong, batch isolates offender, reported (never silent) fallback —
+  guard, a typed per-item over-cap outcome, batch isolates offender, reported (never silent) fallback —
   for CONTENT the answer is SPLIT into `_N` nodes (DL-319, DL-320), and rejecting or aborting an
   oversized content unit is a defect, never a successful outcome; a model-capacity failure is loud
   (SPEC DES-120); node-split op user+orch-decidable, FE + orch MCP
-  only (§6.10); per-algo model + reasoning-effort tiering keys editable FE + orch MCP, gated agent
-  MCP config-mutation-free (§7.7/§5.4); Hylla MUST ship harness usage skills — agent-protocol skill
+  only (SPEC INV-085); per-algo model + reasoning-effort tiering keys editable FE + orch MCP, gated agent
+  MCP config-mutation-free (SPEC INV-144); Hylla MUST ship harness usage skills — agent-protocol skill
   seeded into every spawned RunDir + user onboarding skill, tool docs from generated registry
-  (§6.14). Contributors BYO embeddings (no bundled default, fail-loud unset); the dev/test route we
-  actually use is recorded in `docs/HANDOFF.md`, not here.
+  (SPEC DES-151, INV-141). Contributors BYO embeddings (no bundled default, fail-loud unset).
 - **Trust boundary (DL-1; ingestion arm DL-249 as amended by DL-250)**: TWO surfaces, distinct rules.
   (1) **Ingestion** — **MVP INGESTION RUNS CODE, ASSUMES ITS INPUT IS TRUSTED, AND BUILDS NO TRUST
   MACHINERY (DL-250, superseding DL-249's never-execute clause).** LSP-assisted ingest is MVP and
@@ -427,10 +436,10 @@ Decided, load-bearing every wave:
   — TRUSTED (dev-owned/actively-worked) repos ONLY, NEVER untrusted; gated by the MVP **trust
   popup** (VS Code/Claude Code-style "do you trust this?"; dirs+repos persisted in settings.db;
   GDD/edit tools refuse on untrusted). On trusted repos git status/LSP/format (bage GDD-IDE tools) =
-  legitimate wanted features. QA discipline: falsifiers do NOT hunt untrusted-repo exec vulns on
+  legitimate wanted features. Verify-stage discipline: agents do NOT hunt untrusted-repo exec vulns on
   GDD paths (trusted by definition); they DO hunt them on ingest/static-analysis/PDF surfaces.
   pdfium hostile-PDF class: pure-Rust pre-parse gate + subprocess+OS-sandbox worker (roadmap RM22;
-  SPEC §12.24).
+  SPEC DES-171).
 - **Comms/metrics rigor**: all outward docs/claims = paper posture — only what we've DONE,
   reproducible methodology (record method + data for every published metric), acknowledged gaps, no
   grand claims; GDD harness-drift caveat stated where relevant.
