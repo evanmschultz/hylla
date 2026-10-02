@@ -12,14 +12,13 @@ use std::process::ExitCode;
 
 use hylla_test_support::data_compare::compare_data_dirs;
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [old, new] = args.as_slice() else {
         eprintln!("usage: compare_data_dirs <old-data-dir> <new-data-dir>");
         return ExitCode::from(2);
     };
-    match compare_data_dirs(Path::new(old), Path::new(new)).await {
+    match compare_data_dirs(Path::new(old), Path::new(new)) {
         Ok(comparison) => {
             println!("{comparison}");
             if comparison.unreadable().next().is_some() {

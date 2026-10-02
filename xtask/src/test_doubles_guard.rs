@@ -631,7 +631,7 @@ mod tests {
         write_manifest(
             dir.path(),
             "hylla-fake",
-            "[features]\ndevserver = [\"dep:hylla-storage-libsql\"]\ntest-doubles = [\"hylla-ingest/test-doubles\"]\n",
+            "[features]\ndevserver = [\"dep:hylla-storage-sqlite\"]\ntest-doubles = [\"hylla-ingest/test-doubles\"]\n",
         );
 
         assert!(sweep(dir.path()).is_empty());

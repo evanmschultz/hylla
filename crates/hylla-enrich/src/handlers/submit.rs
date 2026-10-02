@@ -265,7 +265,7 @@ mod tests {
         ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder, Snapshot,
         SnapshotWindow,
     };
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use hylla_test_support::fixtures::test_artifact;
     use pretty_assertions::assert_eq;
 
@@ -274,20 +274,20 @@ mod tests {
     use crate::policy::fixture_policy;
 
     #[async_trait]
-    impl EnrichmentSubmitStore for LibsqlStorage {
+    impl EnrichmentSubmitStore for SqliteStorage {
         async fn apply_enrichment_cas(
             &self,
             changes: ChangeSet,
             expectation: CasExpectation,
             summary_embedding: Vec<f32>,
         ) -> Result<ApplyReport, Self::Error> {
-            LibsqlStorage::apply_enrichment_submit(self, changes, expectation, summary_embedding)
+            SqliteStorage::apply_enrichment_submit(self, changes, expectation, summary_embedding)
                 .await
         }
     }
 
-    async fn store() -> LibsqlStorage {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn store() -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(hylla_ingest::testing::dimension())
             .expect("declare the vector width before schema");
@@ -511,7 +511,7 @@ mod tests {
         assert_eq!(stored.enrichment.expect("enrichment").review_pass, 2);
     }
 
-    /// DL-124, one batch, one real libsql store: an ineligible TARGET is a
+    /// DL-124, one batch, one real SQLite store: an ineligible TARGET is a
     /// typed refusal that writes nothing, while a legitimate contentless
     /// `doc.Doc` sibling in the SAME batch is accepted.
     #[tokio::test]
@@ -697,7 +697,7 @@ mod tests {
         .expect_err("stale target must drift");
         assert!(matches!(
             err,
-            HandlerError::Store(hylla_storage_libsql::LibsqlError::CasDrift {
+            HandlerError::Store(hylla_storage_sqlite::SqliteError::CasDrift {
                 cause: hylla_storage::CasDriftCause::AnchorDrift,
                 ..
             })

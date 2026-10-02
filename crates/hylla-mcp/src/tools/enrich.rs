@@ -209,7 +209,7 @@ impl From<EnrichToolError> for rmcp::ErrorData {
 /// associated-`Error`-typed, narrow port — see that crate's own module doc
 /// for why) rather than `dyn hylla_storage::Storage` directly, so this
 /// server needs exactly this one-line forwarding impl to run them against
-/// its real storage backend. `LibsqlStorage`'s inherent methods already match
+/// its real storage backend. `SqliteStorage`'s inherent methods already match
 /// this port's shape byte-for-byte (per `hylla-enrich`'s own doc), and so
 /// does `hylla_storage::Storage`'s trait signature — this wrapper exists
 /// only because `dyn Storage` cannot itself carry an associated `Error`
@@ -1416,7 +1416,7 @@ mod tests {
         ArtifactRef, ConfidenceTier, Edge as ModelEdge, EdgeFamily, Node as ModelNode, NodeCore,
         NodeIdBuilder, Snapshot, SnapshotWindow,
     };
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -1540,7 +1540,7 @@ mod tests {
         edges: Vec<ModelEdge>,
         scope: Scope,
     ) -> HyllaServer {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         // A submitted summary is always embedded, so a store whose width
         // disagrees with the server's declaration refuses every submit.
         storage
@@ -1563,7 +1563,7 @@ mod tests {
     /// so a fixture can span multiple committed bands and branches, then returns
     /// an unrestricted server over the seeded store.
     async fn server_with_bands(nodes: Vec<ModelNode>) -> HyllaServer {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("declare the vector width before schema");
@@ -2352,7 +2352,7 @@ mod tests {
         );
     }
 
-    /// END TO END over real libsql and a real parse: an ingest declaring
+    /// END TO END over real SQLite and a real parse: an ingest declaring
     /// `math-books` records it, and every node the frontier then offers is
     /// asked with `math-books`' body FOR ITS OWN KIND, with its children's
     /// submitted summaries fenced inside — though the serve pins no profile and
@@ -2363,7 +2363,7 @@ mod tests {
         seed_marked_profile(&settings, &profile("math-books"), "MATH").await;
         seed_marked_profile(&settings, &profile("rust-project"), CONTROL_MARK).await;
         let rules = settings.unit_rules_all().await.expect("unit rules");
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("declare the vector width before schema");
@@ -2682,7 +2682,7 @@ mod tests {
         let mut shown = node(&artifact, "shown", "code.Function");
         shown.enrichment = enriched("public dep summary");
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("declare the vector width before schema");
@@ -2820,7 +2820,7 @@ mod tests {
     /// The load-bearing acceptance behavior: `hylla_submit_summary` REJECTS
     /// a parent whose child is unsummarized, then ACCEPTS the identical
     /// request once the child has been submitted — reject-then-accept
-    /// through the tool layer, over a real libsql-backed store.
+    /// through the tool layer, over a real SQLite-backed store.
     #[tokio::test]
     async fn hylla_submit_summary_rejects_then_accepts_through_the_tool_layer() {
         let artifact = artifact();
@@ -2876,7 +2876,7 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let leaf = node(&artifact, "leaf", "code.Function");
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("declare the vector width before schema");
@@ -2932,7 +2932,7 @@ mod tests {
         let artifact_b = artifact();
         let leaf = node(&artifact_b, "leaf", "code.Function");
         let leaf_id = leaf.core.id.clone();
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("declare the vector width before schema");
@@ -3005,7 +3005,7 @@ mod tests {
         let artifact = artifact();
         let leaf = node(&artifact, "leaf", "code.Function"); // committed band 1
         let leaf_id = leaf.core.id.clone();
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("declare the vector width before schema");
@@ -3183,7 +3183,7 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let anchor = node(&artifact, "anchor", hylla_model::node::SLOT_ANCHOR_KIND);
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("declare the vector width before schema");
@@ -3417,7 +3417,7 @@ mod tests {
     }
 
     /// The remedy on the wire must come from the ADAPTER'S OWN producer, driven
-    /// end to end over real libsql. Nothing but a duplicated marker literal joins
+    /// end to end over real SQLite. Nothing but a duplicated marker literal joins
     /// the two crates, so a fixture-built detail cannot see a producer that stops
     /// emitting it — and the agent would then get the retryable sentence alone,
     /// which is the forever-retry this remedy exists to stop.
@@ -3438,7 +3438,7 @@ mod tests {
             status: hylla_model::EnrichmentStatus::Enriched,
             summary: "the child's grounded summary".into(),
         });
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("declare the vector width before schema");
@@ -3532,7 +3532,7 @@ mod tests {
     /// sequential fixture can move: same producer, same rendering.
     ///
     /// The only assertion on this route's label is the absence needle below;
-    /// the arm itself is locked typed in hylla-storage-libsql
+    /// the arm itself is locked typed in hylla-storage-sqlite
     /// (`enrichment_submit_rejects_working_band_rows_and_edges_without_writes`,
     /// case b: a `CasDrift` naming the child plus a zero-write probe).
     /// Rewording the hylla-ingest-matched clause alone leaves this test green;
@@ -3554,7 +3554,7 @@ mod tests {
             status: hylla_model::EnrichmentStatus::Enriched,
             summary: "the child's grounded summary".into(),
         });
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("declare the vector width before schema");
@@ -3648,7 +3648,7 @@ mod tests {
         let allowed = node(&artifact, "allowed", "code.Function");
         let denied = node(&artifact, "denied", "code.Method");
         let ghost = NodeIdBuilder::new(&artifact).segment("ghost").build();
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("declare the vector width before schema");
@@ -3821,7 +3821,7 @@ mod tests {
         );
     }
 
-    /// SPEC §1.1.16 on BOTH enrichment child paths, over a real libsql store:
+    /// SPEC §1.1.16 on BOTH enrichment child paths, over a real SQLite store:
     /// a visible parent whose containment child's kind the binding denies must
     /// (a) publish NO field of that child through `hylla_enrichment_context`
     /// and (b) refuse the parent's submission with a fixed generic message
@@ -3846,7 +3846,7 @@ mod tests {
         });
         let hidden_hash = hidden.core.content_fingerprint().as_str().to_string();
         let sibling = node(&artifact, "sibling", "code.Function");
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("declare the vector width before schema");
@@ -3994,7 +3994,7 @@ mod tests {
             "bookkeeping_anchor",
             hylla_model::node::SLOT_ANCHOR_KIND,
         );
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("declare the vector width before schema");
@@ -4133,7 +4133,7 @@ mod tests {
         const REGION_HEX: &str = "ef46db3751d8e999";
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("declare the vector width before schema");
@@ -4307,7 +4307,7 @@ mod tests {
         const REGION_HEX: &str = "ef46db3751d8e999";
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("declare the vector width before schema");
@@ -4372,7 +4372,7 @@ mod tests {
         ));
     }
 
-    /// Claims over a real libsql corpus and a real on-disk `settings.db`, each
+    /// Claims over a real SQLite corpus and a real on-disk `settings.db`, each
     /// server holding its OWN settings handle as a separate process would.
     mod claims {
         use std::collections::HashSet;
@@ -4387,7 +4387,7 @@ mod tests {
         struct World {
             _dir: tempfile::TempDir,
             path: camino::Utf8PathBuf,
-            storage: Arc<LibsqlStorage>,
+            storage: Arc<SqliteStorage>,
             artifact: ArtifactRef,
             leaves: Vec<String>,
         }
@@ -4405,7 +4405,7 @@ mod tests {
                 .map(|i| node(&artifact, &format!("leaf{i}"), "code.Function"))
                 .collect();
             let ids = nodes.iter().map(|n| n.core.id.to_string()).collect();
-            let storage = LibsqlStorage::open_in_memory().await.expect("open");
+            let storage = SqliteStorage::open_in_memory().await.expect("open");
             storage
                 .configure_embedding_dim(crate::testing::dimension())
                 .expect("declare the vector width before schema");

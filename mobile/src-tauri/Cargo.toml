@@ -26,6 +26,8 @@ serde_json = "=1.0.151"
 # `client`: the phone's WebSocket adapter — PAIR, RESUME and sealed records over one socket.
 hylla-remote-link = { path = "../../crates/hylla-remote-link", features = ["client"] }
 # WHY: the phone's own settings.db runs on stock SQLite (DL-363); bundled so iOS links no system lib.
+# Used today by tests/sqlite_ios.rs alone, which proves on a device target that the compiled-in
+# engine is the one that answers; the same pin and features as the desktop, so both run one SQLite.
 rusqlite = { version = "=0.40.2", features = ["bundled", "functions"] }
 libsqlite3-sys = { version = "=0.38.2" }
 

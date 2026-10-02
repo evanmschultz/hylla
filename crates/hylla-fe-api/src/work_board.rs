@@ -1026,14 +1026,14 @@ async fn open_node(work: &WorkGraph, id: &NodeId) -> Result<Option<WorkNode>, Ca
 
 #[cfg(test)]
 mod tests {
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use hylla_work::{Author, NewWorkNode};
     use pretty_assertions::assert_eq;
 
     use super::*;
 
     async fn work() -> WorkGraph {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         WorkGraph::from_storage(std::sync::Arc::new(storage))
             .await
             .expect("schema")
@@ -1421,7 +1421,7 @@ mod tests {
         let settings = SettingsDb::open(&settings_path).await.expect("settings");
         settings.seed_default_attachment_limits().await.unwrap();
         let work = WorkGraph::from_storage(std::sync::Arc::new(
-            LibsqlStorage::open_local(data.path().join("work.db"))
+            SqliteStorage::open_local(data.path().join("work.db"))
                 .await
                 .expect("work.db"),
         ))

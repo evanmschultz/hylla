@@ -24,11 +24,13 @@ use hylla_llm::{
 use hylla_model::{
     ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use hylla_test_support::dev_route::{
     DEV_CHAT_BASE_URL, DEV_CHAT_KEY_ENV_VAR, DEV_CHAT_MODEL, DEV_CHAT_REQUEST_EXTRA,
 };
 use smol_str::SmolStr;
+
+mod engine_guard;
 
 /// The canonical embedding model for Hylla's own evidence, on the same
 /// OpenRouter endpoint as the dev chat route.
@@ -92,7 +94,7 @@ fn guard() -> EmbedGuard {
 /// Mints one sense through the production submit path, expressed by one
 /// member of `artifact`.
 async fn sense(
-    store: &LibsqlStorage,
+    store: &SqliteStorage,
     artifact: &ArtifactRef,
     name: &str,
     summary: &str,
@@ -151,7 +153,7 @@ async fn sense(
 /// trade-route senses. The real embedder must rank the analogous pair first,
 /// so a budget of one queues exactly that pair.
 async fn queued_by_real_embeddings(
-    store: &LibsqlStorage,
+    store: &SqliteStorage,
     key: &str,
 ) -> (ConceptSenseId, ConceptSenseId, ConceptSenseId) {
     let code = ArtifactRef::new("github.com/me/search-code", "main").unwrap();
@@ -212,7 +214,7 @@ async fn real_embeddings_queue_the_analogous_pair_and_a_real_judge_accepts_it() 
         .expect("the analogy-judge body ships");
 
     for run in 1..=2 {
-        let store = LibsqlStorage::open_in_memory().await.expect("open");
+        let store = SqliteStorage::open_in_memory().await.expect("open");
         store.ensure_schema().await.expect("schema");
         let (search, bisect, _trade) = queued_by_real_embeddings(&store, &key).await;
         let pair = AnalogyPairId::new(search, bisect).unwrap();

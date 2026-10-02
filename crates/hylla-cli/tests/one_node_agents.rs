@@ -168,8 +168,8 @@ impl Sandbox {
         assert!(out.status.success(), "ingest failed: {}", rendered(&out));
     }
 
-    async fn storage(&self) -> hylla_storage_libsql::LibsqlStorage {
-        hylla_storage_libsql::LibsqlStorage::open_local(&self.db_path)
+    async fn storage(&self) -> hylla_storage_sqlite::SqliteStorage {
+        hylla_storage_sqlite::SqliteStorage::open_local(&self.db_path)
             .await
             .expect("reopen the corpus")
     }
@@ -1177,7 +1177,7 @@ async fn the_shipped_concept_process_extracts_per_container_then_judges_per_pair
     s.run_completed("concepts", "concepts-first", ARTIFACT, SNAPSHOT)
         .await;
     assert!(
-        corpus_edges(&s, "analogy-candidate").await.is_empty(),
+        corpus_edges(&s, "analogy-candidate").is_empty(),
         "one artifact alone has nothing to compare against"
     );
     s.run_completed("concepts", "concepts-other", OTHER_ARTIFACT, other_snapshot)
@@ -1240,7 +1240,7 @@ async fn the_shipped_concept_process_extracts_per_container_then_judges_per_pair
 
     // One judge per queued pair: every cross-artifact couple of the two artifacts' concepts.
     let pairs = first.len() * other.len();
-    let candidates = corpus_edges(&s, "analogy-candidate").await;
+    let candidates = corpus_edges(&s, "analogy-candidate");
     assert_eq!(candidates.len(), pairs, "{candidates:?}");
     let judges: Vec<&Value> = records
         .iter()
@@ -1296,7 +1296,7 @@ async fn the_shipped_concept_process_extracts_per_container_then_judges_per_pair
     }
 
     // The corpus, through a fresh handle: every pair accepted, naming the model that judged.
-    let accepted = corpus_edges(&s, "analogous-to").await;
+    let accepted = corpus_edges(&s, "analogous-to");
     assert_eq!(accepted.len(), pairs, "{accepted:?}");
     for (provenance, confidence) in &accepted {
         assert_eq!(provenance, &format!("concept-judge@{SHIPPED_JUDGE_MODEL}"));
@@ -1332,28 +1332,18 @@ fn extract_feed(s: &Sandbox, artifact: &str) -> Vec<String> {
 }
 
 /// Every open corpus edge of `kind` as `(provenance, confidence)`, read off the corpus file.
-async fn corpus_edges(s: &Sandbox, kind: &str) -> Vec<(String, f64)> {
-    let db = libsql::Builder::new_local(&s.db_path)
-        .build()
-        .await
-        .expect("open the corpus");
-    let conn = db.connect().expect("connect");
-    let mut rows = conn
-        .query(
+fn corpus_edges(s: &Sandbox, kind: &str) -> Vec<(String, f64)> {
+    rusqlite::Connection::open(&s.db_path)
+        .expect("open the corpus")
+        .prepare(
             "SELECT algo_provenance, confidence FROM edges \
              WHERE relation_kind = ?1 AND version_end IS NULL",
-            [kind],
         )
-        .await
-        .expect("edges");
-    let mut out = Vec::new();
-    while let Some(row) = rows.next().await.expect("row") {
-        out.push((
-            row.get(0).expect("provenance"),
-            row.get(1).expect("confidence"),
-        ));
-    }
-    out
+        .expect("prepare the edge read")
+        .query_map([kind], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("edges")
+        .collect::<Result<_, _>>()
+        .expect("row")
 }
 
 /// The SHIPPED concept routes, pointed at the stand-in agent; the shipped step prompts with the

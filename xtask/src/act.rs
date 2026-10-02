@@ -910,9 +910,9 @@ pub const BUILD_JOBS_ENV: &str = "XTASK_ACT_BUILD_JOBS";
 ///
 /// Cargo defaults to one job per core the container sees, which is every host core, while the
 /// Docker VM holds a fraction of host memory. Measured: a 12-job build of the foundation test
-/// binaries in a 7.7 GiB VM — each statically linking libsql, pdfium and the grammars — had `ld`
-/// killed by signal 9, a red that says nothing about the code. A hosted runner never meets it:
-/// it has as many cores as its memory can link for.
+/// binaries in a 7.7 GiB VM — each statically linking the storage engine, pdfium and the
+/// grammars — had `ld` killed by signal 9, a red that says nothing about the code. A hosted
+/// runner never meets it: it has as many cores as its memory can link for.
 pub const BYTES_PER_BUILD_JOB: u64 = 2 << 30;
 
 /// The `CARGO_BUILD_JOBS` for the container: the declared value, else one per

@@ -13,8 +13,8 @@
 //! artifacts and none of them is nameable from the artifact id.
 
 use camino::{Utf8Path, Utf8PathBuf};
-use libsql::Value;
 
+use crate::db::Value;
 use crate::retry::{execute_with_lock_retry, query_first_row_with_lock_retry};
 use crate::util;
 use crate::{SealDriverError, SettingsDb, SettingsError};

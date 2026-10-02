@@ -7,11 +7,16 @@
 //! than none, so the bound, the classifier, the backoff and the executor are
 //! defined exactly once and imported by the write modules that use them.
 //!
-//! THREE exported shapes over that one core, differing only in what the
-//! statement answers: an affected-rows execute, a row-returning query, and a
-//! transaction BEGIN. The begin belongs here because an `IMMEDIATE` acquisition
-//! takes the write lock and therefore CONTENDS exactly as a write does —
-//! acquiring outside the budget would report a busy file as a server fault.
+//! The exported shapes differ only in what the statement answers and in WHERE
+//! it waits. A statement on its own turn (an affected-rows execute, a
+//! row-returning query) waits between attempts as a task, with the connection
+//! free for the handle's other callers. A statement inside a transaction (its
+//! BEGIN, its COMMIT, a write between them) cannot leave its turn, so it waits
+//! on the turn's own thread. Both run [`after_refusal`], the one place the
+//! budget is decided. The begin belongs here because an `IMMEDIATE`
+//! acquisition takes the write lock and therefore CONTENDS exactly as a write
+//! does — acquiring outside the budget would report a busy file as a server
+//! fault.
 //!
 //! Nothing here can make a module import it. The table in `budgeted_writes`
 //! below is the set this test DRIVES, not the set the executor covers — a
@@ -21,8 +26,8 @@
 use std::{future::Future, num::NonZeroU32, time::Duration};
 
 use hylla_config::{ConfigError, StorageWriteContention, storage_write::MAX_ATTEMPTS_KEY};
-use libsql::{Connection, Transaction, TransactionBehavior};
 
+use crate::db::{self, Row, Rows, Transaction, TransactionBehavior};
 use crate::error::SqliteCode;
 use crate::{BackendError, SettingsError};
 
@@ -47,36 +52,8 @@ fn is_busy_or_locked(code: Option<SqliteCode>) -> bool {
 /// [`is_busy_or_locked`] over a raw driver error, for tests that hold a real
 /// lock through the driver directly.
 #[cfg(test)]
-pub(crate) fn is_retryable_lock(error: &libsql::Error) -> bool {
+pub(crate) fn is_retryable_lock(error: &db::Error) -> bool {
     is_busy_or_locked(SqliteCode::of(error))
-}
-
-/// What a failed attempt says about whether a fresh attempt can clear it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Failure {
-    /// [`is_busy_or_locked`]: a rival holds the lock.
-    Lock,
-    /// A non-error code (`SQLITE_OK`, `SQLITE_ROW`, `SQLITE_DONE`) standing in
-    /// for a failed step's real one.
-    ///
-    /// libsql builds a failed step's error from the connection's LATEST code,
-    /// read after the step returns, so a statement another task runs on the
-    /// same connection in between overwrites it — usually the very reader whose
-    /// shared lock refused the write. The real failure is unknown; only a fresh
-    /// attempt can learn it, so it spends the same budget a lock does.
-    LostCode,
-    /// Deterministic: a retry repeats it.
-    Other,
-}
-
-fn classify(code: Option<SqliteCode>) -> Failure {
-    if is_busy_or_locked(code) {
-        return Failure::Lock;
-    }
-    match code.map(|code| code.primary) {
-        Some(0 | 100 | 101) => Failure::LostCode,
-        _ => Failure::Other,
-    }
 }
 
 /// Capped exponential delay after `retry_number`.
@@ -89,11 +66,36 @@ fn backoff_delay_ms(retry_number: u32) -> u64 {
     1_u64 << retry_number.saturating_sub(1).min(4)
 }
 
-/// Yields first so a same-runtime lock holder can make progress, then sleeps a
-/// capped exponential delay — a pure spin would starve the very writer we wait on.
-async fn cooperative_lock_backoff(retry_number: u32) {
-    tokio::task::yield_now().await;
-    tokio::time::sleep(Duration::from_millis(backoff_delay_ms(retry_number))).await;
+/// THE BUDGET: what a statement refused on `attempt` does next. `Ok` is the
+/// wait before a fresh attempt; `Err` is what the caller is told instead.
+///
+/// Only a rival's lock is retried. Every other failure is deterministic, so a
+/// retry repeats it, and it surfaces at once as [`SettingsError::Backend`].
+///
+/// A failure cannot arrive carrying a non-error code (`SQLITE_OK`,
+/// `SQLITE_ROW`, `SQLITE_DONE`): the driver builds a failed call's error from
+/// the code that call returned, and no other statement can run on the
+/// connection between the call and its error, because a turn runs alone. So no
+/// class of "unknown, try again" exists here; one built by hand is
+/// deterministic like any other. Executed, not assumed:
+/// `a_writer_refused_beside_same_handle_readers_always_names_the_lock`.
+///
+/// Exhaustion is [`SettingsError::LockRetryExhausted`], not the raw driver
+/// error: a caller — and every transport above it — must be able to tell an
+/// exhausted contention budget from a server fault, and `Backend` is the
+/// variant reserved for the latter.
+fn after_refusal(attempt: u32, error: db::Error) -> Result<Duration, SettingsError> {
+    let code = SqliteCode::of(&error);
+    let Some(code) = code.filter(|code| is_busy_or_locked(Some(*code))) else {
+        return Err(SettingsError::Backend(BackendError::new(error)));
+    };
+    if attempt >= LOCK_RETRY_MAX_ATTEMPTS {
+        return Err(SettingsError::LockRetryExhausted {
+            attempts: attempt,
+            primary_code: code.primary,
+        });
+    }
+    Ok(Duration::from_millis(backoff_delay_ms(attempt)))
 }
 
 /// Runs `execute` until it succeeds, fails unretryably, or exhausts
@@ -101,18 +103,13 @@ async fn cooperative_lock_backoff(retry_number: u32) {
 ///
 /// `execute` MUST be one atomic statement: this re-runs it whole, so a
 /// multi-statement caller would replay partial work.
-///
-/// Exhaustion is [`SettingsError::LockRetryExhausted`], not the raw driver
-/// error: a caller — and every transport above it — must be able to tell an
-/// exhausted contention budget from a server fault, and `Backend` is the
-/// variant reserved for the latter.
 pub(crate) async fn execute_with_lock_retry<Execute, ExecuteFuture, OnRetry, RetryFuture>(
     execute: Execute,
     on_retry: OnRetry,
 ) -> Result<u64, SettingsError>
 where
     Execute: FnMut() -> ExecuteFuture,
-    ExecuteFuture: Future<Output = Result<u64, libsql::Error>>,
+    ExecuteFuture: Future<Output = Result<u64, db::Error>>,
     OnRetry: FnMut(u32) -> RetryFuture,
     RetryFuture: Future<Output = ()>,
 {
@@ -125,16 +122,14 @@ where
 /// carry. Same cap, same classifier, same exhaustion variant: a caller must not
 /// have to know which shape a write used to tell contention from a fault.
 ///
-/// The FIRST STEP is inside the budget and later steps are not, which is why
-/// this returns the first row rather than the cursor. libsql's local `query`
-/// steps the statement and STASHES the outcome, replaying it from the first
-/// `next`, so a contended write reports its busy THERE — hand back an unstepped
-/// cursor and the budget can never see the only error this statement has.
-/// Retrying a later step would be worse than useless: it would replay a
-/// statement whose earlier rows the caller already consumed.
+/// EVERY STEP is inside the budget: a query on its own turn is stepped to its
+/// end before its rows leave the turn, so a refusal at any step — the first,
+/// or the commit an autocommit write makes on its last — fails the attempt
+/// whole, with no row handed out, and the fresh attempt replays nothing a
+/// caller already took.
 ///
 /// One row is the whole answer: every PRODUCTION caller issues a statement keyed
-/// on a primary key, so a second row cannot exist for the cursor to carry.
+/// on a primary key, so a second row cannot exist to be dropped here.
 ///
 /// No `budgeted_writes` row drives this shape, so that table says nothing about
 /// what happens here under contention — and an argument about which caller can
@@ -152,20 +147,17 @@ where
 pub(crate) async fn query_first_row_with_lock_retry<Query, QueryFuture, OnRetry, RetryFuture>(
     mut query: Query,
     on_retry: OnRetry,
-) -> Result<Option<libsql::Row>, SettingsError>
+) -> Result<Option<Row>, SettingsError>
 where
     Query: FnMut() -> QueryFuture,
-    QueryFuture: Future<Output = Result<libsql::Rows, libsql::Error>>,
+    QueryFuture: Future<Output = Result<Rows, db::Error>>,
     OnRetry: FnMut(u32) -> RetryFuture,
     RetryFuture: Future<Output = ()>,
 {
     run_with_lock_retry(
         || {
             let issued = query();
-            async move {
-                let mut rows = issued.await?;
-                rows.next().await
-            }
+            async move { Ok(issued.await?.next()) }
         },
         on_retry,
     )
@@ -175,84 +167,112 @@ where
 /// The shape for a write whose caller decides by HOW MANY rows it changed: the
 /// statement carries `RETURNING`, and the answer is the rows it returned.
 ///
-/// The count [`execute_with_lock_retry`] answers is the CONNECTION's, read after
-/// the statement: the handle is one connection shared across tasks, so a
-/// statement another task finishes in between replaces it, and a write that
-/// applied can read as one that matched nothing. The rows a statement returns
-/// are its own.
-///
-/// Stepped to the end inside the budget, because an autocommit write commits on
-/// its last step: a busy commit there rolls the write back and is retried like
-/// any refusal, where a cursor dropped early would commit on reset and lose
-/// that refusal unseen.
+/// The count [`execute_with_lock_retry`] answers is the CONNECTION's change
+/// counter, which still holds an earlier write's count after a statement that
+/// is not an INSERT, UPDATE or DELETE. The rows a statement returns are its
+/// own.
 pub(crate) async fn count_returned_with_lock_retry<Query, QueryFuture, OnRetry, RetryFuture>(
     mut query: Query,
     on_retry: OnRetry,
 ) -> Result<u64, SettingsError>
 where
     Query: FnMut() -> QueryFuture,
-    QueryFuture: Future<Output = Result<libsql::Rows, libsql::Error>>,
+    QueryFuture: Future<Output = Result<Rows, db::Error>>,
     OnRetry: FnMut(u32) -> RetryFuture,
     RetryFuture: Future<Output = ()>,
 {
     run_with_lock_retry(
         || {
             let issued = query();
-            async move {
-                let mut rows = issued.await?;
-                let mut returned = 0;
-                while rows.next().await?.is_some() {
-                    returned += 1;
-                }
-                Ok(returned)
-            }
+            async move { Ok(issued.await?.len() as u64) }
         },
         on_retry,
     )
     .await
 }
 
-/// The DRAINING shape: answers the live cursor ALONGSIDE its first row, for a
-/// list read whose answer is more rows than any single-row shape can carry.
+/// The LIST shape: answers every row the statement produced, for a read whose
+/// answer is more rows than the single-row shape can carry.
 ///
 /// A READ contends too. Under the shipped `journal_mode=delete` a rival holding
 /// `EXCLUSIVE` refuses readers with the same busy/locked family a writer meets,
 /// so a list that skipped this budget would report a lock that clears as
 /// [`SettingsError::Backend`] — the variant reserved for server faults, which a
 /// transport above answers as a fault rather than as contention.
-///
-/// The first step is INSIDE the budget for the reason
-/// [`query_first_row_with_lock_retry`] gives: libsql stashes it and replays it
-/// from the first `next`, so an unstepped cursor hides the only error the
-/// statement has. The cursor comes back stepped-once so the caller continues on
-/// the SAME statement — later steps are deliberately outside the budget,
-/// because re-running the statement would replay rows the caller already took.
-pub(crate) async fn query_cursor_with_lock_retry<Query, QueryFuture, OnRetry, RetryFuture>(
-    mut query: Query,
+pub(crate) async fn query_rows_with_lock_retry<Query, QueryFuture, OnRetry, RetryFuture>(
+    query: Query,
     on_retry: OnRetry,
-) -> Result<(libsql::Rows, Option<libsql::Row>), SettingsError>
+) -> Result<Rows, SettingsError>
 where
     Query: FnMut() -> QueryFuture,
-    QueryFuture: Future<Output = Result<libsql::Rows, libsql::Error>>,
+    QueryFuture: Future<Output = Result<Rows, db::Error>>,
     OnRetry: FnMut(u32) -> RetryFuture,
     RetryFuture: Future<Output = ()>,
 {
-    run_with_lock_retry(
-        || {
-            let issued = query();
-            async move {
-                let mut rows = issued.await?;
-                let first = rows.next().await?;
-                Ok((rows, first))
-            }
-        },
-        on_retry,
-    )
-    .await
+    run_with_lock_retry(query, on_retry).await
+}
+
+/// The ONE retry loop for a statement on its own turn, generic over what the
+/// statement answers.
+///
+/// Generic rather than duplicated per shape: two copies would be two policies
+/// the moment one is edited, and the cap, the classifier and the exhaustion
+/// variant are the contract — not the return type.
+///
+/// Yields before it sleeps, so a same-runtime lock holder can make progress: a
+/// pure spin would starve the very writer this waits on.
+async fn run_with_lock_retry<Answer, Run, RunFuture, OnRetry, RetryFuture>(
+    mut run: Run,
+    mut on_retry: OnRetry,
+) -> Result<Answer, SettingsError>
+where
+    Run: FnMut() -> RunFuture,
+    RunFuture: Future<Output = Result<Answer, db::Error>>,
+    OnRetry: FnMut(u32) -> RetryFuture,
+    RetryFuture: Future<Output = ()>,
+{
+    for attempt in 1..=LOCK_RETRY_MAX_ATTEMPTS {
+        let error = match run().await {
+            Ok(answer) => return Ok(answer),
+            Err(error) => error,
+        };
+        let wait = after_refusal(attempt, error)?;
+        on_retry(attempt).await;
+        tokio::task::yield_now().await;
+        tokio::time::sleep(wait).await;
+    }
+    unreachable!("the last attempt's refusal is always an error")
+}
+
+/// [`run_with_lock_retry`] for a statement INSIDE a turn: the same budget,
+/// waited out on the turn's own thread, because an operation that must not be
+/// interleaved cannot leave its turn to wait as a task.
+///
+/// `run` MUST be one atomic statement, as for [`execute_with_lock_retry`]. The
+/// connection stays this operation's for the whole wait, so the handle's other
+/// callers queue behind it. They would meet the same rival's lock.
+pub(crate) fn run_in_turn_with_lock_retry<Answer, Run, OnRetry>(
+    mut run: Run,
+    mut on_retry: OnRetry,
+) -> Result<Answer, SettingsError>
+where
+    Run: FnMut() -> rusqlite::Result<Answer>,
+    OnRetry: FnMut(u32),
+{
+    for attempt in 1..=LOCK_RETRY_MAX_ATTEMPTS {
+        let error = match run() {
+            Ok(answer) => return Ok(answer),
+            Err(error) => error,
+        };
+        let wait = after_refusal(attempt, db::Error::from(error))?;
+        on_retry(attempt);
+        std::thread::sleep(wait);
+    }
+    unreachable!("the last attempt's refusal is always an error")
 }
 
 /// The BEGIN shape: an acquisition, not a statement, answering the open
-/// [`libsql::Transaction`].
+/// transaction. Called inside a turn, which the transaction must also end in.
 ///
 /// `IMMEDIATE` takes the write lock at `BEGIN`, so a rival writer refuses the
 /// acquisition itself with the same busy/locked family every write here meets.
@@ -268,82 +288,57 @@ where
 /// which takes `SHARED` first — refuses the `RESERVED`-to-`EXCLUSIVE` upgrade
 /// `COMMIT` needs under `journal_mode=delete`, and a page-cache spill can need
 /// that upgrade SOONER than the commit. So a budget a statement inside the
-/// transaction carries is NOT inert. TWO statements spend it in `migrate.rs`:
-/// `commit_migration_tx`, driven to exhaustion by
-/// `a_step_commit_exhausts_the_shared_budget_under_a_held_reader`, and
-/// `record_dropped_env_names`' marker upsert, whose spill path no test drives.
-/// A `DEFERRED` begin leaves the first write contending and
+/// transaction carries is NOT inert: [`commit_with_lock_retry`] spends it,
+/// driven to exhaustion by
+/// `a_step_commit_exhausts_the_shared_budget_under_a_held_reader`, and so does
+/// `migrate.rs`'s `record_dropped_env_names` marker upsert, whose spill path
+/// no test drives. A `DEFERRED` begin leaves the first write contending and
 /// owing its own — a caller duty no type or test enforces, and no caller passes
 /// `DEFERRED` today.
-pub(crate) async fn begin_with_lock_retry<OnRetry, RetryFuture>(
-    conn: &Connection,
+///
+/// The connection is borrowed shared, so the driver cannot refuse a second
+/// transaction at compile time. It cannot be opened at run time either: a turn
+/// runs alone, and SQLite refuses a `BEGIN` inside a transaction.
+pub(crate) fn begin_with_lock_retry<OnRetry>(
+    conn: &rusqlite::Connection,
     behavior: TransactionBehavior,
     on_retry: OnRetry,
-) -> Result<Transaction, SettingsError>
+) -> Result<Transaction<'_>, SettingsError>
 where
-    OnRetry: FnMut(u32) -> RetryFuture,
-    RetryFuture: Future<Output = ()>,
+    OnRetry: FnMut(u32),
 {
-    run_with_lock_retry(
-        || conn.transaction_with_behavior(respell(&behavior)),
-        on_retry,
-    )
-    .await
+    run_in_turn_with_lock_retry(|| Transaction::new_unchecked(conn, behavior), on_retry)
 }
 
-/// `TransactionBehavior` is neither `Copy` nor `Clone` and the executor re-runs
-/// its argument, so each attempt needs its own value. Exhaustive by choice: a
-/// new driver variant must fail to COMPILE rather than be silently remapped.
-fn respell(behavior: &TransactionBehavior) -> TransactionBehavior {
-    match behavior {
-        TransactionBehavior::Deferred => TransactionBehavior::Deferred,
-        TransactionBehavior::Immediate => TransactionBehavior::Immediate,
-        TransactionBehavior::Exclusive => TransactionBehavior::Exclusive,
-        TransactionBehavior::ReadOnly => TransactionBehavior::ReadOnly,
-    }
-}
-
-/// The ONE retry loop, generic over what the statement answers.
+/// The COMMIT shape, through the SAME budget [`begin_with_lock_retry`]
+/// acquires under.
 ///
-/// Generic rather than duplicated per shape: two copies would be two policies
-/// the moment one is edited, and the cap, the classifier and the exhaustion
-/// variant are the contract — not the return type.
-async fn run_with_lock_retry<Answer, Run, RunFuture, OnRetry, RetryFuture>(
-    mut run: Run,
-    mut on_retry: OnRetry,
-) -> Result<Answer, SettingsError>
+/// The driver's own `commit` CONSUMES the handle, so a refused commit would
+/// leave nothing to retry. Issuing `COMMIT` as a statement on the
+/// transaction's own connection keeps the handle, and one policy.
+///
+/// RE-RUNNING IS SOUND, without the idempotence argument a replayed write would
+/// owe: SQLite leaves the transaction ACTIVE when `COMMIT` is refused busy, so
+/// an attempt applies all of the transaction or none of it. An engine that
+/// rolled back instead would leave the next attempt with no transaction to
+/// commit, failing OUTSIDE the busy family — loud, never a silent
+/// double-commit.
+///
+/// RELEASING THE HANDLE AFTERWARDS IS NOT A ROLLBACK: the driver's transaction
+/// drop is a no-op once the connection is back in autocommit, which a
+/// successful `COMMIT` restores. On the failing path the handle drops with the
+/// transaction still open and the driver rolls it back.
+pub(crate) fn commit_with_lock_retry(tx: Transaction<'_>) -> Result<(), SettingsError> {
+    commit_observed(tx, |_| ())
+}
+
+/// [`commit_with_lock_retry`] with each retry decision made observable, so a
+/// test can order a rival's release against the budget.
+fn commit_observed<OnRetry>(tx: Transaction<'_>, on_retry: OnRetry) -> Result<(), SettingsError>
 where
-    Run: FnMut() -> RunFuture,
-    RunFuture: Future<Output = Result<Answer, libsql::Error>>,
-    OnRetry: FnMut(u32) -> RetryFuture,
-    RetryFuture: Future<Output = ()>,
+    OnRetry: FnMut(u32),
 {
-    for attempt in 1..=LOCK_RETRY_MAX_ATTEMPTS {
-        let error = match run().await {
-            Ok(answer) => return Ok(answer),
-            Err(error) => error,
-        };
-        let code = SqliteCode::of(&error);
-        match classify(code) {
-            Failure::Other => return Err(SettingsError::Backend(BackendError::new(error))),
-            Failure::Lock | Failure::LostCode if attempt < LOCK_RETRY_MAX_ATTEMPTS => {
-                on_retry(attempt).await;
-                cooperative_lock_backoff(attempt).await;
-            }
-            // Unknown failure at exhaustion: never reported as contention.
-            Failure::LostCode => return Err(SettingsError::Backend(BackendError::new(error))),
-            Failure::Lock => {
-                let Some(code) = code else {
-                    unreachable!("is_busy_or_locked admits only a failure carrying a code")
-                };
-                return Err(SettingsError::LockRetryExhausted {
-                    attempts: attempt,
-                    primary_code: code.primary,
-                });
-            }
-        }
-    }
-    unreachable!("the bounded lock-retry loop always returns")
+    run_in_turn_with_lock_retry(|| tx.execute_batch("COMMIT"), on_retry)
 }
 
 /// The DECLARED budget a whole `settings.db` open spends on a rival's lock.
@@ -522,9 +517,13 @@ pub(crate) mod contention {
     use crate::SettingsDb;
 
     /// Two INDEPENDENT file-backed handles on one `settings.db` — the
-    /// second-process shape, since a shared `Connection` would serialize instead
+    /// second-process shape, since a shared connection would serialize instead
     /// of contending. The `TempDir` is returned because dropping it unlinks the
     /// file both handles are open on.
+    ///
+    /// The holder's lock is taken and released through its connection's raw
+    /// statements, which take no turn: a rival process keeps its transaction
+    /// open across everything the contender does, and a turn would end it.
     pub(crate) async fn open_contending_pair() -> (tempfile::TempDir, SettingsDb, SettingsDb) {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
@@ -538,12 +537,12 @@ pub(crate) mod contention {
     pub(crate) async fn hold_write_lock_forever(holder: &SettingsDb) {
         holder
             .conn()
-            .execute_batch("BEGIN IMMEDIATE")
+            .raw_execute_batch("BEGIN IMMEDIATE")
             .await
             .expect("begin");
         holder
             .conn()
-            .execute("DELETE FROM trusted_paths WHERE path = '/nobody'", ())
+            .raw_execute("DELETE FROM trusted_paths WHERE path = '/nobody'", ())
             .await
             .expect("take the reserved write lock");
     }
@@ -558,7 +557,7 @@ pub(crate) mod contention {
     pub(crate) async fn hold_exclusive_lock_forever(holder: &SettingsDb) {
         holder
             .conn()
-            .execute_batch("BEGIN EXCLUSIVE")
+            .raw_execute_batch("BEGIN EXCLUSIVE")
             .await
             .expect("take the exclusive lock");
     }
@@ -586,7 +585,7 @@ pub(crate) mod contention {
     pub(crate) async fn release_write_lock(holder: &SettingsDb) {
         let attempts = (contender_backoff_budget_ms() / 2).max(1);
         for _ in 0..attempts {
-            match holder.conn().execute_batch("COMMIT").await {
+            match holder.conn().raw_execute_batch("COMMIT").await {
                 Ok(_) => return,
                 Err(error) if is_retryable_lock(&error) => {
                     tokio::time::sleep(Duration::from_millis(1)).await;
@@ -833,18 +832,15 @@ mod tests {
 
         // A RAW handle, never `SettingsDb::open`: opening would migrate the very
         // file the contender must still find at v9.
-        let holder = libsql::Builder::new_local(path.as_std_path())
-            .build()
+        let holder = crate::db::Connection::open(path.as_std_path())
             .await
-            .expect("build holder")
-            .connect()
-            .expect("connect holder");
+            .expect("open holder");
         holder
-            .execute_batch("BEGIN IMMEDIATE")
+            .raw_execute_batch("BEGIN IMMEDIATE")
             .await
             .expect("begin");
         holder
-            .execute("DELETE FROM trusted_paths WHERE path = '/nobody'", ())
+            .raw_execute("DELETE FROM trusted_paths WHERE path = '/nobody'", ())
             .await
             .expect("take the reserved write lock");
 
@@ -874,7 +870,7 @@ mod tests {
     /// would not do: a current file's open only reads, and a reserved writer
     /// still admits readers.
     async fn current_file_with_exclusive_holder()
-    -> (tempfile::TempDir, Utf8PathBuf, libsql::Connection) {
+    -> (tempfile::TempDir, Utf8PathBuf, crate::db::Connection) {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
         drop(
@@ -882,14 +878,11 @@ mod tests {
                 .await
                 .expect("migrate the file current"),
         );
-        let holder = libsql::Builder::new_local(path.as_std_path())
-            .build()
+        let holder = crate::db::Connection::open(path.as_std_path())
             .await
-            .expect("build holder")
-            .connect()
-            .expect("connect holder");
+            .expect("open holder");
         holder
-            .execute_batch("BEGIN EXCLUSIVE")
+            .raw_execute_batch("BEGIN EXCLUSIVE")
             .await
             .expect("take the exclusive lock");
         (dir, path, holder)
@@ -918,7 +911,7 @@ mod tests {
                 SettingsDb::open_with_lock_budget(&path, budget(40, 5, 25)),
                 async {
                     tokio::time::sleep(hold).await;
-                    holder.execute_batch("COMMIT").await
+                    holder.raw_execute_batch("COMMIT").await
                 }
             )
         })
@@ -1032,39 +1025,28 @@ mod tests {
         let writer = {
             let (path, stop) = (path.clone(), stop.clone());
             std::thread::spawn(move || {
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .build()
-                    .expect("runtime");
-                rt.block_on(async {
-                    let conn = libsql::Builder::new_local(path.as_std_path())
-                        .build()
-                        .await
-                        .expect("build writer")
-                        .connect()
-                        .expect("connect writer");
-                    conn.execute_batch("BEGIN EXCLUSIVE")
-                        .await
-                        .expect("take the lock");
-                    let from = std::time::Instant::now();
-                    held.send(()).expect("report the hold");
-                    std::thread::sleep(
-                        (from + Duration::from_millis(380))
-                            .saturating_duration_since(std::time::Instant::now()),
-                    );
-                    conn.execute_batch("COMMIT").await.expect("open the gap");
-                    std::thread::sleep(Duration::from_millis(80));
-                    // Refused only while the open is reading, which ends it.
-                    while !stop.load(Ordering::SeqCst)
-                        && conn.execute_batch("BEGIN EXCLUSIVE").await.is_err()
-                    {
-                        std::thread::sleep(Duration::from_millis(1));
-                    }
-                    while !stop.load(Ordering::SeqCst) {
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    // Nothing is held when the open ended inside the gap.
-                    let _ = conn.execute_batch("COMMIT").await;
-                });
+                let conn = rusqlite::Connection::open(path.as_std_path()).expect("open writer");
+                conn.busy_timeout(Duration::ZERO).expect("no lock wait");
+                conn.execute_batch("BEGIN EXCLUSIVE")
+                    .expect("take the lock");
+                let from = std::time::Instant::now();
+                held.send(()).expect("report the hold");
+                std::thread::sleep(
+                    (from + Duration::from_millis(380))
+                        .saturating_duration_since(std::time::Instant::now()),
+                );
+                conn.execute_batch("COMMIT").expect("open the gap");
+                std::thread::sleep(Duration::from_millis(80));
+                // Refused only while the open is reading, which ends it.
+                while !stop.load(Ordering::SeqCst) && conn.execute_batch("BEGIN EXCLUSIVE").is_err()
+                {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                while !stop.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                // Nothing is held when the open ended inside the gap.
+                let _ = conn.execute_batch("COMMIT");
             })
         };
         holding
@@ -1097,14 +1079,22 @@ mod tests {
         assert_eq!(calls.get(), 1);
     }
 
+    /// A driver failure carrying `code`, as SQLite's own refusal arrives.
+    fn failure(code: i32) -> crate::db::Error {
+        crate::db::Error::Driver(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(code),
+            None,
+        ))
+    }
+
     /// SQLite's busy code, the retryable family's representative.
-    fn locked() -> libsql::Error {
-        libsql::Error::SqliteFailure(5, "database is locked".into())
+    fn locked() -> crate::db::Error {
+        failure(5)
     }
 
     /// A constraint violation — the caller's own fault, never contention.
-    fn constraint() -> libsql::Error {
-        libsql::Error::SqliteFailure(19, "constraint failed".into())
+    fn constraint() -> crate::db::Error {
+        failure(19)
     }
 
     /// The row-returning shape exhausts the SAME budget as the affected-rows one
@@ -1117,7 +1107,7 @@ mod tests {
         let outcome = super::query_first_row_with_lock_retry(
             || {
                 calls.set(calls.get() + 1);
-                std::future::ready(Err::<libsql::Rows, _>(locked()))
+                std::future::ready(Err::<crate::db::Rows, _>(locked()))
             },
             |_| std::future::ready(()),
         )
@@ -1145,7 +1135,7 @@ mod tests {
         let outcome = super::query_first_row_with_lock_retry(
             || {
                 calls.set(calls.get() + 1);
-                std::future::ready(Err::<libsql::Rows, _>(constraint()))
+                std::future::ready(Err::<crate::db::Rows, _>(constraint()))
             },
             |_| std::future::ready(()),
         )
@@ -1162,141 +1152,161 @@ mod tests {
         assert_eq!(calls.get(), 1, "a non-lock error must not be retried");
     }
 
-    fn lost(code: i32) -> libsql::Error {
-        libsql::Error::SqliteFailure(code, "not an error".into())
+    /// What the budget says after a first refusal carrying `error`: `true` to
+    /// try again, `false` to report it.
+    fn retried(error: crate::db::Error) -> bool {
+        super::after_refusal(1, error).is_ok()
     }
 
-    /// A lost code is retried, so the fresh attempt reports what really
-    /// happened — here the write succeeding once the rival is gone.
+    /// Only the busy/locked family is retried. A failure built by hand to carry
+    /// a non-error code (`SQLITE_OK`, `SQLITE_ROW`, `SQLITE_DONE`) is reported
+    /// like any other: the driver cannot produce one, so nothing stands behind
+    /// it for a fresh attempt to find.
+    #[test]
+    fn only_the_lock_families_are_retried() {
+        for code in [5, 6, 261, 262, 517] {
+            assert!(retried(failure(code)), "{code}");
+        }
+        // -251 masks to primary 5: only the sign keeps a value that is not an
+        // SQLite result from reading as a lock.
+        for code in [0, 100, 101, 1, 11, 19, 787, -1, -256, -251] {
+            assert!(!retried(failure(code)), "{code}");
+        }
+        assert!(!retried(crate::db::Error::Driver(
+            rusqlite::Error::QueryReturnedNoRows
+        )));
+        assert!(!retried(crate::db::Error::TransactionLeftOpen));
+        assert!(!retried(crate::db::Error::OperationNeverRan));
+    }
+
+    /// A failure carrying a non-error code is passed through as `Backend` on
+    /// the first attempt: a retry would spend the budget on an outcome nothing
+    /// says can change.
     #[tokio::test]
-    async fn a_lost_code_retries_so_the_next_attempt_reports_the_real_outcome() {
+    async fn a_failure_carrying_a_non_error_code_is_reported_at_once() {
         for code in [0, 100, 101] {
             let calls = std::cell::Cell::new(0_u32);
-            let affected = super::execute_with_lock_retry(
+            let outcome = super::execute_with_lock_retry(
                 || {
                     calls.set(calls.get() + 1);
-                    std::future::ready(if calls.get() == 1 {
-                        Err(lost(code))
-                    } else {
-                        Ok(1)
-                    })
+                    std::future::ready(Err::<u64, _>(failure(code)))
                 },
                 |_| std::future::ready(()),
             )
-            .await
-            .unwrap_or_else(|e| panic!("code {code}: lost code must be retried, got {e:?}"));
-            assert_eq!(affected, 1, "code {code}");
-            assert_eq!(calls.get(), 2, "code {code}: exactly one retry");
-        }
-    }
-
-    /// Still lost when the budget runs out: the failure is unknown, so it is
-    /// returned raw — calling it contention would hide a real fault behind a
-    /// lock nobody showed was there.
-    #[tokio::test]
-    async fn a_code_still_lost_at_exhaustion_is_returned_raw_never_called_contention() {
-        let calls = std::cell::Cell::new(0_u32);
-        let outcome = super::execute_with_lock_retry(
-            || {
-                calls.set(calls.get() + 1);
-                std::future::ready(Err::<u64, _>(lost(101)))
-            },
-            |_| std::future::ready(()),
-        )
-        .await;
-        assert!(
-            matches!(
-                outcome,
-                Err(SettingsError::Backend(ref backend))
-                    if backend.code().map(|code| code.primary) == Some(101)
-            ),
-            "got {outcome:?}"
-        );
-        assert_eq!(
-            calls.get(),
-            LOCK_RETRY_MAX_ATTEMPTS,
-            "bounded by the budget"
-        );
-    }
-
-    /// A genuine failure hidden behind a lost code surfaces on the retry,
-    /// unretried from there.
-    #[tokio::test]
-    async fn a_genuine_failure_behind_a_lost_code_surfaces_on_the_retry() {
-        let calls = std::cell::Cell::new(0_u32);
-        let outcome = super::execute_with_lock_retry(
-            || {
-                calls.set(calls.get() + 1);
-                std::future::ready(Err::<u64, _>(if calls.get() == 1 {
-                    lost(0)
-                } else {
-                    constraint()
-                }))
-            },
-            |_| std::future::ready(()),
-        )
-        .await;
-        assert!(
-            matches!(
-                outcome,
-                Err(SettingsError::Backend(ref backend))
-                    if backend.code().map(|code| code.primary) == Some(19)
-            ),
-            "got {outcome:?}"
-        );
-        assert_eq!(calls.get(), 2);
-    }
-
-    fn classify_driver(error: &libsql::Error) -> super::Failure {
-        super::classify(super::SqliteCode::of(error))
-    }
-
-    #[test]
-    fn lock_families_lost_codes_and_deterministic_failures_classify_apart() {
-        for code in [5, 6, 261, 262, 517] {
-            assert_eq!(classify_driver(&lost(code)), super::Failure::Lock, "{code}");
-        }
-        for code in [0, 100, 101] {
-            assert_eq!(
-                classify_driver(&lost(code)),
-                super::Failure::LostCode,
-                "{code}"
+            .await;
+            assert!(
+                matches!(
+                    outcome,
+                    Err(SettingsError::Backend(ref backend))
+                        if backend.code().map(|code| code.primary) == Some(code)
+                ),
+                "code {code}: got {outcome:?}"
             );
+            assert_eq!(calls.get(), 1, "code {code}");
         }
-        // -256 masks to primary 0: only the sign keeps it from reading as a
-        // lost code, so it pins that a negative marker carries no code at all.
-        for code in [1, 11, 19, 787, -1, -256, -251] {
-            assert_eq!(
-                classify_driver(&lost(code)),
-                super::Failure::Other,
-                "{code}"
-            );
-        }
-        assert_eq!(
-            classify_driver(&libsql::Error::Misuse("x".into())),
-            super::Failure::Other
-        );
     }
 
     /// The classifiers read the pair, so the split itself is the contract the
     /// driver seam must honour: the family is the low byte, the extended code
-    /// is kept whole, and a driver-internal negative marker is no code.
+    /// is kept whole, and a value that is not an SQLite result is no code.
     #[test]
     fn a_driver_code_splits_into_its_primary_family_and_extended_kind() {
         for (extended, primary) in [(5, 5), (261, 5), (517, 5), (262, 6), (1555, 19), (2067, 19)] {
             assert_eq!(
-                super::SqliteCode::of(&lost(extended)),
+                super::SqliteCode::of(&failure(extended)),
                 Some(super::SqliteCode { primary, extended }),
                 "{extended}"
             );
         }
         for marker in [-1, -250, -256] {
-            assert_eq!(super::SqliteCode::of(&lost(marker)), None, "{marker}");
+            assert_eq!(super::SqliteCode::of(&failure(marker)), None, "{marker}");
         }
+        // A statement SQLite refuses to compile carries its code too.
+        let uncompilable = crate::db::Error::Driver(rusqlite::Error::SqlInputError {
+            error: rusqlite::ffi::Error::new(1),
+            msg: String::new(),
+            sql: String::new(),
+            offset: 0,
+        });
         assert_eq!(
-            super::SqliteCode::of(&libsql::Error::Misuse("x".into())),
+            super::SqliteCode::of(&uncompilable),
+            Some(super::SqliteCode {
+                primary: 1,
+                extended: 1
+            })
+        );
+        assert_eq!(
+            super::SqliteCode::of(&crate::db::Error::Driver(
+                rusqlite::Error::QueryReturnedNoRows
+            )),
             None
         );
+    }
+
+    /// THE PROOF that no failure arrives carrying a non-error code. One handle
+    /// serves readers and writers at once while a rival connection holds the
+    /// write lock: every writer is refused, and the readers keep running
+    /// statements on the same connection throughout. A driver that read a
+    /// failed call's code from the connection afterwards would hand a writer
+    /// the code a reader's statement left there (`SQLITE_OK`, `SQLITE_ROW` or
+    /// `SQLITE_DONE`), and that failure would surface here as `Backend`. Each
+    /// refusal instead names the lock, on every round.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn a_writer_refused_beside_same_handle_readers_always_names_the_lock() {
+        const ROUNDS: usize = 12;
+        const WRITERS: usize = 8;
+        const READERS: usize = 8;
+        let (_dir, holder, shared) = open_contending_pair().await;
+        shared.setting_set("probe", &json!(1)).await.expect("seed");
+        hold_write_lock_forever(&holder).await;
+
+        let mut refusals = 0_usize;
+        let mut unexpected = Vec::new();
+        for round in 0..ROUNDS {
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let mut readers = Vec::new();
+            for _ in 0..READERS {
+                let db = shared.clone();
+                let stop = std::sync::Arc::clone(&stop);
+                readers.push(tokio::spawn(async move {
+                    let mut read = 0_usize;
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        // A reserved writer still admits readers, so these
+                        // succeed and leave their own codes on the connection.
+                        db.setting_get("probe").await.expect("read");
+                        db.setting_list(None).await.expect("list");
+                        read += 1;
+                        tokio::task::yield_now().await;
+                    }
+                    read
+                }));
+            }
+            let mut writers = Vec::new();
+            for writer in 0..WRITERS {
+                let db = shared.clone();
+                writers.push(tokio::spawn(async move {
+                    db.setting_set(&format!("w{writer}"), &json!(writer)).await
+                }));
+            }
+            for writer in writers {
+                match writer.await.expect("writer task") {
+                    Err(SettingsError::LockRetryExhausted {
+                        attempts,
+                        primary_code: 5,
+                    }) if attempts == LOCK_RETRY_MAX_ATTEMPTS => refusals += 1,
+                    other => unexpected.push(format!("round {round}: {other:?}")),
+                }
+            }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            for reader in readers {
+                assert!(
+                    reader.await.expect("reader task") > 0,
+                    "round {round}: a reader ran no statement beside the writers"
+                );
+            }
+        }
+        assert!(unexpected.is_empty(), "{unexpected:#?}");
+        assert_eq!(refusals, ROUNDS * WRITERS);
     }
 
     /// One write whose answer is how many rows it changed: sets up a row keyed
@@ -1425,10 +1435,8 @@ mod tests {
     /// A counted write whose row is put in place by `prepare`, and `run`
     /// answers `(changed the prepared row, changed a row that does not exist)`.
     ///
-    /// Prepared outside the race because these setups open transactions, and
-    /// two transactions begun on one shared connection collide ("cannot start
-    /// a transaction within a transaction") — a separate defect, not the one
-    /// this list guards.
+    /// Several of these setups open a transaction. Each is one operation on
+    /// the handle, so they run inside the race beside every other caller.
     struct PreparedWrite {
         name: &'static str,
         prepare: fn(SettingsDb, String) -> Answer<()>,
@@ -1443,8 +1451,8 @@ mod tests {
         Ok(crate::Description::parse(raw)?)
     }
 
-    /// The counted writes whose setup cannot share the race; every one reads
-    /// its own RETURNING rows, like those in [`counted_writes`].
+    /// The counted writes whose setup is more than one plain statement; every
+    /// one reads its own RETURNING rows, like those in [`counted_writes`].
     fn prepared_writes() -> Vec<PreparedWrite> {
         vec![
             PreparedWrite {
@@ -1727,31 +1735,20 @@ mod tests {
 
     /// One handle serving many callers at once, as an MCP server does: a write
     /// that changed its row reads as done and one that changed nothing reads as
-    /// nothing, whatever the other callers' statements changed meanwhile. The
-    /// connection's own count is replaced by any statement another task
-    /// finishes in between, so a write deciding by it misreports under exactly
-    /// this load.
+    /// nothing, whatever the other callers' statements changed meanwhile. Every
+    /// setup runs inside the race too, the ones that open a transaction
+    /// included.
     ///
-    /// A race, so a net rather than a proof: a write reverted to the
-    /// connection's count fails only on the runs where another task's
-    /// statement lands between its step and the count.
-    /// [`every_counted_write_answers_its_own_hit_and_miss`] is the proof.
+    /// A race, so a net rather than a proof.
+    /// [`every_counted_write_answers_its_own_hit_and_miss`] is the proof for
+    /// the counts, and the `*_setup_runs_from_concurrent_callers_of_one_handle`
+    /// tests drive each transaction-opening setup on its own.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn one_handle_shared_by_concurrent_callers_counts_each_write_as_its_own() {
         const TASKS: usize = 4;
         const ROUNDS: usize = 400;
         let db = SettingsDb::open_in_memory().await.expect("open");
         let tag = |task: usize, round: usize, name: &str| format!("t{task}-r{round}-{name}");
-        for task in 0..TASKS {
-            for round in 0..ROUNDS {
-                for write in prepared_writes() {
-                    let tag = tag(task, round, write.name);
-                    (write.prepare)(db.clone(), tag.clone())
-                        .await
-                        .unwrap_or_else(|e| panic!("{tag}: prepare: {e}"));
-                }
-            }
-        }
         let mut tasks = Vec::new();
         for task in 0..TASKS {
             let db = db.clone();
@@ -1768,6 +1765,9 @@ mod tests {
                     }
                     for write in prepared_writes() {
                         let tag = tag(task, round, write.name);
+                        (write.prepare)(db.clone(), tag.clone())
+                            .await
+                            .unwrap_or_else(|e| panic!("{tag}: prepare: {e}"));
                         let answer = (write.run)(db.clone(), tag.clone())
                             .await
                             .unwrap_or_else(|e| panic!("{tag}: {e}"));
@@ -1787,6 +1787,138 @@ mod tests {
             wrong.extend(task.await.expect("join"));
         }
         assert!(wrong.is_empty(), "misreported writes: {wrong:#?}");
+    }
+
+    /// THE HAZARD, on this engine: a connection holds one transaction, so a
+    /// second `BEGIN` on it before the first ends is refused. Two callers of
+    /// one handle each opening a transaction that outlives a statement would
+    /// meet exactly this. The raw statements here take no turn, which is the
+    /// only way left to build that state.
+    #[tokio::test]
+    async fn a_second_transaction_on_one_connection_is_refused_by_the_engine() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.conn()
+            .raw_execute_batch("BEGIN IMMEDIATE")
+            .await
+            .expect("the first transaction opens");
+        let refused = db
+            .conn()
+            .raw_execute_batch("BEGIN IMMEDIATE")
+            .await
+            .expect_err("a transaction within a transaction");
+        assert_eq!(
+            super::SqliteCode::of(&refused),
+            Some(super::SqliteCode {
+                primary: 1,
+                extended: 1
+            }),
+            "{refused}"
+        );
+        db.conn()
+            .raw_execute_batch("ROLLBACK")
+            .await
+            .expect("end the first");
+    }
+
+    /// A transaction a caller tries to hold open across two operations does
+    /// not survive the first: the operation is refused, nothing it wrote is
+    /// stored, and the handle's next caller finds no transaction to collide
+    /// with.
+    #[tokio::test]
+    async fn a_transaction_cannot_outlive_the_operation_that_opened_it() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let left_open = db
+            .conn()
+            .execute_batch(
+                "BEGIN IMMEDIATE;
+                 INSERT INTO settings (key, value, updated_at) VALUES ('held', '1', 't')",
+            )
+            .await
+            .expect_err("an operation may not return inside its transaction");
+        assert!(
+            matches!(left_open, crate::db::Error::TransactionLeftOpen),
+            "{left_open:?}"
+        );
+        assert_eq!(db.setting_get("held").await.expect("read"), None);
+
+        let group = crate::ProfileName::parse("after").expect("name");
+        db.group_create(&group).await.expect("component");
+        db.prompt_upsert(&[], &group, "code.fn", "summarize", "b")
+            .await
+            .expect("the next caller's transaction opens on a clean connection");
+    }
+
+    /// Runs the named setup from many callers of ONE handle at once, then
+    /// checks every row it prepared answers its counted write.
+    ///
+    /// Each setup opens at least one transaction. Were any transaction to
+    /// outlive its operation, two callers would meet on the connection and one
+    /// would be refused: the setup would fail here, on some round.
+    async fn setup_runs_from_concurrent_callers_of_one_handle(name: &'static str) {
+        const CALLERS: usize = 8;
+        const ROUNDS: usize = 40;
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let setup = || {
+            prepared_writes()
+                .into_iter()
+                .find(|write| write.name == name)
+                .unwrap_or_else(|| panic!("no setup named {name}"))
+        };
+        let start = std::sync::Arc::new(tokio::sync::Barrier::new(CALLERS));
+        let mut callers = Vec::new();
+        for caller in 0..CALLERS {
+            let (db, start) = (db.clone(), std::sync::Arc::clone(&start));
+            let setup = setup();
+            callers.push(tokio::spawn(async move {
+                start.wait().await;
+                for round in 0..ROUNDS {
+                    let tag = format!("c{caller}-r{round}");
+                    (setup.prepare)(db.clone(), tag.clone())
+                        .await
+                        .unwrap_or_else(|e| panic!("{name} {tag}: setup: {e}"));
+                }
+            }));
+        }
+        for caller in callers {
+            caller.await.expect("a caller's setup was refused");
+        }
+
+        let setup = setup();
+        for caller in 0..CALLERS {
+            for round in 0..ROUNDS {
+                let tag = format!("c{caller}-r{round}");
+                let answer = (setup.run)(db.clone(), tag.clone())
+                    .await
+                    .unwrap_or_else(|e| panic!("{name} {tag}: {e}"));
+                assert_eq!(answer, (true, false), "{name} {tag}");
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_prompt_upsert_setup_runs_from_concurrent_callers_of_one_handle() {
+        setup_runs_from_concurrent_callers_of_one_handle("prompt_delete").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_artifact_type_setup_runs_from_concurrent_callers_of_one_handle() {
+        setup_runs_from_concurrent_callers_of_one_handle("artifact_type_default_prompt_clear")
+            .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_described_group_setup_runs_from_concurrent_callers_of_one_handle() {
+        setup_runs_from_concurrent_callers_of_one_handle("group_set_description").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_profile_setup_runs_from_concurrent_callers_of_one_handle() {
+        setup_runs_from_concurrent_callers_of_one_handle("profile_delete").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_route_seed_setup_runs_from_concurrent_callers_of_one_handle() {
+        setup_runs_from_concurrent_callers_of_one_handle("routes_delete").await;
     }
 
     /// Puts the row the claim UPDATE re-stamps in place BEFORE the lock is taken,
@@ -1812,14 +1944,12 @@ mod tests {
           WHERE artifact_id = 'art' AND branch = 'main' AND band = 1
         RETURNING generation";
 
-    /// A row-returning write meets contention at its FIRST STEP, and that step is
-    /// inside the budget.
+    /// A row-returning write meets contention when it is STEPPED, and its steps
+    /// are inside the budget.
     ///
-    /// libsql's local `query` steps the statement and STASHES the outcome, so the
-    /// busy is replayed by the first `next`. A shape that hands back unstepped
-    /// rows therefore resolves `Ok` on attempt one and leaks the lock as
-    /// `Backend` — the variant reserved for server faults, which no transport
-    /// above can answer 503 for.
+    /// A shape that handed back unstepped rows would resolve `Ok` on attempt one
+    /// and leak the lock as `Backend` — the variant reserved for server faults,
+    /// which no transport above can answer 503 for.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn query_first_row_lock_retry_exhausts_the_cap_on_a_real_returning_update() {
         let (_dir, holder, contender) = open_contending_pair().await;
@@ -1909,19 +2039,19 @@ mod tests {
             let (_dir, holder, contender) = open_contending_pair().await;
             hold_write_lock_forever(&holder).await;
 
-            let acquire = async {
+            // The transaction a begin answers ends with its turn, so the turn
+            // reports only whether one opened.
+            let acquire = contender.conn().with_conn(move |conn| {
                 match route {
-                    "shape" => {
-                        super::begin_with_lock_retry(
-                            contender.conn(),
-                            libsql::TransactionBehavior::Immediate,
-                            |_| std::future::ready(()),
-                        )
-                        .await
-                    }
-                    _ => crate::migrate::begin_migration_tx(contender.conn()).await,
+                    "shape" => super::begin_with_lock_retry(
+                        conn,
+                        crate::db::TransactionBehavior::Immediate,
+                        |_| (),
+                    ),
+                    _ => crate::migrate::begin_migration_tx(conn),
                 }
-            };
+                .map(|_opened| ())
+            });
             let outcome = tokio::time::timeout(Duration::from_secs(5), acquire)
                 .await
                 .unwrap_or_else(|_| panic!("{route}: the contended begin must not hang"));
@@ -1952,40 +2082,163 @@ mod tests {
         let (_dir, holder, contender) = open_contending_pair().await;
         hold_write_lock_forever(&holder).await;
 
-        let retries = std::cell::Cell::new(0_u32);
-        let tx = tokio::time::timeout(
+        let retries = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let observed = std::sync::Arc::clone(&retries);
+        let rival = holder.clone();
+        tokio::time::timeout(
             Duration::from_secs(5),
-            super::begin_with_lock_retry(
-                contender.conn(),
-                libsql::TransactionBehavior::Immediate,
-                |attempt| {
-                    retries.set(attempt);
-                    let holder = &holder;
-                    async move {
+            contender.conn().with_conn(move |conn| {
+                let tx = super::begin_with_lock_retry(
+                    conn,
+                    crate::db::TransactionBehavior::Immediate,
+                    |attempt| {
+                        observed.store(attempt, std::sync::atomic::Ordering::SeqCst);
                         if attempt == 2 {
-                            release_write_lock(holder).await;
+                            // The begin waits on this turn's own thread, so the
+                            // rival is released from it.
+                            tokio::runtime::Handle::current().block_on(release_write_lock(&rival));
                         }
-                    }
-                },
-            ),
+                    },
+                )?;
+                tx.execute(
+                    "INSERT INTO trusted_paths (path, kind, decision, decided_at)
+                     VALUES ('/tmp/begun', 'dir', 'trusted', '2026-01-01T00:00:00Z')",
+                    (),
+                )
+                .expect("the returned transaction must hold a usable write lock");
+                super::commit_with_lock_retry(tx)
+            }),
         )
         .await
         .expect("the contended begin must not hang")
         .expect("a lock clearing inside the budget must open the transaction");
 
-        assert!(retries.get() >= 2, "the lock must really have been met");
-        tx.execute(
-            "INSERT INTO trusted_paths (path, kind, decision, decided_at)
-             VALUES ('/tmp/begun', 'dir', 'trusted', '2026-01-01T00:00:00Z')",
-            (),
-        )
-        .await
-        .expect("the returned transaction must hold a usable write lock");
-        tx.commit().await.expect("commit");
-
+        assert!(
+            retries.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+            "the lock must really have been met"
+        );
         assert_eq!(
             holder.trust_check("/tmp/begun").await.expect("read back"),
             crate::TrustDecision::Trusted
+        );
+    }
+
+    /// A COMMIT is a contended acquisition too: under `journal_mode=delete` it
+    /// upgrades to EXCLUSIVE, which a reader holding SHARED refuses. A reader
+    /// that leaves INSIDE the budget lets the same transaction commit, and the
+    /// row it wrote is then stored.
+    ///
+    /// The reader is released from the retry observer, so the observed attempt
+    /// is the oracle: a stored row alone is satisfied by a commit that never
+    /// met the reader.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_commit_refused_by_a_reader_lands_once_the_reader_leaves() {
+        let (dir, _holder, contender) = open_contending_pair().await;
+        let reader = rusqlite::Connection::open(dir.path().join("settings.db")).expect("reader");
+        // A deferred transaction takes SHARED at its first read and keeps it
+        // until the transaction ends.
+        reader.execute_batch("BEGIN").expect("open the read");
+        let tables: i64 = reader
+            .query_row("SELECT count(name) FROM sqlite_master", (), |row| {
+                row.get(0)
+            })
+            .expect("read inside the transaction");
+        assert!(tables > 0, "the read touched the file, so SHARED is held");
+
+        let retries = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let observed = std::sync::Arc::clone(&retries);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            contender.conn().with_conn(move |conn| {
+                let tx = super::begin_with_lock_retry(
+                    conn,
+                    crate::db::TransactionBehavior::Immediate,
+                    |_| (),
+                )?;
+                tx.execute(
+                    "INSERT INTO trusted_paths (path, kind, decision, decided_at)
+                     VALUES ('/tmp/committed', 'dir', 'trusted', '2026-01-01T00:00:00Z')",
+                    (),
+                )
+                .expect("RESERVED coexists with the reader, so the write lands");
+                super::commit_observed(tx, |attempt| {
+                    observed.store(attempt, std::sync::atomic::Ordering::SeqCst);
+                    if attempt == 2 {
+                        reader.execute_batch("ROLLBACK").expect("end the read");
+                    }
+                })
+            }),
+        )
+        .await
+        .expect("the contended commit must not hang")
+        .expect("a reader leaving inside the budget must let the commit land");
+
+        assert!(
+            retries.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+            "the commit must really have met the reader"
+        );
+        assert_eq!(
+            contender
+                .trust_check("/tmp/committed")
+                .await
+                .expect("read back"),
+            crate::TrustDecision::Trusted
+        );
+    }
+
+    /// The same reader never leaving: the commit spends the whole budget, the
+    /// refusal is the typed exhaustion, and the transaction is rolled back, so
+    /// nothing it wrote is stored.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_commit_under_a_reader_that_stays_exhausts_the_cap_and_stores_nothing() {
+        let (dir, _holder, contender) = open_contending_pair().await;
+        let reader = rusqlite::Connection::open(dir.path().join("settings.db")).expect("reader");
+        reader.execute_batch("BEGIN").expect("open the read");
+        let tables: i64 = reader
+            .query_row("SELECT count(name) FROM sqlite_master", (), |row| {
+                row.get(0)
+            })
+            .expect("read inside the transaction");
+        assert!(tables > 0, "the read touched the file, so SHARED is held");
+
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            contender.conn().with_conn(|conn| {
+                let tx = super::begin_with_lock_retry(
+                    conn,
+                    crate::db::TransactionBehavior::Immediate,
+                    |_| (),
+                )?;
+                tx.execute(
+                    "INSERT INTO trusted_paths (path, kind, decision, decided_at)
+                     VALUES ('/tmp/refused', 'dir', 'trusted', '2026-01-01T00:00:00Z')",
+                    (),
+                )
+                .expect("RESERVED coexists with the reader, so the write lands");
+                super::commit_with_lock_retry(tx)
+            }),
+        )
+        .await
+        .expect("the contended commit must not hang");
+
+        assert!(
+            matches!(
+                outcome,
+                Err(SettingsError::LockRetryExhausted {
+                    attempts: LOCK_RETRY_MAX_ATTEMPTS,
+                    primary_code: 5 | 6,
+                })
+            ),
+            "{outcome:?}"
+        );
+        reader.execute_batch("ROLLBACK").expect("end the read");
+        assert_eq!(
+            contender
+                .trust_check("/tmp/refused")
+                .await
+                .expect("read back"),
+            crate::TrustDecision::Unknown,
+            "a commit that never landed stored its row"
         );
     }
 }

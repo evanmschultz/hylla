@@ -15,8 +15,7 @@
 
 use std::collections::BTreeSet;
 
-use libsql::{Connection, Transaction, Value};
-
+use crate::db::{Query, Transaction, Value};
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::prompt::checked_body;
 use crate::prompt_profile::{
@@ -142,135 +141,148 @@ impl SettingsDb {
             }
         }
         let now = util::now_rfc3339()?;
-        let mut report = PromptSeedReport::default();
+        let (components, profiles) = (components.to_vec(), profiles.to_vec());
         // ONE `IMMEDIATE` transaction for every read and write below: a
         // component a rival deletes between the presence read and the insert
         // would otherwise gain a dangling body or profile that is then
         // recorded and never repaired.
-        let tx = begin_migration_tx(self.conn()).await?;
-
-        let group_rows = components
-            .iter()
-            .map(|c| SeedRow {
-                key: c.name.as_str().to_owned(),
-                params: vec![
-                    Value::Text(c.name.as_str().to_owned()),
-                    Value::Text(c.description.as_str().to_owned()),
-                    Value::Text(now.clone()),
-                ],
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_migration_tx(conn)?;
+                let report = seed_prompt_defaults_in(&tx, &components, &profiles, &now)?;
+                commit_migration_tx(tx)?;
+                Ok(report)
             })
-            .collect();
-        report.components_inserted = seed_rows(
-            &tx,
-            "prompt_groups",
-            // Fills ONLY a missing description: a row that predates the
-            // record keeps any text a user gave it.
-            "INSERT INTO prompt_groups (name, description, updated_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT(name) DO UPDATE SET description = excluded.description
-             WHERE prompt_groups.description = ''",
-            group_rows,
-            &now,
-        )
-        .await?;
-        // Every shipped body not yet written stands beneath the rows already,
-        // so a clash with one is judged now, not only once it is a row.
-        let layer = shipped_layer_on(&tx, components).await?;
+            .await
+    }
+}
 
-        for c in components {
-            let present = group_present(&tx, &c.name).await?;
-            for body in &c.bodies {
-                let key = body_key(&c.name, body)?;
-                if recorded(&tx, "prompt_templates", &key).await? {
-                    continue;
-                }
-                let clashes = if present {
-                    body_clashes(&tx, &layer, &c.name, &body.node_type, &body.action).await?
-                } else {
-                    Vec::new()
-                };
-                if !present || !clashes.is_empty() {
-                    report.bodies_skipped.push(SkippedBody {
-                        component: c.name.clone(),
-                        node_type: body.node_type.clone(),
-                        action: body.action.clone(),
-                        clashes,
-                    });
-                    continue;
-                }
-                report.bodies_inserted += seed_rows(
-                    &tx,
-                    "prompt_templates",
-                    "INSERT INTO prompt_templates
-                         (prompt_group, node_type, action, template, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
-                     ON CONFLICT(prompt_group, node_type, action) DO NOTHING",
-                    vec![SeedRow {
-                        key,
-                        params: vec![
-                            Value::Text(c.name.as_str().to_owned()),
-                            Value::Text(body.node_type.clone()),
-                            Value::Text(body.action.clone()),
-                            Value::Text(body.template.clone()),
-                            Value::Text(now.clone()),
-                        ],
-                    }],
-                    &now,
-                )
-                .await?;
-            }
-        }
+/// [`SettingsDb::seed_prompt_defaults`] inside the transaction that makes its
+/// reads and writes one.
+fn seed_prompt_defaults_in(
+    tx: &Transaction,
+    components: &[ComponentSeed],
+    profiles: &[ProfileSeed],
+    now: &str,
+) -> Result<PromptSeedReport, SettingsError> {
+    let mut report = PromptSeedReport::default();
+    let group_rows = components
+        .iter()
+        .map(|c| SeedRow {
+            key: c.name.as_str().to_owned(),
+            params: vec![
+                Value::Text(c.name.as_str().to_owned()),
+                Value::Text(c.description.as_str().to_owned()),
+                Value::Text(now.to_owned()),
+            ],
+        })
+        .collect();
+    report.components_inserted = seed_rows(
+        tx,
+        "prompt_groups",
+        // Fills ONLY a missing description: a row that predates the
+        // record keeps any text a user gave it.
+        "INSERT INTO prompt_groups (name, description, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(name) DO UPDATE SET description = excluded.description
+         WHERE prompt_groups.description = ''",
+        group_rows,
+        now,
+    )?;
+    // Every shipped body not yet written stands beneath the rows already,
+    // so a clash with one is judged now, not only once it is a row.
+    let layer = shipped_layer_on(tx, components)?;
 
-        let mut profile_rows = Vec::new();
-        for p in profiles {
-            // A recorded profile is the user's to have deleted; its components
-            // being gone is no skip to report.
-            if recorded(&tx, "prompt_profiles", p.name.as_str()).await? {
+    for c in components {
+        let present = group_present(tx, &c.name)?;
+        for body in &c.bodies {
+            let key = body_key(&c.name, body)?;
+            if recorded(tx, "prompt_templates", &key)? {
                 continue;
             }
-            let mut missing = Vec::new();
-            for component in &p.components {
-                if !component_present(&tx, &layer, component).await? {
-                    missing.push(component.clone());
-                }
-            }
-            // Read after this pass's bodies are in, so a shipped clash and one a
-            // user's own body makes are refused alike.
-            let overlaps = if missing.is_empty() {
-                body_overlaps(&tx, &layer, &p.components).await?
+            let clashes = if present {
+                body_clashes(tx, &layer, &c.name, &body.node_type, &body.action)?
             } else {
                 Vec::new()
             };
-            if !missing.is_empty() || !overlaps.is_empty() {
-                report.profiles_skipped.push(SkippedProfile {
-                    name: p.name.clone(),
-                    missing,
-                    overlaps,
+            if !present || !clashes.is_empty() {
+                report.bodies_skipped.push(SkippedBody {
+                    component: c.name.clone(),
+                    node_type: body.node_type.clone(),
+                    action: body.action.clone(),
+                    clashes,
                 });
                 continue;
             }
-            profile_rows.push(SeedRow {
-                key: p.name.as_str().to_owned(),
-                params: vec![
-                    Value::Text(p.name.as_str().to_owned()),
-                    Value::Text(p.description.as_str().to_owned()),
-                    Value::Text(components_json(&p.components)?),
-                    Value::Text(now.clone()),
-                ],
-            });
+            report.bodies_inserted += seed_rows(
+                tx,
+                "prompt_templates",
+                "INSERT INTO prompt_templates
+                     (prompt_group, node_type, action, template, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(prompt_group, node_type, action) DO NOTHING",
+                vec![SeedRow {
+                    key,
+                    params: vec![
+                        Value::Text(c.name.as_str().to_owned()),
+                        Value::Text(body.node_type.clone()),
+                        Value::Text(body.action.clone()),
+                        Value::Text(body.template.clone()),
+                        Value::Text(now.to_owned()),
+                    ],
+                }],
+                now,
+            )?;
         }
-        report.profiles_inserted = seed_rows(
-            &tx,
-            "prompt_profiles",
-            "INSERT INTO prompt_profiles (name, description, components, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?4)
-             ON CONFLICT(name) DO NOTHING",
-            profile_rows,
-            &now,
-        )
-        .await?;
-        commit_migration_tx(tx).await?;
-        Ok(report)
     }
+
+    let mut profile_rows = Vec::new();
+    for p in profiles {
+        // A recorded profile is the user's to have deleted; its components
+        // being gone is no skip to report.
+        if recorded(tx, "prompt_profiles", p.name.as_str())? {
+            continue;
+        }
+        let mut missing = Vec::new();
+        for component in &p.components {
+            if !component_present(tx, &layer, component)? {
+                missing.push(component.clone());
+            }
+        }
+        // Read after this pass's bodies are in, so a shipped clash and one a
+        // user's own body makes are refused alike.
+        let overlaps = if missing.is_empty() {
+            body_overlaps(tx, &layer, &p.components)?
+        } else {
+            Vec::new()
+        };
+        if !missing.is_empty() || !overlaps.is_empty() {
+            report.profiles_skipped.push(SkippedProfile {
+                name: p.name.clone(),
+                missing,
+                overlaps,
+            });
+            continue;
+        }
+        profile_rows.push(SeedRow {
+            key: p.name.as_str().to_owned(),
+            params: vec![
+                Value::Text(p.name.as_str().to_owned()),
+                Value::Text(p.description.as_str().to_owned()),
+                Value::Text(components_json(&p.components)?),
+                Value::Text(now.to_owned()),
+            ],
+        });
+    }
+    report.profiles_inserted = seed_rows(
+        tx,
+        "prompt_profiles",
+        "INSERT INTO prompt_profiles (name, description, components, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?4)
+         ON CONFLICT(name) DO NOTHING",
+        profile_rows,
+        now,
+    )?;
+    Ok(report)
 }
 
 /// The shipped prompt definitions that stand beneath the stored rows (DL-390
@@ -311,14 +323,17 @@ impl SettingsDb {
         &self,
         shipped: &[ComponentSeed],
     ) -> Result<ShippedPromptLayer, SettingsError> {
-        shipped_layer_on(self.conn(), shipped).await
+        let shipped = shipped.to_vec();
+        self.conn()
+            .with_conn(move |conn| shipped_layer_on(conn, &shipped))
+            .await
     }
 }
 
 /// [`SettingsDb::prompt_shipped_layer`] read on `conn`, so a writer holding a
 /// transaction judges its write against the layer as that transaction sees it.
-pub(crate) async fn shipped_layer_on(
-    conn: &Connection,
+pub(crate) fn shipped_layer_on(
+    conn: &rusqlite::Connection,
     shipped: &[ComponentSeed],
 ) -> Result<ShippedPromptLayer, SettingsError> {
     if shipped.is_empty() {
@@ -326,15 +341,14 @@ pub(crate) async fn shipped_layer_on(
     }
     let mut seeded_groups = BTreeSet::new();
     let mut seeded_bodies = BTreeSet::new();
-    let mut rows = conn
+    let rows = conn
         .query(
             "SELECT seed_set, seed_key FROM shipped_seed_rows
              WHERE seed_set IN ('prompt_groups', 'prompt_templates')",
             (),
         )
-        .await
         .seal()?;
-    while let Some(row) = rows.next().await.seal()? {
+    for row in rows {
         let set: String = row.get(0).seal()?;
         let key: String = row.get(1).seal()?;
         if set == "prompt_groups" {
@@ -343,34 +357,26 @@ pub(crate) async fn shipped_layer_on(
             seeded_bodies.insert(key);
         }
     }
-    drop(rows);
 
     let mut stored_groups = BTreeSet::new();
-    let mut rows = conn
-        .query("SELECT name FROM prompt_groups", ())
-        .await
-        .seal()?;
-    while let Some(row) = rows.next().await.seal()? {
+    for row in conn.query("SELECT name FROM prompt_groups", ()).seal()? {
         stored_groups.insert(row.get::<String>(0).seal()?);
     }
-    drop(rows);
 
     let mut stored_bodies = BTreeSet::new();
-    let mut rows = conn
+    let rows = conn
         .query(
             "SELECT prompt_group, node_type, action FROM prompt_templates",
             (),
         )
-        .await
         .seal()?;
-    while let Some(row) = rows.next().await.seal()? {
+    for row in rows {
         stored_bodies.insert((
             row.get::<String>(0).seal()?,
             row.get::<String>(1).seal()?,
             row.get::<String>(2).seal()?,
         ));
     }
-    drop(rows);
 
     let mut layer = ShippedPromptLayer::default();
     for component in shipped {
@@ -398,24 +404,22 @@ pub(crate) async fn shipped_layer_on(
 
 /// Whether `name` is a component: a stored row, or a shipped one standing
 /// beneath the rows.
-pub(crate) async fn component_present(
+pub(crate) fn component_present(
     tx: &Transaction,
     layer: &ShippedPromptLayer,
     name: &ProfileName,
 ) -> Result<bool, SettingsError> {
-    Ok(layer.components.contains(name) || group_present(tx, name).await?)
+    Ok(layer.components.contains(name) || group_present(tx, name)?)
 }
 
-async fn group_present(tx: &Transaction, name: &ProfileName) -> Result<bool, SettingsError> {
+fn group_present(tx: &Transaction, name: &ProfileName) -> Result<bool, SettingsError> {
     let mut rows = tx
         .query(
             "SELECT 1 FROM prompt_groups WHERE name = ?1",
             [Value::Text(name.as_str().to_owned())],
         )
-        .await
         .seal()?;
-    // The cursor drops on return: an open one locks the caller's next write.
-    Ok(rows.next().await.seal()?.is_some())
+    Ok(rows.next().is_some())
 }
 
 #[cfg(test)]

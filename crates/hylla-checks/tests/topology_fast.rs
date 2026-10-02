@@ -1,4 +1,4 @@
-//! Fast integration tier (in-process libsql, no Docker): `GodObjectCheck`
+//! Fast integration tier (in-process SQLite, no Docker): `GodObjectCheck`
 //! flags a synthetic god-object built from a real applied graph.
 
 mod support;

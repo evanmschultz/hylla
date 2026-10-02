@@ -19,8 +19,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use libsql::Value;
-
+use crate::db::Value;
 use crate::retry::count_returned_with_lock_retry;
 use crate::util;
 use crate::{SealDriverError, SettingsDb, SettingsError};
@@ -196,7 +195,7 @@ impl SettingsDb {
             )
             .await
             .seal()?;
-        let row = rows.next().await.seal()?.ok_or_else(|| {
+        let row = rows.next().ok_or_else(|| {
             // The row vanished between the insert-noop and this select — a
             // concurrent clear raced in. Fail LOUD (the retry re-binds cleanly),
             // never coerce.

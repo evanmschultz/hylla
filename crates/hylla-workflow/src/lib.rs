@@ -384,7 +384,7 @@ mod tests {
     use serde_json::json;
 
     /// AC: a definition persists to and loads from a REAL in-memory
-    /// `settings.db` unchanged (no mocks — real libsql via hylla-settings).
+    /// `settings.db` unchanged (no mocks — real SQLite via hylla-settings).
     #[tokio::test]
     async fn persist_then_load_roundtrip() {
         let db = SettingsDb::open_in_memory().await.expect("open");

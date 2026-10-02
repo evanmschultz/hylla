@@ -1034,7 +1034,7 @@ mod tests {
             RetractionApplyReport, RetractionWorkingBandRefusal,
         };
 
-        // The producer's REAL shape: hylla-storage-libsql `reject_working_clobber`
+        // The producer's REAL shape: hylla-storage-sqlite `reject_working_clobber`
         // interpolates a compiled `kind` literal, the stored node id, the i64
         // `version_start`, and `ClobberRemedy::Ingest`'s Display literal.
         let detail = "veracity write on an anchored root would close a LIVE GDD working open row \

@@ -253,7 +253,7 @@ mod tests {
 }
 
 /// Crash-recovery leg (HYLLA.md §1): a restart must re-emit ONLY the nodes
-/// still lacking a summary. Real on-disk libsql, connection dropped and
+/// still lacking a summary. Real on-disk SQLite, connection dropped and
 /// reopened — an in-memory store cannot falsify durability, and a reasoned
 /// argument is not the evidence this contract asks for.
 #[cfg(test)]
@@ -264,7 +264,7 @@ mod durable_completion_survives_restart {
         ChangeSet, ConfidenceTier, Edge, EdgeFamily, Enrichment, EnrichmentStatus, Node, NodeCore,
         NodeId, NodeIdBuilder, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
     };
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use hylla_test_support::fixtures::test_artifact;
     use pretty_assertions::assert_eq;
 
@@ -339,7 +339,7 @@ mod durable_completion_survives_restart {
         node
     }
 
-    async fn ready_ids(storage: &LibsqlStorage, scope: &Scope) -> BTreeSet<NodeId> {
+    async fn ready_ids(storage: &SqliteStorage, scope: &Scope) -> BTreeSet<NodeId> {
         enrichment_ready(
             storage,
             &fixture_policy(),
@@ -366,7 +366,7 @@ mod durable_completion_survives_restart {
         let b = node(&artifact, "b", "code.Function");
 
         {
-            let storage = LibsqlStorage::open_local(&db).await.expect("open");
+            let storage = SqliteStorage::open_local(&db).await.expect("open");
             storage.ensure_schema().await.expect("schema");
             storage
                 .apply(ChangeSet {
@@ -398,7 +398,7 @@ mod durable_completion_survives_restart {
         }
 
         // Connection dropped: every in-process readiness set is gone.
-        let storage = LibsqlStorage::open_local(&db).await.expect("reopen");
+        let storage = SqliteStorage::open_local(&db).await.expect("reopen");
         storage.ensure_schema().await.expect("schema");
 
         // `a` is not re-offered (its summary is durable); `file` is still
@@ -424,7 +424,7 @@ mod durable_completion_survives_restart {
         let b = node(&artifact, "b", "file.Source");
 
         {
-            let storage = LibsqlStorage::open_local(&db).await.expect("open");
+            let storage = SqliteStorage::open_local(&db).await.expect("open");
             storage.ensure_schema().await.expect("schema");
             storage
                 .apply(ChangeSet {
@@ -452,7 +452,7 @@ mod durable_completion_survives_restart {
                 .expect("apply summary");
         }
 
-        let storage = LibsqlStorage::open_local(&db).await.expect("reopen");
+        let storage = SqliteStorage::open_local(&db).await.expect("reopen");
         storage.ensure_schema().await.expect("schema");
 
         assert_eq!(

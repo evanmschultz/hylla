@@ -374,8 +374,8 @@ pub async fn run(config_path: Option<&Utf8Path>, args: TrustArgs) -> anyhow::Res
     let dirs = common::resolve_dirs(config_path)?;
     let settings = &dirs.settings_db;
     // First run on a fresh (or `HYLLA_DATA_DIR`-overridden) data root: the
-    // settings.db parent may not exist yet, and libsql would otherwise surface a
-    // raw, contextless "connect 14" (F3). Create the parent BEFORE opening so a
+    // settings.db parent may not exist yet, and SQLite would otherwise surface a
+    // raw, contextless "unable to open database file" (F3). Create the parent BEFORE opening so a
     // first-run `hylla trust` is clean; a creation failure is a LOUD typed error
     // with the path, never a swallowed default. The in-memory sentinel
     // ([`PathProvenance::Memory`]) has no on-disk parent to create.
@@ -682,7 +682,7 @@ mod tests {
 
     /// F3: `hylla trust add` against a data root that does NOT yet exist (fresh
     /// install / `HYLLA_DATA_DIR` pointed at a missing dir) creates the
-    /// settings.db parent and succeeds — no raw libsql "connect 14".
+    /// settings.db parent and succeeds — no raw SQLite "unable to open database file".
     ///
     /// nextest runs each test in its OWN process, so mutating the process-global
     /// `HYLLA_DATA_DIR` here cannot race a sibling test.

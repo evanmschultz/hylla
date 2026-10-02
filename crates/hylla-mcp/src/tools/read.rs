@@ -181,7 +181,7 @@ mod tests {
         SnapshotWindow,
     };
     use hylla_storage::WorkingAdvance;
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use hylla_test_support::fixtures::make_located_node;
     use pretty_assertions::assert_eq;
 
@@ -250,7 +250,7 @@ mod tests {
     /// Applies each node in its OWN changeset (forward-only per artifact+branch)
     /// so a fixture can span multiple committed bands and branches.
     async fn server_with_bands(nodes: Vec<Node>, scope: ScopeBinding) -> HyllaServer {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         for n in nodes {
             let node_scope = n.core.scope.clone();
@@ -552,7 +552,7 @@ mod tests {
     #[tokio::test]
     async fn hylla_node_full_working_row_never_surfaces() {
         let artifact = artifact();
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let scope = Scope::Artifact(artifact.clone());
         let mut seed = make_located_node(

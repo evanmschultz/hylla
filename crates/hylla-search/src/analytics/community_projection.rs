@@ -477,7 +477,7 @@ mod tests {
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder,
         Snapshot, SnapshotWindow,
     };
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -571,7 +571,7 @@ mod tests {
     }
 
     struct Fixture {
-        storage: LibsqlStorage,
+        storage: SqliteStorage,
         scope: Scope,
         a: Node,
         b: Node,
@@ -590,7 +590,7 @@ mod tests {
     /// stays open, and the `a -> c` containment row closes while both
     /// endpoints stay open. Band 3: `late` is minted.
     async fn fixture() -> Fixture {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
 
         let main = main_ref();

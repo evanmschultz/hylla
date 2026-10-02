@@ -1869,7 +1869,7 @@ mod tests {
         EnrichmentStatus, Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot,
         SnapshotWindow,
     };
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -1893,7 +1893,7 @@ mod tests {
     }
 
     async fn server() -> HyllaServer {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_settings(seeded_settings().await)
@@ -1931,7 +1931,7 @@ mod tests {
     /// An unrestricted server over a store seeded (in the artifact scope) with
     /// `nodes`.
     async fn server_seeded(artifact: &ArtifactRef, nodes: Vec<Node>) -> HyllaServer {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -2416,7 +2416,7 @@ mod tests {
     /// The storage refusal is the only thing that tells the submitting agent
     /// WHAT to do next, so a fixed literal here is a silent cap on the operator
     /// surface. Fixture mirrors the real producer: `reject_working_clobber` in
-    /// `hylla-storage-libsql` builds `CasDrift.detail` as the clobber sentence
+    /// `hylla-storage-sqlite` builds `CasDrift.detail` as the clobber sentence
     /// plus a `To proceed: {remedy}.` tail rendered from `ClobberRemedy`.
     #[test]
     fn storage_refusal_detail_reaches_the_wire_verbatim() {
@@ -2664,7 +2664,7 @@ mod tests {
         let artifact = artifact();
         let mut binding = ScopeBinding::unrestricted();
         binding.kinds_deny.insert("concept.Concept".to_owned());
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let server = HyllaServer::new(binding, Arc::new(storage));
         let corpus_source = super::super::search::parse_node_id("__corpus__@concepts/not-a-source");
@@ -2747,7 +2747,7 @@ mod tests {
         // pre-storage in `resolve_bounded_read`, so no seeding of B is needed.
         let artifact_a = ArtifactRef::new("github.com/hylla-io/bound-artifact-a", "main").unwrap();
         let artifact_b = artifact(); // the divergent target
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let binding = AuthorityBinding {
             artifact: artifact_a.clone(),
@@ -2794,7 +2794,7 @@ mod tests {
         let artifact_main = artifact(); // ...mcp-concepts-fixture @ main
         let artifact_dev =
             ArtifactRef::new("github.com/hylla-io/mcp-concepts-fixture", "dev").unwrap();
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let binding = AuthorityBinding {
             artifact: artifact_main.clone(),
@@ -2841,7 +2841,7 @@ mod tests {
         binding.kinds_deny = std::collections::HashSet::from([String::from(
             hylla_concept::handlers::EXTRACT_DONE_KIND,
         )]);
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let server = HyllaServer::new(binding, Arc::new(storage));
 
@@ -2880,7 +2880,7 @@ mod tests {
         // seeding.
         let artifact_a = ArtifactRef::new("github.com/hylla-io/bound-artifact-a", "main").unwrap();
         let artifact_b = artifact(); // the divergent target
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let binding = AuthorityBinding {
             artifact: artifact_a.clone(),
@@ -3307,7 +3307,7 @@ mod tests {
         // ceiling. Seed one committed band-1 node so `@LATEST` resolves the authority
         // ceiling to `committed(1)`, then bind the spawn to that same pin.
         let artifact = artifact();
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -3563,7 +3563,7 @@ mod tests {
     /// knows which declaration the server could not reach.
     #[tokio::test]
     async fn an_unwired_settings_store_refuses_rather_than_compiling_a_body_in() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let bare = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
 
@@ -3902,7 +3902,7 @@ mod tests {
     async fn hylla_link_corpus_populates_and_projects_over_cap_fallback_events() {
         // Finding Q1: the SUCCESS path must carry every over-cap concept into
         // `LinkCorpusOutput.fallback_events`, projected through `FallbackEventDto`
-        // with the real token count + resolved action. Real in-memory libsql
+        // with the real token count + resolved action. Real in-memory SQLite
         // backs the server; `max_input_tokens=1, margin=1` = effective cap 0, so
         // EVERY concept is over-cap pre-flight — the embedder (dead port) is never
         // called, and the judge (no surviving pairs) is never called, yet the run

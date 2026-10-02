@@ -262,7 +262,7 @@ async fn blend(
 #[cfg(test)]
 mod tests {
     use hylla_model::{ChangeSet, Node, NodeCore, NodeIdBuilder, SnapshotWindow};
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
 
     use super::*;
     use crate::cmd::{Cli, Commands};
@@ -272,8 +272,8 @@ mod tests {
         ArtifactRef::new("github.com/hylla-io/search-cli-fixture", "main").expect("artifact")
     }
 
-    async fn store() -> LibsqlStorage {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn store() -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .ensure_search_schema()
@@ -315,7 +315,7 @@ mod tests {
         }
     }
 
-    async fn write(storage: &LibsqlStorage, nodes: Vec<Node>) {
+    async fn write(storage: &SqliteStorage, nodes: Vec<Node>) {
         storage
             .apply(ChangeSet {
                 scope: Scope::Artifact(artifact()),

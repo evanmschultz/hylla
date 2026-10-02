@@ -1,5 +1,5 @@
 //! A board card can be deleted with everything hanging on it, in one write,
-//! without erasing its history. Real libsql, through the public surface only.
+//! without erasing its history. Real SQLite, through the public surface only.
 
 use camino::Utf8PathBuf;
 use futures::TryStreamExt;

@@ -2965,7 +2965,7 @@ mod tests {
     }
 
     async fn server(work: Option<WorkGraph>, pin: Option<CardPin>) -> HyllaServer {
-        let storage = hylla_storage_libsql::LibsqlStorage::open_in_memory()
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
             .await
             .expect("storage");
         let mut server =

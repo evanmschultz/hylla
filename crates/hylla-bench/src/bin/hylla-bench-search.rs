@@ -25,7 +25,7 @@ use hylla_config::{
 };
 use hylla_model::{ArtifactRef, Scope, VectorSearchMode};
 use hylla_storage::Storage;
-use hylla_storage_libsql::{LibsqlStorage, VectorIndexDeclaration};
+use hylla_storage_sqlite::{SqliteStorage, VectorIndexDeclaration};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -157,7 +157,7 @@ async fn run(a: Args) -> Result<()> {
     if !db.as_std_path().is_file() {
         bail!("corpus {db} does not exist; ingest first");
     }
-    let storage = LibsqlStorage::open_local(db.as_str())
+    let storage = SqliteStorage::open_local(db.as_str())
         .await
         .with_context(|| format!("open {db}"))?;
     storage

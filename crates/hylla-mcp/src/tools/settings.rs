@@ -637,7 +637,7 @@ mod tests {
     use std::sync::Arc;
 
     use hylla_settings::SettingsDb;
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -663,7 +663,7 @@ mod tests {
     /// in-memory settings.db — the orch-equivalent serve every positive test
     /// drills. Unbound = `ScopeBinding::unrestricted()` (authority `None`).
     async fn orch_server() -> HyllaServer {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open storage");
+        let storage = SqliteStorage::open_in_memory().await.expect("open storage");
         storage.ensure_schema().await.expect("ensure_schema");
         let settings = SettingsDb::open_in_memory().await.expect("open settings");
         HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage)).with_settings(settings)
@@ -980,7 +980,7 @@ mod tests {
     /// unbound serve, then the missing handle is the loud failure).
     #[tokio::test]
     async fn no_settings_db_is_typed_fail_loud() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open storage");
+        let storage = SqliteStorage::open_in_memory().await.expect("open storage");
         storage.ensure_schema().await.expect("ensure_schema");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
         let err = server
@@ -1065,7 +1065,7 @@ mod tests {
     /// refusal is the scope gate, not the orch-only gate).
     #[tokio::test]
     async fn denied_scope_rejects_settings_set_before_settings_db() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open storage");
+        let storage = SqliteStorage::open_in_memory().await.expect("open storage");
         storage.ensure_schema().await.expect("ensure_schema");
         let mut scope = ScopeBinding::unrestricted();
         scope.tools_deny = ["hylla_settings_model_set"]

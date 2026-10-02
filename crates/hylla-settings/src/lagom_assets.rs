@@ -14,13 +14,13 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use lagom_core::{Policy, Presence};
-use libsql::{Transaction, Value};
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
 use crate::{
     SealDriverError, SettingsDb, SettingsError,
+    db::{Query, Transaction, Value},
     migrate::{begin_migration_tx, commit_migration_tx},
 };
 
@@ -786,50 +786,51 @@ impl SettingsDb {
     async fn reset_asset(&self, kind: LagomAsset, name: &str) -> Result<bool, SettingsError> {
         check_name(kind, name)?;
         let shipped = shipped_names(kind)?.iter().any(|n| n == name);
-        let tx = begin_migration_tx(self.conn()).await?;
-        if !shipped {
-            let agent_types = routes_naming(&tx, kind, name).await?;
-            if !agent_types.is_empty() {
-                return Err(SettingsError::LagomAssetInUse {
-                    kind,
-                    name: name.to_owned(),
-                    agent_types,
-                });
-            }
-        }
-        let removed = tx
-            .execute(
-                "DELETE FROM settings WHERE key = ?1",
-                [Value::Text(kind.key(name))],
-            )
+        let name = name.to_owned();
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_migration_tx(conn)?;
+                if !shipped {
+                    let agent_types = routes_naming(&tx, kind, &name)?;
+                    if !agent_types.is_empty() {
+                        return Err(SettingsError::LagomAssetInUse {
+                            kind,
+                            name,
+                            agent_types,
+                        });
+                    }
+                }
+                // Counted from the rows the delete returns, which are its own.
+                let removed = tx
+                    .query(
+                        "DELETE FROM settings WHERE key = ?1 RETURNING key",
+                        [Value::Text(kind.key(&name))],
+                    )
+                    .seal()?
+                    .len();
+                commit_migration_tx(tx)?;
+                Ok(removed > 0)
+            })
             .await
-            .seal()?;
-        commit_migration_tx(tx).await?;
-        Ok(removed > 0)
     }
 }
 
 /// `agent_type` of every route whose column for `kind` names `name`, ascending.
-async fn routes_naming(
+fn routes_naming(
     tx: &Transaction,
     kind: LagomAsset,
     name: &str,
 ) -> Result<Vec<String>, SettingsError> {
-    let mut rows = tx
-        .query(
-            &format!(
-                "SELECT agent_type FROM agent_routes WHERE {} = ?1 ORDER BY agent_type",
-                kind.route_column()
-            ),
-            [Value::Text(name.to_owned())],
-        )
-        .await
-        .seal()?;
-    let mut out = Vec::new();
-    while let Some(row) = rows.next().await.seal()? {
-        out.push(row.get::<String>(0).seal()?);
-    }
-    Ok(out)
+    tx.query(
+        &format!(
+            "SELECT agent_type FROM agent_routes WHERE {} = ?1 ORDER BY agent_type",
+            kind.route_column()
+        ),
+        [Value::Text(name.to_owned())],
+    )
+    .seal()?
+    .map(|row| row.get::<String>(0).seal())
+    .collect()
 }
 
 /// The shipped name a pre-settings asset ref referred to, when the ref is
@@ -856,18 +857,17 @@ fn shipped_name_of_ref(kind: LagomAsset, reference: &str, shipped: &[String]) ->
 ///
 /// # Errors
 /// Driver failures, or a malformed shipped seed.
-pub(crate) async fn rename_route_refs(tx: &Transaction) -> Result<(), SettingsError> {
+pub(crate) fn rename_route_refs(tx: &Transaction) -> Result<(), SettingsError> {
     let policies = shipped_names(LagomAsset::Policy)?;
     let deny_sets = shipped_names(LagomAsset::DenySet)?;
-    let mut rows = tx
+    let rows = tx
         .query(
             "SELECT agent_type, base_policy_ref, deny_set_ref FROM agent_routes",
             (),
         )
-        .await
         .seal()?;
     let mut renames = Vec::new();
-    while let Some(row) = rows.next().await.seal()? {
+    for row in rows {
         let agent_type: String = row.get(0).seal()?;
         let base: String = row.get(1).seal()?;
         let deny: Option<String> = row.get(2).seal()?;
@@ -883,11 +883,9 @@ pub(crate) async fn rename_route_refs(tx: &Transaction) -> Result<(), SettingsEr
             ));
         }
     }
-    drop(rows);
     for (agent_type, base, deny) in renames {
-        let before = crate::routes::current_route_hash(tx, &agent_type).await?;
-        let recorded =
-            crate::seed::seed_record(tx, crate::routes::ROUTE_SEED_SET, &agent_type).await?;
+        let before = crate::routes::current_route_hash(tx, &agent_type)?;
+        let recorded = crate::seed::seed_record(tx, crate::routes::ROUTE_SEED_SET, &agent_type)?;
         tx.execute(
             "UPDATE agent_routes SET base_policy_ref = ?2, deny_set_ref = ?3 WHERE agent_type = ?1",
             [
@@ -896,10 +894,9 @@ pub(crate) async fn rename_route_refs(tx: &Transaction) -> Result<(), SettingsEr
                 deny.map_or(Value::Null, Value::Text),
             ],
         )
-        .await
         .seal()?;
         let unedited = matches!((&recorded, &before), (Some(Some(r)), Some(b)) if r == b);
-        if unedited && let Some(after) = crate::routes::current_route_hash(tx, &agent_type).await? {
+        if unedited && let Some(after) = crate::routes::current_route_hash(tx, &agent_type)? {
             tx.execute(
                 "UPDATE shipped_seed_rows SET seeded_hash = ?3 WHERE seed_set = ?1 AND seed_key = ?2",
                 [
@@ -908,7 +905,6 @@ pub(crate) async fn rename_route_refs(tx: &Transaction) -> Result<(), SettingsEr
                     Value::Text(after),
                 ],
             )
-            .await
             .seal()?;
         }
     }
@@ -917,9 +913,8 @@ pub(crate) async fn rename_route_refs(tx: &Transaction) -> Result<(), SettingsEr
 
 /// Deletes the retired `lagom` settings row, which named a directory of asset
 /// files that nothing reads any more.
-pub(crate) async fn delete_policy_root_row(tx: &Transaction) -> Result<(), SettingsError> {
+pub(crate) fn delete_policy_root_row(tx: &Transaction) -> Result<(), SettingsError> {
     tx.execute("DELETE FROM settings WHERE key = 'lagom'", ())
-        .await
         .seal()?;
     Ok(())
 }

@@ -23,30 +23,30 @@ use hylla_model::{
     SnapshotWindow,
 };
 use hylla_storage::{Storage, StorageError};
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
 
-struct RealStore(Arc<LibsqlStorage>);
+struct RealStore(Arc<SqliteStorage>);
 
 #[async_trait]
 impl EnrichmentStore for RealStore {
     type Error = StorageError;
 
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, Self::Error> {
-        <LibsqlStorage as Storage>::get_node(&self.0, scope, id).await
+        <SqliteStorage as Storage>::get_node(&self.0, scope, id).await
     }
 
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, Self::Error>> {
-        <LibsqlStorage as Storage>::nodes(&self.0, q)
+        <SqliteStorage as Storage>::nodes(&self.0, q)
     }
 
     fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, Self::Error>> {
-        <LibsqlStorage as Storage>::edges(&self.0, q)
+        <SqliteStorage as Storage>::edges(&self.0, q)
     }
 
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, Self::Error> {
-        <LibsqlStorage as Storage>::apply(&self.0, cs).await
+        <SqliteStorage as Storage>::apply(&self.0, cs).await
     }
 }
 
@@ -58,7 +58,7 @@ impl hylla_enrich::handlers::submit::EnrichmentSubmitStore for RealStore {
         expectation: hylla_storage::CasExpectation,
         summary_embedding: Vec<f32>,
     ) -> Result<ApplyReport, Self::Error> {
-        <LibsqlStorage as Storage>::apply_enrichment_submit(
+        <SqliteStorage as Storage>::apply_enrichment_submit(
             &self.0,
             changes,
             expectation,
@@ -118,7 +118,7 @@ fn embedder() -> hylla_enrich::SummaryEmbeddingRuntime {
 async fn ingested() -> (RealStore, TempDir) {
     let (storage, repo) = ingest_source(LIB_RS).await;
     let scope = Scope::Artifact(artifact());
-    <LibsqlStorage as Storage>::apply(
+    <SqliteStorage as Storage>::apply(
         &storage,
         ChangeSet {
             scope: scope.clone(),
@@ -145,8 +145,8 @@ async fn ingested() -> (RealStore, TempDir) {
 }
 
 /// Real bage parse of `lib_rs` through the production pipeline, alone.
-async fn ingest_source(lib_rs: &str) -> (Arc<LibsqlStorage>, TempDir) {
-    let storage = LibsqlStorage::open_in_memory().await.expect("open");
+async fn ingest_source(lib_rs: &str) -> (Arc<SqliteStorage>, TempDir) {
+    let storage = SqliteStorage::open_in_memory().await.expect("open");
     storage
         .configure_embedding_dim(hylla_ingest::testing::dimension())
         .expect("declare the vector width before schema");

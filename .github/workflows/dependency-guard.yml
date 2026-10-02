@@ -11,7 +11,9 @@
 # dependency lines are read again before the merge.
 #
 # No checkout and no third-party action: the job reads the pull request through
-# the API and never runs code from the branch.
+# the API and never runs code from the branch. So it cannot call its entry point,
+# `cargo xtask ci-job dependency-guard`; the xtask tests run this script against
+# that entry point's rule instead.
 
 name: dependency-guard
 
@@ -28,7 +30,7 @@ concurrency:
     cancel-in-progress: true
 
 jobs:
-    guard:
+    dependency-guard:
         name: dependency change needs the maintainer's yes
         runs-on: ubuntu-latest
         timeout-minutes: 5
@@ -50,6 +52,8 @@ jobs:
                       echo "::error::This pull request changes too many files to check. Split it."
                       exit 1
                   fi
+                  # The list lives in xtask/src/dependency_guard.rs, which builds
+                  # this pattern; `cargo xtask ci-job lint` fails if the two differ.
                   pattern='(^|/)(Cargo\.toml|Cargo\.lock|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|rust-toolchain\.toml|deny\.toml|osv-scanner\.toml|\.npmrc)$|^\.github/dependabot\.yml$'
                   if ! grep -E "$pattern" files.txt > changed.txt; then
                       echo "No dependency file changed."

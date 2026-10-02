@@ -4,8 +4,7 @@
 //! with no live vector is a node nobody can find by what it means.
 //!
 //! Real ingest (`code_only_pipeline`), real enrichment submits, real on-disk
-//! libsql; vector rows read back through a raw connection by enumeration, never
-//! `count(*)`, which the external planner misreads on this table (DL-192).
+//! SQLite; vector rows read back through a raw connection by enumeration.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -28,12 +27,12 @@ use hylla_model::{
     NodeId, NodeQuery, Scope, Snapshot,
 };
 use hylla_storage::{CasExpectation, Storage, StorageError};
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use tempfile::TempDir;
 
 const ARTIFACT: &str = "hylla-enrich/carried-summary-vector";
 
-struct RealStore(LibsqlStorage);
+struct RealStore(SqliteStorage);
 
 #[async_trait]
 impl EnrichmentStore for RealStore {
@@ -65,7 +64,7 @@ impl EnrichmentSubmitStore for RealStore {
         summary_embedding: Vec<f32>,
     ) -> Result<ApplyReport, StorageError> {
         Ok(
-            LibsqlStorage::apply_enrichment_submit(
+            SqliteStorage::apply_enrichment_submit(
                 &self.0,
                 changes,
                 expectation,
@@ -108,7 +107,7 @@ struct World {
     _dir: TempDir,
     repo: TempDir,
     db: Utf8PathBuf,
-    storage: LibsqlStorage,
+    storage: SqliteStorage,
     artifact: ArtifactRef,
 }
 
@@ -116,7 +115,7 @@ impl World {
     async fn new() -> Self {
         let dir = TempDir::new().expect("setup: tempdir");
         let db = Utf8PathBuf::from_path_buf(dir.path().join("corpus.db")).expect("setup: utf8 db");
-        let storage = LibsqlStorage::open_local(db.as_std_path())
+        let storage = SqliteStorage::open_local(db.as_std_path())
             .await
             .expect("setup: open on-disk corpus");
         storage
@@ -258,62 +257,49 @@ impl World {
     }
 
     /// `version_start` of every OPEN summary-facet row of `node`, enumerated.
-    async fn open_summary_vectors(&self, node: &NodeId) -> Vec<i64> {
-        let conn = libsql::Builder::new_local(self.db.as_str())
-            .build()
-            .await
+    fn open_summary_vectors(&self, node: &NodeId) -> Vec<i64> {
+        rusqlite::Connection::open(self.db.as_std_path())
             .expect("setup: open corpus file")
-            .connect()
-            .expect("setup: connect corpus");
-        let mut rows = conn
-            .query(
+            .prepare(
                 "SELECT version_start FROM node_embeddings
                  WHERE node_id = ?1 AND facet = 'summary' AND version_end IS NULL",
-                [node.as_str()],
             )
-            .await
-            .expect("setup: read summary vector rows");
-        let mut out = Vec::new();
-        while let Some(row) = rows.next().await.expect("setup: summary row") {
-            out.push(row.get::<i64>(0).expect("setup: version_start"));
-        }
-        out
+            .expect("setup: prepare the summary vector read")
+            .query_map([node.as_str()], |row| row.get(0))
+            .expect("setup: read summary vector rows")
+            .collect::<Result<_, _>>()
+            .expect("setup: summary row")
     }
 
     /// Components of every OPEN summary-facet row of `node`, enumerated.
-    async fn open_summary_components(&self, node: &NodeId) -> Vec<Vec<f32>> {
-        let conn = libsql::Builder::new_local(self.db.as_str())
-            .build()
-            .await
+    fn open_summary_components(&self, node: &NodeId) -> Vec<Vec<f32>> {
+        let blobs: Vec<Vec<u8>> = rusqlite::Connection::open(self.db.as_std_path())
             .expect("setup: open corpus file")
-            .connect()
-            .expect("setup: connect corpus");
-        let mut rows = conn
-            .query(
+            .prepare(
                 "SELECT embedding FROM node_embeddings
                  WHERE node_id = ?1 AND facet = 'summary' AND version_end IS NULL",
-                [node.as_str()],
             )
-            .await
-            .expect("setup: read summary vector blobs");
+            .expect("setup: prepare the summary blob read")
+            .query_map([node.as_str()], |row| row.get(0))
+            .expect("setup: read summary vector blobs")
+            .collect::<Result<_, _>>()
+            .expect("setup: summary row");
         let width = hylla_ingest::testing::DIMENSION as usize;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next().await.expect("setup: summary row") {
-            let blob = row.get::<Vec<u8>>(0).expect("setup: embedding blob");
-            assert_eq!(
-                blob.len(),
-                width * 4,
-                "setup: an f32 blob of the declared width"
-            );
-            out.push(
+        blobs
+            .iter()
+            .map(|blob| {
+                assert_eq!(
+                    blob.len(),
+                    width * 4,
+                    "setup: an f32 blob of the declared width"
+                );
                 blob.as_chunks::<4>()
                     .0
                     .iter()
                     .map(|b| f32::from_le_bytes(*b))
-                    .collect(),
-            );
-        }
-        out
+                    .collect()
+            })
+            .collect()
     }
 }
 
@@ -335,7 +321,7 @@ async fn a_carried_summary_keeps_an_open_summary_vector_and_a_dependant_resummar
         "precondition: `alpha` was summarised"
     );
     assert_eq!(
-        world.open_summary_vectors(&alpha.core.id).await,
+        world.open_summary_vectors(&alpha.core.id),
         vec![alpha.version.version_start.value()],
         "precondition: `alpha` holds one open summary vector"
     );
@@ -344,7 +330,7 @@ async fn a_carried_summary_keeps_an_open_summary_vector_and_a_dependant_resummar
         .to_owned();
     let summary_vector = hylla_ingest::testing::text_vector(&alpha_summary);
     assert_eq!(
-        world.open_summary_components(&alpha.core.id).await,
+        world.open_summary_components(&alpha.core.id),
         vec![summary_vector.clone()],
         "precondition: enrichment embedded the summary text itself"
     );
@@ -368,12 +354,12 @@ async fn a_carried_summary_keeps_an_open_summary_vector_and_a_dependant_resummar
         "precondition: the re-ingest opened a new generation of `alpha`"
     );
     assert_eq!(
-        world.open_summary_vectors(&carried.core.id).await,
+        world.open_summary_vectors(&carried.core.id),
         vec![carried.version.version_start.value()],
         "the carried summary must keep exactly one open summary vector, on its live generation"
     );
     assert_eq!(
-        world.open_summary_components(&carried.core.id).await,
+        world.open_summary_components(&carried.core.id),
         vec![summary_vector],
         "the carried vector is the embedding of the carried summary, identical to the one \
          enrichment wrote"
@@ -396,7 +382,7 @@ async fn a_carried_summary_keeps_an_open_summary_vector_and_a_dependant_resummar
     let beta = world.node_named("beta").await;
     assert_eq!(summary(&beta), None, "`beta`'s own bytes changed");
     assert!(
-        world.open_summary_vectors(&beta.core.id).await.is_empty(),
+        world.open_summary_vectors(&beta.core.id).is_empty(),
         "a dropped summary leaves no open summary vector"
     );
     let beta_file = world.file_node("beta.rs").await;
@@ -406,10 +392,7 @@ async fn a_carried_summary_keeps_an_open_summary_vector_and_a_dependant_resummar
         "`beta.rs` contains the changed `beta`, so it re-summarises"
     );
     assert!(
-        world
-            .open_summary_vectors(&beta_file.core.id)
-            .await
-            .is_empty(),
+        world.open_summary_vectors(&beta_file.core.id).is_empty(),
         "the dependant's old summary vector does not outlive its summary"
     );
 }

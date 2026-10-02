@@ -14,7 +14,7 @@ use hylla_ingest::embedding::ContentEmbeddingRuntime;
 use hylla_llm::{BatchLimits, FallbackPolicy, GuardConfig, OpenAiCompat, TokenCounter};
 use hylla_mcp::{AuthorityBinding, AuthorityClass, HyllaServer, ScopeBinding, VersionPin};
 use hylla_settings::SettingsDb;
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use serde_json::{Map, Value, json};
 
 const HELPER_MODE_ENV: &str = "HYLLA_HG3_GATE_HELPER_MODE";
@@ -862,7 +862,7 @@ fn run_pipe_helper(mode: &str) {
         .build()
         .expect("helper Tokio runtime");
     runtime.block_on(async {
-        let storage = LibsqlStorage::open_in_memory()
+        let storage = SqliteStorage::open_in_memory()
             .await
             .expect("helper in-memory storage");
         storage

@@ -22,7 +22,7 @@ use hylla_model::{
 };
 use hylla_settings::SettingsDb;
 use hylla_storage::{CasExpectation, Storage, StorageError};
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use tempfile::TempDir;
 
 const LIB_RS: &str = "pub fn total_area(sides: &[f64]) -> f64 {\n    \
@@ -30,7 +30,7 @@ const LIB_RS: &str = "pub fn total_area(sides: &[f64]) -> f64 {\n    \
                       let doubled = count * 2;\n    \
                       doubled as f64\n}\n";
 
-struct Reader<'a>(&'a LibsqlStorage);
+struct Reader<'a>(&'a SqliteStorage);
 
 #[async_trait]
 impl NodeLookup for Reader<'_> {
@@ -45,7 +45,7 @@ impl NodeLookup for Reader<'_> {
     }
 }
 
-struct RealStore(LibsqlStorage);
+struct RealStore(SqliteStorage);
 
 #[async_trait]
 impl EnrichmentStore for RealStore {
@@ -77,7 +77,7 @@ impl EnrichmentSubmitStore for RealStore {
         summary_embedding: Vec<f32>,
     ) -> Result<ApplyReport, StorageError> {
         Ok(
-            LibsqlStorage::apply_enrichment_submit(
+            SqliteStorage::apply_enrichment_submit(
                 &self.0,
                 changes,
                 expectation,
@@ -112,9 +112,9 @@ fn at() -> SnapshotPredicate {
 }
 
 /// Real bage parse + real code builder over [`LIB_RS`], applied to a real
-/// libsql corpus.
+/// SQLite corpus.
 async fn ingested() -> (RealStore, Vec<Node>) {
-    let storage = LibsqlStorage::open_in_memory()
+    let storage = SqliteStorage::open_in_memory()
         .await
         .expect("setup: open corpus");
     storage

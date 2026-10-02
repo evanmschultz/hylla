@@ -200,12 +200,12 @@ async fn probe_attachments(
 mod tests {
     use std::sync::Arc;
 
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
 
     use super::*;
 
     async fn stores() -> (WorkGraph, SettingsDb) {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         let work = WorkGraph::from_storage(Arc::new(storage))
             .await
             .expect("schema");
