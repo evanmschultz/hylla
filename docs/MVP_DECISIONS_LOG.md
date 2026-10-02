@@ -15562,3 +15562,24 @@ Amends the pre-push gate rule that only a full clean run allows a push.
 
 Broken if: a deterministic failure is re-run to green; a push follows a red that was not re-run
 under these rules; a flake leaves no card.
+
+## DL-428 · A TRUST ANSWER COVERS A FOLDER; AN AGENT THAT MEETS AN UNTRUSTED SOURCE ASKS THE PERSON (dev-ruled 2026-10-02, board 527639e7)
+
+Settles what "source" means in DL-420. The developer's answer: "Folder, ask".
+
+1. The thing trusted is the FOLDER a file lives in and everything under it. Trusting it once opens
+   every file below without asking again. It uses the trusted-folders list Hylla already stores,
+   with its undo. For an ingest the folder is the repository root.
+2. The per-file trust that guards card attachments today is replaced by this rule; a "Don't open"
+   answer stays remembered.
+3. When an AGENT attaches a file or starts an ingest from a folder the person has not trusted, Hylla
+   stops and asks the person through a board question with a phone alert. It does not fail the agent
+   and leave it to ask.
+4. The prompt still shows what Hylla knows: the full path, who attached it and to which card, size
+   and type, and whether it sits inside a folder already trusted.
+
+Still open: whether Hylla's own file explorer and editor ask (board Q20).
+
+Broken if: a file under a trusted folder asks again; a file outside every trusted folder opens with
+no prompt; an agent's attach or ingest from an untrusted folder fails without a question reaching
+the person; an agent can grant trust.
