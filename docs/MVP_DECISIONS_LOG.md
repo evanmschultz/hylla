@@ -15732,9 +15732,14 @@ pass; a real tier exists that no gate runs.
 The developer: "movement is most important now as we need to race to MVP... once MVP is there we
 can have better more methodical practices."
 
-1. Test fixes under DL-435 are not one separate wave. Each lane fixes the tests of the code it
-   touches, where the agents have the context. Answers board Q23 question 2: old tests are
-   converted when their code is next touched.
+1. Test fixes under DL-435 are not one separate wave. EVERY lane brings the crate or area of code
+   it works in up to DL-435, as part of that lane: it removes the stand-ins for Hylla's own code
+   there, moves those tests onto the real thing or one fake at the true boundary, turns repeated
+   cases into tables, makes skips honest, and adds that area's real-tier test. The lane's
+   independent check refuses the lane if a stand-in for Hylla's own code is left in the area it
+   touched. Answers board Q23 question 2: old tests are converted when their code is next touched.
+   Only two pieces go ahead of the lanes, because every lane needs them: honest skips everywhere,
+   and the harness the real tier runs in.
 2. A push goes out after the local gate prints `GATE_RESULT: PASS`, with `git push --no-verify`,
    the hook's own documented skip. The local pre-push hook's container run is skipped; hosted CI
    is the second check and is watched. Whether this becomes the standing rule for the maintainer's
