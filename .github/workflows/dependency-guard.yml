@@ -1,0 +1,69 @@
+# A pull request that changes a dependency fails here until the maintainer
+# says yes to that change by name.
+#
+# Review alone is not enough: a lockfile line is easy to miss inside a larger
+# diff, and an older version passes every test. So a dependency change needs a
+# second, separate yes: the `dependency-approved` label, which only someone
+# with triage rights can add.
+#
+# A label outlives a later push. The main-branch ruleset covers that: it
+# dismisses the maintainer's review on every new push, so the changed
+# dependency lines are read again before the merge.
+#
+# No checkout and no third-party action: the job reads the pull request through
+# the API and never runs code from the branch.
+
+name: dependency-guard
+
+on:
+    pull_request:
+        types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+    contents: read
+    pull-requests: read
+
+concurrency:
+    group: dependency-guard-${{ github.event.pull_request.number }}
+    cancel-in-progress: true
+
+jobs:
+    guard:
+        name: dependency change needs the maintainer's yes
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        steps:
+            - name: Refuse an unapproved dependency change
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  REPO: ${{ github.repository }}
+                  PR: ${{ github.event.pull_request.number }}
+                  AUTHOR: ${{ github.event.pull_request.user.login }}
+                  OWNER: ${{ github.repository_owner }}
+                  APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'dependency-approved') }}
+              run: |
+                  set -euo pipefail
+                  gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename' > files.txt
+                  # GitHub lists at most 3000 files for one pull request. Past
+                  # that the list is cut, and a cut list cannot clear a change.
+                  if [ "$(wc -l < files.txt)" -ge 3000 ]; then
+                      echo "::error::This pull request changes too many files to check. Split it."
+                      exit 1
+                  fi
+                  pattern='(^|/)(Cargo\.toml|Cargo\.lock|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|rust-toolchain\.toml|deny\.toml|osv-scanner\.toml|\.npmrc)$|^\.github/dependabot\.yml$'
+                  if ! grep -E "$pattern" files.txt > changed.txt; then
+                      echo "No dependency file changed."
+                      exit 0
+                  fi
+                  echo "Dependency files changed:"
+                  sed 's/^/  /' changed.txt
+                  if [ "$AUTHOR" = "$OWNER" ]; then
+                      echo "Opened by the maintainer."
+                      exit 0
+                  fi
+                  if [ "$APPROVED" = "true" ]; then
+                      echo "The maintainer added the dependency-approved label."
+                      exit 0
+                  fi
+                  echo "::error::This pull request changes dependencies. Only the maintainer does that. Open a dependency request issue instead (CONTRIBUTING.md), or wait for the maintainer to add the dependency-approved label."
+                  exit 1
