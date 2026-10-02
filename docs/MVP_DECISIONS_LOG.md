@@ -15618,6 +15618,11 @@ on the desktop. So that adds no info only confusion!"
    corner and the strip is dropped. Approved as built.
 3. The Keys sheet names keys as a Mac does: Control, Option (never "Alt"), Command. It offers every
    key a terminal program can use, not only the modifiers.
+4. The Keys sheet does not repeat what the phone's own keyboard has: Enter, Backspace and Space are
+   removed from it ("those are on the built in keyboard so not needed"). Approved additions: Page
+   Up, Page Down, Home, End, forward Delete, F1 to F12, Control+Home and Control+End. A chord with
+   a removed key (Shift+Enter, Control+Space) is made by holding the modifier on the sheet and
+   pressing the key on the phone's keyboard.
 
 Still open: whether a full-screen program is told the terminal is shorter while the phone keyboard
 is up, or the terminal keeps its height and the person drags to read (board Q2 item a). The
