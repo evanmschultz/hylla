@@ -15648,3 +15648,17 @@ The developer's reason: cargo bogs the machine down, and it buys nothing when no
 
 Broken if: three Rust workflows run together; a front-end-only lane runs the cargo test tier; a
 lane that changed Rust closes on the front-end tests alone; a front-end lane closes on fakes.
+
+## DL-432 · THE PERSON CAN ARCHIVE A QUESTION OR NOTE CARD; ARCHIVE AND DELETE BOTH ASK FIRST (dev-ruled 2026-10-02, board d51b0309)
+
+The developer: "we also should have an archive button on questions like this. And delete and archive
+give you a prompt to confirm the action."
+
+1. A question, note, command or attention card the person is done with has an Archive button, on
+   desktop and phone.
+2. Archive asks the person to confirm before it acts. Delete asks too.
+3. An "Ok" on a note is not approval of anything the note describes. The orchestrator checks the
+   note against what was ruled since and reports what changed.
+
+Broken if: a note card can only be left or deleted; archive or delete acts on one tap; an "Ok" on a
+status note is recorded as a ruling.
