@@ -16055,3 +16055,18 @@ Adds to DL-434.
 
 Broken if: a column orders by anything but arrival unless the person dragged; a card colour is a
 hand-written value outside the theme; a card waiting on the person carries no mark.
+
+## DL-453 · PHONE TERMINAL: COMPOSE IS ONE TAP AWAY, PINNED ON THE BAR AND ALSO IN THE KEYS SHEET (dev-ruled 2026-10-02, chat)
+
+Answers board question Q26 (60d19c04).
+
+1. Compose is where a longer message is written and then pasted whole into the terminal. Its button
+   is pinned on the terminal's bar, outside the Keys sheet, and stays in the Keys sheet too.
+2. "Super easy and clear": one tap opens it, and its label says what it does.
+3. The live terminal stays raw: one key press, one character, nothing rewritten.
+
+Not ruled here, still asked on the board: whether autocorrect and capitals are on in Compose, and
+whether whole dictated text may also go straight into the live terminal.
+
+Broken if: Compose can be reached only through the Keys sheet; the live terminal changes a typed
+command.
