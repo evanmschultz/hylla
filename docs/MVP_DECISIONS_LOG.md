@@ -15859,3 +15859,101 @@ time!"
 
 Broken if: a docs-only change runs a test tier; a front-end-only change runs cargo tests; a change
 the map does not cover is pushed without the full gate; a skipped tier is not named.
+
+## DL-441 · A LANGUAGE SERVER THAT HANGS IS STOPPED BY A LIMIT THE USER DECLARES (dev-ruled 2026-10-02, board c70d4b56)
+
+Completes DL-416 and DL-433 for the case they did not cover: a server that never says it loaded,
+never says it failed, and never answers. The developer chose DECLARED.
+
+1. Hylla compiles in no time limit. Each language server's definition carries a limit the user
+   declares, editable, per server, and it may be set to "no limit".
+2. When the declared limit passes, the ingest refuses loudly and shows what the server last said.
+   Nothing is written.
+3. While Hylla waits, it shows that it is waiting and what the server last said.
+
+Broken if: a hung server makes an ingest wait in silence; a limit is compiled in; the refusal does
+not show the server's last message.
+
+## DL-442 · CODEX AND OMP ARE HIDDEN UNTIL THE HARNESS TRANSLATION WORK REPLACES THEM (dev-ruled 2026-10-02, board ecb23f59)
+
+Follows DL-417 (MVP is Claude Code only). The developer chose HIDE.
+
+1. Hylla stops shipping the Codex and omp profiles and deny sets. A fresh install lists Claude Code
+   only.
+2. The adapter code for both stays in the tree, unused, until the post-MVP translation work decides
+   what replaces it. Nothing claims either works.
+
+Broken if: a fresh install offers Codex or omp; a document or screen says either is supported.
+
+## DL-443 · ONE DOCSTRING SCORE; OVERSIZED OUTSIDE DOCUMENTATION IS TRIMMED TO A DECLARED SIZE AND REPORTED (dev-ruled 2026-10-02, board cfc1b59d)
+
+Settles two points DL-421 and DL-423 left open.
+
+1. A code unit's docstring gets ONE score: accuracy, a number from 0 to 1. Completeness is not
+   scored.
+2. When the outside documentation a unit's summary would receive is larger than a size the user
+   declares (per ingest, with a default the user can edit), Hylla trims it in a declared order and
+   says what it dropped in the report. Nothing is trimmed in silence.
+
+Under discussion, not ruled: letting a cheap fast model summarise oversized documentation first,
+and keeping summaries of dependency documentation, for only what the artifact uses, tied to the
+dependency's version so the work is not repeated. The second would change DL-423, which says
+outside documentation is context only and is not stored.
+
+Broken if: a second docstring score is stored; documentation is dropped without the report saying
+so; the size is compiled in.
+
+## DL-444 · THE PHONE KEYBOARD NEVER RESIZES THE TERMINAL; THE VIEW FOLLOWS THE CURSOR AND THE PERSON DRAGS (dev-ruled 2026-10-02, chat and board 7745730e)
+
+Closes the point DL-430 left open. The developer leaned to dragging twice and gave the test: "It
+needs to work intuitively for a user and be fast and seamless", lighter in code, no jumpy redraw.
+
+1. Raising or lowering the phone keyboard does not change the terminal's size for any program. A
+   full-screen program keeps its rows; the desktop's view of that terminal is not changed by the
+   phone's keyboard.
+2. With the keyboard up, the phone's view keeps the line being typed above the keyboard, and a
+   one-finger drag moves through what is hidden and then through history.
+3. Page Up and Page Down on the Keys sheet remain as a second way to scroll, never the only way.
+
+Broken if: opening the phone keyboard makes a program redraw at a new size; the desktop view
+shrinks while the phone types; a drag does not reach the hidden rows; scrolling needs the Keys
+sheet.
+
+## DL-445 · THE MOVE TO STOCK SQLITE IS ONE MIGRATION, RUN ONCE BY HAND AND PROVEN; NO MIGRATION CODE LANDS; BEFORE MVP ONLY THE DEVELOPER'S DATA NEEDS CARRYING (dev-ruled 2026-10-02, chat)
+
+Adds to DL-363. The developer: "This is just a one time migration." "We want to purge libsql fully
+and once this is done, we won't need to migrate again."
+
+1. The developer's data is carried from libsql to stock SQLite ONCE, by the orchestrator, by hand:
+   Hylla is quit; every database file is copied aside first; the migration runs; the copy and the
+   result are compared with SQL (every table row for row, every vector byte for byte, the search
+   index by query); only then does the new build start on the data.
+2. Before that, the same migration is proven on a COPY of his real data, never first on the real
+   files.
+3. The migrator that is already built into the storage layer is used as it stands, once: it lands
+   with the swap, carries the developer's data on the first start of the new build, and is removed
+   with its tests and fixtures in the very next lane. Nothing is rebuilt as a separate tool; the
+   developer chose the faster path ("finish and do it built in and then clean up"). After the
+   removal, nothing in the tree names libsql except the decisions log and the guards that prove the
+   engine is stock SQLite.
+4. Before MVP nobody but the developer has data. A schema change ships with a one-time step for his
+   data, backed up and verified the same way. Upgrade machinery for other people's older installs
+   is not built before MVP; the schema steps that exist are collapsed into one baseline at MVP.
+
+Broken if: the real data is migrated without a copy made first; the result is not compared with
+the copy; migration code for libsql is still on main once the lane after the swap has landed; a
+pre-MVP lane builds an upgrade path for installs that do not exist.
+
+## DL-446 · THE JAVASCRIPT BUNDLE HAS NO SIZE LIMIT (dev-ruled 2026-10-02, chat)
+
+The developer, on a governing line about the fork's JS size-limit values: "we got rid of the size
+limit." No earlier entry recorded that; this one does. It retires the JS size-limit goals that
+DL-111 kept as regression tripwires.
+
+1. The front-end bundle has no size limit and no size check.
+2. The `size-limit` script, its packages and its configuration file are removed from `app/`.
+3. Binary size stays a report that never fails a gate (DL-401); that is a different thing and is
+   unchanged.
+
+Broken if: a document presents a JS size goal as a rule; a gate or script measures the bundle
+against a limit.
