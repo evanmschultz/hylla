@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { certList, devSubject, identityList, makeCert, stubKeychain } from "./keychainFixture";
+import { certList, devSubject, identityList, linkStubTool, makeCert, stubKeychain } from "./keychainFixture";
 
 const scripts = dirname(fileURLToPath(import.meta.url));
 const mobile = dirname(scripts);
@@ -124,15 +124,6 @@ const genRel = "mobile/src-tauri/gen/apple";
 
 const pbxRel = `${genRel}/hylla-mobile.xcodeproj/project.pbxproj`;
 
-/** Stands in for the tauri build: writes the id where tauri writes it. */
-const tauriWritesTheId = `#!/bin/sh
-printf 'DEVELOPMENT_TEAM = %s;\\n' "$APPLE_DEVELOPMENT_TEAM" >> src-tauri/gen/apple/hylla-mobile.xcodeproj/project.pbxproj
-`;
-
-/** …and a concurrent actor stages it, which is where a commit reads from. */
-const tauriStagesTheId = `${tauriWritesTheId}git add -A
-`;
-
 /** The build script and the team lookup it calls, as the repo lays them out. */
 function copyScripts(root: string) {
   mkdirSync(join(root, "mobile/scripts"), { recursive: true });
@@ -140,7 +131,11 @@ function copyScripts(root: string) {
   copyFileSync(appleTeam, join(root, "mobile/scripts/apple-team.sh"));
 }
 
-function fixtureRepo(tauri?: string): string {
+/**
+ * `tauri: true` adds a stand-in for the tauri build, which writes the id where
+ * tauri writes it (stub-tools.sh says what else it does on request).
+ */
+function fixtureRepo({ tauri = false } = {}): string {
   const root = mkdtempSync(join(tmpdir(), "ios-signed-"));
   roots.push(root);
   const write = (rel: string, body: string) => {
@@ -151,10 +146,9 @@ function fixtureRepo(tauri?: string): string {
   write(pbxRel, "generated project\n");
   write(`${genRel}/.gitignore`, "build/\n");
   copyScripts(root);
-  if (tauri !== undefined) {
+  if (tauri) {
     write("mobile/scripts/ios-clear-sim-output.sh", "exit 0\n");
-    write("mobile/node_modules/.bin/tauri", tauri);
-    chmodSync(join(root, "mobile/node_modules/.bin/tauri"), 0o755);
+    linkStubTool(join(root, "mobile/node_modules/.bin"), "tauri");
   }
   git(root, "init", "-q", "-b", "main", ".");
   git(root, "add", "-A");
@@ -180,10 +174,10 @@ function git(root: string, ...args: string[]) {
   return run.stdout;
 }
 
-function runIn(root: string) {
+function runIn(root: string, env: NodeJS.ProcessEnv = {}) {
   return spawnSync("bash", [join(root, "mobile/scripts/ios-build-sim-signed.sh"), "Hylla Dev"], {
     encoding: "utf8",
-    env: { ...process.env, APPLE_DEVELOPMENT_TEAM: TEAM },
+    env: { ...process.env, APPLE_DEVELOPMENT_TEAM: TEAM, ...env },
   });
 }
 
@@ -260,8 +254,9 @@ describe("ios-build-sim-signed.sh guards, against a real repo", () => {
   });
 
   it("clears the id the build staged, not only the copy in the working tree", () => {
-    const root = fixtureRepo(tauriStagesTheId);
-    const run = runIn(root);
+    // …and a concurrent actor stages it, which is where a commit reads from.
+    const root = fixtureRepo({ tauri: true });
+    const run = runIn(root, { TAURI_STAGES: "1" });
     expect(grepIn(root, "--cached")).toBe("");
     expect(grepIn(root, "--untracked")).toBe("");
     expect(git(root, "status", "--porcelain", "--untracked-files=all")).toBe("");
@@ -351,16 +346,9 @@ describe("ios-build-sim-signed.sh guards, against a real repo", () => {
 describe("ios-build-sim-signed.sh with the team read from the keychain", () => {
   const KEYCHAIN_TEAM = "ZZKEYCHN01";
 
-  /** tauri, recording what it was given outside the repo, then stamping the id. */
-  const tauriRecords = `#!/bin/sh
-printf '%s' "$*" > "$SEEN/args"
-printf '%s' "$APPLE_DEVELOPMENT_TEAM" > "$SEEN/team"
-printf '%s' "\${CARGO_PROFILE_RELEASE_DEBUG-unset}" > "$SEEN/release-debug"
-mkdir -p "src-tauri/gen/apple/build/arm64-sim/Hylla Dev.app"
-${tauriWritesTheId.replace("#!/bin/sh\n", "")}`;
-
   function runDerived(...args: string[]) {
-    const root = fixtureRepo(tauriRecords);
+    const root = fixtureRepo({ tauri: true });
+    // tauri records what it was given here, outside the repo, then stamps the id.
     const seen = mkdtempSync(join(tmpdir(), "ios-signed-seen-"));
     roots.push(seen);
     const certs = mkdtempSync(join(tmpdir(), "ios-signed-cert-"));
@@ -371,6 +359,10 @@ ${tauriWritesTheId.replace("#!/bin/sh\n", "")}`;
       certList([cert]),
     );
     roots.push(stub.dir);
+    // The build's last step verifies the app it made. The stand-in app is an
+    // empty dir, so the real codesign would be asked about a bundle that is
+    // not one, and the run would end on its refusal instead of the script's.
+    linkStubTool(stub.bin, "codesign");
     const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${stub.bin}:${process.env.PATH}`, SEEN: seen };
     delete env.APPLE_DEVELOPMENT_TEAM;
     delete env.CARGO_PROFILE_RELEASE_DEBUG;
@@ -378,14 +370,25 @@ ${tauriWritesTheId.replace("#!/bin/sh\n", "")}`;
       encoding: "utf8",
       env,
     });
-    const read = (name: string) => (existsSync(join(seen, name)) ? readFileSync(join(seen, name), "utf8") : null);
-    return { root, run, team: read("team"), args: read("args"), releaseDebug: read("release-debug") };
+    const read = (dir: string, name: string) =>
+      existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8") : null;
+    return {
+      root,
+      run,
+      team: read(seen, "team"),
+      args: read(seen, "args"),
+      releaseDebug: read(seen, "release-debug"),
+      codesign: read(stub.dir, "codesign-calls"),
+    };
   }
 
   it("hands a simulator build the keychain's team, and prints it nowhere", () => {
-    const { run, team, releaseDebug } = runDerived("Hylla Dev");
+    const { run, team, codesign, releaseDebug } = runDerived("Hylla Dev");
     expect(team).toBe(KEYCHAIN_TEAM);
     expect(run.stdout + run.stderr).not.toContain(KEYCHAIN_TEAM);
+    expect(codesign).toBe("--verify --strict src-tauri/gen/apple/build/arm64-sim/Hylla Dev.app\n");
+    expect(run.stdout).toContain("signed src-tauri/gen/apple/build/arm64-sim/Hylla Dev.app");
+    expect(run.status).toBe(0);
     // A simulator build is a debug build already, so it needs no profile override.
     expect(releaseDebug).toBe("unset");
   });

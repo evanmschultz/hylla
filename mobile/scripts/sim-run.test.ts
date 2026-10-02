@@ -1,9 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { linkStubTool } from "./keychainFixture";
 
 const scripts = dirname(fileURLToPath(import.meta.url));
 const simRun = join(scripts, "sim-run.sh");
@@ -22,20 +23,8 @@ function fakeXcrun(listOutput: string): { dir: string; app: string } {
   const root = mkdtempSync(join(tmpdir(), "sim-run-"));
   roots.push(root);
   const bin = join(root, "bin");
-  mkdirSync(bin, { recursive: true });
   writeFileSync(join(root, "devices.json"), listOutput);
-  const xcrun = join(bin, "xcrun");
-  writeFileSync(
-    xcrun,
-    [
-      "#!/usr/bin/env bash",
-      'if [[ "$1" == simctl && "$2" == list ]]; then cat "$FAKE_DEVICES"; exit 0; fi',
-      'if [[ "$1" == simctl && "$2" == install ]]; then echo "fake-xcrun: install reached" >&2; exit 9; fi',
-      "exit 0",
-      "",
-    ].join("\n"),
-  );
-  chmodSync(xcrun, 0o755);
+  linkStubTool(bin, "xcrun");
   const app = join(root, "Hylla Dev.app");
   mkdirSync(app, { recursive: true });
   return { dir: bin, app };
