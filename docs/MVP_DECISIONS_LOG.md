@@ -16091,3 +16091,42 @@ Not ruled: the desktop sidebar, which keeps its tree.
 
 Broken if: tapping a folder on the phone grows a nested list in place; there is no way back to the
 parent folder.
+
+## DL-456 · FILES OPEN IN THE ONE EXISTING VIEWER; OPEN FILES ARE ONE LIST SHARED BY DESKTOP AND PHONE (dev-ruled 2026-10-02, board 74fca9e2)
+
+DL-455 is taken by the tooling ruling recorded the same day.
+
+The developer, after opening the files on a test card: "all the files were supposed to open in the
+normal place, not as a modal on my desktop. looks like we built a whole new thing instead of using
+what already existed."
+
+1. A file opened from a card opens where every file opens: the app's existing file viewer and
+   editor. There is no second viewer and no modal for it on the desktop. The phone uses the same
+   viewer, with a back control and a close control added.
+2. A card can LINK to a file in the project, and following the link opens that file for viewing and
+   editing. An attachment copy is not the only way a card points at a file.
+3. There is no "Back to card" button. Back and close each return to where the person was.
+4. Close asks to save or revert when the file has unsaved changes.
+5. On the phone, BACK IS NOT CLOSE. Going back leaves the file open, with its edits. The phone has a
+   way to see the files that are open.
+6. Open files are one list shared by the desktop and the phone, and an edit made on one is seen on
+   the other at once, as the terminal already is. Cards owe the same live sharing and do not have it.
+
+Broken if: a card's file opens in a viewer other than the app's own; a card cannot link to a project
+file; back on the phone closes a file or drops its edits; the desktop and the phone show different
+open files or different contents for one file; a control reads "Back to card".
+
+## DL-457 · THE REAL TEST TIER RUNS WHEN ITS AREA IS TOUCHED, AND ALWAYS BEFORE A RELEASE (dev-ruled 2026-10-02, board 9f557f25)
+
+Closes the point DL-435 and DL-436 left open. The real tier is the tests against the real thing: a
+real Claude run on the subscription, real pdfium, the real desktop app through its driver, a paired
+simulator.
+
+1. A push that changes an area runs that area's real tests. A lane that touches an area runs them
+   before it lands.
+2. Every release runs the whole real tier.
+3. A push that touches none of those areas does not run it.
+
+Broken if: an area changes and lands with its real tests not run; a release ships with any real
+test unrun; the real tier runs on every push regardless of what changed.
+
