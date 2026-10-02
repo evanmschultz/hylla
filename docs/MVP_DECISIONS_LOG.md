@@ -15605,3 +15605,23 @@ can just make new ones from the phone."
 Broken if: one session shows as two rows; a terminal made on the phone is missing on the desktop;
 a closed terminal leaves its process running; a finished workflow agent leaves a session; the
 desktop cannot list or kill a session the phone can.
+
+## DL-430 · THE PHONE'S TERMINAL STRIP SHOWS THE NAME AND A STATUS LIGHT, NEVER "YOURS"; LANDSCAPE FLOATS THE BUTTONS; KEYS ARE MAC KEYS (dev-ruled 2026-10-02, board cb7def84)
+
+The developer, on a screenshot of the strip: "This should be 'terminal-name status-light'. The
+'yours' thing doesn't tell us anything since each terminal is the users and all run and are synced
+on the desktop. So that adds no info only confusion!"
+
+1. The strip shows the terminal's name and a status light. The word "Yours" is removed everywhere;
+   with every terminal the desktop's (DL-429) it says nothing.
+2. In landscape with the keyboard up, the Keys and keyboard buttons float over the terminal's
+   corner and the strip is dropped. Approved as built.
+3. The Keys sheet names keys as a Mac does: Control, Option (never "Alt"), Command. It offers every
+   key a terminal program can use, not only the modifiers.
+
+Still open: whether a full-screen program is told the terminal is shorter while the phone keyboard
+is up, or the terminal keeps its height and the person drags to read (board Q2 item a). The
+developer leans to dragging and asked for research on whether scrollback survives a resize.
+
+Broken if: "Yours" appears on the phone; a key is labelled "Alt" on the phone; landscape with the
+keyboard up shows the strip over the typed line.
