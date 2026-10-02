@@ -40,21 +40,23 @@ Rule Zero supplements any rule that half-covers it and wins any conflict. Full t
   names (`docs/evidence/QUEUE_2026-09-23.md`) · `docs/MVP_EXECUTION_PLAN.md` ·
   `docs/PLATFORM_VISION.md` · `docs/DEFERRED.md`.
 - **DEPENDENCY STATE IS THE MANIFESTS AND NOTHING ELSE**: `Cargo.toml` + `Cargo.lock`;
-  `app/package.json` + the `app/pnpm-workspace.yaml` catalog + `app/pnpm-lock.yaml` (held-back FE pins
-  live in the catalog beside a `WHY`, DL-323 item 1). No prose pin ledger (DL-305); deviation
-  rationale is a decisions-log entry beside a `WHY` at the pin.
+  `app/package.json` + `app/pnpm-workspace.yaml` + `app/pnpm-lock.yaml`. A held-back FE pin belongs
+  in a pnpm catalog in that workspace file, beside its `WHY` (DL-323 item 1); whether the catalog
+  exists is state — read the file. No prose pin ledger (DL-305); deviation rationale is a
+  decisions-log entry beside a `WHY` at the pin.
 
 ## 1. What Hylla is
 
-Local-first knowledge-graph workbench: ingest code/docs/papers → versioned graph (embedded libsql),
-bottom-up grounded summaries, cross-domain concepts, grounded context to agents over MCP; plus
-workflows, fusion, audit and a Tauri desktop app (terax fork). Users bring their own harness and
-keys; Hylla builds NO LLM infrastructure.
+Local-first knowledge-graph workbench: ingest code/docs/papers → versioned graph (embedded stock
+SQLite, DL-363), bottom-up grounded summaries, cross-domain concepts, grounded context to agents
+over MCP; plus workflows, fusion, audit and a Tauri desktop app (terax fork). Users bring their own
+harness and keys; Hylla builds NO LLM infrastructure.
 
 **THIS SECTION IS NORMATIVE — WHAT HYLLA MUST BE, NOT A STATUS REPORT.** Non-conformance is a
-defect in `docs/HANDOFF.md`, never a repeal. **NEVER cite it as evidence something SHIPPED.** One
-fact, one file (DL-203): intent = decisions log · state = HANDOFF · detail = `SPEC.md` · process =
-this file (cascade retired, DL-355). Where a line and its DL disagree, the DL wins.
+defect to fix, never a repeal. **NEVER cite it as evidence something SHIPPED.** One fact, one file
+(DL-203): intent = decisions log · state = HANDOFF · detail = `SPEC.md` · process = this file
+(cascade retired, DL-355). What HANDOFF holds is in its own header; whether state moves off it is a
+RULING OWED. Where a line and its DL disagree, the DL wins.
 **Full text of every bullet: `docs/constitution/architecture.md` — read the bullet before touching
 its subsystem.**
 
@@ -66,7 +68,7 @@ its subsystem.**
     edge weights stay declared, DL-402 item 4).
   - No workflow, fusion, review process, hook, isolation policy or taxonomy is compiled in. Hylla
     type-checks the declaration, runs it, ENFORCES that it happened, and HARD-FAILS passing the real
-    error up. Our defaults ship as downloadable, user-editable DEFINITIONS (SPEC §1.1.4 generalized).
+    error up. Our defaults ship as downloadable, user-editable DEFINITIONS (SPEC INV-001).
   - In scope, a compiled constant a user cannot override is a violation even when its value is right
     (DL-196, DL-197). The one ruled exception: a summary is ALWAYS embedded (DL-320 item 3).
   - **Calling an agent is JUST running a CLI command**: one declared `argv` with user-written
@@ -78,7 +80,8 @@ its subsystem.**
     user-definable settings translation between harnesses (DL-158; translation half unbuilt — derive
     from code). **MVP IS CLAUDE CODE ONLY, PROVEN (DL-417)**: no other harness is proven, supported
     or claimed before release; user-built translation for other harnesses is after MVP, and with it
-    every hardcoded Claude Code conversion is removed. Other conformance defects: HANDOFF.
+    every hardcoded Claude Code conversion is removed. Conformance is state — derive it from the
+    code.
 - **CODE INGEST IS LSP-FIRST, LEVEL-BUILT, ROOT-RELATIVE, BRANCH-TRUE AND SUMMARY-EMBEDDED (DL-345,
   DL-346, DL-348 items 1-10). THESE ARE THE FOUNDATION**; everything in the corpus stands on them.
   The model is the developer's own 2023 fenec/python_parser work and his 2025 PLAN.md (`d726cd0f`),
@@ -117,7 +120,7 @@ its subsystem.**
       them done or skip them (DL-348 item 10).
   11. Every agent uses Context7 as evidence (§8). **Only the developer defers or drops a ruled
       requirement, project-wide (DL-348 item 11)**; any other deferral is void.
-- **Provider-not-decider core (SPEC §1.1.20)**: core crates supply grounded context; skills return
+- **Provider-not-decider core (SPEC INV-004)**: core crates supply grounded context; skills return
   graph-group + findings + `suggested_next` + UNKNOWNS, NEVER verdicts. The harness layer (workflow,
   runner, fusion, audit) is separate crates on top.
 - **Skill = graph-pull/graph-nav primitive** (DL-45): `hylla_skill_run`/`hylla_skill_list`, crate
@@ -131,13 +134,14 @@ its subsystem.**
   `hylla_enrichment_context`, `hylla_submit_summary`), child-completeness gate. **ALL summary and
   concept GENERATION runs as spawned harness agents — never `ChatModel`; MCP sampling is neither
   default nor fast path (DL-193).**
-- **Storage = ONE trait, ONE adapter: embedded libsql.** Committed band writes only via
+- **Storage = ONE trait, ONE adapter. RULED: stock SQLite only, the conversion complete before MVP
+  (DL-363).** The engine in the tree today is what `Cargo.toml` says. Committed band writes only via
   `apply(ChangeSet)`, `apply_cas`, `promote_working`; everything else is a narrow typed op. The
   in-place GDD working band is NOT the settled design: DL-323 item 4 retires it inside the copy
   (DL-322, SPEC DES-160), keeping its CAS and validate-all-before-any-write contract.
   - Reads are cursor-drained by default; a `limit` is truncation and is ALWAYS REPORTED. No caller
-    assumes libsql-FTS5/free-transaction semantics. Production corpus adapters MUST expose vectors;
-    ingest rejects a vector-less adapter before mutation.
+    assumes one engine's FTS5 or free-transaction semantics (SPEC INV-030). Production corpus
+    adapters MUST expose vectors; ingest rejects a vector-less adapter before mutation.
 - **Versioning = REAL time-travel**: atomic window-closing `apply()`, typed temporal predicates,
   forward-only ingest. `Snapshot` (ingest count) ≠ `Version` (release: semver bit-pack or git
   first-parent ordinal, fail-loud) + a persisted mapping. `ArtifactRef{artifact_id,branch}` is
@@ -154,7 +158,7 @@ its subsystem.**
     Conformance is state — derive it from the tree.
 - **Weighted graph**: `veracity` ≠ `confidence` ≠ `activation` (non-versioned side table, never via
   `apply()`); rerank blends all three + UCB. **Refutation FLAGS and BUBBLES along dependency edges;
-  it NEVER force-recomputes** — that propagation is design, not shipped (HANDOFF). Retraction sync
+  it NEVER force-recomputes**; which surfaces do it is state — read the code. Retraction sync
   writes a fixed three-value graded map, never a boolean; further grading is roadmap (RM28, RM29).
   No claim of corpus-scale veracity (DL-257).
 - **GDD edit leg**: file-first two-phase dual write, region anchors, xxHash64 vs bage. Agents edit
@@ -186,7 +190,7 @@ its subsystem.**
     **SUSPEND/RESUME is MVP**: restart-safe, never re-runs a completed step, declared timeout,
     recipient and expiry action. (3) Per-step retry is definition data; exhaustion routes to a
     declared target.
-- **Harness runner + universal isolation (SPEC §1.1.30, §14.1)**: every agent Hylla launches runs in
+- **Harness runner + universal isolation (SPEC INV-200)**: every agent Hylla launches runs in
   its own short-lived RunDir with its own settings.json and lagom-gated MCP — the REQUIRED default
   definition, test-proven to harden.
   - **Lagom's two halves take different tools (DL-197)**: (1) context minimality — a denylist is
@@ -201,7 +205,7 @@ its subsystem.**
     come from the env at spawn; every write path rejects before serialization naming variables only,
     under a never-ignored CI lock. `argv` is stored as declared (DL-289). Parse boundaries outside
     `hylla-settings` are unaudited (DL-169).
-- **Agent tool-call audit (SPEC §1.1.31, §14.5)**: every spawned agent's full stream → `audit.db`,
+- **Agent tool-call audit (SPEC INV-213, INV-214)**: every spawned agent's full stream → `audit.db`,
   settable retention, queryable per workflow/agent/run; the rundir transcript promotes before GC.
 - **Persistence split — FOUR databases**: corpus `hylla.db`, `settings.db`, `audit.db`, and
   `work.db` (the WORK graph — its own file so no corpus query can return a work node, DL-336, DL-348
@@ -215,8 +219,9 @@ its subsystem.**
   content is fenced ⟪HYLLA_DATA⟫ in the template body, and rendering FAILS LOUD without the fence.
   This reduces injection; it does not close it.
 - **SEVEN INVARIANTS**: NO SILENT CAPS · SEARCH-FIRST · AGENT-DRIVEN ENRICHMENT · PER-MODEL
-  THRESHOLDS · GENERATED TOOL DOCS (SPEC §1.1.22–26) · **ENFORCE-THE-DECLARATION** · **EMBEDDINGS
-  ALWAYS** (except a labelled structural-only ingest, DL-320 item 4).
+  THRESHOLDS · GENERATED TOOL DOCS (SPEC INV-003, INV-124, INV-095, INV-116, INV-141, in that
+  order) · **ENFORCE-THE-DECLARATION** · **EMBEDDINGS ALWAYS** (except a labelled structural-only
+  ingest, DL-320 item 4).
 - **EMBEDDINGS ARE SIZED SO SEARCH WORKS AND NOTHING IS LOST (DL-319, DL-320)**: split size is
   user-declared in characters (settings.db via Tauri AND MCP, global AND per ingest); a size the model
   cannot take fails loud, never clamps; an oversized unit splits into `_N` nodes that carry edges.
@@ -237,7 +242,7 @@ its subsystem.**
   - **WHEN EMBEDDINGS FAIL, THEY FAIL LOUDLY AND THE PROCESS STOPS** (dev-ruled 2026-09-10). A hang
     is the worst case: `BoundedEmbedder` proves timeout + connect_timeout, an untimed constructor is a
     defect, and tests use a SHORT timeout. Backoff and fallback endpoints are roadmap.
-- **Embeddings guard (DL-41)**: per-model pre-flight token guard, typed per-item InputTooLong,
+- **Embeddings guard (DL-41)**: per-model pre-flight token guard, a typed per-item over-cap outcome,
   offender isolated, fallback REPORTED; oversized CONTENT splits into `_N` (DL-319, DL-320), never a
   rejection-as-success (SPEC DES-120). Node-split and tiering keys: FE + orch MCP only. Hylla ships
   usage skills (agent protocol seeded into every RunDir, plus onboarding). No bundled embedding
@@ -246,8 +251,8 @@ its subsystem.**
   TRUSTED INPUT, AND BUILDS NO TRUST MACHINERY** — every ingest surface SAYS "DO NOT INGEST UNTRUSTED
   CODE"; non-LSP ingest stays static (isolated gix, repo config denied). Per-artifact trust and
   sandboxing are roadmap (RM19/RM20/RM23). (2) **GDD/editing: TRUSTED repos only**, via the MVP trust
-  popup; falsifiers hunt exec vulns on ingest/static/PDF surfaces, not GDD. Hostile PDF: pure-Rust
-  pre-parse gate; sandboxed worker is roadmap (RM22, SPEC §12.24). (3) **EVERYTHING THAT COULD
+  popup; verify agents hunt exec vulns on ingest/static/PDF surfaces, not GDD. Hostile PDF: pure-Rust
+  pre-parse gate; sandboxed worker is roadmap (RM22, SPEC DES-171). (3) **EVERYTHING THAT COULD
   CARRY MALWARE ASKS "DO YOU TRUST THIS SOURCE?" FIRST (DL-420)** — ingesting, and opening a file
   to view it: approve or deny, an expandable why, an invitation to help make it safe. Sandboxing
   stays roadmap; the prompt is the MVP answer, and it amends "no trust machinery" in (1).
@@ -258,17 +263,18 @@ its subsystem.**
 
 ## 2. Stack + check commands
 
-Rust stable, tokio, cargo workspace (crate per bounded domain) · embedded libsql (FTS5 + ANN) ·
-`bage` pinned to a RELEASE TAG, never `@main` (`cargo xtask owned-pins` checks it) · pdfium · rmcp
-stdio MCP · clap (`--json`) · FE = Tauri v2 + React 19 + TS (terax v0.8.5 hard fork in `app/`,
-Apache-2.0 attribution kept) · Playwright · rquickjs · `hylla-config` = sole env/config reader.
+Rust stable, tokio, cargo workspace (crate per bounded domain) · embedded stock SQLite with FTS5
+and vector search (RULED, DL-363; the engine in the tree is in `Cargo.toml`) · `bage` pinned to a
+RELEASE TAG, never `@main` (`cargo xtask owned-pins` checks it) · pdfium · rmcp stdio MCP · clap
+(`--json`) · FE = Tauri v2 + React 19 + TS (terax v0.8.5 hard fork in `app/`, Apache-2.0
+attribution kept) · Playwright · rquickjs · `hylla-config` = sole env/config reader.
 
 - **Every cargo build lands under the declared scratch root** — `cargo_target_guard.py` refuses
   otherwise: `CARGO_TARGET_DIR="$(python3 -B .claude/tools/reap.py root)/hylla-gate-lane-<lane>"`.
   Commands and the `cargo xtask ci` steps: `docs/constitution/gate.md`. Machine paths:
   `.hylla/MACHINE.md` (untracked).
 - **EVERY DEPENDENCY IS PINNED EXACTLY, BY US, IN EVERY MANIFEST (DL-357)**: `=X.Y.Z` in Cargo,
-  exact in `package.json` and the catalog. **A BARE VERSION STRING IS A RANGE, NOT A PIN.** This
+  exact in `package.json` and any pnpm catalog. **A BARE VERSION STRING IS A RANGE, NOT A PIN.** This
   outranks "take the latest"; `cargo check --locked` proves nothing moved.
 - **Moving a version: latest STABLE older than 72h** — for actions, toolchain, Node, pnpm and FE
   deps too; only a named security patch skips the wait. A green CI does not mean current.
@@ -281,7 +287,7 @@ Apache-2.0 attribution kept) · Playwright · rquickjs · `hylla-config` = sole 
   dep needs a written reason. Failing HARDCODES-NOTHING rejects a crate like a licence would.
 - **A NEW DEPENDENCY NEEDS THE DEVELOPER'S APPROVAL on a written justification (DL-382)**; moving an
   existing one within these rules does not. Only the orchestrator runs `cargo add`/`update`; a
-  builder may add a workspace-internal `path` dep (DL-259). Never downgrade silently; record a
+  lane agent may add a workspace-internal `path` dep (DL-259). Never downgrade silently; record a
   deviation as a dated DL entry plus a `WHY` at the pin (DL-305). **NEVER assume a "latest"
   version** — verify release date, yank and RUSTSEC.
 
@@ -292,14 +298,23 @@ Before adding, moving or pinning anything, read `docs/constitution/dependencies.
 **Before running the gate, read `docs/constitution/gate.md`** — the script, its blind surfaces, and
 what hosted CI does and does not run.
 
-- Quiet tree only (no builders, no other Cargo), once per code wave; docs-only changes ride with the
-  next code wave.
+- **A GATE TESTS ONLY WHAT CHANGED (DL-440)**: for a lane and for a push, only the tiers the changed
+  files can affect run. A declared map from paths to tiers decides; an unknown path runs everything.
+  A tier is skipped only by that map, and every skipped tier is named with its reason. A tier that
+  reaches changed code through another layer still runs. A docs-only change runs no test tier; a
+  front-end-only change runs no cargo tests.
+- **THE MAP IS NOT BUILT. Until it is, the recipe runs every tier for any change that is not
+  docs-only.** A docs-only change runs no test tier and may be pushed by itself (DL-440).
+- **PUSH, until MVP (DL-436 item 2)**: after `GATE_RESULT: PASS`, `git push --no-verify`. The
+  pre-push hook's container run is retired (DL-440 item 3); hosted CI is the second check, watched.
+- Quiet tree only: no agent building, no other Cargo process.
 - `GATE_TARGET` is ONE standing path, reused, never `mktemp -d` (DL-167), exported to every Cargo
   step including `xtask`; `PATH` starts with `/Users/evanschultz/.cargo/bin`.
 - **`GATE_RESULT: PASS` with exit 0 is the ONLY pass.** Never `|| echo`, never pipe to `tail`;
   redirect to a log and read the token. Name every skipped tier.
 - **Hosted CI and this gate overlap; neither contains the other.** CI does not run doctests,
-  `doc-counts`, `doc-foundation`, `owned-pins`, `xtask size` or `pnpm test:e2e`.
+  `owned-pins`, `xtask size` or `pnpm test:e2e`. **`doc-counts` and `doc-foundation` run only in
+  `cargo xtask ci`** — neither this recipe nor hosted CI runs them.
 - An enum variant added to a crate the devserver uses → `cargo check --workspace --all-targets
   --all-features`. A `pub` fe-api or devserver-startup change → run the Tauri and e2e steps.
 - `step e2e` seeds `hylla-fixture/e2e-seed@main`, not the dogfood corpus; a spec needing a second
@@ -312,16 +327,22 @@ Read `docs/constitution/quality.md` before judging a numeric target, planning ac
 - **Priority (DL-111)**: works end to end → correct, data-safe, secure → usable, finished → useful
   parallelism → THEN optimize. Numeric size/speed values are measured goals and tripwires, never
   capability vetoes; only a new developer ruling naming a safety reason makes one a blocker.
-- **Correctness**: invariant-locking tests. Acceptance needs real libsql, real bage, real-data
-  fixtures, and real models where model behaviour is the subject; doubles are never sole evidence.
-  Env-gated tiers report SKIP, never PASS.
+- **Correctness**: invariant-locking tests. Acceptance needs the real storage adapter, real bage,
+  real-data fixtures, and real models where model behaviour is the subject.
+  - **Tests follow each ecosystem's documented practice (DL-435).** Nothing Hylla builds is proven
+    ONLY through a stand-in. A stand-in is for a thing outside Hylla, at the true boundary. Each
+    stand-in has a tier against the real thing, and a gate RUNS it.
+  - A test that cannot run reports SKIP, never PASS.
 - **G12 fresh-dogfood acceptance**: a NEW empty data dir, never reused state; legacy-DB deletion only
   after the full identity preflight against `docs/fixtures/G12_LEGACY_DOGFOOD_DELETE.json`; prompts
   proven consumed; zero forbidden mutations.
 - **Performance**: bounded concurrency, cursor-drained reads, no unbounded fire-and-forget.
 - **Hardening**: capability-scoped hooks, fenced untrusted content, typed validation at every parse
   boundary, no secrets in config (`SECURITY.md`); QJS1 rejects quickjs-ng's `memory_bytes` crash band.
-- **Size** is a consequence of YAGNI, never a capability gate: CLI ≤46 MiB (DL-400), sidecar ≤22 MiB.
+- **Size** is REPORTED on every gate run and never fails one (DL-401, DL-111). A dependency declared
+  but unused, and two versions of one crate in one build, MUST each fail a gate unless a `WHY`
+  records the reason (DL-401 item 2). Which gate runs each check is state: `ci_steps()` in
+  `xtask/src/main.rs`.
 - **SEEK THE SIMPLEST SOLUTION, AND TEST THE EDGE INSTEAD OF DESIGNING AROUND IT.** 1. The simple,
   obvious thing first, including an existing setting (DL-366). 2. Test it: watch the edge fire and
   escalate. 3. Only if it fails, bring the developer options with a recommendation — **never adopt
@@ -341,6 +362,14 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
   proven".
 - **A BOUNDED PASS SAYS WHAT IT DROPPED.**
 - **A mutating agent works in its own lane and build dir** — never the live tree or another's lane.
+- **AT MOST TWO RUST WORKFLOWS AT ONCE, AND TWO IS THE TARGET; UP TO THREE FRONT-END-ONLY ONES BESIDE
+  THEM (DL-431).** A front-end-only lane closes with no cargo test, clippy or nextest, after a check
+  that no Rust file changed; if one did, it is a Rust lane and takes the Rust gate. It still proves
+  itself on a real Rust backend, the real app and a simulator, seen.
+- **UNTIL MVP, SPEED FIRST (DL-436).** Each lane brings the code area it touches up to DL-435; its
+  independent check refuses the lane if a stand-in for Hylla's own code is left there. Fixing all
+  the tests is never one separate job that blocks feature work. The orchestrator uses the board ONLY
+  through the MCP; a workaround is reported to the developer.
 - **The orchestrator does not write production Rust or TS**; it plans, dispatches, verifies,
   commits, and writes governance, docs and config.
 - **A fork the orchestrator can recommend on is the orchestrator's to rule**, recorded (DL-337 item
@@ -355,7 +384,8 @@ Read `docs/constitution/process.md` §6 before committing or auditing a delegate
 
 - The orchestrator is the SOLE actor for mutating git; subagents run read-only git, unconditionally.
 - **PUSH IS STANDING-AUTHORIZED** behind `GATE_RESULT: PASS` on a quiet tree, with CI then pinned to
-  that SHA and watched. Every other outward or destructive action asks.
+  that SHA and watched. Until MVP the push is `git push --no-verify` (DL-436 item 2, §2.1). Every
+  other outward or destructive action asks.
 - Commits: `type(scope): message`, subject line only, ≤~72 chars, lowercase except proper nouns and
   acronyms; doesn't fit = split.
 - **A BRANCH IS TRASH THE MOMENT ITS WORK IS MERGED** — merge, then delete branch and worktree.
@@ -382,8 +412,8 @@ Full text: `docs/constitution/process.md` §8.
   string-match; never swallow (`let _ =` needs a why).
 - Concurrency bounded and cancellable; outbound HTTP ALWAYS sets timeout + connect_timeout.
 - Product behaviour lives in production modules, never only behind `cfg(test)`. Storage tests use
-  real libsql, bage and data; model semantics need a real model. Canonical embedding evidence:
-  OpenRouter `openai/text-embedding-3-small`.
+  the real storage adapter, real bage and real data; model semantics need a real model. Canonical
+  embedding evidence: OpenRouter `openai/text-embedding-3-small`.
 - **COMMENTS AND DOCSTRINGS SAY WHY, NEVER HOW, NEVER HISTORY** — no dates, rounds, DL narrative or
   prior versions; provenance goes to the decisions log and git. **The same rule governs every
   `.md`** (carve-outs: the decisions log; one load-bearing line). Old violations: RM24; new material
@@ -400,8 +430,8 @@ Read `docs/constitution/fe.md` before any FE, graph-view or Playwright work.
 - FE QA = Playwright against a REAL backend, never binding-less Vite; no pass without a recorded run.
 - **PICK THE NARROWEST INSTRUMENT THAT CAN SEE THE PROPERTY**: non-visual properties via the real
   binary over stdio in a Rust test; Playwright for rendering (breakpoints, a11y, canvas, errors).
-- **A DEVSERVER TEST PROVES NOTHING ABOUT THE DESKTOP APP** — Tauri IPC needs its own
-  `app/src-tauri` check and suite.
+- **A DEVSERVER TEST PROVES NOTHING ABOUT THE DESKTOP APP** — Tauri IPC needs its own check and
+  suite, per Tauri crate (`app/src-tauri`, `mobile/src-tauri`).
 - Error surfaces: assert `[role="alert"]`/`[data-tone="error"]`.
 - Graph view: a real navigable WebGL graph at corpus scale; renderer `@cosmos.gl/graph` (DL-95/96;
   bump to 3.4.1 ruled, DL-323 item 3). Perf claims need a preserved raw capture (DL-107/DL-108).
@@ -411,7 +441,7 @@ Read `docs/constitution/fe.md` before any FE, graph-view or Playwright work.
 ## 10. Architecture map (per-crate; invariants inline)
 
 Each crate's role and binding invariants: `docs/constitution/crates.md` — read a crate's row before
-changing it. It holds no state; state lives in graphify, git and `docs/HANDOFF.md`.
+changing it. It holds no state; state lives in graphify, git, the board and `docs/HANDOFF.md`.
 `cargo xtask doc-counts` checks its table against the workspace.
 
 ## 11. Known gotchas
@@ -422,7 +452,8 @@ Before trusting a surprising tool result, read `docs/constitution/gotchas.md`. I
   call. Under shadowing, `cargo fmt` exits 0 without running and coverage fails.
 - A nextest filter selecting zero looks like a pass; `-E 'test(a|b)'` selects ZERO. Check the count.
 - Three standing gate dirs (`hylla-gate`, `-tauri`, `-mobile`), reused, never rotated (DL-167).
-  Cargo has NO target GC; reclaim deliberately; `cargo xtask reclaim` is report-only.
+  Cargo has NO target GC; reclaim deliberately; `cargo xtask reclaim` reports, and with `--execute`
+  runs only Cargo's own cleans.
 - A standing gate dir can serve a poisoned artifact: a result surprising in EITHER direction →
   `cargo clean -p <crate>` and re-run. `cargo check` green says nothing about runtime.
 - Never `sqlite3` `count(*)` on `node_embeddings` (DL-192); use `count(node_id)`; `top_k` needs `k`

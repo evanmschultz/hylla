@@ -7,7 +7,8 @@
 ## Stack
 
 Rust stable latest edition · tokio · cargo workspace (crate-per-bounded-domain, root glob
-members) · embedded libsql (FTS5 + native ANN) · `hylla-io/bage` tree-sitter parsing, **pinned
+members) · embedded stock SQLite with FTS5 and vector search (RULED, DL-363; the engine in the tree
+is in `Cargo.toml`) · `hylla-io/bage` tree-sitter parsing, **pinned
 to a RELEASE TAG, never `@main`** — `cargo xtask owned-pins` fails the pre-push gate when that pin
 lags its newest upstream release, so the tag itself is machine-checked and is not restated here ·
 pdfium-render + bundled pdfium · rmcp stdio MCP · clap CLI (`--json`) · **FE = Tauri v2 +
@@ -18,7 +19,9 @@ ONE `hylla-config` crate = sole reader of env/config (fail-loud, provenance-trac
 ## Exact pins
 
 **EVERY DEPENDENCY IS PINNED EXACTLY, BY US, IN EVERY MANIFEST (dev-ruled 2026-09-21, DL-357).**
-`=X.Y.Z` in Cargo; the exact version, no `^` or `~` or `>`, in `package.json` and the pnpm catalog.
+`=X.Y.Z` in Cargo; the exact version, no `^` or `~` or `>`, in `package.json` and any pnpm catalog.
+A held-back FE pin belongs in a pnpm catalog in `app/pnpm-workspace.yaml`, beside its `WHY`
+(DL-323 item 1); whether that catalog exists is state — read the file.
 **A BARE VERSION STRING IS A RANGE, NOT A PIN** — Cargo reads `"0.9.3"` as `^0.9.3`, so it silently
 accepts every later 0.9.x, and npm's `^`/`~` do the same. **WE decide when a version moves; a package
 manager never decides for us.** *Broken if: any manifest entry in this repository that resolves to
@@ -77,20 +80,19 @@ private; a blanket upstream merge that reverts a Hylla override.*
 
 ## Licences, new dependencies, verification
 
-**PREFER RUST, AND TWO LICENCE LIMITS ARE HARD (DL-252's sibling, DL-254):** no licence violation,
+**PREFER RUST, AND TWO LICENCE LIMITS ARE HARD (DL-254):** no licence violation,
 and **NO STRONG-COPYLEFT DEPENDENCY IN THE SHIPPED BINARY** — GPL-2.0/3.0 and AGPL crates are
-rejected on that ground alone, and this has already rejected four real candidates.
+rejected on that ground alone.
 **MPL-2.0 IS PERMITTED, AND THE DISTINCTION IS THE WHOLE POINT (DL-308).** Strong copyleft would
 dictate HYLLA'S OWN LICENCE; MPL-2.0 is FILE-level and obliges publishing changes to THAT library's
 own files only, so it cannot reach our code and cannot stop Hylla being Apache-2.0. **A reader who
 treats "no copyleft" as covering MPL and removes a working dependency has misread this line.**
 **Hylla is Apache-2.0 END TO END and MINIMISING MPL IS A STANDING PREFERENCE, never a blocker:**
 prefer a permissive equivalent when one exists and the swap is cheap, and say so in the pin's `WHY`.
-No MPL dependency is a defect, nothing is removed on licence grounds alone, and no wave is ever held
+No MPL dependency is a defect, nothing is removed on licence grounds alone, and no work is ever held
 for one. The Rust preference breaks ties and
 obliges a written justification for a non-Rust dep; it is NOT a ban, and it does not touch the
-shipped non-Rust set (`libsql-ffi`, bundled `pdfium`, the tree-sitter C grammars), which stays
-correct. Where an off-the-shelf crate fails HARDCODES-NOTHING — a compiled constant a user cannot
+shipped non-Rust set (the embedded database engine, bundled `pdfium`, the tree-sitter C grammars). Where an off-the-shelf crate fails HARDCODES-NOTHING — a compiled constant a user cannot
 override by declaration — that is a rejection reason of the same weight as licence. If latest is
 buggy, incompatible w/ required functionality, or less safe: prefer root-cause repair or a
 narrowly verified patch; evidence-backed temporary downgrade allowed ONLY by explicit
@@ -99,7 +101,7 @@ failure/security evidence, rejected alternatives, advisory/yank status, and a da
 event-based re-evaluation trigger as a dated entry in `docs/MVP_DECISIONS_LOG.md` (DL-305), beside a
 `WHY` comment at the pin in the manifest so it cannot drift from the version it explains.
 `[patch]`/git-rev = verified
-vulnerability fixes/forks only. Audit before each wave.
+vulnerability fixes/forks only. Audit before each batch of code work.
 **A NEW DEPENDENCY NEEDS THE DEVELOPER'S APPROVAL, ON A WRITTEN JUSTIFICATION — and on a contributor's
 pull request, the maintainer's (DL-382).** Few dependencies is a SAFETY goal, never a ban: when a
 good crate does what we need, we use it rather than reinvent it, and hand-writing something a
@@ -109,9 +111,9 @@ advisories, yank history, release activity, maintainers. **A 1.x "stable" versio
 required; soundness and active maintenance are.** Moving an EXISTING dependency within the rules
 above needs no approval. Only the orchestrator runs `cargo add`/`update`; agents NEVER (surface to
 orch). **THAT LAST CLAUSE IS ABOUT ACQUIRING AN EXTERNAL DEP AND DOES NOT REACH A
-WORKSPACE-INTERNAL `path` DEPENDENCY between crates already in this workspace, which a builder MAY
-add inside a droplet whose `paths` names the manifest (DL-259)** — no version, no registry, no
-licence question, no ledger row, so none of the policy above has anything to grip on. A manifest edit
-is still a build-ORDERING event and still needs its `blocked_by`. **NEVER assume a "latest" version** — verify the concrete artifact
+WORKSPACE-INTERNAL `path` DEPENDENCY between crates already in this workspace, which a lane agent MAY
+add when its task names the manifest (DL-259)** — no version, no registry, no
+licence question, so none of the policy above has anything to grip on. A manifest edit
+is still a build-ORDERING event: work that needs it starts after it lands. **NEVER assume a "latest" version** — verify the concrete artifact
 (release date, yanked flag, RUSTSEC advisory-db) + record verification + date; registry
 resolution alone ≠ verification.
