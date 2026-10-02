@@ -39,17 +39,19 @@ export function readFieldDraft(key: string): string {
 /**
  * Every text kept for a field under `key`, each with the ids that follow
  * `key` in its name. The store is asked, not whoever lists the fields: a
- * list can lose a field whose text is still kept. Empty when the store
- * cannot be read.
+ * list can lose a field whose text is still kept.
+ *
+ * @returns `null` when the store could not be read. That is not an empty
+ *   list: text may be kept there, so a caller must not say nothing is.
  */
 export function readFieldDraftsUnder(
   key: string,
-): { ids: string[]; text: string }[] {
+): { ids: string[]; text: string }[] | null {
   const under = `${PREFIX}${key}:`;
   const found: { ids: string[]; text: string }[] = [];
   try {
     const store = storage();
-    if (store === null) return found;
+    if (store === null) return null;
     for (let i = 0; i < store.length; i++) {
       const name = store.key(i);
       if (name === null || !name.startsWith(under)) continue;
@@ -59,7 +61,7 @@ export function readFieldDraftsUnder(
       });
     }
   } catch {
-    return [];
+    return null;
   }
   return found;
 }

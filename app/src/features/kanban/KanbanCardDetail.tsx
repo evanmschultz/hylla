@@ -55,6 +55,7 @@ import {
   type KanbanQuestion,
 } from "@/lib/hylla";
 import {
+  clearFieldDraft,
   fieldDraftKey,
   readFieldDraftsUnder,
   useFieldDraft,
@@ -220,6 +221,17 @@ const ANSWER_SURFACE = "board-answer";
 /** One open question's answer, kept until it is sent (`fieldDraft.ts`). */
 export function answerDraftKey(cardId: string, questionId: string): string {
   return fieldDraftKey(ANSWER_SURFACE, cardId, questionId);
+}
+
+const NO_REPLY = "no-reply";
+
+/**
+ * The words of a send that got no reply, kept beside the answer. Such a send
+ * may have landed, so text that still reads the same is not called unsent.
+ * Kept on the device because the app can be closed before anything tells.
+ */
+function noReplyKey(cardId: string, questionId: string): string {
+  return fieldDraftKey(ANSWER_SURFACE, cardId, questionId, NO_REPLY);
 }
 
 function setRef<T>(ref: Ref<T> | undefined, value: T | null): void {
@@ -456,6 +468,9 @@ function AnswerForm({
 }): ReactElement | null {
   const boxId = useId();
   const [text, setText, draftSent] = draft;
+  const [, gotNoReply, replied] = useFieldDraft(
+    noReplyKey(cardId, question.id),
+  );
   const [state, setState] = useState<AnswerState>({ kind: "idle" });
   const [chosen, choose] = usePreferredSize(ANSWER_HEIGHT_KEY);
   const form = useRef<HTMLFormElement | null>(null);
@@ -569,12 +584,14 @@ function AnswerForm({
       // Sent: the one moment the kept copy goes, and the text with it, so
       // the answered question never reads as holding an unsent answer.
       draftSent();
+      replied();
       setText("");
       setState({ kind: "answered" });
       onAnswered(outcome, text);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const dropped = droppedUnderway(err);
+      if (noReply(err) || dropped) gotNoReply(text);
       setState(
         noReply(err) || dropped
           ? { kind: "checking", ...countsNow.current, message, dropped }
@@ -921,8 +938,10 @@ function QuestionItem({
   // Kept text on a closed question that is not stranded is this reader's own
   // answer, landed after its send gave up: sent, so the kept copy goes.
   useEffect(() => {
-    if (!open && !stranded) draftSent();
-  }, [open, stranded, draftSent]);
+    if (open || stranded) return;
+    draftSent();
+    clearFieldDraft(noReplyKey(cardId, question.id));
+  }, [open, stranded, draftSent, cardId, question.id]);
   const priorIndex =
     question.caused_by === null
       ? -1
@@ -1216,27 +1235,41 @@ function DeleteCard({
 }
 
 /**
- * Text typed for a question and never sent. `headline` is the question's, or
+ * Text typed for a question and still kept. `headline` is the question's, or
  * `null` when the card no longer holds the question the text was typed for.
+ * `maybeSent` is text nothing can tell the fate of, so nothing is claimed of
+ * it: its question is gone, or a send of these words got no reply.
  */
 interface Unsent {
   questionId: string;
   headline: string | null;
   text: string;
+  maybeSent: boolean;
 }
 
 /**
- * Every unsent text kept for a card: what was typed for an open question,
- * what was left stranded on one someone else closed, and what was typed for
- * a question the card no longer holds. Read from the device's store, not
- * from the card's questions: a card read while it was being deleted holds no
- * questions, and the text typed for them is kept all the same.
+ * Every text kept for a card that is not known to be sent: what was typed
+ * for an open question, what was left stranded on one someone else closed,
+ * and what was typed for a question the card no longer holds. Read from the
+ * device's store, not from the card's questions: a card read while it was
+ * being deleted holds no questions, and the text typed for them is kept all
+ * the same.
+ *
+ * @returns `null` when the store could not be read, which is not "nothing
+ *   kept"
  */
-export function unsentOn(card: DetailCard): Unsent[] {
+export function unsentOn(card: DetailCard): Unsent[] | null {
+  const drafts = readFieldDraftsUnder(fieldDraftKey(ANSWER_SURFACE, card.id));
+  if (drafts === null) return null;
   const stored = new Map(
-    readFieldDraftsUnder(fieldDraftKey(ANSWER_SURFACE, card.id))
+    drafts
       .filter((d) => d.ids.length === 1 && d.text.trim() !== "")
       .map((d) => [d.ids[0], d.text]),
+  );
+  const noReply = new Map(
+    drafts
+      .filter((d) => d.ids.length === 2 && d.ids[1] === NO_REPLY)
+      .map((d) => [d.ids[0], d.text.trim()]),
   );
   const asked: Unsent[] = [];
   for (const question of card.questions) {
@@ -1250,6 +1283,7 @@ export function unsentOn(card: DetailCard): Unsent[] {
         questionId: question.id,
         headline: questionText(question).headline,
         text,
+        maybeSent: noReply.get(question.id) === text.trim(),
       });
   }
   return [
@@ -1258,20 +1292,33 @@ export function unsentOn(card: DetailCard): Unsent[] {
       questionId,
       headline: null,
       text,
+      maybeSent: true,
     })),
   ];
 }
 
-/** Unsent text whose question the card no longer holds, so no box shows it. */
+/**
+ * Kept text whose question the card no longer holds, so no box shows it.
+ * Empty when the store could not be read: there is then no text to show.
+ */
 export function unsentWithoutQuestion(card: DetailCard): Unsent[] {
-  return unsentOn(card).filter((u) => u.headline === null);
+  return unsentOn(card)?.filter((u) => u.headline === null) ?? [];
 }
 
 /**
- * Unsent text, each in a box that is read-only and never disabled, so it can
+ * Kept text, each in a box that is read-only and never disabled, so it can
  * be selected and copied by hand where the clipboard refuses.
+ *
+ * @param onDiscard throws away text whose question is gone; without it the
+ *   list only shows and copies
  */
-function UnsentList({ unsent }: { unsent: Unsent[] }): ReactElement {
+function UnsentList({
+  unsent,
+  onDiscard,
+}: {
+  unsent: Unsent[];
+  onDiscard?: (questionId: string) => void;
+}): ReactElement {
   const orphans = unsent.filter((u) => u.headline === null);
   return (
     <ul className="flex flex-col gap-3">
@@ -1285,14 +1332,24 @@ function UnsentList({ unsent }: { unsent: Unsent[] }): ReactElement {
             value={u.text}
             aria-label={
               u.headline !== null
-                ? `Your unsent answer to: ${u.headline}`
+                ? `Your ${u.maybeSent ? "kept" : "unsent"} answer to: ${u.headline}`
                 : orphans.length === 1
-                  ? "Your unsent text"
-                  : `Your unsent text, ${orphans.indexOf(u) + 1} of ${orphans.length}`
+                  ? "Your kept text"
+                  : `Your kept text, ${orphans.indexOf(u) + 1} of ${orphans.length}`
             }
           />
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <CopyText text={u.text} />
+            {onDiscard !== undefined && u.headline === null && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="touch"
+                onClick={() => onDiscard(u.questionId)}
+              >
+                Discard my text
+              </Button>
+            )}
           </div>
         </li>
       ))}
@@ -1318,6 +1375,15 @@ function CardGone({
   onClose: () => void;
 }): ReactElement {
   const unsent = open ? unsentOn(card) : [];
+  // "Not sent" is said only where it is known of every text shown.
+  const kept =
+    unsent === null
+      ? "Hylla could not read what you had typed."
+      : unsent.length === 0
+        ? "You had typed nothing into it."
+        : unsent.every((u) => !u.maybeSent)
+          ? "What you typed was not sent. It is kept here to copy."
+          : "What you typed is kept here to copy.";
   return (
     <AlertDialog open={open} onOpenChange={(next) => !next && onKeep()}>
       <AlertDialogContent
@@ -1337,12 +1403,10 @@ function CardGone({
           <AlertDialogDescription className="w-full">
             Someone archived or deleted it while you had it open.
             <br />
-            {unsent.length === 0
-              ? "You had typed nothing into it."
-              : "What you typed was not sent. It is kept here to copy."}
+            {kept}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        {unsent.length > 0 && <UnsentList unsent={unsent} />}
+        {unsent !== null && unsent.length > 0 && <UnsentList unsent={unsent} />}
         <AlertDialogFooter className="gap-4 sm:gap-2">
           <AlertDialogCancel
             data-gone-keep
@@ -1479,7 +1543,15 @@ export function KanbanCardDetail({
   };
 
   const cardFiles = card?.attachments ?? [];
-  const orphaned = card === null ? [] : unsentWithoutQuestion(card);
+  // A discard changes only the device's store, which no render watches: the
+  // questions whose text this reader threw away are held here to leave it out.
+  const [discarded, setDiscarded] = useState<string[]>([]);
+  const orphaned =
+    card === null
+      ? []
+      : unsentWithoutQuestion(card).filter(
+          (u) => !discarded.includes(u.questionId),
+        );
 
   // This reader's own delete takes the card off the board too, a moment
   // before the panel closes on it; that is not someone else's doing.
@@ -1715,8 +1787,15 @@ export function KanbanCardDetail({
               </Section>
               {/* No question above holds this text, so no box there shows it. */}
               {orphaned.length > 0 && (
-                <Section title="Text you did not send">
-                  <UnsentList unsent={orphaned} />
+                <Section title="Text kept from this card">
+                  <UnsentList
+                    unsent={orphaned}
+                    onDiscard={(questionId) => {
+                      clearFieldDraft(answerDraftKey(card.id, questionId));
+                      clearFieldDraft(noReplyKey(card.id, questionId));
+                      setDiscarded((was) => [...was, questionId]);
+                    }}
+                  />
                 </Section>
               )}
               {/* A board card's empty thread is noise; a step's says it has none. */}

@@ -33,6 +33,7 @@ import {
   scrollToShow,
   threadIds,
   threadSummary,
+  unsentOn,
 } from "./KanbanCardDetail";
 
 // An unsent answer is kept on the device: each test gets a store of its own,
@@ -1066,6 +1067,9 @@ describe("an answer that fails", () => {
       { timeoutMs: 10000 },
     );
 
+  /** Where a send that got no reply leaves the words it sent. */
+  const NO_REPLY = `hylla:field-draft:${answerDraftKey(CARD_ID, OPEN_Q)}:no-reply`;
+
   /** The card as the next board read returns it: a fresh object every read. */
   function answeredCard(): KanbanCard {
     const c = card();
@@ -1155,6 +1159,25 @@ describe("an answer that fails", () => {
     const item = screen.getByRole("listitem", { name: "may I publish?" });
     expect(item.textContent).toContain("Answered");
     expect(item.textContent).toContain("late");
+    // Landed: neither the text nor the note of its unanswered send is kept.
+    await waitFor(() => expect(kept.length).toBe(0));
+  });
+
+  it("an answer sent again after no reply leaves nothing kept once it is saved", async () => {
+    const answer = vi
+      .fn()
+      .mockRejectedValueOnce(timeout())
+      .mockResolvedValue(outcome);
+    const { show } = mount(answer);
+    await send("late");
+    expect(kept.getItem(NO_REPLY)).toBe("late");
+    act(() => show(card()));
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    });
+    expect(answer).toHaveBeenCalledTimes(2);
+    expect(kept.length).toBe(0);
   });
 
   it("a timed-out answer the board does not show turns red and keeps the text", async () => {
@@ -1688,6 +1711,91 @@ describe("touching the card's text while an answer is typed, on a phone", () => 
       expect(document.activeElement).toBe(box);
       fireEvent.touchEnd(target, lifted);
     }
+  });
+});
+
+describe("unsentOn", () => {
+  const DONE_Q = "hylla.work@main/question/q-done";
+  const keep = (questionId: string, text: string) =>
+    kept.setItem(
+      `hylla:field-draft:${answerDraftKey(CARD_ID, questionId)}`,
+      text,
+    );
+  /** A send of `text` to the question that got no reply. */
+  const gotNoReply = (questionId: string, text: string) =>
+    kept.setItem(
+      `hylla:field-draft:${answerDraftKey(CARD_ID, questionId)}:no-reply`,
+      text,
+    );
+
+  it("lists text kept for a question nobody has answered", () => {
+    keep(OPEN_Q, "yes, publish");
+    expect(unsentOn(card())).toEqual([
+      {
+        questionId: OPEN_Q,
+        headline: "may I publish?",
+        text: "yes, publish",
+        maybeSent: false,
+      },
+    ]);
+  });
+
+  // A send that got no reply may have landed, so its words may be sent.
+  it("marks kept text as maybe sent when a send of those words got no reply", () => {
+    keep(OPEN_Q, "yes, publish");
+    gotNoReply(OPEN_Q, " yes, publish ");
+    expect(unsentOn(card())).toEqual([
+      {
+        questionId: OPEN_Q,
+        headline: "may I publish?",
+        text: "yes, publish",
+        maybeSent: true,
+      },
+    ]);
+  });
+
+  it("does not mark kept text that was changed after the send that got no reply", () => {
+    keep(OPEN_Q, "yes, publish on Monday");
+    gotNoReply(OPEN_Q, "yes, publish");
+    expect(unsentOn(card())?.map((u) => u.maybeSent)).toEqual([false]);
+  });
+
+  // The same words as the answer are the text having landed: sent, not unsent.
+  it("leaves out kept text that is the answer its question now holds", () => {
+    keep(DONE_Q, " main ");
+    expect(unsentOn(card())).toEqual([]);
+  });
+
+  it("lists kept text stranded on a question answered with other words", () => {
+    keep(DONE_Q, "the release branch");
+    expect(unsentOn(card())).toEqual([
+      {
+        questionId: DONE_Q,
+        headline: "which branch?",
+        text: "the release branch",
+        maybeSent: false,
+      },
+    ]);
+  });
+
+  it("lists text whose question the card no longer holds, under no headline", () => {
+    keep("hylla.work@main/question/q-gone", "typed for a lost question");
+    expect(unsentOn(card())).toEqual([
+      {
+        questionId: "hylla.work@main/question/q-gone",
+        headline: null,
+        text: "typed for a lost question",
+        maybeSent: true,
+      },
+    ]);
+  });
+
+  it("says the store could not be read, never that nothing is kept", () => {
+    keep(OPEN_Q, "yes, publish");
+    kept.key = () => {
+      throw new Error("the store is locked");
+    };
+    expect(unsentOn(card())).toBe(null);
   });
 });
 

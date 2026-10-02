@@ -70,12 +70,28 @@ describe("readFieldDraftsUnder", () => {
     store.setItem(fieldDraftKey("s", "card/k1", "q1"), "not the app's own");
     expect(readFieldDraftsUnder(fieldDraftKey("s", "card/k1"))).toEqual([]);
   });
+
+  // An empty list says nothing is kept; a store that throws has not said so.
+  it("says the store could not be read, never that nothing is kept", () => {
+    writeFieldDraft(fieldDraftKey("s", "card/k1", "q1"), "typed and kept");
+    const key = store.key;
+    store.key = () => {
+      throw new Error("the store is locked");
+    };
+    expect(readFieldDraftsUnder(fieldDraftKey("s", "card/k1"))).toBe(null);
+    store.key = key;
+    store.getItem = () => {
+      throw new Error("the store is locked");
+    };
+    expect(readFieldDraftsUnder(fieldDraftKey("s", "card/k1"))).toBe(null);
+  });
 });
 
 describe("a device with no store", () => {
   it("reads nothing, and refuses to pretend a write was kept", () => {
     vi.stubGlobal("localStorage", undefined);
     expect(readFieldDraft("k")).toBe("");
+    expect(readFieldDraftsUnder("k")).toBe(null);
     expect(() => writeFieldDraft("k", "x")).toThrow(/no local storage/);
   });
 });
