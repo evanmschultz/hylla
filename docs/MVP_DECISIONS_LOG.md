@@ -15902,3 +15902,19 @@ outside documentation is context only and is not stored.
 
 Broken if: a second docstring score is stored; documentation is dropped without the report saying
 so; the size is compiled in.
+
+## DL-444 · THE PHONE KEYBOARD NEVER RESIZES THE TERMINAL; THE VIEW FOLLOWS THE CURSOR AND THE PERSON DRAGS (dev-ruled 2026-10-02, chat and board 7745730e)
+
+Closes the point DL-430 left open. The developer leaned to dragging twice and gave the test: "It
+needs to work intuitively for a user and be fast and seamless", lighter in code, no jumpy redraw.
+
+1. Raising or lowering the phone keyboard does not change the terminal's size for any program. A
+   full-screen program keeps its rows; the desktop's view of that terminal is not changed by the
+   phone's keyboard.
+2. With the keyboard up, the phone's view keeps the line being typed above the keyboard, and a
+   one-finger drag moves through what is hidden and then through history.
+3. Page Up and Page Down on the Keys sheet remain as a second way to scroll, never the only way.
+
+Broken if: opening the phone keyboard makes a program redraw at a new size; the desktop view
+shrinks while the phone types; a drag does not reach the hidden rows; scrolling needs the Keys
+sheet.
