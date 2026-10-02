@@ -15779,3 +15779,29 @@ Review first.
 Broken if: an applet that breaks a phone rule syncs to the phone; a phone rule has no test that
 fails without it; a desktop applet reaches the phone by a path the rules do not allow; a document
 tells a developer something an applet cannot do.
+
+## DL-438 · AN ORCHESTRATOR REACHES ITS OWN LEVEL AND BELOW; EVERY AGENT HAS A UUID AND A REUSABLE NAME (dev-ruled 2026-10-02, chat)
+
+Corrects how the 2026-09-28 ruling on board card ba83e12e was restated ("the orchestrator may write
+to any card"). The developer: "it isn't that orchs can read write to any card on the board. Only
+their level and below!!!"
+
+1. An orchestrator reads and writes the cards of its own level and the levels below it, and no
+   others. Levels are constrained the way Tillsyn did it, enforced by lagom.
+2. A project may have several orchestrators. The suggested practice is one per level: one at the
+   main or bare root, then one per git branch, each running in that branch's directory. A user may
+   run several at one level.
+3. An AGENT is one terminal session. A session that runs its harness's own built-in workflows is
+   still ONE agent with one id on the board; how its inner agents are recorded is the user's to
+   declare.
+4. Every agent has its own UUID and a human-readable name the user can set, such as `orch-main-1`.
+   Messages are addressed with `@` and that name.
+5. One name maps to one UUID at a time. A name may be reused later by a new UUID. Every comment,
+   message and card change stores the agent's UUID AND the name it had at that moment, so history
+   and audit stay true after a name is reused.
+6. Projects, levels, board metadata and the board's backend fixes are decided and planned together
+   and built in ONE push and update cycle, so the board is done once and done right.
+
+Broken if: an orchestrator reads or writes a card above its level or in a sibling's; two live
+agents hold one name; a past comment shows a name its author did not have then; an inner workflow
+agent appears on the board as a second agent without the user declaring it.
