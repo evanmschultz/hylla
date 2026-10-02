@@ -159,7 +159,6 @@
     {"name":"digest","version":"0.10.7","license":"MIT OR Apache-2.0","url":"https://github.com/RustCrypto/traits","texts":[{"file":"LICENSE-APACHE","id":"aa6ce0d8c2cd22e8"},{"file":"LICENSE-MIT","id":"e35c7572839b0866"}]},
     {"name":"digest","version":"0.11.3","license":"MIT OR Apache-2.0","url":"https://github.com/RustCrypto/traits","texts":[{"file":"LICENSE-APACHE","id":"aa6ce0d8c2cd22e8"},{"file":"LICENSE-MIT","id":"fb4c1eaae0b59ea9"}]},
     {"name":"dirs","version":"4.0.0","license":"MIT OR Apache-2.0","url":"https://github.com/soc/dirs-rs","texts":[{"file":"LICENSE-APACHE","id":"32ee4dca7f746bf1"},{"file":"LICENSE-MIT","id":"8d2743560a41f86c"}]},
-    {"name":"dirs","version":"6.0.0","license":"MIT OR Apache-2.0","url":"https://github.com/soc/dirs-rs","texts":[{"file":"LICENSE-APACHE","id":"32ee4dca7f746bf1"},{"file":"LICENSE-MIT","id":"8d2743560a41f86c"}]},
     {"name":"dirs","version":"7.0.0","license":"MIT OR Apache-2.0","url":"https://codeberg.org/dirs/dirs-rs","texts":[{"file":"LICENSE-APACHE","id":"32ee4dca7f746bf1"},{"file":"LICENSE-MIT","id":"8d2743560a41f86c"}]},
     {"name":"dirs-sys","version":"0.3.7","license":"MIT OR Apache-2.0","url":"https://github.com/dirs-dev/dirs-sys-rs","texts":[{"file":"LICENSE-APACHE","id":"32ee4dca7f746bf1"},{"file":"LICENSE-MIT","id":"8d2743560a41f86c"}]},
     {"name":"dirs-sys","version":"0.5.0","license":"MIT OR Apache-2.0","url":"https://github.com/dirs-dev/dirs-sys-rs","texts":[{"file":"LICENSE-APACHE","id":"32ee4dca7f746bf1"},{"file":"LICENSE-MIT","id":"8d2743560a41f86c"}]},
