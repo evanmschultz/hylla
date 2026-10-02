@@ -15930,13 +15930,16 @@ and once this is done, we won't need to migrate again."
    index by query); only then does the new build start on the data.
 2. Before that, the same migration is proven on a COPY of his real data, never first on the real
    files.
-3. No migration code for libsql lands on main. The migrator is a one-time tool: it is built, used,
-   and removed, with its tests and fixtures. After it, nothing in the tree names libsql except the
-   decisions log and the guards that prove the engine is stock SQLite.
+3. The migrator that is already built into the storage layer is used as it stands, once: it lands
+   with the swap, carries the developer's data on the first start of the new build, and is removed
+   with its tests and fixtures in the very next lane. Nothing is rebuilt as a separate tool; the
+   developer chose the faster path ("finish and do it built in and then clean up"). After the
+   removal, nothing in the tree names libsql except the decisions log and the guards that prove the
+   engine is stock SQLite.
 4. Before MVP nobody but the developer has data. A schema change ships with a one-time step for his
    data, backed up and verified the same way. Upgrade machinery for other people's older installs
    is not built before MVP; the schema steps that exist are collapsed into one baseline at MVP.
 
 Broken if: the real data is migrated without a copy made first; the result is not compared with
-the copy; migration code for libsql is on main after the swap lands; a pre-MVP lane builds an
-upgrade path for installs that do not exist.
+the copy; migration code for libsql is still on main once the lane after the swap has landed; a
+pre-MVP lane builds an upgrade path for installs that do not exist.
