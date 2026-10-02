@@ -16005,3 +16005,27 @@ stale text frozen.
 
 Broken if: a governing document cites a line range as a pointer; the vision file states something
 a later decision overrode; an intent from the old vision file is dropped without a record.
+
+## DL-450 · NO WORKING AGENT AND NO ORCHESTRATOR GETS SYSTEM-WIDE ACCESS; A SEPARATE, USER-SUPERVISED SYSTEM AGENT HOLDS IT (dev-ruled 2026-10-02, board 7fd03a82)
+
+Answers the question whether Hylla should offer Full Disk Access so macOS stops prompting. The
+developer: "Letting all agents get system access is effing STUPID. even letting orchs get it is
+effing STUPID. It should be a separate process with really hard and strict rules and it needs the
+users permission and oversight!!"
+
+1. Wide system access is never given to the agents that do the work, nor to orchestrators. They
+   stay limited to their directory and to what their level and kind allow, as the user declares.
+2. One separate SYSTEM AGENT may hold wider access. It is its own process, with its own rewritten
+   system prompt and a very small tool set; lagom lets it do little beyond talking to orchestrators.
+3. It acts only with the user's permission: it gets the context for a request from the
+   orchestrator of the asking level through the board, tells the user, and the user says yes or no.
+4. It has its own board and its own database. Every action, conversation and reason is recorded
+   there, searchable by SQL and by embedding, as an audit log.
+5. Users are told what it is for, in plain words.
+
+Open, to be designed with the developer: whether it runs fresh for each request with no memory, or
+as a running process the user can close and restart to wipe; how a standing allowance is expressed;
+and how macOS attributes a permission to it and not to Hylla itself.
+
+Broken if: a working agent or an orchestrator can read outside what it was declared; the system
+agent acts without the user's yes; an action of the system agent leaves no record.
