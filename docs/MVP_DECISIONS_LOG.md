@@ -16145,3 +16145,17 @@ leave the newest output behind the keyboard.
 Broken if: raising the keyboard hides the lines that were at the bottom; the view jumps to the
 cursor; a program redraws at a new size.
 
+## DL-459 · THE FILE EXPLORER AND THE EDITOR FOLLOW FOLDER TRUST TOO: THE VS CODE MODEL (dev-ruled 2026-10-02, board 5fbefb65)
+
+Closes the point DL-428 left open. The developer: "if trust the dir for a repo, all things in it
+are trusted and openable without a prompt right? it can only go file by file if you go to a folder
+outside of that trusted enclosing folder right? ... we want the vs code model!"
+
+1. Hylla's own file explorer and editor use the same folder trust as everything else. Inside a
+   trusted folder every file opens with no prompt.
+2. A prompt appears only for a file outside every trusted folder.
+3. One rule on every surface: card files, the explorer, the editor, ingest.
+
+Broken if: a file inside a trusted folder raises a trust prompt anywhere; the explorer or the
+editor keeps its own separate trust rule.
+
