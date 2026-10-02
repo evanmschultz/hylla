@@ -15884,3 +15884,21 @@ Follows DL-417 (MVP is Claude Code only). The developer chose HIDE.
    what replaces it. Nothing claims either works.
 
 Broken if: a fresh install offers Codex or omp; a document or screen says either is supported.
+
+## DL-443 · ONE DOCSTRING SCORE; OVERSIZED OUTSIDE DOCUMENTATION IS TRIMMED TO A DECLARED SIZE AND REPORTED (dev-ruled 2026-10-02, board cfc1b59d)
+
+Settles two points DL-421 and DL-423 left open.
+
+1. A code unit's docstring gets ONE score: accuracy, a number from 0 to 1. Completeness is not
+   scored.
+2. When the outside documentation a unit's summary would receive is larger than a size the user
+   declares (per ingest, with a default the user can edit), Hylla trims it in a declared order and
+   says what it dropped in the report. Nothing is trimmed in silence.
+
+Under discussion, not ruled: letting a cheap fast model summarise oversized documentation first,
+and keeping summaries of dependency documentation, for only what the artifact uses, tied to the
+dependency's version so the work is not repeated. The second would change DL-423, which says
+outside documentation is context only and is not stored.
+
+Broken if: a second docstring score is stored; documentation is dropped without the report saying
+so; the size is compiled in.
