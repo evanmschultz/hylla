@@ -270,7 +270,7 @@ setting belongs to the shell that owns the pipeline, and there the outer shell o
 
 **A reported SKIP is not a false pass — but it is not a pass either; name every skipped tier.** Then:
 affected non-Rust gates; orchestrator commits and runs `graphify update .` after every commit;
-refreshes `docs/HANDOFF.md`; then pushes (standing-authorized, §6; `--no-verify` until MVP, DL-436)
+brings the board up to date; then pushes (standing-authorized, §6; `--no-verify` until MVP, DL-436)
 and pins CI to the exact SHA. The
 ORCHESTRATOR may `git add -N` untracked files before diff review — **subagents never stage** (§6).
 

@@ -36,9 +36,9 @@ Rule Zero supplements any rule that half-covers it and wins any conflict. Full t
 - `docs/PLATFORM_VISION.md:200-204` is PROTECTED — do not edit. `AGENTS.md` is deleted — never
   recreate it. `CLAUDE.md` (bare root and `main/`) only points here. `docs/archive/` is historical,
   never current state (DL-203).
-- Read first: `docs/HANDOFF.md` (the only handoff file: pointers and open questions) → the queue it
-  names (`docs/evidence/QUEUE_2026-09-23.md`) · `docs/MVP_EXECUTION_PLAN.md` ·
-  `docs/PLATFORM_VISION.md` · `docs/DEFERRED.md`.
+- Read first: the board (the order of work, what is running, what waits on the developer) ·
+  `docs/MVP_EXECUTION_PLAN.md` · `docs/PLATFORM_VISION.md` · `docs/DEFERRED.md`. There is no
+  handoff file (DL-447).
 - **DEPENDENCY STATE IS THE MANIFESTS AND NOTHING ELSE**: `Cargo.toml` + `Cargo.lock`;
   `app/package.json` + `app/pnpm-workspace.yaml` + `app/pnpm-lock.yaml`. A held-back FE pin belongs
   in a pnpm catalog in that workspace file, beside its `WHY` (DL-323 item 1); whether the catalog
@@ -54,9 +54,9 @@ harness and keys; Hylla builds NO LLM infrastructure.
 
 **THIS SECTION IS NORMATIVE — WHAT HYLLA MUST BE, NOT A STATUS REPORT.** Non-conformance is a
 defect to fix, never a repeal. **NEVER cite it as evidence something SHIPPED.** One fact, one file
-(DL-203): intent = decisions log · state = HANDOFF · detail = `SPEC.md` · process = this file
-(cascade retired, DL-355). What HANDOFF holds is in its own header; whether state moves off it is a
-RULING OWED. Where a line and its DL disagree, the DL wins.
+(DL-203): intent = decisions log · state = git, the code graph and the board, never a prose file
+(DL-447) · detail = `SPEC.md` · process = this file (cascade retired, DL-355). Where a line and its
+DL disagree, the DL wins.
 **Full text of every bullet: `docs/constitution/architecture.md` — read the bullet before touching
 its subsystem.**
 
@@ -441,7 +441,7 @@ Read `docs/constitution/fe.md` before any FE, graph-view or Playwright work.
 ## 10. Architecture map (per-crate; invariants inline)
 
 Each crate's role and binding invariants: `docs/constitution/crates.md` — read a crate's row before
-changing it. It holds no state; state lives in graphify, git, the board and `docs/HANDOFF.md`.
+changing it. It holds no state; state lives in graphify, git and the board.
 `cargo xtask doc-counts` checks its table against the workspace.
 
 ## 11. Known gotchas
@@ -488,6 +488,7 @@ Full text: `docs/constitution/process.md` §12.
 
 ## 13. Recovery after session restart
 
-1. `git status`, `git log --oneline -20`. 2. `git worktree list`. 3. Re-read HYLLA.md,
-`docs/HANDOFF.md` and what it points at, and `docs/DEFERRED.md`; dependency state from `Cargo.lock`.
+1. `git status`, `git log --oneline -20`. 2. `git worktree list`. 3. Re-read HYLLA.md, the
+board (running and waiting columns, newest order card) and `docs/DEFERRED.md`; dependency state from
+`Cargo.lock`.
 4. Refresh graphify; run the quiet-tree gate before pushing.

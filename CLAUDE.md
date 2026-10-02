@@ -10,7 +10,8 @@
 > repository adds is in `HYLLA.md` §4 — model and effort per agent, the verify stage, and who rules a
 > fork. Cascade is retired (DL-355): its personas and skill are gone.
 >
-> **THE ORDER OF WORK is `docs/evidence/QUEUE_2026-09-23.md`.**
+> **THE ORDER OF WORK is the board**: the newest order card, the running column, and what waits on
+> the developer. No prose file holds it (DL-447).
 
 @HYLLA.md
 

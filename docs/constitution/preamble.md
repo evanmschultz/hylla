@@ -48,9 +48,8 @@
 > `AGENTS.md` was DELETED 2026-08-04 (developer decision); do not recreate it. `CLAUDE.md` in
 > both bare root and `main/` = POINTER to this file, carries no independent rules. Any other
 > document contradicting this one on EXECUTION loses.
-> Read-first set: `docs/HANDOFF.md` FIRST — the ONLY handoff file. It holds pointers and the
-> developer's open questions, nothing derivable; the order of work is
-> `docs/evidence/QUEUE_2026-09-23.md`, which it names ·
+> Read-first set: the BOARD first — it holds the order of work, what is running and the developer's
+> open questions. There is no handoff file (DL-447) ·
 > `docs/MVP_EXECUTION_PLAN.md` (unit specs/tracks) ·
 > `docs/PLATFORM_VISION.md` (ratified rulings) · `docs/DEFERRED.md` (everything postponed +
 > why).
@@ -117,6 +116,6 @@ not a method this file restates** (DL-355, DL-368). What belongs here is only wh
 ## 13. Recovery after session restart
 
 1. `git status` + `git log --oneline -20`. 2. `git worktree list` — the open lanes.
-3. Re-read HYLLA.md + `docs/HANDOFF.md` and the files it points at (the queue, the lane state, the
-owed map, the open questions) + `docs/DEFERRED.md`. For dependency state read `Cargo.lock`, never a doc.
+3. Re-read HYLLA.md + the board (running and waiting columns, the newest order card) +
+`docs/DEFERRED.md`. For dependency state read `Cargo.lock`, never a doc.
 4. Refresh Graphify, then run the appropriate quiet-tree gate before pushing.

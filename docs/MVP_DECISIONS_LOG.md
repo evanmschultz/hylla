@@ -15957,3 +15957,18 @@ DL-111 kept as regression tripwires.
 
 Broken if: a document presents a JS size goal as a rule; a gate or script measures the bundle
 against a limit.
+
+## DL-447 · THE HANDOFF FILE IS RETIRED; STATE LIVES IN GIT, THE CODE GRAPH AND THE BOARD (dev-ruled 2026-10-02, chat)
+
+Supersedes the "current state = `docs/HANDOFF.md`" clause of DL-203. The developer: "We were
+supposed to have the handoff file removed and deprecated, kept for Git, but never any Git going
+forward."
+
+1. `docs/HANDOFF.md` is deleted. It stays in git history and is never recreated.
+2. No prose file holds state. What landed is git; what exists and what calls what is the code
+   graph and the bytes; what is running, owed, or waiting on the developer is the board.
+3. The order of work is the board, not a queue file.
+4. The open questions the file held were moved to the board before it was deleted.
+
+Broken if: a handoff, queue or status file is created; a governing document tells a reader to get
+state from a prose file.
