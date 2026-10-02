@@ -31,11 +31,12 @@ Rule Zero supplements any rule that half-covers it and wins any conflict. Full t
 - **Records govern INTENT; this file governs EXECUTION.** Records in order: `docs/MVP_DECISIONS_LOG.md`
   (resolve by DL NUMBER, most recent wins), then `docs/PLATFORM_VISION.md`. **A clause in a record and
   absent here is a DEFECT HERE, never a repeal**; reversal needs a new dated ruling naming what it
-  supersedes. A §1 edit summarizing a ruling cites the record's `file:line` and is diffed clause by
-  clause. Locate the persistence, omp and fusion rulings by text; line numbers drift.
-- `docs/PLATFORM_VISION.md:200-204` is PROTECTED — do not edit. `AGENTS.md` is deleted — never
-  recreate it. `CLAUDE.md` (bare root and `main/`) only points here. `docs/archive/` is historical,
-  never current state (DL-203).
+  supersedes. A §1 edit summarizing a ruling cites the record by DL number or heading and is diffed
+  clause by clause. **A document points at another by HEADING or a searchable phrase, never by line
+  range**; locate a ruling by its text.
+- `docs/PLATFORM_VISION.md` is NOT protected: it is a summary, and the decisions log wins (DL-449).
+  `AGENTS.md` is deleted — never recreate it. `CLAUDE.md` (bare root and `main/`) only points here.
+  `docs/archive/` is historical, never current state (DL-203).
 - Read first: the board (the order of work, what is running, what waits on the developer) ·
   `docs/MVP_EXECUTION_PLAN.md` · `docs/PLATFORM_VISION.md` · `docs/DEFERRED.md`. There is no
   handoff file (DL-447).
