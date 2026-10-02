@@ -355,6 +355,7 @@ describe("ios-build-sim-signed.sh with the team read from the keychain", () => {
   const tauriRecords = `#!/bin/sh
 printf '%s' "$*" > "$SEEN/args"
 printf '%s' "$APPLE_DEVELOPMENT_TEAM" > "$SEEN/team"
+printf '%s' "\${CARGO_PROFILE_RELEASE_DEBUG-unset}" > "$SEEN/release-debug"
 mkdir -p "src-tauri/gen/apple/build/arm64-sim/Hylla Dev.app"
 ${tauriWritesTheId.replace("#!/bin/sh\n", "")}`;
 
@@ -372,25 +373,31 @@ ${tauriWritesTheId.replace("#!/bin/sh\n", "")}`;
     roots.push(stub.dir);
     const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${stub.bin}:${process.env.PATH}`, SEEN: seen };
     delete env.APPLE_DEVELOPMENT_TEAM;
+    delete env.CARGO_PROFILE_RELEASE_DEBUG;
     const run = spawnSync("bash", [join(root, "mobile/scripts/ios-build-sim-signed.sh"), ...args], {
       encoding: "utf8",
       env,
     });
     const read = (name: string) => (existsSync(join(seen, name)) ? readFileSync(join(seen, name), "utf8") : null);
-    return { root, run, team: read("team"), args: read("args") };
+    return { root, run, team: read("team"), args: read("args"), releaseDebug: read("release-debug") };
   }
 
   it("hands a simulator build the keychain's team, and prints it nowhere", () => {
-    const { run, team } = runDerived("Hylla Dev");
+    const { run, team, releaseDebug } = runDerived("Hylla Dev");
     expect(team).toBe(KEYCHAIN_TEAM);
     expect(run.stdout + run.stderr).not.toContain(KEYCHAIN_TEAM);
+    // A simulator build is a debug build already, so it needs no profile override.
+    expect(releaseDebug).toBe("unset");
   });
 
   it("runs a device build signed, with the caller's args and no simulator target", () => {
-    const { run, team, args, root } = runDerived("--device", "--config", "src-tauri/tauri.dev.conf.json");
+    const { run, team, args, root, releaseDebug } = runDerived("--device", "--config", "src-tauri/tauri.dev.conf.json");
     expect(run.stderr).not.toContain("not starting");
     expect(run.status).toBe(0);
     expect(team).toBe(KEYCHAIN_TEAM);
+    // Without debug info in the release profile the Swift runtime's C exports
+    // stay local on Xcode 27 and the device build fails at link.
+    expect(releaseDebug).toBe("line-tables-only");
     expect(args).toBe("ios build --config src-tauri/tauri.dev.conf.json");
     expect(run.stdout).not.toContain("clearing");
     expect(run.stdout + run.stderr).not.toContain(KEYCHAIN_TEAM);
