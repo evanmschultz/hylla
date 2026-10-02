@@ -16091,3 +16091,21 @@ Not ruled: the desktop sidebar, which keeps its tree.
 
 Broken if: tapping a folder on the phone grows a nested list in place; there is no way back to the
 parent folder.
+
+## DL-455 · NO AGENT WORKS AROUND TOOLING; TOOLING THAT BLOCKS HONEST WORK IS FIXED (dev-ruled 2026-10-02, chat)
+
+The developer: "Agents should NEVER use hacks to get around stuff. If our tooling is bad we fix
+it. We need to make sure that is a standing rule."
+
+1. An agent, the orchestrator included, never gets around a hook, a guard or a missing tool by
+   re-expressing the same action another way: a script written only to carry a command a hook
+   refused, a different spelling of it, another tool that reaches the same effect.
+2. A refusal of honest work is a DEFECT IN THE TOOLING. The agent reports the exact command and the
+   exact refusal, and the tooling is fixed, with a test that holds the honest case open and the
+   dishonest case closed.
+3. A refusal that is right stays right: the agent changes what it does, not how it spells it.
+4. Running workflows are not stopped for this. Every workflow launched after this ruling carries it.
+
+Broken if: an agent report lists a refusal followed by the same action done another way; a
+refusal of honest work is recorded and no fix is owed anywhere; a guard is loosened without a test
+that the thing it exists to stop is still stopped.
