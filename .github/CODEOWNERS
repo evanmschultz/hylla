@@ -1,0 +1,24 @@
+# Who must approve a change before it can merge.
+#
+# The main-branch ruleset requires a code owner's review, so nothing below
+# merges without the named owner's approval. The last matching line wins.
+
+# Everything has one owner: the sole maintainer.
+*                           @evanmschultz
+
+# DEPENDENCIES AND THE CHECKS THAT GUARD THEM. Listed by name so the rule
+# survives a later, narrower owner line for some other part of the tree.
+# A contributor does not change these; they open a dependency request issue
+# (CONTRIBUTING.md, "Dependencies are the maintainer's").
+Cargo.toml                  @evanmschultz
+Cargo.lock                  @evanmschultz
+**/Cargo.toml               @evanmschultz
+**/Cargo.lock               @evanmschultz
+**/package.json             @evanmschultz
+**/pnpm-lock.yaml           @evanmschultz
+**/pnpm-workspace.yaml      @evanmschultz
+rust-toolchain.toml         @evanmschultz
+deny.toml                   @evanmschultz
+osv-scanner.toml            @evanmschultz
+/.github/                   @evanmschultz
+/xtask/                     @evanmschultz

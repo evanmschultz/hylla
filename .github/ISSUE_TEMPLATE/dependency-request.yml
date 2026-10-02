@@ -1,0 +1,44 @@
+name: Dependency request
+description: Ask the maintainer to add, update, downgrade or remove a dependency.
+title: "deps: "
+labels: ["dependency-request"]
+body:
+    - type: markdown
+      attributes:
+          value: |
+              Only the maintainer changes dependencies. Do not open a pull request that edits a
+              manifest or a lockfile: ask here first. A pull request that does it anyway fails
+              the `dependency-guard` check.
+    - type: dropdown
+      id: kind
+      attributes:
+          label: What are you asking for?
+          options:
+              - Add a new dependency
+              - Update an existing one
+              - Downgrade an existing one
+              - Remove one
+      validations:
+          required: true
+    - type: input
+      id: name
+      attributes:
+          label: Package and exact version
+          description: The registry, the name, and the exact version you want.
+          placeholder: "crates.io: serde 1.0.228"
+      validations:
+          required: true
+    - type: textarea
+      id: why
+      attributes:
+          label: Why
+          description: What it makes possible, and what you tried without it.
+      validations:
+          required: true
+    - type: textarea
+      id: checks
+      attributes:
+          label: What you checked
+          description: Release date, licence, known advisories, whether it was yanked, and what it pulls in.
+      validations:
+          required: true
