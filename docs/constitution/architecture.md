@@ -14,10 +14,9 @@ MVP supports Claude Code only (DL-417, below).
 > Where the implementation does not yet conform, that is a defect to fix, never a repeal.
 > **NEVER cite this section as evidence that something is SHIPPED.**
 > Per DL-203, a fact lives in exactly ONE file: ratified intent = `docs/MVP_DECISIONS_LOG.md`
-> (resolve by DL NUMBER) · current state = `docs/HANDOFF.md` · normative detail = `SPEC.md` ·
-> process = THIS FILE (cascade is RETIRED and its docs deleted, DL-355).
-> What `docs/HANDOFF.md` holds is in its own header. **Whether state moves off it is a RULING
-> OWED.** Never read conformance from this file: derive it from the code.
+> (resolve by DL NUMBER) · current state = git, the code graph and the board, never a prose file
+> (DL-447) · normative detail = `SPEC.md` · process = THIS FILE (cascade is RETIRED and its docs
+> deleted, DL-355). Never read conformance from this file: derive it from the code.
 > This section STOPS SUMMARIZING RULINGS: it states the
 > invariant and cites the DL. When a summary here and its DL entry disagree, **the DL entry wins
 > and this file is the defect.**
