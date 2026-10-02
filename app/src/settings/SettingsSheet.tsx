@@ -18,7 +18,9 @@ export function SettingsSheet(): JSX.Element {
       <SheetContent
         side="bottom"
         aria-describedby={undefined}
-        className="h-dvh gap-0 p-0 pt-[var(--safe-top)] data-[side=bottom]:h-dvh data-[side=bottom]:border-t-0 [&>[data-slot=sheet-close]]:top-[calc(var(--safe-top)+0.5rem)] [&>[data-slot=sheet-close]]:right-3"
+        // The whole screen, not a sheet rising part way: square to the
+        // screen's own corners, and its page pads itself.
+        className="h-dvh gap-0 data-[side=bottom]:h-dvh data-[side=bottom]:rounded-none data-[side=bottom]:border-t-0 data-[side=bottom]:p-0 data-[side=bottom]:pt-[var(--safe-top)] [&>[data-slot=sheet-close]]:top-[calc(var(--safe-top)+0.5rem)] [&>[data-slot=sheet-close]]:right-3"
       >
         <SheetTitle className="sr-only">Settings</SheetTitle>
         <Suspense

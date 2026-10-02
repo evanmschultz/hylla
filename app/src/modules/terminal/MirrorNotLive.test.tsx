@@ -113,7 +113,7 @@ describe("a mirrored terminal whose stream is away", () => {
     const off = onRedialRequest(asked);
     const reconnect = screen.getByRole("button", { name: "Reconnect" });
     // 44 pt: the smallest target a finger hits reliably.
-    expect(reconnect.className).toMatch(/\bh-11\b/);
+    expect(reconnect.getAttribute("data-size")).toBe("touch");
     fireEvent.click(reconnect);
     off();
     expect(asked).toHaveBeenCalledTimes(1);

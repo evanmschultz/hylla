@@ -2,6 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { BACKEND_URL } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
+import { expectInsideScroller } from "./steady";
 
 /**
  * Files a board card links to, opened from its panel against the LIVE
@@ -98,6 +99,74 @@ async function openPanel(page: Page, card: FreeCard) {
   const detail = page.getByTestId("kanban-card-detail");
   await expect(detail).toBeVisible();
   return { button, detail };
+}
+
+type PinWindow = Window & {
+  __pin?: { seen: boolean[]; stop: () => boolean[] };
+};
+
+/** Frames with no further change before the held facts count as at rest. */
+const PIN_REST_FRAMES = 12;
+
+/**
+ * Every state the held facts' `data-pinned` passed through while `action` ran
+ * and until the pin and the room it is decided from both rested. At one
+ * width, one change is a decision; more is a pin that flips back and forth
+ * and ends where the last event happened to leave it.
+ */
+async function pinChanges(
+  page: Page,
+  action: () => Promise<void>,
+): Promise<boolean[]> {
+  await page.evaluate(() => {
+    const el = document.querySelector('[data-testid="file-trust-pinned"]');
+    if (el === null) throw new Error("the held facts are not on the page");
+    const seen: boolean[] = [];
+    // Per record, not per callback: two flips inside one task arrive together.
+    const observer = new MutationObserver((records) => {
+      for (const r of records) seen.push(r.oldValue === null);
+    });
+    observer.observe(el, {
+      attributeFilter: ["data-pinned"],
+      attributeOldValue: true,
+    });
+    (window as PinWindow).__pin = {
+      seen,
+      stop: () => {
+        observer.disconnect();
+        return seen;
+      },
+    };
+  });
+  await action();
+  return page.evaluate(
+    (rest) =>
+      new Promise<boolean[]>((resolve, reject) => {
+        const pin = (window as PinWindow).__pin;
+        if (pin === undefined) {
+          reject(new Error("the pin was not being watched"));
+          return;
+        }
+        // The room is part of rest: a resized window reflows over several
+        // frames, and the pin rightly follows the room on each of them.
+        const state = () =>
+          `${pin.seen.length} ${document.querySelector('[data-testid="file-trust-prompt"]')?.clientHeight}`;
+        let last = state();
+        let quiet = 0;
+        const tick = () => {
+          const now = state();
+          if (now === last) quiet += 1;
+          else {
+            last = now;
+            quiet = 0;
+          }
+          if (quiet >= rest) resolve(pin.stop());
+          else requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      }),
+    PIN_REST_FRAMES,
+  );
 }
 
 test.describe("board card linked files (live devserver)", () => {
@@ -465,6 +534,88 @@ test.describe("board card linked files (live devserver)", () => {
     await page.screenshot({
       path: testInfo.outputPath(`trust-prompt-why-150-${project}.png`),
     });
+    // An iPhone 17 Pro at 150%: the reasons outgrow the room and scroll.
+    // Which file, and where it is, stay in view however far: read to the
+    // end, the answer is still about a named file.
+    // Watched to rest, here and below: a new size is laid out over the frames
+    // after the call that asks for it returns. From a wider window the facts
+    // are held already, the room dips on the way, and they are rightly let go
+    // for those frames: a check made then reads a screen nobody is left with.
+    await pinChanges(page, () =>
+      page.setViewportSize({ width: 268, height: 583 }),
+    );
+    const held = prompt.getByTestId("file-trust-pinned");
+    await expect(held).toHaveAttribute("data-pinned", "");
+    const scrolled = await prompt.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      return el.scrollTop;
+    });
+    // It scrolled, so the facts were held, not merely never moved.
+    expect(scrolled).toBeGreaterThan(40);
+    await expectInsideScroller(page, "file-trust-pinned", "file-trust-prompt");
+    await expect(held.getByText(file, { exact: true })).toBeInViewport({
+      ratio: 1,
+    });
+    await expect(prompt.getByTestId("file-trust-path")).toBeInViewport({
+      ratio: 1,
+    });
+    await fits();
+    await page.screenshot({
+      path: testInfo.outputPath(`trust-prompt-why-scrolled-150-${project}.png`),
+    });
+    // Where the room under the facts is within their own padding of what a
+    // reason needs, holding them must not change the answer: a decision that
+    // turns on its own result flips with every resize and rests by luck.
+    // `spare` is that room, counted without the facts' padding.
+    const room = () =>
+      prompt.evaluate((el) => {
+        const pinned = el.querySelector<HTMLElement>(
+          '[data-testid="file-trust-pinned"]',
+        );
+        const heading = el.querySelector<HTMLElement>("summary");
+        const line = el.querySelector<HTMLElement>("li");
+        if (pinned === null || heading === null || line === null)
+          throw new Error("the prompt is missing a part");
+        const pad = Number.parseFloat(getComputedStyle(pinned).paddingBottom);
+        const needs =
+          heading.offsetHeight +
+          Number.parseFloat(getComputedStyle(line).lineHeight);
+        return {
+          scroller: el.clientHeight,
+          pad,
+          spare: el.clientHeight - (pinned.offsetHeight - pad) - needs,
+        };
+      });
+    const tall = await room();
+    expect(tall.pad).toBeGreaterThan(0);
+    await pinChanges(page, () =>
+      page.setViewportSize({ width: 268, height: 543 }),
+    );
+    // How much of each px of screen the part that scrolls gets.
+    const share = (tall.scroller - (await room()).scroller) / 40;
+    expect(share).toBeGreaterThan(0.5);
+    for (const part of [0.25, 0.5, 0.75]) {
+      const height = 583 - Math.round((tall.spare - tall.pad * part) / share);
+      const seen = await pinChanges(page, () =>
+        page.setViewportSize({ width: 268, height }),
+      );
+      // The height really is on the edge, so a steady pin here means something.
+      const { spare } = await room();
+      expect(spare).toBeGreaterThanOrEqual(0);
+      expect(spare).toBeLessThan(tall.pad);
+      expect(
+        seen.length,
+        `at ${height}px the pin went ${JSON.stringify(seen)}`,
+      ).toBeLessThanOrEqual(1);
+    }
+    // On a screen too short to show a reason under the held facts, they are
+    // not held: the reasons would otherwise never be readable at all.
+    await page.setViewportSize({ width: 250, height: 445 });
+    await expect(held).not.toHaveAttribute("data-pinned");
+    await prompt.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await page.setViewportSize(zoomed);
     await page.setViewportSize(full);
     const contribute = why.getByTestId("file-trust-contribute");
     await contribute.scrollIntoViewIfNeeded();

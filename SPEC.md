@@ -1,6 +1,6 @@
 # SPEC.md — normative detail
 
-Normative detail for Hylla. Ratified intent = `docs/MVP_DECISIONS_LOG.md` (resolve by DL number) · current state = `docs/HANDOFF.md` · execution/dispatch/model policy = `HYLLA.md` · postponed = `docs/DEFERRED.md` · dependency pins = `Cargo.toml` + `Cargo.lock`, never a doc.
+Normative detail for Hylla. Ratified intent = `docs/MVP_DECISIONS_LOG.md` (resolve by DL number) · current state = git, the code graph and the board · execution/dispatch/model policy = `HYLLA.md` · postponed = `docs/DEFERRED.md` · dependency pins = `Cargo.toml` + `Cargo.lock`, never a doc.
 
 **What lives here, and nothing else (DL-220).** (1) `INV-nnn` — invariants that span crates: properties no single file states, that break silently. Each carries a statement, a `F:` falsifier, and a named `G:` gate; `GATE-OWED` names a gate that must be built: its NAME plus the PROPERTY it must catch, one line and nothing more — the assertion, its fixtures, and its failure mode are designed when the gate is BUILT, against real code (DL-226). (2) `DES-nnn` — design for what is not yet built, deleted when it ships. (3) Research-backed decisions where reading the code would mislead. If a reader could learn it from the code, it does not belong here; a section describing shipped behaviour is a defect. Ids are stable and never renumber — cite `INV-nnn`/`DES-nnn`, never a section number. SPEC is the product contract only: it prescribes no model, dispatch, or QA process.
 

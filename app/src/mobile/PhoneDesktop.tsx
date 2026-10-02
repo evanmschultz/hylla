@@ -374,15 +374,16 @@ export function PhoneDesktop({
   }, [desktop.host, desktop.fingerprint, generation, paused, noteFault]);
 
   // A terminal that says it is not live offers Reconnect: a person's word, as
-  // the band's own button is. Never while paused or locked: neither is a state
-  // a dial gets out of.
+  // the band's own button is. Never while locked: a dial does not get a phone
+  // out of its lock, and asking would put "Locked" over what the screen says.
+  // A link the user holds needs no check here: the dial above holds it.
   React.useEffect(
     () =>
       onRedialRequest(() => {
-        if (paused || lockedRef.current) return;
+        if (lockedRef.current) return;
         dialNow();
       }),
-    [paused, dialNow],
+    [dialNow],
   );
 
   // The unlock itself is the user's act: a link the lock held back, or one the
@@ -612,12 +613,7 @@ export function PhoneDesktop({
               <p key={line}>{line}</p>
             ))}
           </div>
-          {/* 44 pt: the smallest target a finger hits reliably. */}
-          <Button
-            variant="outline"
-            className="h-11 min-w-11"
-            onClick={clearLinkNotices}
-          >
+          <Button variant="outline" size="touch" onClick={clearLinkNotices}>
             Dismiss
           </Button>
         </div>

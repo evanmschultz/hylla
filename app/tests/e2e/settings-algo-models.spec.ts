@@ -1,6 +1,7 @@
 import type { AlgoModelSetting, ModelSettingWire } from "@/lib/hylla";
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
+import { pickOption } from "./select-option";
 
 /**
  * EB-B1c2 — the algo-models panel must CARRY a declared setting through an
@@ -323,6 +324,56 @@ async function retype(page: Page, label: string, raw: string): Promise<void> {
   await field.pressSequentially(raw);
 }
 
+/** How long a list's scroll goes unanswered when no press comes first. */
+const LATE_MS = 300;
+
+/** Long enough for the list to finish moving between the press and the release. */
+const HELD_MS = 250;
+
+/**
+ * Keeps every scroll of an open list from the page until the next press, or
+ * until `lateMs` has passed. The list has scrolled but has not yet grown or
+ * dropped its scroll button, which is the state a pick must wait out.
+ */
+async function answerListScrollsLate(
+  page: Page,
+  lateMs: number,
+): Promise<void> {
+  await page.evaluate((late) => {
+    const replays = new WeakSet<Event>();
+    const held: Array<() => void> = [];
+    window.addEventListener(
+      "scroll",
+      (event) => {
+        const list = event.target;
+        if (replays.has(event) || !(list instanceof Element)) return;
+        if (!list.matches("[data-radix-select-viewport]")) return;
+        event.stopImmediatePropagation();
+        let answered = false;
+        const answer = () => {
+          if (answered) return;
+          answered = true;
+          const replay = new Event("scroll");
+          replays.add(replay);
+          list.dispatchEvent(replay);
+        };
+        held.push(answer);
+        setTimeout(answer, late);
+      },
+      true,
+    );
+    // After the press itself has been handled, so the move lands under a
+    // button that is already down.
+    window.addEventListener(
+      "pointerdown",
+      () => {
+        for (const answer of held.splice(0)) setTimeout(answer, 0);
+      },
+      true,
+    );
+  }, lateMs);
+}
+
 test.describe("algo model settings carry every field the mirror declares (live devserver)", () => {
   test.beforeEach(async ({ page }) => {
     await installTauriBridge(page);
@@ -382,7 +433,7 @@ test.describe("algo model settings carry every field the mirror declares (live d
       await expect(page.getByTestId("algo-form")).toBeVisible();
 
       await page.getByLabel("Reasoning effort", { exact: true }).click();
-      await page.getByRole("option", { name: effort, exact: true }).click();
+      await pickOption(page, effort);
       await page.getByTestId("algo-save").click();
       await expect(page.getByTestId("algo-form")).toHaveCount(0);
 
@@ -393,6 +444,40 @@ test.describe("algo model settings carry every field the mirror declares (live d
       expect(errors, errors.join("\n")).toHaveLength(0);
     });
   }
+
+  // The worst order a real page can produce, made to happen every time: the
+  // list answers its scroll only once the button is down, so a pick that
+  // presses before the list is at rest loses the option under the pointer.
+  test("the last effort is picked from a list that answers its scroll late", async ({
+    page,
+  }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const algoId = freshAlgoId(testInfo);
+    await seed(page, algoId, { model: DECLARED.model });
+
+    await openModels(page);
+    await page.getByTestId(`algo-edit-${algoId}`).click();
+    await expect(page.getByTestId("algo-form")).toBeVisible();
+
+    // A short window with the field on its bottom edge: the list cannot fit,
+    // so it opens with a scroll button whatever else the page holds.
+    const control = page.getByLabel("Reasoning effort", { exact: true });
+    await page.setViewportSize({
+      width: page.viewportSize()?.width ?? 768,
+      height: 400,
+    });
+    await control.evaluate((el) => el.scrollIntoView({ block: "end" }));
+    await control.click();
+    await expect(
+      page.locator('[data-slot="select-scroll-down-button"]'),
+      "the list must be too tall for the window, or nothing moves under the press",
+    ).toBeVisible();
+
+    await answerListScrollsLate(page, LATE_MS);
+    await pickOption(page, "max", HELD_MS);
+    await expect(control).toHaveText("max");
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
 
   test("the effort field says where it applies, and a screen reader hears it", async ({
     page,

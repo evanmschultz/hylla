@@ -15,7 +15,7 @@
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
+import { Button, focusWithRing } from "@/components/ui/button";
 import {
   DialogDescription,
   DialogFooter,
@@ -27,7 +27,15 @@ import { REPO_ADDRESS } from "@/lib/repository";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, type ReactNode, useEffect, useRef } from "react";
+import {
+  type ReactElement,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 /** How Hylla would show the file, which decides what the explanation says. */
 export type FileViewerKind = "pdf" | "image" | "text";
@@ -87,47 +95,95 @@ export function FileTrustFacts({
   trust,
   kind,
   sizeLabel,
+  pinned = false,
 }: {
   trust: AttachmentTrust;
   kind: FileViewerKind;
   sizeLabel: string;
+  /** Hold which file, and where it is, in view while the rest scrolls. */
+  pinned?: boolean;
 }): ReactElement {
   return (
-    <dl data-testid="file-trust-facts" className="flex flex-col gap-2">
-      <Fact label="File">{trust.file_name}</Fact>
-      <Fact label="Where it is">
-        <code
-          data-testid="file-trust-path"
-          className="block rounded-md bg-muted px-2 py-1 font-mono text-xs break-all"
-        >
-          {trust.path}
-        </code>
-      </Fact>
-      <Fact label="Size and type">
-        {`${sizeLabel} · ${TYPE_WORD[kind]} (${trust.media_type})`}
-      </Fact>
-      <Fact label="Attached by">{trust.attached_by}</Fact>
-      <Fact label="Attached to">{attachedTo(trust)}</Fact>
-    </dl>
+    // No box of its own: a pinned child stays only while its parent's box is
+    // in view, so the pinned facts must be children of the part that scrolls.
+    <div data-testid="file-trust-facts" className="contents">
+      {/* Which file, and where it is, are what the answer is about: with the
+          reasons open they stay in view while the reasons scroll under them.
+          The padding keeps what scrolls under them off their last line. It is
+          there held or not, and the list below gives it back: whether to hold
+          them is decided from their height, so holding must not change it. */}
+      <dl
+        data-testid="file-trust-pinned"
+        data-pinned={pinned ? "" : undefined}
+        className="flex flex-col gap-2 bg-popover pb-2 data-[pinned]:sticky data-[pinned]:top-0 data-[pinned]:z-10"
+      >
+        <Fact label="File">{trust.file_name}</Fact>
+        <Fact label="Where it is">
+          <code
+            data-testid="file-trust-path"
+            className="block rounded-md bg-muted px-2 py-1 font-mono text-xs break-all"
+          >
+            {trust.path}
+          </code>
+        </Fact>
+      </dl>
+      <dl className="-mt-2 flex flex-col gap-2">
+        <Fact label="Size and type">
+          {`${sizeLabel} · ${TYPE_WORD[kind]} (${trust.media_type})`}
+        </Fact>
+        <Fact label="Attached by">{trust.attached_by}</Fact>
+        <Fact label="Attached to">{attachedTo(trust)}</Fact>
+      </dl>
+    </div>
   );
+}
+
+/** How the open reasons sit with the facts above them. */
+type WhyPlace = "closed" | "under-facts" | "alone";
+
+/**
+ * Where open reasons go. Under the facts, held in view, where the part that
+ * scrolls still shows the reasons' heading and a line of them beneath the
+ * facts; the rest scroll through that. On a screen too short even for that,
+ * the facts held in view would leave no reason readable at all, so there the
+ * reasons take the room alone.
+ */
+export function whyPlace(scroller: HTMLElement): WhyPlace {
+  const why = scroller.querySelector<HTMLDetailsElement>(
+    '[data-testid="file-trust-why"]',
+  );
+  const facts = scroller.querySelector<HTMLElement>(
+    '[data-testid="file-trust-pinned"]',
+  );
+  if (why == null || !why.open) return "closed";
+  if (facts == null) return "alone";
+  const heading = why.querySelector<HTMLElement>("summary");
+  const first = why.querySelector<HTMLElement>("li");
+  const line =
+    first == null
+      ? 0
+      : Number.parseFloat(getComputedStyle(first).lineHeight) ||
+        first.offsetHeight;
+  const needs = (heading?.offsetHeight ?? 0) + line;
+  return scroller.clientHeight - facts.offsetHeight >= needs
+    ? "under-facts"
+    : "alone";
 }
 
 /**
  * Why Hylla asks, closed until the person wants it. Native `details`, so
  * keyboard and screen readers get it without extra wiring.
  */
-export function WhyHyllaAsks({ kind }: { kind: FileViewerKind }): ReactElement {
+export function WhyHyllaAsks({
+  kind,
+  onToggle,
+}: {
+  kind: FileViewerKind;
+  /** Told when the reasons open or close, so their host can place them. */
+  onToggle?: () => void;
+}): ReactElement {
   return (
-    <details
-      data-testid="file-trust-why"
-      className="group"
-      // On a phone the reasons open below the fold of the part that scrolls;
-      // without this, opening them looks like nothing happened.
-      onToggle={(e) => {
-        const opened = e.currentTarget;
-        if (opened.open) opened.scrollIntoView?.({ block: "start" });
-      }}
-    >
+    <details data-testid="file-trust-why" className="group" onToggle={onToggle}>
       {/* inline-flex drops the native marker, so the chevron shows it opens.
           The outline sits inside the box: the part that scrolls clips one
           drawn outside it. */}
@@ -191,11 +247,46 @@ export function FileTrustPrompt({
   onDeny,
 }: FileTrustPromptProps): ReactElement {
   // The safe answer holds focus, so Enter on a prompt that just appeared
-  // never opens the file.
+  // never opens the file; and it shows that it does, however the prompt was
+  // opened.
   const deny = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    deny.current?.focus();
+    if (deny.current !== null) focusWithRing(deny.current);
   }, []);
+
+  const scroller = useRef<HTMLElement>(null);
+  const [why, setWhy] = useState<WhyPlace>("closed");
+  const place = useCallback(() => {
+    if (scroller.current !== null) setWhy(whyPlace(scroller.current));
+  }, []);
+  // A turn of the phone, or the keyboard, changes the room: placed again.
+  useEffect(() => {
+    const el = scroller.current;
+    if (el === null || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(place);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [place]);
+  // The reasons open below the fold of the part that scrolls; left there,
+  // opening them looks like nothing happened. They are brought up: to just
+  // under the held facts, or to the top where the facts are not held.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    const opened = el?.querySelector<HTMLElement>(
+      '[data-testid="file-trust-why"]',
+    );
+    if (el == null || opened == null || why === "closed") return;
+    if (why === "alone") {
+      opened.scrollIntoView?.({ block: "start" });
+      return;
+    }
+    const facts = el.querySelector('[data-testid="file-trust-pinned"]');
+    if (facts === null) return;
+    const by =
+      opened.getBoundingClientRect().top - facts.getBoundingClientRect().bottom;
+    if (by > 0) el.scrollTop += by;
+  }, [why]);
+
   return (
     <>
       <DialogHeader className="shrink-0 pr-10">
@@ -205,6 +296,7 @@ export function FileTrustPrompt({
         </DialogDescription>
       </DialogHeader>
       <section
+        ref={scroller}
         data-testid="file-trust-prompt"
         data-trust-state={trust.state}
         aria-label="About this file"
@@ -212,12 +304,17 @@ export function FileTrustPrompt({
         tabIndex={0}
         className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto rounded-md focus-visible:outline-2 focus-visible:outline-ring"
       >
-        <FileTrustFacts trust={trust} kind={kind} sizeLabel={sizeLabel} />
+        <FileTrustFacts
+          trust={trust}
+          kind={kind}
+          sizeLabel={sizeLabel}
+          pinned={why === "under-facts"}
+        />
         <p>
           Trusting it lets Hylla open it now and next time. Hylla cannot make a
           bad file safe.
         </p>
-        <WhyHyllaAsks kind={kind} />
+        <WhyHyllaAsks kind={kind} onToggle={place} />
         <p
           data-testid="file-trust-remembered"
           className="text-xs text-muted-foreground"
@@ -241,11 +338,14 @@ export function FileTrustPrompt({
           </Alert>
         )}
       </section>
+      {/* The safe answer is the filled one, and stacked on a phone it is the
+          lower one, nearest the thumb. Opening the file is the outlined one
+          above it: reached on purpose, never by the eye's first landing. */}
       <DialogFooter className="shrink-0">
         <Button
           ref={deny}
-          variant="outline"
-          className="min-h-11 aria-disabled:opacity-50"
+          size="touch"
+          className="aria-disabled:opacity-50"
           onClick={onDeny}
           aria-disabled={busy}
           data-testid="file-trust-deny"
@@ -253,7 +353,9 @@ export function FileTrustPrompt({
           Don&apos;t open
         </Button>
         <Button
-          className="min-h-11 aria-disabled:opacity-50"
+          variant="outline"
+          size="touch"
+          className="aria-disabled:opacity-50"
           onClick={onTrust}
           aria-disabled={busy}
           data-testid="file-trust-allow"
@@ -283,7 +385,7 @@ export function FileNotOpened({
       <p>
         {`Hylla will not open ${trust.file_name} until you say you trust it.`}
       </p>
-      <Button variant="outline" className="min-h-11" onClick={onReconsider}>
+      <Button variant="outline" size="touch" onClick={onReconsider}>
         Decide again
       </Button>
     </div>

@@ -26,8 +26,12 @@ import {
   answeredMessage,
   DELETE_TAKES,
   type DetailCard,
+  HOLD_TO_SELECT_MS,
   KanbanCardDetail,
+  keptOn,
+  lostThread,
   refusalReason,
+  scrollToShow,
   threadIds,
   threadSummary,
 } from "./KanbanCardDetail";
@@ -587,7 +591,7 @@ describe("an unsent answer is kept", () => {
         ctrlKey: true,
       });
     });
-    expect(screen.getByRole("alert").textContent).toContain("Not sent");
+    expect(screen.getByRole("alert").textContent).toContain("The link is down");
     cleanup();
     renderPanel(vi.fn(), boardCard());
     expect(value(Q_BOX)).toBe("Fjord");
@@ -849,17 +853,26 @@ describe("deleting a card", () => {
     expect(footer?.className).toMatch(/\bflex-col-reverse\b/);
     expect(footer?.className).toMatch(/(^| )gap-4( |$)/);
     expect(buttons[0].className).toMatch(/\bfont-semibold\b/);
+    // The filled button is the safe one. Delete, which stacks above it on a
+    // phone, is outlined: the eye's first landing is never the destroyer.
     expect(
-      within(ask)
-        .getByRole("button", { name: DELETE })
-        .getAttribute("data-variant"),
-    ).toBe("destructive");
-    // The safe choice holds focus, so Enter never deletes by accident.
+      buttons.map((b) => [
+        b.getAttribute("data-variant"),
+        b.getAttribute("data-size"),
+      ]),
+    ).toEqual([
+      ["default", "touch"],
+      ["outline", "touch"],
+    ]);
+    // The safe choice holds focus, so Enter never deletes by accident, and it
+    // shows its ring though no key moved focus there.
     await waitFor(() =>
       expect(document.activeElement).toBe(
         within(ask).getByRole("button", { name: "Cancel" }),
       ),
     );
+    expect(buttons[0].hasAttribute("data-focus-ring")).toBe(true);
+    expect(buttons[1].hasAttribute("data-focus-ring")).toBe(false);
     fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(remove).not.toHaveBeenCalled();
@@ -1009,6 +1022,43 @@ describe("threadIds", () => {
   });
 });
 
+describe("lostThread", () => {
+  it("is false for the same thread and for one that grew", () => {
+    const grown = boardCard();
+    grown.comments = [{ id: "c", author: "a", body: "b" }];
+    grown.questions[0].answers = [{ id: "a1", author: "a", body: "b" }];
+    expect(lostThread(boardCard(), boardCard())).toBe(false);
+    expect(lostThread(boardCard(), grown)).toBe(false);
+  });
+
+  it("is true when a question, an answer, a comment or an outcome is gone", () => {
+    const whole = boardCard();
+    whole.comments = [{ id: "c", author: "a", body: "b" }];
+    whole.outcomes = [{ id: "o", author: "a", body: "b" }];
+    const without = (edit: (c: KanbanFreeCard) => void): KanbanFreeCard => {
+      const c = structuredClone(whole);
+      edit(c);
+      return c;
+    };
+    expect(
+      [
+        without((c) => {
+          c.questions = c.questions.slice(1);
+        }),
+        without((c) => {
+          c.questions[2].answers = [];
+        }),
+        without((c) => {
+          c.comments = [];
+        }),
+        without((c) => {
+          c.outcomes = [];
+        }),
+      ].map((now) => lostThread(whole, now)),
+    ).toEqual([true, true, true, true]);
+  });
+});
+
 describe("an answer that fails", () => {
   const timeout = () =>
     new HyllaClientError(
@@ -1106,6 +1156,26 @@ describe("an answer that fails", () => {
     const item = screen.getByRole("listitem", { name: "may I publish?" });
     expect(item.textContent).toContain("Answered");
     expect(item.textContent).toContain("late");
+    // Landed: the kept copy goes.
+    await waitFor(() => expect(kept.length).toBe(0));
+  });
+
+  it("an answer sent again after no reply leaves nothing kept once it is saved", async () => {
+    const answer = vi
+      .fn()
+      .mockRejectedValueOnce(timeout())
+      .mockResolvedValue(outcome);
+    const { show } = mount(answer);
+    await send("late");
+    // Only the answer itself is kept: nothing notes the send beside it.
+    expect(kept.length).toBe(1);
+    act(() => show(card()));
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    });
+    expect(answer).toHaveBeenCalledTimes(2);
+    expect(kept.length).toBe(0);
   });
 
   it("a timed-out answer the board does not show turns red and keeps the text", async () => {
@@ -1116,7 +1186,11 @@ describe("an answer that fails", () => {
 
     const alert = screen.getByRole("alert");
     expect(alert.getAttribute("data-tone")).toBe("error");
-    expect(alert.textContent).toContain("did not arrive");
+    // One read without the answer does not settle it: it can still land.
+    expect(alert.textContent).toContain(
+      "No reply to your answerThe desktop did not reply, so Hylla cannot tell if your answer was saved. Your text is kept.",
+    );
+    expect(alert.textContent).not.toMatch(/not arrive|does not show it/i);
     expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).value).toBe(
       "late",
     );
@@ -1130,7 +1204,10 @@ describe("an answer that fails", () => {
 
     expect(screen.queryByTestId("kanban-answer-checking")).toBeNull();
     const alert = screen.getByRole("alert");
-    expect(alert.textContent).toContain("did not arrive");
+    expect(alert.textContent).toContain(
+      "No reply to your answerThe desktop did not reply, and the board could not be read to check. Your text is kept.",
+    );
+    expect(alert.textContent).not.toMatch(/send it again/i);
     expect(alert.textContent).toContain("store locked");
     const box = screen.getByLabelText(BOX) as HTMLTextAreaElement;
     expect(box.value).toBe("late");
@@ -1216,8 +1293,11 @@ describe("an answer that fails", () => {
     await send("late");
 
     const alert = screen.getByRole("alert");
-    expect(alert.textContent).toContain("Not sent");
-    expect(alert.textContent).toContain("can't reach your computer");
+    expect(alert.textContent).toContain(
+      "The link is downThe phone can't reach your computer right now. Your text is kept.",
+    );
+    // An earlier send of the same text may have landed.
+    expect(alert.textContent).not.toMatch(/not sent|send it again/i);
     expect(alert.textContent).not.toContain("refused");
     expect(alert.textContent).not.toContain("invoke");
     expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).value).toBe(
@@ -1266,14 +1346,14 @@ describe("an answer that fails", () => {
     act(() => show(card()));
 
     const alert = screen.getByRole("alert");
-    expect(alert.textContent).toContain("did not arrive");
+    expect(alert.textContent).toContain("No reply to your answer");
     expect(alert.textContent).not.toContain("Not sent");
     expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).value).toBe(
       "late",
     );
   });
 
-  it("a link that was already down when sending says Not sent", async () => {
+  it("a link that was already down when sending says the link is down", async () => {
     mount(
       vi.fn().mockRejectedValue(
         new HyllaClientError("tauri", "invoke hylla_card_answer failed", {
@@ -1288,7 +1368,7 @@ describe("an answer that fails", () => {
     );
     await send("late");
 
-    expect(screen.getByRole("alert").textContent).toContain("Not sent");
+    expect(screen.getByRole("alert").textContent).toContain("The link is down");
   });
 
   it("a new attempt clears the last attempt's error", async () => {
@@ -1309,6 +1389,96 @@ describe("an answer that fails", () => {
     });
 
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("an answer just sent", () => {
+  it("reads Answered with the words sent, before any board read holds it", async () => {
+    renderPanel(vi.fn().mockResolvedValue(boardOutcome), boardCard());
+    const item = screen.getByRole("listitem", {
+      name: "Which name should the release use?",
+    });
+    fireEvent.change(
+      screen.getByLabelText(
+        "Your answer to: Which name should the release use?",
+      ),
+      { target: { value: "Fjord" } },
+    );
+    await act(async () => {
+      fireEvent.click(
+        within(item).getByRole("button", { name: "Send answer" }),
+      );
+    });
+    expect(item.getAttribute("data-question-open")).toBe("false");
+    expect(item.textContent).toContain("Answered · asked by orchestrator");
+    expect(within(item).getByRole("list", { name: "Answer" }).textContent).toBe(
+      "FjordYou",
+    );
+    // The other open question is still open, with its own box.
+    expect(
+      screen
+        .getByRole("listitem", { name: "Show it in the title bar?" })
+        .getAttribute("data-question-open"),
+    ).toBe("true");
+  });
+
+  it("gives way to the board's own record of it once a read holds one", async () => {
+    const props = {
+      client: clientWith(vi.fn().mockResolvedValue(boardOutcome)),
+      onAnswered: vi.fn(),
+      onClose: vi.fn(),
+      onDeleted: vi.fn(),
+    };
+    const view = render(<KanbanCardDetail card={boardCard()} {...props} />);
+    const name = "Which name should the release use?";
+    fireEvent.change(screen.getByLabelText(`Your answer to: ${name}`), {
+      target: { value: "Fjord" },
+    });
+    await act(async () => {
+      fireEvent.click(
+        within(screen.getByRole("listitem", { name })).getByRole("button", {
+          name: "Send answer",
+        }),
+      );
+    });
+    const read = boardCard();
+    read.questions[0].answers = [
+      { id: boardOutcome.answer_id, author: "developer", body: "Fjord" },
+    ];
+    view.rerender(<KanbanCardDetail card={read} {...props} />);
+    expect(
+      within(screen.getByRole("listitem", { name })).getByRole("list", {
+        name: "Answer",
+      }).textContent,
+    ).toBe("Fjorddeveloper");
+  });
+});
+
+describe("scrollToShow", () => {
+  const view = { top: 100, bottom: 300 };
+
+  it("moves nothing for a span already in view", () => {
+    expect(scrollToShow(view, 120, 280)).toBe(0);
+    expect(scrollToShow(view, 100, 300)).toBe(0);
+  });
+
+  it("scrolls down by what a span below the view lacks", () => {
+    expect(scrollToShow(view, 260, 380)).toBe(80);
+  });
+
+  it("scrolls up for a span above the view, never past its bottom edge", () => {
+    expect(scrollToShow(view, 40, 120)).toBe(-60);
+    // Taller than the view: the bottom edge, where the newest line is, stays.
+    expect(scrollToShow(view, 0, 290)).toBe(-10);
+    expect(scrollToShow(view, 0, 400)).toBe(100);
+  });
+
+  // WebKit keeps a scroll offset whole: a part of a pixel short is out of view.
+  it("moves by whole px, towards showing more and never past the other edge", () => {
+    expect(scrollToShow(view, 260, 380.2)).toBe(81);
+    expect(scrollToShow(view, 99.4, 200)).toBe(-1);
+    expect(scrollToShow(view, 40, 299.6)).toBe(0);
+    expect(scrollToShow(view, 40, 289.4)).toBe(-10);
   });
 });
 
@@ -1365,5 +1535,274 @@ describe("questionText", () => {
       headline: "first",
       detail: "rest",
     });
+  });
+});
+
+/**
+ * A focused answer box raises the phone's keyboard, and iOS selects no text
+ * outside a focused field: the first hold on the question would put the
+ * keyboard away and select nothing. So the phone build opens a card with no
+ * box focused, and the first hold selects.
+ */
+describe("opening a card on the phone build", () => {
+  const Q_BOX = "Your answer to: Which name should the release use?";
+  const FOLLOW_BOX = "Your answer to: Show it in the title bar?";
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  function open(focusQuestionId: string | null = null) {
+    render(
+      <KanbanCardDetail
+        card={boardCard()}
+        client={clientWith(vi.fn())}
+        onAnswered={vi.fn()}
+        onClose={vi.fn()}
+        onDeleted={vi.fn()}
+        focusQuestionId={focusQuestionId}
+      />,
+    );
+    return screen.getByRole("dialog", { name: "Release name" });
+  }
+
+  it("focuses the panel and no answer box, so no keyboard comes up", async () => {
+    vi.stubEnv("MODE", "mobile");
+    const panel = open();
+    await waitFor(() => expect(document.activeElement).toBe(panel));
+    expect(document.activeElement).not.toBe(screen.getByLabelText(Q_BOX));
+  });
+
+  it("a tapped push lands on its question, not in the question's box", async () => {
+    vi.stubEnv("MODE", "mobile");
+    open(FOLLOW_Q);
+    const item = screen.getByRole("listitem", {
+      name: "Show it in the title bar?",
+    });
+    await waitFor(() => expect(document.activeElement).toBe(item));
+    expect(document.activeElement).not.toBe(screen.getByLabelText(FOLLOW_BOX));
+  });
+
+  it("the box takes focus when the person taps it", async () => {
+    vi.stubEnv("MODE", "mobile");
+    const panel = open();
+    await waitFor(() => expect(document.activeElement).toBe(panel));
+    const box = screen.getByLabelText(Q_BOX);
+    // A tap on a field is let through to it (`keepsTypingFocus`).
+    expect(fireEvent.mouseDown(box)).toBe(true);
+    act(() => box.focus());
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("the desktop build still lands on the box, and on a pushed question's box", async () => {
+    open();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByLabelText(Q_BOX)),
+    );
+    cleanup();
+    open(FOLLOW_Q);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByLabelText(FOLLOW_BOX)),
+    );
+  });
+});
+
+/**
+ * Once the person has tapped into an answer box on a phone, the keyboard is
+ * up. The panel and each question take focus themselves; a touch on their
+ * text used to move focus to them and put the keyboard away.
+ */
+describe("touching the card's text while an answer is typed, on a phone", () => {
+  const Q_BOX = "Your answer to: Which name should the release use?";
+  const HEADLINE = "Which name should the release use?";
+  const finger = (x: number, y: number) => ({
+    touches: [{ clientX: x, clientY: y }],
+    changedTouches: [{ clientX: x, clientY: y }],
+  });
+  const lifted = { touches: [], changedTouches: [{ clientX: 0, clientY: 0 }] };
+  const headline = (panel: HTMLElement) =>
+    within(panel).getByRole("heading", { name: HEADLINE });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  });
+
+  async function typing(mode: "mobile" | "desktop") {
+    if (mode === "mobile") vi.stubEnv("MODE", "mobile");
+    renderPanel(vi.fn(), boardCard());
+    const box = screen.getByLabelText(Q_BOX) as HTMLTextAreaElement;
+    const panel = screen.getByTestId("kanban-card-detail");
+    if (mode === "mobile") {
+      // The phone focuses no box by itself: the person taps into it.
+      await waitFor(() => expect(document.activeElement).toBe(panel));
+      act(() => box.focus());
+    }
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    return { box, panel };
+  }
+
+  it("a press on plain text, or on Show full question, leaves focus in the box", async () => {
+    const { box, panel } = await typing("mobile");
+    // `fireEvent` answers false when the press's default, moving focus, was
+    // stopped.
+    expect(fireEvent.mouseDown(headline(panel))).toBe(false);
+    const more = within(panel).getAllByText("Show full question")[0];
+    expect(fireEvent.mouseDown(more)).toBe(false);
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("a press on a control still reaches it", async () => {
+    const { panel } = await typing("mobile");
+    expect(
+      fireEvent.mouseDown(
+        within(panel).getAllByRole("button", { name: "Send answer" })[0],
+      ),
+    ).toBe(true);
+    expect(
+      fireEvent.mouseDown(
+        screen.getByLabelText("Your answer to: Show it in the title bar?"),
+      ),
+    ).toBe(true);
+  });
+
+  it("with a mouse the same press is left alone: it starts a selection", async () => {
+    const { panel } = await typing("desktop");
+    expect(fireEvent.mouseDown(headline(panel))).toBe(true);
+  });
+
+  it("a finger held on the text lets the box go, so the text can be selected", async () => {
+    const { box, panel } = await typing("mobile");
+    vi.useFakeTimers();
+    const text = headline(panel);
+    fireEvent.touchStart(text, finger(100, 100));
+    act(() => {
+      vi.advanceTimersByTime(HOLD_TO_SELECT_MS - 1);
+    });
+    expect(document.activeElement).toBe(box);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(document.activeElement).not.toBe(box);
+  });
+
+  it("a tap and a scroll are not a hold: the box keeps focus", async () => {
+    const { box, panel } = await typing("mobile");
+    vi.useFakeTimers();
+    const text = headline(panel);
+
+    fireEvent.touchStart(text, finger(100, 100));
+    fireEvent.touchEnd(text, lifted);
+    act(() => {
+      vi.advanceTimersByTime(HOLD_TO_SELECT_MS * 2);
+    });
+    expect(document.activeElement).toBe(box);
+
+    fireEvent.touchStart(text, finger(100, 100));
+    fireEvent.touchMove(text, finger(100, 60));
+    act(() => {
+      vi.advanceTimersByTime(HOLD_TO_SELECT_MS * 2);
+    });
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("a hold on the box itself, or on a button, lets nothing go", async () => {
+    const { box, panel } = await typing("mobile");
+    vi.useFakeTimers();
+    for (const target of [
+      box,
+      within(panel).getAllByRole("button", { name: "Send answer" })[0],
+    ]) {
+      fireEvent.touchStart(target, finger(100, 100));
+      act(() => {
+        vi.advanceTimersByTime(HOLD_TO_SELECT_MS * 2);
+      });
+      expect(document.activeElement).toBe(box);
+      fireEvent.touchEnd(target, lifted);
+    }
+  });
+});
+
+describe("keptOn", () => {
+  const DONE_Q = "hylla.work@main/question/q-done";
+  const keep = (questionId: string, text: string) =>
+    kept.setItem(
+      `hylla:field-draft:${answerDraftKey(CARD_ID, questionId)}`,
+      text,
+    );
+
+  it("lists text kept for a question nobody has answered", () => {
+    keep(OPEN_Q, "yes, publish");
+    expect(keptOn(card())).toEqual([
+      {
+        questionId: OPEN_Q,
+        headline: "may I publish?",
+        text: "yes, publish",
+      },
+    ]);
+  });
+
+  // The same words as the answer are the text having landed.
+  it("leaves out kept text that is the answer its question now holds", () => {
+    keep(DONE_Q, " main ");
+    expect(keptOn(card())).toEqual([]);
+  });
+
+  it("lists kept text stranded on a question answered with other words", () => {
+    keep(DONE_Q, "the release branch");
+    expect(keptOn(card())).toEqual([
+      {
+        questionId: DONE_Q,
+        headline: "which branch?",
+        text: "the release branch",
+      },
+    ]);
+  });
+
+  it("lists text whose question the card no longer holds, under no headline", () => {
+    keep("hylla.work@main/question/q-gone", "typed for a lost question");
+    expect(keptOn(card())).toEqual([
+      {
+        questionId: "hylla.work@main/question/q-gone",
+        headline: null,
+        text: "typed for a lost question",
+      },
+    ]);
+  });
+
+  it("says the store could not be read, never that nothing is kept", () => {
+    keep(OPEN_Q, "yes, publish");
+    kept.key = () => {
+      throw new Error("the store is locked");
+    };
+    expect(keptOn(card())).toBe(null);
+  });
+});
+
+describe("an answer box opened on a kept answer", () => {
+  it("puts the caret after the kept text, to carry on from where it stopped", async () => {
+    const KEPT = "Fjord, because it is";
+    kept.setItem(`hylla:field-draft:${answerDraftKey(CARD_ID, OPEN_Q)}`, KEPT);
+    // WebKit leaves the caret before the first word of a box focused by
+    // script; jsdom puts it after the last. The start is forced here so a
+    // focus that places nothing reads as WebKit's.
+    const focus = HTMLTextAreaElement.prototype.focus;
+    const spy = vi
+      .spyOn(HTMLTextAreaElement.prototype, "focus")
+      .mockImplementation(function (this: HTMLTextAreaElement) {
+        focus.call(this);
+        this.setSelectionRange(0, 0);
+      });
+    try {
+      renderPanel(vi.fn());
+      const box = screen.getByLabelText(BOX) as HTMLTextAreaElement;
+      await waitFor(() => expect(document.activeElement).toBe(box));
+      expect(box.value).toBe(KEPT);
+      expect([box.selectionStart, box.selectionEnd]).toEqual([
+        KEPT.length,
+        KEPT.length,
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

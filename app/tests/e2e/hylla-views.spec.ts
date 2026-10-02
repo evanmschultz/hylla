@@ -33,8 +33,21 @@ const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
 /** Pinned to the seeded fixture, so the graph never follows another spec's ingest. */
 const FIRST_SCREEN = "/?artifact_id=hylla-fixture/e2e-seed&branch=main";
 
+/**
+ * How long a space's saved tabs may take to appear. The app saves three
+ * seconds behind the LAST tab change, so the default five leaves two for a
+ * page still opening its views.
+ */
+const SAVE_WAIT_MS = 15_000;
+
 async function shot(page: Page, testInfo: TestInfo, name: string) {
   const file = testInfo.outputPath(`${name}-${testInfo.project.name}.png`);
+  // The DOM can be ready, and every wait before this pass, ahead of the
+  // page's first paint. A capture asked for in that gap fails at once instead
+  // of waiting for the paint.
+  await page.waitForFunction(
+    () => performance.getEntriesByType("paint").length > 0,
+  );
   await page.screenshot({ path: file });
   await testInfo.attach(name, { path: file, contentType: "image/png" });
 }
@@ -553,8 +566,12 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
         | undefined;
       return last?.tabs.map((t) => t.kind) ?? null;
     };
-    await expect.poll(() => saved("sp-work")).toEqual(["terminal"]);
-    await expect.poll(() => saved("sp-board")).toEqual(["terminal"]);
+    await expect
+      .poll(() => saved("sp-work"), { timeout: SAVE_WAIT_MS })
+      .toEqual(["terminal"]);
+    await expect
+      .poll(() => saved("sp-board"), { timeout: SAVE_WAIT_MS })
+      .toEqual(["terminal"]);
 
     await expectClean(page, errors);
   });

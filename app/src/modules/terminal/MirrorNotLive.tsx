@@ -130,10 +130,10 @@ export function MirrorNotLive(): React.ReactElement {
       <span className="text-xs text-muted-foreground">
         Typing waits until it is back.
       </span>
-      {/* 44 pt: the smallest target a finger hits reliably. */}
       <Button
         variant="outline"
-        className="mt-1 h-11 min-w-11"
+        size="touch"
+        className="mt-1"
         onClick={requestRedial}
       >
         Reconnect

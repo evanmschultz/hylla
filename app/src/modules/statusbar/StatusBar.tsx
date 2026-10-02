@@ -96,7 +96,10 @@ export function StatusBar({
     return (
       <footer
         data-phone-status
-        className="@container flex h-11 shrink-0 items-center gap-1 border-t border-border/60 bg-card/60 pl-3 text-[0.6875rem]"
+        data-testid="phone-status-strip"
+        // Padding on every side: a button drawn edge to edge reads as part of
+        // the strip's border, and the strip is as tall as its buttons need.
+        className="@container flex shrink-0 items-center gap-1 border-t border-border/60 bg-card/60 py-1 pr-1 pl-3 text-[0.6875rem]"
       >
         {/* A strip too narrow for the name and who holds it side by side, as
             under a big text size, stacks them: both stay words on the glass. */}
@@ -132,9 +135,10 @@ export function StatusBar({
         {saveDirty && onSave ? (
           <Button
             variant="ghost"
-            size="sm"
-            className="h-11 shrink-0 gap-1.5 px-3 text-[0.8125rem]"
+            size="touch"
+            className="text-[0.8125rem]"
             aria-label="Save file"
+            data-testid="status-save"
             onMouseDown={keepFocus}
             onClick={onSave}
           >
@@ -153,9 +157,10 @@ export function StatusBar({
           <PopoverTrigger asChild>
             <Button
               variant="ghost"
-              size="icon"
-              className="size-11 shrink-0 text-muted-foreground"
+              size="icon-touch"
+              className="text-muted-foreground"
               aria-label="More status"
+              data-testid="status-more"
             >
               <HugeiconsIcon
                 icon={MoreHorizontalIcon}

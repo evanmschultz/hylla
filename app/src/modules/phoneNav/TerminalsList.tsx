@@ -80,7 +80,7 @@ export function TerminalsList({
         </h2>
         <Button
           variant="ghost"
-          className="h-11 gap-1.5 px-3"
+          size="touch"
           aria-label="New terminal"
           onClick={onNew}
         >

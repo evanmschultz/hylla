@@ -73,6 +73,13 @@ export function scrollHistory(
 export type TouchScrollTarget = {
   /** The pane the grid overflows inside, when it does; it scrolls first. */
   scroller?: () => HTMLElement | null;
+  /**
+   * The furthest down the pane goes, in CSS px: the grid's last row at the
+   * pane's bottom edge. The pane's own scroll height is not that: what the
+   * terminal keeps beside its grid can reach far below it, and a drag would
+   * spend itself on the empty space there and never reach the history.
+   */
+  reach?: () => number;
   term: () => Terminal | null | undefined;
   /** Height of one row as drawn, in CSS px. */
   rowHeight: () => number;
@@ -99,7 +106,9 @@ export function trackTouchScroll(
     if (pane) {
       if (dx !== 0) pane.scrollLeft -= dx;
       const before = pane.scrollTop;
-      pane.scrollTop = before - dy;
+      // Never pulled back by this: a pane already past its reach stays put.
+      const reach = Math.max(target.reach?.() ?? Infinity, before);
+      pane.scrollTop = Math.min(before - dy, reach);
       const left = dy - (before - pane.scrollTop);
       toHistory = Math.abs(left) < ROUNDING_PX ? 0 : left;
     }

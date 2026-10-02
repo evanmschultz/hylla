@@ -119,7 +119,7 @@ describe("KanbanPage answer whose link dropped", () => {
       { timeout: POLL_INTERVAL_MS * 2 },
     );
 
-    expect(midway).not.toContain("did not arrive");
+    expect(midway).not.toContain("No reply to your answer");
     expect(midway).not.toContain("Not sent");
     expect(midway).toContain("Checking");
     expect(screen.getByRole("dialog").textContent).toContain("Answered");
@@ -166,7 +166,7 @@ describe("KanbanPage answer whose link dropped", () => {
 
     const dialog = screen.getByRole("dialog");
     expect(dialog.textContent).toContain("Checking");
-    expect(dialog.textContent).not.toContain("did not arrive");
+    expect(dialog.textContent).not.toContain("No reply to your answer");
     expect(within(dialog).queryByRole("alert")).toBeNull();
   }, 20_000);
 });
@@ -214,7 +214,7 @@ describe("KanbanPage answer that timed out with the link up", () => {
       {},
       { timeout: POLL_INTERVAL_MS * 3 },
     );
-    expect(alert.textContent).toContain("did not arrive");
+    expect(alert.textContent).toContain("No reply to your answer");
     expect(alert.textContent).toContain("store locked");
     expect(dialog.textContent).not.toContain("Checking");
     const kept = screen.getByLabelText(

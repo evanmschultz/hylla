@@ -689,6 +689,115 @@ describe("useMirrorFit opens on the latest output", () => {
   });
 
   /**
+   * With the keyboard up a shell's grid is taller than the view, so a drag
+   * moves the view before it reaches the history. A slow finger moves it a few
+   * px between two frames: still within a row of the pin, where the view
+   * counted as following and was put back on every frame. The drag moved
+   * nothing and never reached the history; only a fast flick broke free.
+   * Driven through the pane's own drag (`trackTouchScroll`), bound to the same
+   * view as the pane binds it.
+   */
+  describe("under a finger", () => {
+    const finger = (y: number) => ({ touches: [{ clientX: 200, clientY: y }] });
+
+    async function pinnedView(leaf: number) {
+      const { useMirrorFit } = await import("./mirrorFit");
+      const { trackTouchScroll } = await import("./touchScroll");
+      // A grid many rows taller than the view, as a keyboard leaves it.
+      pool.term.rows = 120;
+      pool.term.buffer.active.cursorY = 115;
+      const { el, box } = scroller(390, 700);
+      box.reach = 10_000;
+      renderHook(() => useMirrorFit(leaf, true, { current: el }));
+      const off = trackTouchScroll(el, {
+        scroller: () => el,
+        term: () => pool.term as never,
+        rowHeight: () => 1.25 * pool.term.options.fontSize,
+      });
+      await frame();
+      const pin = await pinFor(115, 700);
+      expect(pin).toBeGreaterThan(400);
+      expect(el.scrollTop).toBe(pin);
+      return { el, pin, off };
+    }
+
+    /** A finger held still before it lifts, so the lift starts no glide. */
+    async function rest(el: HTMLElement, y: number) {
+      for (let i = 0; i < 16; i += 1) fireEvent.touchMove(el, finger(y));
+      await frame();
+    }
+
+    it("a slow drag up from the prompt moves the view and is not put back", async () => {
+      const { el, pin, off } = await pinnedView(19);
+      const row = 1.25 * pool.term.options.fontSize;
+
+      fireEvent.touchStart(el, finger(100));
+      let y = 100;
+      for (let step = 0; step < 40; step += 1) {
+        // Well under a row between two frames.
+        y += 4;
+        expect(4).toBeLessThan(row / 2);
+        fireEvent.touchMove(el, finger(y));
+        await frame();
+      }
+      expect(el.scrollTop).toBe(pin - (y - 100));
+
+      await rest(el, y);
+      fireEvent.touchEnd(el, { touches: [] });
+      await frame();
+      // Rows above the prompt: the reader's place, kept after the lift.
+      expect(el.scrollTop).toBe(pin - (y - 100));
+      off();
+    });
+
+    it("let go within a row of the prompt, the view follows again", async () => {
+      const { el, pin, off } = await pinnedView(20);
+      const row = 1.25 * pool.term.options.fontSize;
+
+      fireEvent.touchStart(el, finger(100));
+      fireEvent.touchMove(el, finger(112));
+      await frame();
+      expect(12).toBeLessThan(row);
+      expect(el.scrollTop).toBe(pin - 12);
+
+      await rest(el, 112);
+      fireEvent.touchEnd(el, { touches: [] });
+      await frame();
+      expect(el.scrollTop).toBe(pin);
+      off();
+    });
+
+    /**
+     * A flick keeps the view moving after the finger lifts, with no touch to
+     * say so. Carried back down past the prompt it came to rest on the empty
+     * rows under it. A move with no finger behind it is looked at too, and
+     * one that reaches the prompt is held there.
+     */
+    it("a glide carried down past the prompt is held at the prompt", async () => {
+      const { el, pin, off } = await pinnedView(25);
+      // Up into the history, and let go there: the reader's place.
+      fireEvent.touchStart(el, finger(100));
+      fireEvent.touchMove(el, finger(300));
+      await frame();
+      await rest(el, 300);
+      fireEvent.touchEnd(el, { touches: [] });
+      await frame();
+      expect(el.scrollTop).toBe(pin - 200);
+
+      // The glide, as the browser reports it: a scroll, and no touch.
+      el.scrollTop = pin - 80;
+      fireEvent.scroll(el);
+      await frame();
+      expect(el.scrollTop).toBe(pin - 80);
+      el.scrollTop = pin + 300;
+      fireEvent.scroll(el);
+      await frame();
+      expect(el.scrollTop).toBe(pin);
+      off();
+    });
+  });
+
+  /**
    * Between two sizes the view is, for a frame, taller than the grid, and the
    * browser moves its scroll offset to fit. No finger did that. Read as the
    * reader looking back, it stopped the view following for good: the keys

@@ -1,17 +1,21 @@
 /**
- * The mark that says this device holds the terminal, with the phone's status
- * strip under a terminal full of text, for a spec to measure in a real
- * browser. The phone build's own page needs a paired desktop to hold a
- * terminal at all; here the desktop's answer is given in its place.
+ * The phone's status strip under a terminal full of text, with what the
+ * terminal puts in it: the mark that says this device holds the terminal, and
+ * the terminal's own two buttons. For a spec to measure in a real browser. The
+ * phone build's own page needs a paired desktop to hold a terminal at all;
+ * here the desktop's answer is given in its place.
  *
  * Served by Vite as source, as `terminalKeys.tsx` is.
  */
 import "@/mobile/phoneInputs.css";
 import { StatusBar } from "@/modules/statusbar";
+import { TerminalKeyBar } from "@/modules/terminal/components/TerminalKeyBar";
 import { TerminalOwnerCursor } from "@/modules/terminal/TerminalOwnerCursor";
 import { createRoot } from "react-dom/client";
 
 const PTY = 1;
+/** A leaf no renderer is bound to: the buttons draw, and press nothing. */
+const LEAF = 1;
 /** The desktop's own connection, which a page that is no phone build holds. */
 const MINE = { device: "this Mac", connection: 0 };
 
@@ -22,7 +26,14 @@ const ROWS = Array.from({ length: 40 }, (_, i) =>
   `${i} `.padEnd(120, "terminal output "),
 );
 
-export function mountTerminalOwner(): void {
+export function mountTerminalOwner(
+  options: {
+    name?: string;
+    saveDirty?: boolean;
+    /** No status strip: the terminal's buttons take a strip of their own. */
+    ownStrip?: boolean;
+  } = {},
+): void {
   const internals = (
     window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }
   ).__TAURI_INTERNALS__;
@@ -33,6 +44,7 @@ export function mountTerminalOwner(): void {
       : rest(cmd, args);
 
   const host = document.createElement("div");
+  host.setAttribute("data-testid", "owner-host");
   Object.assign(host.style, {
     position: "fixed",
     inset: "0",
@@ -53,19 +65,24 @@ export function mountTerminalOwner(): void {
         </pre>
         <TerminalOwnerCursor pty={PTY} />
       </div>
-      <div data-testid="owner-strip">
-        <StatusBar
-          compact
-          cwd={null}
-          home={null}
-          fallbackLabel="desktop 6"
-          onCd={() => {}}
-          onWorkspaceChange={() => {}}
-          onOpenMini={() => {}}
-          hasComposer={false}
-          privateActive={false}
-        />
-      </div>
+      <TerminalKeyBar leafId={LEAF} />
+      {options.ownStrip ? null : (
+        <div data-testid="owner-strip">
+          <StatusBar
+            compact
+            cwd={null}
+            home={null}
+            fallbackLabel={options.name ?? "desktop 6"}
+            onCd={() => {}}
+            onWorkspaceChange={() => {}}
+            onOpenMini={() => {}}
+            hasComposer={false}
+            privateActive={false}
+            saveDirty={options.saveDirty ?? false}
+            onSave={() => {}}
+          />
+        </div>
+      )}
     </>,
   );
 }

@@ -24,6 +24,16 @@ doesn't fit the roadmap.
   bage; fixtures are real data. Fakes only as real-data providers or observation-only spies.
 - **Docstrings are mandatory and dense.** Every public item gets rustdoc (TSDoc in `app/`):
   telegraphic, why > what, zero filler. Missing or padded docstrings both fail review.
+- **DEPENDENCIES ARE THE MAINTAINER'S. A contributor never adds, updates, downgrades or removes
+  one.**
+  - Want a change? Open a **Dependency request** issue and wait for a yes there.
+  - Do not edit `Cargo.toml`, `Cargo.lock`, `package.json`, `pnpm-lock.yaml`,
+    `pnpm-workspace.yaml`, `rust-toolchain.toml`, `deny.toml` or `osv-scanner.toml` in a pull
+    request. One that does fails the `dependency-guard` check until the maintainer adds the
+    `dependency-approved` label.
+  - Every one of those files has the maintainer as its code owner, and `main` takes no merge
+    without that owner's review. A new push drops the review, so the lines are read again.
+  - If your change needs a lockfile to move, say so in the issue; the maintainer makes that commit.
 - **Dependencies:** latest stable only; no new heavy dependency (>5 MB compiled Rust-side,
   >50 KB gzip in the client bundle) without written justification. Pins live in `Cargo.toml`
   and `Cargo.lock`; why a pin departs from latest stable — observed failure, rejected

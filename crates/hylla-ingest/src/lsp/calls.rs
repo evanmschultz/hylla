@@ -307,7 +307,11 @@ fn about(path: &Utf8Path) -> impl Fn(LspError) -> Failed + '_ {
 fn refusal(language: &str, command: &str, failed: Failed) -> CallEdgeError {
     let cause = failed.source.to_string();
     let expired = match *failed.source {
-        LspError::ReadyDeadline { after, .. } => {
+        // One declared bound covers both halves of the readiness gate, so a
+        // signal that never held and a probe that never resolved refuse alike;
+        // `cause` carries which half it was.
+        LspError::ReadySignalDeadline { after, .. }
+        | LspError::ReadyProbeDeadline { after, .. } => {
             Some(("the readiness probe".to_owned(), "ready_deadline_ms", after))
         }
         // A single unanswered call is retried by bage and only ever surfaces

@@ -4677,6 +4677,7 @@ mod tests {
                 .map(|s| crate::lsp::detect::ReadySignal {
                     method: s.method.clone(),
                     when: s.when.clone(),
+                    mode: crate::lsp::detect::ReadyMode::Latest,
                 })
                 .collect(),
             ready_failures: c
@@ -4686,6 +4687,7 @@ mod tests {
                     method: f.method.clone(),
                     when: f.when.clone(),
                     message_pointer: f.message_pointer.clone(),
+                    mode: crate::lsp::detect::ReadyMode::Latest,
                 })
                 .collect(),
         }
@@ -4716,6 +4718,8 @@ mod tests {
             experimental_capabilities: None,
             ready_failures: Vec::new(),
             ready_signals: Vec::new(),
+            diagnostic_failures: Vec::new(),
+            hover_content_format: crate::SessionBounds::default().hover_content_format,
             stderr_tail_bytes: 16 * 1024,
         }
     }
@@ -5081,11 +5085,14 @@ mod tests {
         impl Shape for Square {\n    fn area(&self) -> f64 {\n        self.side * self.side\n    }\n}\n\n\
         pub fn area_sum(sides: &[f64]) -> f64 {\n    sides.iter().map(|side| side * side).sum()\n}\n";
 
-    /// An import the server can never resolve keeps the readiness probe empty:
-    /// the declared ready deadline fires, the ingest refuses naming the server
-    /// and the probe, and nothing is published.
+    /// The real server, given an import no crate provides and a ready deadline
+    /// shorter than its load, never passes the readiness gate: the declared
+    /// deadline fires, the ingest refuses naming the server and the file, and
+    /// nothing is published. WHICH half of the gate was still waiting depends
+    /// on how far the server got in that time, so this asserts neither; the
+    /// scripted-server tests below pin each half.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_never_resolving_readiness_probe_refuses_by_the_declared_deadline() {
+    async fn a_real_server_not_ready_by_the_declared_deadline_refuses_the_ingest() {
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
         std::fs::create_dir(root.join("src")).expect("src dir");
@@ -5120,7 +5127,7 @@ mod tests {
             )
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
-            .expect_err("the probe never resolves");
+            .expect_err("the server is not ready in time");
         assert!(
             started.elapsed() < std::time::Duration::from_secs(60),
             "a 1.5 s declared ready deadline took {:?}",
@@ -5291,6 +5298,7 @@ while True:
                 ready_signals: vec![crate::lsp::detect::ReadySignal {
                     method: status.to_owned(),
                     when: serde_json::json!({"quiescent": true}),
+                    mode: crate::lsp::detect::ReadyMode::Latest,
                 }],
                 ..candidate
             }
@@ -5483,10 +5491,65 @@ while True:
             "lib.rs",
             "ready_deadline_ms = 300 ms",
             "not a defect in the ingested code",
-            "experimental/serverStatus has not reported",
+            "experimental/serverStatus did not report",
         ] {
             assert!(text.contains(needle), "missing {needle:?} in {text}");
         }
+        assert!(
+            matches!(
+                Storage::get_artifact(&storage, &artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "a refused ingest published the artifact"
+        );
+    }
+
+    /// A server with NO declared ready signal is gated by the probe alone, and
+    /// one whose probe never resolves REFUSES the ingest by the same declared
+    /// ready deadline a held-back signal does: the refusal names the bound and
+    /// its value, its cause says the probe was the half that never came, and
+    /// nothing is published.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_probe_that_never_resolves_refuses_by_the_declared_ready_deadline() {
+        let scripts = TempDir::new().expect("tempdir");
+        let artifact = ArtifactRef::new("github.com/me/unresolved", "main").unwrap();
+        let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+        bounds.call_timeout = std::time::Duration::from_millis(100);
+        bounds.ready_deadline = std::time::Duration::from_millis(300);
+        let (storage, outcome) = ingest_with_loading_server(
+            loading_server_declared(
+                &scripts,
+                std::time::Duration::ZERO,
+                "textDocument/definition",
+                |candidate| candidate,
+            ),
+            bounds,
+            &artifact,
+        )
+        .await;
+        let error = outcome.expect_err("the server never answers the probe");
+
+        let IngestError::CallEdges(CallEdgeError::TimedOut(timed)) = &error else {
+            panic!("expected a call-edge time-bound refusal, got {error:?}");
+        };
+        assert_eq!(
+            (
+                timed.language.as_str(),
+                timed.command.as_str(),
+                timed.path.as_str(),
+                timed.request.as_str()
+            ),
+            ("rust", "python3", "lib.rs", "the readiness probe")
+        );
+        assert_eq!(
+            (timed.bound, timed.after),
+            ("ready_deadline_ms", std::time::Duration::from_millis(300))
+        );
+        assert!(
+            timed.cause.contains("unresolved after"),
+            "the cause does not name the probe: {}",
+            timed.cause
+        );
         assert!(
             matches!(
                 Storage::get_artifact(&storage, &artifact).await,

@@ -109,6 +109,39 @@ describe("TerminalPane touch scrolling", () => {
     expect(world.scrolled.reduce((a, b) => a + b, 0)).toBe(-5);
   }, 60_000);
 
+  /**
+   * The pane's scroll height reaches far past the grid's last row, and a
+   * drag up from the prompt was spent on that empty space: the screen went
+   * blank and the history never came forward. The pane hands the drag the
+   * grid's own extent, so the drag stops at the last row.
+   */
+  it("a drag up on a mirrored pane stops at the grid's last row and moves the history", async () => {
+    const root = await pane({
+      sessionId: 7,
+      connection: { state: "attached", on: () => () => {} },
+    } as unknown as RemoteTarget);
+    const scroller = root.querySelector("[data-mirror-scroll]") as HTMLElement;
+    // 25 rows of 20 px in a 300 px view: the last row is 200 px down, and the
+    // pane itself scrolls on to 880.
+    let top = 200;
+    Object.defineProperty(scroller, "clientHeight", { get: () => 300 });
+    Object.defineProperty(scroller, "scrollTop", {
+      get: () => top,
+      set: (v: number) => {
+        top = Math.max(0, Math.min(880, v));
+      },
+    });
+
+    // One finger down, dragged five rows UP the screen, and lifted.
+    fireEvent.touchStart(scroller, finger(300));
+    fireEvent.touchMove(scroller, finger(250));
+    fireEvent.touchMove(scroller, finger(300 - 5 * ROW));
+    fireEvent.touchEnd(scroller, { touches: [] });
+
+    expect(top).toBe(200);
+    expect(world.scrolled.reduce((a, b) => a + b, 0)).toBe(5);
+  });
+
   it("a drag on the phone's own terminal scrolls its history", async () => {
     world.phone = true;
     const root = await pane();

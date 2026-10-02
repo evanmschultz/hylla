@@ -47,8 +47,10 @@ export function HeaderMore({
   triggerRef,
   ...newTab
 }: Props) {
-  // An action that takes focus (the search field, the spaces list) runs once
-  // the menu has closed, or the menu hands focus back to its button after it.
+  // An action that takes focus (the palette, the search field, the spaces
+  // list) runs once the menu has closed, or the menu hands focus back to its
+  // button after it. For the palette that hand-back bounces off the dialog's
+  // focus trap, which selects what was typed so the next key replaces it.
   const pending = useRef<(() => void) | null>(null);
   const paletteKey = useShortcutLabel("commandPalette.open");
   const searchKey = useShortcutLabel("search.focus");
@@ -85,7 +87,11 @@ export function HeaderMore({
         }}
       >
         {palette && (
-          <DropdownMenuItem onSelect={() => onOpenCommandPalette()}>
+          <DropdownMenuItem
+            onSelect={() => {
+              pending.current = onOpenCommandPalette;
+            }}
+          >
             <HugeiconsIcon icon={CommandIcon} size={14} strokeWidth={1.75} />
             <span className="flex-1">Command palette</span>
             <Key label={paletteKey} />

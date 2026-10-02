@@ -854,6 +854,8 @@ def main(argv):
     n.add_argument("--set", action="append", choices=sorted(SETS), dest="sets")
     n.add_argument("--allow-stale-seed", action="store_true")
     n.add_argument("--no-pnpm", action="store_true")
+    n.add_argument("--docs", action="store_true",
+                   help="a lane that builds nothing: no build dirs, no seed, no node_modules")
     n.add_argument("--base", default="main")
     n.add_argument("--owner-pid", type=int)
     for verb in ("env", "cli", "release", "graph"):
@@ -893,6 +895,15 @@ def main(argv):
             print(f"seed {set_name} refreshed: " + ", ".join(f"{k} {v:.0f}s" for k, v in t.items()))
         return 0
     if args.cmd == "new":
+        if args.docs:
+            # A lane that compiles nothing shares nothing with a seed, so a seed's state cannot
+            # make it slower or fill the volume; the stale-seed refusal has nothing to protect.
+            if args.sets or args.allow_stale_seed:
+                ap.error("--docs takes no --set and no --allow-stale-seed")
+            lane, _ = new(repo, args.job, [], pnpm=False, base=args.base, owner=args.owner_pid)
+            print(f"lane {lane}")
+            print("# docs lane: no build dir; run no cargo and no pnpm here")
+            return 0
         lane, _ = new(repo, args.job, args.sets or sorted(SETS), allow_stale=args.allow_stale_seed,
                       pnpm=not args.no_pnpm, base=args.base, owner=args.owner_pid)
         print(f"lane {lane}")

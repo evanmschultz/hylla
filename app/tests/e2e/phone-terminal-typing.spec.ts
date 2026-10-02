@@ -63,6 +63,106 @@ async function typeInto(page: Page, id: "xterm" | "phone") {
   }, id);
 }
 
+/**
+ * A real xterm in a pane that scrolls, as a mirrored terminal's is
+ * (`TerminalPane`): focused, its cursor on the last row, and then drawn at a
+ * smaller font, as the mirror does to fit a grid it did not size. xterm leaves
+ * its input field where the cursor's row was at the larger font, which is now
+ * under the grid's last row.
+ *
+ * Two of them: `mirror` is marked as the app marks a mirrored pane, and
+ * `plain` is the same pane unmarked, the control.
+ */
+async function mountPanes(page: Page): Promise<void> {
+  await page.goto("/kanban.html");
+  await page.addScriptTag({
+    type: "module",
+    content: [
+      'import "/node_modules/@xterm/xterm/css/xterm.css";',
+      'import { Terminal } from "/node_modules/@xterm/xterm/lib/xterm.mjs";',
+      "const frames = async (n) => { for (let i = 0; i < n; i += 1) await new Promise((r) => requestAnimationFrame(() => r())); };",
+      'for (const [id, top] of [["plain", 0], ["mirror", 220]]) {',
+      '  const pane = document.createElement("div");',
+      '  pane.dataset.testid = id + "-pane";',
+      '  if (id === "mirror") pane.dataset.mirrorScroll = "";',
+      '  pane.style.cssText = "position:fixed;left:0;width:360px;height:200px;overflow:auto;z-index:2147483647";',
+      '  pane.style.top = top + "px";',
+      '  const host = document.createElement("div");',
+      '  host.style.cssText = "width:100%;height:100%";',
+      "  pane.append(host);",
+      "  document.body.append(pane);",
+      "  const term = new Terminal({ rows: 30, cols: 40, scrollback: 1000, fontSize: 14 });",
+      "  term.open(host);",
+      '  term.element.querySelector(".xterm-screen").dataset.testid = id + "-screen";',
+      '  term.textarea.dataset.testid = id + "-field";',
+      "  term.focus();",
+      '  await new Promise((done) => term.write(Array.from({ length: 400 }, (_, i) => "line " + i).join("\\r\\n"), done));',
+      "  await frames(3);",
+      "  term.options.fontSize = 9;",
+      "  await frames(3);",
+      "}",
+      "window.__panes = true;",
+    ].join("\n"),
+  });
+  await page.waitForFunction(() => "__panes" in window);
+}
+
+/**
+ * Where a pane's grid ends, in CSS px: how far under its last row xterm's
+ * input field was left, and how far past that row the pane scrolls.
+ */
+function gridEnd(
+  page: Page,
+  id: "plain" | "mirror",
+): Promise<{ fieldUnder: number; scrollsPast: number }> {
+  return page.evaluate((which) => {
+    const at = (part: string): HTMLElement => {
+      const el = document.querySelector<HTMLElement>(
+        `[data-testid="${which}-${part}"]`,
+      );
+      if (el === null) throw new Error(`no ${which}-${part}`);
+      return el;
+    };
+    const pane = at("pane");
+    const fieldUnder =
+      at("field").getBoundingClientRect().top -
+      at("screen").getBoundingClientRect().bottom;
+    pane.scrollTop = pane.scrollHeight;
+    return {
+      fieldUnder,
+      scrollsPast:
+        pane.getBoundingClientRect().bottom -
+        at("screen").getBoundingClientRect().bottom,
+    };
+  }, id);
+}
+
+test.describe("a mirrored terminal's pane", () => {
+  test("scrolls to its grid's last row and no further", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      !testInfo.project.name.endsWith("375x667"),
+      "a phone-sized page only; the engine is what matters",
+    );
+    await mountPanes(page);
+
+    // The control: the field left under the grid lets an unmarked pane
+    // scroll on into the empty space below the last row.
+    const plain = await gridEnd(page, "plain");
+    expect(plain.fieldUnder, "the field is under the grid").toBeGreaterThan(50);
+    expect(plain.scrollsPast, "an unmarked pane scrolls on").toBeGreaterThan(
+      50,
+    );
+
+    // The same field in a mirrored pane: scrolled as far as it goes, the
+    // grid's last row is at the pane's bottom edge.
+    const mirror = await gridEnd(page, "mirror");
+    expect(mirror.fieldUnder).toBeGreaterThan(50);
+    expect(Math.abs(mirror.scrollsPast)).toBeLessThanOrEqual(1);
+  });
+});
+
 test.describe("typing into the phone's terminal", () => {
   test("each key reaches the terminal once and the hidden field stays empty", async ({
     page,

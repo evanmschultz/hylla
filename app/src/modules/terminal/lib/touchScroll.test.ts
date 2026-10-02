@@ -182,6 +182,51 @@ describe("trackTouchScroll", () => {
     expect(wheels).toHaveLength(5);
   });
 
+  /**
+   * What a terminal keeps beside its grid reaches far below it, so the pane
+   * can be scrolled on into empty space: measured on a phone as 880 px of
+   * scroll height over a 260 px grid. A drag up from the prompt went there,
+   * the screen went blank, and the history never moved forward again. The
+   * pane goes as far as the grid's last row and the rest is history.
+   */
+  it("goes no further down than the grid, however far the pane itself scrolls", () => {
+    const { term, scrolled } = fakeTerm("normal");
+    // 620 px of empty space under a grid that ends 45 px down.
+    const scroller = pane(665, 45);
+    trackTouchScroll(scroller, {
+      scroller: () => scroller,
+      reach: () => 45,
+      term: () => term,
+      rowHeight: () => ROW,
+    });
+
+    // A finger moving up 100 px at the prompt: all of it is history.
+    drag(scroller, 300, 280, 200);
+    expect(scroller.scrollTop).toBe(45);
+    expect(scrolled.reduce((a, b) => a + b, 0)).toBe(5);
+
+    // Back down: the pane's own 45 px first, then the history.
+    drag(scroller, 100, 120, 245);
+    expect(scroller.scrollTop).toBe(0);
+    expect(scrolled.reduce((a, b) => a + b, 0)).toBe(0);
+  });
+
+  // A pane something else left past its reach is not yanked back by a drag.
+  it("leaves a pane already past its reach where it is", () => {
+    const { term, scrolled } = fakeTerm("normal");
+    const scroller = pane(665, 300);
+    trackTouchScroll(scroller, {
+      scroller: () => scroller,
+      reach: () => 45,
+      term: () => term,
+      rowHeight: () => ROW,
+    });
+
+    drag(scroller, 300, 280, 200);
+    expect(scroller.scrollTop).toBe(300);
+    expect(scrolled.reduce((a, b) => a + b, 0)).toBe(5);
+  });
+
   it("a tap scrolls nothing", () => {
     const { term, wheels } = fakeTerm("alternate");
     const el = document.createElement("div");

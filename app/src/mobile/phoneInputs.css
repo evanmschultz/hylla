@@ -80,16 +80,21 @@ body {
  * their sheet stops short of it: below the status bar, and leaving the lines
  * a program keeps at the bottom — a prompt and its status. The keys scroll
  * inside the sheet instead, which is what a zoomed phone needs.
+ *
+ * Sideways on a zoomed phone the screen is too short to leave those lines and
+ * still show a key: the sheet then keeps the height its title row, two rows of
+ * keys and its Send row need, and leaves the terminal what is over.
  */
 [data-slot="sheet-content"][data-side="bottom"][data-terminal-keys-sheet] {
-  max-height: calc(var(--vv-height, 100dvh) - var(--safe-top, 0px) - 9rem);
+  --keys-room: calc(var(--vv-height, 100dvh) - var(--safe-top, 0px));
+  max-height: max(
+    calc(var(--keys-room) - 9rem),
+    min(
+      calc(var(--keys-room) - var(--keys-sheet-leaves)),
+      var(--keys-sheet-height)
+    )
+  );
   overflow-y: hidden;
-  /*
-   * A key is 44 pt on the glass. A zoomed page's px are larger than a point,
-   * so it takes fewer of them, never fewer than its label needs. Held at
-   * 44 px, a 155% phone showed the modifiers and one row of keys.
-   */
-  --key: max(2rem, calc(2.75rem / var(--app-zoom, 1)));
 }
 
 /*
@@ -300,7 +305,7 @@ html[data-keyboard="open"] [data-card-tight] [data-card-head-extra] {
   [data-testid="phone-tab-bar"] > button {
     flex-direction: row;
     gap: 0.375rem;
-    min-height: max(2rem, calc(2.75rem / var(--app-zoom, 1)));
+    min-height: var(--touch-target);
     max-width: 12rem;
   }
 

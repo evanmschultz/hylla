@@ -422,7 +422,7 @@ function Pages({
   const percent = Math.round(zoom * 100);
   const atMin = zoom <= ZOOM_MIN;
   const atMax = zoom >= ZOOM_MAX;
-  const control = "min-h-11 min-w-11 aria-disabled:opacity-50";
+  const control = "aria-disabled:opacity-50";
   const toolbar = (
     <>
       <p
@@ -436,7 +436,7 @@ function Pages({
             drops keyboard focus to the page. */}
         <Button
           variant="outline"
-          size="icon"
+          size="icon-touch"
           aria-label="Zoom out"
           aria-disabled={atMin || undefined}
           className={control}
@@ -452,7 +452,7 @@ function Pages({
         </span>
         <Button
           variant="outline"
-          size="icon"
+          size="icon-touch"
           aria-label="Zoom in"
           aria-disabled={atMax || undefined}
           className={control}
@@ -462,7 +462,7 @@ function Pages({
         </Button>
         <Button
           variant="outline"
-          size="sm"
+          size="touch"
           // Short on screen so the controls fit one row on a phone.
           aria-label="Fit width"
           aria-disabled={zoom === 1 || undefined}
