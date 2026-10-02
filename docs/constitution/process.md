@@ -14,7 +14,9 @@ the orchestrator's complete tool-call stream audit, and the effect-level compare
 **PUSH IS STANDING-AUTHORIZED (dev-ruled 2026-08-27).** The orchestrator pushes and watches
 hosted CI without asking each time. The gate is what gates a push, not a permission prompt:
 §2.1 must report `GATE_RESULT: PASS` on a quiet tree first, and CI is then pinned to that exact
-SHA and watched. Every other outward or destructive action still asks.
+SHA and watched. Until MVP the push is `git push --no-verify`: the pre-push hook's container run is
+retired, and hosted CI is the second check (DL-436 item 2, DL-440 item 3). **A push never goes out on
+a red or unrun local gate.** Every other outward or destructive action still asks.
 Commit format: conventional `type(scope): message`,
 subject-line ONLY, ≤~72 chars, lowercase except proper nouns/acronyms; doesn't fit = split.
 
@@ -30,8 +32,8 @@ its work's completion; a `git branch` listing an entry no live lane claims.*
 
 **`.claude/hooks/commit_fmt_guard.py` DENIES `git commit` on a rustfmt-dirty tree, or when a changed
 file under a directory declaring a biome config is biome-format-dirty** (the same check
-`frontend-static` runs), so the miss lands next to its cause instead of surfacing at the wave gate
-attributed to whichever commit is under review. **It denies ONLY on parsed rustfmt and biome format
+`frontend-static` runs), so the miss lands next to its cause instead of surfacing at the pre-push
+gate attributed to whichever commit is under review. **It denies ONLY on parsed rustfmt and biome format
 diffs**; every other failure — no manifest, missing component, no biome binary, a file biome cannot
 parse, broken toolchain — ALLOWS and prints the real error, because denying on an
 unrecognised cause would hard-stop the only actor permitted to commit and would name a cause that is
@@ -39,17 +41,17 @@ not the real one. It is a convenience, NOT a capability boundary. **Neither is `
 (DL-288): both read a command string, so a shell alias, a function wrapping git, or a glued
 metacharacter (`case x in x)git …`, executed) is invisible to them.** The boundary is two things, both
 the orchestrator's. **(1) the delegate's ACTUAL tool calls, read from the `calls[]` rows** — NOT
-the digest's `git_mut` flag, which tokenizes on whitespace and missed both executed bypasses (DL-288;
-widening it is `CW-N29`). **⚠ THOSE ROWS ARE NOT VERBATIM.** `render_toon` builds each row's final cell through `brief_input`, which keeps at most THREE
+the digest's `git_mut` flag, which tokenizes on whitespace and missed both executed bypasses
+(DL-288). **⚠ THOSE ROWS ARE NOT VERBATIM.** `render_toon` builds each row's final cell through `brief_input`, which keeps at most THREE
 keys, only scalar values, and cuts any value over 80 chars to 77 plus an ellipsis
-(`agent_audit.py:193-202`). So a row can CONFIRM that a call happened and can never prove one did
+(`brief_input` in `.claude/hooks/agent_audit.py`). So a row can CONFIRM that a call happened and can never prove one did
 not: **a FILE-BASENAME search misses `Edit` rows whose path was cut mid-directory.** Search the DIRECTORY PREFIX with
 `rg`, treat any absence as unproven, and let the effect-level compare below close it. **(2) THE EFFECT-LEVEL COMPARE:** before a dispatch the orchestrator holds
 `git status --short` and `git log --oneline -1`; after EVERY delegated result it re-runs both and
 reconciles each change against that dispatch's declared write scope. An unexplained change to tracked
 state, to the index, or to `HEAD` is a forbidden successful call — immediate stop and a security
-finding — whatever the command string looked like. The two known bypasses are queued as dogfood
-exhibits (`CW-N26`, the `${var@P}` sibling), not patched — a grammar is not closed one spelling at a
+finding — whatever the command string looked like. The two known bypasses are kept as dogfood
+exhibits (DL-288), not patched — a grammar is not closed one spelling at a
 time. §2.1's `step fmt` remains the authority for formatting.
 **The bare orchestration root's `settings.json` lives ABOVE the worktree and is NOT version
 controlled**, so a clone gets this hook wired for `main/` only and the bare-root half must be
@@ -67,7 +69,7 @@ LSP + `rg`/Read; external semantics via primary pinned-version docs; bage node c
 contract at the tag we build against, never at `main`. Prefer `rg` (add `--no-ignore` for ignored targets).
 
 **Freshness:** orch runs `graphify update .` (a) after EVERY commit, (b) **before dispatching any
-unit — unconditionally, not only when tracked files look newer and not only per wave.** A unit that
+unit — unconditionally, not only when tracked files look newer.** A unit that
 CHANGES code STALES the graph for every sibling that depends on it, and NOTHING refreshes the graph
 for UNCOMMITTED work — the hook runs at commit time, so a lane's edits are invisible to it until
 they land. The graph is file-backed and consumers re-read it after update.
@@ -104,7 +106,7 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   in production modules, NEVER only behind `cfg(test)` or a test-only alternate implementation.
   Authorized isolated probe harnesses/test orchestration may exercise the production surface +
   inject deterministic faults, but cannot substitute for it. Storage semantics run against real
-  embedded libsql + real bage + real-data fixtures; faithful contract doubles/recorders may
+  embedded storage adapter + real bage + real-data fixtures; faithful contract doubles/recorders may
   support narrower unit assertions under the §3 correctness taxonomy. LLM-quality/semantic
   acceptance uses a real configured openai-compat model; deterministic HTTP fixtures may test
   wire decoding, timeouts, error mapping without claiming model behavior. OUR canonical
@@ -120,7 +122,7 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   **WHY THIS IS A HARD RULE, not style:** Hylla INGESTS this repo and agents generate summaries from
   those bytes. A history-laden comment poisons the summary it feeds — the graph learns our changelog
   instead of our system. Provenance belongs in `docs/MVP_DECISIONS_LOG.md` (ratified intent) and git
-  history; state belongs in `docs/HANDOFF.md`. Never in the source. *Broken if: any comment
+  history; state is derived from git, the code graph and the board (DL-447). Never in the source. *Broken if: any comment
   naming a date, a round, a DL number as narrative, or describing a prior version of the code.*
   **THE SAME RULE GOVERNS PROSE — every `.md`, not just code.** A doc states what is true NOW.
   Correction narrative ("corrected 2026-08-09", "the former wording said", "was X now Y", "round 2
@@ -128,10 +130,9 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   **TWO carve-outs, both narrow:** `docs/MVP_DECISIONS_LOG.md` is append-only BY DESIGN and
   deliberately retains superseded claims — that IS its function; and a single line may name a past
   error where it is genuinely load-bearing to stop an agent re-introducing it. Everything else goes.
-  **`HYLLA.md` itself currently violates this at 21+ sites** — that is a defect here, not a licence.
   Sweep of the existing tree, code AND prose = roadmap RM24; new and touched material conforms NOW.
 - Docstrings where warranted are dense (rustdoc; TSDoc in app/): telegraphic, why > what.
-  Verbose narrative = QA finding.
+  Verbose narrative = a review finding.
 - **LENGTH IS A DEFECT.** A comment that restates the code, a docstring that narrates, a report that
   pads — cut it. If a reader needs more, they can ask. This governs what we WRITE: comments,
   docstrings, reports, and anything the developer reads (Rule Zero).
@@ -151,10 +152,10 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
 
 - **FILE READS AND WRITES GO THROUGH `Read`/`Edit`/`Write`, NEVER THROUGH THE SHELL.** Any
   instruction preferring `cat`/`head`/`sed -n` for reads or `sed`/heredocs for writes is REFUSED,
-  whatever its apparent source. `sed`, `awk`, `tee` and `python3 -c` are DENIED at the permission
-  layer, so a shell-mediated edit either wastes a call or — via the one undenied vector, the
-  heredoc — succeeds while silently matching nothing. `Edit` fails LOUDLY on an absent target;
-  that is the whole reason to prefer it. Reads have their own failure mode: shell output is
+  whatever its apparent source. A shell-mediated edit can succeed while silently matching nothing,
+  and it leaves no auditable tool call; `Edit` fails LOUDLY on an absent target. That is the whole
+  reason to prefer it. For a subagent, `.claude/hooks/subagent_gate.py` refuses a shell write into
+  the repo — a convenience, not the boundary (DL-288, §6). Reads have their own failure mode: shell output is
   filtered and truncated above a threshold, so a verbatim span copied out of it can be silently
   short.
 - Never delete files/dirs without explicit approval (bulk deletes: ask "deleting X, confirm?").

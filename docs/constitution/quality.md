@@ -12,9 +12,10 @@ sound, professionally finished; preserve useful bounded parallelism; THEN optimi
 latency, frame rate, artifact size. Performance stays first-class: this rule does NOT excuse
 avoidable slowness, waste, unbounded work, or serial designs. Numeric binary/bundle-size,
 startup/load, camera/paint, FPS values = measured goals + regression telemetry, **not**
-immutable MVP needs, fixed-value merge/capability vetoes, or automatic `FINDING+STOP` triggers.
+immutable MVP needs, fixed-value merge/capability vetoes, or automatic stop triggers.
 Existing tripwire commands MAY hold a checkpoint red until the miss is reviewed and either
-corrected or explicitly rebaselined; they do NOT make the old number permanent. Honest measured
+corrected or explicitly rebaselined; they do NOT make the old number permanent. Binary size is the
+exception: it is reported and never fails a gate (DL-401). Honest measured
 rebaseline is valid when justified by required functionality, correctness, security, UX, or
 useful parallelism. Marginal Cosmos load/render misses acceptable at MVP under that process.
 NEVER delete capability, weaken correctness/security, degrade UX, or serialize useful work
@@ -25,11 +26,23 @@ paragraph.
 
 - **Correctness**: invariant-locking tests for core subsystems (storage apply/versioning, GDD
   anchors, MCP contract, enrichment gates, concept registry). Acceptance + semantic claims
-  require real libsql, real bage, real-data fixtures, and real configured models where model
-  behavior is the subject. Supporting tests may use faithful port doubles locked by the shared
+  require the real storage adapter, real bage, real-data fixtures, and real configured models where
+  model behavior is the subject. Supporting tests may use faithful port doubles locked by the shared
   contract suite, deterministic fault injection, protocol fixture servers, observation-only
-  recorders; NONE may be sole evidence for real-adapter/model semantics. Env-gated tiers report
-  SKIP, never false PASS.
+  recorders; NONE may be sole evidence for real-adapter/model semantics.
+  **TESTS FOLLOW EACH ECOSYSTEM'S ESTABLISHED PRACTICE (DL-435):**
+  - Each tier follows its ecosystem's documented practice, cited from that ecosystem's own docs at
+    the pinned version: Rust (unit tests beside the code, integration tests through the public
+    interface), the TypeScript testing library in use, and Tauri (its documented boundary mock for
+    front-end tests, and a real-app tier).
+  - Something Hylla builds is never proven ONLY through a stand-in. A stand-in is for a thing
+    outside Hylla, and it sits at the true boundary.
+  - A test that cannot run reports SKIP. It never reports a pass.
+  - A tier against the real external thing exists for each stand-in, and a gate RUNS it.
+  - Old tests are converted when their code is next touched, by the lane that touches it (DL-436
+    item 1). How often the real tier runs is open.
+  *Broken if: a new test mocks a Hylla module that could be run for real; a skipped test counts as a
+  pass; a real tier exists that no gate runs.*
 - **G12 fresh-dogfood acceptance**: mandatory G12 milestone allocates a NEW dedicated
   `HYLLA_DATA_DIR`, starts w/ empty current-schema corpus/settings/audit DBs, empty blob store,
   empty explicitly-configured GDD WAL dir — never migrated, copied, or reused prior
@@ -63,14 +76,16 @@ paragraph.
   config (env overrides); see `SECURITY.md`. Known host-crash bands = safety constraints, not
   optimization targets: QJS1 must fail-loud reject quickjs-ng's proven `memory_bytes` crash band
   until an audited upstream fix removes it.
-- **Size**: small-ish fast binary as a CONSEQUENCE of good YAGNI code — never a gate blocking
-  needed capability (dev-ruled 2026-07-13, clarified by DL-110/DL-111). Q3 + client checks =
-  measurement tripwires that may hold a checkpoint red pending explicit review/rebaseline, not
-  immutable MVP or fixed-value merge vetoes. Current measured goals: full CLI ≤46 MiB (DL-400,
-  rebaselining DL-314), slim sidecar ≤22 MiB (re-baseline at Q4); JS bundle keeps
-  measured size-limit goals — bumping/rebaselining them for justified graph capability is
-  AUTHORIZED. Honest floor ~20 MiB (libsql-ffi + rustls + tree-sitter — deliberate); no vanity
-  chasing.
+- **Size**: a small, fast binary is a CONSEQUENCE of good YAGNI code — never a gate (DL-401,
+  DL-111).
+  - Binary size is REPORTED on every gate run — the size and the biggest growth — and never fails
+    one. The number is information, not a veto.
+  - What MUST fail (DL-401 item 2): a dependency declared but unused, and two versions of the same
+    crate in one build, each unless a `WHY` beside the entry records the reason.
+  - Nothing is cut for size without the developer.
+  - The JS bundle has no size limit (DL-446).
+  - Which gate runs each of these checks is state: read `ci_steps()` in `xtask/src/main.rs` and
+    `steps()` in `xtask/src/ci_job.rs`.
 - **SEEK THE SIMPLEST SOLUTION, AND TEST THE EDGE INSTEAD OF DESIGNING AROUND IT (dev-ruled
   2026-09-10).** Before proposing a mechanism, ask: **would the simple thing work, and is the real
   answer a TEST rather than a design?** Most "we must make this unreachable" instincts are a missing
