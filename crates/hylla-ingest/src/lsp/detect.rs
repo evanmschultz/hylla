@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::process::{Command, Stdio};
 
-pub use bage::lsp::{ReadyFailure, ReadySignal};
+pub use bage::lsp::{ReadyFailure, ReadyMode, ReadySignal};
 use camino::{Utf8Path, Utf8PathBuf};
 use thiserror::Error;
 
@@ -481,11 +481,13 @@ mod tests {
         let signal = ReadySignal {
             method: "x/status".into(),
             when: serde_json::json!({"quiescent": true}),
+            mode: ReadyMode::Latest,
         };
         let failure = ReadyFailure {
             method: "x/status".into(),
             when: serde_json::json!({"health": "error"}),
             message_pointer: Some("/message".into()),
+            mode: ReadyMode::Latest,
         };
         let declared = ServerCandidate {
             experimental_capabilities: Some(serde_json::json!({"statusNotification": true})),
@@ -498,6 +500,7 @@ mod tests {
             ready_signals: vec![ReadySignal {
                 method: "other".into(),
                 when: serde_json::json!(null),
+                mode: ReadyMode::Latest,
             }],
             ..SessionBounds::default()
         };

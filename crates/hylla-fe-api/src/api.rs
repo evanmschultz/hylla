@@ -856,6 +856,8 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> hylla_ingest::Se
             .map(|s| hylla_ingest::ReadySignal {
                 method: s.method.clone(),
                 when: s.when.clone(),
+                // A declaration carries no mode, so each is read as a state.
+                mode: hylla_ingest::ReadyMode::Latest,
             })
             .collect(),
         ready_failures: ready_failures
@@ -864,6 +866,7 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> hylla_ingest::Se
                 method: f.method.clone(),
                 when: f.when.clone(),
                 message_pointer: f.message_pointer.clone(),
+                mode: hylla_ingest::ReadyMode::Latest,
             })
             .collect(),
     }
@@ -908,7 +911,11 @@ fn session_bounds(declared: &hylla_settings::LspSessionBounds) -> hylla_ingest::
         experimental_capabilities: None,
         ready_failures: Vec::new(),
         ready_signals: Vec::new(),
-        // No declared bound yet: bage's own default tail.
+        // Nothing declares these yet and no candidate overwrites them, so what
+        // is set here IS what a session sends: no diagnostic stops one, and
+        // bage's own default hover formats and stderr tail.
+        diagnostic_failures: Vec::new(),
+        hover_content_format: hylla_ingest::SessionBounds::default().hover_content_format,
         stderr_tail_bytes: hylla_ingest::SessionBounds::default().stderr_tail_bytes,
     }
 }
