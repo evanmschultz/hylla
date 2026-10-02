@@ -8,6 +8,10 @@
 //! entry point, a local action must not call xtask itself, and each job's `runs-on` must match its
 //! registered host, because that host decides which jobs act runs.
 //!
+//! One kind of job cannot call its entry point: a job that judges a pull request must not run code
+//! from it, and calling xtask means building the branch. Such a job is registered as an inline
+//! script, and is held to the function its registration names instead.
+//!
 //! The workspace carries no YAML parser, so this is a strict line parser for the block-style
 //! subset the workflows use. Anything it does not recognise is an error, never a guess.
 
@@ -16,7 +20,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 
 use crate::action_pins;
-use crate::ci_job::{self, Filter, JOBS, SELECTOR_JOB};
+use crate::ci_job::{self, Filter, Hosted, JOBS, SELECTOR_JOB};
 
 /// Step names a non-entry `run:` step may carry: runner setup, never a check.
 const SETUP_PREFIXES: [&str; 3] = ["Install ", "Prepare ", "Free runner disk"];
@@ -353,6 +357,14 @@ pub fn problems(file: &str, wf: &Workflow) -> Vec<String> {
         .collect();
 
     for job in &wf.jobs {
+        if let Some(Hosted::InlineScript(script_problems)) = ci_job::job(&job.id)
+            .filter(|j| j.workflow == file)
+            .map(|j| j.hosted)
+        {
+            out.extend(inline_script_problems(file, job, script_problems));
+            out.extend(host_problem(file, job));
+            continue;
+        }
         let run_steps: Vec<&Step> = job.steps.iter().filter(|s| s.run.is_some()).collect();
         let entry = if job.id == SELECTOR_JOB {
             "cargo xtask ci-job select ".to_owned()
@@ -429,18 +441,8 @@ pub fn problems(file: &str, wf: &Workflow) -> Vec<String> {
                     job.id
                 ));
             }
-            let want = match j.host {
-                ci_job::Host::MacOs => "macos-",
-                ci_job::Host::Any => "ubuntu-",
-            };
-            if !job.runs_on.as_deref().is_some_and(|r| r.starts_with(want)) {
-                out.push(format!(
-                    "{file}: job `{}` must run on `{want}*` (its registered host, which decides \
-                     whether act runs it), found {:?}",
-                    job.id, job.runs_on
-                ));
-            }
         }
+        out.extend(host_problem(file, job));
         let refs_selector = job
             .if_expr
             .as_deref()
@@ -493,6 +495,60 @@ pub fn problems(file: &str, wf: &Workflow) -> Vec<String> {
                 }
             }
         }
+    }
+    out
+}
+
+/// A registered job whose `runs-on` is not its registered host.
+fn host_problem(file: &str, job: &Job) -> Option<String> {
+    let j = ci_job::job(&job.id).filter(|j| j.workflow == file)?;
+    let want = match j.host {
+        ci_job::Host::MacOs => "macos-",
+        ci_job::Host::Any => "ubuntu-",
+    };
+    (!job.runs_on.as_deref().is_some_and(|r| r.starts_with(want))).then(|| {
+        format!(
+            "{file}: job `{}` must run on `{want}*` (its registered host, which decides \
+             whether act runs it), found {:?}",
+            job.id, job.runs_on
+        )
+    })
+}
+
+/// Problems with a job registered as [`Hosted::InlineScript`]: it is one `run:` script, it takes
+/// no action, and the script passes the rule its entry point registered.
+///
+/// No action at all, not "no checkout": the job judges a pull request without running anything
+/// from it, and any action is code this file does not hold to the rule.
+fn inline_script_problems(
+    file: &str,
+    job: &Job,
+    script_problems: fn(&str) -> Vec<String>,
+) -> Vec<String> {
+    let mut out: Vec<String> = job
+        .steps
+        .iter()
+        .filter_map(|s| s.uses.as_deref())
+        .map(|u| {
+            format!(
+                "{file}: job `{}` uses `{u}`, but it takes no action: it judges a pull request \
+                 and must not run code from it, so it is one inline script",
+                job.id
+            )
+        })
+        .collect();
+    let scripts: Vec<&str> = job.steps.iter().filter_map(|s| s.run.as_deref()).collect();
+    match scripts.as_slice() {
+        [script] => out.extend(
+            script_problems(script)
+                .into_iter()
+                .map(|p| format!("{file}: job `{}` {p}", job.id)),
+        ),
+        _ => out.push(format!(
+            "{file}: job `{}` must hold exactly one `run:` script, found {}",
+            job.id,
+            scripts.len()
+        )),
     }
     out
 }
@@ -583,7 +639,9 @@ pub fn check(root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ci_job::{CI_WORKFLOW, COVERAGE_WORKFLOW, SECURITY_WORKFLOW};
+    use crate::ci_job::{
+        CI_WORKFLOW, COVERAGE_WORKFLOW, DEPENDENCY_GUARD_WORKFLOW, SECURITY_WORKFLOW,
+    };
 
     /// A copy of `.github`, so a test may add a workflow file without touching the tree.
     fn copy_dir(from: &Path, to: &Path) {
@@ -931,6 +989,67 @@ mod tests {
         );
         assert!(
             p.iter().any(|m| m.contains("job `deps-security` must run")),
+            "{p:?}"
+        );
+    }
+
+    const GUARD_STEP: &str = "            - name: Refuse an unapproved dependency change\n";
+
+    /// A pattern edited in the YAML alone is a second copy of the path rule.
+    #[test]
+    fn a_guard_script_with_its_own_pattern_is_red() {
+        let p = mutated(DEPENDENCY_GUARD_WORKFLOW, "Cargo\\.lock|", "");
+        assert!(
+            p.iter()
+                .any(|m| m.contains("job `dependency-guard`") && m.contains("pattern=")),
+            "{p:?}"
+        );
+    }
+
+    /// A checkout is what puts the pull request's code in reach of the job that judges it.
+    #[test]
+    fn a_guard_job_that_takes_an_action_or_a_second_script_is_red() {
+        let checkout = format!(
+            "            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n\
+             {GUARD_STEP}"
+        );
+        let p = mutated(DEPENDENCY_GUARD_WORKFLOW, GUARD_STEP, &checkout);
+        assert!(p.iter().any(|m| m.contains("takes no action")), "{p:?}");
+        let second = format!("            - run: ./configure\n{GUARD_STEP}");
+        let p = mutated(DEPENDENCY_GUARD_WORKFLOW, GUARD_STEP, &second);
+        assert!(
+            p.iter().any(|m| m.contains("exactly one `run:` script")),
+            "{p:?}"
+        );
+    }
+
+    /// Calling the entry point would need the branch built on the runner.
+    #[test]
+    fn a_guard_job_is_not_asked_to_call_xtask() {
+        let p = problems_of(DEPENDENCY_GUARD_WORKFLOW, &real(DEPENDENCY_GUARD_WORKFLOW));
+        assert_eq!(p, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_guard_job_on_the_wrong_runner_or_under_another_id_is_red() {
+        let p = mutated(
+            DEPENDENCY_GUARD_WORKFLOW,
+            "runs-on: ubuntu-latest",
+            "runs-on: macos-latest",
+        );
+        assert!(
+            p.iter().any(|m| m.contains("must run on `ubuntu-*`")),
+            "{p:?}"
+        );
+        let p = mutated(
+            DEPENDENCY_GUARD_WORKFLOW,
+            "\n    dependency-guard:\n",
+            "\n    guard:\n",
+        );
+        assert!(p.iter().any(|m| m.contains("job `guard` has no")), "{p:?}");
+        assert!(
+            p.iter()
+                .any(|m| m.contains("`ci-job dependency-guard` has no workflow job")),
             "{p:?}"
         );
     }
