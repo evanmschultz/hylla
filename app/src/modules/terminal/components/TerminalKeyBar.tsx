@@ -314,7 +314,10 @@ export function TerminalKeyBar({ leafId }: Props) {
         createPortal(buttons, slot)
       ) : (
         // No status strip to borrow from: the buttons take a strip of their own.
-        <div className="flex shrink-0 justify-end border-t bg-background p-1">
+        <div
+          data-testid="terminal-keys-strip"
+          className="flex shrink-0 justify-end border-t bg-background p-1"
+        >
           {buttons}
         </div>
       )}

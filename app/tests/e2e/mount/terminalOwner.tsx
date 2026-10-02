@@ -27,7 +27,12 @@ const ROWS = Array.from({ length: 40 }, (_, i) =>
 );
 
 export function mountTerminalOwner(
-  options: { name?: string; saveDirty?: boolean } = {},
+  options: {
+    name?: string;
+    saveDirty?: boolean;
+    /** No status strip: the terminal's buttons take a strip of their own. */
+    ownStrip?: boolean;
+  } = {},
 ): void {
   const internals = (
     window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }
@@ -61,21 +66,23 @@ export function mountTerminalOwner(
         <TerminalOwnerCursor pty={PTY} />
       </div>
       <TerminalKeyBar leafId={LEAF} />
-      <div data-testid="owner-strip">
-        <StatusBar
-          compact
-          cwd={null}
-          home={null}
-          fallbackLabel={options.name ?? "desktop 6"}
-          onCd={() => {}}
-          onWorkspaceChange={() => {}}
-          onOpenMini={() => {}}
-          hasComposer={false}
-          privateActive={false}
-          saveDirty={options.saveDirty ?? false}
-          onSave={() => {}}
-        />
-      </div>
+      {options.ownStrip ? null : (
+        <div data-testid="owner-strip">
+          <StatusBar
+            compact
+            cwd={null}
+            home={null}
+            fallbackLabel={options.name ?? "desktop 6"}
+            onCd={() => {}}
+            onWorkspaceChange={() => {}}
+            onOpenMini={() => {}}
+            hasComposer={false}
+            privateActive={false}
+            saveDirty={options.saveDirty ?? false}
+            onSave={() => {}}
+          />
+        </div>
+      )}
     </>,
   );
 }

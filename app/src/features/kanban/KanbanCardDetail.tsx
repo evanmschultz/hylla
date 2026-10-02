@@ -114,6 +114,7 @@ export const SHEET_DEFAULT_PX = 448;
 export const SHEET_MIN_PX = 360;
 
 const NO_COLUMNS: readonly KanbanColumn[] = [];
+const NONE_SENT: Readonly<Record<string, KanbanEntry>> = {};
 
 /** The header while it is out of the way: no room taken, nothing drawn, and
  * everything in it still there for a screen reader and for focus. */
@@ -392,6 +393,24 @@ export function strandedOn(question: KanbanQuestion, text: string): boolean {
 type AnswerDraft = ReturnType<typeof useFieldDraft>;
 
 /**
+ * How far to scroll a view so the span from `top` to `bottom` shows in it:
+ * the least that does, in CSS px, down positive. A span too tall for the view
+ * keeps its bottom edge in, which is where its newest line is.
+ */
+export function scrollToShow(
+  view: { top: number; bottom: number },
+  top: number,
+  bottom: number,
+): number {
+  // Whole px, rounded towards showing more: WebKit keeps a scroll offset as
+  // a whole number, and would leave the last part of a pixel out of view.
+  const below = bottom - view.bottom;
+  if (below > 0) return Math.ceil(below);
+  const up = Math.min(Math.ceil(view.top - top), Math.floor(-below));
+  return up > 0 ? -up : 0;
+}
+
+/**
  * The answer box for one question. `closed` is a question someone else
  * answered or withdrew while this box held text: the box stays, with the text
  * still in it, and says so instead of offering to send.
@@ -414,7 +433,8 @@ function AnswerForm({
   question: KanbanQuestion;
   headline: string;
   client: HyllaClient;
-  onAnswered: (outcome: CardAnswerOutcome) => void;
+  /** The answer landed; `text` is what was sent. */
+  onAnswered: (outcome: CardAnswerOutcome, text: string) => void;
   onStale?: () => void;
   reads: number;
   misses: number;
@@ -487,6 +507,34 @@ function AnswerForm({
   // the ones when the send gave up, not when it began.
   const countsNow = useRef({ reads, misses });
   countsNow.current = { reads, misses };
+  // The question closing under a box being typed in puts its answer above the
+  // box and takes the room that pinned it. On a phone with the keyboard up
+  // that leaves the box, and the lines saying what became of its text, under
+  // the keyboard. The reader's place is the box: it is kept in view, with
+  // what the form now says and offers under it.
+  const wasClosed = useRef(closed);
+  const settling = useRef(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the limits re-lay the form out, and the place is kept through that too.
+  useLayoutEffect(() => {
+    if (closed && !wasClosed.current) settling.current = true;
+    wasClosed.current = closed;
+    const scroller = form.current?.closest<HTMLElement>(
+      '[data-testid="kanban-card-body"]',
+    );
+    if (!settling.current || !scroller || !form.current || !box.current) {
+      return;
+    }
+    scroller.scrollTop += scrollToShow(
+      scroller.getBoundingClientRect(),
+      box.current.getBoundingClientRect().top,
+      form.current.getBoundingClientRect().bottom,
+    );
+    // Once the form has settled the view is the reader's to scroll again.
+    const settled = requestAnimationFrame(() => {
+      settling.current = false;
+    });
+    return () => cancelAnimationFrame(settled);
+  }, [closed, limits]);
   const sending = state.kind === "sending" || state.kind === "checking";
   // The server refuses a blank answer too; refusing here spares the round trip.
   const sendable = text.trim() !== "" && !sending;
@@ -516,7 +564,7 @@ function AnswerForm({
       draftSent();
       setText("");
       setState({ kind: "answered" });
-      onAnswered(outcome);
+      onAnswered(outcome, text);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const dropped = droppedUnderway(err);
@@ -696,8 +744,19 @@ function jumpTo(e: MouseEvent<HTMLAnchorElement>, domId: string): void {
 }
 
 /**
+ * Whether a card puts focus in an answer box by itself. On the phone build it
+ * never does: focus in a box raises the keyboard, and iOS selects no text
+ * outside a focused field, so the first hold on the question would put the
+ * keyboard away instead of selecting. There the box takes focus at a tap.
+ */
+function focusesBoxUnasked(): boolean {
+  return !isPhoneBuild();
+}
+
+/**
  * Moves focus to the question a tapped push named — its answer box when it is
- * open — and brings it into view. `false` when the panel does not hold it.
+ * open and the build focuses one unasked — and brings it into view. `false`
+ * when the panel does not hold it.
  */
 function focusLinkedQuestion(questionId: string): boolean {
   const panel = document.querySelector('[data-testid="kanban-card-detail"]');
@@ -706,7 +765,7 @@ function focusLinkedQuestion(questionId: string): boolean {
   ].find((el) => el.dataset.questionId === questionId);
   if (item === undefined) return false;
   const box = item.querySelector("textarea");
-  if (box === null) item.focus();
+  if (box === null || !focusesBoxUnasked()) item.focus();
   else focusAnswerBox(box);
   item.scrollIntoView?.({ block: "center" });
   return true;
@@ -820,13 +879,14 @@ function QuestionItem({
   boardError,
   boxRef,
   linked,
+  sent,
 }: {
   cardId: string;
   question: KanbanQuestion;
   index: number;
   questions: KanbanQuestion[];
   client: HyllaClient;
-  onAnswered: (outcome: CardAnswerOutcome) => void;
+  onAnswered: (outcome: CardAnswerOutcome, text: string) => void;
   onStale?: () => void;
   reads: number;
   misses: number;
@@ -834,8 +894,16 @@ function QuestionItem({
   boxRef?: Ref<HTMLTextAreaElement>;
   /** The question a tapped push opened. */
   linked: boolean;
+  /**
+   * The answer this reader sent from here, shown until a board read holds
+   * it. A card that left the board is not read again, and its question must
+   * not go on saying Open over an answer that was saved.
+   */
+  sent: KanbanEntry | null;
 }): ReactElement {
-  const open = question.answers.length === 0;
+  const answers =
+    question.answers.length > 0 || sent === null ? question.answers : [sent];
+  const open = answers.length === 0;
   const { headline, detail } = questionText(question);
   const headingId = useId();
   const draft = useFieldDraft(answerDraftKey(cardId, question.id));
@@ -892,7 +960,7 @@ function QuestionItem({
       <AttachmentList attachments={question.attachments} />
       {!open && (
         <ul aria-label="Answer" className="flex flex-col gap-1">
-          {question.answers.map((a) => (
+          {answers.map((a) => (
             <Entry key={a.id} entry={a} />
           ))}
         </ul>
@@ -950,12 +1018,24 @@ type DeleteState =
   | { kind: "failed"; message: string };
 
 /** Every thread node a delete takes: questions, their answers, comments, outcomes. */
-export function threadIds(card: KanbanFreeCard): string[] {
+export function threadIds(card: DetailCard): string[] {
   return [
     ...card.questions.flatMap((q) => [q.id, ...q.answers.map((a) => a.id)]),
     ...card.comments.map((c) => c.id),
     ...card.outcomes.map((o) => o.id),
   ];
+}
+
+/**
+ * Whether `now` lacks something `was` held in its thread. Nothing leaves a
+ * card's thread while the card stays: a delete closes the card and its whole
+ * thread in one write. A board read that lands while that write does can hold
+ * the card with its thread already gone, so a thread that shrank is the card
+ * on its way out, never the card.
+ */
+export function lostThread(was: DetailCard, now: DetailCard): boolean {
+  const held = new Set(threadIds(now));
+  return threadIds(was).some((id) => !held.has(id));
 }
 
 function counted(n: number, one: string, many: string): string {
@@ -1324,8 +1404,28 @@ export function KanbanCardDetail({
     }
   }, [cardOpen, focusQuestionId]);
 
-  const answered = (cardId: string, outcome: CardAnswerOutcome): void => {
+  // What this reader sent from a card, by question (`QuestionItem`). Keyed by
+  // card, as the message above is.
+  const [sentFrom, setSentFrom] = useState<{
+    cardId: string;
+    by: Record<string, KanbanEntry>;
+  } | null>(null);
+  const sent =
+    sentFrom !== null && sentFrom.cardId === card?.id ? sentFrom.by : NONE_SENT;
+  const answered = (
+    cardId: string,
+    questionId: string,
+    outcome: CardAnswerOutcome,
+    text: string,
+  ): void => {
     setSaved({ cardId, text: answeredMessage(outcome) });
+    setSentFrom((was) => ({
+      cardId,
+      by: {
+        ...(was?.cardId === cardId ? was.by : NONE_SENT),
+        [questionId]: { id: outcome.answer_id, author: "You", body: text },
+      },
+    }));
     // The answer box just left the page; keep focus where the result is said.
     statusRef.current?.focus();
     onAnswered();
@@ -1344,6 +1444,10 @@ export function KanbanCardDetail({
     setKeptId(null);
     setDeleting(false);
   }, [cardId]);
+  // Whether the card still holds a question this reader could answer.
+  const answerable =
+    card?.questions.some((q) => q.answers.length === 0 && !(q.id in sent)) ??
+    false;
   // Back on the board, as an unarchive puts it: a later leaving is told anew.
   useEffect(() => {
     if (!gone) setKeptId(null);
@@ -1409,9 +1513,10 @@ export function KanbanCardDetail({
                 e.preventDefault();
                 return;
               }
-              // An open question is why the developer is here: land on its box.
+              // An open question is why the developer is here: land on its
+              // box, where a box is focused unasked.
               e.preventDefault();
-              if (firstBox.current !== null) {
+              if (firstBox.current !== null && focusesBoxUnasked()) {
                 focusAnswerBox(firstBox.current);
                 return;
               }
@@ -1502,16 +1607,26 @@ export function KanbanCardDetail({
               }`}
             >
               {left && (
-                <p
-                  role="status"
-                  data-testid="kanban-card-gone"
-                  className="rounded-md bg-muted p-3 text-sm"
-                >
-                  This card is no longer on the board.
-                  <br />
-                  Someone archived or deleted it. An answer sent from here is
-                  refused.
-                </p>
+                // A notice, not an error: nothing here failed. An archived
+                // card's questions still take an answer and a deleted card's
+                // do not, and the board tells the two apart for nobody, so
+                // both are said.
+                <Alert role="status" data-testid="kanban-card-gone">
+                  <AlertTitle>This card is no longer on the board.</AlertTitle>
+                  <AlertDescription>
+                    Someone archived or deleted it.
+                    {answerable && (
+                      <>
+                        <br />
+                        You can still send an answer.
+                        <br />
+                        An archived card saves it.
+                        <br />A deleted card refuses it, and your text stays
+                        here.
+                      </>
+                    )}
+                  </AlertDescription>
+                </Alert>
               )}
               {isBoardCard(card) && card.body.trim() !== "" && (
                 <More summary="About this card">{card.body}</More>
@@ -1535,13 +1650,16 @@ export function KanbanCardDetail({
                         index={i}
                         questions={card.questions}
                         client={client}
-                        onAnswered={(outcome) => answered(card.id, outcome)}
+                        onAnswered={(outcome, text) =>
+                          answered(card.id, q.id, outcome, text)
+                        }
                         onStale={onStale}
                         reads={reads}
                         misses={misses}
                         boardError={boardError}
                         boxRef={q === firstOpen ? firstBox : undefined}
                         linked={q.id === focusQuestionId}
+                        sent={sent[q.id] ?? null}
                       />
                     ))}
                   </ul>

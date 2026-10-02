@@ -143,6 +143,20 @@ for (const zoom of [1, 1.5, 1.55]) {
       });
       expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
 
+      // A sheet that rises from the screen's edge reads as one by its rounded
+      // top corners (`Sheet`); its bottom edge is the screen's, and square.
+      const corners = await sheet.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return [
+          cs.borderTopLeftRadius,
+          cs.borderTopRightRadius,
+          cs.borderBottomLeftRadius,
+          cs.borderBottomRightRadius,
+        ].map((r) => Number.parseFloat(r));
+      });
+      expect(corners[0], "top left radius").toBeGreaterThanOrEqual(8);
+      expect(corners.slice(1)).toEqual([corners[0], 0, 0]);
+
       // Nothing leaves the screen: Close above and Send below stay reachable.
       const viewport = page.viewportSize();
       for (const name of ["Close", "Send"]) {

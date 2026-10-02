@@ -277,13 +277,12 @@ export function TerminalKeySheet({
         data-terminal-keys-sheet
         className="gap-0"
       >
-        {/* The sheet clears the home bar and the notch itself. The keys' own
-            margin is what that leaves short of the usual one, never both
-            added up: sideways on a zoomed phone a row of keys is all the
-            height there is to give. */}
+        {/* The sheet clears the home bar and the notch itself; the keys' own
+            margin is what that leaves short of the usual one
+            (`globals.css`). */}
         <div
           data-keys-body
-          className="flex min-h-0 flex-col gap-2 pt-2 pr-[max(0px,calc(--spacing(3)-var(--safe-right)))] pb-[max(0px,calc(--spacing(2)-var(--safe-bottom)))] pl-[max(0px,calc(--spacing(3)-var(--safe-left)))]"
+          className="flex min-h-0 flex-col gap-2 pt-2 pr-(--sheet-pad-right) pb-(--sheet-pad-bottom) pl-(--sheet-pad-left)"
         >
           {/* The modifiers stay put with Close: what is held is read against
             every key below it, however far those scroll. Upright they take

@@ -44,7 +44,11 @@ import {
 } from "react";
 import { isBoardCard, type RunStatus, type RunSummary } from "./board";
 import { KanbanBoardView } from "./KanbanBoardView";
-import { type DetailCard, KanbanCardDetail } from "./KanbanCardDetail";
+import {
+  type DetailCard,
+  KanbanCardDetail,
+  lostThread,
+} from "./KanbanCardDetail";
 import { useKanbanBoard } from "./useKanbanBoard";
 import { useWorkflowEvents } from "./useWorkflowEvents";
 
@@ -168,7 +172,7 @@ export default function KanbanPage({
   const boardAtTap = useRef<{ seq: number; board: KanbanBoard | null } | null>(
     null,
   );
-  const onBoard: DetailCard | null =
+  const read: DetailCard | null =
     openCardId === null || board === null
       ? null
       : (board.cards.find((c) => c.id === openCardId) ??
@@ -179,6 +183,13 @@ export default function KanbanPage({
   // screen as it last was, with what was typed into it. Only the person
   // closes it.
   const [lastOpen, setLastOpen] = useState<DetailCard | null>(null);
+  // A read that holds the card with less of its thread was taken while the
+  // card was being deleted (`lostThread`). Shown, it would take the answer
+  // box and its text off the screen, and be the card kept once it is gone.
+  const onBoard =
+    read !== null && lastOpen?.id === read.id && lostThread(lastOpen, read)
+      ? lastOpen
+      : read;
   // Kept in step while rendering, so no frame shows the card missing.
   if (openCardId === null) {
     if (lastOpen !== null) setLastOpen(null);

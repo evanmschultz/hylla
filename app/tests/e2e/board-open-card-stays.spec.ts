@@ -257,12 +257,54 @@ test.describe("an open card stays open (live devserver)", () => {
       await gone.getByRole("button", { name: "Keep it open" }).click();
       await expect(gone).toBeHidden();
       await expect(detail).toBeVisible();
-      await expect(detail.getByTestId("kanban-card-gone")).toContainText(
-        "no longer on the board",
+      const notice = detail.getByTestId("kanban-card-gone");
+      await expect(notice).toContainText("no longer on the board");
+      const box = detail.getByRole("textbox", {
+        name: `Your answer to: ${HEADLINE}`,
+      });
+      await expect(box).toHaveValue(TYPED);
+
+      // What the notice says an answer does is what the desktop then does
+      // with one: an archived card's question takes it, a deleted card's
+      // does not.
+      await expect(notice).toContainText("You can still send an answer.");
+      await expect(notice).toContainText("An archived card saves it.");
+      await expect(notice).toContainText(
+        "A deleted card refuses it, and your text stays here.",
       );
-      await expect(
-        detail.getByRole("textbox", { name: `Your answer to: ${HEADLINE}` }),
-      ).toHaveValue(TYPED);
+      await expect(notice).not.toContainText("is refused");
+      await detail.getByRole("button", { name: "Send answer" }).click();
+      const item = detail.getByRole("listitem", { name: HEADLINE });
+      if (how === "archived") {
+        await expect(detail.getByTestId("kanban-answer-status")).toHaveText(
+          "Answer saved.",
+        );
+        // Saved, by the orchestrator's own read of the archived card.
+        expect(
+          readCard(card.key).questions.map((q) => q.answers.length),
+        ).toEqual([1]);
+        // And the card kept open says so: no question left reading Open.
+        await expect(item).toHaveAttribute("data-question-open", "false");
+        await expect(item).toContainText("Answered");
+        await expect(item.getByRole("list", { name: "Answer" })).toContainText(
+          TYPED,
+        );
+        await expect(box).toHaveCount(0);
+        await expect(notice).not.toContainText("You can still send");
+        await expect(page.locator('[role="alert"]')).toHaveCount(0);
+      } else {
+        const refused = detail.locator('[role="alert"][data-tone="error"]');
+        await expect(refused).toContainText("Answer refused");
+        await expect(refused).toContainText(`no card "${card.nodeId}"`);
+        await expect(box).toHaveValue(TYPED);
+        await expect(item).toHaveAttribute("data-question-open", "true");
+        await expect(detail.getByTestId("kanban-answer-status")).toHaveText("");
+      }
+      await page.screenshot({
+        path: testInfo.outputPath(
+          `card-${how}-answer-sent-${testInfo.project.name}.png`,
+        ),
+      });
     });
   }
 });

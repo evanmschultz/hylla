@@ -40,7 +40,7 @@ async function strip(
   page: Page,
   screen: { width: number; height: number },
   zoom: number,
-  options: { name?: string; saveDirty?: boolean } = {},
+  options: { name?: string; saveDirty?: boolean; ownStrip?: boolean } = {},
 ): Promise<void> {
   await installTauriStub(page);
   // The phone lays its page out 1/zoom as wide and scales it up.
@@ -59,7 +59,9 @@ async function strip(
   await expect(page.getByTestId("terminal-keys-open")).toBeVisible({
     timeout: 30_000,
   });
-  await expect(page.getByTestId("terminal-owner-dot")).toBeVisible();
+  // Who holds the terminal is said in the status strip, where there is one.
+  if (options.ownStrip !== true)
+    await expect(page.getByTestId("terminal-owner-dot")).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
 }
 
@@ -143,6 +145,33 @@ test("an editor's Save sits inside the strip's padding too", async ({
     LEAST_PADDING,
   );
 });
+
+/**
+ * A terminal with no status strip under it gives its two buttons a strip of
+ * their own (`TerminalKeyBar`). The same rule holds there: no button is drawn
+ * to the strip's edge.
+ */
+for (const zoom of [1, 1.5]) {
+  test(`the terminal's own strip at ${zoom * 100}%: no button reaches its edge`, async ({
+    page,
+  }, info) => {
+    oneProjectPerEngine(info);
+    await strip(page, SCREENS.phone, zoom, { ownStrip: true });
+    await expect(page.getByTestId("phone-status-strip")).toHaveCount(0);
+    for (const button of ["terminal-keys-open", "terminal-keyboard-toggle"]) {
+      await expectInsidePadding(
+        page,
+        button,
+        "terminal-keys-strip",
+        ["top", "bottom", "right"],
+        LEAST_PADDING,
+      );
+    }
+    await page.screenshot({
+      path: info.outputPath(`own-strip-${zoom}-${info.project.name}.png`),
+    });
+  });
+}
 
 /**
  * Sideways with the keyboard up the strip gives its row back to the terminal

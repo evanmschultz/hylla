@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
 
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
-import type { HyllaClient, KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
+import {
+  type HyllaClient,
+  HyllaClientError,
+  type KanbanBoard,
+  type KanbanFreeCard,
+} from "@/lib/hylla";
 import {
   act,
   cleanup,
@@ -328,6 +333,152 @@ describe("a card open while somebody else changes the board", () => {
         ) as HTMLTextAreaElement
       ).value,
     ).toBe(TYPED);
+  }, 15_000);
+
+  /**
+   * A board read that lands while a delete is being written holds the card
+   * with its thread already gone. The read after it holds no card. In that
+   * order, the card kept open is the card as it was, with the typed text.
+   */
+  it("keeps the typed text when a read holds the card without its thread just before it leaves", async () => {
+    const { panel, box, change, client } = await openAndType();
+    const read = client.kanbanBoard as ReturnType<typeof vi.fn>;
+    /** A read asked for after this call has landed in the page. */
+    const nextRead = async () => {
+      const asked = read.mock.calls.length;
+      await waitFor(
+        () => expect(read.mock.calls.length).toBeGreaterThan(asked),
+        NEXT_READ,
+      );
+      await act(async () => {
+        await read.mock.results[asked].value;
+      });
+    };
+
+    change((c) => ({ ...c, questions: [], comments: [], outcomes: [] }));
+    await nextRead();
+    // The half-read card is not shown: the box is the same box, still typed in.
+    expect(screen.queryByRole("alertdialog")).toBe(null);
+    expect(screen.getByLabelText(BOX)).toBe(box);
+    expect(box.value).toBe(TYPED);
+
+    change(() => null);
+    const ask = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    expect(ask.textContent).not.toContain("You had typed nothing into it.");
+    expect(
+      (
+        within(ask).getByLabelText(
+          "Your unsent answer to: Which name?",
+        ) as HTMLTextAreaElement
+      ).value,
+    ).toBe(TYPED);
+
+    fireEvent.click(within(ask).getByRole("button", { name: "Keep it open" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBe(null));
+    expect(screen.getByRole("dialog", { name: "Release name" })).toBe(panel);
+    expect(screen.getByLabelText(BOX)).toBe(box);
+    expect(box.value).toBe(TYPED);
+  }, 15_000);
+
+  /** The card kept open after it left the board, the question about it answered. */
+  async function keptOpen() {
+    const opened = await openAndType();
+    opened.change(() => null);
+    const ask = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    fireEvent.click(within(ask).getByRole("button", { name: "Keep it open" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBe(null));
+    return opened;
+  }
+
+  /**
+   * The desktop saves an answer to an archived card's question and refuses
+   * one to a deleted card's, and the board tells the two apart for nobody.
+   */
+  it("says what an answer sent from a card off the board does, and still offers Send", async () => {
+    const { panel } = await keptOpen();
+    const notice = screen.getByTestId("kanban-card-gone");
+    expect(notice.getAttribute("data-slot")).toBe("alert");
+    expect(notice.getAttribute("role")).toBe("status");
+    expect(notice.textContent).toBe(
+      "This card is no longer on the board.Someone archived or deleted it.You can still send an answer.An archived card saves it.A deleted card refuses it, and your text stays here.",
+    );
+    expect(
+      (
+        within(panel).getByRole("button", {
+          name: "Send answer",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
+  }, 15_000);
+
+  it("an answer an archived card saves is shown as sent, and its question no longer reads Open", async () => {
+    const { panel, client } = await keptOpen();
+    (client.kanbanCardAnswer as ReturnType<typeof vi.fn>).mockResolvedValue({
+      answer_id: "hylla.work@main/answer/k1-q1",
+      run_id: null,
+      step_key: null,
+      run_status: null,
+    });
+    await act(async () => {
+      fireEvent.click(
+        within(panel).getByRole("button", { name: "Send answer" }),
+      );
+    });
+    expect(client.kanbanCardAnswer).toHaveBeenCalledWith(CARD, Q, TYPED);
+    expect(screen.getByTestId("kanban-answer-status").textContent).toBe(
+      "Answer saved.",
+    );
+    const item = within(panel).getByRole("listitem", { name: "Which name?" });
+    expect(item.getAttribute("data-question-open")).toBe("false");
+    expect(item.textContent).toContain("Answered");
+    expect(item.textContent).not.toContain("Open");
+    expect(within(item).getByRole("list", { name: "Answer" }).textContent).toBe(
+      `${TYPED}You`,
+    );
+    expect(screen.queryByLabelText(BOX)).toBe(null);
+    expect(kept.length).toBe(0);
+    // Nothing is left to send, so nothing is said about sending.
+    expect(screen.getByTestId("kanban-card-gone").textContent).toBe(
+      "This card is no longer on the board.Someone archived or deleted it.",
+    );
+    // Later reads of a board without the card change none of it.
+    await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS * 1.5));
+    expect(
+      within(panel).getByRole("listitem", { name: "Which name?" }).textContent,
+    ).toContain("Answered");
+  }, 15_000);
+
+  it("an answer a deleted card refuses says why and keeps the text", async () => {
+    const { panel, box, client } = await keptOpen();
+    (client.kanbanCardAnswer as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new HyllaClientError(
+        "http",
+        `404 /card_answer: {"error":"no card \\"${CARD}\\" in work.db"}`,
+        { status: 404 },
+      ),
+    );
+    await act(async () => {
+      fireEvent.click(
+        within(panel).getByRole("button", { name: "Send answer" }),
+      );
+    });
+    const alert = within(panel).getByRole("alert");
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(alert.textContent).toContain("Answer refused");
+    expect(alert.textContent).toContain(`no card "${CARD}" in work.db`);
+    expect(screen.getByLabelText(BOX)).toBe(box);
+    expect(box.value).toBe(TYPED);
+    expect(
+      within(panel).getByRole("listitem", { name: "Which name?" }).textContent,
+    ).toContain("Open");
   }, 15_000);
 
   it("closes the card only on the reader's own word, and keeps the text on the device", async () => {

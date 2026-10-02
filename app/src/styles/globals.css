@@ -210,6 +210,19 @@
    * takes fewer of them, never fewer than a label needs. Every touch-size
    * control reads this (`Button` size `touch`), so none restates it. */
   --touch-target: max(2rem, calc(44px / var(--app-zoom)));
+  /* What is left of the usual margin inside a bottom sheet once the sheet
+   * itself has cleared the home bar and, sideways, the notch (`Sheet`). The
+   * two are never added up: sideways on a zoomed phone a row of keys is all
+   * the height there is to give. */
+  --sheet-pad-right: max(0px, calc(var(--spacing) * 3 - var(--safe-right)));
+  --sheet-pad-bottom: max(0px, calc(var(--spacing) * 2 - var(--safe-bottom)));
+  --sheet-pad-left: max(0px, calc(var(--spacing) * 3 - var(--safe-left)));
+  /* The terminal's keys sheet on a screen too short for its usual room
+   * (`phoneInputs.css`). The height that shows its title row, two rows of
+   * keys and its Send row; and the least of the terminal it leaves above
+   * itself, a prompt's line and the one over it. Rem: the text in both is. */
+  --keys-sheet-height: 14rem;
+  --keys-sheet-leaves: 3rem;
 }
 
 html[data-chrome="borderless"] .hylla-bg-surface {
@@ -280,10 +293,12 @@ html[data-chrome="borderless"] #settings-root {
   display: none !important;
 }
 /*
- * A mirrored terminal's grid sits in a pane that scrolls. xterm keeps helper
- * elements beside the grid that reach far below it, and unclipped they make
- * the pane scroll on into empty space under the last row. Downward only: a
- * grid wider than the pane is panned sideways, and must not be cut.
+ * A mirrored terminal's grid sits in a pane that scrolls, and is drawn at
+ * whatever font fits it. xterm keeps its input field at the cursor's row as
+ * last placed: once the font shrinks, the field is left under the grid's new
+ * last row, and unclipped it makes the pane scroll on into empty space there.
+ * Downward only: a grid wider than the pane is panned sideways, and must not
+ * be cut.
  */
 [data-mirror-scroll] .xterm {
   overflow-y: clip;

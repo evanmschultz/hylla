@@ -7,6 +7,7 @@ import {
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
+import { workWrite } from "./work-writes";
 
 /**
  * Answering a board question against the LIVE devserver (HYLLA.md §9): the
@@ -324,6 +325,120 @@ test.describe("answering a board question (live devserver)", () => {
       expect(errors, errors.join("\n")).toHaveLength(0);
     });
   }
+
+  /**
+   * Someone else answers the question while an answer is being typed above
+   * the keyboard. The answer is put above the box, and the box loses the room
+   * that pinned it: without care the box, the lines saying what became of the
+   * text and the buttons under them all end up below the keyboard.
+   *
+   * A zoomed phone: an iPhone 17 Pro at 150% lays its page out 268 px wide.
+   * The card is this case's own, so the long card is never answered.
+   */
+  test("a question closed by someone else while an answer is typed keeps the box and what it says above the keyboard", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      !testInfo.project.name.endsWith("375x667"),
+      "sets its own phone size; one project per engine runs it",
+    );
+    test.setTimeout(90_000);
+    const errors = collectBrowserErrors(page);
+    const ASKED = "Which padding?";
+    const TYPED = "Four pixels on every side.";
+    const key = `e2e-closed-typing-${testInfo.project.name}-${Date.now().toString(36)}`;
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: "e2e-orchestrator",
+      column: "backlog",
+      title: "Closed while typing",
+      body: "Minted by board-answer-header.spec.ts.",
+    }) as { node_id: string };
+    const asked = workWrite("hylla_question_ask", {
+      card_id: key,
+      author: "e2e-orchestrator",
+      title: ASKED,
+      body: "Say how the strip should be padded.",
+    }) as { node_id: string };
+
+    const ZOOM = 1.5;
+    await page.setViewportSize({
+      width: Math.round(402 / ZOOM),
+      height: Math.round(874 / ZOOM),
+    });
+    await page.addInitScript(fakeKeyboard);
+    await page.goto(KANBAN_URL);
+    await page.evaluate((z) => {
+      document.documentElement.style.setProperty("--app-zoom", String(z));
+    }, ZOOM);
+    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    await expect(opener).toBeVisible({ timeout: 30_000 });
+    await opener.click();
+    await mountPhoneHandling(page);
+    const detail = page.getByTestId("kanban-card-detail");
+    const box = detail.getByRole("textbox", {
+      name: `Your answer to: ${ASKED}`,
+    });
+    await expect(box).toBeFocused();
+    await showKeyboard(page, Math.round(336 / ZOOM));
+    await page.keyboard.type(TYPED);
+
+    /** How far the box's top and the form's bottom lie outside what shows. */
+    const outside = () =>
+      page.evaluate(() => {
+        const panel = document.querySelector(
+          '[data-testid="kanban-card-detail"]',
+        );
+        const body = panel?.querySelector('[data-testid="kanban-card-body"]');
+        const form = panel?.querySelector('[data-testid="kanban-answer-form"]');
+        const field = form?.querySelector("textarea");
+        if (!body || !form || !field) throw new Error("no answer form");
+        const vv = window.visualViewport;
+        const keyboardTop = vv ? vv.offsetTop + vv.height : window.innerHeight;
+        const shown = body.getBoundingClientRect();
+        return {
+          above: Math.max(0, shown.top - field.getBoundingClientRect().top),
+          below: Math.max(
+            0,
+            form.getBoundingClientRect().bottom -
+              Math.min(shown.bottom, keyboardTop),
+          ),
+        };
+      });
+    expect(await outside(), "typing: the box is in view").toEqual({
+      above: 0,
+      below: 0,
+    });
+
+    workWrite("hylla_question_answer", {
+      question_id: asked.node_id,
+      author: "e2e-orchestrator",
+      body: "Withdrawn. The strip's padding was decided on another card, and this question is closed.",
+    });
+
+    const closed = detail.getByTestId("kanban-answer-closed");
+    await expect(closed).toBeAttached({ timeout: 15_000 });
+    await expect
+      .poll(async () => {
+        const at = await outside();
+        return Math.max(at.above, at.below);
+      })
+      .toBeLessThanOrEqual(0.5);
+    // On screen as a person sees it, not only inside the scroller's box.
+    await expect(closed).toBeInViewport({ ratio: 1 });
+    await expect(box).toBeInViewport({ ratio: 1 });
+    await expect(
+      detail.getByRole("button", { name: "Copy my text" }),
+    ).toBeInViewport({ ratio: 1 });
+    await expect(box).toHaveValue(TYPED);
+    await expect(box).toBeFocused();
+    await page.screenshot({
+      path: testInfo.outputPath(
+        `closed-while-typing-${testInfo.project.name}.png`,
+      ),
+    });
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
 
   test("an unsent answer is kept through closing the card and reloading the page, until it is deleted", async ({
     page,

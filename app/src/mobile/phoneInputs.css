@@ -89,7 +89,10 @@ body {
   --keys-room: calc(var(--vv-height, 100dvh) - var(--safe-top, 0px));
   max-height: max(
     calc(var(--keys-room) - 9rem),
-    min(calc(var(--keys-room) - 3rem), 14rem)
+    min(
+      calc(var(--keys-room) - var(--keys-sheet-leaves)),
+      var(--keys-sheet-height)
+    )
   );
   overflow-y: hidden;
 }

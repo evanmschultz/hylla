@@ -28,7 +28,9 @@ import {
   type DetailCard,
   HOLD_TO_SELECT_MS,
   KanbanCardDetail,
+  lostThread,
   refusalReason,
+  scrollToShow,
   threadIds,
   threadSummary,
 } from "./KanbanCardDetail";
@@ -1019,6 +1021,43 @@ describe("threadIds", () => {
   });
 });
 
+describe("lostThread", () => {
+  it("is false for the same thread and for one that grew", () => {
+    const grown = boardCard();
+    grown.comments = [{ id: "c", author: "a", body: "b" }];
+    grown.questions[0].answers = [{ id: "a1", author: "a", body: "b" }];
+    expect(lostThread(boardCard(), boardCard())).toBe(false);
+    expect(lostThread(boardCard(), grown)).toBe(false);
+  });
+
+  it("is true when a question, an answer, a comment or an outcome is gone", () => {
+    const whole = boardCard();
+    whole.comments = [{ id: "c", author: "a", body: "b" }];
+    whole.outcomes = [{ id: "o", author: "a", body: "b" }];
+    const without = (edit: (c: KanbanFreeCard) => void): KanbanFreeCard => {
+      const c = structuredClone(whole);
+      edit(c);
+      return c;
+    };
+    expect(
+      [
+        without((c) => {
+          c.questions = c.questions.slice(1);
+        }),
+        without((c) => {
+          c.questions[2].answers = [];
+        }),
+        without((c) => {
+          c.comments = [];
+        }),
+        without((c) => {
+          c.outcomes = [];
+        }),
+      ].map((now) => lostThread(whole, now)),
+    ).toEqual([true, true, true, true]);
+  });
+});
+
 describe("an answer that fails", () => {
   const timeout = () =>
     new HyllaClientError(
@@ -1322,6 +1361,96 @@ describe("an answer that fails", () => {
   });
 });
 
+describe("an answer just sent", () => {
+  it("reads Answered with the words sent, before any board read holds it", async () => {
+    renderPanel(vi.fn().mockResolvedValue(boardOutcome), boardCard());
+    const item = screen.getByRole("listitem", {
+      name: "Which name should the release use?",
+    });
+    fireEvent.change(
+      screen.getByLabelText(
+        "Your answer to: Which name should the release use?",
+      ),
+      { target: { value: "Fjord" } },
+    );
+    await act(async () => {
+      fireEvent.click(
+        within(item).getByRole("button", { name: "Send answer" }),
+      );
+    });
+    expect(item.getAttribute("data-question-open")).toBe("false");
+    expect(item.textContent).toContain("Answered · asked by orchestrator");
+    expect(within(item).getByRole("list", { name: "Answer" }).textContent).toBe(
+      "FjordYou",
+    );
+    // The other open question is still open, with its own box.
+    expect(
+      screen
+        .getByRole("listitem", { name: "Show it in the title bar?" })
+        .getAttribute("data-question-open"),
+    ).toBe("true");
+  });
+
+  it("gives way to the board's own record of it once a read holds one", async () => {
+    const props = {
+      client: clientWith(vi.fn().mockResolvedValue(boardOutcome)),
+      onAnswered: vi.fn(),
+      onClose: vi.fn(),
+      onDeleted: vi.fn(),
+    };
+    const view = render(<KanbanCardDetail card={boardCard()} {...props} />);
+    const name = "Which name should the release use?";
+    fireEvent.change(screen.getByLabelText(`Your answer to: ${name}`), {
+      target: { value: "Fjord" },
+    });
+    await act(async () => {
+      fireEvent.click(
+        within(screen.getByRole("listitem", { name })).getByRole("button", {
+          name: "Send answer",
+        }),
+      );
+    });
+    const read = boardCard();
+    read.questions[0].answers = [
+      { id: boardOutcome.answer_id, author: "developer", body: "Fjord" },
+    ];
+    view.rerender(<KanbanCardDetail card={read} {...props} />);
+    expect(
+      within(screen.getByRole("listitem", { name })).getByRole("list", {
+        name: "Answer",
+      }).textContent,
+    ).toBe("Fjorddeveloper");
+  });
+});
+
+describe("scrollToShow", () => {
+  const view = { top: 100, bottom: 300 };
+
+  it("moves nothing for a span already in view", () => {
+    expect(scrollToShow(view, 120, 280)).toBe(0);
+    expect(scrollToShow(view, 100, 300)).toBe(0);
+  });
+
+  it("scrolls down by what a span below the view lacks", () => {
+    expect(scrollToShow(view, 260, 380)).toBe(80);
+  });
+
+  it("scrolls up for a span above the view, never past its bottom edge", () => {
+    expect(scrollToShow(view, 40, 120)).toBe(-60);
+    // Taller than the view: the bottom edge, where the newest line is, stays.
+    expect(scrollToShow(view, 0, 290)).toBe(-10);
+    expect(scrollToShow(view, 0, 400)).toBe(100);
+  });
+
+  // WebKit keeps a scroll offset whole: a part of a pixel short is out of view.
+  it("moves by whole px, towards showing more and never past the other edge", () => {
+    expect(scrollToShow(view, 260, 380.2)).toBe(81);
+    expect(scrollToShow(view, 99.4, 200)).toBe(-1);
+    expect(scrollToShow(view, 40, 299.6)).toBe(0);
+    expect(scrollToShow(view, 40, 289.4)).toBe(-10);
+  });
+});
+
 describe("answeredMessage", () => {
   it("names the run only when the answer resumed one", () => {
     expect(answeredMessage(boardOutcome)).toBe("Answer saved.");
@@ -1379,9 +1508,77 @@ describe("questionText", () => {
 });
 
 /**
- * A card opens with its answer box focused, so on a phone the keyboard is up
- * at the first touch. The panel and each question take focus themselves; a
- * touch on their text used to move focus to them and put the keyboard away.
+ * A focused answer box raises the phone's keyboard, and iOS selects no text
+ * outside a focused field: the first hold on the question would put the
+ * keyboard away and select nothing. So the phone build opens a card with no
+ * box focused, and the first hold selects.
+ */
+describe("opening a card on the phone build", () => {
+  const Q_BOX = "Your answer to: Which name should the release use?";
+  const FOLLOW_BOX = "Your answer to: Show it in the title bar?";
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  function open(focusQuestionId: string | null = null) {
+    render(
+      <KanbanCardDetail
+        card={boardCard()}
+        client={clientWith(vi.fn())}
+        onAnswered={vi.fn()}
+        onClose={vi.fn()}
+        onDeleted={vi.fn()}
+        focusQuestionId={focusQuestionId}
+      />,
+    );
+    return screen.getByRole("dialog", { name: "Release name" });
+  }
+
+  it("focuses the panel and no answer box, so no keyboard comes up", async () => {
+    vi.stubEnv("MODE", "mobile");
+    const panel = open();
+    await waitFor(() => expect(document.activeElement).toBe(panel));
+    expect(document.activeElement).not.toBe(screen.getByLabelText(Q_BOX));
+  });
+
+  it("a tapped push lands on its question, not in the question's box", async () => {
+    vi.stubEnv("MODE", "mobile");
+    open(FOLLOW_Q);
+    const item = screen.getByRole("listitem", {
+      name: "Show it in the title bar?",
+    });
+    await waitFor(() => expect(document.activeElement).toBe(item));
+    expect(document.activeElement).not.toBe(screen.getByLabelText(FOLLOW_BOX));
+  });
+
+  it("the box takes focus when the person taps it", async () => {
+    vi.stubEnv("MODE", "mobile");
+    const panel = open();
+    await waitFor(() => expect(document.activeElement).toBe(panel));
+    const box = screen.getByLabelText(Q_BOX);
+    // A tap on a field is let through to it (`keepsTypingFocus`).
+    expect(fireEvent.mouseDown(box)).toBe(true);
+    act(() => box.focus());
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("the desktop build still lands on the box, and on a pushed question's box", async () => {
+    open();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByLabelText(Q_BOX)),
+    );
+    cleanup();
+    open(FOLLOW_Q);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByLabelText(FOLLOW_BOX)),
+    );
+  });
+});
+
+/**
+ * Once the person has tapped into an answer box on a phone, the keyboard is
+ * up. The panel and each question take focus themselves; a touch on their
+ * text used to move focus to them and put the keyboard away.
  */
 describe("touching the card's text while an answer is typed, on a phone", () => {
   const Q_BOX = "Your answer to: Which name should the release use?";
@@ -1403,8 +1600,13 @@ describe("touching the card's text while an answer is typed, on a phone", () => 
     if (mode === "mobile") vi.stubEnv("MODE", "mobile");
     renderPanel(vi.fn(), boardCard());
     const box = screen.getByLabelText(Q_BOX) as HTMLTextAreaElement;
-    await waitFor(() => expect(document.activeElement).toBe(box));
     const panel = screen.getByTestId("kanban-card-detail");
+    if (mode === "mobile") {
+      // The phone focuses no box by itself: the person taps into it.
+      await waitFor(() => expect(document.activeElement).toBe(panel));
+      act(() => box.focus());
+    }
+    await waitFor(() => expect(document.activeElement).toBe(box));
     return { box, panel };
   }
 
