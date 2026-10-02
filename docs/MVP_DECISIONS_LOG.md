@@ -16175,3 +16175,31 @@ and lighter on the system!" He answered A to the proposal.
 Broken if: a card opens as an overlay, sheet or dialog on desktop or phone; opening or closing a card
 changes the board's size or scroll position.
 
+## DL-461 · THE EDITOR SAVES ON EDITOR LEAVE BY DEFAULT; SETTING LABELS ARE SHORT (dev-ruled 2026-10-02, board 557275d6)
+
+The developer: "auto save on editor leave. our settings names and things like that should be shorter
+and more sensible for display purposes. the 'when you leave the editor' is way too long. it doesn't
+even fit."
+
+1. The editor's auto-save default is: save when focus leaves the editor. Users can change it.
+2. Its label reads "On editor leave", or something as short. The other choices get labels as short.
+3. Every setting's name and choice labels are short enough to fit their control on the phone; a
+   longer explanation goes in the help text under it, never in the label.
+
+Broken if: a fresh install does not save on leaving the editor; a setting label is cut off or wraps
+on the phone.
+
+## DL-462 · A TERMINAL IS NAMED BY FOLDER AND COMMAND, NUMBERED ONLY WHEN TWO MATCH, AND THE PERSON CAN RENAME IT (dev-ruled 2026-10-02, board 228f8c33)
+
+Closes the naming point DL-430 left open (board Q18).
+
+1. A terminal's name is its folder and its running command, with a counter only when more than one
+   terminal has the same folder and command.
+2. The person can give any terminal a custom name; it shows on desktop and phone.
+3. When projects exist, the name becomes project, folder, command and counter.
+4. Terminals are found by name in search. How search is scoped (the current project and folder,
+   never the whole system) and what else search can switch to is decided with the projects planning.
+
+Broken if: a terminal shows only a counter; two terminals with one folder and command look the same;
+a custom name is lost or not shown on the other device.
+
