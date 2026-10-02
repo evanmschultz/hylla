@@ -15918,3 +15918,25 @@ needs to work intuitively for a user and be fast and seamless", lighter in code,
 Broken if: opening the phone keyboard makes a program redraw at a new size; the desktop view
 shrinks while the phone types; a drag does not reach the hidden rows; scrolling needs the Keys
 sheet.
+
+## DL-445 · THE MOVE TO STOCK SQLITE IS ONE MIGRATION, RUN ONCE BY HAND AND PROVEN; NO MIGRATION CODE LANDS; BEFORE MVP ONLY THE DEVELOPER'S DATA NEEDS CARRYING (dev-ruled 2026-10-02, chat)
+
+Adds to DL-363. The developer: "This is just a one time migration." "We want to purge libsql fully
+and once this is done, we won't need to migrate again."
+
+1. The developer's data is carried from libsql to stock SQLite ONCE, by the orchestrator, by hand:
+   Hylla is quit; every database file is copied aside first; the migration runs; the copy and the
+   result are compared with SQL (every table row for row, every vector byte for byte, the search
+   index by query); only then does the new build start on the data.
+2. Before that, the same migration is proven on a COPY of his real data, never first on the real
+   files.
+3. No migration code for libsql lands on main. The migrator is a one-time tool: it is built, used,
+   and removed, with its tests and fixtures. After it, nothing in the tree names libsql except the
+   decisions log and the guards that prove the engine is stock SQLite.
+4. Before MVP nobody but the developer has data. A schema change ships with a one-time step for his
+   data, backed up and verified the same way. Upgrade machinery for other people's older installs
+   is not built before MVP; the schema steps that exist are collapsed into one baseline at MVP.
+
+Broken if: the real data is migrated without a copy made first; the result is not compared with
+the copy; migration code for libsql is on main after the swap lands; a pre-MVP lane builds an
+upgrade path for installs that do not exist.
