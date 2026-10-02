@@ -15753,3 +15753,29 @@ can have better more methodical practices."
 
 Broken if: a "fix all tests" wave blocks feature work; a push goes out on a red or unrun local
 gate; the orchestrator writes to the board through a script once the MCP can do it.
+
+## DL-437 · HYLLA ENFORCES THE PHONE'S APPLET RULES; DESKTOP APPLETS MAY DO MORE AND SYNC ONLY IN ALLOWED WAYS; TEMPLATES AND COMPONENTS SHIP (dev-ruled 2026-10-02, chat)
+
+Adds to DL-343 and DL-419 item 4, after research into what an iPhone app may run (kept at
+`.hylla/evidence/2026-10-02-applets/`, card 6015ec56).
+
+1. An applet meant for the phone must meet the phone's rules, and HYLLA REFUSES one that does not.
+   The refusal is Hylla's own check, loud, naming the rule broken, before the applet reaches the
+   phone. It is never left for App Store review to find.
+2. Those checks are hardened and proven: each rule has a test that was watched to fail, on a real
+   device or simulator where the rule is about the device.
+3. Hylla ships components and templates for applets that a developer can reuse and edit. They are
+   offered, never required (DL-343 item 3).
+4. A desktop applet may be bigger and do more than a phone applet. It may sync with the phone, but
+   only in the ways the phone's rules allow.
+5. The README and every user-facing document about applets is correct when the applet wave lands:
+   what an applet may do on each device, how to build one, and what is refused and why.
+
+Still open, for the applet design session: whether the backend limit is accepted (logic in the
+applet's frame, data through Hylla's storage calls, no server on the phone), the first list of
+calls an applet may make, sharing, the iOS floor, Python in the frame, and whether to ask App
+Review first.
+
+Broken if: an applet that breaks a phone rule syncs to the phone; a phone rule has no test that
+fails without it; a desktop applet reaches the phone by a path the rules do not allow; a document
+tells a developer something an applet cannot do.
