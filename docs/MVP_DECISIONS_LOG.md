@@ -15702,3 +15702,27 @@ item 1.
 Broken if: the header covers card text while scrolling; the restored header is see-through; archive
 or delete sits beside the close control as its own button; a status has no colour or cannot be
 tapped; the phone board shows several columns side by side.
+
+## DL-435 · TESTS FOLLOW EACH ECOSYSTEM'S ESTABLISHED PRACTICE; WHERE A STAND-IN IS THE ONLY PROOF OF OUR OWN CODE, FIX IT (dev-ruled 2026-10-02, board fac7e5a8)
+
+The developer, on an audit that found Hylla's own modules mocked in 83 TypeScript test files and
+every real-external test tier switched off: "fix in accordance with best practices!"
+
+1. Each test tier follows the documented practice of its ecosystem, cited from that ecosystem's own
+   documentation at the pinned version: Rust (unit tests beside the code, integration tests through
+   the public interface), the TypeScript testing library in use, and Tauri (its documented boundary
+   mock for front-end tests, and a real-app tier).
+2. Something Hylla builds is never proven ONLY through a stand-in. A stand-in is for a thing
+   outside Hylla, and it sits at the true boundary.
+3. A test that cannot run reports SKIP. It never reports a pass.
+4. A tier against the real external thing exists for each stand-in, and a gate RUNS it.
+5. First to fix, as found by the audit: Claude Code spawning and isolation against the real
+   `claude`; the terminal-to-PTY bridge; the phone link's TypeScript client; argument and return
+   shapes of desktop commands; PDF ingest through the real loader; the phone Keychain; the
+   embedding guard and concept judge against a real model.
+
+Still open (board Q23): whether old tests are converted when next touched or in one sweep, and how
+often the real tier runs.
+
+Broken if: a new test mocks a Hylla module that could be run for real; a skipped test counts as a
+pass; a real tier exists that no gate runs.
