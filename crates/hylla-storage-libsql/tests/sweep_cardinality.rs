@@ -6,8 +6,8 @@
 //! assertions here are quantified over the WHOLE `node_embeddings` table, never
 //! over a sampled id, so any bound is a failure rather than a silent leak.
 //!
-//! Runs against a REAL on-disk `LibsqlStorage`. Raw verification reads go
-//! through a SECOND real libsql connection and use `count(node_id)`, never
+//! Runs against a REAL on-disk `SqliteStorage`. Raw verification reads go
+//! through a SECOND real SQLite connection and use `count(node_id)`, never
 //! `count(*)` (DL-192 misplan hazard).
 
 use std::num::NonZeroU32;
@@ -17,7 +17,7 @@ use hylla_model::{
     SnapshotWindow,
 };
 use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, VectorIndex};
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 
 const DIM: usize = 8;
 const REGION_A: &str = "ef46db3751d8e999";
@@ -74,15 +74,11 @@ fn embedded_write(node: &Node) -> EmbeddingWrite {
 }
 
 /// `(total rows, open rows, retired rows, open rows with NO open node)` over
-/// the WHOLE table, through a SECOND real libsql connection on the same file.
+/// the WHOLE table, through a SECOND real connection on the same file.
 async fn whole_table_embedding_counts(path: &std::path::Path) -> (i64, i64, i64, i64) {
-    let db = libsql::Builder::new_local(path)
-        .build()
-        .await
-        .expect("second libsql handle");
-    let conn = db.connect().expect("second connection");
-    let mut rows = conn
-        .query(
+    rusqlite::Connection::open(path)
+        .expect("second connection")
+        .query_row(
             "SELECT count(node_id), \
              (SELECT count(node_id) FROM node_embeddings WHERE version_end IS NULL), \
              (SELECT count(node_id) FROM node_embeddings WHERE version_end IS NOT NULL), \
@@ -94,21 +90,10 @@ async fn whole_table_embedding_counts(path: &std::path::Path) -> (i64, i64, i64,
                     AND n.branch = e.branch AND n.node_id = e.node_id \
                     AND n.version_end IS NULL)) \
              FROM node_embeddings",
-            (),
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
-        .await
-        .expect("whole-table embedding count query");
-    let row = rows
-        .next()
-        .await
-        .expect("count row read")
-        .expect("count row present");
-    (
-        row.get::<i64>(0).expect("total"),
-        row.get::<i64>(1).expect("open"),
-        row.get::<i64>(2).expect("retired"),
-        row.get::<i64>(3).expect("orphan open"),
-    )
+        .expect("whole-table embedding counts")
 }
 
 /// ONE committed apply closes 4097 embedded node windows with an EMPTY
@@ -117,7 +102,7 @@ async fn whole_table_embedding_counts(path: &std::path::Path) -> (i64, i64, i64,
 async fn one_apply_retires_every_embedding_window_across_4097_closed_nodes() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("sweep-cardinality.sqlite3");
-    let storage = LibsqlStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
     storage
         .configure_embedding_dim(NonZeroU32::new(DIM as u32).expect("dim"))
         .expect("configure dim");

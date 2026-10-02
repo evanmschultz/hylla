@@ -10,7 +10,7 @@ use hylla_model::{
     Snapshot, SnapshotWindow,
 };
 use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, VectorIndex};
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 
 const DIM: usize = 8;
 const REGION_A: &str = "ef46db3751d8e999";
@@ -64,53 +64,34 @@ fn embedded_write(node: &Node) -> EmbeddingWrite {
 }
 
 async fn raw_embedding_counts(path: &std::path::Path) -> (i64, i64) {
-    let db = libsql::Builder::new_local(path)
-        .build()
-        .await
-        .expect("second libsql handle");
-    let conn = db.connect().expect("second connection");
-    let mut rows = conn
-        .query(
+    rusqlite::Connection::open(path)
+        .expect("second connection")
+        .query_row(
             "SELECT count(node_id), \
              (SELECT count(node_id) FROM node_embeddings WHERE version_end IS NULL) \
              FROM node_embeddings",
-            (),
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .await
-        .expect("raw embedding count query");
-    let row = rows
-        .next()
-        .await
-        .expect("count row read")
-        .expect("count row present");
-    (
-        row.get::<i64>(0).expect("total"),
-        row.get::<i64>(1).expect("open"),
-    )
+        .expect("raw embedding counts")
 }
 
 async fn open_node_rows(path: &std::path::Path, id: &NodeId) -> i64 {
-    let db = libsql::Builder::new_local(path)
-        .build()
-        .await
-        .expect("second libsql handle");
-    let conn = db.connect().expect("second connection");
-    let mut rows = conn
-        .query(
+    rusqlite::Connection::open(path)
+        .expect("second connection")
+        .query_row(
             "SELECT count(node_id) FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
-            libsql::params![id.as_str()],
+            [id.as_str()],
+            |row| row.get(0),
         )
-        .await
-        .expect("open node count query");
-    let row = rows.next().await.expect("row read").expect("row present");
-    row.get::<i64>(0).expect("open node count")
+        .expect("open node count")
 }
 
 #[tokio::test]
 async fn control_evict_route_retires_the_embedding_window() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("probe-evict.sqlite3");
-    let storage = LibsqlStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
     storage
         .configure_embedding_dim(NonZeroU32::new(DIM as u32).expect("dim"))
         .expect("configure dim");

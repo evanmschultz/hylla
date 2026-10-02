@@ -1,4 +1,4 @@
-//! Fast integration tier (in-process libsql, no Docker): ingest REAL
+//! Fast integration tier (in-process SQLite, no Docker): ingest REAL
 //! zizmor/OSV-Scanner SARIF output onto a real ingested fixture graph and
 //! prove finding nodes land edged to the real code nodes they reference.
 //!

@@ -131,7 +131,7 @@ pub struct RetractionWorkingBandConflictReport {
 ///
 /// # Secrets
 /// `detail` is safe to echo because no caller text reaches it. `reject_working_clobber`
-/// (hylla-storage-libsql `apply.rs`) builds it from a COMPILED `kind` literal, the
+/// (hylla-storage-sqlite `apply.rs`) builds it from a COMPILED `kind` literal, the
 /// stored node-id column, the `version_start` `i64`, and a `ClobberRemedy` Display
 /// literal; the ingest side copies that string unchanged. A secret would have to be
 /// a node id or a snapshot integer to ride here.
@@ -421,7 +421,7 @@ mod tests {
         SnapshotWindow,
     };
     use hylla_storage::{ArtifactMeta, Storage};
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -445,11 +445,11 @@ mod tests {
         NodeIdBuilder::new(&artifact()).segment(seg).build()
     }
 
-    /// Writes a config TOML pointing at a real on-disk libsql db so `run` and a
+    /// Writes a config TOML pointing at a real on-disk SQLite db so `run` and a
     /// read-back handle share ONE database, then seeds a `doc.Doc` paper root
     /// bound to `doi` at committed band 1.
-    async fn seed_bound_paper(db_path: &std::path::Path, seg: &str, doi: &str) -> LibsqlStorage {
-        let storage = LibsqlStorage::open_local(db_path.to_str().unwrap())
+    async fn seed_bound_paper(db_path: &std::path::Path, seg: &str, doi: &str) -> SqliteStorage {
+        let storage = SqliteStorage::open_local(db_path.to_str().unwrap())
             .await
             .unwrap();
         storage.ensure_schema().await.unwrap();
@@ -572,7 +572,7 @@ mod tests {
         assert!(report.conflicts.is_empty());
 
         // Veracity actually landed on the paper HEAD.
-        let storage = LibsqlStorage::open_local(db.to_str().unwrap())
+        let storage = SqliteStorage::open_local(db.to_str().unwrap())
             .await
             .unwrap();
         let head = Storage::get_node(

@@ -18,10 +18,11 @@ use std::collections::HashMap;
 
 use hylla_model::{NodeId, Snapshot};
 use hylla_storage::Activation;
-use libsql::{TransactionBehavior, Value};
+use rusqlite::TransactionBehavior;
+use rusqlite::types::Value;
 
 use crate::search::parse_node_id;
-use crate::{LibsqlError, LibsqlStorage};
+use crate::{SqliteError, SqliteStorage};
 
 /// Max bound parameters per `activations` `IN (...)` statement. Well under
 /// SQLite's `SQLITE_MAX_VARIABLE_NUMBER` floor (999 on older builds) so the
@@ -29,7 +30,7 @@ use crate::{LibsqlError, LibsqlStorage};
 /// loop over chunks. Bounds a STATEMENT, never the RESULT (no silent cap).
 const ACTIVATIONS_IN_CHUNK: usize = 512;
 
-impl LibsqlStorage {
+impl SqliteStorage {
     /// Reinforces each id in `ids` at `snapshot` in ONE transaction (so a
     /// mid-batch failure never leaves a partial reinforcement). Per id an
     /// in-place UPSERT: a first observation inserts `(id, 1, snapshot)`; a
@@ -44,34 +45,34 @@ impl LibsqlStorage {
     /// point of the side-table (SPEC §1.1.27).
     ///
     /// # Errors
-    /// [`LibsqlError::Backend`] on a libsql driver/transaction failure — the
+    /// [`SqliteError::Backend`] on a SQLite driver/transaction failure — the
     /// whole batch rolls back.
     pub async fn record_activation(
         &self,
         ids: &[NodeId],
         snapshot: Snapshot,
-    ) -> Result<(), LibsqlError> {
+    ) -> Result<(), SqliteError> {
         if ids.is_empty() {
             return Ok(());
         }
-        let _write_guard = self.lock_write().await;
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        for id in ids {
-            tx.execute(
-                "INSERT INTO activation (node_id, usage_count, last_used_snapshot)
+        let ids = ids.to_vec();
+        self.conn
+            .with_conn(move |conn| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                for id in &ids {
+                    tx.execute(
+                        "INSERT INTO activation (node_id, usage_count, last_used_snapshot)
                  VALUES (?1, 1, ?2)
                  ON CONFLICT(node_id) DO UPDATE SET
                      usage_count = usage_count + 1,
                      last_used_snapshot = MAX(last_used_snapshot, excluded.last_used_snapshot)",
-                (id.as_str(), snapshot.value()),
-            )
-            .await?;
-        }
-        tx.commit().await?;
-        Ok(())
+                        (id.as_str(), snapshot.value()),
+                    )?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await
     }
 
     /// Batch-reads the current [`Activation`] for each id in `ids`, keyed by
@@ -87,58 +88,63 @@ impl LibsqlStorage {
     /// map (an empty `IN ()` is invalid SQL, not a silent cap).
     ///
     /// # Errors
-    /// - [`LibsqlError::CorruptRow`] if a stored `usage_count` is negative, a
+    /// - [`SqliteError::CorruptRow`] if a stored `usage_count` is negative, a
     ///   stored `last_used_snapshot` is negative (both rows no writer of this
     ///   module can produce — snapshots are ingest-counts, never negative), or
     ///   a stored `node_id` no longer reconstructs — fail LOUD, never a silent
     ///   skip.
-    /// - [`LibsqlError::Backend`] on a libsql driver failure.
+    /// - [`SqliteError::Backend`] on a SQLite driver failure.
     pub async fn activations(
         &self,
         ids: &[NodeId],
-    ) -> Result<HashMap<NodeId, Activation>, LibsqlError> {
-        let mut out = HashMap::new();
+    ) -> Result<HashMap<NodeId, Activation>, SqliteError> {
         if ids.is_empty() {
-            return Ok(out);
+            return Ok(HashMap::new());
         }
-        // Across every chunk, so the map is one committed state.
-        let _read_guard = self.lock_read().await;
-        for chunk in ids.chunks(ACTIVATIONS_IN_CHUNK) {
-            let placeholders = vec!["?"; chunk.len()].join(", ");
-            let sql = format!(
-                "SELECT node_id, usage_count, last_used_snapshot
+        let ids = ids.to_vec();
+        // One operation across every chunk, so the map is one committed state.
+        self.conn
+            .with_conn(move |conn| {
+                let mut out = HashMap::new();
+                for chunk in ids.chunks(ACTIVATIONS_IN_CHUNK) {
+                    let placeholders = vec!["?"; chunk.len()].join(", ");
+                    let sql = format!(
+                        "SELECT node_id, usage_count, last_used_snapshot
                  FROM activation WHERE node_id IN ({placeholders})"
-            );
-            let params: Vec<Value> = chunk
-                .iter()
-                .map(|id| Value::Text(id.as_str().to_owned()))
-                .collect();
-            let mut rows = self.conn.query(&sql, params).await?;
-            while let Some(row) = rows.next().await? {
-                let node_raw: String = row.get(0)?;
-                let raw_count: i64 = row.get(1)?;
-                let usage_count = u64::try_from(raw_count).map_err(|_| {
-                    LibsqlError::CorruptRow(format!(
-                        "negative usage_count {raw_count} for node {node_raw:?}"
-                    ))
-                })?;
-                let last: i64 = row.get(2)?;
-                if last < 0 {
-                    return Err(LibsqlError::CorruptRow(format!(
-                        "negative last_used_snapshot {last} for node {node_raw:?}"
-                    )));
+                    );
+                    let params: Vec<Value> = chunk
+                        .iter()
+                        .map(|id| Value::Text(id.as_str().to_owned()))
+                        .collect();
+                    let mut stmt = conn.prepare(&sql)?;
+                    let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+                    while let Some(row) = rows.next()? {
+                        let node_raw: String = row.get(0)?;
+                        let raw_count: i64 = row.get(1)?;
+                        let usage_count = u64::try_from(raw_count).map_err(|_| {
+                            SqliteError::CorruptRow(format!(
+                                "negative usage_count {raw_count} for node {node_raw:?}"
+                            ))
+                        })?;
+                        let last: i64 = row.get(2)?;
+                        if last < 0 {
+                            return Err(SqliteError::CorruptRow(format!(
+                                "negative last_used_snapshot {last} for node {node_raw:?}"
+                            )));
+                        }
+                        let node_id = parse_node_id(&node_raw)?;
+                        out.insert(
+                            node_id,
+                            Activation {
+                                usage_count,
+                                last_used_snapshot: Snapshot::new(last),
+                            },
+                        );
+                    }
                 }
-                let node_id = parse_node_id(&node_raw)?;
-                out.insert(
-                    node_id,
-                    Activation {
-                        usage_count,
-                        last_used_snapshot: Snapshot::new(last),
-                    },
-                );
-            }
-        }
-        Ok(out)
+                Ok(out)
+            })
+            .await
     }
 
     /// `Σ usage_count` over EVERY row of the side-table — the UCB trial count.
@@ -150,24 +156,27 @@ impl LibsqlStorage {
     /// refusal ("this adapter cannot answer").
     ///
     /// # Errors
-    /// - [`LibsqlError::CorruptRow`] if the aggregate returns no row, or sums
+    /// - [`SqliteError::CorruptRow`] if the aggregate returns no row, or sums
     ///   negative (no writer of this module can produce it) — fail LOUD rather
     ///   than saturate to zero.
-    /// - [`LibsqlError::Backend`] on a libsql driver failure.
-    pub async fn total_retrievals(&self) -> Result<u64, LibsqlError> {
-        let _read_guard = self.lock_read().await;
-        let mut rows = self
-            .conn
-            .query("SELECT coalesce(sum(usage_count), 0) FROM activation", ())
-            .await?;
-        let Some(row) = rows.next().await? else {
-            return Err(LibsqlError::CorruptRow(
-                "sum over activation returned no row".to_owned(),
-            ));
-        };
-        let raw: i64 = row.get(0)?;
-        u64::try_from(raw)
-            .map_err(|_| LibsqlError::CorruptRow(format!("negative total usage_count {raw}")))
+    /// - [`SqliteError::Backend`] on a SQLite driver failure.
+    pub async fn total_retrievals(&self) -> Result<u64, SqliteError> {
+        self.conn
+            .with_conn(|conn| {
+                let mut stmt =
+                    conn.prepare("SELECT coalesce(sum(usage_count), 0) FROM activation")?;
+                let mut rows = stmt.query(())?;
+                let Some(row) = rows.next()? else {
+                    return Err(SqliteError::CorruptRow(
+                        "sum over activation returned no row".to_owned(),
+                    ));
+                };
+                let raw: i64 = row.get(0)?;
+                u64::try_from(raw).map_err(|_| {
+                    SqliteError::CorruptRow(format!("negative total usage_count {raw}"))
+                })
+            })
+            .await
     }
 }
 
@@ -178,8 +187,8 @@ mod tests {
 
     use super::*;
 
-    async fn store() -> LibsqlStorage {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn store() -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
     }
@@ -362,7 +371,7 @@ mod tests {
             .total_retrievals()
             .await
             .expect_err("a negative total must fail loud");
-        assert!(matches!(err, LibsqlError::CorruptRow(_)));
+        assert!(matches!(err, SqliteError::CorruptRow(_)));
     }
 
     /// A hand-corrupt negative `usage_count` (no writer of this module can
@@ -385,7 +394,7 @@ mod tests {
             .activations(&n)
             .await
             .expect_err("negative usage_count must fail loud");
-        assert!(matches!(err, LibsqlError::CorruptRow(_)));
+        assert!(matches!(err, SqliteError::CorruptRow(_)));
     }
 
     /// A hand-corrupt negative `last_used_snapshot` (snapshots are ingest
@@ -410,7 +419,7 @@ mod tests {
             .activations(&n)
             .await
             .expect_err("negative last_used_snapshot must fail loud");
-        assert!(matches!(err, LibsqlError::CorruptRow(_)));
+        assert!(matches!(err, SqliteError::CorruptRow(_)));
     }
 
     /// A slice longer than one `IN (...)` chunk is fully read — the chunk loop

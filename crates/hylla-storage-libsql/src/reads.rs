@@ -1,4 +1,4 @@
-//! Cursor-drained + paged reads for the embedded libsql adapter — the read
+//! Cursor-drained + paged reads for the embedded SQLite adapter — the read
 //! side matching [`hylla_storage::Storage`]'s `get_node`/`nodes`/
 //! `nodes_page`/`edges`/`edges_page` shapes (see this crate's module doc for
 //! why these stay inherent methods until every trait method exists).
@@ -6,7 +6,7 @@
 //! Two rules drive every query built here:
 //!
 //! - **Cursor-drained by default, explicit-limit truncation only**
-//!   (SPEC §1.1.22 NO SILENT CAPS): [`LibsqlStorage::nodes`]/[`LibsqlStorage::edges`]
+//!   (SPEC §1.1.22 NO SILENT CAPS): [`SqliteStorage::nodes`]/[`SqliteStorage::edges`]
 //!   stream every matching row with no page-size cap of their own — a
 //!   caller draining the stream to completion sees everything. Only
 //!   `nodes_page`/`edges_page` ever return fewer than all matching rows, and
@@ -30,17 +30,19 @@ use hylla_model::{
     Locator, Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery, Page, Scope, Snapshot,
     SnapshotPredicate, SnapshotWindow, Validate,
 };
-use libsql::{Connection, Row, Value};
+use rusqlite::types::Value;
+use rusqlite::{Connection, Row};
 
 use hylla_storage::{GraphHead, WorkingBandState};
 
+use crate::conn::Conn;
 use crate::cursor::{ResumeKey, ResumeKind};
 use crate::page::build_page;
-use crate::{LibsqlError, LibsqlStorage, scope_columns};
+use crate::{SqliteError, SqliteStorage, scope_columns};
 
 /// `kind`, `name` and `content` are cast to BLOB because each is raw text that
 /// may legally contain U+0000 — a tier-2 node's `name` is its whole source
-/// expression — and the text path truncates there. See
+/// expression — and a BLOB is read by length. See
 /// [`crate::text::blob_text`], the only thing permitted to read those positions.
 const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, \
      CAST(kind AS BLOB) AS kind, CAST(name AS BLOB) AS name, \
@@ -52,10 +54,10 @@ const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, \
 /// without any reads the same as every row written before the column.
 ///
 /// # Errors
-/// [`LibsqlError`] when the calls cannot serialize.
+/// [`SqliteError`] when the calls cannot serialize.
 pub(crate) fn external_calls_json(
     calls: &[hylla_model::ExternalCall],
-) -> Result<Option<String>, LibsqlError> {
+) -> Result<Option<String>, SqliteError> {
     if calls.is_empty() {
         return Ok(None);
     }
@@ -66,10 +68,10 @@ pub(crate) fn external_calls_json(
 /// none, which is what every row written before the column recorded.
 ///
 /// # Errors
-/// [`LibsqlError`] when the label cannot serialize.
+/// [`SqliteError`] when the label cannot serialize.
 pub(crate) fn split_label_json(
     label: Option<&hylla_model::SplitLabel>,
-) -> Result<Option<String>, LibsqlError> {
+) -> Result<Option<String>, SqliteError> {
     label
         .map(serde_json::to_string)
         .transpose()
@@ -79,10 +81,10 @@ pub(crate) fn split_label_json(
 /// The label a `split_label_json` column holds.
 ///
 /// # Errors
-/// [`LibsqlError`] when the stored JSON is not a label.
+/// [`SqliteError`] when the stored JSON is not a label.
 pub(crate) fn split_label_from(
     json: Option<String>,
-) -> Result<Option<hylla_model::SplitLabel>, LibsqlError> {
+) -> Result<Option<hylla_model::SplitLabel>, SqliteError> {
     json.map(|json| serde_json::from_str(&json))
         .transpose()
         .map_err(Into::into)
@@ -92,12 +94,12 @@ pub(crate) fn split_label_from(
 /// writer made, so it fails loud rather than reading as either answer.
 ///
 /// # Errors
-/// [`LibsqlError::CorruptRow`] for any other stored value.
-pub(crate) fn structural_only_from(stored: i64) -> Result<bool, LibsqlError> {
+/// [`SqliteError::CorruptRow`] for any other stored value.
+pub(crate) fn structural_only_from(stored: i64) -> Result<bool, SqliteError> {
     match stored {
         0 => Ok(false),
         1 => Ok(true),
-        other => Err(LibsqlError::CorruptRow(format!(
+        other => Err(SqliteError::CorruptRow(format!(
             "stored structural_only is {other}, not 0 or 1"
         ))),
     }
@@ -111,35 +113,36 @@ const EDGE_COLUMNS: &str = "scope_kind, artifact_id, branch, from_id, to_id, edg
      relation_kind, algo_provenance, confidence, confidence_tier, version_start, version_end, \
      veracity, span_ordinal, span_start, span_end";
 
-impl LibsqlStorage {
+impl SqliteStorage {
     /// Reads one node by `id` within `scope`, at HEAD (the currently-open
     /// window) — mirrors [`hylla_storage::Storage::get_node`], which takes
     /// no snapshot predicate (time-travel reads go through `nodes`/
     /// `nodes_page`'s `NodeQuery::snapshot` instead).
     ///
     /// # Errors
-    /// [`LibsqlError::NodeNotFound`] if no open row matches — never a
+    /// [`SqliteError::NodeNotFound`] if no open row matches — never a
     /// default-constructed `Node` (identity-triple round-trip contract).
-    pub async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, LibsqlError> {
-        let (scope_kind, artifact_id, branch) = scope_columns(scope);
+    pub async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, SqliteError> {
         let sql = format!(
             "SELECT {NODE_COLUMNS} FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND node_id = ?4 AND version_end IS NULL"
         );
-        let _read_guard = self.lock_read().await;
-        let mut rows = self
-            .conn
-            .query(&sql, (scope_kind, artifact_id, branch, id.as_str()))
-            .await?;
-
-        match rows.next().await? {
-            Some(row) => row_to_node(&row),
-            None => Err(LibsqlError::NodeNotFound {
-                scope: scope.clone(),
-                id: id.clone(),
-            }),
-        }
+        let (scope, id) = (scope.clone(), id.clone());
+        self.conn
+            .with_conn(move |conn| {
+                let (scope_kind, artifact_id, branch) = scope_columns(&scope);
+                let mut stmt = conn.prepare(&sql)?;
+                let mut rows = stmt.query((scope_kind, artifact_id, branch, id.as_str()))?;
+                match rows.next()? {
+                    Some(row) => row_to_node(row),
+                    None => Err(SqliteError::NodeNotFound {
+                        scope: scope.clone(),
+                        id: id.clone(),
+                    }),
+                }
+            })
+            .await
     }
 
     /// Backs [`hylla_storage::Storage::max_working_seq_in_band`]: the highest
@@ -157,37 +160,38 @@ impl LibsqlStorage {
     /// while an absent identity yields `None`.
     ///
     /// # Errors
-    /// [`LibsqlError::Backend`] on a driver/transport failure.
+    /// [`SqliteError::Backend`] on a driver/transport failure.
     pub async fn max_working_seq_in_band(
         &self,
         scope: &Scope,
         id: &NodeId,
         band: i64,
-    ) -> Result<Option<i64>, LibsqlError> {
-        let (scope_kind, artifact_id, branch) = scope_columns(scope);
-        let _read_guard = self.lock_read().await;
-        let mut rows = self
-            .conn
-            .query(
-                "SELECT version_start, version_end FROM nodes
+    ) -> Result<Option<i64>, SqliteError> {
+        let (scope, id) = (scope.clone(), id.clone());
+        self.conn
+            .with_conn(move |conn| {
+                let (scope_kind, artifact_id, branch) = scope_columns(&scope);
+                let mut stmt = conn.prepare(
+                    "SELECT version_start, version_end FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                    AND node_id = ?4",
-                (scope_kind, artifact_id, branch, id.as_str()),
-            )
-            .await?;
+                )?;
+                let mut rows = stmt.query((scope_kind, artifact_id, branch, id.as_str()))?;
 
-        let mut max: Option<i64> = None;
-        while let Some(row) = rows.next().await? {
-            let start: i64 = row.get(0)?;
-            let end: Option<i64> = row.get(1)?;
-            for v in [Some(start), end].into_iter().flatten() {
-                if Snapshot::new(v).band() == band {
-                    let seq = Snapshot::new(v).seq();
-                    max = Some(max.map_or(seq, |m| m.max(seq)));
+                let mut max: Option<i64> = None;
+                while let Some(row) = rows.next()? {
+                    let start: i64 = row.get(0)?;
+                    let end: Option<i64> = row.get(1)?;
+                    for v in [Some(start), end].into_iter().flatten() {
+                        if Snapshot::new(v).band() == band {
+                            let seq = Snapshot::new(v).seq();
+                            max = Some(max.map_or(seq, |m| m.max(seq)));
+                        }
+                    }
                 }
-            }
-        }
-        Ok(max)
+                Ok(max)
+            })
+            .await
     }
 
     /// Backs [`hylla_storage::Storage::working_band_state`]: the cheap aggregate
@@ -197,7 +201,7 @@ impl LibsqlStorage {
     ///
     /// A working row is one OFF a committed `SCALE` boundary (`% SCALE != 0`) AND
     /// at/above band 1 (`>= SCALE`) — the SAME [`is_gdd_working_band`] predicate
-    /// [`LibsqlStorage::reconcile_working_band`] deletes on, so legacy raw
+    /// [`SqliteStorage::reconcile_working_band`] deletes on, so legacy raw
     /// sub-`SCALE` committed content (`Snapshot::new(1..)`) is never mistaken for
     /// GDD residue. `max_working` folds the MAX over BOTH endpoints of BOTH tables
     /// (a mid-session delete CLOSES a row at a working `version_end`, consuming that
@@ -210,20 +214,22 @@ impl LibsqlStorage {
     /// [`is_gdd_working_band`]: crate::apply::is_gdd_working_band
     ///
     /// # Errors
-    /// [`LibsqlError::Validation`] (via [`ArtifactRef::validate`]) on an empty-field
+    /// [`SqliteError::Validation`] (via [`ArtifactRef::validate`]) on an empty-field
     /// `r` — the phantom-key reject the sibling band methods share — or
-    /// [`LibsqlError::Backend`] on a driver/transport failure.
+    /// [`SqliteError::Backend`] on a driver/transport failure.
     pub async fn working_band_state(
         &self,
         r: &ArtifactRef,
-    ) -> Result<Option<WorkingBandState>, LibsqlError> {
+    ) -> Result<Option<WorkingBandState>, SqliteError> {
         r.validate().map_err(|e| {
-            LibsqlError::Validation(hylla_model::ChangeSetError::Node(
+            SqliteError::Validation(hylla_model::ChangeSetError::Node(
                 hylla_model::NodeError::InvalidScope(e),
             ))
         })?;
-        let _read_guard = self.lock_read().await;
-        Self::working_band_state_on(&self.conn, r).await
+        let r = r.clone();
+        self.conn
+            .with_conn(move |conn| Self::working_band_state_on(conn, &r))
+            .await
     }
 
     /// The aggregate behind [`Self::working_band_state`], taking any
@@ -235,10 +241,10 @@ impl LibsqlStorage {
     /// refused.
     ///
     /// The caller has validated `r`.
-    pub(crate) async fn working_band_state_on(
+    pub(crate) fn working_band_state_on(
         conn: &Connection,
         r: &ArtifactRef,
-    ) -> Result<Option<WorkingBandState>, LibsqlError> {
+    ) -> Result<Option<WorkingBandState>, SqliteError> {
         let scale = Snapshot::SCALE;
         let scope = Scope::Artifact(r.clone());
         let (scope_kind, artifact_id, branch) = scope_columns(&scope);
@@ -256,9 +262,8 @@ impl LibsqlStorage {
         // edge-remove-only crashed session as FRESH (`row_count = 0` while
         // `max_working` is populated), silently continuing a dead session's band.
         // The `OR` dedupes per row (a row opened AND closed in-session counts once).
-        let mut rows = conn
-            .query(
-                "SELECT
+        let mut stmt = conn.prepare(
+            "SELECT
                      (SELECT COUNT(*) FROM nodes
                        WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                          AND ((version_start >= ?1 AND version_start % ?1 != 0)
@@ -288,14 +293,13 @@ impl LibsqlStorage {
                              AND version_end IS NOT NULL
                              AND version_end >= ?1 AND version_end % ?1 != 0
                      )) AS max_working",
-                (scale, scope_kind, artifact_id, branch),
-            )
-            .await?;
+        )?;
+        let mut rows = stmt.query((scale, scope_kind, artifact_id, branch))?;
 
         // The aggregate always yields exactly one row; a missing row is a
         // driver-level failure, surfaced loud rather than defaulted to `None`.
-        let row = rows.next().await?.ok_or_else(|| {
-            LibsqlError::CorruptRow("working_band_state aggregate returned no row".into())
+        let row = rows.next()?.ok_or_else(|| {
+            SqliteError::CorruptRow("working_band_state aggregate returned no row".into())
         })?;
         let row_count: i64 = row.get(0)?;
         let max_working: Option<i64> = row.get(1)?;
@@ -306,7 +310,7 @@ impl LibsqlStorage {
             // and `max_working` unions those SAME stamps — so `n > 0` with a NULL
             // `max_working` is impossible under a coherent band. Fail LOUD rather
             // than coerce a stranded band to fresh.
-            (_, None) => Err(LibsqlError::CorruptRow(
+            (_, None) => Err(SqliteError::CorruptRow(
                 "working_band_state: stranded row_count > 0 but no working stamp".into(),
             )),
             (n, Some(v)) => {
@@ -337,18 +341,22 @@ impl LibsqlStorage {
     /// (`COALESCE(MAX, 0)`), never a `NULL`/error.
     ///
     /// # Errors
-    /// [`LibsqlError::Backend`] on a driver/transport failure.
-    pub async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, LibsqlError> {
-        // One guard over both aggregates: a write committing between them would
-        // pair one table's pre-write count with the other's post-write count.
-        let _read_guard = self.lock_read().await;
-        let (node_count, node_max) = self.head_count_max("nodes", scope.as_ref()).await?;
-        let (edge_count, edge_max) = self.head_count_max("edges", scope.as_ref()).await?;
-        Ok(GraphHead {
-            node_count,
-            edge_count,
-            max_snapshot: node_max.max(edge_max),
-        })
+    /// [`SqliteError::Backend`] on a driver/transport failure.
+    pub async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, SqliteError> {
+        // One operation over both aggregates: a write committing between them
+        // would pair one table's pre-write count with the other's post-write
+        // count.
+        self.conn
+            .with_conn(move |conn| {
+                let (node_count, node_max) = head_count_max(conn, "nodes", scope.as_ref())?;
+                let (edge_count, edge_max) = head_count_max(conn, "edges", scope.as_ref())?;
+                Ok(GraphHead {
+                    node_count,
+                    edge_count,
+                    max_snapshot: node_max.max(edge_max),
+                })
+            })
+            .await
     }
 
     /// Backs [`hylla_storage::Storage::high_water`]: one aggregate per table
@@ -356,77 +364,79 @@ impl LibsqlStorage {
     /// successor is exactly the snapshot an open-window marker cannot see.
     ///
     /// # Errors
-    /// [`LibsqlError::Backend`] on a driver/transport failure.
-    pub async fn high_water(&self, scope: &Scope) -> Result<Snapshot, LibsqlError> {
-        let _read_guard = self.lock_read().await;
+    /// [`SqliteError::Backend`] on a driver/transport failure.
+    pub async fn high_water(&self, scope: &Scope) -> Result<Snapshot, SqliteError> {
+        let scope = scope.clone();
+        self.conn
+            .with_conn(move |conn| {
+                let (scope_kind, artifact_id, branch) = scope_columns(&scope);
+                scope_high_water(conn, scope_kind, artifact_id, branch)
+            })
+            .await
+    }
+}
+
+/// Runs the `SELECT COUNT(*), COALESCE(MAX(version_start), 0)` open-window
+/// aggregate for one `table`, optionally scope-filtered. `table` is one of
+/// two hardcoded call-site literals (`"nodes"`/`"edges"`) — never caller
+/// input — so interpolating it is injection-safe; every VALUE is a bound
+/// param, matching this module's zero-string-interpolation posture.
+fn head_count_max(
+    conn: &Connection,
+    table: &str,
+    scope: Option<&Scope>,
+) -> Result<(u64, i64), SqliteError> {
+    let mut clauses = vec!["version_end IS NULL".to_string()];
+    let mut params: Vec<Value> = Vec::new();
+    if let Some(scope) = scope {
         let (scope_kind, artifact_id, branch) = scope_columns(scope);
-        scope_high_water(&self.conn, scope_kind, artifact_id, branch).await
+        clauses.push("scope_kind = ?".to_string());
+        params.push(Value::Text(scope_kind.to_string()));
+        clauses.push("artifact_id = ?".to_string());
+        params.push(Value::Text(artifact_id.to_string()));
+        clauses.push("branch = ?".to_string());
+        params.push(Value::Text(branch.to_string()));
     }
+    let sql = format!(
+        "SELECT COUNT(*), COALESCE(MAX(version_start), 0) FROM {table} WHERE {}",
+        clauses.join(" AND ")
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+    // A `COUNT`/`MAX` aggregate over any (even empty) table always yields
+    // exactly one row — a missing row means a driver-level failure, surfaced
+    // loud rather than defaulted to zero.
+    let row = rows.next()?.ok_or_else(|| {
+        SqliteError::CorruptRow(format!("aggregate over {table} returned no row"))
+    })?;
+    let count: i64 = row.get(0)?;
+    // COUNT(*) is always >= 0; cast to the u64 the count field carries.
+    #[allow(clippy::cast_sign_loss)]
+    let count = count as u64;
+    let max: i64 = row.get(1)?;
+    Ok((count, max))
+}
 
-    /// Runs the `SELECT COUNT(*), COALESCE(MAX(version_start), 0)` open-window
-    /// aggregate for one `table`, optionally scope-filtered. `table` is one of
-    /// two hardcoded call-site literals (`"nodes"`/`"edges"`) — never caller
-    /// input — so interpolating it is injection-safe; every VALUE is a bound
-    /// param, matching this module's zero-string-interpolation posture.
-    async fn head_count_max(
-        &self,
-        table: &str,
-        scope: Option<&Scope>,
-    ) -> Result<(u64, i64), LibsqlError> {
-        let mut clauses = vec!["version_end IS NULL".to_string()];
-        let mut params: Vec<Value> = Vec::new();
-        if let Some(scope) = scope {
-            let (scope_kind, artifact_id, branch) = scope_columns(scope);
-            clauses.push("scope_kind = ?".to_string());
-            params.push(Value::Text(scope_kind.to_string()));
-            clauses.push("artifact_id = ?".to_string());
-            params.push(Value::Text(artifact_id.to_string()));
-            clauses.push("branch = ?".to_string());
-            params.push(Value::Text(branch.to_string()));
-        }
-        let sql = format!(
-            "SELECT COUNT(*), COALESCE(MAX(version_start), 0) FROM {table} WHERE {}",
-            clauses.join(" AND ")
-        );
-        let mut rows = self.conn.query(&sql, params).await?;
-        // A `COUNT`/`MAX` aggregate over any (even empty) table always yields
-        // exactly one row — a missing row means a driver-level failure, surfaced
-        // loud rather than defaulted to zero.
-        let row = rows.next().await?.ok_or_else(|| {
-            LibsqlError::CorruptRow(format!("aggregate over {table} returned no row"))
-        })?;
-        let count: i64 = row.get(0)?;
-        // COUNT(*) is always >= 0; cast to the u64 the count field carries.
-        #[allow(clippy::cast_sign_loss)]
-        let count = count as u64;
-        let max: i64 = row.get(1)?;
-        Ok((count, max))
-    }
-
+impl SqliteStorage {
     /// Streams every node matching `q`, cursor-drained internally — the
     /// DEFAULT read shape. A caller draining this to completion sees every
     /// matching row; there is no implicit page-size cap.
-    pub fn nodes(&self, q: NodeQuery) -> BoxStream<'static, Result<Node, LibsqlError>> {
+    pub fn nodes(&self, q: NodeQuery) -> BoxStream<'static, Result<Node, SqliteError>> {
         self.nodes_chunked(q, STREAM_CHUNK_ROWS)
     }
 
-    /// [`LibsqlStorage::nodes`] fetching `chunk_rows` rows per statement.
+    /// [`SqliteStorage::nodes`] fetching `chunk_rows` rows per statement.
     pub(crate) fn nodes_chunked(
         &self,
         q: NodeQuery,
         chunk_rows: NonZeroU32,
-    ) -> BoxStream<'static, Result<Node, LibsqlError>> {
+    ) -> BoxStream<'static, Result<Node, SqliteError>> {
         let read = node_keyset_read(&q, NODE_COLUMNS);
-        Box::pin(row_stream(
-            self.read_handle(),
-            read,
-            row_to_node,
-            chunk_rows,
-        ))
+        Box::pin(row_stream(self.conn.clone(), read, row_to_node, chunk_rows))
     }
 
     /// Streams the ID ONLY of every node matching `q` — the same rows and the
-    /// same drain contract as [`LibsqlStorage::nodes`], with the payload left
+    /// same drain contract as [`SqliteStorage::nodes`], with the payload left
     /// in the database.
     ///
     /// A membership read (present at the pin?) discards `content` and
@@ -434,10 +444,10 @@ impl LibsqlStorage {
     /// alone keeps a whole-scope drain proportional to the id set. The
     /// predicates come from the same [`node_predicates`] the row read uses, so
     /// the two answers cannot drift.
-    pub fn node_ids(&self, q: NodeQuery) -> BoxStream<'static, Result<NodeId, LibsqlError>> {
+    pub fn node_ids(&self, q: NodeQuery) -> BoxStream<'static, Result<NodeId, SqliteError>> {
         let read = node_keyset_read(&q, NODE_ID_COLUMN);
         Box::pin(row_stream(
-            self.read_handle(),
+            self.conn.clone(),
             read,
             row_to_node_id,
             STREAM_CHUNK_ROWS,
@@ -449,14 +459,14 @@ impl LibsqlStorage {
     /// explicitly.
     ///
     /// # Errors
-    /// [`LibsqlError::CorruptRow`] if `after` was not a cursor this adapter
+    /// [`SqliteError::CorruptRow`] if `after` was not a cursor this adapter
     /// produced.
     pub async fn nodes_page(
         &self,
         q: NodeQuery,
         limit: NonZeroU32,
         after: Option<Cursor>,
-    ) -> Result<Page<Node>, LibsqlError> {
+    ) -> Result<Page<Node>, SqliteError> {
         let read = node_keyset_read(&q, NODE_COLUMNS);
         self.keyset_page(read, ResumeKind::Node, row_to_node, limit, after)
             .await
@@ -467,14 +477,14 @@ impl LibsqlStorage {
     /// on every key the stream resumes on. A cursor carrying fewer keys than
     /// the read would skip the rest of a run of rows sharing them — every
     /// window of one identity after the first, in a history read.
-    async fn keyset_page<T>(
+    async fn keyset_page<T: Send + 'static>(
         &self,
         read: KeysetRead,
         kind: ResumeKind,
-        decode: fn(&Row) -> Result<T, LibsqlError>,
+        decode: fn(&Row<'_>) -> Result<T, SqliteError>,
         limit: NonZeroU32,
         after: Option<Cursor>,
-    ) -> Result<Page<T>, LibsqlError> {
+    ) -> Result<Page<T>, SqliteError> {
         let after = after
             .as_ref()
             .map(|cursor| ResumeKey::decode(cursor, kind, &read.keys))
@@ -482,13 +492,19 @@ impl LibsqlStorage {
         let fetch_limit = i64::from(limit.get()) + 1;
         let (sql, params) = read.chunk_sql(after.as_ref().map(ResumeKey::values), fetch_limit);
 
-        let _read_guard = self.lock_read().await;
-        let mut rows = self.conn.query(&sql, params).await?;
-        let mut items = Vec::new();
-        while let Some(row) = rows.next().await? {
-            let key = chunk_row_key(&row, &read.keys, read.keys.len())?;
-            items.push((decode(&row)?, ResumeKey::new(kind, key)?));
-        }
+        let items = self
+            .conn
+            .with_conn(move |conn| {
+                let mut stmt = conn.prepare(&sql)?;
+                let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+                let mut items = Vec::new();
+                while let Some(row) = rows.next()? {
+                    let key = chunk_row_key(row, &read.keys, read.keys.len())?;
+                    items.push((decode(row)?, ResumeKey::new(kind, key)?));
+                }
+                Ok(items)
+            })
+            .await?;
 
         let page = build_page(items, limit, |(_, key)| key.clone());
         let items = page.items.into_iter().map(|(item, _)| item).collect();
@@ -498,40 +514,35 @@ impl LibsqlStorage {
         })
     }
 
-    /// Streams every edge matching `q` — see [`LibsqlStorage::nodes`] for the
+    /// Streams every edge matching `q` — see [`SqliteStorage::nodes`] for the
     /// cursor-drained-by-default contract this mirrors.
-    pub fn edges(&self, q: EdgeQuery) -> BoxStream<'static, Result<Edge, LibsqlError>> {
+    pub fn edges(&self, q: EdgeQuery) -> BoxStream<'static, Result<Edge, SqliteError>> {
         self.edges_chunked(q, STREAM_CHUNK_ROWS)
     }
 
-    /// [`LibsqlStorage::edges`] fetching `chunk_rows` rows per statement.
+    /// [`SqliteStorage::edges`] fetching `chunk_rows` rows per statement.
     pub(crate) fn edges_chunked(
         &self,
         q: EdgeQuery,
         chunk_rows: NonZeroU32,
-    ) -> BoxStream<'static, Result<Edge, LibsqlError>> {
+    ) -> BoxStream<'static, Result<Edge, SqliteError>> {
         let read = edge_keyset_read(&q);
-        Box::pin(row_stream(
-            self.read_handle(),
-            read,
-            row_to_edge,
-            chunk_rows,
-        ))
+        Box::pin(row_stream(self.conn.clone(), read, row_to_edge, chunk_rows))
     }
 
     /// Reads one bounded page of edges matching `q` — see
-    /// [`LibsqlStorage::nodes_page`] for the explicit-limit/`truncated`
+    /// [`SqliteStorage::nodes_page`] for the explicit-limit/`truncated`
     /// contract this mirrors.
     ///
     /// # Errors
-    /// [`LibsqlError::CorruptRow`] if `after` was not a cursor this adapter
+    /// [`SqliteError::CorruptRow`] if `after` was not a cursor this adapter
     /// produced.
     pub async fn edges_page(
         &self,
         q: EdgeQuery,
         limit: NonZeroU32,
         after: Option<Cursor>,
-    ) -> Result<Page<Edge>, LibsqlError> {
+    ) -> Result<Page<Edge>, SqliteError> {
         let read = edge_keyset_read(&q);
         self.keyset_page(read, ResumeKind::Edge, row_to_edge, limit, after)
             .await
@@ -543,13 +554,13 @@ impl LibsqlStorage {
 /// reads it under its own lock, where no other writer can move it.
 ///
 /// # Errors
-/// [`LibsqlError::Backend`] on a driver/transport failure.
-pub(crate) async fn scope_high_water(
+/// [`SqliteError::Backend`] on a driver/transport failure.
+pub(crate) fn scope_high_water(
     conn: &Connection,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
-) -> Result<Snapshot, LibsqlError> {
+) -> Result<Snapshot, SqliteError> {
     let mut high = 0_i64;
     for sql in [
         "SELECT COALESCE(MAX(COALESCE(version_end, version_start)), 0) FROM nodes
@@ -557,11 +568,12 @@ pub(crate) async fn scope_high_water(
         "SELECT COALESCE(MAX(COALESCE(version_end, version_start)), 0) FROM edges
          WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3",
     ] {
-        let mut rows = conn.query(sql, (scope_kind, artifact_id, branch)).await?;
-        let row = rows.next().await?.ok_or_else(|| {
-            LibsqlError::CorruptRow("high-water aggregate returned no row".to_string())
+        let mut stmt = conn.prepare(sql)?;
+        let mut rows = stmt.query((scope_kind, artifact_id, branch))?;
+        let row = rows.next()?.ok_or_else(|| {
+            SqliteError::CorruptRow("high-water aggregate returned no row".to_string())
         })?;
-        high = high.max(row.get::<i64>(0)?);
+        high = high.max(row.get::<_, i64>(0)?);
     }
     Ok(Snapshot::new(high))
 }
@@ -628,22 +640,23 @@ impl KeysetRead {
 /// Chunked rather than one cursor held across the drain, because a cursor is
 /// borrowed from its statement: a stream that must be `'static` and yield
 /// between steps cannot hold one on a driver whose rows borrow the statement.
-/// Each chunk runs to completion and is decoded before the gate is released.
+/// Each chunk runs to completion and is decoded before the connection is
+/// handed on.
 ///
 /// The stream owns its handle rather than borrowing `&self`, which is what
 /// lets it be `'static`.
 ///
-/// The gate is taken per CHUNK, never across the drain: a caller that writes
-/// through the same handle while holding an undrained stream would otherwise
-/// deadlock on the non-reentrant gate. A chunk therefore never runs inside an
-/// open transaction, while a write may commit between two chunks — the same
-/// committed-state guarantee a paged read gives between pages.
+/// The connection is taken per CHUNK, never across the drain: a caller that
+/// writes through the same store while holding an undrained stream would
+/// otherwise wait on its own stream forever. A chunk therefore never runs
+/// inside an open transaction, while a write may commit between two chunks —
+/// the same committed-state guarantee a paged read gives between pages.
 fn row_stream<T: Send + 'static>(
-    handle: ReadHandle,
+    handle: Conn,
     read: KeysetRead,
-    decode: fn(&Row) -> Result<T, LibsqlError>,
+    decode: fn(&Row<'_>) -> Result<T, SqliteError>,
     chunk_rows: NonZeroU32,
-) -> impl futures::Stream<Item = Result<T, LibsqlError>> {
+) -> impl futures::Stream<Item = Result<T, SqliteError>> {
     let state = ChunkedStream {
         handle,
         read,
@@ -669,33 +682,40 @@ fn row_stream<T: Send + 'static>(
 /// [`row_stream`]'s state between polls: the rows decoded but not yet
 /// yielded, and where the next chunk resumes.
 struct ChunkedStream<T> {
-    handle: ReadHandle,
+    handle: Conn,
     read: KeysetRead,
-    decode: fn(&Row) -> Result<T, LibsqlError>,
+    decode: fn(&Row<'_>) -> Result<T, SqliteError>,
     chunk_rows: i64,
     after: Option<Vec<Value>>,
     buffered: std::collections::VecDeque<T>,
     exhausted: bool,
 }
 
-impl<T> ChunkedStream<T> {
-    async fn fetch_chunk(&mut self) -> Result<(), LibsqlError> {
+impl<T: Send + 'static> ChunkedStream<T> {
+    async fn fetch_chunk(&mut self) -> Result<(), SqliteError> {
         let (sql, params) = self.read.chunk_sql(self.after.as_deref(), self.chunk_rows);
-        let _read_guard = std::sync::Arc::clone(&self.handle.gate).lock_owned().await;
         #[cfg(test)]
         record_issued_statement(&sql);
-        let mut rows = self.handle.conn.query(&sql, params).await?;
-        let key_count = self.read.keys.len();
-        let mut fetched: i64 = 0;
-        let mut last_key = None;
-        while let Some(row) = rows.next().await? {
-            self.buffered.push_back((self.decode)(&row)?);
-            last_key = Some(chunk_row_key(&row, &self.read.keys, key_count)?);
-            fetched += 1;
-        }
+        let decode = self.decode;
+        let keys = self.read.keys.clone();
+        let (chunk, last_key) = self
+            .handle
+            .with_conn(move |conn| {
+                let mut stmt = conn.prepare(&sql)?;
+                let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+                let mut chunk = Vec::new();
+                let mut last_key = None;
+                while let Some(row) = rows.next()? {
+                    chunk.push(decode(row)?);
+                    last_key = Some(chunk_row_key(row, &keys, keys.len())?);
+                }
+                Ok((chunk, last_key))
+            })
+            .await?;
         // A short chunk is the last one; a full chunk may have been the last
         // too, and the next, empty, chunk says so.
-        self.exhausted = fetched < self.chunk_rows;
+        self.exhausted = i64::try_from(chunk.len()).is_ok_and(|fetched| fetched < self.chunk_rows);
+        self.buffered.extend(chunk);
         if last_key.is_some() {
             self.after = last_key;
         }
@@ -706,48 +726,28 @@ impl<T> ChunkedStream<T> {
 /// The trailing key columns [`KeysetRead::chunk_sql`] appended to `row`.
 ///
 /// # Errors
-/// [`LibsqlError::CorruptRow`] for a NULL key: the next chunk's row-value
+/// [`SqliteError::CorruptRow`] for a NULL key: the next chunk's row-value
 /// comparison against it would silently select nothing.
 fn chunk_row_key(
-    row: &Row,
+    row: &Row<'_>,
     keys: &[&'static str],
     key_count: usize,
-) -> Result<Vec<Value>, LibsqlError> {
-    let columns = usize::try_from(row.column_count()).unwrap_or(0);
+) -> Result<Vec<Value>, SqliteError> {
+    let columns = row.as_ref().column_count();
     let first = columns.checked_sub(key_count).ok_or_else(|| {
-        LibsqlError::CorruptRow(format!(
+        SqliteError::CorruptRow(format!(
             "a stream chunk row carries {columns} columns, fewer than its {key_count} keys"
         ))
     })?;
     (first..columns)
         .zip(keys)
-        .map(|(index, key)| {
-            let index = i32::try_from(index).map_err(|_| {
-                LibsqlError::CorruptRow(format!("stream key column {index} is out of range"))
-            })?;
-            match row.get_value(index)? {
-                Value::Null => Err(LibsqlError::CorruptRow(format!(
-                    "stream key column {key} is NULL"
-                ))),
-                value => Ok(value),
-            }
+        .map(|(index, key)| match row.get::<_, Value>(index)? {
+            Value::Null => Err(SqliteError::CorruptRow(format!(
+                "stream key column {key} is NULL"
+            ))),
+            value => Ok(value),
         })
         .collect()
-}
-
-/// What a `'static` read stream carries in place of `&LibsqlStorage`.
-struct ReadHandle {
-    conn: Connection,
-    gate: std::sync::Arc<tokio::sync::Mutex<()>>,
-}
-
-impl LibsqlStorage {
-    fn read_handle(&self) -> ReadHandle {
-        ReadHandle {
-            conn: self.conn.clone(),
-            gate: std::sync::Arc::clone(&self.write_gate),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1173,7 +1173,7 @@ fn selects_several_windows(pred: Option<SnapshotPredicate>) -> bool {
 /// [`crate::scope_columns`].
 ///
 /// # Errors
-/// [`LibsqlError::CorruptRow`] if `scope_kind` is neither `"artifact"` nor
+/// [`SqliteError::CorruptRow`] if `scope_kind` is neither `"artifact"` nor
 /// `"corpus"`, or the stored `artifact_id`/`branch` no longer construct a
 /// valid [`ArtifactRef`] — both would mean the row was written by something
 /// other than [`crate::apply`]'s own writer, which always stores
@@ -1182,15 +1182,15 @@ fn scope_from_columns(
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
-) -> Result<Scope, LibsqlError> {
+) -> Result<Scope, SqliteError> {
     match scope_kind {
         "artifact" => {
             let r = ArtifactRef::new(artifact_id, branch)
-                .map_err(|e| LibsqlError::CorruptRow(e.to_string()))?;
+                .map_err(|e| SqliteError::CorruptRow(e.to_string()))?;
             Ok(Scope::Artifact(r))
         }
         "corpus" => Ok(Scope::Corpus),
-        other => Err(LibsqlError::CorruptRow(format!(
+        other => Err(SqliteError::CorruptRow(format!(
             "unknown stored scope_kind: {other:?}"
         ))),
     }
@@ -1210,10 +1210,10 @@ fn scope_from_columns(
 /// re-derives that exact same prefix+segment split and replays it through
 /// the real builder, so the reconstructed [`NodeId`] is byte-identical to
 /// the one [`crate::apply`] originally wrote, using only the public API.
-pub(crate) fn parse_node_id(raw: &str) -> Result<NodeId, LibsqlError> {
+pub(crate) fn parse_node_id(raw: &str) -> Result<NodeId, SqliteError> {
     let at = raw
         .find('@')
-        .ok_or_else(|| LibsqlError::CorruptRow(format!("stored node id missing '@': {raw:?}")))?;
+        .ok_or_else(|| SqliteError::CorruptRow(format!("stored node id missing '@': {raw:?}")))?;
     let artifact_id = &raw[..at];
     let after_at = &raw[at + 1..];
 
@@ -1223,7 +1223,7 @@ pub(crate) fn parse_node_id(raw: &str) -> Result<NodeId, LibsqlError> {
     };
 
     let artifact = ArtifactRef::new(artifact_id, branch)
-        .map_err(|e| LibsqlError::CorruptRow(e.to_string()))?;
+        .map_err(|e| SqliteError::CorruptRow(e.to_string()))?;
     let builder = NodeIdBuilder::new(&artifact);
     Ok(match rest {
         Some(segment) => builder.segment(segment).build(),
@@ -1235,21 +1235,21 @@ pub(crate) fn parse_node_id(raw: &str) -> Result<NodeId, LibsqlError> {
 /// [`ConfidenceTier`] — the inverse of `crate::apply::confidence_tier_str`.
 ///
 /// # Errors
-/// [`LibsqlError::CorruptRow`] on any value other than the three the writer
+/// [`SqliteError::CorruptRow`] on any value other than the three the writer
 /// ever stores (`crate::apply` is this column's only writer).
-fn confidence_tier_from_str(raw: &str) -> Result<ConfidenceTier, LibsqlError> {
+fn confidence_tier_from_str(raw: &str) -> Result<ConfidenceTier, SqliteError> {
     match raw {
         "EXTRACTED" => Ok(ConfidenceTier::Extracted),
         "INFERRED" => Ok(ConfidenceTier::Inferred),
         "AMBIGUOUS" => Ok(ConfidenceTier::Ambiguous),
-        other => Err(LibsqlError::CorruptRow(format!(
+        other => Err(SqliteError::CorruptRow(format!(
             "unknown stored confidence_tier: {other:?}"
         ))),
     }
 }
 
 /// Reconstructs a [`Node`] from one row of a `NODE_COLUMNS`-shaped `SELECT`.
-fn row_to_node(row: &Row) -> Result<Node, LibsqlError> {
+fn row_to_node(row: &Row<'_>) -> Result<Node, SqliteError> {
     let scope_kind: String = row.get(0)?;
     let artifact_id: String = row.get(1)?;
     let branch: String = row.get(2)?;
@@ -1257,9 +1257,9 @@ fn row_to_node(row: &Row) -> Result<Node, LibsqlError> {
     // `kind`/`name` are NOT NULL in the schema, so a NULL here is corruption
     // rather than an absent value.
     let kind = crate::text::blob_text(row, 4, "kind")?
-        .ok_or_else(|| LibsqlError::CorruptRow("node kind is NULL".to_string()))?;
+        .ok_or_else(|| SqliteError::CorruptRow("node kind is NULL".to_string()))?;
     let name = crate::text::blob_text(row, 5, "name")?
-        .ok_or_else(|| LibsqlError::CorruptRow("node name is NULL".to_string()))?;
+        .ok_or_else(|| SqliteError::CorruptRow("node name is NULL".to_string()))?;
     let locator_json: Option<String> = row.get(6)?;
     let version_start: i64 = row.get(7)?;
     let version_end: Option<i64> = row.get(8)?;
@@ -1272,7 +1272,7 @@ fn row_to_node(row: &Row) -> Result<Node, LibsqlError> {
     // Over-cap embed-reject flag (E4C-0): INTEGER 0/1 hydrates to `bool` via
     // `!= 0`, the round-trip counterpart to `apply_node`'s `i64::from(bool)`
     // write. NOT NULL DEFAULT 0 in the schema, so a legacy row reads `false`.
-    let embedding_rejected: bool = row.get::<i64>(12)? != 0;
+    let embedding_rejected: bool = row.get::<_, i64>(12)? != 0;
     let external_calls_json: Option<String> = row.get(13)?;
     let split_label = split_label_from(row.get(14)?)?;
     let structural_only = structural_only_from(row.get(15)?)?;
@@ -1315,7 +1315,7 @@ fn row_to_node(row: &Row) -> Result<Node, LibsqlError> {
 /// Reconstructs a [`NodeId`] from one row of a `NODE_ID_COLUMN`-shaped
 /// `SELECT` — the id half of [`row_to_node`], parsed by the SAME
 /// [`parse_node_id`] so a corrupt id fails loud identically on both reads.
-fn row_to_node_id(row: &Row) -> Result<NodeId, LibsqlError> {
+fn row_to_node_id(row: &Row<'_>) -> Result<NodeId, SqliteError> {
     let node_id: String = row.get(0)?;
     parse_node_id(&node_id)
 }
@@ -1326,12 +1326,12 @@ fn span_from_columns(
     ordinal: Option<i64>,
     start: Option<i64>,
     end: Option<i64>,
-) -> Result<Option<ContainsSpan>, LibsqlError> {
+) -> Result<Option<ContainsSpan>, SqliteError> {
     match (ordinal, start, end) {
         (None, None, None) => Ok(None),
         (Some(o), Some(s), Some(e)) => {
             let corrupt = || {
-                LibsqlError::CorruptRow(format!(
+                SqliteError::CorruptRow(format!(
                     "stored edge span out of range: ordinal={o} start={s} end={e}"
                 ))
             };
@@ -1341,7 +1341,7 @@ fn span_from_columns(
                 end: u64::try_from(e).map_err(|_| corrupt())?,
             }))
         }
-        (o, s, e) => Err(LibsqlError::CorruptRow(format!(
+        (o, s, e) => Err(SqliteError::CorruptRow(format!(
             "stored edge span is partial: ordinal={o:?} start={s:?} end={e:?}"
         ))),
     }
@@ -1349,7 +1349,7 @@ fn span_from_columns(
 
 /// Reconstructs an [`Edge`] from one row of an `EDGE_COLUMNS`-shaped
 /// `SELECT`.
-fn row_to_edge(row: &Row) -> Result<Edge, LibsqlError> {
+fn row_to_edge(row: &Row<'_>) -> Result<Edge, SqliteError> {
     let scope_kind: String = row.get(0)?;
     let artifact_id: String = row.get(1)?;
     let branch: String = row.get(2)?;
@@ -1371,7 +1371,7 @@ fn row_to_edge(row: &Row) -> Result<Edge, LibsqlError> {
     let from = parse_node_id(&from_id)?;
     let to = parse_node_id(&to_id)?;
     let edge_family = EdgeFamily::from_token(&edge_family).ok_or_else(|| {
-        LibsqlError::CorruptRow(format!("unknown stored edge_family: {edge_family:?}"))
+        SqliteError::CorruptRow(format!("unknown stored edge_family: {edge_family:?}"))
     })?;
     // Empty-string sentinel decodes back to `None` (contains /
     // defines_value_of); any non-empty value is the `depends_on` verb.
@@ -1400,7 +1400,7 @@ fn row_to_edge(row: &Row) -> Result<Edge, LibsqlError> {
     // a corrupt row (e.g. relation_kind stored on a `contains` edge) surfaces
     // as CorruptRow, not a silently-invalid Edge handed to callers.
     edge.validate()
-        .map_err(|e| LibsqlError::CorruptRow(format!("invalid stored edge: {e}")))?;
+        .map_err(|e| SqliteError::CorruptRow(format!("invalid stored edge: {e}")))?;
     Ok(edge)
 }
 
@@ -1417,8 +1417,8 @@ mod tests {
 
     use super::*;
 
-    async fn store() -> LibsqlStorage {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn store() -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
     }
@@ -1427,7 +1427,7 @@ mod tests {
         test_artifact()
     }
 
-    async fn apply(storage: &LibsqlStorage, cs: ChangeSet) -> ApplyReport {
+    async fn apply(storage: &SqliteStorage, cs: ChangeSet) -> ApplyReport {
         storage.apply(cs).await.expect("apply")
     }
 
@@ -1558,7 +1558,7 @@ mod tests {
             .get_node(&Scope::Artifact(artifact), &id)
             .await
             .unwrap_err();
-        assert!(matches!(err, LibsqlError::NodeNotFound { .. }));
+        assert!(matches!(err, SqliteError::NodeNotFound { .. }));
     }
 
     #[tokio::test]
@@ -1801,7 +1801,7 @@ mod tests {
         assert!(structural_only_from(1).expect("1"));
         assert!(matches!(
             structural_only_from(2),
-            Err(LibsqlError::CorruptRow(_))
+            Err(SqliteError::CorruptRow(_))
         ));
     }
 
@@ -2621,7 +2621,7 @@ mod tests {
     }
 
     /// Wt1 AC5: `Edge.veracity` exists, serializes, and hydrates through real
-    /// libsql. Production edge paths always write `None` (EG1-gated, DL-33
+    /// SQLite. Production edge paths always write `None` (EG1-gated, DL-33
     /// OQ2) — proven by the sibling `imports` edge from the production-shaped
     /// `edge_between` builder reading back `None` — while a test-only
     /// `Some(0.7)` proves the column round-trips a real value faithfully when
@@ -2678,7 +2678,7 @@ mod tests {
     /// Read-path fail-loud: a row whose stored family/relation_kind combo the
     /// model rejects (here a `contains` edge carrying a verb — impossible via
     /// `apply`, only reachable through raw corruption) surfaces as
-    /// [`LibsqlError::CorruptRow`], never as a silently-invalid `Edge`.
+    /// [`SqliteError::CorruptRow`], never as a silently-invalid `Edge`.
     #[tokio::test]
     async fn read_rejects_invalid_family_relation_kind_combo() {
         let storage = store().await;
@@ -2722,7 +2722,7 @@ mod tests {
             .next()
             .await
             .expect("one stream item");
-        assert!(matches!(err, LibsqlError::CorruptRow(_)));
+        assert!(matches!(err, SqliteError::CorruptRow(_)));
     }
 
     fn spanned_contains(
@@ -2751,10 +2751,10 @@ mod tests {
         }
     }
 
-    /// A contains edge's (ordinal, start, end) survives real libsql exactly,
+    /// A contains edge's (ordinal, start, end) survives real SQLite exactly,
     /// alongside a spanless sibling that reads back spanless.
     #[tokio::test]
-    async fn contains_span_round_trips_through_libsql() {
+    async fn contains_span_round_trips_through_sqlite() {
         let storage = store().await;
         let artifact = artifact();
         let nodes = ["a", "b", "c"]
@@ -2791,7 +2791,7 @@ mod tests {
             (None, Some(0), Some(1)),
         ] {
             assert!(
-                matches!(span_from_columns(o, s, e), Err(LibsqlError::CorruptRow(_))),
+                matches!(span_from_columns(o, s, e), Err(SqliteError::CorruptRow(_))),
                 "{o:?} {s:?} {e:?}"
             );
         }
@@ -2834,7 +2834,7 @@ mod tests {
                 .await
                 .expect("one stream item");
             assert!(
-                matches!(err, LibsqlError::CorruptRow(_)),
+                matches!(err, SqliteError::CorruptRow(_)),
                 "{corruption}: {err:?}"
             );
         }
@@ -2994,7 +2994,7 @@ mod tests {
             .nodes_page(q, NonZeroU32::new(1).unwrap(), Some(Cursor::new("bogus")))
             .await
             .unwrap_err();
-        assert!(matches!(err, LibsqlError::CorruptRow(_)));
+        assert!(matches!(err, SqliteError::CorruptRow(_)));
     }
 
     /// Which read the racing task issues against the half-revised node.
@@ -3006,11 +3006,11 @@ mod tests {
 
     /// Head `version_start`s the read returned for the one revised identity.
     async fn racing_read(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         read: RacingRead,
         scope: &Scope,
         id: &NodeId,
-    ) -> Result<Vec<i64>, LibsqlError> {
+    ) -> Result<Vec<i64>, SqliteError> {
         match read {
             RacingRead::GetNode => storage
                 .get_node(scope, id)
@@ -3034,9 +3034,10 @@ mod tests {
 
     /// One handle, two tasks. Task A revises a node the way `apply` does —
     /// close the open window, then insert the successor — and parks between
-    /// the two statements while task B reads. B shares A's connection, so an
-    /// ungated read runs inside A's open transaction and finds no open row.
-    /// Many rounds, because one lucky schedule proves nothing.
+    /// the two statements while task B reads. B shares A's connection, so a
+    /// read that did not wait its turn would run inside A's open transaction
+    /// and find no open row. Many rounds, because one lucky schedule proves
+    /// nothing.
     async fn a_read_never_sees_a_half_revised_node(read: RacingRead) {
         const ROUNDS: i64 = 40;
         let storage = store().await;
@@ -3060,30 +3061,30 @@ mod tests {
             let prior = round + 1;
             let next = round + 2;
             let (paused_tx, paused_rx) = tokio::sync::oneshot::channel();
-            let (resume_tx, resume_rx) = tokio::sync::oneshot::channel::<()>();
+            let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
 
             let writer = storage.clone();
             let wkey = key.clone();
             let task_a = tokio::spawn(async move {
-                let _gate = writer.lock_write().await;
-                let tx = writer
+                writer
                     .conn
-                    .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
-                    .await
-                    .expect("begin");
-                let (sk, aid, br, nid) = wkey;
-                tx.execute(
-                    "UPDATE nodes SET version_end = ?5
+                    .with_conn(move |conn| {
+                        let tx = conn.transaction_with_behavior(
+                            rusqlite::TransactionBehavior::Immediate,
+                        )?;
+                        let (sk, aid, br, nid) = wkey;
+                        tx.execute(
+                            "UPDATE nodes SET version_end = ?5
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                        AND node_id = ?4 AND version_end IS NULL",
-                    (sk.clone(), aid.clone(), br.clone(), nid.clone(), next),
-                )
-                .await
-                .expect("close window");
-                paused_tx.send(()).expect("announce pause");
-                resume_rx.await.expect("resume");
-                tx.execute(
-                    "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
+                            (sk.as_str(), aid.as_str(), br.as_str(), nid.as_str(), next),
+                        )?;
+                        paused_tx.send(()).expect("announce pause");
+                        resume_rx
+                            .recv_timeout(std::time::Duration::from_secs(60))
+                            .expect("resume");
+                        tx.execute(
+                            "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
                          file_path, locator_json, version_start, version_end, enrichment_json,
                          enrichment_status, review_due, review_pass, content, veracity,
                          embedding_rejected)
@@ -3094,11 +3095,13 @@ mod tests {
                      FROM nodes
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                        AND node_id = ?4 AND version_end = ?5",
-                    (sk, aid, br, nid, next),
-                )
-                .await
-                .expect("insert successor");
-                tx.commit().await.expect("commit");
+                            (sk.as_str(), aid.as_str(), br.as_str(), nid.as_str(), next),
+                        )?;
+                        tx.commit()?;
+                        Ok(())
+                    })
+                    .await
+                    .expect("revision");
             });
 
             paused_rx.await.expect("writer paused mid-revision");
@@ -3106,7 +3109,8 @@ mod tests {
             let (rscope, rid) = (scope.clone(), id.clone());
             let mut task_b =
                 tokio::spawn(async move { racing_read(&reader, read, &rscope, &rid).await });
-            // Room for an ungated read to run inside A's open transaction.
+            // Room for a read that jumped its turn to run inside A's open
+            // transaction.
             let early = tokio::time::timeout(std::time::Duration::from_millis(30), &mut task_b)
                 .await
                 .ok();
@@ -3185,7 +3189,7 @@ mod tests {
     }
 
     async fn drain<T: std::fmt::Debug>(
-        stream: BoxStream<'static, Result<T, LibsqlError>>,
+        stream: BoxStream<'static, Result<T, SqliteError>>,
     ) -> Vec<T> {
         stream
             .collect::<Vec<_>>()
@@ -3347,7 +3351,7 @@ mod tests {
     }
 
     /// Walks every page of `q` at `limit` rows a page.
-    async fn node_page_walk(storage: &LibsqlStorage, q: &NodeQuery, limit: u32) -> Vec<Node> {
+    async fn node_page_walk(storage: &SqliteStorage, q: &NodeQuery, limit: u32) -> Vec<Node> {
         let mut out = Vec::new();
         let mut after = None;
         loop {
@@ -3364,7 +3368,7 @@ mod tests {
     }
 
     /// Walks every page of `q` at `limit` rows a page.
-    async fn edge_page_walk(storage: &LibsqlStorage, q: &EdgeQuery, limit: u32) -> Vec<Edge> {
+    async fn edge_page_walk(storage: &SqliteStorage, q: &EdgeQuery, limit: u32) -> Vec<Edge> {
         let mut out = Vec::new();
         let mut after = None;
         loop {
@@ -3383,7 +3387,7 @@ mod tests {
     /// Copies every row of `table` into the `mirror` branch of the same
     /// artifact, so one identity lives in two scopes. Raw SQL because `apply`
     /// derives the scope from the row and would never write that shape.
-    async fn mirror_into_a_second_scope(storage: &LibsqlStorage, table: &str) {
+    async fn mirror_into_a_second_scope(storage: &SqliteStorage, table: &str) {
         let columns = column_list(storage, table).await;
         let source = columns
             .iter()
@@ -3412,7 +3416,7 @@ mod tests {
     /// Four revisions of three nodes and two edges in one artifact, then the
     /// same rows again in a second scope: every identity has four windows in
     /// each of two scopes.
-    async fn two_scope_history(storage: &LibsqlStorage) {
+    async fn two_scope_history(storage: &SqliteStorage) {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         for band in 1..=4 {
@@ -3548,7 +3552,7 @@ mod tests {
         ] {
             let refused = storage.nodes_page(q, chunk(1), Some(cursor.clone())).await;
             assert!(
-                matches!(refused, Err(LibsqlError::CorruptRow(_))),
+                matches!(refused, Err(SqliteError::CorruptRow(_))),
                 "{refused:?}"
             );
         }
@@ -3563,7 +3567,7 @@ mod tests {
             )
             .await;
         assert!(
-            matches!(refused, Err(LibsqlError::CorruptRow(_))),
+            matches!(refused, Err(SqliteError::CorruptRow(_))),
             "a node cursor on an edge read: {refused:?}"
         );
     }
@@ -3618,7 +3622,10 @@ mod tests {
             let (sql, params) = read.chunk_sql(Some(&after), 8);
             let mut rows = storage
                 .conn
-                .query(&format!("EXPLAIN QUERY PLAN {sql}"), params)
+                .query(
+                    &format!("EXPLAIN QUERY PLAN {sql}"),
+                    rusqlite::params_from_iter(params),
+                )
                 .await
                 .expect("explain");
             let mut plan = Vec::new();
@@ -3685,7 +3692,7 @@ mod tests {
     /// Nodes and edges written straight into the tables, cloned from one real
     /// row each so every clone decodes: `count` of each, alternating between
     /// the `main` and `mirror` branches so an unscoped read spans two scopes.
-    async fn corpus_of(storage: &LibsqlStorage, count: i64) {
+    async fn corpus_of(storage: &SqliteStorage, count: i64) {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         apply(
@@ -3764,7 +3771,7 @@ mod tests {
             .expect("analyze");
     }
 
-    async fn column_list(storage: &LibsqlStorage, table: &str) -> Vec<String> {
+    async fn column_list(storage: &SqliteStorage, table: &str) -> Vec<String> {
         let mut rows = storage
             .conn
             .query(

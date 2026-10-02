@@ -1,8 +1,8 @@
-//! Fast (no-Docker, in-process libsql) integration tier for
+//! Fast (no-Docker, in-process SQLite) integration tier for
 //! `hylla-concept`'s storage-backed handlers (`hylla_submit_concepts`,
 //! `link_corpus`), including production membership-vs-retirement exclusion.
 //!
-//! `LibsqlStorage` implements `hylla_storage::Storage`. [`LibsqlAdapter`]
+//! `SqliteStorage` implements `hylla_storage::Storage`. [`SqliteAdapter`]
 //! remains as a test-local delegating wrapper so these tests can inject the
 //! one-shot post-read and pre-concept-CAS barriers required by real
 //! independent-connection race probes while retaining explicit visibility
@@ -10,7 +10,7 @@
 //! Only `search` and `dep_drift` remain `unimplemented!()` in this narrow
 //! wrapper; the handlers exercised here never call them. `vector()` truthfully
 //! returns `None` because these test stores are opened without vector dimension
-//! configuration, while production `LibsqlStorage` does support vectors.
+//! configuration, while production `SqliteStorage` does support vectors.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -41,15 +41,17 @@ use hylla_model::{
     Scope, SearchHit, SearchQuery, Snapshot, SnapshotWindow,
 };
 use hylla_storage::{ArtifactMeta, CasExpectation, CasIntent, Storage, StorageError, VectorIndex};
-use hylla_storage_libsql::{LibsqlError, LibsqlStorage};
+use hylla_storage_sqlite::{SqliteError, SqliteStorage, WriteContention};
 use pretty_assertions::assert_eq;
 use smol_str::SmolStr;
 use tokio::sync::Barrier;
 
-/// See module doc: a real, delegating bridge from `LibsqlStorage`'s inherent
+mod engine_guard;
+
+/// See module doc: a real, delegating bridge from `SqliteStorage`'s inherent
 /// methods to the `hylla_storage::Storage` port trait.
-struct LibsqlAdapter {
-    storage: LibsqlStorage,
+struct SqliteAdapter {
+    storage: SqliteStorage,
     first_get_barrier: Option<Arc<Barrier>>,
     first_get_seen: AtomicBool,
     first_concept_cas_barrier: Option<Arc<Barrier>>,
@@ -126,7 +128,7 @@ fn alias_edge(from: &ConceptSenseId, to: &ConceptSenseId) -> Edge {
 /// Fallible seed: lets a case assert that a shape is rejected by the real
 /// write path itself rather than by a downstream reader.
 async fn try_seed_registry(
-    store: &LibsqlAdapter,
+    store: &SqliteAdapter,
     nodes: Vec<Node>,
     edges: Vec<Edge>,
 ) -> Result<(), StorageError> {
@@ -143,7 +145,7 @@ async fn try_seed_registry(
         .map(|_report| ())
 }
 
-async fn seed_registry(store: &LibsqlAdapter, nodes: Vec<Node>, edges: Vec<Edge>) {
+async fn seed_registry(store: &SqliteAdapter, nodes: Vec<Node>, edges: Vec<Edge>) {
     try_seed_registry(store, nodes, edges)
         .await
         .expect("seed concept registry");
@@ -316,7 +318,7 @@ async fn resolve_alias_rejects_zero_multiple_dangling_and_alias_targets() {
 ///
 /// WHY `ResolveSenseError::AliasCycle`'s self-arm is NOT dead code: maintenance
 /// SQL bypasses `Edge::validate` and can re-open pre-existing invalid rows —
-/// `hylla-storage-libsql/src/promote.rs:381` (`UPDATE edges SET version_start`),
+/// `hylla-storage-sqlite/src/promote.rs:381` (`UPDATE edges SET version_start`),
 /// `reconcile.rs:167` (`REOPEN_EDGE_GUARDED_SQL`), `ingest_checkpoint.rs:542`
 /// (`UPDATE edges SET version_end = NULL`). An already-ingested corpus can
 /// therefore still surface a self-referential alias; resolve-time detection
@@ -455,8 +457,8 @@ async fn resolve_reports_retired_legacy_history_instead_of_missing() {
     ));
 }
 
-impl LibsqlAdapter {
-    fn new(storage: LibsqlStorage) -> Self {
+impl SqliteAdapter {
+    fn new(storage: SqliteStorage) -> Self {
         Self {
             storage,
             first_get_barrier: None,
@@ -471,7 +473,7 @@ impl LibsqlAdapter {
 
     /// Test-only seam: pause once, after this adapter's first `get_node` result.
     /// The handler's post-CAS-drift convergence read proceeds without waiting.
-    fn with_first_get_barrier(storage: LibsqlStorage, barrier: Arc<Barrier>) -> Self {
+    fn with_first_get_barrier(storage: SqliteStorage, barrier: Arc<Barrier>) -> Self {
         Self {
             storage,
             first_get_barrier: Some(barrier),
@@ -486,7 +488,7 @@ impl LibsqlAdapter {
 
     /// Test-only seam: pause once immediately before delegating the first
     /// exact concept mutation, after the production handler built its anchor.
-    fn with_first_concept_cas_barrier(storage: LibsqlStorage, barrier: Arc<Barrier>) -> Self {
+    fn with_first_concept_cas_barrier(storage: SqliteStorage, barrier: Arc<Barrier>) -> Self {
         Self {
             storage,
             first_get_barrier: None,
@@ -501,7 +503,7 @@ impl LibsqlAdapter {
 
     /// Test-only seam: refuse every exact concept mutation, leaving whatever
     /// the corpus-scope leg already wrote visible to the assertion.
-    fn with_failing_concept_mutation_cas(storage: LibsqlStorage) -> Self {
+    fn with_failing_concept_mutation_cas(storage: SqliteStorage) -> Self {
         let mut adapter = Self::new(storage);
         adapter.fail_concept_mutation_cas = true;
         adapter
@@ -519,7 +521,7 @@ impl LibsqlAdapter {
 }
 
 #[async_trait]
-impl Storage for LibsqlAdapter {
+impl Storage for SqliteAdapter {
     async fn ensure_schema(&self) -> Result<(), StorageError> {
         self.storage.ensure_schema().await.map_err(Into::into)
     }
@@ -653,24 +655,43 @@ impl Storage for LibsqlAdapter {
         &self,
         scope: Option<Scope>,
     ) -> Result<hylla_storage::GraphHead, StorageError> {
-        // Real delegation to the inherent libsql aggregate; error mapped into
+        // Real delegation to the inherent SQLite aggregate; error mapped into
         // the trait's `StorageError` like every other read here.
         self.storage.graph_head(scope).await.map_err(Into::into)
     }
 
     fn vector(&self) -> Option<&dyn VectorIndex> {
         // Truthful for these test stores: they are opened without vector
-        // dimension configuration. Production LibsqlStorage supports vectors.
+        // dimension configuration. Production SqliteStorage supports vectors.
         None
     }
 }
 
-async fn store() -> LibsqlAdapter {
-    let s = LibsqlStorage::open_in_memory()
+async fn store() -> SqliteAdapter {
+    let s = SqliteStorage::open_in_memory()
         .await
         .expect("open in-memory");
     s.ensure_schema().await.expect("ensure_schema");
-    LibsqlAdapter::new(s)
+    SqliteAdapter::new(s)
+}
+
+/// Opens one of several handles on a shared file, declaring how long a write
+/// waits for a rival's lock.
+///
+/// Two handles on one file really overlap, and a store that declared no wait
+/// refuses a rival's lock outright, which would end a race before the property
+/// under test is reached. Every production opener declares one.
+async fn open_shared(path: &std::path::Path) -> SqliteStorage {
+    let storage = SqliteStorage::open_local(path)
+        .await
+        .expect("open a handle on the shared file");
+    let policy =
+        WriteContention::from_millis(5_000, 8, 5, 200).expect("a coherent contention policy");
+    storage
+        .configure_write_contention(policy)
+        .await
+        .expect("declare the contention policy");
+    storage
 }
 
 fn artifact(id: &str) -> ArtifactRef {
@@ -709,7 +730,7 @@ fn selected_request(
 }
 
 async fn assert_two_expresses_edges(
-    store: &LibsqlAdapter,
+    store: &SqliteAdapter,
     concept_id: &NodeId,
     first_source: &NodeId,
     second_source: &NodeId,
@@ -758,11 +779,11 @@ async fn submit_auto_retains_the_legacy_identity_for_an_unambiguous_slug() {
 /// mint may not survive a failed artifact-scope membership write.
 #[tokio::test]
 async fn a_failed_membership_cas_leaves_no_corpus_concept_behind() {
-    let raw = LibsqlStorage::open_in_memory()
+    let raw = SqliteStorage::open_in_memory()
         .await
         .expect("open in-memory");
     raw.ensure_schema().await.expect("ensure_schema");
-    let store = LibsqlAdapter::with_failing_concept_mutation_cas(raw);
+    let store = SqliteAdapter::with_failing_concept_mutation_cas(raw);
     let artifact = artifact("github.com/me/partial-lowering");
     let source = node_id_in(&artifact, "source.rs");
     seed_sources(&store, &artifact, std::slice::from_ref(&source)).await;
@@ -832,7 +853,7 @@ fn expresses_edge(from: &NodeId, to: &NodeId, artifact: &ArtifactRef, version: S
     }
 }
 
-async fn live_corpus_concept_rows(store: &LibsqlAdapter, id: &NodeId) -> usize {
+async fn live_corpus_concept_rows(store: &SqliteAdapter, id: &NodeId) -> usize {
     futures::StreamExt::collect::<Vec<_>>(store.nodes(NodeQuery {
         scope: Some(Scope::Corpus),
         ..Default::default()
@@ -846,7 +867,7 @@ async fn live_corpus_concept_rows(store: &LibsqlAdapter, id: &NodeId) -> usize {
     .count()
 }
 
-async fn expresses_edges_to(store: &LibsqlAdapter, id: &NodeId) -> Vec<Edge> {
+async fn expresses_edges_to(store: &SqliteAdapter, id: &NodeId) -> Vec<Edge> {
     futures::StreamExt::collect::<Vec<_>>(store.edges(EdgeQuery {
         to: Some(id.clone()),
         kinds: vec![SmolStr::from("expresses")],
@@ -1354,12 +1375,12 @@ async fn submit_exact_selects_each_homonym_and_targets_only_that_exact_id() {
 async fn submit_same_new_key_on_independent_handles_converges_on_one_node() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("same-new-key.db");
-    let first_storage = LibsqlStorage::open_local(&path).await.unwrap();
+    let first_storage = open_shared(&path).await;
     first_storage.ensure_schema().await.unwrap();
-    let second_storage = LibsqlStorage::open_local(&path).await.unwrap();
+    let second_storage = open_shared(&path).await;
     let barrier = Arc::new(Barrier::new(2));
-    let first = LibsqlAdapter::with_first_get_barrier(first_storage, Arc::clone(&barrier));
-    let second = LibsqlAdapter::with_first_get_barrier(second_storage, barrier);
+    let first = SqliteAdapter::with_first_get_barrier(first_storage, Arc::clone(&barrier));
+    let second = SqliteAdapter::with_first_get_barrier(second_storage, barrier);
     let artifact = artifact("github.com/me/stable-key");
     let key = uuid::Uuid::parse_str("00000000-0000-4000-8000-000000005201").unwrap();
     let selection = SenseSelection::new(key).unwrap();
@@ -1427,19 +1448,15 @@ async fn submit_same_new_key_on_independent_handles_converges_on_one_node() {
 }
 
 /// The production submit handler and a zero-member retirement start after the
-/// submit side has observed its exact CAS anchor. Independent libsql handles
+/// submit side has observed its exact CAS anchor. Independent SQLite handles
 /// must serialize to one winner without producing retired+member state.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn production_submit_vs_zero_member_prune_has_one_consistent_winner() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("production-submit-prune.db");
-    let submit_storage = LibsqlStorage::open_local(&path)
-        .await
-        .expect("open submit handle");
+    let submit_storage = open_shared(&path).await;
     submit_storage.ensure_schema().await.expect("ensure schema");
-    let prune_storage = LibsqlStorage::open_local(&path)
-        .await
-        .expect("open prune handle");
+    let prune_storage = open_shared(&path).await;
 
     let c1 = Snapshot::committed(1).expect("c1");
     let c2 = Snapshot::committed(2).expect("c2");
@@ -1506,7 +1523,7 @@ async fn production_submit_vs_zero_member_prune_has_one_consistent_winner() {
     };
 
     let barrier = Arc::new(Barrier::new(2));
-    let submit = Arc::new(LibsqlAdapter::with_first_concept_cas_barrier(
+    let submit = Arc::new(SqliteAdapter::with_first_concept_cas_barrier(
         submit_storage,
         Arc::clone(&barrier),
     ));
@@ -1550,7 +1567,7 @@ async fn production_submit_vs_zero_member_prune_has_one_consistent_winner() {
     let submit_result = submit_result.expect("submit task joins");
     let prune_result = prune_result.expect("prune task joins");
     let submit_won = match (&submit_result, &prune_result) {
-        (Ok(outcomes), Err(LibsqlError::CasDrift { .. })) => {
+        (Ok(outcomes), Err(SqliteError::CasDrift { .. })) => {
             assert_eq!(outcomes.len(), 1);
             assert_eq!(outcomes[0].sense_id, sense);
             assert_eq!(outcomes[0].expresses_written, 1);
@@ -1770,19 +1787,19 @@ async fn submit_auto_retired_legacy_id_is_not_reopened() {
     ));
 }
 
-/// AF32-B handler acceptance: independent libsql handles both observe physical
+/// AF32-B handler acceptance: independent SQLite handles both observe physical
 /// MISS before either can initialize. Exactly one Missing CAS creates; the
 /// loser post-drift reads the winner without re-entering the one-shot barrier.
 #[tokio::test]
 async fn simultaneous_missing_submissions_have_one_actual_created_winner() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("handler-miss.db");
-    let first_storage = LibsqlStorage::open_local(&path).await.expect("open first");
+    let first_storage = open_shared(&path).await;
     first_storage.ensure_schema().await.expect("schema");
-    let second_storage = LibsqlStorage::open_local(&path).await.expect("open second");
+    let second_storage = open_shared(&path).await;
     let barrier = Arc::new(Barrier::new(2));
-    let first = LibsqlAdapter::with_first_get_barrier(first_storage, Arc::clone(&barrier));
-    let second = LibsqlAdapter::with_first_get_barrier(second_storage, Arc::clone(&barrier));
+    let first = SqliteAdapter::with_first_get_barrier(first_storage, Arc::clone(&barrier));
+    let second = SqliteAdapter::with_first_get_barrier(second_storage, Arc::clone(&barrier));
 
     let first_artifact = artifact("github.com/me/race-miss-a");
     let second_artifact = artifact("github.com/me/race-miss-b");
@@ -1860,7 +1877,7 @@ async fn simultaneous_missing_submissions_have_one_actual_created_winner() {
 async fn simultaneous_blank_submissions_converge_on_one_grounded_winner() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("handler-blank.db");
-    let first_storage = LibsqlStorage::open_local(&path).await.expect("open first");
+    let first_storage = open_shared(&path).await;
     first_storage.ensure_schema().await.expect("schema");
 
     let slug = ConceptSlug::derive("Binary Search");
@@ -1900,10 +1917,10 @@ async fn simultaneous_blank_submissions_converge_on_one_grounded_winner() {
         .await
         .expect("seed legacy blank");
 
-    let second_storage = LibsqlStorage::open_local(&path).await.expect("open second");
+    let second_storage = open_shared(&path).await;
     let barrier = Arc::new(Barrier::new(2));
-    let first = LibsqlAdapter::with_first_get_barrier(first_storage, Arc::clone(&barrier));
-    let second = LibsqlAdapter::with_first_get_barrier(second_storage, Arc::clone(&barrier));
+    let first = SqliteAdapter::with_first_get_barrier(first_storage, Arc::clone(&barrier));
+    let second = SqliteAdapter::with_first_get_barrier(second_storage, Arc::clone(&barrier));
     let first_artifact = artifact("github.com/me/race-blank-a");
     let second_artifact = artifact("github.com/me/race-blank-b");
     let first_source = node_id_in(&first_artifact, "search.rs");
@@ -2474,7 +2491,7 @@ impl Embedder for FixedVectorEmbedder {
 /// the judge-side counterpart to [`FixedVectorEmbedder`] above, letting
 /// `link_corpus`'s real storage-persistence/reconciliation logic
 /// (`lookup_existing_edge`, `mint_or_resolve`, `Storage::apply`) run end to
-/// end against a real libsql store without a live model.
+/// end against a real SQLite store without a live model.
 struct FixedJudge {
     verdict: Verdict,
     model_id: &'static str,
@@ -2533,7 +2550,7 @@ fn permissive_guard() -> EmbedGuard {
         },
         counter: TokenCounter::resolve(CL100K_BASE).expect("cl100k wired"),
         fallback_policy: "resummarize".into(),
-        run_id: "handlers-libsql-test".into(),
+        run_id: "handlers-sqlite-test".into(),
         resummarize_attempt: 1,
     }
 }
@@ -2549,7 +2566,7 @@ fn link_card(sense: LinkSense, summary: &str, domain: &str) -> LinkConcept {
 /// Mints one sense through the production submit path, so link resolves
 /// against registry rows shaped exactly as production writes them.
 async fn submit_sense(
-    store: &LibsqlAdapter,
+    store: &SqliteAdapter,
     name: &str,
     summary: &str,
     domain: &str,
@@ -2574,12 +2591,12 @@ async fn submit_sense(
 }
 
 /// A slug card for a sense that exists and is the only one carrying its slug.
-async fn slug_card(store: &LibsqlAdapter, name: &str, summary: &str, domain: &str) -> LinkConcept {
+async fn slug_card(store: &SqliteAdapter, name: &str, summary: &str, domain: &str) -> LinkConcept {
     submit_sense(store, name, summary, domain, SenseSelection::Auto).await;
     link_card(LinkSense::Slug(ConceptSlug::derive(name)), summary, domain)
 }
 
-async fn analogy_edges(store: &LibsqlAdapter) -> Vec<Edge> {
+async fn analogy_edges(store: &SqliteAdapter) -> Vec<Edge> {
     futures::StreamExt::collect::<Vec<_>>(store.edges(EdgeQuery {
         scope: Some(Scope::Corpus),
         kinds: vec![SmolStr::from("analogous-to")],
@@ -2604,7 +2621,7 @@ fn yes_judge() -> FixedJudge {
 }
 
 /// Two senses sharing the slug `closure`, minted with distinct caller keys.
-async fn closure_homonyms(store: &LibsqlAdapter) -> (ConceptSenseId, ConceptSenseId) {
+async fn closure_homonyms(store: &SqliteAdapter) -> (ConceptSenseId, ConceptSenseId) {
     let code = submit_sense(
         store,
         "closure",
@@ -2882,7 +2899,7 @@ fn identical_vector_embedder(summaries: &[&'static str]) -> FixedVectorEmbedder 
 /// carrying the judge's provenance/confidence — proving
 /// `lookup_existing_edge`'s `EdgeQuery` construction, `mint_or_resolve`'s
 /// "no existing edge" branch, and `Storage::apply`'s edge write all actually
-/// run against a real libsql store, not just as pure-function assertions.
+/// run against a real SQLite store, not just as pure-function assertions.
 #[tokio::test]
 async fn link_corpus_persists_a_new_analogous_to_edge_with_provenance() {
     let store = store().await;

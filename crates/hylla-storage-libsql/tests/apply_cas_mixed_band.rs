@@ -7,8 +7,8 @@
 //! happened — and `top_k` filters the EMBEDDING window, never the node's, so
 //! the closed identity resurfaces at HEAD.
 //!
-//! Runs against a REAL on-disk `LibsqlStorage`. Raw verification reads go
-//! through a SECOND real libsql connection and use `count(node_id)` /
+//! Runs against a REAL on-disk `SqliteStorage`. Raw verification reads go
+//! through a SECOND real SQLite connection and use `count(node_id)` /
 //! enumeration, never `count(*)` (DL-192 misplan hazard).
 
 use std::num::NonZeroU32;
@@ -20,7 +20,7 @@ use hylla_model::{
 use hylla_storage::{
     CasExpectation, CasIntent, EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, VectorIndex,
 };
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 
 const DIM: usize = 8;
 const REGION_A: &str = "ef46db3751d8e999";
@@ -95,63 +95,48 @@ fn structural(target: &Node) -> CasExpectation {
     }
 }
 
-async fn second_conn(path: &std::path::Path) -> libsql::Connection {
-    let db = libsql::Builder::new_local(path)
-        .build()
-        .await
-        .expect("second libsql handle");
-    db.connect().expect("second connection")
+fn second_conn(path: &std::path::Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(path).expect("second connection")
 }
 
 /// Every `(version_start, version_end)` embedding window stored for `id`,
 /// oldest first — the leak is an OPEN window carrying `None` where the
 /// committing snapshot was required.
 async fn embedding_windows(path: &std::path::Path, id: &NodeId) -> Vec<(i64, Option<i64>)> {
-    let conn = second_conn(path).await;
-    let mut rows = conn
-        .query(
+    let conn = second_conn(path);
+    let mut stmt = conn
+        .prepare(
             "SELECT version_start, version_end FROM node_embeddings
              WHERE node_id = ?1 ORDER BY version_start",
-            libsql::params![id.as_str()],
         )
-        .await
         .expect("embedding window query");
-    let mut out = Vec::new();
-    while let Some(row) = rows.next().await.expect("window row") {
-        out.push((
-            row.get::<i64>(0).expect("version_start"),
-            row.get::<Option<i64>>(1).expect("version_end"),
-        ));
-    }
-    out
+    stmt.query_map([id.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("embedding window rows")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("window row")
 }
 
 async fn total_embedding_rows(path: &std::path::Path) -> i64 {
-    let conn = second_conn(path).await;
-    let mut rows = conn
-        .query("SELECT count(node_id) FROM node_embeddings", ())
-        .await
-        .expect("embedding count query");
-    let row = rows.next().await.expect("row read").expect("row present");
-    row.get::<i64>(0).expect("total")
+    second_conn(path)
+        .query_row("SELECT count(node_id) FROM node_embeddings", [], |row| {
+            row.get(0)
+        })
+        .expect("total")
 }
 
 async fn open_node_rows(path: &std::path::Path, id: &NodeId) -> i64 {
-    let conn = second_conn(path).await;
-    let mut rows = conn
-        .query(
+    second_conn(path)
+        .query_row(
             "SELECT count(node_id) FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
-            libsql::params![id.as_str()],
+            [id.as_str()],
+            |row| row.get(0),
         )
-        .await
-        .expect("open node count query");
-    let row = rows.next().await.expect("row read").expect("row present");
-    row.get::<i64>(0).expect("open node count")
+        .expect("open node count")
 }
 
 /// `top_k` at HEAD with `k` STRICTLY GREATER than the whole table's row count.
 async fn head_hit_ids(
-    storage: &LibsqlStorage,
+    storage: &SqliteStorage,
     path: &std::path::Path,
     scope: &Scope,
 ) -> Vec<NodeId> {
@@ -165,8 +150,8 @@ async fn head_hit_ids(
         .collect()
 }
 
-async fn on_disk_store(path: &std::path::Path) -> LibsqlStorage {
-    let storage = LibsqlStorage::open_local(path).await.expect("open_local");
+async fn on_disk_store(path: &std::path::Path) -> SqliteStorage {
+    let storage = SqliteStorage::open_local(path).await.expect("open_local");
     storage
         .configure_embedding_dim(NonZeroU32::new(DIM as u32).expect("dim"))
         .expect("configure dim");

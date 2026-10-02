@@ -15,7 +15,7 @@ path = "src/main.rs"
 [dependencies]
 hylla-model = { path = "../hylla-model" }
 hylla-storage = { path = "../hylla-storage" }
-hylla-storage-libsql = { path = "../hylla-storage-libsql" }
+hylla-storage-sqlite = { path = "../hylla-storage-libsql" }
 hylla-blob-fs = { path = "../hylla-blob-fs" }
 hylla-doc = { path = "../hylla-doc" }
 camino = { workspace = true }
@@ -66,9 +66,9 @@ pretty_assertions = { workspace = true }
 # `tests/*.rs` — a `#[cfg(test)] mod` inside `src/` is invisible to integration targets, and
 # duplicating it is the copy-paste divergence this drop exists to kill. No new external crate.
 hylla-test-support = { path = "../hylla-test-support" }
-# Residue proofs enumerate every corpus table, and `LibsqlStorage`'s connection is crate-private.
+# Residue proofs enumerate every corpus table, and `SqliteStorage`'s connection is crate-private.
 # Test-only, so the production crate graph is unchanged and the Storage port stays narrow.
-libsql = { workspace = true }
+rusqlite = { workspace = true }
 # A remedy line is a claim about what a SHELL will do with it, so the oracle must be a shell
 # splitter. An exact-string lock passes whenever the expectation and the renderer drift together.
 shlex = { workspace = true }

@@ -727,7 +727,7 @@ mod tests {
         NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
     };
     use hylla_storage::{WorkingAdvance, WorkingSetOp};
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use hylla_test_support::fixtures::make_located_node;
     use pretty_assertions::assert_eq;
 
@@ -797,7 +797,7 @@ mod tests {
     }
 
     async fn server_with(nodes: Vec<Node>, scope: ScopeBinding) -> HyllaServer {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .ensure_search_schema()
@@ -822,7 +822,7 @@ mod tests {
     /// so a fixture can span multiple committed bands and branches — the
     /// single-changeset `server_with` cannot mint band N then band N+1.
     async fn server_with_bands(nodes: Vec<Node>, scope: ScopeBinding) -> HyllaServer {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .ensure_search_schema()
@@ -1110,7 +1110,7 @@ mod tests {
     /// instead of being unobservable. Both halves are armed by the control
     /// tests below.
     async fn observed_server(schema: bool) -> HyllaServer {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         if schema {
             storage.ensure_schema().await.expect("ensure_schema");
             storage
@@ -1425,8 +1425,8 @@ mod tests {
     /// Hands back the concrete store for row-level probes.
     async fn ingested_server(
         artifact: &ArtifactRef,
-    ) -> (HyllaServer, LibsqlStorage, tempfile::TempDir) {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    ) -> (HyllaServer, SqliteStorage, tempfile::TempDir) {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         // Width BEFORE schema: the vector DDL renders its column from the
         // configured width, so configuring after leaves an unbuilt index.
         storage
@@ -1665,13 +1665,15 @@ mod tests {
         );
     }
 
-    /// Only an installed declaration selects the approximate index, and the
-    /// wire output then states it.
+    /// An undeclared or exact-declared vector search is exact and says so. A
+    /// declared approximate one is refused with the store's own typed error:
+    /// the store answers exact search only, and exact hits served under the
+    /// approximate name would misstate how they were found.
     #[tokio::test]
-    async fn hylla_search_vector_mode_is_approximate_only_by_declaration() {
+    async fn hylla_search_vector_mode_refuses_a_declared_approximate_search_by_type() {
         let artifact =
             ArtifactRef::new("github.com/hylla-io/mcp-vector-ann", "main").expect("artifact");
-        let (server, storage, _blobs) = ingested_server(&artifact).await;
+        let (server, _storage, _blobs) = ingested_server(&artifact).await;
         let params = || SearchParams {
             mode: Some(VectorMode { k: 64 }),
             ..params_at("anything", &artifact, "@LATEST")
@@ -1679,6 +1681,20 @@ mod tests {
 
         let undeclared = server.run_search(params()).await.expect("exact search");
         assert!(!undeclared.approximate);
+        assert!(
+            !undeclared.items.is_empty(),
+            "precondition: the corpus holds vectors a search can answer with"
+        );
+
+        let exact_declared = server
+            .clone()
+            .with_vector_search(hylla_config::VectorSearchDeclaration::Exact)
+            .run_search(params())
+            .await
+            .expect("declared exact search");
+        assert!(!exact_declared.approximate);
+        let wire = serde_json::to_value(&exact_declared).expect("serialize output");
+        assert_eq!(wire["approximate"], serde_json::Value::Bool(false));
 
         let n = |v| std::num::NonZeroU32::new(v).expect("> 0");
         let index = hylla_model::AnnIndexParams::new(
@@ -1689,39 +1705,27 @@ mod tests {
             hylla_model::NeighborCompression::Float32,
         )
         .expect("valid index parameters");
-        storage
-            .configure_vector_index(hylla_storage_libsql::VectorIndexDeclaration::Approximate(
-                index,
-            ))
-            .expect("declare the index the server's declaration names");
-        storage
-            .ensure_schema()
-            .await
-            .expect("build the declared index over the ingested vectors");
-
-        let exact_declared = server
-            .clone()
-            .with_vector_search(hylla_config::VectorSearchDeclaration::Exact)
-            .run_search(params())
-            .await
-            .expect("declared exact search");
-        assert!(!exact_declared.approximate);
-
-        let declared = server
+        let refused = server
             .with_vector_search(hylla_config::VectorSearchDeclaration::Approximate {
                 candidates: n(64),
                 index,
             })
             .run_search(params())
             .await
-            .expect("declared approximate search");
+            .expect_err("this store answers exact search only");
+        let ToolError::Search(hylla_search::SearchError::Storage(
+            hylla_storage::StorageError::Backend(cause),
+        )) = &refused
+        else {
+            panic!("expected the store's own refusal, got {refused:?}");
+        };
         assert!(
-            !declared.items.is_empty(),
-            "precondition: the index answered"
+            matches!(
+                cause.downcast_ref::<hylla_storage_sqlite::SqliteError>(),
+                Some(hylla_storage_sqlite::SqliteError::ApproximateSearchUnavailable)
+            ),
+            "{cause:?}"
         );
-        assert!(declared.approximate);
-        let wire = serde_json::to_value(&declared).expect("serialize output");
-        assert_eq!(wire["approximate"], serde_json::Value::Bool(true));
     }
 
     /// A pin spelled `snapshot:N` where N IS head must SUCCEED — a syntactic
@@ -1999,7 +2003,7 @@ mod tests {
     #[tokio::test]
     async fn hylla_search_working_row_never_surfaces() {
         let artifact = artifact();
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         storage.ensure_search_schema().await.expect("search schema");
         let scope = Scope::Artifact(artifact.clone());
@@ -2046,7 +2050,7 @@ mod tests {
     /// Drains the snapshot-honoring node read at `at` and returns the row for
     /// `id` — the oracle [`read_node_at`] must agree with at every pin.
     async fn storage_row_at(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         scope: &Scope,
         id: &hylla_model::NodeId,
         at: hylla_model::SnapshotPredicate,
@@ -2075,7 +2079,7 @@ mod tests {
     async fn read_node_at_answers_exactly_what_the_storage_read_yields_at_each_pin() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
 
         // Legacy raw content below SCALE and off a boundary. Applied first:
@@ -2244,7 +2248,7 @@ mod tests {
         n
     }
 
-    /// INV-117's `g(veracity)` factor, end-to-end through the MCP tool over real libsql:
+    /// INV-117's `g(veracity)` factor, end-to-end through the MCP tool over real SQLite:
     /// a retracted paper (`veracity 0.0`) drops BELOW an otherwise-equal-scored
     /// clean hit once the weighted blend gates it.
     #[tokio::test]
@@ -2272,14 +2276,14 @@ mod tests {
         assert_eq!(out.items[1].id, retracted.core.id.to_string());
     }
 
-    /// Vector mode ranks through the same blend as keyword: over real libsql, a
+    /// Vector mode ranks through the same blend as keyword: over real SQLite, a
     /// refuted node at the SAME distance as a clean one is served below it,
     /// though the index's own tie-break serves it first.
     #[tokio::test]
     async fn hylla_search_vector_mode_ranks_a_refuted_hit_below_an_equal_distance_clean_hit() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("configure the declared test vector width");
@@ -2529,7 +2533,7 @@ mod tests {
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         };
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .ensure_search_schema()

@@ -1,18 +1,15 @@
-//! Vector search — the [`hylla_storage::VectorIndex`] capability the
-//! embedded libsql adapter advertises via `Storage::vector()`.
+//! Embedding storage — the [`hylla_storage::VectorIndex`] capability the
+//! embedded SQLite adapter advertises via `Storage::vector()`.
 //!
-//! libsql's bundled SQLite fork ships native vector functions with no extra
-//! compile flag (per `tech_apis.md`'s pre-flight digest, itself grounded in
-//! the fork's own test suite + libsql's docs). This module reconciles the
-//! exact literal tokens LIVE (see
-//! [`vector_column_index_and_top_k_syntax_works_live`], written first):
-//! `F32_BLOB(n)`/`FLOAT32(n)` as the column type, `vector(...)` to parse a
-//! JSON-array literal into that column type, `libsql_vector_idx(col)` as the
-//! index expression, and `vector_top_k('idx', vector(...), k)` as the
-//! ANN query — a table-valued function whose output column is literally
-//! named `rowid`, joined back here to `node_embeddings` to recover which
-//! node it belongs to. The ANN query is approximate and held off the default
-//! path; [`VectorIndex::top_k`] is an exact `vector_distance_cos` scan.
+//! An embedding is stored as its components' little-endian `f32` bytes, in
+//! order, with no header: `4 * dim` bytes per row, enforced by a CHECK on the
+//! column. Windows, facets and the reject flag are ordinary SQL.
+//!
+//! Search is EXACT: every open vector in scope is scored by
+//! [`crate::distance`]'s cosine distance and the nearest `k` are returned, so
+//! a result is never short of what the corpus holds. There is no approximate
+//! index; asking for one is refused with
+//! [`SqliteError::ApproximateSearchUnavailable`] before anything is read.
 //!
 //! `node_embeddings` is deliberately a standalone table (not a column added
 //! to `nodes`, which lives in `crate::schema` — out of this unit's file
@@ -29,31 +26,31 @@ use std::num::NonZeroU32;
 use async_trait::async_trait;
 use hylla_model::node::EmbeddingEligibility;
 use hylla_model::{
-    AnnIndexParams, EmbeddingFacet, Locator, NodeCore, NodeId, Scope, SearchHit, Snapshot,
-    VectorSearchMode,
+    EmbeddingFacet, Locator, NodeCore, NodeId, Scope, SearchHit, Snapshot, VectorSearchMode,
 };
 use hylla_storage::{
     CasDriftCause, EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite, StorageError,
     VectorIndex,
 };
-use libsql::{Row, Transaction, TransactionBehavior, Value};
+use rusqlite::types::Value;
+use rusqlite::{Connection, Row, TransactionBehavior};
 
+use crate::distance::COS_DISTANCE_FN;
 use crate::search::parse_node_id;
 use crate::{
-    LibsqlError, LibsqlStorage, VectorIndexDeclaration,
+    SqliteError, SqliteStorage,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
+    conn::returned_rows,
     scope_columns,
 };
 
-/// Renders the `node_embeddings` table + `libsql_vector_idx` ANN index DDL for
-/// a CONFIGURED width `dim`.
+/// Renders the `node_embeddings` table DDL for a CONFIGURED width `dim`.
 ///
-/// `F32_BLOB(n)`/`libsql_vector_idx` require a single fixed `n` at table
-/// creation — that `n` is a PARAMETER supplied via
-/// [`LibsqlStorage::configure_embedding_dim`] (dim-as-parameter ruling
-/// DL-88/89), never a hardcoded constant. `dim` is a `NonZeroU32` (`> 0` by
-/// type) rendered directly into the DDL, so no SQL-injection surface exists
-/// (an integer literal, not caller text).
+/// The table holds exactly one width, fixed at creation — that width is a
+/// PARAMETER supplied via [`SqliteStorage::configure_embedding_dim`]
+/// (dim-as-parameter ruling DL-88/89), never a hardcoded constant. `dim` is a
+/// `NonZeroU32` (`> 0` by type) rendered directly into the DDL, so no
+/// SQL-injection surface exists (an integer literal, not caller text).
 ///
 /// WG6 version window: `version_start` (NOT NULL, in the PK) + nullable
 /// `version_end` mirror the `nodes`-table half-open window semantics
@@ -80,61 +77,53 @@ CREATE TABLE IF NOT EXISTS node_embeddings (
     )
 }
 
-/// Name of the ANN index; `vector_top_k` addresses it by this string.
-const ANN_INDEX: &str = "node_embeddings_vec_idx";
-
-/// The ANN index DDL for a declaration, byte-identical to what `sqlite_master`
-/// stores for it, so a stored index built under other parameters is detected
-/// by comparing text.
+/// The `embedding` column: a BLOB of exactly `4 * dim` bytes.
 ///
-/// `metric=cosine` is spelled out because both search paths score with
-/// `vector_distance_cos`; an index walking another metric would rank
-/// differently from the distances reported for its hits. Every value renders
-/// from a typed number or a closed enum, so no caller text reaches the DDL.
-fn ann_index_sql(params: &AnnIndexParams) -> String {
+/// The CHECK is what makes the width a property of the table rather than of
+/// whichever handle wrote the row: SQLite gives a BLOB column no length, so
+/// without it a writer configured at another width, or one that bypasses this
+/// adapter, could store a vector no query can be compared with. `typeof` is
+/// checked too because `length` counts characters of a TEXT value, which a
+/// BLOB-affinity column stores unconverted.
+///
+/// [`parse_embedding_dim`] reads the width back from this text, so the two
+/// change together.
+fn embedding_column_sql(dim: NonZeroU32) -> String {
     format!(
-        "CREATE INDEX {ANN_INDEX} ON node_embeddings (libsql_vector_idx(embedding, \
-         'metric=cosine', 'search_l={}', 'insert_l={}', 'max_neighbors={}', 'alpha={}', \
-         'compress_neighbors={}'))",
-        params.search_l(),
-        params.insert_l(),
-        params.max_neighbors(),
-        params.alpha(),
-        params.compress_neighbors().as_str(),
+        "embedding BLOB NOT NULL \
+         CHECK (typeof(embedding) = 'blob' AND length(embedding) = 4 * {dim})"
     )
 }
 
-/// The stored DDL of the ANN index, or `None` when there is none. Takes a
-/// connection so a table rebuild can read it inside its own transaction and
-/// restore exactly the index the dropped table carried.
-async fn stored_ann_index_sql(conn: &libsql::Connection) -> Result<Option<String>, LibsqlError> {
-    let mut rows = conn
-        .query(
-            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1",
-            [ANN_INDEX],
-        )
-        .await?;
-    match rows.next().await? {
-        Some(row) => Ok(Some(row.get(0)?)),
-        None => Ok(None),
+/// `(column_name, pk_position)` for every column of `node_embeddings`, empty
+/// when the table is absent. Read to the end and released before returning, so
+/// the caller may rebuild the table next.
+fn embedding_table_columns(conn: &Connection) -> Result<Vec<(String, i64)>, SqliteError> {
+    let mut stmt = conn.prepare("SELECT name, pk FROM pragma_table_info('node_embeddings')")?;
+    let mut rows = stmt.query(())?;
+    let mut columns = Vec::new();
+    while let Some(row) = rows.next()? {
+        columns.push((row.get(0)?, row.get(1)?));
     }
+    Ok(columns)
 }
 
 /// Column list + key of the faceted table, shared by the fresh create and the
 /// facet migration so the two shapes cannot drift.
-fn faceted_columns_sql(dim: NonZeroU32) -> String {
+pub(crate) fn faceted_columns_sql(dim: NonZeroU32) -> String {
     format!(
         "    scope_kind TEXT NOT NULL,
     artifact_id TEXT NOT NULL,
     branch TEXT NOT NULL,
     node_id TEXT NOT NULL,
     facet TEXT NOT NULL CHECK (facet IN ('{content}', '{summary}')),
-    embedding F32_BLOB({dim}) NOT NULL,
+    {embedding},
     version_start INTEGER NOT NULL,
     version_end INTEGER,
     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, facet, version_start)",
         content = EmbeddingFacet::Content.as_str(),
         summary = EmbeddingFacet::Summary.as_str(),
+        embedding = embedding_column_sql(dim),
     )
 }
 
@@ -157,76 +146,51 @@ fn classify_facet(columns: &[(String, i64)]) -> FacetShape {
     }
 }
 
-/// Extracts the `F32_BLOB(n)` / `FLOAT32(n)` width of the `embedding` COLUMN
-/// specifically from a `node_embeddings` `CREATE TABLE` DDL, for the open-time
-/// width-consistency check.
+/// Reads the width the `embedding` COLUMN enforces from a `node_embeddings`
+/// `CREATE TABLE` DDL, for the open-time width-consistency check.
 ///
-/// COLUMN-scoped, not first-vector-type-anywhere (the S3 mixed-width bypass): a
-/// drifted table carrying an AUXILIARY vector column BEFORE `embedding` (`aux
-/// F32_BLOB(8), embedding F32_BLOB(16)`) MUST report `16` — the width the ANN
-/// index is physically built on — never the first `F32_BLOB(` token's `8`,
-/// which would let a store configured at the aux width silently pass over a
-/// wider real index. So the scan locates the `embedding` column name, then
-/// parses the type token that immediately follows it.
+/// The width lives in the column's own CHECK ([`embedding_column_sql`]), so
+/// the schema is the one record of it and a table cannot disagree with a
+/// width stored somewhere else.
 ///
-/// Returns `None` if no `embedding` column with a parseable vector width is
-/// found. The caller distinguishes ABSENT (no `sqlite_master` row) from
-/// PRESENT-but-`None` (row exists, this returns `None`): the latter is a
-/// drifted/foreign table and fails LOUD via
-/// [`LibsqlError::VectorSchemaUnparseable`], NEVER treated as absent.
+/// COLUMN-scoped: a drifted table carrying an AUXILIARY vector column with its
+/// own width CHECK before `embedding` must report the `embedding` width, never
+/// the auxiliary one, which would let a store configured at the auxiliary
+/// width pass over vectors of another. The match therefore starts at the
+/// `embedding` column NAME, at an identifier boundary — so neither the table
+/// name `node_embeddings` nor a column such as `aux_embedding` is mistaken for
+/// it — and must continue with exactly this adapter's type and CHECK.
 ///
-/// SQL identifiers/type names are CASE-INSENSITIVE (`f32_blob(16)` ==
-/// `F32_BLOB(16)`, `Embedding` == `EMBEDDING`), so the scan runs on an
-/// ASCII-uppercased copy (byte positions preserved). The `embedding` column is
-/// matched at IDENTIFIER boundaries so the TABLE name `node_embeddings` — whose
-/// `_EMBEDDINGS` substring is neither boundary-preceded (`_`) nor
-/// boundary-followed (`S`) — can never be mistaken for the column.
+/// Returns `None` for anything else: no such column, a column with no width
+/// CHECK, a CHECK of another shape. The caller distinguishes ABSENT (no
+/// `sqlite_master` row) from PRESENT-but-`None`: the latter is a drifted or
+/// foreign table and fails LOUD via [`SqliteError::VectorSchemaUnparseable`],
+/// NEVER treated as absent.
+///
+/// SQL keywords and identifiers are case-insensitive and whitespace between
+/// tokens is free, so the comparison runs on an ASCII-uppercased copy with
+/// whitespace removed.
 fn parse_embedding_dim(create_sql: &str) -> Option<usize> {
-    let upper = create_sql.to_ascii_uppercase();
-    let bytes = upper.as_bytes();
+    const COLUMN: &str =
+        "EMBEDDINGBLOBNOTNULLCHECK(TYPEOF(EMBEDDING)='BLOB'ANDLENGTH(EMBEDDING)=4*";
+    let squeezed: String = create_sql
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
     let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
 
     let mut from = 0;
-    while let Some(rel) = upper[from..].find("EMBEDDING") {
+    while let Some(rel) = squeezed[from..].find(COLUMN) {
         let start = from + rel;
-        let end = start + "EMBEDDING".len();
-        // Always advance past this occurrence so a boundary miss (the table-name
-        // substring) can't loop forever.
+        // Always advance past this occurrence so a boundary miss cannot loop.
         from = start + 1;
-
-        // Identifier-boundary check: the column token is exactly `EMBEDDING`,
-        // never the `_EMBEDDINGS` inside the `NODE_EMBEDDINGS` table name.
-        let before_ok = start == 0 || !is_ident(bytes[start - 1]);
-        let after_ok = end >= bytes.len() || !is_ident(bytes[end]);
-        if !(before_ok && after_ok) {
+        if start > 0 && is_ident(squeezed.as_bytes()[start - 1]) {
             continue;
         }
-
-        // Parse the column TYPE immediately following the column name; the first
-        // real `embedding` column with a recognized vector type wins.
-        if let Some(n) = parse_leading_vector_width(&create_sql[end..]) {
-            return Some(n);
-        }
-    }
-    None
-}
-
-/// Reads a leading `F32_BLOB(n)` / `FLOAT32(n)` width from the start of a column
-/// TYPE slice (the text immediately after a column NAME, after optional
-/// whitespace).
-///
-/// Anchored with `strip_prefix` so the vector type must be the column's ACTUAL
-/// type, not a later token elsewhere in the DDL — an `embedding BLOB` /
-/// `embedding INTEGER` column yields `None` (recognized-vector-type absent),
-/// and an `embedding F32_BLOB(notanumber)` yields `None` (type present but
-/// width unparseable); both drive the caller's present-but-`None` fail-loud.
-/// Case-insensitive on the type name; digits are ASCII in either case.
-fn parse_leading_vector_width(after_col_name: &str) -> Option<usize> {
-    let trimmed = after_col_name.trim_start();
-    let upper = trimmed.to_ascii_uppercase();
-    for token in ["F32_BLOB(", "FLOAT32("] {
-        if let Some(rest) = upper.strip_prefix(token) {
-            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        let rest = &squeezed[start + COLUMN.len()..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        if rest[digits.len()..].starts_with(')') {
             return digits.parse::<usize>().ok();
         }
     }
@@ -305,22 +269,22 @@ fn classify_wg6(columns: &[(String, i64)]) -> Wg6Shape {
     }
 }
 
-impl LibsqlStorage {
-    /// Idempotently creates the vector table + ANN index AT THE CONFIGURED
-    /// WIDTH. Safe to call on an already-initialized database.
+impl SqliteStorage {
+    /// Idempotently creates the vector table AT THE CONFIGURED WIDTH. Safe to
+    /// call on an already-initialized database.
     ///
     /// Capability-ACTIVATION: does NOTHING when no width is configured — an
     /// unconfigured store is honestly vector-LESS (no `node_embeddings` table,
-    /// [`crate::LibsqlStorage::vector`] probes `None`), never a silent
-    /// default-width index. Called unconditionally by
-    /// [`crate::LibsqlStorage::ensure_schema`], so the no-op keeps the whole
+    /// [`crate::SqliteStorage::vector`] probes `None`), never a silent
+    /// default-width table. Called unconditionally by
+    /// [`crate::SqliteStorage::ensure_schema`], so the no-op keeps the whole
     /// `ensure_schema` path green on a vector-less store.
     ///
     /// When a width IS configured, OPENING AN EXISTING `node_embeddings` table
-    /// whose `embedding`-column `F32_BLOB(n)` width differs from the configured
-    /// one fails LOUD with [`LibsqlError::VectorDimMismatch`] (SPEC §6.3.2.5 —
-    /// never a silent re-create / mixed-dimension index), detected by parsing
-    /// the on-disk table DDL from `sqlite_master`.
+    /// whose `embedding` column enforces a different width fails LOUD with
+    /// [`SqliteError::VectorDimMismatch`] (SPEC §6.3.2.5 — never a silent
+    /// re-create or a mixed-width table), detected by reading the on-disk
+    /// table DDL from `sqlite_master`.
     ///
     /// RACE SAFETY (S2): the pre-check (`existing_embedding_dim`) and the
     /// `CREATE TABLE IF NOT EXISTS` are NOT one atomic step — two
@@ -334,18 +298,23 @@ impl LibsqlStorage {
     /// the configured width, regardless of racing handles.
     ///
     /// # Errors
-    /// - [`LibsqlError::VectorDimMismatch`] if an existing (or race-won) table's
+    /// - [`SqliteError::VectorDimMismatch`] if an existing (or race-won) table's
     ///   width ≠ the configured width.
-    /// - [`LibsqlError::VectorSchemaUnparseable`] if a pre-existing table is
+    /// - [`SqliteError::VectorSchemaUnparseable`] if a pre-existing table is
     ///   present but its `embedding` width is unparseable.
-    /// - [`LibsqlError::Backend`] if an underlying query/`execute_batch` fails.
-    pub async fn ensure_vector_schema(&self) -> Result<(), LibsqlError> {
-        let _write_guard = self.lock_write().await;
-        self.ensure_vector_schema_ungated().await
+    /// - [`SqliteError::Backend`] if an underlying query/`execute_batch` fails.
+    pub async fn ensure_vector_schema(&self) -> Result<(), SqliteError> {
+        let this = self.clone();
+        self.conn
+            .with_conn(move |conn| this.ensure_vector_schema_ungated(conn))
+            .await
     }
 
-    /// Vector-schema body for an outer writer that already owns `write_gate`.
-    pub(crate) async fn ensure_vector_schema_ungated(&self) -> Result<(), LibsqlError> {
+    /// Vector-schema body for an operation that already holds the connection.
+    pub(crate) fn ensure_vector_schema_ungated(
+        &self,
+        conn: &mut Connection,
+    ) -> Result<(), SqliteError> {
         let Some(dim) = self.embedding_dim() else {
             // Vector-less: no width configured, so create nothing (honest
             // capability-less, not a guessed default width).
@@ -354,12 +323,12 @@ impl LibsqlStorage {
         let configured = dim.get() as usize;
 
         // PRE-CHECK: reject a pre-existing wrong-width (or unparseable) table
-        // BEFORE the create batch runs — its `CREATE INDEX IF NOT EXISTS` would
-        // otherwise bind the ANN index to the wrong-width table.
-        if let Some(existing) = self.existing_embedding_dim().await?
+        // BEFORE a rebuild below could copy its rows into a table of the
+        // configured width.
+        if let Some(existing) = Self::existing_embedding_dim(conn)?
             && existing != configured
         {
-            return Err(LibsqlError::VectorDimMismatch {
+            return Err(SqliteError::VectorDimMismatch {
                 existing,
                 configured,
             });
@@ -371,57 +340,16 @@ impl LibsqlStorage {
         // the `CREATE TABLE IF NOT EXISTS` no-ops over the already-versioned table
         // a migration produced). No-op on a fresh store (table absent — the create
         // batch builds the versioned shape directly) or an already-versioned one.
-        self.migrate_embeddings_version_columns(dim).await?;
-        self.migrate_embeddings_facet_column(dim).await?;
+        Self::migrate_embeddings_version_columns(conn, dim)?;
+        Self::migrate_embeddings_facet_column(conn, dim)?;
 
-        self.conn.execute_batch(&vector_schema_sql(dim)).await?;
+        conn.execute_batch(&vector_schema_sql(dim))?;
 
         // RE-CHECK (race close): if a concurrently-opened handle created the
         // table at ITS width between our absent pre-check and here, our
         // `CREATE TABLE IF NOT EXISTS` silently no-opped — verify the width we
         // actually ended up sharing and fail loud on drift.
-        self.verify_on_disk_width(configured).await?;
-        self.converge_ann_index().await
-    }
-
-    /// Brings the ANN index to this handle's declaration.
-    ///
-    /// Exact drops an existing index, because libsql would otherwise keep
-    /// maintaining it on every embedding write for no reader. Approximate
-    /// builds the declared index over every stored vector, and replaces one
-    /// built under other parameters rather than serve it. Undeclared leaves
-    /// the corpus as found. Probe and change share one `IMMEDIATE`
-    /// transaction, so a racing handle sees the finished index.
-    async fn converge_ann_index(&self) -> Result<(), LibsqlError> {
-        let Some(declared) = self.vector_index() else {
-            return Ok(());
-        };
-        let wanted = match declared {
-            VectorIndexDeclaration::Exact => None,
-            VectorIndexDeclaration::Approximate(params) => Some(ann_index_sql(&params)),
-        };
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        let stored = stored_ann_index_sql(&tx).await?;
-        if stored == wanted {
-            tx.rollback().await?;
-            return Ok(());
-        }
-        if stored.is_some() {
-            tx.execute(&format!("DROP INDEX {ANN_INDEX}"), ()).await?;
-        }
-        if let Some(ddl) = wanted {
-            tx.execute(&ddl, ()).await?;
-        }
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// Whether the ANN index exists, for the approximate search guard.
-    async fn ann_index_present(&self) -> Result<bool, LibsqlError> {
-        Ok(stored_ann_index_sql(&self.conn).await?.is_some())
+        Self::verify_on_disk_width(conn, configured)
     }
 
     /// Re-reads the ACTUAL on-disk `embedding` width and fails loud if it
@@ -430,54 +358,51 @@ impl LibsqlStorage {
     /// both-handles-saw-absent create interleave is directly testable.
     ///
     /// # Errors
-    /// - [`LibsqlError::VectorDimMismatch`] if the on-disk width ≠ `configured`
+    /// - [`SqliteError::VectorDimMismatch`] if the on-disk width ≠ `configured`
     ///   (a create-race loser sharing another handle's table).
-    /// - [`LibsqlError::VectorSchemaMissing`] if the table is absent right after
+    /// - [`SqliteError::VectorSchemaMissing`] if the table is absent right after
     ///   a `CREATE TABLE IF NOT EXISTS` — an invariant violation (the create
     ///   would have errored), surfaced typed rather than as a silent `Ok`.
-    /// - [`LibsqlError::VectorSchemaUnparseable`] / [`LibsqlError::Backend`] as
+    /// - [`SqliteError::VectorSchemaUnparseable`] / [`SqliteError::Backend`] as
     ///   propagated by the on-disk width read.
-    async fn verify_on_disk_width(&self, configured: usize) -> Result<(), LibsqlError> {
-        match self.existing_embedding_dim().await? {
+    fn verify_on_disk_width(conn: &Connection, configured: usize) -> Result<(), SqliteError> {
+        match Self::existing_embedding_dim(conn)? {
             Some(actual) if actual == configured => Ok(()),
-            Some(actual) => Err(LibsqlError::VectorDimMismatch {
+            Some(actual) => Err(SqliteError::VectorDimMismatch {
                 existing: actual,
                 configured,
             }),
-            None => Err(LibsqlError::VectorSchemaMissing),
+            None => Err(SqliteError::VectorSchemaMissing),
         }
     }
 
-    /// Reads the `embedding`-column `F32_BLOB(n)` width of an EXISTING
-    /// `node_embeddings` table from `sqlite_master`. Backs
+    /// Reads the width an EXISTING `node_embeddings` table's `embedding`
+    /// column enforces, from `sqlite_master`. Backs
     /// [`Self::ensure_vector_schema`]'s open-time width-consistency check.
     ///
     /// `Ok(None)` means the table is genuinely ABSENT (no `sqlite_master` row).
     /// A PRESENT table whose `embedding` width is unparseable is NOT collapsed
     /// into `None` — it fails LOUD with
-    /// [`LibsqlError::VectorSchemaUnparseable`], so a drifted/foreign table
+    /// [`SqliteError::VectorSchemaUnparseable`], so a drifted/foreign table
     /// (aux-column-first, mangled type) can never be silently reused under the
     /// configured width (the S3 bypass). Only true absence lets the caller
     /// proceed to create.
     ///
     /// # Errors
-    /// - [`LibsqlError::VectorSchemaUnparseable`] if the table exists but its
+    /// - [`SqliteError::VectorSchemaUnparseable`] if the table exists but its
     ///   `embedding` column width cannot be parsed.
-    /// - [`LibsqlError::Backend`] if the `sqlite_master` query fails.
-    async fn existing_embedding_dim(&self) -> Result<Option<usize>, LibsqlError> {
-        let mut rows = self
-            .conn
-            .query(
-                "SELECT sql FROM sqlite_master WHERE type='table' AND name='node_embeddings'",
-                (),
-            )
-            .await?;
-        match rows.next().await? {
+    /// - [`SqliteError::Backend`] if the `sqlite_master` query fails.
+    fn existing_embedding_dim(conn: &Connection) -> Result<Option<usize>, SqliteError> {
+        let mut stmt = conn.prepare(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='node_embeddings'",
+        )?;
+        let mut rows = stmt.query(())?;
+        match rows.next()? {
             Some(row) => {
                 let sql: String = row.get(0)?;
                 match parse_embedding_dim(&sql) {
                     Some(width) => Ok(Some(width)),
-                    None => Err(LibsqlError::VectorSchemaUnparseable { ddl: sql }),
+                    None => Err(SqliteError::VectorSchemaUnparseable { ddl: sql }),
                 }
             }
             None => Ok(None),
@@ -497,11 +422,7 @@ impl LibsqlStorage {
     /// the `RENAME` rolls back to the pre-WG6 table, never leaving an empty
     /// migrated table (silent embedding loss) or a stranded `_wg6` scratch table
     /// (retries failing `table exists`). NOTE: plain `execute_batch` autocommits
-    /// per statement (no atomicity) — never sufficient here. The `DROP TABLE`
-    /// cascades the old ANN index (and its DiskANN shadow tables); an index the
-    /// table carried is re-created from its own stored DDL, so its declared
-    /// parameters survive the rebuild — a live probe (`vector::tests`)
-    /// confirmed libsql survives this DDL sequence inside a transaction.
+    /// per statement (no atomicity) — never sufficient here.
     ///
     /// BACKFILL SNAPSHOT = `committed(1)` (band 1, open at HEAD): a truthful
     /// committed band for embeddings that predate snapshot stamping, chosen so
@@ -511,21 +432,24 @@ impl LibsqlStorage {
     /// IDEMPOTENT: a no-op when the table is absent (fresh store) or already
     /// carries `version_start` (already migrated). FAIL-LOUD on an impossible
     /// backfill (drifted duplicate identities, see
-    /// [`LibsqlError::VectorMigrationBackfillConflict`]).
+    /// [`SqliteError::VectorMigrationBackfillConflict`]).
     ///
     /// # Errors
-    /// - [`LibsqlError::VectorMigrationBackfillConflict`] if duplicate identities
+    /// - [`SqliteError::VectorMigrationBackfillConflict`] if duplicate identities
     ///   would collide on the backfill snapshot (foreign/drifted table).
-    /// - [`LibsqlError::Backend`] if the `committed(1)` derivation overflows
+    /// - [`SqliteError::Backend`] if the `committed(1)` derivation overflows
     ///   (unreachable — band 1) or the underlying query /
     ///   `execute_transactional_batch` fails (whole txn rolled back).
-    async fn migrate_embeddings_version_columns(&self, dim: NonZeroU32) -> Result<(), LibsqlError> {
+    fn migrate_embeddings_version_columns(
+        conn: &mut Connection,
+        dim: NonZeroU32,
+    ) -> Result<(), SqliteError> {
         // Cheap fast-path: a truly-absent table needs no write lock at all. This
         // is only a HINT — the authoritative shape re-probe runs INSIDE the write
         // txn below, closing the two-handle race (a handle that observes "absent"
         // or "pre-WG6" here, yields, and another handle migrates + writes a v2
         // embedding, must NOT then rebuild the now-versioned table and regress it).
-        if !self.vector_table_present().await? {
+        if !node_embeddings_table_present(conn)? {
             return Ok(());
         }
 
@@ -534,39 +458,24 @@ impl LibsqlStorage {
         // the now-versioned table and no-ops. Probe + rebuild are therefore atomic
         // w.r.t. other handles — INVARIANT: a migration never destroys or regresses
         // a row written by an already-completed WG6 migration.
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         // Re-probe the FULL WG6 shape INSIDE the txn (V1 completeness + V2 race
         // close). `pragma_table_info` yields one row per column; `pk > 0` = the
         // column's position in the PRIMARY KEY.
-        let columns: Vec<(String, i64)> = {
-            let mut rows = tx
-                .query(
-                    "SELECT name, pk FROM pragma_table_info('node_embeddings')",
-                    (),
-                )
-                .await?;
-            let mut out = Vec::new();
-            while let Some(row) = rows.next().await? {
-                out.push((row.get(0)?, row.get(1)?));
-            }
-            out
-        };
+        let columns = embedding_table_columns(&tx)?;
         match classify_wg6(&columns) {
             // Raced away to absent, or another handle already migrated: nothing to
             // do. Rollback releases the write lock (we wrote nothing).
             Wg6Shape::Absent | Wg6Shape::Versioned => {
-                tx.rollback().await?;
+                tx.rollback()?;
                 return Ok(());
             }
             // Partial/drifted shape: fail LOUD rather than accept-then-fail at
             // runtime (V1). Rollback first — zero writes.
             Wg6Shape::Partial { missing } => {
-                tx.rollback().await?;
-                return Err(LibsqlError::VectorSchemaPartialWg6 { missing });
+                tx.rollback()?;
+                return Err(SqliteError::VectorSchemaPartialWg6 { missing });
             }
             // Clean pre-WG6 table ⇒ migrate below.
             Wg6Shape::PreWg6 => {}
@@ -579,24 +488,22 @@ impl LibsqlStorage {
         // would map to the same new PK) — reject rather than silently drop one.
         // Counted INSIDE the txn against the same locked snapshot the rebuild reads.
         let duplicates: i64 = {
-            let mut rows = tx
-                .query(
-                    "SELECT COUNT(*) FROM (
-                         SELECT 1 FROM node_embeddings
+            let mut stmt = tx.prepare(
+                "SELECT COUNT(node_id) FROM (
+                         SELECT node_id FROM node_embeddings
                          GROUP BY scope_kind, artifact_id, branch, node_id
-                         HAVING COUNT(*) > 1
+                         HAVING COUNT(node_id) > 1
                      )",
-                    (),
-                )
-                .await?;
-            match rows.next().await? {
+            )?;
+            let mut rows = stmt.query(())?;
+            match rows.next()? {
                 Some(row) => row.get(0)?,
                 None => 0,
             }
         };
         if duplicates > 0 {
-            tx.rollback().await?;
-            return Err(LibsqlError::VectorMigrationBackfillConflict {
+            tx.rollback()?;
+            return Err(SqliteError::VectorMigrationBackfillConflict {
                 duplicates: usize::try_from(duplicates).unwrap_or(usize::MAX),
             });
         }
@@ -606,11 +513,9 @@ impl LibsqlStorage {
         let backfill = Snapshot::committed(1)
             .expect("committed band 1 never overflows i64")
             .value();
-        let ann_index = stored_ann_index_sql(&tx).await?;
         // Rebuild statement-by-statement on the SAME txn (all-or-nothing at
         // `commit`). `dim`/`backfill` render as integer literals (both non-caller
-        // values), so no injection surface. A live probe (`vector::tests`) confirms
-        // libsql survives this DROP/RENAME/CREATE-INDEX DDL sequence inside a txn.
+        // values), so no injection surface.
         tx.execute(
             &format!(
                 r#"CREATE TABLE node_embeddings_wg6 (
@@ -618,15 +523,15 @@ impl LibsqlStorage {
     artifact_id TEXT NOT NULL,
     branch TEXT NOT NULL,
     node_id TEXT NOT NULL,
-    embedding F32_BLOB({dim}) NOT NULL,
+    {embedding},
     version_start INTEGER NOT NULL,
     version_end INTEGER,
     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
-)"#
+)"#,
+                embedding = embedding_column_sql(dim),
             ),
             (),
-        )
-        .await?;
+        )?;
         tx.execute(
             &format!(
                 "INSERT INTO node_embeddings_wg6
@@ -636,19 +541,15 @@ impl LibsqlStorage {
             ),
             (),
         )
-        .await?;
-        tx.execute("DROP TABLE node_embeddings", ()).await?;
+        ?;
+        tx.execute("DROP TABLE node_embeddings", ())?;
         tx.execute(
             "ALTER TABLE node_embeddings_wg6 RENAME TO node_embeddings",
             (),
-        )
-        .await?;
-        if let Some(ddl) = ann_index {
-            tx.execute(&ddl, ()).await?;
-        }
+        )?;
         // Commit atomically: a crash before this point rolls back to the pre-WG6
         // table (zero embedding loss, no stranded `_wg6` scratch table).
-        tx.commit().await?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -665,62 +566,48 @@ impl LibsqlStorage {
     /// so a racing handle re-probes the finished table and no-ops.
     ///
     /// # Errors
-    /// [`LibsqlError::VectorSchemaFacetOutsideKey`] for a `facet` column outside
-    /// the key; [`LibsqlError::VectorSchemaPartialWg6`] if the table is not
-    /// fully versioned when this runs; [`LibsqlError::Backend`] otherwise, with
+    /// [`SqliteError::VectorSchemaFacetOutsideKey`] for a `facet` column outside
+    /// the key; [`SqliteError::VectorSchemaPartialWg6`] if the table is not
+    /// fully versioned when this runs; [`SqliteError::Backend`] otherwise, with
     /// the whole transaction rolled back.
-    async fn migrate_embeddings_facet_column(&self, dim: NonZeroU32) -> Result<(), LibsqlError> {
-        if !self.vector_table_present().await? {
+    fn migrate_embeddings_facet_column(
+        conn: &mut Connection,
+        dim: NonZeroU32,
+    ) -> Result<(), SqliteError> {
+        if !node_embeddings_table_present(conn)? {
             return Ok(());
         }
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        let columns: Vec<(String, i64)> = {
-            let mut rows = tx
-                .query(
-                    "SELECT name, pk FROM pragma_table_info('node_embeddings')",
-                    (),
-                )
-                .await?;
-            let mut out = Vec::new();
-            while let Some(row) = rows.next().await? {
-                out.push((row.get(0)?, row.get(1)?));
-            }
-            out
-        };
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let columns = embedding_table_columns(&tx)?;
         match (classify_wg6(&columns), classify_facet(&columns)) {
             (Wg6Shape::Absent, _) | (_, FacetShape::Keyed) => {
-                tx.rollback().await?;
+                tx.rollback()?;
                 return Ok(());
             }
             (_, FacetShape::OutsideKey) => {
-                tx.rollback().await?;
-                return Err(LibsqlError::VectorSchemaFacetOutsideKey);
+                tx.rollback()?;
+                return Err(SqliteError::VectorSchemaFacetOutsideKey);
             }
             (Wg6Shape::Versioned, FacetShape::Missing) => {}
             (Wg6Shape::PreWg6, FacetShape::Missing) => {
-                tx.rollback().await?;
-                return Err(LibsqlError::VectorSchemaPartialWg6 {
+                tx.rollback()?;
+                return Err(SqliteError::VectorSchemaPartialWg6 {
                     missing: "version_start column, version_end column".to_string(),
                 });
             }
             (Wg6Shape::Partial { missing }, FacetShape::Missing) => {
-                tx.rollback().await?;
-                return Err(LibsqlError::VectorSchemaPartialWg6 { missing });
+                tx.rollback()?;
+                return Err(SqliteError::VectorSchemaPartialWg6 { missing });
             }
         }
 
-        let ann_index = stored_ann_index_sql(&tx).await?;
         tx.execute(
             &format!(
                 "CREATE TABLE node_embeddings_faceted (\n{}\n)",
                 faceted_columns_sql(dim)
             ),
             (),
-        )
-        .await?;
+        )?;
         tx.execute(
             "INSERT INTO node_embeddings_faceted
                 (scope_kind, artifact_id, branch, node_id, facet, embedding,
@@ -729,18 +616,13 @@ impl LibsqlStorage {
                     version_start, version_end
              FROM node_embeddings",
             [EmbeddingFacet::Content.as_str()],
-        )
-        .await?;
-        tx.execute("DROP TABLE node_embeddings", ()).await?;
+        )?;
+        tx.execute("DROP TABLE node_embeddings", ())?;
         tx.execute(
             "ALTER TABLE node_embeddings_faceted RENAME TO node_embeddings",
             (),
-        )
-        .await?;
-        if let Some(ddl) = ann_index {
-            tx.execute(&ddl, ()).await?;
-        }
-        tx.commit().await?;
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -749,68 +631,41 @@ impl LibsqlStorage {
     /// race/partial-shape tests.
     ///
     /// # Errors
-    /// [`LibsqlError::Backend`] if the `pragma_table_info` query fails.
+    /// [`SqliteError::Backend`] if the `pragma_table_info` query fails.
     #[cfg(test)]
-    async fn embeddings_wg6_shape(&self) -> Result<Wg6Shape, LibsqlError> {
-        let mut rows = self
-            .conn
-            .query(
-                "SELECT name, pk FROM pragma_table_info('node_embeddings')",
-                (),
-            )
-            .await?;
-        let mut columns = Vec::new();
-        while let Some(row) = rows.next().await? {
-            columns.push((row.get(0)?, row.get(1)?));
-        }
-        Ok(classify_wg6(&columns))
+    async fn embeddings_wg6_shape(&self) -> Result<Wg6Shape, SqliteError> {
+        self.conn
+            .with_conn(|conn| Ok(classify_wg6(&embedding_table_columns(conn)?)))
+            .await
     }
 
-    /// The CONFIGURED width, or a loud [`LibsqlError::VectorNotConfigured`].
+    /// The CONFIGURED width, or a loud [`SqliteError::VectorNotConfigured`].
     /// The inherent vector write/query methods call this instead of assuming a
     /// default width (dim = required parameter).
-    fn require_dim(&self) -> Result<usize, LibsqlError> {
+    fn require_dim(&self) -> Result<usize, SqliteError> {
         self.embedding_dim()
             .map(|d| d.get() as usize)
-            .ok_or(LibsqlError::VectorNotConfigured)
-    }
-
-    /// True iff the `node_embeddings` table physically exists, read from
-    /// `sqlite_master`. Distinguishes a CONFIGURED-but-unrendered store
-    /// (`configure_embedding_dim` ran AFTER `ensure_schema`) from a ready one
-    /// WITHOUT string-matching libsql's untyped "no such table" — the structured
-    /// signal backing [`Self::require_vector_ready`]'s typed footgun guard.
-    ///
-    /// # Errors
-    /// [`LibsqlError::Backend`] if the `sqlite_master` query fails.
-    async fn vector_table_present(&self) -> Result<bool, LibsqlError> {
-        let mut rows = self
-            .conn
-            .query(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='node_embeddings'",
-                (),
-            )
-            .await?;
-        Ok(rows.next().await?.is_some())
+            .ok_or(SqliteError::VectorNotConfigured)
     }
 
     /// The CONFIGURED width, guarding BOTH failure modes an inherent vector op
     /// can hit before it ever touches `node_embeddings`: an UNSET width
-    /// ([`LibsqlError::VectorNotConfigured`]) AND the configure-after-ensure
+    /// ([`SqliteError::VectorNotConfigured`]) AND the configure-after-ensure
     /// footgun where the width is set but the DDL never ran
-    /// ([`LibsqlError::VectorSchemaMissing`]). Every vector query/write funnels
+    /// ([`SqliteError::VectorSchemaMissing`]). Every vector query/write funnels
     /// through here so the footgun surfaces as a typed, actionable error instead
-    /// of libsql's opaque "no such table" wrapped in `Backend`.
+    /// of the engine's opaque "no such table" wrapped in `Backend`. The table's
+    /// presence is read from `sqlite_master`, never inferred from that message.
     ///
     /// # Errors
-    /// - [`LibsqlError::VectorNotConfigured`] if no width is configured.
-    /// - [`LibsqlError::VectorSchemaMissing`] if the width is configured but the
+    /// - [`SqliteError::VectorNotConfigured`] if no width is configured.
+    /// - [`SqliteError::VectorSchemaMissing`] if the width is configured but the
     ///   `node_embeddings` table was never created (configure-after-ensure).
-    /// - [`LibsqlError::Backend`] if the `sqlite_master` probe fails.
-    async fn require_vector_ready(&self) -> Result<usize, LibsqlError> {
+    /// - [`SqliteError::Backend`] if the `sqlite_master` probe fails.
+    fn require_vector_ready(&self, conn: &Connection) -> Result<usize, SqliteError> {
         let dim = self.require_dim()?;
-        if !self.vector_table_present().await? {
-            return Err(LibsqlError::VectorSchemaMissing);
+        if !node_embeddings_table_present(conn)? {
+            return Err(SqliteError::VectorSchemaMissing);
         }
         Ok(dim)
     }
@@ -828,24 +683,24 @@ impl LibsqlStorage {
 /// same-start row is deleted instead of creating a zero-width window, and a
 /// future or duplicate open row fails loud so the caller rolls back the whole
 /// structural transaction.
-pub(crate) async fn close_retired_embedding_windows(
-    tx: &Transaction,
+pub(crate) fn close_retired_embedding_windows(
+    tx: &Connection,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
     retired: &[crate::apply::RetiredNodeEmbeddingWindow],
-) -> Result<(), LibsqlError> {
+) -> Result<(), SqliteError> {
     if retired.is_empty() {
         return Ok(());
     }
 
-    if !node_embeddings_table_present(tx).await? {
+    if !node_embeddings_table_present(tx)? {
         return Ok(());
     }
 
     for retirement in retired {
         if !is_embedding_committed_snapshot(retirement.close_at) {
-            return Err(LibsqlError::CasDrift {
+            return Err(SqliteError::CasDrift {
                 id: retirement.node_id.clone(),
                 cause: CasDriftCause::MalformedIntent,
                 detail: "structural embedding retirement carries a negative or GDD working-band close snapshot"
@@ -857,18 +712,17 @@ pub(crate) async fn close_retired_embedding_windows(
         // leak this close exists to prevent, whichever facet it is.
         let mut open: BTreeMap<EmbeddingFacet, i64> = BTreeMap::new();
         {
-            let mut rows = tx
-                .query(
-                    "SELECT facet, version_start FROM node_embeddings
+            let mut stmt = tx.prepare(
+                "SELECT facet, version_start FROM node_embeddings
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                        AND node_id = ?4 AND version_end IS NULL",
-                    (scope_kind, artifact_id, branch, retirement.node_id.as_str()),
-                )
-                .await?;
-            while let Some(row) = rows.next().await? {
-                let facet = parse_facet(&row.get::<String>(0)?)?;
-                if open.insert(facet, row.get::<i64>(1)?).is_some() {
-                    return Err(LibsqlError::CasDrift {
+            )?;
+            let mut rows =
+                stmt.query((scope_kind, artifact_id, branch, retirement.node_id.as_str()))?;
+            while let Some(row) = rows.next()? {
+                let facet = parse_facet(&row.get::<_, String>(0)?)?;
+                if open.insert(facet, row.get::<_, i64>(1)?).is_some() {
+                    return Err(SqliteError::CasDrift {
                         id: retirement.node_id.clone(),
                         cause: CasDriftCause::CorruptHistory,
                         detail: format!(
@@ -883,7 +737,7 @@ pub(crate) async fn close_retired_embedding_windows(
         let close_at = retirement.close_at.value();
         for (facet, open_start) in open {
             if open_start > close_at {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: retirement.node_id.clone(),
                     cause: CasDriftCause::CorruptHistory,
                     detail: format!(
@@ -893,11 +747,13 @@ pub(crate) async fn close_retired_embedding_windows(
             }
 
             let changed = if open_start == close_at {
-                tx.execute(
+                returned_rows(
+                    tx,
                     "DELETE FROM node_embeddings
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                        AND node_id = ?4 AND facet = ?5 AND version_start = ?6
-                       AND version_end IS NULL",
+                       AND version_end IS NULL
+                     RETURNING 1",
                     (
                         scope_kind,
                         artifact_id,
@@ -906,14 +762,15 @@ pub(crate) async fn close_retired_embedding_windows(
                         facet.as_str(),
                         open_start,
                     ),
-                )
-                .await?
+                )?
             } else {
-                tx.execute(
+                returned_rows(
+                    tx,
                     "UPDATE node_embeddings SET version_end = ?7
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                        AND node_id = ?4 AND facet = ?5 AND version_start = ?6
-                       AND version_end IS NULL",
+                       AND version_end IS NULL
+                     RETURNING 1",
                     (
                         scope_kind,
                         artifact_id,
@@ -923,11 +780,10 @@ pub(crate) async fn close_retired_embedding_windows(
                         open_start,
                         close_at,
                     ),
-                )
-                .await?
+                )?
             };
             if changed != 1 {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: retirement.node_id.clone(),
                     cause: CasDriftCause::CorruptHistory,
                     detail: "structurally retired embedding row changed during close".to_string(),
@@ -940,24 +796,22 @@ pub(crate) async fn close_retired_embedding_windows(
 
 /// Decodes a stored facet; an unknown spelling is corruption, surfaced rather
 /// than coerced to a facet it was never written as.
-fn parse_facet(raw: &str) -> Result<EmbeddingFacet, LibsqlError> {
+fn parse_facet(raw: &str) -> Result<EmbeddingFacet, SqliteError> {
     EmbeddingFacet::parse(raw)
-        .ok_or_else(|| LibsqlError::CorruptRow(format!("unknown embedding facet {raw:?}")))
+        .ok_or_else(|| SqliteError::CorruptRow(format!("unknown embedding facet {raw:?}")))
 }
 
 /// Whether the physical vector table exists, probed through `tx` rather than
 /// through a handle's configured capability: an unconfigured handle must still
 /// maintain history another configured handle created, and an absent table is a
 /// valid vector-less store rather than a backend error.
-async fn node_embeddings_table_present(tx: &Transaction) -> Result<bool, LibsqlError> {
-    let mut rows = tx
-        .query(
-            "SELECT 1 FROM sqlite_master
+fn node_embeddings_table_present(tx: &Connection) -> Result<bool, SqliteError> {
+    let mut stmt = tx.prepare(
+        "SELECT 1 FROM sqlite_master
              WHERE type = 'table' AND name = 'node_embeddings'",
-            (),
-        )
-        .await?;
-    let present = rows.next().await?.is_some();
+    )?;
+    let mut rows = stmt.query(())?;
+    let present = rows.next()?.is_some();
     Ok(present)
 }
 
@@ -1008,22 +862,21 @@ struct BoundedEmbeddingWindow {
 /// the embedding look unparented.
 ///
 /// # Errors
-/// [`LibsqlError::Backend`] on a libsql read failure; [`LibsqlError::CorruptRow`]
-/// if a stored `node_id` is unparseable; [`LibsqlError::CasDrift`] when
+/// [`SqliteError::Backend`] on a read failure; [`SqliteError::CorruptRow`]
+/// if a stored `node_id` is unparseable; [`SqliteError::CasDrift`] when
 /// overlapping node windows multiply one embedding.
-async fn open_embedding_windows_with_bounding_node(
-    tx: &Transaction,
+fn open_embedding_windows_with_bounding_node(
+    tx: &Connection,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
-) -> Result<Vec<BoundedEmbeddingWindow>, LibsqlError> {
-    if !node_embeddings_table_present(tx).await? {
+) -> Result<Vec<BoundedEmbeddingWindow>, SqliteError> {
+    if !node_embeddings_table_present(tx)? {
         return Ok(Vec::new());
     }
 
-    let mut rows = tx
-        .query(
-            "SELECT e.node_id, e.version_start, n.node_id IS NOT NULL,
+    let mut stmt = tx.prepare(
+        "SELECT e.node_id, e.version_start, n.node_id IS NOT NULL,
                     n.version_start, n.version_end, e.facet
              FROM node_embeddings AS e
              LEFT JOIN nodes AS n
@@ -1038,9 +891,8 @@ async fn open_embedding_windows_with_bounding_node(
              WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3
                AND e.version_end IS NULL
              ORDER BY e.node_id, e.facet, e.version_start, n.version_start",
-            (scope_kind, artifact_id, branch),
-        )
-        .await?;
+    )?;
+    let mut rows = stmt.query((scope_kind, artifact_id, branch))?;
     let mut bounded: Vec<BoundedEmbeddingWindow> = Vec::new();
     // Keyed on the embedding row's identity, NOT on adjacency: a comparison
     // against the previous row only sees duplicates the row order happens to
@@ -1048,14 +900,14 @@ async fn open_embedding_windows_with_bounding_node(
     // interleave. Scoped to THIS embedding's start — an identity holding several
     // windows is the ordinary multi-generation case and stays legal.
     let mut seen: BTreeMap<(NodeId, EmbeddingFacet, i64), usize> = BTreeMap::new();
-    while let Some(row) = rows.next().await? {
+    while let Some(row) = rows.next()? {
         let candidate = BoundedEmbeddingWindow {
-            node_id: parse_node_id(&row.get::<String>(0)?)?,
-            facet: parse_facet(&row.get::<String>(5)?)?,
-            version_start: row.get::<i64>(1)?,
-            bounded: row.get::<i64>(2)? != 0,
-            node_open: row.get::<Option<i64>>(3)?,
-            node_close: row.get::<Option<i64>>(4)?,
+            node_id: parse_node_id(&row.get::<_, String>(0)?)?,
+            facet: parse_facet(&row.get::<_, String>(5)?)?,
+            version_start: row.get::<_, i64>(1)?,
+            bounded: row.get::<_, i64>(2)? != 0,
+            node_open: row.get::<_, Option<i64>>(3)?,
+            node_close: row.get::<_, Option<i64>>(4)?,
         };
         let key = (
             candidate.node_id.clone(),
@@ -1063,7 +915,7 @@ async fn open_embedding_windows_with_bounding_node(
             candidate.version_start,
         );
         if let Some(prior) = seen.get(&key).map(|index| &bounded[*index]) {
-            return Err(LibsqlError::CasDrift {
+            return Err(SqliteError::CasDrift {
                 id: candidate.node_id.clone(),
                 cause: CasDriftCause::CorruptHistory,
                 detail: format!(
@@ -1114,17 +966,16 @@ fn describe_node_window(window: &BoundedEmbeddingWindow) -> String {
 /// classification runs.
 ///
 /// # Errors
-/// [`LibsqlError::Backend`] on a libsql read failure; [`LibsqlError::CorruptRow`]
+/// [`SqliteError::Backend`] on a read failure; [`SqliteError::CorruptRow`]
 /// if a stored `node_id` is unparseable.
-async fn open_embeddings_without_live_node(
-    tx: &Transaction,
+fn open_embeddings_without_live_node(
+    tx: &Connection,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
-) -> Result<Vec<(NodeId, EmbeddingFacet, i64)>, LibsqlError> {
-    let mut rows = tx
-        .query(
-            "SELECT e.node_id, e.version_start, e.facet
+) -> Result<Vec<(NodeId, EmbeddingFacet, i64)>, SqliteError> {
+    let mut stmt = tx.prepare(
+        "SELECT e.node_id, e.version_start, e.facet
              FROM node_embeddings AS e
              WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3
                AND e.version_end IS NULL
@@ -1137,15 +988,14 @@ async fn open_embeddings_without_live_node(
                    AND n.version_end IS NULL
                    AND n.version_start <= e.version_start
                )",
-            (scope_kind, artifact_id, branch),
-        )
-        .await?;
+    )?;
+    let mut rows = stmt.query((scope_kind, artifact_id, branch))?;
     let mut uncovered = Vec::new();
-    while let Some(row) = rows.next().await? {
+    while let Some(row) = rows.next()? {
         uncovered.push((
-            parse_node_id(&row.get::<String>(0)?)?,
-            parse_facet(&row.get::<String>(2)?)?,
-            row.get::<i64>(1)?,
+            parse_node_id(&row.get::<_, String>(0)?)?,
+            parse_facet(&row.get::<_, String>(2)?)?,
+            row.get::<_, i64>(1)?,
         ));
     }
     Ok(uncovered)
@@ -1172,19 +1022,19 @@ async fn open_embeddings_without_live_node(
 /// than re-derived.
 ///
 /// # Errors
-/// [`LibsqlError::CasDrift`], rolling the caller's whole transaction back, on an
+/// [`SqliteError::CasDrift`], rolling the caller's whole transaction back, on an
 /// embedding no node window bounds, an embedding inside MORE THAN ONE node
 /// window, a corrupt negative bounding close, a row that changed underfoot, or
 /// any uncovered row surviving the sweep.
-/// [`LibsqlError::Backend`] on a libsql failure.
-pub(crate) async fn sweep_orphan_embedding_windows(
-    tx: &Transaction,
+/// [`SqliteError::Backend`] on a driver failure.
+pub(crate) fn sweep_orphan_embedding_windows(
+    tx: &Connection,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
-) -> Result<usize, LibsqlError> {
+) -> Result<usize, SqliteError> {
     let candidates =
-        open_embedding_windows_with_bounding_node(tx, scope_kind, artifact_id, branch).await?;
+        open_embedding_windows_with_bounding_node(tx, scope_kind, artifact_id, branch)?;
     if candidates.is_empty() {
         return Ok(0);
     }
@@ -1193,7 +1043,7 @@ pub(crate) async fn sweep_orphan_embedding_windows(
     let mut deferred: Vec<(NodeId, EmbeddingFacet, i64)> = Vec::new();
     for candidate in &candidates {
         if !candidate.bounded {
-            return Err(LibsqlError::CasDrift {
+            return Err(SqliteError::CasDrift {
                 id: candidate.node_id.clone(),
                 cause: CasDriftCause::CorruptHistory,
                 detail: format!(
@@ -1208,7 +1058,7 @@ pub(crate) async fn sweep_orphan_embedding_windows(
             continue;
         };
         if close_value < 0 {
-            return Err(LibsqlError::CasDrift {
+            return Err(SqliteError::CasDrift {
                 id: candidate.node_id.clone(),
                 cause: CasDriftCause::CorruptHistory,
                 detail: format!("bounding node window carries the corrupt close {close_value}"),
@@ -1226,25 +1076,25 @@ pub(crate) async fn sweep_orphan_embedding_windows(
             continue;
         }
 
-        let changed = tx
-            .execute(
-                "UPDATE node_embeddings SET version_end = ?7
+        let changed = returned_rows(
+            tx,
+            "UPDATE node_embeddings SET version_end = ?7
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                    AND node_id = ?4 AND facet = ?5 AND version_start = ?6
-                   AND version_end IS NULL",
-                (
-                    scope_kind,
-                    artifact_id,
-                    branch,
-                    candidate.node_id.as_str(),
-                    candidate.facet.as_str(),
-                    candidate.version_start,
-                    close_value,
-                ),
-            )
-            .await?;
+                   AND version_end IS NULL
+                 RETURNING 1",
+            (
+                scope_kind,
+                artifact_id,
+                branch,
+                candidate.node_id.as_str(),
+                candidate.facet.as_str(),
+                candidate.version_start,
+                close_value,
+            ),
+        )?;
         if changed != 1 {
-            return Err(LibsqlError::CasDrift {
+            return Err(SqliteError::CasDrift {
                 id: candidate.node_id.clone(),
                 cause: CasDriftCause::CorruptHistory,
                 detail: "orphan embedding row changed during sweep".to_string(),
@@ -1253,9 +1103,9 @@ pub(crate) async fn sweep_orphan_embedding_windows(
         retired += 1;
     }
 
-    let survivors = open_embeddings_without_live_node(tx, scope_kind, artifact_id, branch).await?;
+    let survivors = open_embeddings_without_live_node(tx, scope_kind, artifact_id, branch)?;
     if let Some(survivor) = survivors.iter().find(|row| !deferred.contains(row)) {
-        return Err(LibsqlError::CasDrift {
+        return Err(SqliteError::CasDrift {
             id: survivor.0.clone(),
             cause: CasDriftCause::CorruptHistory,
             detail: format!(
@@ -1267,33 +1117,29 @@ pub(crate) async fn sweep_orphan_embedding_windows(
     Ok(retired)
 }
 
-impl LibsqlStorage {
-    /// Exact nearest neighbours: every open row in scope is scored, so the
-    /// answer never depends on how much of the ANN graph a search visited.
+impl SqliteStorage {
+    /// Exact nearest neighbours: every open row in scope is scored, so a
+    /// result shorter than `k` means the scope holds fewer than `k` nodes.
     async fn exact_top_k(
         &self,
         embedding: &[f32],
         k: NonZeroU32,
         scope: Option<&Scope>,
     ) -> Result<Vec<SearchHit>, StorageError> {
-        let _read_guard = self.lock_read().await;
-        let (literal, where_clause, scope_params) = self
-            .vector_query_parts(embedding, scope)
-            .await
-            .map_err(StorageError::from)?;
+        let this = self.clone();
+        let embedding = embedding.to_vec();
+        let scope = scope.cloned();
+        self.conn
+            .with_conn(move |conn| {
+                let (query, where_clause, scope_params) =
+                    this.vector_query_parts(conn, &embedding, scope.as_ref())?;
 
-        // A plain scan, never `vector_top_k`: the DiskANN search visits at most
-        // `search_l` candidates (default 200), so its output is approximate and
-        // capped however large a `k` it is asked for, and that loss is silent.
-        // The documented exact form is `ORDER BY vector_distance_cos(..) LIMIT k`
-        // (libsql `benchmark/README.md`, the exact half of its recall test).
-        //
-        // A node holding a content AND a summary vector is ranked once, at its
-        // nearer facet, so the `LIMIT` counts nodes rather than rows. `facet`
-        // then identity break distance ties so equal distances order the same
-        // on every run.
-        let sql = format!(
-            "SELECT scored.node_id, scored.distance, scored.facet,
+                // A node holding a content AND a summary vector is ranked once, at its
+                // nearer facet, so the `LIMIT` counts nodes rather than rows. `facet`
+                // then identity break distance ties so equal distances order the same
+                // on every run.
+                let sql = format!(
+                    "SELECT scored.node_id, scored.distance, scored.facet,
                     scored.scope_kind, scored.artifact_id, scored.branch,
                     {NODE_PROJECTION}
              FROM (
@@ -1304,7 +1150,7 @@ impl LibsqlStorage {
                         ) AS facet_rank
                  FROM (
                      SELECT n.node_id, n.facet, n.scope_kind, n.artifact_id, n.branch,
-                            vector_distance_cos(n.embedding, vector(?1)) AS distance
+                            {COS_DISTANCE_FN}(n.embedding, ?1) AS distance
                      FROM node_embeddings n
                      WHERE {where_clause}
                  )
@@ -1318,32 +1164,34 @@ impl LibsqlStorage {
                       scored.scope_kind ASC, scored.artifact_id ASC, scored.branch ASC,
                       scored.node_id ASC
              LIMIT ?2"
-        );
-        let mut params: Vec<Value> = vec![Value::Text(literal), Value::Integer(i64::from(k.get()))];
-        params.extend(scope_params);
+                );
+                let mut params: Vec<Value> =
+                    vec![Value::Blob(query), Value::Integer(i64::from(k.get()))];
+                params.extend(scope_params);
 
-        let mut rows = self
-            .conn
-            .query(&sql, params)
+                let mut stmt = conn.prepare(&sql)?;
+                let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+                let mut out = Vec::new();
+                while let Some(row) = rows.next()? {
+                    out.push(embedding_row_to_hit(row)?);
+                }
+                Ok(out)
+            })
             .await
-            .map_err(LibsqlError::from)?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next().await.map_err(LibsqlError::from)? {
-            out.push(embedding_row_to_hit(&row, false).map_err(StorageError::from)?);
-        }
-        Ok(out)
+            .map_err(StorageError::from)
     }
 
-    /// Validates the query width and renders the HEAD + scope filter shared by
-    /// the exact and approximate searches.
-    async fn vector_query_parts(
+    /// Validates the query width, and returns the query in its stored form
+    /// with the HEAD + scope filter and that filter's parameters.
+    fn vector_query_parts(
         &self,
+        conn: &Connection,
         embedding: &[f32],
         scope: Option<&Scope>,
-    ) -> Result<(String, String, Vec<Value>), LibsqlError> {
-        let dim = self.require_vector_ready().await?;
+    ) -> Result<(Vec<u8>, String, Vec<Value>), SqliteError> {
+        let dim = self.require_vector_ready(conn)?;
         if embedding.len() != dim {
-            return Err(LibsqlError::EmbeddingDimensionMismatch {
+            return Err(SqliteError::EmbeddingDimensionMismatch {
                 expected: dim,
                 actual: embedding.len(),
             });
@@ -1365,115 +1213,42 @@ impl LibsqlStorage {
             scope_params.push(Value::Text(branch.to_string()));
         }
         Ok((
-            vector_literal(embedding),
+            embedding_bytes(embedding),
             clauses.join(" AND "),
             scope_params,
         ))
     }
-
-    /// APPROXIMATE nearest neighbours through the `libsql_vector_idx` DiskANN
-    /// index. Never the default: a search visits at most the index's `search_l`
-    /// candidates, so recall is below 1 and results cap near `search_l`. Only a
-    /// declared [`VectorSearchMode::Approximate`] selects it, and every hit
-    /// reports itself approximate.
-    async fn approximate_top_k(
-        &self,
-        embedding: &[f32],
-        k: NonZeroU32,
-        scope: Option<&Scope>,
-        candidates: NonZeroU32,
-    ) -> Result<Vec<SearchHit>, StorageError> {
-        let _read_guard = self.lock_read().await;
-        let (literal, where_clause, scope_params) = self
-            .vector_query_parts(embedding, scope)
-            .await
-            .map_err(StorageError::from)?;
-        if !self.ann_index_present().await.map_err(StorageError::from)? {
-            return Err(LibsqlError::VectorIndexAbsent.into());
-        }
-
-        // `vector_top_k` takes no filter, so HEAD and scope filter its output
-        // after the declared candidate budget is spent.
-        let mut params: Vec<Value> = vec![
-            Value::Text(literal),
-            Value::Integer(i64::from(candidates.get())),
-        ];
-        params.extend(scope_params);
-
-        // `vector_top_k` exposes only `rowid` and its order does not survive
-        // the `JOIN`, so distance is recomputed with the index's own metric
-        // (cosine) and ordered explicitly.
-        //
-        // No SQL `LIMIT`: one node may hold several open facets, and a limit
-        // counted in ROWS would let a node's second facet take the slot of
-        // another node. Rows arrive nearest-first, so the first row per
-        // identity IS its nearest facet; the walk stops at `k` identities.
-        // `facet` breaks distance ties so the reported facet is deterministic.
-        let sql = format!(
-            "SELECT n.node_id,
-                    vector_distance_cos(n.embedding, vector(?1)) AS distance,
-                    n.facet, n.scope_kind, n.artifact_id, n.branch,
-                    {NODE_PROJECTION}
-             FROM vector_top_k('{ANN_INDEX}', vector(?1), ?2) AS v
-             JOIN node_embeddings n ON n.rowid = v.rowid
-             LEFT JOIN nodes m
-               ON m.scope_kind = n.scope_kind AND m.artifact_id = n.artifact_id
-              AND m.branch = n.branch AND m.node_id = n.node_id
-              AND m.version_end IS NULL
-             WHERE {where_clause}
-             ORDER BY distance ASC NULLS LAST, n.facet ASC"
-        );
-
-        let mut rows = self
-            .conn
-            .query(&sql, params)
-            .await
-            .map_err(LibsqlError::from)?;
-        let wanted = usize::try_from(k.get()).unwrap_or(usize::MAX);
-        let mut seen: BTreeSet<(String, String, String, String)> = BTreeSet::new();
-        let mut out = Vec::new();
-        while out.len() < wanted
-            && let Some(row) = rows.next().await.map_err(LibsqlError::from)?
-        {
-            let identity: (String, String, String, String) = (
-                row.get(3).map_err(LibsqlError::from)?,
-                row.get(4).map_err(LibsqlError::from)?,
-                row.get(5).map_err(LibsqlError::from)?,
-                row.get(0).map_err(LibsqlError::from)?,
-            );
-            if !seen.insert(identity) {
-                continue;
-            }
-            out.push(embedding_row_to_hit(&row, true).map_err(StorageError::from)?);
-        }
-        Ok(out)
-    }
 }
 
 #[async_trait]
-impl VectorIndex for LibsqlStorage {
-    /// The CONFIGURED `F32_BLOB(n)` width. The `Storage::vector` probe only
-    /// yields this `VectorIndex` once a width is set, so the configured value
-    /// is always present here.
+impl VectorIndex for SqliteStorage {
+    /// The CONFIGURED width. The `Storage::vector` probe only yields this
+    /// `VectorIndex` once a width is set, so the configured value is always
+    /// present here.
     fn dim(&self) -> NonZeroU32 {
         self.embedding_dim()
             .expect("vector() returns Some(&dyn VectorIndex) only when a width is configured")
     }
 
-    /// Returns the `k` nearest [`SearchHit`]s to `embedding` under `mode`,
-    /// optionally restricted to `scope`, each node once at its nearer facet.
-    /// [`VectorSearchMode::Exact`] scans every open row;
-    /// [`VectorSearchMode::Approximate`] asks the ANN index.
+    /// Returns the `k` nearest [`SearchHit`]s to `embedding`, optionally
+    /// restricted to `scope`, each node once at its nearer facet.
+    /// [`VectorSearchMode::Exact`] scans every open row.
+    /// [`VectorSearchMode::Approximate`] is refused before the connection is
+    /// touched: an exact scan answering it would report exact hits under a
+    /// mode the caller declared approximate.
     ///
     /// # Errors
     /// Returns [`StorageError::Backend`] wrapping the typed, downcastable
-    /// [`LibsqlError`] cause in every case: [`LibsqlError::EmbeddingDimensionMismatch`]
-    /// if `embedding.len() !=` the configured width — rejected loudly rather than
-    /// silently padded or truncated, which would corrupt cosine-distance
-    /// semantics; [`LibsqlError::VectorNotConfigured`] if no width is set;
-    /// [`LibsqlError::VectorSchemaMissing`] if the width is configured but the
-    /// index DDL never ran (configure-after-ensure); or [`LibsqlError::Backend`]
-    /// on a libsql/vector query failure.
+    /// [`SqliteError`] cause in every case:
+    /// [`SqliteError::ApproximateSearchUnavailable`] for the approximate mode;
+    /// [`SqliteError::EmbeddingDimensionMismatch`] if `embedding.len() !=` the
+    /// configured width — rejected loudly rather than silently padded or
+    /// truncated, which would corrupt cosine-distance semantics;
+    /// [`SqliteError::VectorNotConfigured`] if no width is set;
+    /// [`SqliteError::VectorSchemaMissing`] if the width is configured but the
+    /// table DDL never ran (configure-after-ensure); or [`SqliteError::Backend`]
+    /// on a query failure, including a stored vector the distance function
+    /// refuses as malformed.
     async fn top_k_in(
         &self,
         embedding: &[f32],
@@ -1483,9 +1258,8 @@ impl VectorIndex for LibsqlStorage {
     ) -> Result<Vec<SearchHit>, StorageError> {
         match mode {
             VectorSearchMode::Exact => self.exact_top_k(embedding, k, scope).await,
-            VectorSearchMode::Approximate { candidates } => {
-                self.approximate_top_k(embedding, k, scope, candidates)
-                    .await
+            VectorSearchMode::Approximate { .. } => {
+                Err(SqliteError::ApproximateSearchUnavailable.into())
             }
         }
     }
@@ -1493,19 +1267,19 @@ impl VectorIndex for LibsqlStorage {
     /// Exact, all-or-none terminal embedding batch through the public port.
     ///
     /// # Errors
-    /// See [`LibsqlStorage::apply_embedding_outcomes`].
+    /// See [`SqliteStorage::apply_embedding_outcomes`].
     async fn apply_embedding_outcomes(
         &self,
         scope: &Scope,
         writes: Vec<EmbeddingWrite>,
     ) -> Result<EmbeddingApplyReport, StorageError> {
-        LibsqlStorage::apply_embedding_outcomes(self, scope, writes)
+        SqliteStorage::apply_embedding_outcomes(self, scope, writes)
             .await
             .map_err(StorageError::from)
     }
 }
 
-impl LibsqlStorage {
+impl SqliteStorage {
     /// Validates and persists one scope's complete vector/reject fanout.
     ///
     /// Validation is two-phase inside one `IMMEDIATE` transaction: every exact
@@ -1515,59 +1289,60 @@ impl LibsqlStorage {
     /// locator, enrichment, or veracity.
     ///
     /// # Errors
-    /// [`LibsqlError::CasDrift`] for duplicate ids, ineligible/non-committed
+    /// [`SqliteError::CasDrift`] for duplicate ids, ineligible/non-committed
     /// targets, exact-anchor drift, corrupt duplicate HEADs, or a newer vector
-    /// HEAD; [`LibsqlError::EmbeddingNonFinite`] for a non-finite component;
+    /// HEAD; [`SqliteError::EmbeddingNonFinite`] for a non-finite component;
     /// typed vector configuration/dimension/driver errors otherwise.
     async fn apply_embedding_outcomes(
         &self,
         scope: &Scope,
         writes: Vec<EmbeddingWrite>,
-    ) -> Result<EmbeddingApplyReport, LibsqlError> {
+    ) -> Result<EmbeddingApplyReport, SqliteError> {
         if writes.is_empty() {
             return Ok(EmbeddingApplyReport::default());
         }
 
-        // Validation reads the schema, so it runs under the gate too.
-        let _write_guard = self.lock_write().await;
-        self.prevalidate_embedding_outcomes(&writes).await?;
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        let artifact = match scope {
-            Scope::Artifact(artifact) => Some(artifact),
-            Scope::Corpus => None,
-        };
-        if let Some(artifact) = artifact {
-            reject_applied_checkpoint(&tx, artifact, "apply_embedding_outcomes").await?;
-        }
-        let report = self
-            .write_prevalidated_embedding_outcomes(&tx, scope, &writes)
-            .await?;
-        if let Some(artifact) = artifact {
-            bump_mutation_epoch(&tx, artifact).await?;
-        }
-        tx.commit().await?;
-        Ok(report)
+        let this = self.clone();
+        let scope = scope.clone();
+        self.conn
+            .with_conn(move |conn| {
+                // Validation reads the schema, so it runs in the same operation.
+                this.prevalidate_embedding_outcomes(conn, &writes)?;
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let artifact = match &scope {
+                    Scope::Artifact(artifact) => Some(artifact),
+                    Scope::Corpus => None,
+                };
+                if let Some(artifact) = artifact {
+                    reject_applied_checkpoint(&tx, artifact, "apply_embedding_outcomes")?;
+                }
+                let report = this.write_prevalidated_embedding_outcomes(&tx, &scope, &writes)?;
+                if let Some(artifact) = artifact {
+                    bump_mutation_epoch(&tx, artifact)?;
+                }
+                tx.commit()?;
+                Ok(report)
+            })
+            .await
     }
 
     /// Runs the complete zero-write batch/configuration validation shared by
     /// ordinary vector application and the combined ingest-candidate
     /// transaction.
-    pub(crate) async fn prevalidate_embedding_outcomes(
+    pub(crate) fn prevalidate_embedding_outcomes(
         &self,
+        conn: &Connection,
         writes: &[EmbeddingWrite],
-    ) -> Result<(), LibsqlError> {
+    ) -> Result<(), SqliteError> {
         if writes.is_empty() {
             return Ok(());
         }
 
-        let dim = self.require_vector_ready().await?;
+        let dim = self.require_vector_ready(conn)?;
         let mut ids = BTreeSet::new();
         for write in writes {
             if !ids.insert((write.node_id.clone(), write.facet)) {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: write.node_id.clone(),
                     cause: CasDriftCause::MalformedIntent,
                     detail: format!(
@@ -1581,7 +1356,7 @@ impl LibsqlStorage {
             if write.facet == EmbeddingFacet::Summary
                 && matches!(write.outcome, EmbeddingOutcome::RejectedOverCap)
             {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: write.node_id.clone(),
                     cause: CasDriftCause::MalformedIntent,
                     detail: "an over-cap summary is split, never recorded as a reject".to_string(),
@@ -1589,7 +1364,7 @@ impl LibsqlStorage {
             }
             if let EmbeddingOutcome::Embedded(embedding) = &write.outcome {
                 if embedding.len() != dim {
-                    return Err(LibsqlError::EmbeddingDimensionMismatch {
+                    return Err(SqliteError::EmbeddingDimensionMismatch {
                         expected: dim,
                         actual: embedding.len(),
                     });
@@ -1599,7 +1374,7 @@ impl LibsqlStorage {
                     .enumerate()
                     .find(|(_, value)| !value.is_finite())
                 {
-                    return Err(LibsqlError::EmbeddingNonFinite {
+                    return Err(SqliteError::EmbeddingNonFinite {
                         node_id: write.node_id.clone(),
                         index,
                         bits: value.to_bits(),
@@ -1617,12 +1392,12 @@ impl LibsqlStorage {
     /// [`Self::prevalidate_embedding_outcomes`]. Ordinary vector application
     /// and the ingest checkpoint both call this same body, so their mutation
     /// semantics cannot drift.
-    pub(crate) async fn write_prevalidated_embedding_outcomes(
+    pub(crate) fn write_prevalidated_embedding_outcomes(
         &self,
-        tx: &Transaction,
+        tx: &Connection,
         scope: &Scope,
         writes: &[EmbeddingWrite],
-    ) -> Result<EmbeddingApplyReport, LibsqlError> {
+    ) -> Result<EmbeddingApplyReport, SqliteError> {
         if writes.is_empty() {
             return Ok(EmbeddingApplyReport::default());
         }
@@ -1631,14 +1406,13 @@ impl LibsqlStorage {
 
         // PRE-FLIGHT every sibling before the first mutation.
         for write in writes {
-            let mut rows = tx
-                .query(
-                    // Every raw-text column the fingerprint covers casts to BLOB
-                    // so it sees the bytes that were written: a tier-2 node's
-                    // `name` is its whole source expression and its `content` is
-                    // raw source, either of which may legally contain U+0000,
-                    // where the text path stops (`crate::text`).
-                    "SELECT version_start, locator_json,
+            let mut stmt = tx.prepare(
+                // Every raw-text column the fingerprint covers casts to BLOB
+                // so it sees the bytes that were written: a tier-2 node's
+                // `name` is its whole source expression and its `content` is
+                // raw source, either of which may legally contain U+0000
+                // (`crate::text`).
+                "SELECT version_start, locator_json,
                             CAST(kind AS BLOB) AS kind,
                             CAST(name AS BLOB) AS name,
                             CAST(content AS BLOB) AS content,
@@ -1647,11 +1421,10 @@ impl LibsqlStorage {
                      FROM nodes
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                        AND version_end IS NULL",
-                    (scope_kind, artifact_id, branch, write.node_id.as_str()),
-                )
-                .await?;
-            let Some(row) = rows.next().await? else {
-                return Err(LibsqlError::CasDrift {
+            )?;
+            let mut rows = stmt.query((scope_kind, artifact_id, branch, write.node_id.as_str()))?;
+            let Some(row) = rows.next()? else {
+                return Err(SqliteError::CasDrift {
                     id: write.node_id.clone(),
                     cause: CasDriftCause::TargetAbsent,
                     detail: "embedding target has no open node row".to_string(),
@@ -1659,21 +1432,21 @@ impl LibsqlStorage {
             };
             let version_start: i64 = row.get(0)?;
             let locator = row
-                .get::<Option<String>>(1)?
+                .get::<_, Option<String>>(1)?
                 .as_deref()
                 .map(serde_json::from_str::<Locator>)
                 .transpose()?;
             // `kind`/`name` are NOT NULL in the schema, so a NULL here is
             // corruption rather than an absent value.
-            let kind = crate::text::blob_text(&row, 2, "kind")?
-                .ok_or_else(|| LibsqlError::CorruptRow("node kind is NULL".to_string()))?;
-            let name = crate::text::blob_text(&row, 3, "name")?
-                .ok_or_else(|| LibsqlError::CorruptRow("node name is NULL".to_string()))?;
-            let content = crate::text::blob_text(&row, 4, "content")?;
+            let kind = crate::text::blob_text(row, 2, "kind")?
+                .ok_or_else(|| SqliteError::CorruptRow("node kind is NULL".to_string()))?;
+            let name = crate::text::blob_text(row, 3, "name")?
+                .ok_or_else(|| SqliteError::CorruptRow("node name is NULL".to_string()))?;
+            let content = crate::text::blob_text(row, 4, "content")?;
             let enrichment_status: Option<String> = row.get(5)?;
             let summary_len: Option<i64> = row.get(6)?;
-            if rows.next().await?.is_some() {
-                return Err(LibsqlError::CasDrift {
+            if rows.next()?.is_some() {
+                return Err(SqliteError::CasDrift {
                     id: write.node_id.clone(),
                     cause: CasDriftCause::CorruptHistory,
                     detail: "embedding target has multiple open node rows".to_string(),
@@ -1682,14 +1455,14 @@ impl LibsqlStorage {
 
             let open_snapshot = Snapshot::new(version_start);
             if !is_embedding_committed_snapshot(open_snapshot) {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: write.node_id.clone(),
                     cause: CasDriftCause::AnchorDrift,
                     detail: "embedding target is negative or a live working-band row".to_string(),
                 });
             }
             if open_snapshot != write.expected_version_start {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: write.node_id.clone(),
                     cause: CasDriftCause::AnchorDrift,
                     detail: "embedding target version_start drifted".to_string(),
@@ -1702,7 +1475,7 @@ impl LibsqlStorage {
                 locator.as_ref(),
             );
             if open_fingerprint != write.expected_content_fingerprint {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: write.node_id.clone(),
                     cause: CasDriftCause::AnchorDrift,
                     detail: "embedding target content fingerprint drifted".to_string(),
@@ -1720,7 +1493,7 @@ impl LibsqlStorage {
             match write.facet {
                 EmbeddingFacet::Content => {
                     if !matches!(core.embedding_eligibility(), EmbeddingEligibility::Eligible) {
-                        return Err(LibsqlError::CasDrift {
+                        return Err(SqliteError::CasDrift {
                             id: write.node_id.clone(),
                             cause: CasDriftCause::MalformedIntent,
                             detail: "embedding target is structurally ineligible".to_string(),
@@ -1736,7 +1509,7 @@ impl LibsqlStorage {
                             hylla_model::EnrichmentStatus::Enriched,
                         ));
                     if !enriched || summary_len.unwrap_or(0) == 0 {
-                        return Err(LibsqlError::CasDrift {
+                        return Err(SqliteError::CasDrift {
                             id: write.node_id.clone(),
                             cause: CasDriftCause::MalformedIntent,
                             detail: "summary embedding target has no accepted summary".to_string(),
@@ -1745,26 +1518,24 @@ impl LibsqlStorage {
                 }
             }
 
-            let mut vector_rows = tx
-                .query(
-                    "SELECT version_start FROM node_embeddings
+            let mut vector_stmt = tx.prepare(
+                "SELECT version_start FROM node_embeddings
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                        AND facet = ?5 AND version_end IS NULL",
-                    (
-                        scope_kind,
-                        artifact_id,
-                        branch,
-                        write.node_id.as_str(),
-                        write.facet.as_str(),
-                    ),
-                )
-                .await?;
-            let vector_head = match vector_rows.next().await? {
-                Some(row) => Some(row.get::<i64>(0)?),
+            )?;
+            let mut vector_rows = vector_stmt.query((
+                scope_kind,
+                artifact_id,
+                branch,
+                write.node_id.as_str(),
+                write.facet.as_str(),
+            ))?;
+            let vector_head = match vector_rows.next()? {
+                Some(row) => Some(row.get::<_, i64>(0)?),
                 None => None,
             };
-            if vector_rows.next().await?.is_some() {
-                return Err(LibsqlError::CasDrift {
+            if vector_rows.next()?.is_some() {
+                return Err(SqliteError::CasDrift {
                     id: write.node_id.clone(),
                     cause: CasDriftCause::CorruptHistory,
                     detail: "embedding target has multiple open vector rows".to_string(),
@@ -1774,7 +1545,7 @@ impl LibsqlStorage {
                 .map(Snapshot::new)
                 .is_some_and(|head| !is_embedding_committed_snapshot(head))
             {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: write.node_id.clone(),
                     cause: CasDriftCause::CorruptHistory,
                     detail: "embedding target has a negative or working-band vector head"
@@ -1782,7 +1553,7 @@ impl LibsqlStorage {
                 });
             }
             if vector_head.is_some_and(|head| head > write.expected_version_start.value()) {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: write.node_id.clone(),
                     cause: CasDriftCause::AnchorDrift,
                     detail: "embedding target has a newer open vector row".to_string(),
@@ -1795,7 +1566,7 @@ impl LibsqlStorage {
         for (write, vector_head) in writes.iter().zip(vector_heads) {
             match &write.outcome {
                 EmbeddingOutcome::Embedded(embedding) => {
-                    let literal = vector_literal(embedding);
+                    let stored = embedding_bytes(embedding);
                     match vector_head {
                         Some(prior) if prior < write.expected_version_start.value() => {
                             tx.execute(
@@ -1810,28 +1581,26 @@ impl LibsqlStorage {
                                     write.facet.as_str(),
                                     write.expected_version_start.value(),
                                 ),
-                            )
-                            .await?;
+                            )?;
                             tx.execute(
                                 "INSERT INTO node_embeddings
                                     (scope_kind, artifact_id, branch, node_id, facet, embedding,
                                      version_start, version_end)
-                                 VALUES (?1, ?2, ?3, ?4, ?5, vector(?6), ?7, NULL)",
+                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
                                 (
                                     scope_kind,
                                     artifact_id,
                                     branch,
                                     write.node_id.as_str(),
                                     write.facet.as_str(),
-                                    literal.as_str(),
+                                    stored.as_slice(),
                                     write.expected_version_start.value(),
                                 ),
-                            )
-                            .await?;
+                            )?;
                         }
                         Some(_) => {
                             tx.execute(
-                                "UPDATE node_embeddings SET embedding = vector(?6)
+                                "UPDATE node_embeddings SET embedding = ?6
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                                    AND node_id = ?4 AND facet = ?5 AND version_end IS NULL",
                                 (
@@ -1840,50 +1609,48 @@ impl LibsqlStorage {
                                     branch,
                                     write.node_id.as_str(),
                                     write.facet.as_str(),
-                                    literal.as_str(),
+                                    stored.as_slice(),
                                 ),
-                            )
-                            .await?;
+                            )?;
                         }
                         None => {
                             tx.execute(
                                 "INSERT INTO node_embeddings
                                     (scope_kind, artifact_id, branch, node_id, facet, embedding,
                                      version_start, version_end)
-                                 VALUES (?1, ?2, ?3, ?4, ?5, vector(?6), ?7, NULL)",
+                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
                                 (
                                     scope_kind,
                                     artifact_id,
                                     branch,
                                     write.node_id.as_str(),
                                     write.facet.as_str(),
-                                    literal.as_str(),
+                                    stored.as_slice(),
                                     write.expected_version_start.value(),
                                 ),
-                            )
-                            .await?;
+                            )?;
                         }
                     }
                     // The reject flag is the content facet's; a summary vector
                     // landing must not clear a content reject.
                     if write.facet == EmbeddingFacet::Content {
-                        let changed = tx
-                            .execute(
-                                "UPDATE nodes SET embedding_rejected = 0
+                        let changed = returned_rows(
+                            tx,
+                            "UPDATE nodes SET embedding_rejected = 0
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                                    AND node_id = ?4 AND version_start = ?5
-                                   AND version_end IS NULL",
-                                (
-                                    scope_kind,
-                                    artifact_id,
-                                    branch,
-                                    write.node_id.as_str(),
-                                    write.expected_version_start.value(),
-                                ),
-                            )
-                            .await?;
+                                   AND version_end IS NULL
+                                 RETURNING 1",
+                            (
+                                scope_kind,
+                                artifact_id,
+                                branch,
+                                write.node_id.as_str(),
+                                write.expected_version_start.value(),
+                            ),
+                        )?;
                         if changed != 1 {
-                            return Err(LibsqlError::CasDrift {
+                            return Err(SqliteError::CasDrift {
                                 id: write.node_id.clone(),
                                 cause: CasDriftCause::CorruptHistory,
                                 detail: "embedding target changed during batch write".to_string(),
@@ -1907,8 +1674,7 @@ impl LibsqlStorage {
                                     write.facet.as_str(),
                                     write.expected_version_start.value(),
                                 ),
-                            )
-                            .await?;
+                            )?;
                         }
                         Some(_) => {
                             tx.execute(
@@ -1924,27 +1690,26 @@ impl LibsqlStorage {
                                     write.facet.as_str(),
                                     write.expected_version_start.value(),
                                 ),
-                            )
-                            .await?;
+                            )?;
                         }
                         None => {}
                     }
-                    let changed = tx
-                        .execute(
-                            "UPDATE nodes SET embedding_rejected = 1
+                    let changed = returned_rows(
+                        tx,
+                        "UPDATE nodes SET embedding_rejected = 1
                              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                               AND node_id = ?4 AND version_start = ?5 AND version_end IS NULL",
-                            (
-                                scope_kind,
-                                artifact_id,
-                                branch,
-                                write.node_id.as_str(),
-                                write.expected_version_start.value(),
-                            ),
-                        )
-                        .await?;
+                               AND node_id = ?4 AND version_start = ?5 AND version_end IS NULL
+                             RETURNING 1",
+                        (
+                            scope_kind,
+                            artifact_id,
+                            branch,
+                            write.node_id.as_str(),
+                            write.expected_version_start.value(),
+                        ),
+                    )?;
                     if changed != 1 {
-                        return Err(LibsqlError::CasDrift {
+                        return Err(SqliteError::CasDrift {
                             id: write.node_id.clone(),
                             cause: CasDriftCause::CorruptHistory,
                             detail: "embedding target changed during batch write".to_string(),
@@ -1978,7 +1743,7 @@ impl LibsqlStorage {
     ///   minting a spurious backward window; the equal-snapshot case is an
     ///   idempotent re-embed, not a history event.
     /// - Re-embed at a STRICTLY-EARLIER `snapshot` than the open row ⇒ a
-    ///   forward-only REJECT ([`LibsqlError::EmbeddingSnapshotNotForward`], DL-92):
+    ///   forward-only REJECT ([`SqliteError::EmbeddingSnapshotNotForward`], DL-92):
     ///   the open row is NEWER, so an in-place overwrite would let a stale /
     ///   out-of-order writer CLOBBER the newer HEAD vector. Zero writes (the txn is
     ///   rolled back) — never a silent backward clobber.
@@ -1987,13 +1752,13 @@ impl LibsqlStorage {
     /// concurrent reader never observes the closed-but-not-yet-reopened gap.
     ///
     /// # Errors
-    /// Returns [`LibsqlError::VectorNotConfigured`] if no width is set,
-    /// [`LibsqlError::VectorSchemaMissing`] if the width is configured but the
+    /// Returns [`SqliteError::VectorNotConfigured`] if no width is set,
+    /// [`SqliteError::VectorSchemaMissing`] if the width is configured but the
     /// index DDL never ran (configure-after-ensure),
-    /// [`LibsqlError::EmbeddingDimensionMismatch`] if `embedding.len() !=` the
-    /// configured width, [`LibsqlError::EmbeddingSnapshotNotForward`] if
+    /// [`SqliteError::EmbeddingDimensionMismatch`] if `embedding.len() !=` the
+    /// configured width, [`SqliteError::EmbeddingSnapshotNotForward`] if
     /// `snapshot` is strictly earlier than the identity's open embedding row
-    /// (stale-writer clobber, DL-92), or [`LibsqlError::Backend`] on a libsql
+    /// (stale-writer clobber, DL-92), or [`SqliteError::Backend`] on a driver
     /// failure.
     #[cfg(test)]
     pub(crate) async fn upsert_node_embedding(
@@ -2002,7 +1767,7 @@ impl LibsqlStorage {
         node_id: &NodeId,
         snapshot: Snapshot,
         embedding: &[f32],
-    ) -> Result<(), LibsqlError> {
+    ) -> Result<(), SqliteError> {
         self.upsert_node_embedding_facet(
             scope,
             node_id,
@@ -2022,167 +1787,164 @@ impl LibsqlStorage {
         facet: EmbeddingFacet,
         snapshot: Snapshot,
         embedding: &[f32],
-    ) -> Result<(), LibsqlError> {
-        let facet = facet.as_str();
-        let dim = self.require_vector_ready().await?;
-        if embedding.len() != dim {
-            return Err(LibsqlError::EmbeddingDimensionMismatch {
-                expected: dim,
-                actual: embedding.len(),
-            });
-        }
-        let (scope_kind, artifact_id, branch) = scope_columns(scope);
-        let literal = vector_literal(embedding);
+    ) -> Result<(), SqliteError> {
+        let this = self.clone();
+        let (scope, node_id, embedding) = (scope.clone(), node_id.clone(), embedding.to_vec());
+        self.conn
+            .with_conn(move |conn| {
+                let (scope, node_id) = (&scope, &node_id);
+                let facet = facet.as_str();
+                let dim = this.require_vector_ready(conn)?;
+                if embedding.len() != dim {
+                    return Err(SqliteError::EmbeddingDimensionMismatch {
+                        expected: dim,
+                        actual: embedding.len(),
+                    });
+                }
+                let (scope_kind, artifact_id, branch) = scope_columns(scope);
+                let stored = embedding_bytes(&embedding);
 
-        let _write_guard = self.lock_write().await;
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        let artifact = match scope {
-            Scope::Artifact(artifact) => Some(artifact),
-            Scope::Corpus => None,
-        };
-        if let Some(artifact) = artifact {
-            reject_applied_checkpoint(&tx, artifact, "upsert_node_embedding").await?;
-        }
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let artifact = match scope {
+                    Scope::Artifact(artifact) => Some(artifact),
+                    Scope::Corpus => None,
+                };
+                if let Some(artifact) = artifact {
+                    reject_applied_checkpoint(&tx, artifact, "upsert_node_embedding")?;
+                }
 
-        // AF8 coherence guard: the `(scope, node_id)` identity MUST exist in
-        // `nodes` (ANY window) before an embedding is filed under it. An embedding
-        // is a DERIVED side-index OF a node; a caller typo swapping ids/scopes
-        // would otherwise file B's vector under A's scope, and a scoped `top_k(A)`
-        // would surface a PHANTOM hit `get_node(A, B)` can never resolve. Checked
-        // INSIDE this write txn so a concurrent node eviction cannot race the guard.
-        // On reject the txn is dropped (rolled back) — ZERO writes.
-        let node_exists = {
-            let mut rows = tx
-                .query(
-                    "SELECT 1 FROM nodes
+                // AF8 coherence guard: the `(scope, node_id)` identity MUST exist in
+                // `nodes` (ANY window) before an embedding is filed under it. An embedding
+                // is a DERIVED side-index OF a node; a caller typo swapping ids/scopes
+                // would otherwise file B's vector under A's scope, and a scoped `top_k(A)`
+                // would surface a PHANTOM hit `get_node(A, B)` can never resolve. Checked
+                // INSIDE this write txn so a concurrent node eviction cannot race the guard.
+                // On reject the txn is dropped (rolled back) — ZERO writes.
+                let node_exists = {
+                    let mut stmt = tx.prepare(
+                        "SELECT 1 FROM nodes
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                      LIMIT 1",
-                    (scope_kind, artifact_id, branch, node_id.as_str()),
-                )
-                .await?;
-            rows.next().await?.is_some()
-        };
-        if !node_exists {
-            tx.rollback().await?;
-            return Err(LibsqlError::EmbeddingForUnknownNode {
-                scope: scope.clone(),
-                id: node_id.clone(),
-            });
-        }
+                    )?;
+                    let mut rows =
+                        stmt.query((scope_kind, artifact_id, branch, node_id.as_str()))?;
+                    rows.next()?.is_some()
+                };
+                if !node_exists {
+                    tx.rollback()?;
+                    return Err(SqliteError::EmbeddingForUnknownNode {
+                        scope: scope.clone(),
+                        id: node_id.clone(),
+                    });
+                }
 
-        // The identity's currently-open (HEAD) row's `version_start`, if any.
-        let open_start: Option<i64> = {
-            let mut rows = tx
-                .query(
-                    "SELECT version_start FROM node_embeddings
+                // The identity's currently-open (HEAD) row's `version_start`, if any.
+                let open_start: Option<i64> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT version_start FROM node_embeddings
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                        AND facet = ?5 AND version_end IS NULL",
-                    (scope_kind, artifact_id, branch, node_id.as_str(), facet),
-                )
-                .await?;
-            match rows.next().await? {
-                Some(row) => Some(row.get(0)?),
-                None => None,
-            }
-        };
+                    )?;
+                    let mut rows =
+                        stmt.query((scope_kind, artifact_id, branch, node_id.as_str(), facet))?;
+                    match rows.next()? {
+                        Some(row) => Some(row.get(0)?),
+                        None => None,
+                    }
+                };
 
-        match open_start {
-            // Forward re-embed: close the prior open window AT `snapshot`, then
-            // open a fresh row — the prior embedding survives as history.
-            Some(prior) if prior < snapshot.value() => {
-                tx.execute(
-                    "UPDATE node_embeddings SET version_end = ?6
+                match open_start {
+                    // Forward re-embed: close the prior open window AT `snapshot`, then
+                    // open a fresh row — the prior embedding survives as history.
+                    Some(prior) if prior < snapshot.value() => {
+                        tx.execute(
+                            "UPDATE node_embeddings SET version_end = ?6
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                        AND facet = ?5 AND version_end IS NULL",
-                    (
-                        scope_kind,
-                        artifact_id,
-                        branch,
-                        node_id.as_str(),
-                        facet,
-                        snapshot.value(),
-                    ),
-                )
-                .await?;
-                tx.execute(
-                    "INSERT INTO node_embeddings
+                            (
+                                scope_kind,
+                                artifact_id,
+                                branch,
+                                node_id.as_str(),
+                                facet,
+                                snapshot.value(),
+                            ),
+                        )?;
+                        tx.execute(
+                            "INSERT INTO node_embeddings
                         (scope_kind, artifact_id, branch, node_id, facet, embedding,
                          version_start, version_end)
-                     VALUES (?1, ?2, ?3, ?4, ?5, vector(?6), ?7, NULL)",
-                    (
-                        scope_kind,
-                        artifact_id,
-                        branch,
-                        node_id.as_str(),
-                        facet,
-                        literal.as_str(),
-                        snapshot.value(),
-                    ),
-                )
-                .await?;
-            }
-            // Idempotent re-embed at the SAME snapshot as the open row: overwrite
-            // its vector in place, keeping its window. The latest vector wins at
-            // HEAD without minting a spurious backward window.
-            Some(prior) if prior == snapshot.value() => {
-                tx.execute(
-                    "UPDATE node_embeddings SET embedding = vector(?6)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
+                            (
+                                scope_kind,
+                                artifact_id,
+                                branch,
+                                node_id.as_str(),
+                                facet,
+                                stored.as_slice(),
+                                snapshot.value(),
+                            ),
+                        )?;
+                    }
+                    // Idempotent re-embed at the SAME snapshot as the open row: overwrite
+                    // its vector in place, keeping its window. The latest vector wins at
+                    // HEAD without minting a spurious backward window.
+                    Some(prior) if prior == snapshot.value() => {
+                        tx.execute(
+                            "UPDATE node_embeddings SET embedding = ?6
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                        AND facet = ?5 AND version_end IS NULL",
-                    (
-                        scope_kind,
-                        artifact_id,
-                        branch,
-                        node_id.as_str(),
-                        facet,
-                        literal.as_str(),
-                    ),
-                )
-                .await?;
-            }
-            // Stale / out-of-order writer (DL-92): the open row is at a STRICTLY
-            // LATER snapshot than this write, so overwriting it in place would
-            // clobber the newer HEAD vector. Forward-only reject — roll the txn
-            // back (zero writes) and surface both bands typed, never a silent
-            // backward clobber. (`prior < snapshot` and `prior == snapshot` are
-            // handled above, so this arm is exactly `prior > snapshot`.)
-            Some(prior) => {
-                tx.rollback().await?;
-                return Err(LibsqlError::EmbeddingSnapshotNotForward {
-                    id: node_id.clone(),
-                    open: prior,
-                    attempted: snapshot.value(),
-                });
-            }
-            // First embedding for this identity: open a fresh row at `snapshot`.
-            None => {
-                tx.execute(
-                    "INSERT INTO node_embeddings
+                            (
+                                scope_kind,
+                                artifact_id,
+                                branch,
+                                node_id.as_str(),
+                                facet,
+                                stored.as_slice(),
+                            ),
+                        )?;
+                    }
+                    // Stale / out-of-order writer (DL-92): the open row is at a STRICTLY
+                    // LATER snapshot than this write, so overwriting it in place would
+                    // clobber the newer HEAD vector. Forward-only reject — roll the txn
+                    // back (zero writes) and surface both bands typed, never a silent
+                    // backward clobber. (`prior < snapshot` and `prior == snapshot` are
+                    // handled above, so this arm is exactly `prior > snapshot`.)
+                    Some(prior) => {
+                        tx.rollback()?;
+                        return Err(SqliteError::EmbeddingSnapshotNotForward {
+                            id: node_id.clone(),
+                            open: prior,
+                            attempted: snapshot.value(),
+                        });
+                    }
+                    // First embedding for this identity: open a fresh row at `snapshot`.
+                    None => {
+                        tx.execute(
+                            "INSERT INTO node_embeddings
                         (scope_kind, artifact_id, branch, node_id, facet, embedding,
                          version_start, version_end)
-                     VALUES (?1, ?2, ?3, ?4, ?5, vector(?6), ?7, NULL)",
-                    (
-                        scope_kind,
-                        artifact_id,
-                        branch,
-                        node_id.as_str(),
-                        facet,
-                        literal.as_str(),
-                        snapshot.value(),
-                    ),
-                )
-                .await?;
-            }
-        }
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
+                            (
+                                scope_kind,
+                                artifact_id,
+                                branch,
+                                node_id.as_str(),
+                                facet,
+                                stored.as_slice(),
+                                snapshot.value(),
+                            ),
+                        )?;
+                    }
+                }
 
-        if let Some(artifact) = artifact {
-            bump_mutation_epoch(&tx, artifact).await?;
-        }
-        tx.commit().await?;
-        Ok(())
+                if let Some(artifact) = artifact {
+                    bump_mutation_epoch(&tx, artifact)?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await
     }
 }
 
@@ -2196,11 +1958,14 @@ fn is_embedding_committed_snapshot(snapshot: Snapshot) -> bool {
     snapshot.value() >= 0 && !crate::apply::is_gdd_working_band(snapshot)
 }
 
-/// Renders `embedding` as the `[f1,f2,...]` JSON-array text `vector(...)`
-/// parses.
-fn vector_literal(embedding: &[f32]) -> String {
-    let parts: Vec<String> = embedding.iter().map(f32::to_string).collect();
-    format!("[{}]", parts.join(","))
+/// The stored form of an embedding: each component's little-endian `f32`
+/// bytes, in order, with no header — `4 * dim` bytes. A query vector is bound
+/// in the same form, so the distance function reads both operands alike.
+fn embedding_bytes(embedding: &[f32]) -> Vec<u8> {
+    embedding
+        .iter()
+        .flat_map(|component| component.to_le_bytes())
+        .collect()
 }
 
 /// Open-node columns a vector row joins to, at result columns 6..=8. LEFT, not
@@ -2216,28 +1981,32 @@ const NODE_PROJECTION: &str = "m.kind, m.name, m.veracity";
 /// `kind`/`name`/`veracity` come from the node's OPEN row so filters, pooling
 /// and the rank blend see the same projection keyword hits carry. An open
 /// vector with no open node row is a broken store and fails as
-/// [`LibsqlError::CorruptRow`] naming the node, never an empty-kind hit.
+/// [`SqliteError::CorruptRow`] naming the node, never an empty-kind hit.
 /// `language` stays `None`: `nodes` stores none.
 ///
 /// `score` = `1 - cos_distance` (cosine SIMILARITY), a strictly monotone
-/// DECREASING transform of the row's `vector_distance_cos` (col 1): nearest
-/// (distance 0 ⇒ score 1) ranks highest, so `score` order and distance order
-/// AGREE — an exact match scores best. Never hardcoded `0.0` (the pre-fix
-/// value that masked the missing-`ORDER BY` bug).
+/// DECREASING transform of the row's distance (col 1): nearest (distance 0 ⇒
+/// score 1) ranks highest, so `score` order and distance order AGREE — an
+/// exact match scores best.
 ///
-/// `vector_distance_cos` is NULL when a vector is zero-MAGNITUDE (cosine is
-/// undefined without a direction — a degenerate query or a stored all-zero
-/// embedding). Such rows carry NO similarity signal, so they sort LAST
-/// (`NULLS LAST` in the query) and score `0.0` (worst) — a value COMPUTED from
-/// the undefined distance, distinct from the pre-fix unconditional hardcode.
-fn embedding_row_to_hit(row: &Row, approximate: bool) -> Result<SearchHit, LibsqlError> {
+/// The distance is NULL when a vector is zero-MAGNITUDE (cosine is undefined
+/// without a direction — a degenerate query or a stored all-zero embedding).
+/// Such rows carry NO similarity signal, so they sort LAST (`NULLS LAST` in
+/// the query) and score `0.0` (worst). They are still returned: dropping them
+/// would return fewer than `k` from a scope that holds `k`.
+///
+/// Every hit states it is exact: the scan that produced it scored every open
+/// row in scope.
+fn embedding_row_to_hit(row: &Row<'_>) -> Result<SearchHit, SqliteError> {
     let node_id: String = row.get(0)?;
     let id = parse_node_id(&node_id)?;
     let distance: Option<f64> = row.get(1)?;
-    let facet = parse_facet(&row.get::<String>(2)?)?;
-    let (Some(kind), Some(name)) = (row.get::<Option<String>>(6)?, row.get::<Option<String>>(7)?)
-    else {
-        return Err(LibsqlError::CorruptRow(format!(
+    let facet = parse_facet(&row.get::<_, String>(2)?)?;
+    let (Some(kind), Some(name)) = (
+        row.get::<_, Option<String>>(6)?,
+        row.get::<_, Option<String>>(7)?,
+    ) else {
+        return Err(SqliteError::CorruptRow(format!(
             "open embedding for node {node_id:?} has no open node row"
         )));
     };
@@ -2253,7 +2022,7 @@ fn embedding_row_to_hit(row: &Row, approximate: bool) -> Result<SearchHit, Libsq
         score: distance.map_or(0.0, |d| (1.0 - d) as f32),
         veracity: crate::search::hit_veracity(veracity, &node_id)?,
         matched_facet: Some(facet),
-        approximate: Some(approximate),
+        approximate: Some(false),
         match_tier: hylla_model::MatchTier::Blended,
         explored: None,
     })
@@ -2265,6 +2034,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::VectorIndexDeclaration;
 
     /// The snapshot the generic vector tests stamp their embeddings at — a
     /// committed band (open at HEAD). WG6 stamps embeddings at snapshot bands;
@@ -2281,8 +2051,8 @@ mod tests {
 
     /// A schema-ready store CONFIGURED at `dim` before schema creation — the
     /// activation order every real caller uses (configure → ensure).
-    async fn store_with_dim(dim: usize) -> LibsqlStorage {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn store_with_dim(dim: usize) -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(NonZeroU32::new(dim as u32).expect("dim > 0"))
             .expect("configure_embedding_dim");
@@ -2290,17 +2060,17 @@ mod tests {
         storage
     }
 
-    async fn store() -> LibsqlStorage {
+    async fn store() -> SqliteStorage {
         store_with_dim(TEST_DIM).await
     }
 
     /// Seeds a minimal OPEN `nodes` row for `(scope, id)` so the AF8 existence
-    /// guard in [`LibsqlStorage::upsert_node_embedding`] is satisfied — an
+    /// guard in [`SqliteStorage::upsert_node_embedding`] is satisfied — an
     /// embedding may only be filed under a node the graph actually contains. Raw
-    /// INSERT (a real libsql row) of the smallest shape the guard reads (identity,
+    /// INSERT (a real stored row) of the smallest shape the guard reads (identity,
     /// the NOT NULL `kind`/`name`, an open window). Uses insert-or-ignore so
     /// re-seeding the same identity (re-embed tests) is a no-op.
-    async fn seed_node(storage: &LibsqlStorage, scope: &Scope, id: &NodeId) {
+    async fn seed_node(storage: &SqliteStorage, scope: &Scope, id: &NodeId) {
         let (sk, aid, br) = scope_columns(scope);
         storage
             .conn
@@ -2320,45 +2090,99 @@ mod tests {
             .expect("seed node row");
     }
 
-    /// The acceptance test this unit exists for: PROVE, live against the
-    /// real libsql-bundled fork, the exact literal tokens
-    /// `F32_BLOB`/`vector`/`libsql_vector_idx`/`vector_top_k` all work
-    /// together — written FIRST, standalone (no dependency on
-    /// `node_embeddings`'s real schema/columns).
-    #[tokio::test]
-    async fn vector_column_index_and_top_k_syntax_works_live() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
-        storage
-            .conn
-            .execute_batch("CREATE TABLE probe_vec (v F32_BLOB(3))")
-            .await
-            .expect("F32_BLOB(n) column type must be supported live");
-        storage
-            .conn
-            .execute("INSERT INTO probe_vec VALUES (vector('[1,2,3]'))", ())
-            .await
-            .expect("vector(...) literal insert");
-        storage
-            .conn
-            .execute_batch("CREATE INDEX probe_vec_idx ON probe_vec (libsql_vector_idx(v))")
-            .await
-            .expect("libsql_vector_idx(...) index expression must be supported live");
+    /// The `embedding` column of a width-8 table, spelled out rather than
+    /// rendered, so a test that builds a table by hand states the on-disk text
+    /// and does not follow the renderer wherever it goes.
+    const EMBEDDING_COLUMN_8: &str = "embedding BLOB NOT NULL \
+         CHECK (typeof(embedding) = 'blob' AND length(embedding) = 4 * 8)";
 
+    /// `[1, 0, 0, 0, 0, 0, 0, 0]` and `[0, 1, 0, 0, 0, 0, 0, 0]` as stored.
+    const AXIS_0_BLOB: &str = "X'0000803F00000000000000000000000000000000000000000000000000000000'";
+    const AXIS_1_BLOB: &str = "X'000000000000803F000000000000000000000000000000000000000000000000'";
+
+    /// The renderer writes exactly the column the hand-built tables state.
+    #[test]
+    fn the_embedding_column_is_a_blob_with_a_width_check() {
+        assert_eq!(
+            embedding_column_sql(NonZeroU32::new(8).expect("8")),
+            EMBEDDING_COLUMN_8
+        );
+        assert_eq!(embedding_bytes(&axis(0)), blob_literal_bytes(AXIS_0_BLOB));
+        assert_eq!(embedding_bytes(&axis(1)), blob_literal_bytes(AXIS_1_BLOB));
+    }
+
+    /// The bytes an `X'..'` literal denotes.
+    fn blob_literal_bytes(literal: &str) -> Vec<u8> {
+        let hex = literal
+            .strip_prefix("X'")
+            .and_then(|rest| rest.strip_suffix('\''))
+            .expect("an X'..' literal");
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex"))
+            .collect()
+    }
+
+    /// The table itself refuses a vector of any other width, and anything that
+    /// is not a BLOB, whichever handle or tool writes the row.
+    #[tokio::test]
+    async fn the_table_refuses_a_vector_of_another_width_or_type() {
+        let storage = store().await;
+        let insert = |embedding: &'static str| {
+            let storage = storage.clone();
+            async move {
+                storage
+                    .conn
+                    .execute(
+                        &format!(
+                            "INSERT INTO node_embeddings
+                                (scope_kind, artifact_id, branch, node_id, facet, embedding,
+                                 version_start)
+                             VALUES ('artifact', 'a', 'main', 'a@main/n', 'content',
+                                     {embedding}, 1)"
+                        ),
+                        (),
+                    )
+                    .await
+            }
+        };
+        for (what, embedding) in [
+            ("one component short", "zeroblob(28)"),
+            ("one component long", "zeroblob(36)"),
+            ("one byte long", "zeroblob(33)"),
+            ("empty", "zeroblob(0)"),
+            // 32 characters: `length` alone would pass it.
+            (
+                "text of the right length",
+                "'0123456789abcdef0123456789abcdef'",
+            ),
+        ] {
+            let error = insert(embedding)
+                .await
+                .expect_err("the width CHECK refuses the row");
+            let SqliteError::Backend(cause) = &error else {
+                panic!("{what}: not a backend refusal: {error:?}");
+            };
+            // SQLITE_CONSTRAINT_CHECK = SQLITE_CONSTRAINT (19) | (1 << 8).
+            assert_eq!(
+                cause.code().map(|code| (code.primary, code.extended)),
+                Some((19, 275)),
+                "{what}: {error:?}"
+            );
+        }
         let mut rows = storage
             .conn
-            .query(
-                "SELECT rowid FROM vector_top_k('probe_vec_idx', vector('[1,2,3]'), 1)",
-                (),
-            )
+            .query("SELECT count(node_id) FROM node_embeddings", ())
             .await
-            .expect("vector_top_k(...) table-valued query");
-        let row = rows
-            .next()
+            .expect("count");
+        let stored: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
+        assert_eq!(stored, 0, "a refused row was stored");
+
+        // The control: the same statement with a vector of the configured
+        // width is accepted, so the refusals above are the CHECK's.
+        insert("zeroblob(32)")
             .await
-            .expect("row fetch")
-            .expect("vector_top_k must return the single indexed row");
-        let rowid: i64 = row.get(0).expect("rowid column");
-        assert_eq!(rowid, 1);
+            .expect("a width-8 vector is accepted");
     }
 
     #[tokio::test]
@@ -2416,12 +2240,9 @@ mod tests {
         assert_eq!(hits[0].id, id);
     }
 
-    /// Locks the candidate-pool COUNT against the EMPTY expression index.
-    /// `ANALYZE` + `PRAGMA optimize` populate `sqlite_stat1`, which is exactly
-    /// what can push the planner onto `node_embeddings_vec_idx` (empty b-tree)
-    /// as a covering index for a bare `COUNT(*)` → `total == 0` → silent
-    /// `Ok(vec![])` from every vector search. Real embedded libsql, real
-    /// `configure_embedding_dim`, populated table: hits MUST still come back.
+    /// `ANALYZE` + `PRAGMA optimize` populate `sqlite_stat1`, which changes the
+    /// plans the planner picks. Whatever it picks, a populated table still
+    /// answers: hits MUST come back.
     #[tokio::test]
     async fn top_k_survives_analyze_populating_planner_stats() {
         let storage = store().await;
@@ -2445,11 +2266,7 @@ mod tests {
 
         let k = NonZeroU32::new(1).unwrap();
         let hits = storage.top_k(&query, k, Some(&scope)).await.expect("top_k");
-        assert_eq!(
-            hits.len(),
-            1,
-            "post-ANALYZE top_k returned nothing: the candidate-pool COUNT hit the empty vector expression index"
-        );
+        assert_eq!(hits.len(), 1, "post-ANALYZE top_k returned nothing");
         assert_eq!(hits[0].id, id);
     }
 
@@ -2589,15 +2406,13 @@ mod tests {
         );
     }
 
-    /// Reproduces the exact silent-undercount bug this unit's fix round
-    /// exists to close: a scope with fewer true candidates than `k`, sharing
-    /// the table with a much larger, CLOSER-to-the-query decoy scope. A
-    /// naive "ask `vector_top_k` for `k` globally, then WHERE-filter by
-    /// scope" implementation truncates the ANN candidate pool to the decoy
-    /// scope's rows before the scope filter ever runs, silently returning
-    /// far fewer than the true in-scope nearest-k with no error/flag. This
-    /// asserts the fixed implementation recalls every true in-scope
-    /// candidate regardless of how many closer out-of-scope rows exist.
+    /// A scope with fewer true candidates than `k`, sharing the table with a
+    /// much larger, CLOSER-to-the-query decoy scope. A search that took the
+    /// nearest `k` of the whole table and filtered by scope afterwards would
+    /// spend its `k` on the decoys and return far fewer than the true
+    /// in-scope nearest-k with no error or flag. The scope filter must run
+    /// before the limit: every true in-scope candidate is recalled however
+    /// many closer out-of-scope rows exist.
     #[tokio::test]
     async fn top_k_recalls_every_true_in_scope_candidate_despite_closer_decoys() {
         let storage = store().await;
@@ -2664,13 +2479,12 @@ mod tests {
         );
     }
 
-    /// The default search is exact: more open rows than the ANN index's default
-    /// `search_l` (200), and `k` beyond it, must return the true top-`k`.
-    /// Row `rank` sits at angle `rank * STEP` from the query, so cosine distance
-    /// rises strictly with `rank` and the brute-force answer is known by
-    /// construction; rows go in permuted so rowid order is not the answer.
+    /// The search is exact at a `k` in the hundreds: it returns the true
+    /// top-`k`. Row `rank` sits at angle `rank * STEP` from the query, so cosine
+    /// distance rises strictly with `rank` and the brute-force answer is known
+    /// by construction; rows go in permuted so rowid order is not the answer.
     #[tokio::test]
-    async fn exact_vector_search_returns_true_top_k_beyond_search_l() {
+    async fn exact_vector_search_returns_the_true_top_k() {
         let storage = store().await;
         let (query, brute_force) = seed_ranked_arc(&storage).await;
 
@@ -2683,32 +2497,89 @@ mod tests {
         assert_eq!(got, brute_force, "exact search must equal brute force");
     }
 
-    /// Why the index path is not the default: on the same fixture it returns
-    /// fewer than `k`, with no error — and every hit says it is approximate.
-    #[tokio::test]
-    async fn approximate_top_k_under_returns_past_search_l() {
-        let storage = approximate_store(200).await;
-        let (query, _) = seed_ranked_arc(&storage).await;
-
-        let hits = storage
-            .top_k_in(
-                &query,
-                NonZeroU32::new(ARC_K as u32).expect("k > 0"),
-                None,
-                approximate(ARC_ROWS),
+    /// How many open rows `node_embeddings` holds, counted on a named column.
+    async fn open_vector_rows(storage: &SqliteStorage) -> usize {
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT count(node_id) FROM node_embeddings WHERE version_end IS NULL",
+                (),
             )
             .await
-            .expect("approximate top_k");
+            .expect("count open vectors");
+        let count: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
+        usize::try_from(count).expect("a count is not negative")
+    }
+
+    /// A `k` above the row count returns EVERY row, in brute-force order: the
+    /// search has no cap of its own below what the corpus holds.
+    #[tokio::test]
+    async fn a_k_above_the_row_count_returns_every_row() {
+        let storage = store().await;
+        let (query, brute_force) = seed_ranked_arc(&storage).await;
+        assert_eq!(open_vector_rows(&storage).await, ARC_ROWS);
+
+        let hits = storage
+            .top_k(
+                &query,
+                NonZeroU32::new(10 * ARC_ROWS as u32).expect("k > 0"),
+                None,
+            )
+            .await
+            .expect("top_k");
+        assert_eq!(hits.len(), ARC_ROWS, "every stored vector is returned");
+        let got: Vec<NodeId> = hits.iter().map(|h| h.id.clone()).collect();
+        assert_eq!(got[..ARC_K], brute_force[..], "nearest first");
+        let distinct: BTreeSet<&NodeId> = got.iter().collect();
+        assert_eq!(distinct.len(), ARC_ROWS, "no row is returned twice");
         assert!(
-            hits.len() < ARC_K,
-            "index search is expected to stop near search_l; got {}",
-            hits.len()
+            hits.windows(2).all(|pair| pair[0].score >= pair[1].score),
+            "scores must not rise down the list"
         );
-        assert!(!hits.is_empty(), "precondition: the index answered");
-        assert!(
-            hits.iter().all(|h| h.approximate == Some(true)),
-            "an approximate hit claimed to be exact: {hits:?}"
-        );
+    }
+
+    /// A vector with no direction has no distance. It still counts toward
+    /// `k`: it is returned last with the worst score, never dropped, and a
+    /// node holding two facets is returned once.
+    #[tokio::test]
+    async fn a_zero_magnitude_vector_is_returned_last_and_never_dropped() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/vector-zero", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = |segment: &str| NodeIdBuilder::new(&artifact).segment(segment).build();
+        let (near, far, zero) = (id("near"), id("far"), id("zero"));
+        for node in [&near, &far, &zero] {
+            seed_node(&storage, &scope, node).await;
+        }
+        let embed = |node: &NodeId, facet, vector: Vec<f32>| {
+            let (storage, scope, node) = (storage.clone(), scope.clone(), node.clone());
+            async move {
+                storage
+                    .upsert_node_embedding_facet(&scope, &node, facet, s1(), &vector)
+                    .await
+                    .expect("upsert");
+            }
+        };
+        embed(&near, EmbeddingFacet::Content, axis(0)).await;
+        embed(&near, EmbeddingFacet::Summary, axis(1)).await;
+        embed(&far, EmbeddingFacet::Content, axis(1)).await;
+        embed(&zero, EmbeddingFacet::Content, vec![0.0; TEST_DIM]).await;
+        assert_eq!(open_vector_rows(&storage).await, 4);
+
+        let hits = storage
+            .top_k(&axis(0), NonZeroU32::new(64).expect("k"), Some(&scope))
+            .await
+            .expect("top_k");
+        let got: Vec<(NodeId, f32)> = hits.iter().map(|h| (h.id.clone(), h.score)).collect();
+        assert_eq!(got, vec![(near, 1.0), (far, 0.0), (zero.clone(), 0.0)]);
+
+        // A limit that cuts the list cuts the directionless vector first.
+        let hits = storage
+            .top_k(&axis(0), NonZeroU32::new(2).expect("k"), Some(&scope))
+            .await
+            .expect("top_k");
+        assert!(hits.iter().all(|h| h.id != zero), "{hits:?}");
+        assert_eq!(hits.len(), 2);
     }
 
     /// No mode argument selects the exact scan, and its hits say exact.
@@ -2732,43 +2603,31 @@ mod tests {
         );
     }
 
-    /// Every `sqlite_master` object the ANN index owns: the index row itself
-    /// and the DiskANN shadow table plus its helper index.
-    async fn ann_objects(storage: &LibsqlStorage) -> Vec<String> {
-        let mut rows = storage
+    /// Everything a refused request could have changed: the rows this
+    /// connection has written since it opened, the whole schema, and the open
+    /// vector rows.
+    async fn store_state(storage: &SqliteStorage) -> (u64, Vec<String>, usize) {
+        let (changes, schema) = storage
             .conn
-            .query(
-                "SELECT name FROM sqlite_master
-                 WHERE name LIKE 'node_embeddings_vec_idx%' ORDER BY name",
-                (),
-            )
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT type || ' ' || name || ' ' || coalesce(sql, '')
+                       FROM sqlite_master ORDER BY type, name",
+                )?;
+                let schema = stmt
+                    .query_map((), |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok((conn.total_changes(), schema))
+            })
             .await
-            .expect("read sqlite_master");
-        let mut out = Vec::new();
-        while let Some(row) = rows.next().await.expect("next row") {
-            out.push(row.get::<String>(0).expect("name"));
-        }
-        out
+            .expect("read store state");
+        (changes, schema, open_vector_rows(storage).await)
     }
 
-    /// An exact-mode store pays for no ANN index: no index row, no shadow.
-    #[tokio::test]
-    async fn exact_declaration_builds_no_ann_index() {
-        let storage = store().await;
-        let (query, brute_force) = seed_ranked_arc(&storage).await;
-        assert_eq!(ann_objects(&storage).await, Vec::<String>::new());
-        let hits = storage
-            .top_k(&query, NonZeroU32::new(ARC_K as u32).expect("k > 0"), None)
-            .await
-            .expect("exact top_k needs no index");
-        let got: Vec<NodeId> = hits.into_iter().map(|h| h.id).collect();
-        assert_eq!(got, brute_force);
-    }
-
-    fn ann_params(search_l: u32) -> AnnIndexParams {
+    fn ann_params() -> hylla_model::AnnIndexParams {
         let n = |v: u32| NonZeroU32::new(v).expect("> 0");
-        AnnIndexParams::new(
-            n(search_l),
+        hylla_model::AnnIndexParams::new(
+            n(200),
             n(70),
             n(24),
             1.2,
@@ -2777,185 +2636,103 @@ mod tests {
         .expect("valid index parameters")
     }
 
-    /// A schema-ready store at [`TEST_DIM`] declaring the ANN index.
-    async fn approximate_store(search_l: u32) -> LibsqlStorage {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
-        storage
-            .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).expect("dim > 0"))
-            .expect("configure_embedding_dim");
-        storage
-            .configure_vector_index(VectorIndexDeclaration::Approximate(ann_params(search_l)))
-            .expect("declare index");
-        storage.ensure_schema().await.expect("ensure_schema");
-        storage
-    }
-
-    async fn stored_index(storage: &LibsqlStorage) -> Option<String> {
-        stored_ann_index_sql(&storage.conn)
-            .await
-            .expect("read index ddl")
-    }
-
-    /// The declared parameters are the ones the index is built with, read
-    /// back from `sqlite_master` rather than from the renderer.
+    /// An approximate QUERY is refused by type before anything is read or
+    /// written, never answered by the exact scan standing in for it.
     #[tokio::test]
-    async fn approximate_index_ddl_carries_the_declared_parameters() {
-        let storage = approximate_store(37).await;
-        let ddl = stored_index(&storage).await.expect("index built");
-        assert_eq!(ddl, ann_index_sql(&ann_params(37)));
-        for param in [
-            "'metric=cosine'",
-            "'search_l=37'",
-            "'insert_l=70'",
-            "'max_neighbors=24'",
-            "'alpha=1.2'",
-            "'compress_neighbors=float32'",
-        ] {
-            assert!(ddl.contains(param), "{param} missing from {ddl}");
-        }
-        assert_eq!(
-            ann_objects(&storage).await,
-            vec![
-                "node_embeddings_vec_idx".to_string(),
-                "node_embeddings_vec_idx_shadow".to_string(),
-                "node_embeddings_vec_idx_shadow_idx".to_string(),
-            ]
-        );
-    }
-
-    /// The declared `search_l` reaches the search: on one fixture and one
-    /// candidate budget, a small list stops well short of `k` and a list
-    /// wider than the corpus returns the brute-force answer.
-    #[tokio::test]
-    async fn declared_search_l_changes_approximate_results() {
-        let k = NonZeroU32::new(ARC_K as u32).expect("k > 0");
-        let narrow = approximate_store(8).await;
-        let (query, brute_force) = seed_ranked_arc(&narrow).await;
-        let narrow_hits = narrow
-            .top_k_in(&query, k, None, approximate(ARC_ROWS))
-            .await
-            .expect("narrow search");
-
-        let wide = approximate_store(2 * ARC_ROWS as u32).await;
-        seed_ranked_arc(&wide).await;
-        let wide_hits = wide
-            .top_k_in(&query, k, None, approximate(ARC_ROWS))
-            .await
-            .expect("wide search");
-
-        // The walk's output stops near, not exactly at, `search_l`.
-        assert!(
-            narrow_hits.len() < ARC_K / 4,
-            "search_l=8 must stop far short of k={ARC_K}; got {}",
-            narrow_hits.len()
-        );
-        let wide_ids: Vec<NodeId> = wide_hits.into_iter().map(|h| h.id).collect();
-        assert_eq!(
-            wide_ids, brute_force,
-            "a list wider than the corpus is exact"
-        );
-    }
-
-    /// An approximate query against a corpus with no index is refused by
-    /// type, never answered by an exact scan or an opaque driver error.
-    #[tokio::test]
-    async fn approximate_search_without_an_index_fails_loud() {
+    async fn an_approximate_search_is_refused_by_type_and_changes_nothing() {
         let storage = store().await;
-        let (query, _) = seed_ranked_arc(&storage).await;
+        let (query, brute_force) = seed_ranked_arc(&storage).await;
+        let k = NonZeroU32::new(5).expect("k > 0");
+        let before = store_state(&storage).await;
+
         let err = storage
-            .top_k_in(
-                &query,
-                NonZeroU32::new(5).expect("k > 0"),
-                None,
-                approximate(ARC_ROWS),
-            )
+            .top_k_in(&query, k, None, approximate(ARC_ROWS))
             .await
-            .expect_err("no index, no approximate answer");
+            .expect_err("approximate search has no answer here");
         let StorageError::Backend(cause) = err else {
             panic!("expected a backend-wrapped cause, got {err:?}");
         };
         assert!(
             matches!(
-                cause.downcast_ref::<LibsqlError>(),
-                Some(LibsqlError::VectorIndexAbsent)
+                cause.downcast_ref::<SqliteError>(),
+                Some(SqliteError::ApproximateSearchUnavailable)
             ),
             "got {cause:?}"
         );
+        assert_eq!(store_state(&storage).await, before, "a refusal wrote");
+
+        // The control: the same query in the exact mode answers on the same
+        // store, so the refusal is the mode's and not a broken store's.
+        let exact = storage
+            .top_k_in(&query, k, None, VectorSearchMode::Exact)
+            .await
+            .expect("exact search answers");
+        let got: Vec<NodeId> = exact.into_iter().map(|h| h.id).collect();
+        assert_eq!(got[..], brute_force[..5]);
     }
 
+    /// An approximate DECLARATION is refused by type before the connection is
+    /// touched, on a fresh store and on one that already holds vectors; the
+    /// store then still opens and searches exact.
     #[tokio::test]
-    async fn a_second_different_index_declaration_is_refused() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
-        storage
-            .configure_vector_index(VectorIndexDeclaration::Exact)
-            .expect("first");
-        storage
-            .configure_vector_index(VectorIndexDeclaration::Exact)
-            .expect("same again is idempotent");
-        let err = storage
-            .configure_vector_index(VectorIndexDeclaration::Approximate(ann_params(10)))
-            .expect_err("different");
-        assert!(matches!(err, LibsqlError::VectorIndexReconfigured { .. }));
-    }
-
-    /// One on-disk corpus reopened under each declaration in turn: exact drops
-    /// the index, approximate builds it over the stored vectors, changed
-    /// parameters rebuild it, and an undeclared handle leaves it untouched.
-    #[tokio::test]
-    async fn reopening_under_another_declaration_converges_the_index() {
+    async fn an_approximate_declaration_is_refused_by_type_and_changes_nothing() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("corpus.db");
-        let open = |declared: Option<VectorIndexDeclaration>| {
+        let open = || {
             let path = path.clone();
             async move {
-                let storage = LibsqlStorage::open_local(&path).await.expect("open");
+                let storage = SqliteStorage::open_local(&path).await.expect("open");
                 storage
                     .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).expect("> 0"))
                     .expect("dim");
-                if let Some(declared) = declared {
-                    storage.configure_vector_index(declared).expect("declare");
-                }
-                storage.ensure_schema().await.expect("ensure_schema");
                 storage
             }
         };
-        let k = NonZeroU32::new(10).expect("k > 0");
 
-        let exact = open(Some(VectorIndexDeclaration::Exact)).await;
-        let (query, brute_force) = seed_ranked_arc(&exact).await;
-        assert_eq!(stored_index(&exact).await, None);
-        drop(exact);
-
-        let wide = VectorIndexDeclaration::Approximate(ann_params(2 * ARC_ROWS as u32));
-        let built = open(Some(wide)).await;
-        assert_eq!(
-            stored_index(&built).await,
-            Some(ann_index_sql(&ann_params(2 * ARC_ROWS as u32)))
+        let fresh = open().await;
+        let err = fresh
+            .configure_vector_index(VectorIndexDeclaration::Approximate(ann_params()))
+            .expect_err("an approximate index cannot be declared");
+        assert!(
+            matches!(err, SqliteError::ApproximateSearchUnavailable),
+            "{err:?}"
         );
-        let hits = built
-            .top_k_in(&query, k, None, approximate(ARC_ROWS))
+        let mut rows = fresh
+            .conn
+            .query("SELECT count(name) FROM sqlite_master", ())
             .await
-            .expect("index built over the vectors already stored");
-        let ids: Vec<NodeId> = hits.into_iter().map(|h| h.id).collect();
-        assert_eq!(ids, brute_force[..10].to_vec());
-        drop(built);
+            .expect("schema");
+        let objects: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
+        assert_eq!(objects, 0, "a refused declaration created schema");
 
-        let rebuilt = open(Some(VectorIndexDeclaration::Approximate(ann_params(50)))).await;
-        assert_eq!(
-            stored_index(&rebuilt).await,
-            Some(ann_index_sql(&ann_params(50)))
+        fresh
+            .configure_vector_index(VectorIndexDeclaration::Exact)
+            .expect("the exact declaration is accepted");
+        fresh.ensure_schema().await.expect("ensure_schema");
+        let (query, brute_force) = seed_ranked_arc(&fresh).await;
+        let before = store_state(&fresh).await;
+        drop(fresh);
+
+        let reopened = open().await;
+        let err = reopened
+            .configure_vector_index(VectorIndexDeclaration::Approximate(ann_params()))
+            .expect_err("nor on a corpus that holds vectors");
+        assert!(
+            matches!(err, SqliteError::ApproximateSearchUnavailable),
+            "{err:?}"
         );
-        drop(rebuilt);
-
-        let undeclared = open(None).await;
         assert_eq!(
-            stored_index(&undeclared).await,
-            Some(ann_index_sql(&ann_params(50)))
+            store_state(&reopened).await,
+            (0, before.1, before.2),
+            "a refused declaration wrote rows or moved the schema"
         );
-        drop(undeclared);
-
-        let back_to_exact = open(Some(VectorIndexDeclaration::Exact)).await;
-        assert_eq!(ann_objects(&back_to_exact).await, Vec::<String>::new());
+        reopened.ensure_schema().await.expect("ensure_schema");
+        let hits = reopened
+            .top_k(&query, NonZeroU32::new(10).expect("k"), None)
+            .await
+            .expect("exact search");
+        let got: Vec<NodeId> = hits.into_iter().map(|h| h.id).collect();
+        assert_eq!(got[..], brute_force[..10]);
     }
 
     fn approximate(candidates: usize) -> VectorSearchMode {
@@ -2971,7 +2748,7 @@ mod tests {
     /// Seeds `ARC_ROWS` open vectors whose cosine distance from the returned
     /// query rises strictly with rank; returns the query and the brute-force
     /// top-`ARC_K` ids.
-    async fn seed_ranked_arc(storage: &LibsqlStorage) -> ([f32; TEST_DIM], Vec<NodeId>) {
+    async fn seed_ranked_arc(storage: &SqliteStorage) -> ([f32; TEST_DIM], Vec<NodeId>) {
         const ROWS: usize = ARC_ROWS;
         const K: usize = ARC_K;
         const STEP: f64 = std::f64::consts::PI / 1000.0;
@@ -3024,7 +2801,7 @@ mod tests {
 
     /// Acceptance (b): the width is a PARAMETER — a store configured at an
     /// arbitrary dim (`3` here, and `1536` = a real OpenAI embedding width in
-    /// the sibling test) creates the `F32_BLOB(dim)` index and round-trips a
+    /// the sibling test) creates the table at that width and round-trips a
     /// `top_k` recall against a real upserted embedding of that same width.
     /// Proves nothing hardcodes `8`.
     async fn round_trip_at_dim(dim: usize) {
@@ -3078,7 +2855,7 @@ mod tests {
     async fn unconfigured_store_is_vector_less() {
         use hylla_storage::Storage;
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         Storage::ensure_schema(&storage)
             .await
             .expect("ensure_schema succeeds on a vector-less store");
@@ -3107,7 +2884,7 @@ mod tests {
     /// returns `None` — but the inherent methods still guard.)
     #[tokio::test]
     async fn top_k_on_unconfigured_store_fails_loud() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         let k = NonZeroU32::new(1).unwrap();
         let err = storage.top_k(&[0.0_f32; 4], k, None).await.unwrap_err();
         assert!(matches!(err, StorageError::Backend(_)));
@@ -3119,7 +2896,7 @@ mod tests {
     /// SPEC §6.3.2.5).
     #[tokio::test]
     async fn preexisting_table_of_wrong_width_fails_loud_on_ensure() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         // A real `node_embeddings` table built at width 8 (as a prior open at a
         // different configured width would have left it).
         storage
@@ -3135,7 +2912,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                LibsqlError::VectorDimMismatch {
+                SqliteError::VectorDimMismatch {
                     existing: 8,
                     configured: 3
                 }
@@ -3144,11 +2921,11 @@ mod tests {
         );
     }
 
-    /// Reconfiguring to a DIFFERENT width is a loud reject (the `F32_BLOB`
-    /// width is fixed once set); the SAME width is idempotent `Ok`.
+    /// Reconfiguring to a DIFFERENT width is a loud reject (the width is
+    /// fixed once set); the SAME width is idempotent `Ok`.
     #[tokio::test]
     async fn reconfigure_to_a_different_width_fails_loud() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(NonZeroU32::new(8).unwrap())
             .expect("first configure");
@@ -3162,99 +2939,141 @@ mod tests {
             .unwrap_err();
         assert!(matches!(
             err,
-            LibsqlError::VectorDimReconfigured {
+            SqliteError::VectorDimReconfigured {
                 existing: 8,
                 requested: 16
             }
         ));
     }
 
-    /// `parse_embedding_dim` extracts `n` from a real `F32_BLOB(n)` DDL and
-    /// returns `None` when no width is present.
+    /// `parse_embedding_dim` reads the width out of the rendered column, at
+    /// any width, and out of the whole rendered table.
     #[test]
     fn parse_embedding_dim_reads_the_width() {
         assert_eq!(
-            parse_embedding_dim("CREATE TABLE t (embedding F32_BLOB(1536) NOT NULL)"),
-            Some(1536)
+            parse_embedding_dim(&format!("CREATE TABLE t ({EMBEDDING_COLUMN_8})")),
+            Some(8)
         );
+        for dim in [1_u32, 3, 1536, 4096] {
+            let dim = NonZeroU32::new(dim).expect("dim");
+            assert_eq!(
+                parse_embedding_dim(&vector_schema_sql(dim)),
+                Some(dim.get() as usize)
+            );
+        }
         assert_eq!(parse_embedding_dim("CREATE TABLE t (x INTEGER)"), None);
     }
 
-    /// SQL type names are case-insensitive: a LOWERCASE on-disk DDL
-    /// (`f32_blob(16)` / `float32(16)`, as an externally-created or migrated
-    /// table would carry) MUST still parse its width — otherwise acceptance (d)'s
-    /// mixed-width guard silently bypasses (a `None` parse means the
-    /// [`LibsqlError::VectorDimMismatch`] check never fires and a wrong-width
-    /// index is silently reused).
+    /// SQL keywords are case-insensitive and whitespace between tokens is
+    /// free: a table written in another case or layout MUST still give its
+    /// width, or the mixed-width check would refuse a well-formed table.
     #[test]
-    fn parse_embedding_dim_is_case_insensitive() {
-        assert_eq!(
-            parse_embedding_dim("create table t (embedding f32_blob(16) not null)"),
-            Some(16),
-            "lowercase f32_blob(n) must be dimension-checkable"
-        );
-        assert_eq!(
-            parse_embedding_dim("CREATE TABLE t (embedding float32(768) NOT NULL)"),
-            Some(768),
-            "lowercase float32(n) alias must parse too"
-        );
-    }
-
-    /// S3 regression: the parse targets the `embedding` COLUMN, not the first
-    /// `F32_BLOB(` token anywhere. A drifted table with an AUXILIARY width-8
-    /// vector column BEFORE a width-16 `embedding` must report `16` — the width
-    /// the ANN index is physically built on — never the aux `8` (which would
-    /// let a store configured at 8 silently pass over the wider real index).
-    #[test]
-    fn parse_embedding_dim_targets_the_embedding_column_not_the_first_vector_type() {
+    fn parse_embedding_dim_ignores_case_and_layout() {
         assert_eq!(
             parse_embedding_dim(
-                "CREATE TABLE node_embeddings (aux F32_BLOB(8), embedding F32_BLOB(16) NOT NULL)"
+                "create table t (embedding blob not null \
+                 check (typeof(embedding) = 'blob' and length(embedding) = 4 * 16))"
             ),
-            Some(16),
-            "must read the embedding column's 16, not the aux column's 8"
+            Some(16)
+        );
+        assert_eq!(
+            parse_embedding_dim(
+                "CREATE TABLE t (\n\tembedding  BLOB\n\tNOT NULL\n\tCHECK(typeof(embedding)='blob' \
+                 AND length(embedding)=4*768)\n)"
+            ),
+            Some(768)
         );
     }
 
-    /// S3 regression: the `_EMBEDDINGS` substring of the TABLE name
-    /// `node_embeddings` is not the column — the identifier-boundary match skips
-    /// it and reads the real `embedding` column width.
+    /// The parse targets the `embedding` COLUMN, not the first width CHECK
+    /// anywhere. A drifted table with an AUXILIARY width-8 vector column
+    /// BEFORE a width-16 `embedding` must report `16`, never the aux `8`
+    /// (which would let a store configured at 8 pass over width-16 vectors).
+    #[test]
+    fn parse_embedding_dim_targets_the_embedding_column_not_the_first_width_check() {
+        for aux in ["aux", "aux_embedding", "embedding_aux"] {
+            let ddl = format!(
+                "CREATE TABLE node_embeddings (
+                     {aux} BLOB NOT NULL CHECK (typeof({aux}) = 'blob' AND length({aux}) = 4 * 8),
+                     embedding BLOB NOT NULL
+                         CHECK (typeof(embedding) = 'blob' AND length(embedding) = 4 * 16))"
+            );
+            assert_eq!(parse_embedding_dim(&ddl), Some(16), "{aux}");
+        }
+        // A column that merely ends in `embedding`, checked against the real
+        // column's name, is still not the `embedding` column.
+        assert_eq!(
+            parse_embedding_dim(
+                "CREATE TABLE node_embeddings (aux_embedding BLOB NOT NULL \
+                 CHECK (typeof(embedding) = 'blob' AND length(embedding) = 4 * 8))"
+            ),
+            None
+        );
+    }
+
+    /// The `_EMBEDDINGS` substring of the TABLE name `node_embeddings` is not
+    /// the column.
     #[test]
     fn parse_embedding_dim_ignores_the_table_name_substring() {
         assert_eq!(
-            parse_embedding_dim(
-                "CREATE TABLE node_embeddings (id TEXT, embedding F32_BLOB(32) NOT NULL)"
-            ),
+            parse_embedding_dim(&format!(
+                "CREATE TABLE node_embeddings (id TEXT, {})",
+                embedding_column_sql(NonZeroU32::new(32).expect("32"))
+            )),
             Some(32)
         );
     }
 
-    /// S3 regression: an `embedding` column that IS present but whose type is
-    /// not a recognized/parseable vector width returns `None` — so the caller
-    /// fails loud (present-but-unparseable), never silently treats it as absent.
+    /// An `embedding` column that IS present but does not carry this adapter's
+    /// type and width CHECK returns `None` — so the caller fails loud
+    /// (present-but-unparseable), never silently treats it as absent or reads
+    /// a width nothing enforces.
     #[test]
-    fn parse_embedding_dim_none_when_embedding_column_type_unparseable() {
-        assert_eq!(
-            parse_embedding_dim("CREATE TABLE node_embeddings (embedding F32_BLOB(nope) NOT NULL)"),
-            None,
-            "recognized vector type but non-numeric width = unparseable"
-        );
-        assert_eq!(
-            parse_embedding_dim("CREATE TABLE node_embeddings (embedding BLOB NOT NULL)"),
-            None,
-            "embedding column present but non-vector type = unparseable"
-        );
+    fn parse_embedding_dim_none_when_the_embedding_column_enforces_no_width() {
+        for (why, column) in [
+            ("no CHECK at all", "embedding BLOB NOT NULL"),
+            (
+                "a width that is not a number",
+                "embedding BLOB NOT NULL \
+                 CHECK (typeof(embedding) = 'blob' AND length(embedding) = 4 * nope)",
+            ),
+            (
+                "no width at all",
+                "embedding BLOB NOT NULL \
+                 CHECK (typeof(embedding) = 'blob' AND length(embedding) = 4 * )",
+            ),
+            (
+                "a width with more arithmetic after it",
+                "embedding BLOB NOT NULL \
+                 CHECK (typeof(embedding) = 'blob' AND length(embedding) = 4 * 8 + 4)",
+            ),
+            (
+                "a length CHECK with no type CHECK",
+                "embedding BLOB NOT NULL CHECK (length(embedding) = 4 * 8)",
+            ),
+            (
+                "a typed vector column another engine defines",
+                "embedding SOME_VECTOR(8) NOT NULL",
+            ),
+            (
+                "a nullable column",
+                "embedding BLOB CHECK (typeof(embedding) = 'blob' AND length(embedding) = 4 * 8)",
+            ),
+        ] {
+            assert_eq!(
+                parse_embedding_dim(&format!("CREATE TABLE node_embeddings ({column})")),
+                None,
+                "{why}"
+            );
+        }
     }
 
     /// Acceptance (d) end-to-end with a LOWERCASE seed DDL: a pre-existing
-    /// `node_embeddings` built via lowercase `f32_blob(8)` and a store configured
-    /// at a DIFFERENT width still fails LOUD on ensure — proving the
-    /// case-insensitive parse actually closes the silent-bypass (before the fix
-    /// the lowercase width parsed `None`, the guard no-oped, and the width-3
-    /// store silently `IF NOT EXISTS`-reused the width-8 index).
+    /// `node_embeddings` written in lowercase at width 8 and a store configured
+    /// at a DIFFERENT width still fails LOUD on ensure, naming both widths.
     #[tokio::test]
     async fn lowercase_preexisting_table_of_wrong_width_fails_loud_on_ensure() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .conn
             .execute_batch(
@@ -3263,7 +3082,8 @@ mod tests {
                      artifact_id TEXT NOT NULL,
                      branch TEXT NOT NULL,
                      node_id TEXT NOT NULL,
-                     embedding f32_blob(8) NOT NULL,
+                     embedding blob not null
+                         check (typeof(embedding) = 'blob' and length(embedding) = 4 * 8),
                      PRIMARY KEY (scope_kind, artifact_id, branch, node_id)
                  );",
             )
@@ -3276,7 +3096,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                LibsqlError::VectorDimMismatch {
+                SqliteError::VectorDimMismatch {
                     existing: 8,
                     configured: 3
                 }
@@ -3289,13 +3109,13 @@ mod tests {
     /// being vector-less at that moment, created NO `node_embeddings` table)
     /// leaves [`Storage::vector`] truthfully advertising `Some` while the DDL is
     /// absent. A vector op must then fail LOUD with the TYPED, downcastable
-    /// [`LibsqlError::VectorSchemaMissing`] — never libsql's opaque "no such
-    /// table" wrapped in an untyped `Backend`.
+    /// [`SqliteError::VectorSchemaMissing`] — never the engine's opaque "no
+    /// such table" wrapped in an untyped `Backend`.
     #[tokio::test]
     async fn configure_after_ensure_top_k_fails_typed_vector_schema_missing() {
         use hylla_storage::Storage;
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         // ensure_schema FIRST, while vector-less → no node_embeddings table.
         Storage::ensure_schema(&storage)
             .await
@@ -3315,24 +3135,24 @@ mod tests {
             .await
             .unwrap_err();
         let src = std::error::Error::source(&err).expect("Backend wraps a typed source");
-        let libsql_err = src
-            .downcast_ref::<LibsqlError>()
-            .expect("Backend source downcasts to LibsqlError");
+        let cause = src
+            .downcast_ref::<SqliteError>()
+            .expect("Backend source downcasts to SqliteError");
         assert!(
-            matches!(libsql_err, LibsqlError::VectorSchemaMissing),
-            "configure-after-ensure top_k must fail typed VectorSchemaMissing, got {libsql_err:?}"
+            matches!(cause, SqliteError::VectorSchemaMissing),
+            "configure-after-ensure top_k must fail typed VectorSchemaMissing, got {cause:?}"
         );
     }
 
     /// Item-3 footgun lock, write leg: `upsert_node_embedding` on a
     /// configure-after-ensure store fails with the TYPED
-    /// [`LibsqlError::VectorSchemaMissing`] (it returns `LibsqlError` directly,
+    /// [`SqliteError::VectorSchemaMissing`] (it returns `SqliteError` directly,
     /// so the variant is observed without a downcast).
     #[tokio::test]
     async fn configure_after_ensure_upsert_fails_typed_vector_schema_missing() {
         use hylla_storage::Storage;
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         Storage::ensure_schema(&storage)
             .await
             .expect("ensure_schema (vector-less)");
@@ -3348,14 +3168,14 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            matches!(err, LibsqlError::VectorSchemaMissing),
+            matches!(err, SqliteError::VectorSchemaMissing),
             "configure-after-ensure upsert must fail typed VectorSchemaMissing, got {err:?}"
         );
     }
 
     /// Item-4 downcast lock: `top_k`'s dimension-mismatch reject maps to an
     /// opaque [`StorageError::Backend`], but its TYPED cause must survive —
-    /// downcast the `Backend` source to [`LibsqlError::EmbeddingDimensionMismatch`]
+    /// downcast the `Backend` source to [`SqliteError::EmbeddingDimensionMismatch`]
     /// and assert `expected` equals the CONFIGURED width (never a fabricated or
     /// truncated value) and `actual` is what the caller supplied. Locks the port
     /// boundary so a scoped-recall regression that swaps the widths surfaces.
@@ -3368,23 +3188,23 @@ mod tests {
             .await
             .unwrap_err();
         let src = std::error::Error::source(&err).expect("Backend wraps a typed source");
-        let libsql_err = src
-            .downcast_ref::<LibsqlError>()
-            .expect("Backend source downcasts to LibsqlError");
+        let cause = src
+            .downcast_ref::<SqliteError>()
+            .expect("Backend source downcasts to SqliteError");
         assert!(
             matches!(
-                libsql_err,
-                LibsqlError::EmbeddingDimensionMismatch {
+                cause,
+                SqliteError::EmbeddingDimensionMismatch {
                     expected,
                     actual,
                 } if *expected == TEST_DIM && *actual == TEST_DIM + 2
             ),
-            "expected must equal the configured width and actual the supplied len, got {libsql_err:?}"
+            "expected must equal the configured width and actual the supplied len, got {cause:?}"
         );
     }
 
     /// Item-4 downcast lock, write leg: `upsert_node_embedding` returns
-    /// `LibsqlError` directly, so its dimension-mismatch cause is observed
+    /// `SqliteError` directly, so its dimension-mismatch cause is observed
     /// without a downcast — `expected` == the CONFIGURED width, `actual` == the
     /// supplied length.
     #[tokio::test]
@@ -3400,7 +3220,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                LibsqlError::EmbeddingDimensionMismatch {
+                SqliteError::EmbeddingDimensionMismatch {
                     expected,
                     actual,
                 } if expected == TEST_DIM && actual == TEST_DIM + 3
@@ -3411,23 +3231,24 @@ mod tests {
 
     /// S3 end-to-end: a pre-existing `node_embeddings` with an AUXILIARY width-8
     /// vector column ahead of a width-16 `embedding` column, opened by a store
-    /// configured at 8. A first-vector-type-anywhere parser would read the aux
-    /// `8`, MATCH the configured width, and silently reuse the width-16 index
+    /// configured at 8. A first-width-anywhere parser would read the aux `8`,
+    /// MATCH the configured width, and silently reuse the width-16 table
     /// (mixed-dimension corruption). The column-scoped parse must instead
     /// compare the real `embedding` width (16) and fail LOUD.
     #[tokio::test]
     async fn preexisting_aux_column_before_embedding_uses_embedding_width_on_ensure() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .conn
             .execute_batch(
                 "CREATE TABLE node_embeddings (
-                     aux F32_BLOB(8),
+                     aux BLOB NOT NULL CHECK (typeof(aux) = 'blob' AND length(aux) = 4 * 8),
                      scope_kind TEXT NOT NULL,
                      artifact_id TEXT NOT NULL,
                      branch TEXT NOT NULL,
                      node_id TEXT NOT NULL,
-                     embedding F32_BLOB(16) NOT NULL,
+                     embedding BLOB NOT NULL
+                         CHECK (typeof(embedding) = 'blob' AND length(embedding) = 4 * 16),
                      PRIMARY KEY (scope_kind, artifact_id, branch, node_id)
                  );",
             )
@@ -3440,7 +3261,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                LibsqlError::VectorDimMismatch {
+                SqliteError::VectorDimMismatch {
                     existing: 16,
                     configured: 8
                 }
@@ -3453,10 +3274,10 @@ mod tests {
     /// column carries no parseable vector width. Treating it as "absent" would
     /// silently `CREATE TABLE IF NOT EXISTS`-reuse it under the configured width
     /// (the drift bypass). It must fail LOUD with the typed
-    /// [`LibsqlError::VectorSchemaUnparseable`], never be treated as absent.
+    /// [`SqliteError::VectorSchemaUnparseable`], never be treated as absent.
     #[tokio::test]
     async fn preexisting_table_with_unparseable_embedding_width_fails_loud_not_absent() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .conn
             .execute_batch(
@@ -3469,7 +3290,7 @@ mod tests {
             .expect("configure");
         let err = storage.ensure_vector_schema().await.unwrap_err();
         assert!(
-            matches!(err, LibsqlError::VectorSchemaUnparseable { .. }),
+            matches!(err, SqliteError::VectorSchemaUnparseable { .. }),
             "present-but-unparseable table must fail loud, never be treated as absent, got {err:?}"
         );
     }
@@ -3486,8 +3307,8 @@ mod tests {
     async fn racing_handles_both_observing_absent_only_one_width_survives() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("race.db");
-        let a = LibsqlStorage::open_local(&path).await.expect("open a");
-        let b = LibsqlStorage::open_local(&path).await.expect("open b");
+        let a = SqliteStorage::open_local(&path).await.expect("open a");
+        let b = SqliteStorage::open_local(&path).await.expect("open b");
         a.configure_embedding_dim(NonZeroU32::new(8).unwrap())
             .expect("configure a @ 8");
         b.configure_embedding_dim(NonZeroU32::new(16).unwrap())
@@ -3495,14 +3316,16 @@ mod tests {
 
         // Both handles run their pre-check and observe the table ABSENT.
         assert!(
-            a.existing_embedding_dim()
+            a.conn
+                .with_conn(|conn| SqliteStorage::existing_embedding_dim(conn))
                 .await
                 .expect("a pre-check")
                 .is_none(),
             "a observes absent"
         );
         assert!(
-            b.existing_embedding_dim()
+            b.conn
+                .with_conn(|conn| SqliteStorage::existing_embedding_dim(conn))
                 .await
                 .expect("b pre-check")
                 .is_none(),
@@ -3521,11 +3344,15 @@ mod tests {
             .execute_batch(&vector_schema_sql(NonZeroU32::new(16).unwrap()))
             .await
             .expect("b's create-if-not-exists no-ops over a's table");
-        let err = b.verify_on_disk_width(16).await.unwrap_err();
+        let err = b
+            .conn
+            .with_conn(|conn| SqliteStorage::verify_on_disk_width(conn, 16))
+            .await
+            .unwrap_err();
         assert!(
             matches!(
                 err,
-                LibsqlError::VectorDimMismatch {
+                SqliteError::VectorDimMismatch {
                     existing: 8,
                     configured: 16
                 }
@@ -3534,7 +3361,8 @@ mod tests {
         );
 
         // The winner's own re-check passes — exactly one width survives.
-        a.verify_on_disk_width(8)
+        a.conn
+            .with_conn(|conn| SqliteStorage::verify_on_disk_width(conn, 8))
             .await
             .expect("winner's re-check passes");
     }
@@ -3547,8 +3375,8 @@ mod tests {
     async fn second_full_ensure_at_different_width_fails_loud_on_shared_file() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("shared.db");
-        let a = LibsqlStorage::open_local(&path).await.expect("open a");
-        let b = LibsqlStorage::open_local(&path).await.expect("open b");
+        let a = SqliteStorage::open_local(&path).await.expect("open a");
+        let b = SqliteStorage::open_local(&path).await.expect("open b");
         a.configure_embedding_dim(NonZeroU32::new(8).unwrap())
             .expect("configure a @ 8");
         b.configure_embedding_dim(NonZeroU32::new(16).unwrap())
@@ -3559,7 +3387,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                LibsqlError::VectorDimMismatch {
+                SqliteError::VectorDimMismatch {
                     existing: 8,
                     configured: 16
                 }
@@ -3572,7 +3400,7 @@ mod tests {
     /// ordered by `version_start` — the WG6 window surface the time-travel test
     /// asserts on (the port `top_k`/`get_node` only expose HEAD).
     async fn embedding_windows(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         scope: &Scope,
         id: &NodeId,
     ) -> Vec<(i64, Option<i64>)> {
@@ -3741,7 +3569,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                LibsqlError::EmbeddingSnapshotNotForward { id: ref eid, open, attempted }
+                SqliteError::EmbeddingSnapshotNotForward { id: ref eid, open, attempted }
                     if eid == &id && open == v2.value() && attempted == v1.value()
             ),
             "earlier-snapshot embed must fail loud naming both bands, got {err:?}"
@@ -3769,18 +3597,16 @@ mod tests {
     /// through `top_k`. Idempotent: a second `ensure_vector_schema` is a no-op.
     #[tokio::test]
     async fn pre_wg6_table_migrates_additively_and_is_idempotent() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         // Pre-WG6 shape: identity-only PK, NO version columns.
         storage
             .conn
-            .execute_batch(
+            .execute_batch(&format!(
                 "CREATE TABLE node_embeddings (
                      scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
-                     node_id TEXT NOT NULL, embedding F32_BLOB(8) NOT NULL,
-                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id));
-                 CREATE INDEX node_embeddings_vec_idx
-                     ON node_embeddings (libsql_vector_idx(embedding));",
-            )
+                     node_id TEXT NOT NULL, {EMBEDDING_COLUMN_8},
+                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id));"
+            ))
             .await
             .expect("seed pre-wg6 table");
         let artifact = ArtifactRef::new("github.com/hylla-io/vector-migrate", "main").unwrap();
@@ -3791,7 +3617,7 @@ mod tests {
             .conn
             .execute(
                 "INSERT INTO node_embeddings (scope_kind, artifact_id, branch, node_id, embedding)
-                 VALUES (?1, ?2, ?3, ?4, vector('[1,0,0,0,0,0,0,0]'))",
+                 VALUES (?1, ?2, ?3, ?4, X'0000803F00000000000000000000000000000000000000000000000000000000')",
                 (sk, aid, br, id.as_str()),
             )
             .await
@@ -3840,30 +3666,28 @@ mod tests {
     /// Acceptance (c) fail-loud: a DRIFTED pre-WG6 table (no PK, so duplicate
     /// identities exist) cannot backfill onto a single snapshot without losing a
     /// vector — the migration REJECTS loudly with
-    /// [`LibsqlError::VectorMigrationBackfillConflict`], never a silent
+    /// [`SqliteError::VectorMigrationBackfillConflict`], never a silent
     /// last-writer-wins drop.
     #[tokio::test]
     async fn migration_fails_loud_on_impossible_backfill_duplicate_identities() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         // Drifted/foreign shape: NO PK, so duplicate identities are possible.
         storage
             .conn
-            .execute_batch(
+            .execute_batch(&format!(
                 "CREATE TABLE node_embeddings (
                      scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
-                     node_id TEXT NOT NULL, embedding F32_BLOB(8) NOT NULL);
-                 CREATE INDEX node_embeddings_vec_idx
-                     ON node_embeddings (libsql_vector_idx(embedding));",
-            )
+                     node_id TEXT NOT NULL, {EMBEDDING_COLUMN_8});"
+            ))
             .await
             .expect("seed a drifted no-PK table");
         // Two rows for the SAME identity — the impossible-backfill collision.
-        for lit in ["[1,0,0,0,0,0,0,0]", "[0,1,0,0,0,0,0,0]"] {
+        for blob in [AXIS_0_BLOB, AXIS_1_BLOB] {
             storage
                 .conn
                 .execute(
                     &format!(
-                        "INSERT INTO node_embeddings VALUES ('artifact','a','main','n1', vector('{lit}'))"
+                        "INSERT INTO node_embeddings VALUES ('artifact','a','main','n1', {blob})"
                     ),
                     (),
                 )
@@ -3877,7 +3701,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                LibsqlError::VectorMigrationBackfillConflict { duplicates } if duplicates == 1
+                SqliteError::VectorMigrationBackfillConflict { duplicates } if duplicates == 1
             ),
             "duplicate-identity migration must fail loud, got {err:?}"
         );
@@ -3927,18 +3751,18 @@ mod tests {
     /// missing piece.
     #[tokio::test]
     async fn partial_wg6_table_missing_version_end_fails_loud_on_ensure() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         // version_start IN the PK, but NO version_end column — a drifted/partial
         // migration.
         storage
             .conn
-            .execute_batch(
+            .execute_batch(&format!(
                 "CREATE TABLE node_embeddings (
                      scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
-                     node_id TEXT NOT NULL, embedding F32_BLOB(8) NOT NULL,
+                     node_id TEXT NOT NULL, {EMBEDDING_COLUMN_8},
                      version_start INTEGER NOT NULL,
-                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start));",
-            )
+                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start));"
+            ))
             .await
             .expect("seed a partial WG6 table (no version_end)");
         storage
@@ -3948,7 +3772,7 @@ mod tests {
         assert!(
             matches!(
                 &err,
-                LibsqlError::VectorSchemaPartialWg6 { missing } if missing.contains("version_end")
+                SqliteError::VectorSchemaPartialWg6 { missing } if missing.contains("version_end")
             ),
             "partial WG6 (missing version_end) must fail loud naming it, got {err:?}"
         );
@@ -3959,16 +3783,16 @@ mod tests {
     /// second row per identity). Rejected loud, never accepted as versioned.
     #[tokio::test]
     async fn version_start_outside_pk_fails_loud_on_ensure() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .conn
-            .execute_batch(
+            .execute_batch(&format!(
                 "CREATE TABLE node_embeddings (
                      scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
-                     node_id TEXT NOT NULL, embedding F32_BLOB(8) NOT NULL,
+                     node_id TEXT NOT NULL, {EMBEDDING_COLUMN_8},
                      version_start INTEGER NOT NULL, version_end INTEGER,
-                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id));",
-            )
+                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id));"
+            ))
             .await
             .expect("seed version_start-outside-PK table");
         storage
@@ -3978,7 +3802,7 @@ mod tests {
         assert!(
             matches!(
                 &err,
-                LibsqlError::VectorSchemaPartialWg6 { missing } if missing.contains("PRIMARY KEY")
+                SqliteError::VectorSchemaPartialWg6 { missing } if missing.contains("PRIMARY KEY")
             ),
             "version_start outside the PK must fail loud, got {err:?}"
         );
@@ -3994,21 +3818,19 @@ mod tests {
     async fn interleaved_migration_race_preserves_winners_v2_row() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("migrate-race.db");
-        let a = LibsqlStorage::open_local(&path).await.expect("open a");
-        let b = LibsqlStorage::open_local(&path).await.expect("open b");
+        let a = SqliteStorage::open_local(&path).await.expect("open a");
+        let b = SqliteStorage::open_local(&path).await.expect("open b");
         // Full base schema (nodes table needed for the AF8 upsert guard).
         a.ensure_schema().await.expect("a base schema");
         // Replace the (vector-less) state with a PRE-WG6 node_embeddings table +
         // one legacy embedding row.
         a.conn
-            .execute_batch(
+            .execute_batch(&format!(
                 "CREATE TABLE node_embeddings (
                      scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
-                     node_id TEXT NOT NULL, embedding F32_BLOB(8) NOT NULL,
-                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id));
-                 CREATE INDEX node_embeddings_vec_idx
-                     ON node_embeddings (libsql_vector_idx(embedding));",
-            )
+                     node_id TEXT NOT NULL, {EMBEDDING_COLUMN_8},
+                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id));"
+            ))
             .await
             .expect("seed pre-WG6 table on shared file");
         a.configure_embedding_dim(NonZeroU32::new(8).unwrap())
@@ -4024,7 +3846,7 @@ mod tests {
         a.conn
             .execute(
                 "INSERT INTO node_embeddings (scope_kind, artifact_id, branch, node_id, embedding)
-                 VALUES (?1, ?2, ?3, ?4, vector('[1,0,0,0,0,0,0,0]'))",
+                 VALUES (?1, ?2, ?3, ?4, X'0000803F00000000000000000000000000000000000000000000000000000000')",
                 (sk, aid, br, id.as_str()),
             )
             .await
@@ -4081,7 +3903,7 @@ mod tests {
         assert!(
             matches!(
                 &err,
-                LibsqlError::EmbeddingForUnknownNode { id, .. } if id == &ghost
+                SqliteError::EmbeddingForUnknownNode { id, .. } if id == &ghost
             ),
             "phantom upsert must fail loud EmbeddingForUnknownNode, got {err:?}"
         );
@@ -4186,14 +4008,14 @@ mod tests {
         }
     }
 
-    async fn apply_nodes(storage: &LibsqlStorage, scope: Scope, nodes: Vec<hylla_model::Node>) {
+    async fn apply_nodes(storage: &SqliteStorage, scope: Scope, nodes: Vec<hylla_model::Node>) {
         storage
             .apply(hylla_test_support::fixtures::make_changeset(scope, nodes))
             .await
             .expect("seed exact nodes");
     }
 
-    async fn rejected_flag(storage: &LibsqlStorage, scope: &Scope, id: &NodeId) -> bool {
+    async fn rejected_flag(storage: &SqliteStorage, scope: &Scope, id: &NodeId) -> bool {
         storage
             .get_node(scope, id)
             .await
@@ -4202,7 +4024,7 @@ mod tests {
             .embedding_rejected
     }
 
-    async fn scoped_hits(storage: &LibsqlStorage, scope: &Scope) -> Vec<SearchHit> {
+    async fn scoped_hits(storage: &SqliteStorage, scope: &Scope) -> Vec<SearchHit> {
         storage
             .top_k(
                 &[1.0_f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
@@ -4225,7 +4047,7 @@ mod tests {
     }
 
     async fn rewrite_open_node_start(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         scope: &Scope,
         id: &NodeId,
         version_start: i64,
@@ -4233,10 +4055,11 @@ mod tests {
         let (scope_kind, artifact_id, branch) = scope_columns(scope);
         let changed = storage
             .conn
-            .execute(
+            .execute_returning(
                 "UPDATE nodes SET version_start = ?5
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND version_end IS NULL",
+                   AND node_id = ?4 AND version_end IS NULL
+                 RETURNING 1",
                 (scope_kind, artifact_id, branch, id.as_str(), version_start),
             )
             .await
@@ -4245,7 +4068,7 @@ mod tests {
     }
 
     async fn insert_raw_vector_head(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         scope: &Scope,
         id: &NodeId,
         version_start: i64,
@@ -4257,7 +4080,7 @@ mod tests {
                 "INSERT INTO node_embeddings
                     (scope_kind, artifact_id, branch, node_id, facet, embedding,
                      version_start, version_end)
-                 VALUES (?1, ?2, ?3, ?4, 'content', vector('[1,0,0,0,0,0,0,0]'), ?5, NULL)",
+                 VALUES (?1, ?2, ?3, ?4, 'content', X'0000803F00000000000000000000000000000000000000000000000000000000', ?5, NULL)",
                 (scope_kind, artifact_id, branch, id.as_str(), version_start),
             )
             .await
@@ -4268,7 +4091,7 @@ mod tests {
     /// committed band so this isolates duplicate-HEAD detection from the
     /// separate negative/working-band guards.
     async fn insert_raw_duplicate_open_node(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         scope: &Scope,
         id: &NodeId,
         version_start: i64,
@@ -4280,7 +4103,7 @@ mod tests {
         let (scope_kind, artifact_id, branch) = scope_columns(scope);
         let changed = storage
             .conn
-            .execute(
+            .execute_returning(
                 "INSERT INTO nodes
                     (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
                      locator_json, version_start, version_end, enrichment_json,
@@ -4292,7 +4115,8 @@ mod tests {
                         embedding_rejected
                  FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                   AND version_end IS NULL",
+                   AND version_end IS NULL
+                 RETURNING 1",
                 (scope_kind, artifact_id, branch, id.as_str(), version_start),
             )
             .await
@@ -4300,7 +4124,7 @@ mod tests {
         assert_eq!(changed, 1, "duplicate exactly one raw open node");
     }
 
-    async fn open_node_starts(storage: &LibsqlStorage, scope: &Scope, id: &NodeId) -> Vec<i64> {
+    async fn open_node_starts(storage: &SqliteStorage, scope: &Scope, id: &NodeId) -> Vec<i64> {
         let (scope_kind, artifact_id, branch) = scope_columns(scope);
         let mut rows = storage
             .conn
@@ -4320,7 +4144,7 @@ mod tests {
         starts
     }
 
-    async fn raw_rejected_flag(storage: &LibsqlStorage, scope: &Scope, id: &NodeId) -> bool {
+    async fn raw_rejected_flag(storage: &SqliteStorage, scope: &Scope, id: &NodeId) -> bool {
         let (scope_kind, artifact_id, branch) = scope_columns(scope);
         let mut rows = storage
             .conn
@@ -4356,7 +4180,7 @@ mod tests {
             )
             .await
             .expect_err("duplicate id must reject");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }));
+        assert!(matches!(err, SqliteError::CasDrift { .. }));
         assert!(!rejected_flag(&storage, &scope, &node.core.id).await);
         assert!(scoped_hits(&storage, &scope).await.is_empty());
     }
@@ -4388,7 +4212,7 @@ mod tests {
                 .await
                 .expect_err("corrupt node head rejects whole batch");
             assert!(
-                matches!(err, LibsqlError::CasDrift { .. }),
+                matches!(err, SqliteError::CasDrift { .. }),
                 "{label}: typed drift"
             );
             assert!(
@@ -4443,7 +4267,7 @@ mod tests {
                 .await
                 .expect_err("corrupt vector head rejects whole batch");
             assert!(
-                matches!(err, LibsqlError::CasDrift { .. }),
+                matches!(err, SqliteError::CasDrift { .. }),
                 "{label}: typed drift"
             );
             assert!(
@@ -4575,7 +4399,7 @@ mod tests {
             .await
             .expect_err("second vector insert aborts after first sibling write");
         assert!(
-            matches!(error, LibsqlError::Backend(_)),
+            matches!(error, SqliteError::Backend(_)),
             "trigger must surface as a typed backend/driver error: {error:?}"
         );
         assert!(
@@ -4638,7 +4462,7 @@ mod tests {
             .await
             .expect_err("duplicate open node rows reject whole batch");
         assert!(
-            matches!(&err, LibsqlError::CasDrift { detail, .. } if detail == "embedding target has multiple open node rows"),
+            matches!(&err, SqliteError::CasDrift { detail, .. } if detail == "embedding target has multiple open node rows"),
             "duplicate open nodes report their exact drift: {err:?}"
         );
         assert_eq!(
@@ -4691,7 +4515,7 @@ mod tests {
             .await
             .expect_err("duplicate open vector rows reject whole batch");
         assert!(
-            matches!(&err, LibsqlError::CasDrift { detail, .. } if detail == "embedding target has multiple open vector rows"),
+            matches!(&err, SqliteError::CasDrift { detail, .. } if detail == "embedding target has multiple open vector rows"),
             "duplicate open vectors report their exact drift: {err:?}"
         );
         assert!(
@@ -4730,13 +4554,13 @@ mod tests {
             hylla_model::content_fingerprint("wrong", "wrong", Some("wrong"), None);
         assert!(matches!(
             storage.apply_embedding_outcomes(&scope, vec![stale]).await,
-            Err(LibsqlError::CasDrift { .. })
+            Err(SqliteError::CasDrift { .. })
         ));
         assert!(matches!(
             storage
                 .apply_embedding_outcomes(&scope, vec![rejected_write(&ineligible)])
                 .await,
-            Err(LibsqlError::CasDrift { .. })
+            Err(SqliteError::CasDrift { .. })
         ));
         assert!(scoped_hits(&storage, &scope).await.is_empty());
     }
@@ -4760,7 +4584,7 @@ mod tests {
             .expect_err("bad dimension rejects whole batch");
         assert!(matches!(
             err,
-            LibsqlError::EmbeddingDimensionMismatch { .. }
+            SqliteError::EmbeddingDimensionMismatch { .. }
         ));
         assert!(scoped_hits(&storage, &scope).await.is_empty());
         assert!(!rejected_flag(&storage, &scope, &a.core.id).await);
@@ -4805,7 +4629,7 @@ mod tests {
             assert!(
                 matches!(
                     &error,
-                    LibsqlError::EmbeddingNonFinite {
+                    SqliteError::EmbeddingNonFinite {
                         node_id,
                         index,
                         bits,
@@ -4869,6 +4693,139 @@ mod tests {
         assert!(!raw_rejected_flag(&storage, &scope, &target.core.id).await);
     }
 
+    /// Eight components as raw IEEE-754 bit patterns, chosen so each one's four
+    /// bytes read differently in either byte order.
+    const LITERAL_BITS: [u32; TEST_DIM] = [
+        0x3F80_0000,
+        0xBF00_0000,
+        0x4049_0FDB,
+        0x8000_0000,
+        0x0000_0001,
+        0x7F7F_FFFF,
+        0x3EAA_AAAB,
+        0xC2F6_E979,
+    ];
+
+    /// [`LITERAL_BITS`] as the column must hold it, written out by hand: four
+    /// bytes per component, least significant first, nothing before or after.
+    const LITERAL_STORED: [u8; 4 * TEST_DIM] = [
+        0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x00, 0xBF, 0xDB, 0x0F, 0x49, 0x40, 0x00, 0x00, 0x00,
+        0x80, 0x01, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0x7F, 0x7F, 0xAB, 0xAA, 0xAA, 0x3E, 0x79, 0xE9,
+        0xF6, 0xC2,
+    ];
+
+    /// The literal vector turned by `shift` components, beside the bytes that
+    /// turn must store, so each write below carries a vector of its own.
+    fn literal_vector(shift: usize) -> (Vec<f32>, rusqlite::types::Value) {
+        let mut bits = LITERAL_BITS;
+        bits.rotate_left(shift);
+        let mut stored = LITERAL_STORED;
+        stored.rotate_left(4 * shift);
+        (
+            bits.into_iter().map(f32::from_bits).collect(),
+            rusqlite::types::Value::Blob(stored.to_vec()),
+        )
+    }
+
+    fn literal_write(node: &hylla_model::Node, embedding: Vec<f32>) -> EmbeddingWrite {
+        let mut write = embedded_write(node, 0);
+        write.outcome = EmbeddingOutcome::Embedded(embedding);
+        write
+    }
+
+    /// Every window of one identity, oldest first, with the embedding exactly
+    /// as the engine holds it: storage class and bytes.
+    async fn stored_embeddings(
+        storage: &SqliteStorage,
+        scope: &Scope,
+        id: &NodeId,
+    ) -> Vec<(i64, Option<i64>, rusqlite::types::Value)> {
+        let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT version_start, version_end, embedding FROM node_embeddings
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                 ORDER BY version_start",
+                (scope_kind, artifact_id, branch, id.as_str()),
+            )
+            .await
+            .expect("stored embedding query");
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.expect("stored embedding row") {
+            out.push((
+                row.get(0).expect("start"),
+                row.get(1).expect("end"),
+                row.get_value(2).expect("embedding as stored"),
+            ));
+        }
+        out
+    }
+
+    /// A database written before this adapter holds each vector as a blob of
+    /// headerless little-endian `f32`s, and a reader of the column takes that
+    /// form on trust. The expectation is literal bytes because an encoder and a
+    /// decoder changed together still round-trip, so no search result can see
+    /// the form move. One write per statement of the production writer that
+    /// binds a vector.
+    #[tokio::test]
+    async fn an_embedding_is_stored_as_headerless_little_endian_f32_bytes() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/embed-stored-bytes", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let v1 = Snapshot::committed(1).expect("v1");
+        let v2 = Snapshot::committed(2).expect("v2");
+        let first = eligible_node(&artifact, "target", v1);
+        apply_nodes(&storage, scope.clone(), vec![first.clone()]).await;
+
+        let (opened, opened_stored) = literal_vector(0);
+        storage
+            .apply_embedding_outcomes(&scope, vec![literal_write(&first, opened)])
+            .await
+            .expect("first vector");
+        assert_eq!(
+            stored_embeddings(&storage, &scope, &first.core.id).await,
+            vec![(v1.value(), None, opened_stored)],
+            "the insert that opens an identity's first window"
+        );
+
+        let (rewritten, rewritten_stored) = literal_vector(3);
+        storage
+            .apply_embedding_outcomes(&scope, vec![literal_write(&first, rewritten)])
+            .await
+            .expect("same-snapshot vector");
+        assert_eq!(
+            stored_embeddings(&storage, &scope, &first.core.id).await,
+            vec![(v1.value(), None, rewritten_stored)],
+            "the update that overwrites an open window in place"
+        );
+
+        // Applying a node at a later snapshot retires its open vector, so the
+        // writer only meets an older open head when one is seeded beneath it.
+        let later = eligible_node(&artifact, "stale-head", v2);
+        apply_nodes(&storage, scope.clone(), vec![later.clone()]).await;
+        insert_raw_vector_head(&storage, &scope, &later.core.id, v1.value()).await;
+        let mut seeded = vec![0_u8; 4 * TEST_DIM];
+        seeded[2..4].copy_from_slice(&[0x80, 0x3F]);
+        let (superseding, superseding_stored) = literal_vector(5);
+        storage
+            .apply_embedding_outcomes(&scope, vec![literal_write(&later, superseding)])
+            .await
+            .expect("vector over an older open head");
+        assert_eq!(
+            stored_embeddings(&storage, &scope, &later.core.id).await,
+            vec![
+                (
+                    v1.value(),
+                    Some(v2.value()),
+                    rusqlite::types::Value::Blob(seeded)
+                ),
+                (v2.value(), None, superseding_stored),
+            ],
+            "the insert that supersedes an older head, which keeps its own bytes"
+        );
+    }
+
     /// Target drift on one sibling is detected during the preflight phase; no
     /// earlier sibling vector or flag is written.
     #[tokio::test]
@@ -4886,7 +4843,7 @@ mod tests {
             storage
                 .apply_embedding_outcomes(&scope, vec![embedded_write(&a, 0), stale])
                 .await,
-            Err(LibsqlError::CasDrift { .. })
+            Err(SqliteError::CasDrift { .. })
         ));
         assert!(scoped_hits(&storage, &scope).await.is_empty());
         assert!(!rejected_flag(&storage, &scope, &a.core.id).await);
@@ -4973,7 +4930,7 @@ mod tests {
             storage
                 .apply_embedding_outcomes(&scope, vec![rejected_write(&node)])
                 .await,
-            Err(LibsqlError::CasDrift { .. })
+            Err(SqliteError::CasDrift { .. })
         ));
         assert_eq!(
             embedding_windows(&storage, &scope, &node.core.id).await,
@@ -4991,8 +4948,8 @@ mod tests {
     async fn two_handle_vector_reject_race_never_leaves_vector_and_reject() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("embed-outcome-race.db");
-        let a = LibsqlStorage::open_local(&path).await.expect("open a");
-        let b = LibsqlStorage::open_local(&path).await.expect("open b");
+        let a = SqliteStorage::open_local(&path).await.expect("open a");
+        let b = SqliteStorage::open_local(&path).await.expect("open b");
         for storage in [&a, &b] {
             storage
                 .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).unwrap())
@@ -5071,7 +5028,7 @@ mod tests {
     /// and commits the ordinary structural change without requiring capability.
     #[tokio::test]
     async fn structural_eviction_succeeds_when_vector_table_is_absent() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure graph schema");
         let artifact = ArtifactRef::new("github.com/hylla-io/vectorless-eviction", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
@@ -5154,7 +5111,7 @@ mod tests {
             .await
             .expect_err("future vector head must fail loud");
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
+            matches!(&error, SqliteError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if id == &victim.core.id && detail.contains("future open embedding row")),
             "future vector drift names the exact victim: {error:?}"
         );
@@ -5197,7 +5154,7 @@ mod tests {
             .await
             .expect_err("multiple opens must fail loud");
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
+            matches!(&error, SqliteError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if id == &victim.core.id && detail.contains("multiple open embedding rows")),
             "duplicate-open drift names the exact victim: {error:?}"
         );
@@ -5216,12 +5173,12 @@ mod tests {
     async fn unconfigured_handle_still_closes_existing_physical_vector_history() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("physical-vector-eviction.db");
-        let configured = LibsqlStorage::open_local(&path).await.expect("configured");
+        let configured = SqliteStorage::open_local(&path).await.expect("configured");
         configured
             .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).expect("dim"))
             .expect("configure");
         configured.ensure_schema().await.expect("schema");
-        let unconfigured = LibsqlStorage::open_local(&path)
+        let unconfigured = SqliteStorage::open_local(&path)
             .await
             .expect("unconfigured");
         let artifact =
@@ -5249,7 +5206,7 @@ mod tests {
 
     /// A physical vector table holding ONLY sound rows: every embedding sits
     /// under a node open at HEAD, so the sweep's orphan set is empty.
-    async fn store_with_no_orphan_embeddings(artifact: &ArtifactRef) -> LibsqlStorage {
+    async fn store_with_no_orphan_embeddings(artifact: &ArtifactRef) -> SqliteStorage {
         let storage = store().await;
         let scope = Scope::Artifact(artifact.clone());
         let sound = located_eligible_node(artifact, "sound", s1(), "src/sound.rs");
@@ -5261,8 +5218,40 @@ mod tests {
         storage
     }
 
+    /// What a staged write transaction does once its body returns.
+    #[derive(Clone, Copy)]
+    enum Staged {
+        /// Rolled back: the body's observations are all that leave it.
+        Discard,
+        /// Committed, so later reads through the store see it.
+        Keep,
+    }
+
+    /// Runs `body` inside ONE write transaction on the store's connection, so a
+    /// fixture can stage rows no write path mints, run a sweep over them, and
+    /// read the sweep's effect before the transaction ends.
+    async fn in_write_tx<T: Send + 'static>(
+        storage: &SqliteStorage,
+        staged: Staged,
+        body: impl FnOnce(&Connection) -> T + Send + 'static,
+    ) -> T {
+        storage
+            .conn
+            .with_conn(move |conn| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let out = body(&tx);
+                match staged {
+                    Staged::Discard => tx.rollback()?,
+                    Staged::Keep => tx.commit()?,
+                }
+                Ok(out)
+            })
+            .await
+            .expect("staged transaction")
+    }
+
     /// Inserts an OPEN `nodes` row DIRECTLY in `tx`.
-    async fn insert_open_node_raw(tx: &Transaction, scope: &Scope, id: &NodeId, start: i64) {
+    fn insert_open_node_raw(tx: &Connection, scope: &Scope, id: &NodeId, start: i64) {
         let (sk, aid, br) = scope_columns(scope);
         tx.execute(
             "INSERT INTO nodes
@@ -5270,96 +5259,85 @@ mod tests {
              VALUES (?1, ?2, ?3, ?4, 'fn', 'marker', ?5, NULL)",
             (sk, aid, br, id.as_str(), start),
         )
-        .await
         .expect("open node insert");
     }
 
     /// Inserts an open marker node DIRECTLY in `tx`, so a rolled-back
     /// transaction is provable by the marker's absence afterwards.
-    async fn insert_marker(tx: &Transaction, scope: &Scope, id: &NodeId) {
-        insert_open_node_raw(tx, scope, id, s1().value()).await;
+    fn insert_marker(tx: &Connection, scope: &Scope, id: &NodeId) {
+        insert_open_node_raw(tx, scope, id, s1().value());
     }
 
     /// Every stored `(version_start, version_end)` embedding window for `id`,
     /// read INSIDE `tx` so an uncommitted sweep's effect is observable.
-    async fn embedding_windows_in_tx(
-        tx: &Transaction,
+    fn embedding_windows_in_tx(
+        tx: &Connection,
         scope: &Scope,
         id: &NodeId,
     ) -> Vec<(i64, Option<i64>)> {
         let (sk, aid, br) = scope_columns(scope);
-        let mut rows = tx
-            .query(
+        let mut stmt = tx
+            .prepare(
                 "SELECT version_start, version_end FROM node_embeddings
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                  ORDER BY version_start",
-                (sk, aid, br, id.as_str()),
             )
-            .await
             .expect("embedding window query");
-        let mut out = Vec::new();
-        while let Some(row) = rows.next().await.expect("embedding window row") {
-            out.push((
-                row.get::<i64>(0).expect("version_start"),
-                row.get::<Option<i64>>(1).expect("version_end"),
-            ));
-        }
-        out
+        stmt.query_map((sk, aid, br, id.as_str()), |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .expect("embedding window rows")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("embedding window row")
     }
 
-    async fn open_marker_exists(storage: &LibsqlStorage, scope: &Scope, id: &NodeId) -> bool {
+    async fn open_marker_exists(storage: &SqliteStorage, scope: &Scope, id: &NodeId) -> bool {
         !open_node_starts(storage, scope, id).await.is_empty()
     }
 
     /// Closes the sole `nodes` row for `id` at a RAW endpoint no committed
     /// write path can mint, leaving its embedding row open. Direct SQL because
     /// the point is an endpoint the domain types refuse.
-    async fn close_node_raw(tx: &Transaction, scope: &Scope, id: &NodeId, version_end: i64) {
+    fn close_node_raw(tx: &Connection, scope: &Scope, id: &NodeId, version_end: i64) {
         let (sk, aid, br) = scope_columns(scope);
-        let changed = tx
-            .execute(
-                "UPDATE nodes SET version_end = ?5
+        let changed = returned_rows(
+            tx,
+            "UPDATE nodes SET version_end = ?5
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND version_end IS NULL",
-                (sk, aid, br, id.as_str(), version_end),
-            )
-            .await
-            .expect("raw node close");
+                   AND node_id = ?4 AND version_end IS NULL
+                 RETURNING 1",
+            (sk, aid, br, id.as_str(), version_end),
+        )
+        .expect("raw node close");
         assert_eq!(changed, 1, "exactly one open node row closed");
     }
 
     /// Deletes every `nodes` row for `id` DIRECTLY in `tx`. The vector schema
     /// carries no foreign key, so an embedding whose identity has no history at
     /// all is a real reachable state rather than a hypothetical.
-    async fn delete_node_rows_raw(tx: &Transaction, scope: &Scope, id: &NodeId) {
+    fn delete_node_rows_raw(tx: &Connection, scope: &Scope, id: &NodeId) {
         let (sk, aid, br) = scope_columns(scope);
         tx.execute(
             "DELETE FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4",
             (sk, aid, br, id.as_str()),
         )
-        .await
         .expect("raw node delete");
     }
 
     /// Moves the sole open embedding row for `id` to `start`, so a fixture can
     /// place an embedding in a generation later than the one it was minted in.
-    async fn rewrite_open_embedding_start(
-        tx: &Transaction,
-        scope: &Scope,
-        id: &NodeId,
-        start: i64,
-    ) {
+    fn rewrite_open_embedding_start(tx: &Connection, scope: &Scope, id: &NodeId, start: i64) {
         let (sk, aid, br) = scope_columns(scope);
-        let changed = tx
-            .execute(
-                "UPDATE node_embeddings SET version_start = ?5
+        let changed = returned_rows(
+            tx,
+            "UPDATE node_embeddings SET version_start = ?5
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND version_end IS NULL",
-                (sk, aid, br, id.as_str(), start),
-            )
-            .await
-            .expect("raw embedding start rewrite");
+                   AND node_id = ?4 AND version_end IS NULL
+                 RETURNING 1",
+            (sk, aid, br, id.as_str(), start),
+        )
+        .expect("raw embedding start rewrite");
         assert_eq!(changed, 1, "exactly one open embedding row moved");
     }
 
@@ -5373,24 +5351,23 @@ mod tests {
         let storage = store_with_no_orphan_embeddings(&artifact).await;
         let scope = Scope::Artifact(artifact.clone());
         let sound = NodeIdBuilder::new(&artifact).segment("sound").build();
-        let (sk, aid, br) = scope_columns(&scope);
         let s2 = Snapshot::committed(2).expect("committed(2)");
         let s3 = Snapshot::committed(3).expect("committed(3)");
         let s4 = Snapshot::committed(4).expect("committed(4)");
 
-        let tx = storage
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await
-            .expect("tx");
-        close_node_raw(&tx, &scope, &sound, s2.value()).await;
-        insert_open_node_raw(&tx, &scope, &sound, s3.value()).await;
-        close_node_raw(&tx, &scope, &sound, s4.value()).await;
-        let swept = sweep_orphan_embedding_windows(&tx, sk, aid, br)
-            .await
-            .expect("a bounded first-generation embedding is this sweep's work");
-        let windows = embedding_windows_in_tx(&tx, &scope, &sound).await;
-        drop(tx);
+        let (swept, windows) = in_write_tx(&storage, Staged::Discard, {
+            let (scope, sound) = (scope.clone(), sound.clone());
+            move |tx| {
+                let (sk, aid, br) = scope_columns(&scope);
+                close_node_raw(tx, &scope, &sound, s2.value());
+                insert_open_node_raw(tx, &scope, &sound, s3.value());
+                close_node_raw(tx, &scope, &sound, s4.value());
+                let swept = sweep_orphan_embedding_windows(tx, sk, aid, br)
+                    .expect("a bounded first-generation embedding is this sweep's work");
+                (swept, embedding_windows_in_tx(tx, &scope, &sound))
+            }
+        })
+        .await;
 
         assert_eq!(swept, 1, "the stale generation-1 embedding is retired");
         assert_eq!(
@@ -5409,23 +5386,22 @@ mod tests {
         let storage = store_with_no_orphan_embeddings(&artifact).await;
         let scope = Scope::Artifact(artifact.clone());
         let sound = NodeIdBuilder::new(&artifact).segment("sound").build();
-        let (sk, aid, br) = scope_columns(&scope);
         let s2 = Snapshot::committed(2).expect("committed(2)");
         let s3 = Snapshot::committed(3).expect("committed(3)");
 
-        let tx = storage
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await
-            .expect("tx");
-        close_node_raw(&tx, &scope, &sound, s2.value()).await;
-        insert_open_node_raw(&tx, &scope, &sound, s3.value()).await;
-        rewrite_open_embedding_start(&tx, &scope, &sound, s3.value()).await;
-        let swept = sweep_orphan_embedding_windows(&tx, sk, aid, br)
-            .await
-            .expect("a live generation is not an orphan");
-        let windows = embedding_windows_in_tx(&tx, &scope, &sound).await;
-        drop(tx);
+        let (swept, windows) = in_write_tx(&storage, Staged::Discard, {
+            let (scope, sound) = (scope.clone(), sound.clone());
+            move |tx| {
+                let (sk, aid, br) = scope_columns(&scope);
+                close_node_raw(tx, &scope, &sound, s2.value());
+                insert_open_node_raw(tx, &scope, &sound, s3.value());
+                rewrite_open_embedding_start(tx, &scope, &sound, s3.value());
+                let swept = sweep_orphan_embedding_windows(tx, sk, aid, br)
+                    .expect("a live generation is not an orphan");
+                (swept, embedding_windows_in_tx(tx, &scope, &sound))
+            }
+        })
+        .await;
 
         assert_eq!(swept, 0, "no row retired behind a live generation");
         assert_eq!(
@@ -5444,21 +5420,20 @@ mod tests {
         let storage = store_with_no_orphan_embeddings(&artifact).await;
         let scope = Scope::Artifact(artifact.clone());
         let sound = NodeIdBuilder::new(&artifact).segment("sound").build();
-        let (sk, aid, br) = scope_columns(&scope);
 
-        let tx = storage
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await
-            .expect("tx");
-        delete_node_rows_raw(&tx, &scope, &sound).await;
-        let error = sweep_orphan_embedding_windows(&tx, sk, aid, br)
-            .await
-            .expect_err("an unparented embedding row must fail loud");
-        drop(tx);
+        let error = in_write_tx(&storage, Staged::Discard, {
+            let (scope, sound) = (scope.clone(), sound.clone());
+            move |tx| {
+                let (sk, aid, br) = scope_columns(&scope);
+                delete_node_rows_raw(tx, &scope, &sound);
+                sweep_orphan_embedding_windows(tx, sk, aid, br)
+                    .expect_err("an unparented embedding row must fail loud")
+            }
+        })
+        .await;
 
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
+            matches!(&error, SqliteError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if *id == sound && detail.contains("no node window containing")),
             "an unparented row is a typed per-node CasDrift: {error:?}"
         );
@@ -5473,22 +5448,21 @@ mod tests {
         let storage = store_with_no_orphan_embeddings(&artifact).await;
         let scope = Scope::Artifact(artifact.clone());
         let sound = NodeIdBuilder::new(&artifact).segment("sound").build();
-        let (sk, aid, br) = scope_columns(&scope);
 
-        let tx = storage
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await
-            .expect("tx");
-        close_node_raw(&tx, &scope, &sound, -1).await;
-        let error = sweep_orphan_embedding_windows(&tx, sk, aid, br)
-            .await
-            .expect_err("a corrupt endpoint must fail loud");
-        let windows = embedding_windows_in_tx(&tx, &scope, &sound).await;
-        drop(tx);
+        let (error, windows) = in_write_tx(&storage, Staged::Discard, {
+            let (scope, sound) = (scope.clone(), sound.clone());
+            move |tx| {
+                let (sk, aid, br) = scope_columns(&scope);
+                close_node_raw(tx, &scope, &sound, -1);
+                let error = sweep_orphan_embedding_windows(tx, sk, aid, br)
+                    .expect_err("a corrupt endpoint must fail loud");
+                (error, embedding_windows_in_tx(tx, &scope, &sound))
+            }
+        })
+        .await;
 
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
+            matches!(&error, SqliteError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if *id == sound && detail.contains("corrupt")),
             "a negative bounding close is a typed per-node CasDrift: {error:?}"
         );
@@ -5508,20 +5482,19 @@ mod tests {
         let storage = store_with_no_orphan_embeddings(&artifact).await;
         let scope = Scope::Artifact(artifact.clone());
         let sound = NodeIdBuilder::new(&artifact).segment("sound").build();
-        let (sk, aid, br) = scope_columns(&scope);
 
-        let tx = storage
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await
-            .expect("tx");
         let working = Snapshot::working(1, 1).expect("working band");
-        close_node_raw(&tx, &scope, &sound, working.value()).await;
-        let swept = sweep_orphan_embedding_windows(&tx, sk, aid, br)
-            .await
-            .expect("a working-band overlay close is not this sweep's work");
-        let windows = embedding_windows_in_tx(&tx, &scope, &sound).await;
-        drop(tx);
+        let (swept, windows) = in_write_tx(&storage, Staged::Discard, {
+            let (scope, sound) = (scope.clone(), sound.clone());
+            move |tx| {
+                let (sk, aid, br) = scope_columns(&scope);
+                close_node_raw(tx, &scope, &sound, working.value());
+                let swept = sweep_orphan_embedding_windows(tx, sk, aid, br)
+                    .expect("a working-band overlay close is not this sweep's work");
+                (swept, embedding_windows_in_tx(tx, &scope, &sound))
+            }
+        })
+        .await;
 
         assert_eq!(swept, 0, "no row retired at a working-band endpoint");
         assert_eq!(
@@ -5542,21 +5515,20 @@ mod tests {
         let storage = store_with_no_orphan_embeddings(&artifact).await;
         let scope = Scope::Artifact(artifact.clone());
         let sound = NodeIdBuilder::new(&artifact).segment("sound").build();
-        let (sk, aid, br) = scope_columns(&scope);
         let reopen = Snapshot::committed(2).expect("committed(2)");
 
-        let tx = storage
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await
-            .expect("tx");
-        close_node_raw(&tx, &scope, &sound, reopen.value()).await;
-        insert_open_node_raw(&tx, &scope, &sound, reopen.value()).await;
-        let swept = sweep_orphan_embedding_windows(&tx, sk, aid, br)
-            .await
-            .expect("a bounded prior generation is this sweep's work");
-        let windows = embedding_windows_in_tx(&tx, &scope, &sound).await;
-        drop(tx);
+        let (swept, windows) = in_write_tx(&storage, Staged::Discard, {
+            let (scope, sound) = (scope.clone(), sound.clone());
+            move |tx| {
+                let (sk, aid, br) = scope_columns(&scope);
+                close_node_raw(tx, &scope, &sound, reopen.value());
+                insert_open_node_raw(tx, &scope, &sound, reopen.value());
+                let swept = sweep_orphan_embedding_windows(tx, sk, aid, br)
+                    .expect("a bounded prior generation is this sweep's work");
+                (swept, embedding_windows_in_tx(tx, &scope, &sound))
+            }
+        })
+        .await;
 
         assert_eq!(swept, 1, "the stale prior-generation embedding is retired");
         assert_eq!(
@@ -5663,7 +5635,7 @@ mod tests {
         );
         let err = outcome.expect_err("re-opening inside the closed window must be refused");
         assert!(
-            matches!(&err, LibsqlError::CasDrift { id, cause: CasDriftCause::WindowOverlap, detail }
+            matches!(&err, SqliteError::CasDrift { id, cause: CasDriftCause::WindowOverlap, detail }
                 if *id == node.core.id
                     && detail.contains(&format!("[{},HEAD)", c2.value()))
                     && detail.contains(&format!("[{},{})", s1().value(), c3.value()))),
@@ -5698,29 +5670,29 @@ mod tests {
         let storage = store_with_no_orphan_embeddings(&artifact).await;
         let scope = Scope::Artifact(artifact.clone());
         let sound = NodeIdBuilder::new(&artifact).segment("sound").build();
-        let (sk, aid, br) = scope_columns(&scope);
         let s3 = Snapshot::committed(3).expect("committed(3)");
         let s4 = Snapshot::committed(4).expect("committed(4)");
 
-        let tx = storage
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await
-            .expect("tx");
-        // CLOSED [s1,s4) plus OPEN [s3,HEAD), both containing an embedding at
-        // s3. Seeded by direct SQL because the `nodes` primary key forbids
-        // duplicate STARTS and permits overlapping WINDOWS.
-        close_node_raw(&tx, &scope, &sound, s4.value()).await;
-        insert_open_node_raw(&tx, &scope, &sound, s3.value()).await;
-        rewrite_open_embedding_start(&tx, &scope, &sound, s3.value()).await;
-        let error = sweep_orphan_embedding_windows(&tx, sk, aid, br)
-            .await
-            .expect_err("an embedding inside two node windows must fail loud");
-        let windows = embedding_windows_in_tx(&tx, &scope, &sound).await;
-        drop(tx);
+        let (error, windows) = in_write_tx(&storage, Staged::Discard, {
+            let (scope, sound) = (scope.clone(), sound.clone());
+            move |tx| {
+                let (sk, aid, br) = scope_columns(&scope);
+                // CLOSED [s1,s4) plus OPEN [s3,HEAD), both containing an
+                // embedding at s3. Seeded by direct SQL because the `nodes`
+                // primary key forbids duplicate STARTS and permits overlapping
+                // WINDOWS.
+                close_node_raw(tx, &scope, &sound, s4.value());
+                insert_open_node_raw(tx, &scope, &sound, s3.value());
+                rewrite_open_embedding_start(tx, &scope, &sound, s3.value());
+                let error = sweep_orphan_embedding_windows(tx, sk, aid, br)
+                    .expect_err("an embedding inside two node windows must fail loud");
+                (error, embedding_windows_in_tx(tx, &scope, &sound))
+            }
+        })
+        .await;
 
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
+            matches!(&error, SqliteError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if *id == sound
                     && detail.contains("more than one node window")
                     && detail.contains(&format!("[{},{})", s1().value(), s4.value()))
@@ -5745,7 +5717,6 @@ mod tests {
             ArtifactRef::new("github.com/hylla-io/sweep-overlap-interleaved", "main").unwrap();
         let storage = store().await;
         let scope = Scope::Artifact(artifact.clone());
-        let (sk, aid, br) = scope_columns(&scope);
         let s3 = Snapshot::committed(3).expect("committed(3)");
         let s4 = Snapshot::committed(4).expect("committed(4)");
 
@@ -5760,26 +5731,33 @@ mod tests {
             .await
             .expect("seed both embeddings");
 
-        let tx = storage
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await
-            .expect("tx");
-        // Both identities get CLOSED [s1,s4) plus OPEN [s3,HEAD) around an
-        // embedding at s3, so each is multiplied and the four candidate rows
-        // interleave whenever the ordering leads with a window key.
-        for id in [&alpha.core.id, &beta.core.id] {
-            close_node_raw(&tx, &scope, id, s4.value()).await;
-            insert_open_node_raw(&tx, &scope, id, s3.value()).await;
-            rewrite_open_embedding_start(&tx, &scope, id, s3.value()).await;
-        }
-        let outcome = sweep_orphan_embedding_windows(&tx, sk, aid, br).await;
-        // Read the swept state BEFORE unwrapping, so a detection that processes
-        // the multiplied rows as distinct is observed by the WINDOW assertion
-        // rather than only by an `expect_err` panic that never reaches it.
-        let alpha_windows = embedding_windows_in_tx(&tx, &scope, &alpha.core.id).await;
-        let beta_windows = embedding_windows_in_tx(&tx, &scope, &beta.core.id).await;
-        drop(tx);
+        let (outcome, alpha_windows, beta_windows) = in_write_tx(&storage, Staged::Discard, {
+            let scope = scope.clone();
+            let (alpha_id, beta_id) = (alpha.core.id.clone(), beta.core.id.clone());
+            move |tx| {
+                let (sk, aid, br) = scope_columns(&scope);
+                // Both identities get CLOSED [s1,s4) plus OPEN [s3,HEAD) around
+                // an embedding at s3, so each is multiplied and the four
+                // candidate rows interleave whenever the ordering leads with a
+                // window key.
+                for id in [&alpha_id, &beta_id] {
+                    close_node_raw(tx, &scope, id, s4.value());
+                    insert_open_node_raw(tx, &scope, id, s3.value());
+                    rewrite_open_embedding_start(tx, &scope, id, s3.value());
+                }
+                let outcome = sweep_orphan_embedding_windows(tx, sk, aid, br);
+                // Read the swept state BEFORE unwrapping, so a detection that
+                // processes the multiplied rows as distinct is observed by the
+                // WINDOW assertion rather than only by an `expect_err` panic
+                // that never reaches it.
+                (
+                    outcome,
+                    embedding_windows_in_tx(tx, &scope, &alpha_id),
+                    embedding_windows_in_tx(tx, &scope, &beta_id),
+                )
+            }
+        })
+        .await;
 
         assert_eq!(
             (alpha_windows, beta_windows),
@@ -5788,7 +5766,7 @@ mod tests {
         );
         let error = outcome.expect_err("two multiplied embeddings must fail loud, not be swept");
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
+            matches!(&error, SqliteError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if (*id == alpha.core.id || *id == beta.core.id)
                     && detail.contains("more than one node window")
                     && detail.contains(&format!("[{},{})", s1().value(), s4.value()))
@@ -5809,20 +5787,19 @@ mod tests {
         let storage = store_with_no_orphan_embeddings(&artifact).await;
         let scope = Scope::Artifact(artifact.clone());
         let sound = NodeIdBuilder::new(&artifact).segment("sound").build();
-        let (sk, aid, br) = scope_columns(&scope);
         let reopen = Snapshot::committed(2).expect("committed(2)");
 
-        let tx = storage
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await
-            .expect("tx");
-        close_node_raw(&tx, &scope, &sound, reopen.value()).await;
-        insert_open_node_raw(&tx, &scope, &sound, reopen.value()).await;
-        let swept = sweep_orphan_embedding_windows(&tx, sk, aid, br)
-            .await
-            .expect("a bounded prior generation is this sweep's work");
-        tx.commit().await.expect("commit the retirement");
+        let swept = in_write_tx(&storage, Staged::Keep, {
+            let (scope, sound) = (scope.clone(), sound.clone());
+            move |tx| {
+                let (sk, aid, br) = scope_columns(&scope);
+                close_node_raw(tx, &scope, &sound, reopen.value());
+                insert_open_node_raw(tx, &scope, &sound, reopen.value());
+                sweep_orphan_embedding_windows(tx, sk, aid, br)
+                    .expect("a bounded prior generation is this sweep's work")
+            }
+        })
+        .await;
 
         assert_eq!(swept, 1, "the stale prior-generation embedding is retired");
         assert!(
@@ -5852,22 +5829,21 @@ mod tests {
         let scope = Scope::Artifact(artifact.clone());
         let sound = NodeIdBuilder::new(&artifact).segment("sound").build();
         let marker = NodeIdBuilder::new(&artifact).segment("marker").build();
-        let (sk, aid, br) = scope_columns(&scope);
 
-        let tx = storage
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await
-            .expect("tx");
-        insert_marker(&tx, &scope, &marker).await;
-        close_node_raw(&tx, &scope, &sound, s1().value() - 1).await;
-        let error = sweep_orphan_embedding_windows(&tx, sk, aid, br)
-            .await
-            .expect_err("an embedding open after its node close must fail loud");
-        drop(tx);
+        let error = in_write_tx(&storage, Staged::Discard, {
+            let (scope, sound, marker) = (scope.clone(), sound.clone(), marker.clone());
+            move |tx| {
+                let (sk, aid, br) = scope_columns(&scope);
+                insert_marker(tx, &scope, &marker);
+                close_node_raw(tx, &scope, &sound, s1().value() - 1);
+                sweep_orphan_embedding_windows(tx, sk, aid, br)
+                    .expect_err("an embedding open after its node close must fail loud")
+            }
+        })
+        .await;
 
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
+            matches!(&error, SqliteError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if *id == sound && detail.contains("no node window containing")),
             "backwards window is a typed per-node CasDrift: {error:?}"
         );
@@ -5920,7 +5896,7 @@ mod tests {
 
     /// Every stored window for one identity, facet first, read raw.
     async fn facet_windows(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         scope: &Scope,
         id: &NodeId,
     ) -> Vec<(String, i64, Option<i64>)> {
@@ -5946,7 +5922,7 @@ mod tests {
         windows
     }
 
-    async fn nearest(storage: &LibsqlStorage, scope: &Scope, query: &[f32]) -> Vec<SearchHit> {
+    async fn nearest(storage: &SqliteStorage, scope: &Scope, query: &[f32]) -> Vec<SearchHit> {
         storage
             .top_k(query, NonZeroU32::new(8).expect("8"), Some(scope))
             .await
@@ -6136,7 +6112,7 @@ mod tests {
     /// Two artifacts holding the SAME segment under different kinds, each with
     /// a distinct name and veracity, so a join keyed on anything short of the
     /// full `(scope, node_id)` identity would cross the wires.
-    async fn seed_projection_pair(storage: &LibsqlStorage) -> (Scope, Scope) {
+    async fn seed_projection_pair(storage: &SqliteStorage) -> (Scope, Scope) {
         let left = ArtifactRef::new("github.com/hylla-io/vector-projection-a", "main").unwrap();
         let right = ArtifactRef::new("github.com/hylla-io/vector-projection-b", "main").unwrap();
         let mut file = eligible_node(&left, "unit", s1());
@@ -6216,76 +6192,93 @@ mod tests {
         );
     }
 
-    /// Approximate (ANN) vector hits carry the same projection as exact ones.
-    #[tokio::test]
-    async fn approximate_vector_hits_carry_the_node_kind_name_and_veracity() {
-        let storage = approximate_store(50).await;
-        let (left, _right) = seed_projection_pair(&storage).await;
-        let k = NonZeroU32::new(8).expect("8");
-        let mode = VectorSearchMode::Approximate {
-            candidates: NonZeroU32::new(8).expect("8"),
-        };
-
-        let scoped = storage
-            .top_k_in(&axis(0), k, Some(&left), mode)
-            .await
-            .expect("approximate scoped");
-        assert_eq!(
-            scoped.iter().map(projection).collect::<Vec<_>>(),
-            vec![("file.Source".into(), "unit.rs".into(), Some(0.25))]
-        );
-        let corpus = storage
-            .top_k_in(&axis(0), k, None, mode)
-            .await
-            .expect("approximate unscoped");
-        assert_eq!(
-            corpus.iter().map(projection).collect::<Vec<_>>(),
-            vec![
-                ("file.Source".into(), "unit.rs".into(), Some(0.25)),
-                ("code.Function".into(), "unit_fn".into(), Some(0.75)),
-            ]
-        );
-        assert!(corpus.iter().all(|hit| hit.approximate == Some(true)));
-    }
-
-    /// An open vector whose node has no open row is a broken store: both modes
-    /// refuse it by name rather than returning a hit with no kind or dropping
+    /// An open vector whose node has no open row is a broken store: the search
+    /// refuses it by name rather than returning a hit with no kind or dropping
     /// it from the result.
     #[tokio::test]
-    async fn an_open_vector_without_an_open_node_row_fails_loud_in_both_modes() {
-        let storage = approximate_store(50).await;
+    async fn an_open_vector_without_an_open_node_row_fails_loud() {
+        let storage = store().await;
         storage
             .conn
             .execute(
-                "INSERT INTO node_embeddings
-                    (scope_kind, artifact_id, branch, node_id, facet, embedding, version_start)
-                 VALUES ('artifact', 'github.com/hylla-io/orphan', 'main',
-                         'github.com/hylla-io/orphan@main/ghost', 'content',
-                         vector('[1,0,0,0,0,0,0,0]'), 1)",
+                &format!(
+                    "INSERT INTO node_embeddings
+                        (scope_kind, artifact_id, branch, node_id, facet, embedding,
+                         version_start)
+                     VALUES ('artifact', 'github.com/hylla-io/orphan', 'main',
+                             'github.com/hylla-io/orphan@main/ghost', 'content',
+                             {AXIS_0_BLOB}, 1)"
+                ),
                 (),
             )
             .await
             .expect("seed an orphan vector");
         let k = NonZeroU32::new(4).expect("4");
-        for mode in [
-            VectorSearchMode::Exact,
-            VectorSearchMode::Approximate {
-                candidates: NonZeroU32::new(4).expect("4"),
-            },
-        ] {
-            let error = storage
-                .top_k_in(&axis(0), k, None, mode)
-                .await
-                .expect_err("an orphan vector must fail loud");
-            let cause = std::error::Error::source(&error)
-                .and_then(|src| src.downcast_ref::<LibsqlError>())
-                .unwrap_or_else(|| panic!("typed libsql cause, got {error:?}"));
-            assert!(
-                matches!(cause, LibsqlError::CorruptRow(detail)
-                    if detail.contains("github.com/hylla-io/orphan@main/ghost")),
-                "{mode:?}: {cause:?}"
-            );
-        }
+        let error = storage
+            .top_k_in(&axis(0), k, None, VectorSearchMode::Exact)
+            .await
+            .expect_err("an orphan vector must fail loud");
+        let cause = std::error::Error::source(&error)
+            .and_then(|src| src.downcast_ref::<SqliteError>())
+            .unwrap_or_else(|| panic!("typed cause, got {error:?}"));
+        assert!(
+            matches!(cause, SqliteError::CorruptRow(detail)
+                if detail.contains("github.com/hylla-io/orphan@main/ghost")),
+            "{cause:?}"
+        );
+    }
+
+    /// A stored vector the distance function cannot read stops the search with
+    /// the function's own refusal; it is never scored NULL and returned as a
+    /// poor match. The table's CHECK keeps such a row out, so the row is
+    /// planted with the CHECK switched off — the state a file edited outside
+    /// this adapter could be in.
+    #[tokio::test]
+    async fn a_stored_vector_of_another_width_stops_the_search() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/vector-ragged", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("short").build();
+        seed_node(&storage, &scope, &id).await;
+        let (sk, aid, br) = scope_columns(&scope);
+        storage
+            .conn
+            .execute_batch("PRAGMA ignore_check_constraints = ON")
+            .await
+            .expect("switch the CHECK off");
+        storage
+            .conn
+            .execute(
+                "INSERT INTO node_embeddings
+                    (scope_kind, artifact_id, branch, node_id, facet, embedding, version_start)
+                 VALUES (?1, ?2, ?3, ?4, 'content', zeroblob(28), ?5)",
+                (sk, aid, br, id.as_str(), s1().value()),
+            )
+            .await
+            .expect("plant a seven-component vector");
+        storage
+            .conn
+            .execute_batch("PRAGMA ignore_check_constraints = OFF")
+            .await
+            .expect("switch the CHECK back on");
+
+        let error = storage
+            .top_k(&axis(0), NonZeroU32::new(4).expect("4"), Some(&scope))
+            .await
+            .expect_err("a malformed stored vector must stop the search");
+        let cause = std::error::Error::source(&error)
+            .and_then(|src| src.downcast_ref::<SqliteError>())
+            .unwrap_or_else(|| panic!("typed cause, got {error:?}"));
+        assert!(
+            matches!(cause, SqliteError::Backend(_)),
+            "the statement itself must fail: {cause:?}"
+        );
+        // SQLite carries a function's failure as text only.
+        let refusal = crate::distance::CosDistanceError::WidthMismatch { left: 7, right: 8 };
+        assert!(
+            cause.to_string().contains(&refusal.to_string()),
+            "{cause} does not carry {refusal}"
+        );
     }
 
     /// A summary vector needs an accepted summary on the open row, and an
@@ -6315,7 +6308,7 @@ mod tests {
             .await
             .expect_err("a summary vector for an unsummarized node must fail loud");
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::MalformedIntent, detail }
+            matches!(&error, SqliteError::CasDrift { id, cause: CasDriftCause::MalformedIntent, detail }
                 if *id == bare.core.id && detail.contains("no accepted summary")),
             "{error:?}"
         );
@@ -6332,7 +6325,7 @@ mod tests {
             .await
             .expect_err("an over-cap summary is refused");
         assert!(
-            matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::MalformedIntent, detail }
+            matches!(&error, SqliteError::CasDrift { id, cause: CasDriftCause::MalformedIntent, detail }
                 if *id == summarized.core.id && detail.contains("over-cap summary")),
             "{error:?}"
         );
@@ -6344,26 +6337,26 @@ mod tests {
     /// `content` and keeps its window.
     #[tokio::test]
     async fn pre_facet_table_migrates_every_row_to_the_content_facet() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .conn
-            .execute_batch(
+            .execute_batch(&format!(
                 "CREATE TABLE node_embeddings (
                      scope_kind TEXT NOT NULL,
                      artifact_id TEXT NOT NULL,
                      branch TEXT NOT NULL,
                      node_id TEXT NOT NULL,
-                     embedding F32_BLOB(8) NOT NULL,
+                     {EMBEDDING_COLUMN_8},
                      version_start INTEGER NOT NULL,
                      version_end INTEGER,
                      PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
                  );
                  INSERT INTO node_embeddings VALUES
                      ('artifact', 'github.com/hylla-io/pre-facet', 'main',
-                      'github.com/hylla-io/pre-facet@main/a', vector('[1,0,0,0,0,0,0,0]'), 7, 9),
+                      'github.com/hylla-io/pre-facet@main/a', {AXIS_0_BLOB}, 7, 9),
                      ('artifact', 'github.com/hylla-io/pre-facet', 'main',
-                      'github.com/hylla-io/pre-facet@main/a', vector('[0,1,0,0,0,0,0,0]'), 9, NULL);",
-            )
+                      'github.com/hylla-io/pre-facet@main/a', {AXIS_1_BLOB}, 9, NULL);"
+            ))
             .await
             .expect("seed a pre-facet table");
         storage
@@ -6390,7 +6383,7 @@ mod tests {
             .execute(
                 "INSERT INTO node_embeddings
                     (scope_kind, artifact_id, branch, node_id, embedding, version_start)
-                 VALUES ('artifact', 'x', 'main', 'x@main/y', vector('[1,0,0,0,0,0,0,0]'), 1)",
+                 VALUES ('artifact', 'x', 'main', 'x@main/y', X'0000803F00000000000000000000000000000000000000000000000000000000', 1)",
                 (),
             )
             .await;

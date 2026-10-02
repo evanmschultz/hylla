@@ -19,15 +19,17 @@ use hylla_model::{
     NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotWindow,
 };
 use hylla_storage::{ConceptRefineWrite, Storage, StorageError};
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use pretty_assertions::assert_eq;
 use smol_str::SmolStr;
+
+mod engine_guard;
 
 const LIVE: Snapshot = Snapshot(Snapshot::SCALE);
 const AT: Snapshot = Snapshot(2 * Snapshot::SCALE);
 
-async fn store() -> LibsqlStorage {
-    let store = LibsqlStorage::open_in_memory()
+async fn store() -> SqliteStorage {
+    let store = SqliteStorage::open_in_memory()
         .await
         .expect("open in-memory");
     store.ensure_schema().await.expect("ensure_schema");
@@ -100,7 +102,7 @@ fn expresses(member: &NodeId, sense_id: &ConceptSenseId, artifact: &ArtifactRef)
 /// Two artifacts, each with one member expressing sense 1; sense 2 survives the
 /// merge. Returns `(from, to, [(artifact, member)])`.
 async fn seed(
-    store: &LibsqlStorage,
+    store: &SqliteStorage,
 ) -> (ConceptSenseId, ConceptSenseId, Vec<(ArtifactRef, NodeId)>) {
     let from = sense(1);
     let to = sense(2);
@@ -138,7 +140,7 @@ async fn seed(
 
 /// Compiles the real merge plan and lowers it against the seeded live rows.
 async fn merge_write(
-    store: &LibsqlStorage,
+    store: &SqliteStorage,
     from: &ConceptSenseId,
     to: &ConceptSenseId,
     members: &[(ArtifactRef, NodeId)],
@@ -170,7 +172,7 @@ async fn merge_write(
     lower(&plan, &live, to, AT).expect("lower merge")
 }
 
-async fn live_expresses(store: &LibsqlStorage, sense_id: &ConceptSenseId) -> Vec<Edge> {
+async fn live_expresses(store: &SqliteStorage, sense_id: &ConceptSenseId) -> Vec<Edge> {
     Storage::edges(
         store,
         EdgeQuery {
@@ -186,7 +188,7 @@ async fn live_expresses(store: &LibsqlStorage, sense_id: &ConceptSenseId) -> Vec
 
 /// Open `expresses` edges targeting `sense_id`, by artifact id.
 async fn open_membership_scopes(
-    store: &LibsqlStorage,
+    store: &SqliteStorage,
     sense_id: &ConceptSenseId,
 ) -> BTreeSet<String> {
     live_expresses(store, sense_id)
@@ -202,7 +204,7 @@ async fn open_membership_scopes(
 
 /// The open corpus row for `sense_id`, or `None` if the identity has no open
 /// window.
-async fn open_corpus_row(store: &LibsqlStorage, sense_id: &ConceptSenseId) -> Option<Node> {
+async fn open_corpus_row(store: &SqliteStorage, sense_id: &ConceptSenseId) -> Option<Node> {
     let nodes: Vec<Node> = Storage::nodes(
         store,
         NodeQuery {
@@ -629,7 +631,7 @@ fn break_batch(batch: &mut ChangeSet) {
 /// source sense, neither expresses the target, and the source is still an open
 /// canonical concept.
 async fn assert_rolled_back(
-    store: &LibsqlStorage,
+    store: &SqliteStorage,
     from: &ConceptSenseId,
     to: &ConceptSenseId,
     error: StorageError,

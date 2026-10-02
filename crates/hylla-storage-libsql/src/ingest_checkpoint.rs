@@ -12,11 +12,13 @@ use hylla_storage::{
     IngestCandidateOutcome, IngestCheckpoint, IngestCheckpointState, IngestDigest, IngestFinalize,
     IngestFinalizeOutcome, SnapshotVersion,
 };
-use libsql::{Row, Transaction, TransactionBehavior, Value};
+use rusqlite::types::Value;
+use rusqlite::{Connection, Row, TransactionBehavior};
 
 use crate::apply::{prevalidate_apply_batch, write_prevalidated_batch};
+use crate::conn::returned_rows;
 use crate::{
-    LibsqlError, LibsqlStorage,
+    SqliteError, SqliteStorage,
     artifact_mutation::{
         bump_mutation_epoch, reject_unpublished_committed_state, require_mutation_epoch,
     },
@@ -52,7 +54,7 @@ const SELECT_CHECKPOINT: &str = "
     WHERE artifact_id = ?1 AND branch = ?2
 ";
 
-impl LibsqlStorage {
+impl SqliteStorage {
     /// Reads and validates the single retained checkpoint for `artifact`.
     ///
     /// Every schema invariant is rechecked during hydration rather than
@@ -61,44 +63,45 @@ impl LibsqlStorage {
     /// must fail loudly instead of being coerced into a safe-looking state.
     ///
     /// # Errors
-    /// - [`LibsqlError::IngestCheckpointCorrupt`] for malformed digests,
+    /// - [`SqliteError::IngestCheckpointCorrupt`] for malformed digests,
     ///   snapshots, counts, state/result cardinality, empty payloads, or
     ///   multiple retained rows.
-    /// - [`LibsqlError::IngestPayloadVersionUnsupported`] for any payload
+    /// - [`SqliteError::IngestPayloadVersionUnsupported`] for any payload
     ///   version other than this build's, in EVERY state
     ///   ([`require_readable_payload_version`]). The rendered message names a
     ///   pasteable `hylla ingest abandon` invocation as the door out — an
     ///   operator cannot run a trait method.
-    /// - [`LibsqlError::Backend`] on query/driver failure.
+    /// - [`SqliteError::Backend`] on query/driver failure.
     pub async fn ingest_checkpoint(
         &self,
         artifact: &ArtifactRef,
-    ) -> Result<Option<IngestCheckpoint>, LibsqlError> {
-        let _write_guard = self.lock_write().await;
-        let mut rows = self
-            .conn
-            .query(
-                SELECT_CHECKPOINT,
-                (artifact.artifact_id.as_str(), artifact.branch.as_str()),
-            )
-            .await?;
+    ) -> Result<Option<IngestCheckpoint>, SqliteError> {
+        let artifact = artifact.clone();
+        self.conn
+            .with_conn(move |conn| {
+                let artifact = &artifact;
+                let mut stmt = conn.prepare(SELECT_CHECKPOINT)?;
+                let mut rows =
+                    stmt.query((artifact.artifact_id.as_str(), artifact.branch.as_str()))?;
 
-        let Some(row) = rows.next().await? else {
-            return Ok(None);
-        };
-        let checkpoint = hydrate_checkpoint(&row, artifact)?;
-        require_readable_payload_version(
-            artifact,
-            checkpoint.candidate_snapshot.value(),
-            checkpoint.payload_version,
-        )?;
-        if rows.next().await?.is_some() {
-            return Err(corrupt(
-                artifact,
-                "multiple rows retained for one artifact/branch",
-            ));
-        }
-        Ok(Some(checkpoint))
+                let Some(row) = rows.next()? else {
+                    return Ok(None);
+                };
+                let checkpoint = hydrate_checkpoint(row, artifact)?;
+                require_readable_payload_version(
+                    artifact,
+                    checkpoint.candidate_snapshot.value(),
+                    checkpoint.payload_version,
+                )?;
+                if rows.next()?.is_some() {
+                    return Err(corrupt(
+                        artifact,
+                        "multiple rows retained for one artifact/branch",
+                    ));
+                }
+                Ok(Some(checkpoint))
+            })
+            .await
     }
 
     /// Atomically applies candidate structure, terminal embedding outcomes,
@@ -112,122 +115,127 @@ impl LibsqlStorage {
     pub async fn apply_ingest_candidate(
         &self,
         request: IngestCandidateApply,
-    ) -> Result<IngestCandidateOutcome, LibsqlError> {
+    ) -> Result<IngestCandidateOutcome, SqliteError> {
         request.artifact.validate().map_err(|error| {
-            LibsqlError::CorruptRow(format!(
+            SqliteError::CorruptRow(format!(
                 "ingest candidate carries invalid artifact key: {error}"
             ))
         })?;
         let structural_validation = prevalidate_candidate_request(&request);
-        let vector_validation = self
-            .prevalidate_embedding_outcomes(&request.embeddings)
-            .await;
+        let this = self.clone();
+        self.conn
+            .with_conn(move |conn| {
+                let vector_validation =
+                    this.prevalidate_embedding_outcomes(conn, &request.embeddings);
 
-        let _write_guard = self.lock_write().await;
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-        if let Some(existing) = checkpoint_in_transaction(&tx, &request.artifact).await? {
-            require_readable_payload_version(
-                &request.artifact,
-                existing.candidate_snapshot.value(),
-                existing.payload_version,
-            )?;
-            if existing.candidate_snapshot == request.candidate {
-                if existing.request_digest != request.request_digest {
-                    return Err(LibsqlError::IngestDigestConflict {
+                if let Some(existing) = checkpoint_in_transaction(&tx, &request.artifact)? {
+                    require_readable_payload_version(
+                        &request.artifact,
+                        existing.candidate_snapshot.value(),
+                        existing.payload_version,
+                    )?;
+                    if existing.candidate_snapshot == request.candidate {
+                        if existing.request_digest != request.request_digest {
+                            return Err(SqliteError::IngestDigestConflict {
+                                artifact: request.artifact,
+                                candidate: request.candidate.value(),
+                                expected_digest: existing.request_digest,
+                                actual_digest: request.request_digest,
+                            });
+                        }
+                        if existing.publication_mapping != request.publication_mapping {
+                            return Err(publication_intent_conflict(
+                                &request.artifact,
+                                request.candidate,
+                                existing.request_digest,
+                                request.request_digest,
+                            ));
+                        }
+                        tx.commit()?;
+                        return Ok(IngestCandidateOutcome {
+                            checkpoint: existing,
+                            newly_applied: false,
+                        });
+                    }
+                    if existing.state == IngestCheckpointState::Applied {
+                        return Err(SqliteError::IngestInProgress {
+                            artifact: request.artifact,
+                            active_candidate: existing.candidate_snapshot.value(),
+                            requested_candidate: request.candidate.value(),
+                        });
+                    }
+                    // A terminal older row is replaceable only after the exact-head
+                    // check below proves `expected_base` names current published truth.
+                }
+
+                // Ahead of the epoch check: an edit that landed after the caller read
+                // the epoch also moved it, and the caller must hear about the open edit
+                // session, which it can act on, not an epoch number.
+                if let Some(state) = Self::working_band_state_on(&tx, &request.artifact)? {
+                    return Err(SqliteError::IngestWorkingStateDrift {
                         artifact: request.artifact,
-                        candidate: request.candidate.value(),
-                        expected_digest: existing.request_digest,
-                        actual_digest: request.request_digest,
+                        rows: state.row_count,
+                        band: state.band,
                     });
                 }
-                if existing.publication_mapping != request.publication_mapping {
-                    return Err(publication_intent_conflict(
-                        &request.artifact,
-                        request.candidate,
-                        existing.request_digest,
-                        request.request_digest,
-                    ));
+                require_mutation_epoch(&tx, &request.artifact, request.expected_mutation_epoch)?;
+                let actual_head = head_in_transaction(&tx, &request.artifact)?;
+                let expected_head = request.expected_base.map(Snapshot::value);
+                if actual_head != expected_head {
+                    return Err(SqliteError::IngestHeadDrift {
+                        artifact: request.artifact,
+                        expected: expected_head,
+                        actual: actual_head,
+                    });
                 }
-                tx.commit().await?;
-                return Ok(IngestCandidateOutcome {
-                    checkpoint: existing,
-                    newly_applied: false,
-                });
-            }
-            if existing.state == IngestCheckpointState::Applied {
-                return Err(LibsqlError::IngestInProgress {
-                    artifact: request.artifact,
-                    active_candidate: existing.candidate_snapshot.value(),
-                    requested_candidate: request.candidate.value(),
-                });
-            }
-            // A terminal older row is replaceable only after the exact-head
-            // check below proves `expected_base` names current published truth.
-        }
+                reject_unpublished_committed_state(&tx, &request.artifact, expected_head)?;
 
-        // Ahead of the epoch check: an edit that landed after the caller read
-        // the epoch also moved it, and the caller must hear about the open edit
-        // session, which it can act on, not an epoch number.
-        if let Some(state) = Self::working_band_state_on(&tx, &request.artifact).await? {
-            return Err(LibsqlError::IngestWorkingStateDrift {
-                artifact: request.artifact,
-                rows: state.row_count,
-                band: state.band,
-            });
-        }
-        require_mutation_epoch(&tx, &request.artifact, request.expected_mutation_epoch).await?;
-        let actual_head = head_in_transaction(&tx, &request.artifact).await?;
-        let expected_head = request.expected_base.map(Snapshot::value);
-        if actual_head != expected_head {
-            return Err(LibsqlError::IngestHeadDrift {
-                artifact: request.artifact,
-                expected: expected_head,
-                actual: actual_head,
-            });
-        }
-        reject_unpublished_committed_state(&tx, &request.artifact, expected_head).await?;
+                // Finalize would refuse this hash after the candidate rows had landed;
+                // refusing here rolls the whole candidate back instead.
+                if let Some(mapping) = request.publication_mapping.as_ref()
+                    && let Some(hash) = mapping.git_hash.as_deref()
+                    && let Some(existing_snapshot) = duplicate_git_hash_snapshot(
+                        &tx,
+                        &request.artifact,
+                        hash,
+                        request.candidate,
+                    )?
+                {
+                    return Err(SqliteError::DuplicateGitHash {
+                        artifact: request.artifact,
+                        git_hash: hash.to_owned(),
+                        existing_snapshot,
+                    });
+                }
 
-        // Finalize would refuse this hash after the candidate rows had landed;
-        // refusing here rolls the whole candidate back instead.
-        if let Some(mapping) = request.publication_mapping.as_ref()
-            && let Some(hash) = mapping.git_hash.as_deref()
-            && let Some(existing_snapshot) =
-                duplicate_git_hash_snapshot(&tx, &request.artifact, hash, request.candidate).await?
-        {
-            return Err(LibsqlError::DuplicateGitHash {
-                artifact: request.artifact,
-                git_hash: hash.to_owned(),
-                existing_snapshot,
-            });
-        }
+                let batch_version = structural_validation?;
+                vector_validation?;
+                let apply_report = write_prevalidated_batch(&tx, &request.changes, batch_version)?;
+                let embedding_report = this.write_prevalidated_embedding_outcomes(
+                    &tx,
+                    &request.changes.scope,
+                    &request.embeddings,
+                )?;
 
-        let batch_version = structural_validation?;
-        vector_validation?;
-        let apply_report = write_prevalidated_batch(&tx, &request.changes, batch_version).await?;
-        let embedding_report = self
-            .write_prevalidated_embedding_outcomes(&tx, &request.changes.scope, &request.embeddings)
-            .await?;
+                store_applied_checkpoint(&tx, &request, apply_report, embedding_report)?;
+                bump_mutation_epoch(&tx, &request.artifact)?;
+                let checkpoint =
+                    checkpoint_in_transaction(&tx, &request.artifact)?.ok_or_else(|| {
+                        corrupt(
+                            &request.artifact,
+                            "applied checkpoint disappeared before commit",
+                        )
+                    })?;
+                tx.commit()?;
 
-        store_applied_checkpoint(&tx, &request, apply_report, embedding_report).await?;
-        bump_mutation_epoch(&tx, &request.artifact).await?;
-        let checkpoint = checkpoint_in_transaction(&tx, &request.artifact)
-            .await?
-            .ok_or_else(|| {
-                corrupt(
-                    &request.artifact,
-                    "applied checkpoint disappeared before commit",
-                )
-            })?;
-        tx.commit().await?;
-
-        Ok(IngestCandidateOutcome {
-            checkpoint,
-            newly_applied: true,
-        })
+                Ok(IngestCandidateOutcome {
+                    checkpoint,
+                    newly_applied: true,
+                })
+            })
+            .await
     }
 
     /// Atomically stores the exact final receipt and publishes the strict
@@ -240,9 +248,9 @@ impl LibsqlStorage {
     pub async fn finalize_ingest_candidate(
         &self,
         request: IngestFinalize,
-    ) -> Result<IngestFinalizeOutcome, LibsqlError> {
+    ) -> Result<IngestFinalizeOutcome, SqliteError> {
         request.artifact.validate().map_err(|error| {
-            LibsqlError::CorruptRow(format!(
+            SqliteError::CorruptRow(format!(
                 "ingest finalize carries invalid artifact key: {error}"
             ))
         })?;
@@ -253,7 +261,7 @@ impl LibsqlStorage {
             &request.artifact,
         )?;
         if request.payload_version != INGEST_RECEIPT_PAYLOAD_VERSION {
-            return Err(LibsqlError::IngestPayloadVersionUnsupported {
+            return Err(SqliteError::IngestPayloadVersionUnsupported {
                 artifact: request.artifact.clone(),
                 candidate: request.candidate.value(),
                 found: request.payload_version,
@@ -267,174 +275,171 @@ impl LibsqlStorage {
             ));
         }
 
-        let _write_guard = self.lock_write().await;
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        let Some(mut checkpoint) = checkpoint_in_transaction(&tx, &request.artifact).await? else {
-            return Err(corrupt(
-                &request.artifact,
-                "finalize found no retained checkpoint",
-            ));
-        };
+        self.conn
+            .with_conn(move |conn| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let Some(mut checkpoint) = checkpoint_in_transaction(&tx, &request.artifact)?
+                else {
+                    return Err(corrupt(
+                        &request.artifact,
+                        "finalize found no retained checkpoint",
+                    ));
+                };
 
-        if checkpoint.candidate_snapshot != request.candidate {
-            return Err(LibsqlError::IngestInProgress {
-                artifact: request.artifact,
-                active_candidate: checkpoint.candidate_snapshot.value(),
-                requested_candidate: request.candidate.value(),
-            });
-        }
-        if checkpoint.request_digest != request.request_digest {
-            return Err(LibsqlError::IngestDigestConflict {
-                artifact: request.artifact,
-                candidate: request.candidate.value(),
-                expected_digest: checkpoint.request_digest,
-                actual_digest: request.request_digest,
-            });
-        }
-        if checkpoint.publication_mapping != request.publication_mapping {
-            return Err(publication_intent_conflict(
-                &request.artifact,
-                request.candidate,
-                checkpoint.request_digest,
-                request.request_digest,
-            ));
-        }
-        if checkpoint.payload_version != request.payload_version {
-            return Err(LibsqlError::IngestPayloadVersionUnsupported {
-                artifact: request.artifact.clone(),
-                candidate: request.candidate.value(),
-                found: checkpoint.payload_version,
-                expected: INGEST_RECEIPT_PAYLOAD_VERSION,
-            });
-        }
-        if checkpoint.state == IngestCheckpointState::Finalized {
-            if let Some(mapping) = checkpoint.publication_mapping.as_ref() {
-                require_snapshot_version_in_transaction(
+                if checkpoint.candidate_snapshot != request.candidate {
+                    return Err(SqliteError::IngestInProgress {
+                        artifact: request.artifact,
+                        active_candidate: checkpoint.candidate_snapshot.value(),
+                        requested_candidate: request.candidate.value(),
+                    });
+                }
+                if checkpoint.request_digest != request.request_digest {
+                    return Err(SqliteError::IngestDigestConflict {
+                        artifact: request.artifact,
+                        candidate: request.candidate.value(),
+                        expected_digest: checkpoint.request_digest,
+                        actual_digest: request.request_digest,
+                    });
+                }
+                if checkpoint.publication_mapping != request.publication_mapping {
+                    return Err(publication_intent_conflict(
+                        &request.artifact,
+                        request.candidate,
+                        checkpoint.request_digest,
+                        request.request_digest,
+                    ));
+                }
+                if checkpoint.payload_version != request.payload_version {
+                    return Err(SqliteError::IngestPayloadVersionUnsupported {
+                        artifact: request.artifact.clone(),
+                        candidate: request.candidate.value(),
+                        found: checkpoint.payload_version,
+                        expected: INGEST_RECEIPT_PAYLOAD_VERSION,
+                    });
+                }
+                if checkpoint.state == IngestCheckpointState::Finalized {
+                    if let Some(mapping) = checkpoint.publication_mapping.as_ref() {
+                        require_snapshot_version_in_transaction(
+                            &tx,
+                            &request.artifact,
+                            request.candidate,
+                            mapping,
+                        )?;
+                    }
+                    tx.commit()?;
+                    return Ok(IngestFinalizeOutcome {
+                        checkpoint,
+                        newly_finalized: false,
+                    });
+                }
+
+                let expected_head = checkpoint.base_snapshot.map(Snapshot::value);
+                let actual_head = head_in_transaction(&tx, &request.artifact)?;
+                if actual_head != expected_head {
+                    return Err(SqliteError::IngestHeadDrift {
+                        artifact: request.artifact,
+                        expected: expected_head,
+                        actual: actual_head,
+                    });
+                }
+
+                // Publication intent was compared byte-for-byte above. Materialize or
+                // exactly verify it before the checkpoint becomes terminal; the
+                // transaction helper intentionally performs no gate/epoch/commit work.
+                if let Some(mapping) = checkpoint.publication_mapping.as_ref() {
+                    record_snapshot_version_in_transaction(
+                        &tx,
+                        &request.artifact,
+                        request.candidate,
+                        mapping,
+                    )?;
+                }
+
+                let finalized = returned_rows(
                     &tx,
-                    &request.artifact,
-                    request.candidate,
-                    mapping,
-                )
-                .await?;
-            }
-            tx.commit().await?;
-            return Ok(IngestFinalizeOutcome {
-                checkpoint,
-                newly_finalized: false,
-            });
-        }
-
-        let expected_head = checkpoint.base_snapshot.map(Snapshot::value);
-        let actual_head = head_in_transaction(&tx, &request.artifact).await?;
-        if actual_head != expected_head {
-            return Err(LibsqlError::IngestHeadDrift {
-                artifact: request.artifact,
-                expected: expected_head,
-                actual: actual_head,
-            });
-        }
-
-        // Publication intent was compared byte-for-byte above. Materialize or
-        // exactly verify it before the checkpoint becomes terminal; the
-        // transaction helper intentionally performs no gate/epoch/commit work.
-        if let Some(mapping) = checkpoint.publication_mapping.as_ref() {
-            record_snapshot_version_in_transaction(
-                &tx,
-                &request.artifact,
-                request.candidate,
-                mapping,
-            )
-            .await?;
-        }
-
-        let finalized = tx
-            .execute(
-                "UPDATE ingest_checkpoints
+                    "UPDATE ingest_checkpoints
                  SET state = 'finalized', result_receipt = ?4
                  WHERE artifact_id = ?1 AND branch = ?2
-                   AND candidate_snapshot = ?3 AND state = 'applied'",
-                (
-                    request.artifact.artifact_id.as_str(),
-                    request.artifact.branch.as_str(),
-                    request.candidate.value(),
-                    request.result_receipt.clone(),
-                ),
-            )
-            .await?;
-        if finalized != 1 {
-            return Err(LibsqlError::IngestStateConflict {
-                artifact: request.artifact,
-                candidate: request.candidate.value(),
-                expected: IngestCheckpointState::Applied,
-                actual: checkpoint.state,
-            });
-        }
-
-        // Advance the durable ABA token before HEAD publication. The strict
-        // head write stays the final SQL statement before commit; a failed
-        // head predicate rolls back receipt + epoch together. No MAX.
-        bump_mutation_epoch(&tx, &request.artifact).await?;
-
-        // HEAD PUBLICATION: deliberately the final SQL statement before
-        // commit, strict against the recorded absent/present base. Both labels
-        // ride the same statement, so the head and the labels describing it
-        // land or fail together.
-        let split_label = crate::reads::split_label_json(request.split_label.as_ref())?;
-        let structural_only = i64::from(request.structural_only);
-        let head_changed = match checkpoint.base_snapshot {
-            Some(base) => {
-                tx.execute(
-                    "UPDATE artifacts
-                     SET latest_version = ?4, split_label_json = ?5, structural_only = ?6
-                     WHERE artifact_id = ?1 AND branch = ?2 AND latest_version = ?3",
+                   AND candidate_snapshot = ?3 AND state = 'applied'
+                 RETURNING 1",
                     (
                         request.artifact.artifact_id.as_str(),
                         request.artifact.branch.as_str(),
-                        base.value(),
                         request.candidate.value(),
-                        split_label,
-                        structural_only,
+                        request.result_receipt.as_slice(),
                     ),
-                )
-                .await?
-            }
-            None => {
-                tx.execute(
-                    "INSERT INTO artifacts
+                )?;
+                if finalized != 1 {
+                    return Err(SqliteError::IngestStateConflict {
+                        artifact: request.artifact,
+                        candidate: request.candidate.value(),
+                        expected: IngestCheckpointState::Applied,
+                        actual: checkpoint.state,
+                    });
+                }
+
+                // Advance the durable ABA token before HEAD publication. The strict
+                // head write stays the final SQL statement before commit; a failed
+                // head predicate rolls back receipt + epoch together. No MAX.
+                bump_mutation_epoch(&tx, &request.artifact)?;
+
+                // HEAD PUBLICATION: deliberately the final SQL statement before
+                // commit, strict against the recorded absent/present base. Both labels
+                // ride the same statement, so the head and the labels describing it
+                // land or fail together.
+                let split_label = crate::reads::split_label_json(request.split_label.as_ref())?;
+                let structural_only = i64::from(request.structural_only);
+                let head_changed = match checkpoint.base_snapshot {
+                    Some(base) => returned_rows(
+                        &tx,
+                        "UPDATE artifacts
+                     SET latest_version = ?4, split_label_json = ?5, structural_only = ?6
+                     WHERE artifact_id = ?1 AND branch = ?2 AND latest_version = ?3
+                     RETURNING 1",
+                        (
+                            request.artifact.artifact_id.as_str(),
+                            request.artifact.branch.as_str(),
+                            base.value(),
+                            request.candidate.value(),
+                            split_label,
+                            structural_only,
+                        ),
+                    )?,
+                    None => returned_rows(
+                        &tx,
+                        "INSERT INTO artifacts
                         (artifact_id, branch, display_name, latest_version, split_label_json,
                          structural_only)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                     ON CONFLICT(artifact_id, branch) DO NOTHING",
-                    (
-                        request.artifact.artifact_id.as_str(),
-                        request.artifact.branch.as_str(),
-                        request.artifact.artifact_id.as_str(),
-                        request.candidate.value(),
-                        split_label,
-                        structural_only,
-                    ),
-                )
-                .await?
-            }
-        };
-        if head_changed != 1 {
-            return Err(LibsqlError::IngestHeadDrift {
-                artifact: request.artifact,
-                expected: expected_head,
-                actual: actual_head,
-            });
-        }
+                     ON CONFLICT(artifact_id, branch) DO NOTHING
+                     RETURNING 1",
+                        (
+                            request.artifact.artifact_id.as_str(),
+                            request.artifact.branch.as_str(),
+                            request.artifact.artifact_id.as_str(),
+                            request.candidate.value(),
+                            split_label,
+                            structural_only,
+                        ),
+                    )?,
+                };
+                if head_changed != 1 {
+                    return Err(SqliteError::IngestHeadDrift {
+                        artifact: request.artifact,
+                        expected: expected_head,
+                        actual: actual_head,
+                    });
+                }
 
-        checkpoint.state = IngestCheckpointState::Finalized;
-        checkpoint.result_receipt = Some(request.result_receipt);
-        tx.commit().await?;
-        Ok(IngestFinalizeOutcome {
-            checkpoint,
-            newly_finalized: true,
-        })
+                checkpoint.state = IngestCheckpointState::Finalized;
+                checkpoint.result_receipt = Some(request.result_receipt);
+                tx.commit()?;
+                Ok(IngestFinalizeOutcome {
+                    checkpoint,
+                    newly_finalized: true,
+                })
+            })
+            .await
     }
 
     /// OPERATOR ESCAPE: atomically clears the retained checkpoint in ANY state
@@ -446,7 +451,7 @@ impl LibsqlStorage {
     /// Clearing a `Finalized` row is real destructive reach: the receipt is the
     /// lost-acknowledgement replay convenience, and it is gone. It is
     /// nonetheless the ONLY door out of a checkpoint this build cannot decode
-    /// ([`LibsqlError::IngestPayloadVersionUnsupported`]), and a refusal whose
+    /// ([`SqliteError::IngestPayloadVersionUnsupported`]), and a refusal whose
     /// stated remedy does not exist claims a recoverability it cannot deliver.
     /// The exact `candidate` is an IDENTITY check, NOT a confirmation: a
     /// finalized candidate is the artifact's published head, so `get_artifact`
@@ -497,15 +502,15 @@ impl LibsqlStorage {
     /// process therefore fails loud instead of resurrecting the candidate.
     ///
     /// # Errors
-    /// - [`LibsqlError::IngestNothingToAbandon`] when no checkpoint is retained.
-    /// - [`LibsqlError::IngestInProgress`] when the retained candidate differs
+    /// - [`SqliteError::IngestNothingToAbandon`] when no checkpoint is retained.
+    /// - [`SqliteError::IngestInProgress`] when the retained candidate differs
     ///   from `candidate` — the caller must name the row it inspected.
-    /// - [`LibsqlError::IngestHeadDrift`] when head moved while `Applied`, which
+    /// - [`SqliteError::IngestHeadDrift`] when head moved while `Applied`, which
     ///   the gate makes impossible through this adapter — so it means external
     ///   corruption.
-    /// - [`LibsqlError::CorruptRow`] when the checkpoint delete does not affect
-    ///   exactly one row, [`LibsqlError::Validation`] on a phantom artifact key,
-    ///   [`LibsqlError::Backend`] on driver failure.
+    /// - [`SqliteError::CorruptRow`] when the checkpoint delete does not affect
+    ///   exactly one row, [`SqliteError::Validation`] on a phantom artifact key,
+    ///   [`SqliteError::Backend`] on driver failure.
     ///
     /// Every refusal above precedes the first mutation statement: a refused
     /// abandon writes nothing and does not advance the epoch.
@@ -513,29 +518,28 @@ impl LibsqlStorage {
         &self,
         artifact: &ArtifactRef,
         candidate: Snapshot,
-    ) -> Result<IngestCheckpoint, LibsqlError> {
+    ) -> Result<IngestCheckpoint, SqliteError> {
         // F1 close-the-class, matching `delete_artifact`/`apply_ingest_candidate`:
         // a phantom key is rejected before any statement runs.
         artifact.validate().map_err(|error| {
-            LibsqlError::CorruptRow(format!(
+            SqliteError::CorruptRow(format!(
                 "ingest abandon carries invalid artifact key: {error}"
             ))
         })?;
 
-        let _write_guard = self.lock_write().await;
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
+        let artifact = artifact.clone();
+        self.conn.with_conn(move |conn| {
+        let artifact = &artifact;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-        let Some(checkpoint) = checkpoint_in_transaction(&tx, artifact).await? else {
-            return Err(LibsqlError::IngestNothingToAbandon {
+        let Some(checkpoint) = checkpoint_in_transaction(&tx, artifact)? else {
+            return Err(SqliteError::IngestNothingToAbandon {
                 artifact: artifact.clone(),
                 requested_candidate: candidate.value(),
             });
         };
         if checkpoint.candidate_snapshot != candidate {
-            return Err(LibsqlError::IngestInProgress {
+            return Err(SqliteError::IngestInProgress {
                 artifact: artifact.clone(),
                 active_candidate: checkpoint.candidate_snapshot.value(),
                 requested_candidate: candidate.value(),
@@ -559,27 +563,27 @@ impl LibsqlStorage {
             // this adapter, so a moved head is corruption rather than a lost
             // race.
             let expected_head = checkpoint.base_snapshot.map(Snapshot::value);
-            let actual_head = head_in_transaction(&tx, artifact).await?;
+            let actual_head = head_in_transaction(&tx, artifact)?;
             if actual_head != expected_head {
-                return Err(LibsqlError::IngestHeadDrift {
+                return Err(SqliteError::IngestHeadDrift {
                     artifact: artifact.clone(),
                     expected: expected_head,
                     actual: actual_head,
                 });
             }
-            invert_applied_candidate(&tx, scoped).await?;
+            invert_applied_candidate(&tx, scoped)?;
         }
 
-        let removed = tx
-            .execute(
-                "DELETE FROM ingest_checkpoints
+        let removed = returned_rows(
+            &tx,
+            "DELETE FROM ingest_checkpoints
                  WHERE artifact_id = ?1 AND branch = ?2
-                   AND candidate_snapshot = ?3",
-                scoped,
-            )
-            .await?;
+                   AND candidate_snapshot = ?3
+                 RETURNING 1",
+            scoped,
+        )?;
         if removed != 1 {
-            return Err(LibsqlError::CorruptRow(format!(
+            return Err(SqliteError::CorruptRow(format!(
                 "ingest abandon for {artifact} at candidate {} removed {removed} checkpoint rows",
                 candidate.value()
             )));
@@ -587,18 +591,16 @@ impl LibsqlStorage {
 
         // Forward-only ABA token: the bump invalidates any planning token minted
         // against the destroyed row, so a stale retry cannot re-land it.
-        bump_mutation_epoch(&tx, artifact).await?;
-        tx.commit().await?;
+        bump_mutation_epoch(&tx, artifact)?;
+        tx.commit()?;
 
         Ok(checkpoint)
+        }).await
     }
 }
 
 /// Inverts every durable effect an unpublished candidate's TX1 can produce.
-async fn invert_applied_candidate(
-    tx: &Transaction,
-    scoped: (&str, &str, i64),
-) -> Result<(), LibsqlError> {
+fn invert_applied_candidate(tx: &Connection, scoped: (&str, &str, i64)) -> Result<(), SqliteError> {
     // Delete candidate-opened rows BEFORE reopening candidate-closed ones:
     // a same-start restatement can leave a row that is both, and the
     // deletion is the correct outcome for it.
@@ -607,48 +609,42 @@ async fn invert_applied_candidate(
              WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
                AND version_start = ?3",
         scoped,
-    )
-    .await?;
+    )?;
     tx.execute(
         "DELETE FROM edges
              WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
                AND version_start = ?3",
         scoped,
-    )
-    .await?;
+    )?;
     tx.execute(
         "UPDATE nodes SET version_end = NULL
              WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
                AND version_end = ?3",
         scoped,
-    )
-    .await?;
+    )?;
     tx.execute(
         "UPDATE edges SET version_end = NULL
              WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
                AND version_end = ?3",
         scoped,
-    )
-    .await?;
+    )?;
 
     // Probed through `tx`, independent of this handle's configured vector
     // capability: an unconfigured recovery handle must still invert history
     // another configured handle wrote. Absent table = vectorless store.
-    if embedding_table_in_transaction(tx).await? {
+    if embedding_table_in_transaction(tx)? {
         tx.execute(
             "DELETE FROM node_embeddings
                  WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
                    AND version_start = ?3",
             scoped,
-        )
-        .await?;
+        )?;
         tx.execute(
             "UPDATE node_embeddings SET version_end = NULL
                  WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
                    AND version_end = ?3",
             scoped,
-        )
-        .await?;
+        )?;
     }
 
     Ok(())
@@ -662,20 +658,18 @@ async fn invert_applied_candidate(
 /// `artifact_mutation` is module-private, and a `&self`-based probe would read
 /// capability configured on THIS handle rather than the table the transaction
 /// is about to write.
-async fn embedding_table_in_transaction(tx: &Transaction) -> Result<bool, LibsqlError> {
-    let mut rows = tx
-        .query(
-            "SELECT 1 FROM sqlite_master
+fn embedding_table_in_transaction(tx: &Connection) -> Result<bool, SqliteError> {
+    let mut stmt = tx.prepare(
+        "SELECT 1 FROM sqlite_master
              WHERE type = 'table' AND name = 'node_embeddings' LIMIT 1",
-            (),
-        )
-        .await?;
-    Ok(rows.next().await?.is_some())
+    )?;
+    let mut rows = stmt.query(())?;
+    Ok(rows.next()?.is_some())
 }
 
 fn prevalidate_candidate_request(
     request: &IngestCandidateApply,
-) -> Result<Option<Snapshot>, LibsqlError> {
+) -> Result<Option<Snapshot>, SqliteError> {
     validate_committed_snapshot(request.candidate.value(), "candidate", &request.artifact)?;
     validate_publication_mapping(
         request.publication_mapping.as_ref(),
@@ -696,7 +690,7 @@ fn prevalidate_candidate_request(
         }
     }
     if request.payload_version != INGEST_RECEIPT_PAYLOAD_VERSION {
-        return Err(LibsqlError::IngestPayloadVersionUnsupported {
+        return Err(SqliteError::IngestPayloadVersionUnsupported {
             artifact: request.artifact.clone(),
             candidate: request.candidate.value(),
             found: request.payload_version,
@@ -712,7 +706,7 @@ fn prevalidate_candidate_request(
 
     let expected_scope = Scope::Artifact(request.artifact.clone());
     if request.changes.scope != expected_scope {
-        return Err(LibsqlError::ScopeMismatch {
+        return Err(SqliteError::ScopeMismatch {
             expected: expected_scope,
             actual: request.changes.scope.clone(),
         });
@@ -757,21 +751,17 @@ fn prevalidate_candidate_request(
     prevalidate_apply_batch(&request.changes)
 }
 
-async fn checkpoint_in_transaction(
-    tx: &Transaction,
+fn checkpoint_in_transaction(
+    tx: &Connection,
     artifact: &ArtifactRef,
-) -> Result<Option<IngestCheckpoint>, LibsqlError> {
-    let mut rows = tx
-        .query(
-            SELECT_CHECKPOINT,
-            (artifact.artifact_id.as_str(), artifact.branch.as_str()),
-        )
-        .await?;
-    let Some(row) = rows.next().await? else {
+) -> Result<Option<IngestCheckpoint>, SqliteError> {
+    let mut stmt = tx.prepare(SELECT_CHECKPOINT)?;
+    let mut rows = stmt.query((artifact.artifact_id.as_str(), artifact.branch.as_str()))?;
+    let Some(row) = rows.next()? else {
         return Ok(None);
     };
-    let checkpoint = hydrate_checkpoint(&row, artifact)?;
-    if rows.next().await?.is_some() {
+    let checkpoint = hydrate_checkpoint(row, artifact)?;
+    if rows.next()?.is_some() {
         return Err(corrupt(
             artifact,
             "multiple rows retained for one artifact/branch",
@@ -780,33 +770,31 @@ async fn checkpoint_in_transaction(
     Ok(Some(checkpoint))
 }
 
-async fn head_in_transaction(
-    tx: &Transaction,
+fn head_in_transaction(
+    tx: &Connection,
     artifact: &ArtifactRef,
-) -> Result<Option<i64>, LibsqlError> {
-    let mut rows = tx
-        .query(
-            "SELECT latest_version FROM artifacts
+) -> Result<Option<i64>, SqliteError> {
+    let mut stmt = tx.prepare(
+        "SELECT latest_version FROM artifacts
              WHERE artifact_id = ?1 AND branch = ?2",
-            (artifact.artifact_id.as_str(), artifact.branch.as_str()),
-        )
-        .await?;
-    let head = match rows.next().await? {
-        Some(row) => Some(row.get::<i64>(0)?),
+    )?;
+    let mut rows = stmt.query((artifact.artifact_id.as_str(), artifact.branch.as_str()))?;
+    let head = match rows.next()? {
+        Some(row) => Some(row.get::<_, i64>(0)?),
         None => None,
     };
-    if rows.next().await?.is_some() {
+    if rows.next()?.is_some() {
         return Err(corrupt(artifact, "multiple artifact head rows"));
     }
     Ok(head)
 }
 
-async fn store_applied_checkpoint(
-    tx: &Transaction,
+fn store_applied_checkpoint(
+    tx: &Connection,
     request: &IngestCandidateApply,
     apply_report: ApplyReport,
     embedding_report: EmbeddingApplyReport,
-) -> Result<(), LibsqlError> {
+) -> Result<(), SqliteError> {
     let counts = [
         apply_report.nodes_written,
         apply_report.edges_written,
@@ -905,13 +893,15 @@ async fn store_applied_checkpoint(
             embeddings_written = excluded.embeddings_written,
             embeddings_rejected_over_cap = excluded.embeddings_rejected_over_cap,
             result_receipt = NULL",
-        params,
-    )
-    .await?;
+        rusqlite::params_from_iter(params),
+    )?;
     Ok(())
 }
 
-fn hydrate_checkpoint(row: &Row, artifact: &ArtifactRef) -> Result<IngestCheckpoint, LibsqlError> {
+fn hydrate_checkpoint(
+    row: &Row<'_>,
+    artifact: &ArtifactRef,
+) -> Result<IngestCheckpoint, SqliteError> {
     let candidate_raw = integer(row, 0, "candidate_snapshot", artifact)?;
     let base_raw = optional_integer(row, 1, "base_snapshot", artifact)?;
     let publication_mapping = hydrate_publication_mapping(row, artifact, candidate_raw)?;
@@ -1036,11 +1026,11 @@ fn require_readable_payload_version(
     artifact: &ArtifactRef,
     candidate_raw: i64,
     payload_version: u32,
-) -> Result<(), LibsqlError> {
+) -> Result<(), SqliteError> {
     if payload_version == INGEST_RECEIPT_PAYLOAD_VERSION {
         return Ok(());
     }
-    Err(LibsqlError::IngestPayloadVersionUnsupported {
+    Err(SqliteError::IngestPayloadVersionUnsupported {
         artifact: artifact.clone(),
         candidate: candidate_raw,
         found: payload_version,
@@ -1049,10 +1039,10 @@ fn require_readable_payload_version(
 }
 
 fn hydrate_publication_mapping(
-    row: &Row,
+    row: &Row<'_>,
     artifact: &ArtifactRef,
     candidate_raw: i64,
-) -> Result<Option<SnapshotVersion>, LibsqlError> {
+) -> Result<Option<SnapshotVersion>, SqliteError> {
     let present = integer(row, 2, "publication_mapping_present", artifact)?;
     let snapshot = optional_integer(row, 3, "publication_mapping_snapshot", artifact)?;
     let version = optional_integer(row, 4, "publication_mapping_version", artifact)?;
@@ -1139,7 +1129,7 @@ fn validate_publication_mapping(
     mapping: Option<&SnapshotVersion>,
     candidate: Snapshot,
     artifact: &ArtifactRef,
-) -> Result<(), LibsqlError> {
+) -> Result<(), SqliteError> {
     let Some(mapping) = mapping else {
         return Ok(());
     };
@@ -1177,8 +1167,8 @@ fn publication_intent_conflict(
     candidate: Snapshot,
     expected_digest: IngestDigest,
     actual_digest: IngestDigest,
-) -> LibsqlError {
-    LibsqlError::IngestDigestConflict {
+) -> SqliteError {
+    SqliteError::IngestDigestConflict {
         artifact: artifact.clone(),
         candidate: candidate.value(),
         expected_digest,
@@ -1190,7 +1180,7 @@ fn validate_committed_snapshot(
     value: i64,
     column: &str,
     artifact: &ArtifactRef,
-) -> Result<(), LibsqlError> {
+) -> Result<(), SqliteError> {
     if value < 0 || value % Snapshot::SCALE != 0 {
         return Err(corrupt(
             artifact,
@@ -1201,32 +1191,32 @@ fn validate_committed_snapshot(
 }
 
 fn nonnegative_count(
-    row: &Row,
-    index: i32,
+    row: &Row<'_>,
+    index: usize,
     column: &str,
     artifact: &ArtifactRef,
-) -> Result<u64, LibsqlError> {
+) -> Result<u64, SqliteError> {
     let raw = integer(row, index, column, artifact)?;
     u64::try_from(raw)
         .map_err(|_| corrupt(artifact, format!("{column} must be nonnegative, got {raw}")))
 }
 
 fn value(
-    row: &Row,
-    index: i32,
+    row: &Row<'_>,
+    index: usize,
     column: &str,
     artifact: &ArtifactRef,
-) -> Result<Value, LibsqlError> {
-    row.get_value(index)
+) -> Result<Value, SqliteError> {
+    row.get::<_, Value>(index)
         .map_err(|error| corrupt(artifact, format!("{column} failed to hydrate: {error}")))
 }
 
 fn integer(
-    row: &Row,
-    index: i32,
+    row: &Row<'_>,
+    index: usize,
     column: &str,
     artifact: &ArtifactRef,
-) -> Result<i64, LibsqlError> {
+) -> Result<i64, SqliteError> {
     match value(row, index, column, artifact)? {
         Value::Integer(value) => Ok(value),
         other => Err(type_mismatch(artifact, column, "INTEGER", &other)),
@@ -1234,11 +1224,11 @@ fn integer(
 }
 
 fn optional_integer(
-    row: &Row,
-    index: i32,
+    row: &Row<'_>,
+    index: usize,
     column: &str,
     artifact: &ArtifactRef,
-) -> Result<Option<i64>, LibsqlError> {
+) -> Result<Option<i64>, SqliteError> {
     match value(row, index, column, artifact)? {
         Value::Null => Ok(None),
         Value::Integer(value) => Ok(Some(value)),
@@ -1247,11 +1237,11 @@ fn optional_integer(
 }
 
 fn text(
-    row: &Row,
-    index: i32,
+    row: &Row<'_>,
+    index: usize,
     column: &str,
     artifact: &ArtifactRef,
-) -> Result<String, LibsqlError> {
+) -> Result<String, SqliteError> {
     match value(row, index, column, artifact)? {
         Value::Text(value) => Ok(value),
         other => Err(type_mismatch(artifact, column, "TEXT", &other)),
@@ -1259,11 +1249,11 @@ fn text(
 }
 
 fn optional_text(
-    row: &Row,
-    index: i32,
+    row: &Row<'_>,
+    index: usize,
     column: &str,
     artifact: &ArtifactRef,
-) -> Result<Option<String>, LibsqlError> {
+) -> Result<Option<String>, SqliteError> {
     match value(row, index, column, artifact)? {
         Value::Null => Ok(None),
         Value::Text(value) => Ok(Some(value)),
@@ -1272,11 +1262,11 @@ fn optional_text(
 }
 
 fn blob(
-    row: &Row,
-    index: i32,
+    row: &Row<'_>,
+    index: usize,
     column: &str,
     artifact: &ArtifactRef,
-) -> Result<Vec<u8>, LibsqlError> {
+) -> Result<Vec<u8>, SqliteError> {
     match value(row, index, column, artifact)? {
         Value::Blob(value) => Ok(value),
         other => Err(type_mismatch(artifact, column, "BLOB", &other)),
@@ -1284,11 +1274,11 @@ fn blob(
 }
 
 fn optional_blob(
-    row: &Row,
-    index: i32,
+    row: &Row<'_>,
+    index: usize,
     column: &str,
     artifact: &ArtifactRef,
-) -> Result<Option<Vec<u8>>, LibsqlError> {
+) -> Result<Option<Vec<u8>>, SqliteError> {
     match value(row, index, column, artifact)? {
         Value::Null => Ok(None),
         Value::Blob(value) => Ok(Some(value)),
@@ -1301,15 +1291,15 @@ fn type_mismatch(
     column: &str,
     expected: &str,
     actual: &Value,
-) -> LibsqlError {
+) -> SqliteError {
     corrupt(
         artifact,
         format!("{column} must be {expected}, observed {actual:?}"),
     )
 }
 
-fn corrupt(artifact: &ArtifactRef, detail: impl Into<String>) -> LibsqlError {
-    LibsqlError::IngestCheckpointCorrupt {
+fn corrupt(artifact: &ArtifactRef, detail: impl Into<String>) -> SqliteError {
+    SqliteError::IngestCheckpointCorrupt {
         artifact: artifact.clone(),
         detail: detail.into(),
     }
@@ -1324,7 +1314,7 @@ mod tests {
         ArtifactMeta, EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, IngestCandidateApply,
         IngestFinalize, Storage, StorageError,
     };
-    use libsql::Value;
+    use rusqlite::types::Value;
 
     use super::*;
 
@@ -1404,10 +1394,17 @@ mod tests {
         request
     }
 
-    async fn row_count(storage: &LibsqlStorage, table: &str) -> i64 {
+    /// Rows in `table`. The vector table is counted on a named column: the
+    /// crate-wide rule for it, so no reader has to judge which counts are safe.
+    async fn row_count(storage: &SqliteStorage, table: &str) -> i64 {
+        let counted = if table == "node_embeddings" {
+            "node_id"
+        } else {
+            "*"
+        };
         let mut rows = storage
             .conn
-            .query(&format!("SELECT COUNT(*) FROM {table}"), ())
+            .query(&format!("SELECT COUNT({counted}) FROM {table}"), ())
             .await
             .expect("count query");
         rows.next()
@@ -1419,7 +1416,7 @@ mod tests {
     }
 
     async fn node_windows(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         table: &str,
         node_id: &str,
     ) -> Vec<(i64, Option<i64>)> {
@@ -1451,7 +1448,7 @@ mod tests {
     }
 
     async fn insert_row(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         state: &str,
         payload_version: i64,
         receipt_seed: Vec<u8>,
@@ -1471,7 +1468,7 @@ mod tests {
                     ?1, ?2, 2000000, 1000000, ?3, ?4, ?5, ?6, ?7,
                     3, 4, 5, 6, 7, 8, ?8
                 )",
-                vec![
+                rusqlite::params_from_iter(vec![
                     Value::Text(artifact.artifact_id.to_string()),
                     Value::Text(artifact.branch.to_string()),
                     Value::Text(DIGEST_A.to_owned()),
@@ -1480,14 +1477,14 @@ mod tests {
                     Value::Integer(payload_version),
                     Value::Blob(receipt_seed),
                     result_receipt.map_or(Value::Null, Value::Blob),
-                ],
+                ]),
             )
             .await
             .expect("insert checkpoint");
     }
 
-    async fn permissive_storage() -> LibsqlStorage {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn permissive_storage() -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .conn
             .execute_batch(
@@ -1525,17 +1522,17 @@ mod tests {
         storage
     }
 
-    async fn independent_vector_handles() -> (tempfile::TempDir, LibsqlStorage, LibsqlStorage) {
+    async fn independent_vector_handles() -> (tempfile::TempDir, SqliteStorage, SqliteStorage) {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("candidate-mapping-guard.db");
-        let first = LibsqlStorage::open_local(&path)
+        let first = SqliteStorage::open_local(&path)
             .await
             .expect("first handle");
         first
             .configure_embedding_dim(NonZeroU32::new(3).expect("dim"))
             .expect("configure first handle");
         first.ensure_schema().await.expect("schema");
-        let second = LibsqlStorage::open_local(&path)
+        let second = SqliteStorage::open_local(&path)
             .await
             .expect("second handle");
         (dir, first, second)
@@ -1543,7 +1540,7 @@ mod tests {
 
     #[tokio::test]
     async fn vectorless_apply_is_head_last_and_finalize_replays_lost_ack() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let candidate = Snapshot::committed(1).expect("c1");
         let request_digest = digest('a');
@@ -1568,7 +1565,7 @@ mod tests {
         );
         assert!(matches!(
             storage.get_artifact(&artifact()).await,
-            Err(LibsqlError::ArtifactNotFound(_))
+            Err(SqliteError::ArtifactNotFound(_))
         ));
         assert_eq!(
             storage
@@ -1625,7 +1622,7 @@ mod tests {
 
     #[tokio::test]
     async fn publication_mapping_is_hydrated_and_exact_across_apply_and_finalize_replay() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let candidate = Snapshot::committed(1).expect("c1");
         let mapping = SnapshotVersion {
@@ -1731,7 +1728,7 @@ mod tests {
     /// finalize, the rows would land first and the checkpoint stick `Applied`.
     #[tokio::test]
     async fn candidate_reusing_a_published_commit_hash_writes_nothing() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let c1 = Snapshot::committed(1).expect("c1");
         let c2 = Snapshot::committed(2).expect("c2");
@@ -1803,7 +1800,7 @@ mod tests {
 
     #[tokio::test]
     async fn differing_mapping_conflict_leaves_applied_checkpoint_epoch_and_head_unchanged() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let candidate = Snapshot::committed(1).expect("c1");
         let mapping = SnapshotVersion {
@@ -1865,13 +1862,13 @@ mod tests {
         assert_eq!(row_count(&storage, "snapshot_versions").await, 1);
         assert!(matches!(
             storage.get_artifact(&artifact()).await,
-            Err(LibsqlError::ArtifactNotFound(_))
+            Err(SqliteError::ArtifactNotFound(_))
         ));
     }
 
     #[tokio::test]
     async fn strict_head_drift_rolls_mapping_receipt_and_epoch_back_together() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let base = Snapshot::committed(1).expect("base");
         let candidate = Snapshot::committed(2).expect("candidate");
@@ -1963,7 +1960,7 @@ mod tests {
 
     #[tokio::test]
     async fn next_candidate_cannot_begin_until_publication_mapping_precedes_finalized_state() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let first = Snapshot::committed(1).expect("c1");
         let second = Snapshot::committed(2).expect("c2");
@@ -2055,7 +2052,7 @@ mod tests {
 
     #[tokio::test]
     async fn finalized_mapping_replay_fails_loud_when_mapping_is_missing_or_corrupt() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let candidate = Snapshot::committed(1).expect("candidate");
         let request_digest = digest('b');
@@ -2148,7 +2145,7 @@ mod tests {
 
     #[tokio::test]
     async fn configured_vector_candidate_commits_structure_vector_and_checkpoint_atomically() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(NonZeroU32::new(3).expect("dim"))
             .expect("configure");
@@ -2176,7 +2173,7 @@ mod tests {
         assert_eq!(row_count(&storage, "node_embeddings").await, 1);
         assert!(matches!(
             storage.get_artifact(&artifact()).await,
-            Err(LibsqlError::ArtifactNotFound(_))
+            Err(SqliteError::ArtifactNotFound(_))
         ));
 
         // The checkpoint comparison precedes surfacing vector prevalidation:
@@ -2261,7 +2258,7 @@ mod tests {
 
     #[tokio::test]
     async fn older_finalized_checkpoint_replaces_only_from_exact_current_base() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let c1 = Snapshot::committed(1).expect("c1");
         let c2 = Snapshot::committed(2).expect("c2");
@@ -2340,7 +2337,7 @@ mod tests {
 
     #[tokio::test]
     async fn late_vector_failure_rolls_back_structure_vector_and_checkpoint() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(NonZeroU32::new(2).expect("dim"))
             .expect("configure");
@@ -2393,7 +2390,7 @@ mod tests {
 
     #[tokio::test]
     async fn candidate_file_eviction_rolls_back_with_checkpoint_failure_then_closes_vector_head() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(NonZeroU32::new(2).expect("dim"))
             .expect("configure");
@@ -2544,7 +2541,7 @@ mod tests {
         let open_embeddings = storage
             .conn
             .query(
-                "SELECT COUNT(*) FROM node_embeddings
+                "SELECT COUNT(node_id) FROM node_embeddings
                  WHERE scope_kind = 'artifact' AND artifact_id = ?1
                    AND branch = ?2 AND node_id = ?3 AND version_end IS NULL",
                 (
@@ -2569,7 +2566,7 @@ mod tests {
 
     #[tokio::test]
     async fn same_candidate_digest_conflict_and_different_applied_candidate_block() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let c1 = Snapshot::committed(1).expect("c1");
         let c2 = Snapshot::committed(2).expect("c2");
@@ -2628,7 +2625,7 @@ mod tests {
     /// the open session, not the epoch.
     #[tokio::test]
     async fn working_rows_refuse_candidate_ahead_of_a_stale_epoch() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let candidate = Snapshot::committed(1).expect("c1");
         let working = Snapshot::working(1, 3).expect("working");
@@ -2687,7 +2684,7 @@ mod tests {
 
     #[tokio::test]
     async fn working_rows_block_candidate_without_writes() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let candidate = Snapshot::committed(1).expect("c1");
         storage
@@ -2734,7 +2731,7 @@ mod tests {
 
     #[tokio::test]
     async fn candidate_and_finalize_head_drift_leave_checkpoint_consistent() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let c1 = Snapshot::committed(1).expect("c1");
         let c2 = Snapshot::committed(2).expect("c2");
@@ -2833,7 +2830,7 @@ mod tests {
 
     #[tokio::test]
     async fn hydrates_applied_checkpoint_through_storage_port() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         insert_row(
             &storage,
@@ -2876,7 +2873,7 @@ mod tests {
 
     #[tokio::test]
     async fn hydrates_finalized_checkpoint_with_exact_receipt() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         insert_row(
             &storage,
@@ -3021,13 +3018,10 @@ mod tests {
                         publication_mapping_label = ?5,
                         publication_mapping_git_hash = ?6
                      WHERE artifact_id = ?7 AND branch = ?8",
-                    values
-                        .into_iter()
-                        .chain([
-                            Value::Text(artifact().artifact_id.to_string()),
-                            Value::Text(artifact().branch.to_string()),
-                        ])
-                        .collect::<Vec<_>>(),
+                    rusqlite::params_from_iter(values.into_iter().chain([
+                        Value::Text(artifact().artifact_id.to_string()),
+                        Value::Text(artifact().branch.to_string()),
+                    ])),
                 )
                 .await
                 .expect("corrupt publication intent");
@@ -3101,7 +3095,7 @@ mod tests {
         // Subject is the LEGACY version, derived from the constant: a literal
         // stops naming the legacy case at the next bump.
         let superseded = INGEST_RECEIPT_PAYLOAD_VERSION - 1;
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let c1 = Snapshot::committed(1).expect("c1");
         let c2 = Snapshot::committed(2).expect("c2");
@@ -3126,11 +3120,11 @@ mod tests {
             .execute(
                 "UPDATE ingest_checkpoints SET payload_version = ?1
                  WHERE artifact_id = ?2 AND branch = ?3",
-                vec![
+                rusqlite::params_from_iter(vec![
                     Value::Integer(i64::from(superseded)),
                     Value::Text(artifact().artifact_id.to_string()),
                     Value::Text(artifact().branch.to_string()),
-                ],
+                ]),
             )
             .await
             .expect("restate receipt at the previous binary's encoding");
@@ -3173,7 +3167,7 @@ mod tests {
         // TWO crates render this refusal — the port above, the adapter here.
         // Equality, not overlap: the two drifting apart is what left an
         // unrunnable remedy standing after the readable one was fixed.
-        let adapter_rendered = LibsqlStorage::ingest_checkpoint(&storage, &artifact())
+        let adapter_rendered = SqliteStorage::ingest_checkpoint(&storage, &artifact())
             .await
             .expect_err("the adapter refuses the same superseded receipt")
             .to_string();
@@ -3228,7 +3222,7 @@ mod tests {
     #[tokio::test]
     async fn superseded_applied_checkpoint_still_fails_loud() {
         let superseded = INGEST_RECEIPT_PAYLOAD_VERSION - 1;
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         insert_row(&storage, "applied", i64::from(superseded), vec![1], None).await;
 
@@ -3285,11 +3279,11 @@ mod tests {
                         "UPDATE ingest_checkpoints SET {column} = ?1
                          WHERE artifact_id = ?2 AND branch = ?3"
                     ),
-                    vec![
+                    rusqlite::params_from_iter(vec![
                         value,
                         Value::Text(artifact().artifact_id.to_string()),
                         Value::Text(artifact().branch.to_string()),
-                    ],
+                    ]),
                 )
                 .await
                 .expect("corrupt retained row");
@@ -3421,7 +3415,7 @@ mod tests {
         reason = "forwards request_for's field set to the two production calls"
     )]
     async fn publish_round(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         target: &ArtifactRef,
         expected_base: Option<Snapshot>,
         candidate: Snapshot,
@@ -3490,14 +3484,14 @@ mod tests {
     /// Whole-database row dump across EVERY artifact — the authoritative
     /// no-residue lock. Absent tables are skipped so a vectorless store dumps
     /// too.
-    async fn database_dump(storage: &LibsqlStorage) -> Vec<(String, Vec<Vec<String>>)> {
+    async fn database_dump(storage: &SqliteStorage) -> Vec<(String, Vec<Vec<String>>)> {
         let mut dump = Vec::new();
         for (table, query) in DUMPED_TABLES {
             let mut present = storage
                 .conn
                 .query(
                     "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                    vec![Value::Text(table.to_owned())],
+                    [table],
                 )
                 .await
                 .expect("table presence probe");
@@ -3538,7 +3532,7 @@ mod tests {
             .expect("dumped table")
     }
 
-    async fn epoch_of(storage: &LibsqlStorage, target: &ArtifactRef) -> u64 {
+    async fn epoch_of(storage: &SqliteStorage, target: &ArtifactRef) -> u64 {
         Storage::artifact_mutation_epoch(storage, target)
             .await
             .expect("mutation epoch")
@@ -3547,7 +3541,7 @@ mod tests {
     /// Reproduces the defect on a vectorless store: head published at c1, then a
     /// candidate applied at c2 whose finalization never ran. Returns the exact
     /// stranded request so a caller can replay the crashed process's retry.
-    async fn stranded_at_c2(storage: &LibsqlStorage) -> IngestCandidateApply {
+    async fn stranded_at_c2(storage: &SqliteStorage) -> IngestCandidateApply {
         let c1 = Snapshot::committed(1).expect("c1");
         let c2 = Snapshot::committed(2).expect("c2");
         publish_round(
@@ -3602,7 +3596,7 @@ mod tests {
         let c1 = Snapshot::committed(1).expect("c1");
         let c2 = Snapshot::committed(2).expect("c2");
 
-        let ingesting = LibsqlStorage::open_local(&path)
+        let ingesting = SqliteStorage::open_local(&path)
             .await
             .expect("ingest handle");
         ingesting
@@ -3686,7 +3680,7 @@ mod tests {
         // THE CRASH: finalization never runs and the process dies.
         drop(ingesting);
 
-        let recovery = LibsqlStorage::open_local(&path)
+        let recovery = SqliteStorage::open_local(&path)
             .await
             .expect("recovery handle");
 
@@ -3820,7 +3814,7 @@ mod tests {
     /// recovery while the genuinely wedged artifact stays wedged.
     #[tokio::test]
     async fn abandon_with_nothing_stranded_fails_typed_with_zero_effect() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let c1 = Snapshot::committed(1).expect("c1");
         let c2 = Snapshot::committed(2).expect("c2");
@@ -3859,7 +3853,7 @@ mod tests {
     /// forward-only. The receipt is the only thing an operator can be wedged on.
     #[tokio::test]
     async fn abandon_clears_finalized_receipt_without_retracting_history() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let c1 = Snapshot::committed(1).expect("c1");
         publish_round(
@@ -3906,7 +3900,7 @@ mod tests {
     /// deliberately left in place for the operator to re-inspect.
     #[tokio::test]
     async fn abandon_candidate_mismatch_refuses_and_leaves_the_wedge() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let c2 = Snapshot::committed(2).expect("c2");
         let c3 = Snapshot::committed(3).expect("c3");
@@ -3940,7 +3934,7 @@ mod tests {
     /// re-publishing destroyed work.
     #[tokio::test]
     async fn abandon_then_stale_finalize_fails_loud() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let c2 = Snapshot::committed(2).expect("c2");
         stranded_at_c2(&storage).await;
@@ -3975,7 +3969,7 @@ mod tests {
     /// planning token is stale.
     #[tokio::test]
     async fn abandon_then_stale_apply_retry_fails_epoch_drift() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let c2 = Snapshot::committed(2).expect("c2");
         let stranded = stranded_at_c2(&storage).await;

@@ -12,7 +12,7 @@ use hylla_model::{
     ArtifactRef, BaseScale, ChangeSet, Node, NodeCore, NodeIdBuilder, PositiveWeight, Scope,
     SearchQuery, Snapshot, SnapshotWindow,
 };
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 
 /// The shipped declared defaults, not invented values.
 const HALF_SATURATION_F64: f64 = 10.0;
@@ -48,7 +48,7 @@ fn node(artifact: &ArtifactRef, segment: &str, name: &str, content: &str) -> Nod
 
 #[tokio::test]
 async fn the_declared_squash_keeps_order_across_the_whole_measured_bm25_range() {
-    let storage = LibsqlStorage::open_in_memory().await.unwrap();
+    let storage = SqliteStorage::open_in_memory().await.unwrap();
     storage.ensure_schema().await.unwrap();
     storage.ensure_search_schema().await.unwrap();
     let artifact = ArtifactRef::new("github.com/hylla-io/bm25range", "main").unwrap();

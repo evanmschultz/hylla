@@ -11,6 +11,17 @@ all-features = true
 
 [bans]
 multiple-versions = "deny"
+# Stock SQLite is the only storage engine (DL-363). A second engine linked into the same binary
+# can silently answer for the first, so these fail the lint tier wherever they enter the graph.
+deny = [
+    { crate = "libsql", reason = "stock SQLite only (DL-363); use rusqlite" },
+    { crate = "libsql-sys", reason = "stock SQLite only (DL-363); use rusqlite" },
+    { crate = "libsql-ffi", reason = "stock SQLite only (DL-363); a second SQLite engine in one binary" },
+    { crate = "libsql-rusqlite", reason = "stock SQLite only (DL-363); use rusqlite" },
+    { crate = "libsql-client", reason = "stock SQLite only (DL-363); no external database server" },
+    { crate = "turso", reason = "stock SQLite only (DL-363); use rusqlite" },
+    { crate = "turso_core", reason = "stock SQLite only (DL-363); use rusqlite" },
+]
 skip = [
     { crate = "base64@0.21.7", reason = "base64 has three live generations; plist and reqwest are on 0.23; held here by swift-rs 1.0.8" },
     { crate = "base64@0.22.1", reason = "base64 has three live generations; plist and reqwest are on 0.23; held here by hyper-util 0.1.20, tauri-codegen 2.6.3, wry 0.55.1" },

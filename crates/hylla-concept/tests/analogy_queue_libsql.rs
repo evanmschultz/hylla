@@ -1,4 +1,4 @@
-//! The prefilter → verdict queue over a REAL libsql store: senses are minted
+//! The prefilter → verdict queue over a REAL SQLite store: senses are minted
 //! through the production submit path, pairs are queued as candidate edges, a
 //! verdict lands beside its candidate, and every narrowing is counted.
 //!
@@ -24,9 +24,11 @@ use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, Node, NodeCore, NodeId,
     NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use pretty_assertions::assert_eq;
 use smol_str::SmolStr;
+
+mod engine_guard;
 
 const EMBED_MODEL: &str = "test-embedder";
 
@@ -84,8 +86,8 @@ fn guard() -> EmbedGuard {
     }
 }
 
-async fn store() -> LibsqlStorage {
-    let s = LibsqlStorage::open_in_memory().await.expect("open");
+async fn store() -> SqliteStorage {
+    let s = SqliteStorage::open_in_memory().await.expect("open");
     s.ensure_schema().await.expect("schema");
     s
 }
@@ -98,7 +100,7 @@ fn member(artifact: &ArtifactRef, segment: &str) -> NodeId {
     NodeIdBuilder::new(artifact).segment(segment).build()
 }
 
-async fn seed_member(store: &LibsqlStorage, artifact: &ArtifactRef, id: &NodeId) {
+async fn seed_member(store: &SqliteStorage, artifact: &ArtifactRef, id: &NodeId) {
     store
         .apply(ChangeSet {
             scope: Scope::Artifact(artifact.clone()),
@@ -129,7 +131,7 @@ async fn seed_member(store: &LibsqlStorage, artifact: &ArtifactRef, id: &NodeId)
 /// Mints one fresh sense through the production submit path, expressed by one
 /// member of `artifact` (or by nothing when `artifact` is `None`).
 async fn sense(
-    store: &LibsqlStorage,
+    store: &SqliteStorage,
     artifact: Option<&ArtifactRef>,
     name: &str,
     summary: &str,
@@ -168,7 +170,7 @@ async fn sense(
     .sense_id
 }
 
-async fn corpus_edges(store: &LibsqlStorage, kind: &str) -> Vec<Edge> {
+async fn corpus_edges(store: &SqliteStorage, kind: &str) -> Vec<Edge> {
     store
         .edges(EdgeQuery {
             scope: Some(Scope::Corpus),
@@ -370,7 +372,7 @@ async fn a_threshold_outside_the_unit_range_is_refused_before_embedding() {
     assert_eq!(embedder.calls.load(Ordering::SeqCst), 0);
 }
 
-async fn queued_pair(store: &LibsqlStorage) -> (AnalogyPairId, ConceptSenseId, ConceptSenseId) {
+async fn queued_pair(store: &SqliteStorage) -> (AnalogyPairId, ConceptSenseId, ConceptSenseId) {
     let search = sense(
         store,
         Some(&artifact("github.com/me/code")),

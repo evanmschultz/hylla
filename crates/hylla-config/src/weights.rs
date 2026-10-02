@@ -64,7 +64,7 @@ use crate::provenance::Resolved;
 ///
 /// `relevance_half_saturation = 10.0` is the DECLARED bound the unbounded
 /// adapter relevance is squashed against: a hit scoring exactly this much lands
-/// at half of `base_scale`. Measured over real libsql FTS5, the score is
+/// at half of `base_scale`. Measured over real SQLite FTS5, the score is
 /// dominated by inverse document frequency — a term EVERY document carries
 /// reads ~2e-6 however often it repeats, a term in 10 of 200 documents spans
 /// 3.05-5.96, and one in 3 of 600 spans 8.48-10.19. The squash never DISCARDS a

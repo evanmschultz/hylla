@@ -31,7 +31,7 @@ async fn function_node_holds_content_and_summary_vectors_independently() {
     world
         .summarize(&id, "area_sum adds the squares of every side")
         .await;
-    let held = facets(&world.raw().await, &id).await;
+    let held = facets(&world.raw(), &id);
     assert!(
         held.as_ref() == Ok(&both()),
         "`area_sum` must hold one content vector and one summary vector side by side; \
@@ -45,7 +45,7 @@ async fn statement_node_has_no_vector() {
     world.ingest_ok().await;
     let nodes = world.nodes().await;
     let statement = unit(&nodes, "rust/src/lib.rs", "square").core.id.clone();
-    let rows = vector_rows(&world.raw().await, &statement).await;
+    let rows = vector_rows(&world.raw(), &statement);
     assert!(
         rows == 0,
         "statement node `{statement}` (a `let` inside `total_area`) holds {rows} vector rows; \
@@ -93,7 +93,7 @@ async fn function_unit_has_content_and_summary_vectors() {
     world.ingest_ok().await;
     world.drain(|n| format!("summary of {}", n.core.name)).await;
     let nodes = world.nodes().await;
-    let conn = world.raw().await;
+    let conn = world.raw();
     let units = [
         ("rust/src/shapes.rs", "area_sum"),
         ("python/pkg/geometry.py", "square_area"),
@@ -104,7 +104,7 @@ async fn function_unit_has_content_and_summary_vectors() {
     let mut observed = Vec::new();
     for (file, name) in units {
         let id = unit(&nodes, file, name).core.id.clone();
-        observed.push((name, facets(&conn, &id).await));
+        observed.push((name, facets(&conn, &id)));
     }
     assert!(
         observed.iter().all(|(_, f)| f.as_ref() == Ok(&both())),
@@ -125,10 +125,10 @@ async fn container_has_summary_vector_only() {
         .core
         .id
         .clone();
-    let conn = world.raw().await;
+    let conn = world.raw();
     let mut observed = Vec::new();
     for container in ancestors(&edges, &area_sum) {
-        observed.push((container.to_string(), facets(&conn, &container).await));
+        observed.push((container.to_string(), facets(&conn, &container)));
     }
     let only_summary: BTreeSet<String> = ["summary".to_owned()].into();
     assert!(

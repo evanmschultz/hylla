@@ -401,7 +401,7 @@ async fn staged(path: &Utf8PathBuf, keys: &[&str]) -> (Arc<StaleOnce>, WorkGraph
     let mut cascade = Cascade::new();
     cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped definition"));
     let inner: Arc<dyn Storage> = Arc::new(
-        hylla_work::open_libsql_at(path, &cascade)
+        hylla_work::open_sqlite_at(path, &cascade)
             .await
             .expect("open work storage"),
     );

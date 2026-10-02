@@ -1,4 +1,4 @@
-//! The per-container concept-extract feed over a REAL libsql store: a
+//! The per-container concept-extract feed over a REAL SQLite store: a
 //! container is offered once every summary is in, a unit never is, and a mark
 //! takes a container out of the feed for good.
 
@@ -12,8 +12,10 @@ use hylla_model::{
     NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
     UnitClass, UnitRules,
 };
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use pretty_assertions::assert_eq;
+
+mod engine_guard;
 
 /// Every node routes to `fixture`, whose functions are units, whose classes
 /// are containers and whose statements are graph-only.
@@ -30,8 +32,8 @@ fn policy() -> DeclaredEligibilityPolicy {
     DeclaredEligibilityPolicy::new([rules], |_| Some("fixture")).expect("one language")
 }
 
-async fn store() -> LibsqlStorage {
-    let s = LibsqlStorage::open_in_memory().await.expect("open");
+async fn store() -> SqliteStorage {
+    let s = SqliteStorage::open_in_memory().await.expect("open");
     s.ensure_schema().await.expect("schema");
     s
 }
@@ -92,7 +94,7 @@ fn contains(artifact: &ArtifactRef, from: &str, to: &str) -> Edge {
     }
 }
 
-async fn seed(store: &LibsqlStorage, artifact: &ArtifactRef, nodes: Vec<Node>, edges: Vec<Edge>) {
+async fn seed(store: &SqliteStorage, artifact: &ArtifactRef, nodes: Vec<Node>, edges: Vec<Edge>) {
     store
         .apply(ChangeSet {
             scope: Scope::Artifact(artifact.clone()),
@@ -105,7 +107,7 @@ async fn seed(store: &LibsqlStorage, artifact: &ArtifactRef, nodes: Vec<Node>, e
 }
 
 async fn mark(
-    store: &LibsqlStorage,
+    store: &SqliteStorage,
     a: &ArtifactRef,
     segment: &str,
     pairs_cut: u64,
@@ -116,7 +118,7 @@ async fn mark(
 
 /// A package holding a file holding two functions, one of which holds a
 /// graph-only statement. `enriched` decides whether every summary is in.
-async fn tree(store: &LibsqlStorage, a: &ArtifactRef, enriched: bool) {
+async fn tree(store: &SqliteStorage, a: &ArtifactRef, enriched: bool) {
     seed(
         store,
         a,

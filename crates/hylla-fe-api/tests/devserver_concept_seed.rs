@@ -21,7 +21,7 @@ use hylla_model::{
     SnapshotWindow,
 };
 use hylla_storage::Storage;
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 
 /// Kills the devserver on scope exit; a leaked child holds the port and the
 /// next run reads as a bind failure rather than the real defect.
@@ -102,7 +102,7 @@ fn decl_node(file: &str, name: &str) -> Node {
 }
 
 async fn write_corpus(db: &Utf8PathBuf) {
-    let storage = LibsqlStorage::open_local(db.as_std_path())
+    let storage = SqliteStorage::open_local(db.as_std_path())
         .await
         .expect("corpus opens");
     storage

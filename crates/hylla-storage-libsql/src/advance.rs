@@ -1,4 +1,4 @@
-//! `LibsqlStorage::advance_working` — the GDD working-band in-place advance
+//! `SqliteStorage::advance_working` — the GDD working-band in-place advance
 //! primitive (F5 substrate, DL-5 ruling).
 //!
 //! This is the write path a GDD edit session drives BETWEEN commits: it keeps
@@ -17,11 +17,11 @@
 //!
 //! The compare-and-set (BOTH working snapshot AND `region_hash`, read inside
 //! one `IMMEDIATE` transaction so the check-then-write is race-free) mirrors
-//! [`crate::apply::LibsqlStorage::apply_cas`]'s gate, but the mutation is an
+//! [`crate::apply::SqliteStorage::apply_cas`]'s gate, but the mutation is an
 //! in-place `UPDATE` of `version_start`, deliberately NOT the close+insert of
 //! `apply` (which would create the history row this primitive exists to avoid).
 //!
-//! [`advance_working_set`](LibsqlStorage::advance_working_set) also folds in a
+//! [`advance_working_set`](SqliteStorage::advance_working_set) also folds in a
 //! CLOSE op (DL-11 — a mid-session deletion): the target's single open row is
 //! window-closed at `working(N, next seq)` with NO successor row, so the node
 //! goes INVISIBLE at HEAD yet stays resolvable at a prior committed `as_of`
@@ -31,7 +31,7 @@
 //! differs (a bare window-close, no insert/UPDATE-of-content). Advances and
 //! closes mix freely in ONE all-or-nothing fold.
 //!
-//! [`advance_working_set`](LibsqlStorage::advance_working_set) also folds in an
+//! [`advance_working_set`](SqliteStorage::advance_working_set) also folds in an
 //! OPEN op (DL-9 — a mid-session file CREATE / `move` DESTINATION): it INSERTs
 //! the FIRST working row for an identity that has NO open row yet, at the
 //! caller-derived `working(N, seq)`. It is the create/move-dest write path that
@@ -56,11 +56,11 @@ use hylla_storage::{
     CasDriftCause, WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport, WorkingOpen,
     WorkingSetOp,
 };
-use libsql::{Transaction, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior};
 
 use crate::apply::is_gdd_working_band;
 use crate::{
-    LibsqlError, LibsqlStorage,
+    SqliteError, SqliteStorage,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
     scope_columns,
 };
@@ -80,18 +80,18 @@ fn edge_tier_token(tier: ConfidenceTier) -> &'static str {
 /// Parses a stored `confidence_tier` token back into a [`ConfidenceTier`] — the
 /// inverse of [`edge_tier_token`] (mirrors `crate::reads::confidence_tier_from_str`,
 /// out of scope). An unknown token is a corrupt row surfaced LOUD, never coerced.
-fn edge_tier_from_token(raw: &str) -> Result<ConfidenceTier, LibsqlError> {
+fn edge_tier_from_token(raw: &str) -> Result<ConfidenceTier, SqliteError> {
     match raw {
         "EXTRACTED" => Ok(ConfidenceTier::Extracted),
         "INFERRED" => Ok(ConfidenceTier::Inferred),
         "AMBIGUOUS" => Ok(ConfidenceTier::Ambiguous),
-        other => Err(LibsqlError::CorruptRow(format!(
+        other => Err(SqliteError::CorruptRow(format!(
             "unknown edge confidence_tier token: {other:?}"
         ))),
     }
 }
 
-/// Builds a [`LibsqlError::WorkingEdgeAdvance`] naming the offending edge
+/// Builds a [`SqliteError::WorkingEdgeAdvance`] naming the offending edge
 /// identity with the typed `conflict` — the one place edge CAS rejects are
 /// minted so the identity is never forgotten (edge counterpart of
 /// [`advance_conflict`]).
@@ -102,9 +102,9 @@ fn edge_conflict(
     edge_family: EdgeFamily,
     relation_kind: Option<&str>,
     conflict: WorkingEdgeConflict,
-) -> LibsqlError {
+) -> SqliteError {
     let _ = scope; // identity is fully named by (from,to,family,relation_kind); scope selects the row.
-    LibsqlError::WorkingEdgeAdvance {
+    SqliteError::WorkingEdgeAdvance {
         from: from.clone(),
         to: to.clone(),
         edge_family,
@@ -120,12 +120,12 @@ fn edge_conflict(
 /// structurally un-promotable, a typed zero-write reject. Corpus-scope mode-2
 /// metadata is expected to ride the corpus-SENTINEL `ArtifactRef` (an artifact
 /// scope) at the MCP layer (U2 idiom, D3), so a genuine corpus scope reaching
-/// here is a caller bug. Surfaced as a [`LibsqlError::CasDrift`] with
+/// here is a caller bug. Surfaced as a [`SqliteError::CasDrift`] with
 /// [`CasDriftCause::WorkingBandAuthority`], so a caller tells it from a genuine
 /// compare-and-set drift by the typed cause, not the detail.
-fn require_artifact_scope(scope: &hylla_model::Scope, id: &NodeId) -> Result<(), LibsqlError> {
+fn require_artifact_scope(scope: &hylla_model::Scope, id: &NodeId) -> Result<(), SqliteError> {
     if scope.is_corpus() {
-        return Err(LibsqlError::CasDrift {
+        return Err(SqliteError::CasDrift {
             id: id.clone(),
             cause: CasDriftCause::WorkingBandAuthority,
             detail: "working-band mint requires an artifact-keyed scope, got Scope::Corpus \
@@ -137,12 +137,12 @@ fn require_artifact_scope(scope: &hylla_model::Scope, id: &NodeId) -> Result<(),
     Ok(())
 }
 
-/// Builds a [`LibsqlError::WorkingAdvance`] for `id`'s identity with the typed
+/// Builds a [`SqliteError::WorkingAdvance`] for `id`'s identity with the typed
 /// `conflict` discriminant — the one place the CAS rejects are minted so the
 /// `id` is never forgotten. Keyed on `NodeId` (not the whole op) so an advance
 /// and a close mint an identically-shaped, node-named reject.
-fn advance_conflict(id: &NodeId, conflict: WorkingAdvanceConflict) -> LibsqlError {
-    LibsqlError::WorkingAdvance {
+fn advance_conflict(id: &NodeId, conflict: WorkingAdvanceConflict) -> SqliteError {
+    SqliteError::WorkingAdvance {
         id: id.clone(),
         conflict,
     }
@@ -157,16 +157,16 @@ fn canonical_confidence(confidence: f32) -> f32 {
     if confidence == 0.0 { 0.0 } else { confidence }
 }
 
-/// `true` for a libsql primary-key / unique constraint failure (SQLite EXTENDED
-/// codes `SQLITE_CONSTRAINT_PRIMARYKEY` 1555 / `SQLITE_CONSTRAINT_UNIQUE` 2067 —
-/// libsql surfaces the extended code, `local/statement.rs`). An OPEN INSERT that
+/// `true` for a primary-key / unique constraint failure (SQLite EXTENDED
+/// codes `SQLITE_CONSTRAINT_PRIMARYKEY` 1555 / `SQLITE_CONSTRAINT_UNIQUE`
+/// 2067). An OPEN INSERT that
 /// hits one means the caller reused an existing row's `version_start`; the
 /// forward guard normally prevents it, but a raced re-open must map to a
 /// branchable `SeqReused` conflict rather than an opaque `Backend` (ruling 3).
-fn is_pk_unique_violation(err: &LibsqlError) -> bool {
+fn is_pk_unique_violation(err: &SqliteError) -> bool {
     matches!(
         err,
-        LibsqlError::Backend(source)
+        SqliteError::Backend(source)
             if matches!(source.code().map(|code| code.extended), Some(1555 | 2067))
     )
 }
@@ -224,7 +224,7 @@ fn validate_edge_identity(
 fn derive_new_snapshot(
     expected: Snapshot,
     head_band: i64,
-) -> Result<(Snapshot, bool), LibsqlError> {
+) -> Result<(Snapshot, bool), SqliteError> {
     if is_gdd_working_band(expected) {
         let seq = expected.seq();
         Ok((Snapshot::working(expected.band(), seq + 1)?, false))
@@ -263,20 +263,19 @@ fn derive_new_snapshot(
 /// band 1). Working rows (`% SCALE != 0`) are structurally excluded on every arm.
 /// Shared by [`promote_working`]'s forward guard ([`crate::promote`]) so the
 /// session-band and the promote-forward definition of "head band" never diverge.
-pub(crate) async fn artifact_head_committed_band(
-    tx: &Transaction,
+pub(crate) fn artifact_head_committed_band(
+    tx: &Connection,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
-) -> Result<i64, LibsqlError> {
+) -> Result<i64, SqliteError> {
     // ONE union-MAX over the five committed signals. Each inner aggregate yields
     // exactly one (possibly NULL) row; the outer MAX ignores NULLs, so an
     // artifact with no committed content on any arm resolves to SQL NULL ⇒ head
     // band 0. `snapshot_versions` has no `scope_kind` column (it is artifact-
     // keyed), so its arm keys on `(artifact_id, branch)` alone.
-    let mut rows = tx
-        .query(
-            "SELECT MAX(band) FROM (
+    let mut stmt = tx.prepare(
+        "SELECT MAX(band) FROM (
                  SELECT MAX(version_start / ?1) AS band FROM nodes
                   WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                     AND version_start % ?1 = 0
@@ -296,12 +295,10 @@ pub(crate) async fn artifact_head_committed_band(
                  SELECT MAX(snapshot / ?1) FROM snapshot_versions
                   WHERE artifact_id = ?3 AND branch = ?4 AND snapshot % ?1 = 0
              )",
-            (Snapshot::SCALE, scope_kind, artifact_id, branch),
-        )
-        .await?;
+    )?;
+    let mut rows = stmt.query((Snapshot::SCALE, scope_kind, artifact_id, branch))?;
     let row = rows
-        .next()
-        .await?
+        .next()?
         .expect("aggregate query returns exactly one row");
     // MAX over an all-empty union is SQL NULL ⇒ no committed content ⇒ head 0.
     let head: Option<i64> = row.get(0)?;
@@ -340,21 +337,18 @@ struct AdvancePlan {
 /// CAS read leg for ONE op (advance OR close): reads its single open row under
 /// `tx`'s write lock and checks BOTH the working snapshot AND the `region_hash`
 /// (plus the exactly-one-open-row identity invariant), returning an
-/// [`AdvancePlan`] on success or a typed [`LibsqlError::WorkingAdvance`] naming
+/// [`AdvancePlan`] on success or a typed [`SqliteError::WorkingAdvance`] naming
 /// the offending node on drift. Identical CAS for both ops — a close of a
 /// committed row validates its committed state, a close of a working row
 /// validates its seq, exactly as an advance does. Performs NO writes, so a
 /// failure here (before any `execute_plan`) guarantees zero writes across the
 /// fold.
-async fn validate_and_plan(
-    tx: &Transaction,
-    op: &WorkingSetOp,
-) -> Result<AdvancePlan, LibsqlError> {
+fn validate_and_plan(tx: &Connection, op: &WorkingSetOp) -> Result<AdvancePlan, SqliteError> {
     // OPEN (DL-9 create / move-dest): no prior-row CAS — assert open-row ABSENCE
     // and plan a fresh INSERT at the caller-derived working snapshot. Handled
     // first so the CAS read below never runs on an op with no row to anchor.
     if let WorkingSetOp::Open(o) = op {
-        return validate_and_plan_open(tx, o).await;
+        return validate_and_plan_open(tx, o);
     }
 
     // Node-only path: the caller routes edge legs to `validate_and_plan_edge`
@@ -393,7 +387,7 @@ async fn validate_and_plan(
     // committed HEAD band read IN-TXN, NOT the edited row's own band. Read only
     // when needed (an in-place advance/close reuses the row's own working band).
     let head_band = if will_first_edit {
-        artifact_head_committed_band(tx, scope_kind, artifact_id, branch).await?
+        artifact_head_committed_band(tx, scope_kind, artifact_id, branch)?
     } else {
         0 // unused: the working branch of `derive_new_snapshot` ignores it.
     };
@@ -403,14 +397,12 @@ async fn validate_and_plan(
     // the compare-then-write is race-free. `kind`/`name`/`content` are read for
     // the LOCATOR-LESS content-hash anchor (DL-66 1b) — a node with no locator has
     // no `region_hash`, so its drift guard is `content_fingerprint` instead.
-    let mut rows = tx
-        .query(
-            // Every raw-text column the locator-less content-hash anchor covers
-            // casts to BLOB so it sees the bytes that were written: `kind`,
-            // `name` (a tier-2 node's is its whole source expression) and
-            // `content` may each legally contain U+0000, where the text path
-            // stops (`crate::text`).
-            "SELECT version_start, locator_json, enrichment_json, veracity,
+    let mut stmt = tx.prepare(
+        // Every raw-text column the locator-less content-hash anchor covers
+        // casts to BLOB so it sees the bytes that were written: `kind`,
+        // `name` (a tier-2 node's is its whole source expression) and
+        // `content` may each legally contain U+0000 (`crate::text`).
+        "SELECT version_start, locator_json, enrichment_json, veracity,
                     CAST(kind AS BLOB) AS kind,
                     CAST(name AS BLOB) AS name,
                     CAST(content AS BLOB) AS content,
@@ -418,11 +410,10 @@ async fn validate_and_plan(
              FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND version_end IS NULL",
-            (scope_kind, artifact_id, branch, node_id),
-        )
-        .await?;
+    )?;
+    let mut rows = stmt.query((scope_kind, artifact_id, branch, node_id))?;
 
-    let Some(row) = rows.next().await? else {
+    let Some(row) = rows.next()? else {
         return Err(advance_conflict(id, WorkingAdvanceConflict::NoOpenRow));
     };
     let open_start: i64 = row.get(0)?;
@@ -431,17 +422,17 @@ async fn validate_and_plan(
     let carried_veracity: Option<f64> = row.get(3)?;
     // `kind`/`name` are NOT NULL in the schema, so a NULL here is corruption
     // rather than an absent value.
-    let open_kind = crate::text::blob_text(&row, 4, "kind")?
-        .ok_or_else(|| LibsqlError::CorruptRow("node kind is NULL".to_string()))?;
-    let open_name = crate::text::blob_text(&row, 5, "name")?
-        .ok_or_else(|| LibsqlError::CorruptRow("node name is NULL".to_string()))?;
-    let open_content: Option<String> = crate::text::blob_text(&row, 6, "content")?;
+    let open_kind = crate::text::blob_text(row, 4, "kind")?
+        .ok_or_else(|| SqliteError::CorruptRow("node kind is NULL".to_string()))?;
+    let open_name = crate::text::blob_text(row, 5, "name")?
+        .ok_or_else(|| SqliteError::CorruptRow("node name is NULL".to_string()))?;
+    let open_content: Option<String> = crate::text::blob_text(row, 6, "content")?;
     let carried_structural_only = crate::reads::structural_only_from(row.get(7)?)?;
 
     // Exactly-one-open-row is the crate's identity invariant; a second open row
     // is corrupt lineage, surfaced loudly rather than advancing an arbitrary
     // one.
-    if rows.next().await?.is_some() {
+    if rows.next()?.is_some() {
         return Err(advance_conflict(
             id,
             WorkingAdvanceConflict::MultipleOpenRows,
@@ -517,10 +508,7 @@ async fn validate_and_plan(
 /// node's OWN enrichment blob (a create's is normally `None`). Performs NO
 /// writes, so a reject here (before any `execute_plan`) guarantees zero writes
 /// across the fold.
-async fn validate_and_plan_open(
-    tx: &Transaction,
-    o: &WorkingOpen,
-) -> Result<AdvancePlan, LibsqlError> {
+fn validate_and_plan_open(tx: &Connection, o: &WorkingOpen) -> Result<AdvancePlan, SqliteError> {
     let id = &o.node.core.id;
     let open_at = o.node.version.version_start;
 
@@ -559,9 +547,7 @@ async fn validate_and_plan_open(
     // 1) is a LOUD zero-write reject BEFORE the anti-clobber/forward read below, so
     // a mis-predicted band never mints stranded working state. `gdd next_working`
     // predicts the band caller-side; storage ENFORCES it here (strict equality).
-    let session_band = artifact_head_committed_band(tx, scope_kind, artifact_id, branch)
-        .await?
-        .max(1);
+    let session_band = artifact_head_committed_band(tx, scope_kind, artifact_id, branch)?.max(1);
     if open_at.band() != session_band {
         return Err(advance_conflict(
             id,
@@ -579,20 +565,17 @@ async fn validate_and_plan_open(
     // backward re-open would put TWO rows in scope at one `as_of` (the DL-63-dead
     // overlap; runtime-proven probe S1). An all-rows aggregate always returns one
     // row (counts 0 / MAX NULL for a fresh identity).
-    let mut rows = tx
-        .query(
-            "SELECT
+    let mut stmt = tx.prepare(
+        "SELECT
                  COUNT(*) FILTER (WHERE version_end IS NULL),
                  MAX(version_start),
                  MAX(version_end)
              FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4",
-            (scope_kind, artifact_id, branch, id.as_str()),
-        )
-        .await?;
+    )?;
+    let mut rows = stmt.query((scope_kind, artifact_id, branch, id.as_str()))?;
     let row = rows
-        .next()
-        .await?
+        .next()?
         .expect("aggregate query returns exactly one row");
     let open_count: i64 = row.get(0)?;
     let max_start: Option<i64> = row.get(1)?;
@@ -618,13 +601,11 @@ async fn validate_and_plan_open(
     // An open embeds nothing, so it takes that label: otherwise a create or
     // move-dest would leave an unlabelled node inside a labelled artifact.
     let artifact_structural_only = if scope_kind == "artifact" {
-        let mut rows = tx
-            .query(
-                "SELECT structural_only FROM artifacts WHERE artifact_id = ?1 AND branch = ?2",
-                (artifact_id, branch),
-            )
-            .await?;
-        match rows.next().await? {
+        let mut stmt = tx.prepare(
+            "SELECT structural_only FROM artifacts WHERE artifact_id = ?1 AND branch = ?2",
+        )?;
+        let mut rows = stmt.query((artifact_id, branch))?;
+        match rows.next()? {
             Some(row) => crate::reads::structural_only_from(row.get(0)?)?,
             // No metadata yet: nothing labels the artifact.
             None => false,
@@ -666,14 +647,14 @@ async fn validate_and_plan_open(
 /// first edit closed the committed row; an open asserted no open row and lands
 /// strictly above closed history), so a PK collision here is a real invariant
 /// break the backend surfaces LOUD rather than a silent `DO UPDATE` resurrection.
-async fn insert_working_row(
-    tx: &Transaction,
+fn insert_working_row(
+    tx: &Connection,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
     node: &hylla_model::Node,
     plan: &AdvancePlan,
-) -> Result<(), LibsqlError> {
+) -> Result<(), SqliteError> {
     let file_path = node
         .core
         .locator
@@ -706,7 +687,7 @@ async fn insert_working_row(
              json_extract(?10, '$.review_due'),
              json_extract(?10, '$.review_pass'),
              ?11, ?12, ?13, ?14)",
-        libsql::params![
+        rusqlite::params![
             scope_kind,
             artifact_id,
             branch,
@@ -717,18 +698,17 @@ async fn insert_working_row(
             locator_json,
             plan.new_snapshot.value(),
             enrichment_json,
-            node.core.content.clone(),
+            node.core.content,
             veracity,
             split_label_json,
             structural_only,
         ],
     )
-    .await
     .map_err(|e| {
         // A PK/unique collision here = the caller reused an existing row's
         // `version_start` (the forward guard normally rules this out): map to a
         // branchable `SeqReused` conflict, never an opaque `Backend` (ruling 3).
-        let err = LibsqlError::from(e);
+        let err = SqliteError::from(e);
         if is_pk_unique_violation(&err) {
             advance_conflict(
                 &node.core.id,
@@ -748,11 +728,11 @@ async fn insert_working_row(
 /// OPEN's fresh INSERT (no window closed). Returns the windows this op closed
 /// (`1` first-edit or close, `0` in-place advance or open). MUST only run after
 /// every op in the fold has passed [`validate_and_plan`].
-async fn execute_plan(
-    tx: &Transaction,
+fn execute_plan(
+    tx: &Connection,
     op: &WorkingSetOp,
     plan: &AdvancePlan,
-) -> Result<u64, LibsqlError> {
+) -> Result<u64, SqliteError> {
     let (scope_kind, artifact_id, branch) = scope_columns(op.scope());
     // Node-only write leg: the caller routes edge legs to `execute_edge_plan`.
     let node_id = match op {
@@ -769,7 +749,7 @@ async fn execute_plan(
         // no prior open row — the anti-clobber gate proved it), so this cannot
         // collide with an existing row.
         WorkingSetOp::Open(o) => {
-            insert_working_row(tx, scope_kind, artifact_id, branch, &o.node, plan).await?;
+            insert_working_row(tx, scope_kind, artifact_id, branch, &o.node, plan)?;
             Ok(0)
         }
 
@@ -793,8 +773,7 @@ async fn execute_plan(
                     node_id,
                     plan.open_start,
                 ),
-            )
-            .await?;
+            )?;
             Ok(1)
         }
 
@@ -816,9 +795,8 @@ async fn execute_plan(
                     node_id,
                     plan.open_start,
                 ),
-            )
-            .await?;
-            insert_working_row(tx, scope_kind, artifact_id, branch, &req.node, plan).await?;
+            )?;
+            insert_working_row(tx, scope_kind, artifact_id, branch, &req.node, plan)?;
             Ok(1)
         }
 
@@ -865,8 +843,7 @@ async fn execute_plan(
                     node_id,
                     plan.open_start,
                 ),
-            )
-            .await?;
+            )?;
             Ok(0)
         }
 
@@ -905,13 +882,10 @@ enum OpPlan {
 /// lock — the edge counterpart of [`validate_and_plan`]. Performs NO writes, so
 /// a reject here (before any [`execute_edge_plan`]) guarantees zero writes
 /// across the fold.
-async fn validate_and_plan_edge(
-    tx: &Transaction,
-    op: &WorkingSetOp,
-) -> Result<EdgePlan, LibsqlError> {
+fn validate_and_plan_edge(tx: &Connection, op: &WorkingSetOp) -> Result<EdgePlan, SqliteError> {
     match op {
-        WorkingSetOp::EdgeOpen(o) => validate_and_plan_edge_open(tx, o).await,
-        WorkingSetOp::EdgeClose(c) => validate_and_plan_edge_close(tx, c).await,
+        WorkingSetOp::EdgeOpen(o) => validate_and_plan_edge_open(tx, o),
+        WorkingSetOp::EdgeClose(c) => validate_and_plan_edge_close(tx, c),
         _ => unreachable!(
             "validate_and_plan_edge is edge-only; node legs route to validate_and_plan"
         ),
@@ -933,10 +907,10 @@ async fn validate_and_plan_edge(
 /// `Close(endpoint)` between that grounding and this INSERT can persist a
 /// dangling edge. "Absent endpoints always fail loud" is sequential-only, not
 /// concurrency-safe; a real fix needs in-txn endpoint existence here.
-async fn validate_and_plan_edge_open(
-    tx: &Transaction,
+fn validate_and_plan_edge_open(
+    tx: &Connection,
     o: &WorkingEdgeOpen,
-) -> Result<EdgePlan, LibsqlError> {
+) -> Result<EdgePlan, SqliteError> {
     let edge = &o.edge;
     let open_at = edge.version.version_start;
     // One place to name this edge identity's reject (closure to avoid repeating
@@ -976,9 +950,7 @@ async fn validate_and_plan_edge_open(
     // future/leapfrog band (P7) is a LOUD zero-write reject BEFORE the anti-clobber
     // read below, so a mis-predicted `next_working` band never strands a working
     // edge in a band with no committed lineage.
-    let session_band = artifact_head_committed_band(tx, scope_kind, artifact_id, branch)
-        .await?
-        .max(1);
+    let session_band = artifact_head_committed_band(tx, scope_kind, artifact_id, branch)?.max(1);
     if open_at.band() != session_band {
         return Err(mk_conflict(WorkingEdgeConflict::SessionBandMismatch {
             expected_band: session_band,
@@ -989,29 +961,26 @@ async fn validate_and_plan_edge_open(
     // Anti-clobber gate (open-row ABSENCE) + FORWARD guard in ONE aggregate read
     // under the write lock: NO open row, and the fresh open lands STRICTLY forward
     // of every prior boundary (ruling 2, kills probe S1's edge overlap).
-    let mut rows = tx
-        .query(
-            "SELECT
+    let mut stmt = tx.prepare(
+        "SELECT
                  COUNT(*) FILTER (WHERE version_end IS NULL),
                  MAX(version_start),
                  MAX(version_end)
              FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7",
-            (
-                scope_kind,
-                artifact_id,
-                branch,
-                edge.from.as_str(),
-                edge.to.as_str(),
-                edge.edge_family.as_str(),
-                relation_kind,
-            ),
-        )
-        .await?;
+    )?;
+    let mut rows = stmt.query((
+        scope_kind,
+        artifact_id,
+        branch,
+        edge.from.as_str(),
+        edge.to.as_str(),
+        edge.edge_family.as_str(),
+        relation_kind,
+    ))?;
     let row = rows
-        .next()
-        .await?
+        .next()?
         .expect("aggregate query returns exactly one row");
     let open_count: i64 = row.get(0)?;
     let max_start: Option<i64> = row.get(1)?;
@@ -1041,32 +1010,30 @@ async fn validate_and_plan_edge_open(
 /// replacing a node's `region_hash`. Missing ⇒ `NoOpenRow`, duplicated ⇒
 /// `MultipleOpenRows`. Plans the window-close at `working(N, next seq)` derived
 /// from the open row's actual `version_start`.
-async fn validate_and_plan_edge_close(
-    tx: &Transaction,
+fn validate_and_plan_edge_close(
+    tx: &Connection,
     c: &WorkingEdgeClose,
-) -> Result<EdgePlan, LibsqlError> {
+) -> Result<EdgePlan, SqliteError> {
     let (scope_kind, artifact_id, branch) = scope_columns(&c.scope);
     let relation_kind = c.relation_kind.as_deref().unwrap_or("");
 
-    let mut rows = tx
-        .query(
-            "SELECT version_start, algo_provenance, confidence, confidence_tier FROM edges
+    let mut stmt = tx.prepare(
+        "SELECT version_start, algo_provenance, confidence, confidence_tier FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
                AND version_end IS NULL",
-            (
-                scope_kind,
-                artifact_id,
-                branch,
-                c.from.as_str(),
-                c.to.as_str(),
-                c.edge_family.as_str(),
-                relation_kind,
-            ),
-        )
-        .await?;
+    )?;
+    let mut rows = stmt.query((
+        scope_kind,
+        artifact_id,
+        branch,
+        c.from.as_str(),
+        c.to.as_str(),
+        c.edge_family.as_str(),
+        relation_kind,
+    ))?;
 
-    let Some(row) = rows.next().await? else {
+    let Some(row) = rows.next()? else {
         return Err(edge_conflict(
             &c.scope,
             &c.from,
@@ -1084,7 +1051,7 @@ async fn validate_and_plan_edge_close(
     let tier_token: String = row.get(3)?;
 
     // Exactly-one-open-row is the crate's identity invariant.
-    if rows.next().await?.is_some() {
+    if rows.next()?.is_some() {
         return Err(edge_conflict(
             &c.scope,
             &c.from,
@@ -1171,11 +1138,11 @@ async fn validate_and_plan_edge_close(
 /// (MINT-ONLY, no window closed) or an `EdgeClose`'s bare window-close (no
 /// successor row). Returns the windows this op closed. MUST only run after every
 /// op in the fold has passed its read-plan leg.
-async fn execute_edge_plan(
-    tx: &Transaction,
+fn execute_edge_plan(
+    tx: &Connection,
     op: &WorkingSetOp,
     plan: &EdgePlan,
-) -> Result<u64, LibsqlError> {
+) -> Result<u64, SqliteError> {
     match op {
         // EDGEOPEN: INSERT the FIRST working row for the identity at its
         // caller-derived snapshot. A plain INSERT (never an upsert): the
@@ -1195,7 +1162,7 @@ async fn execute_edge_plan(
                      algo_provenance, confidence, confidence_tier, veracity, version_start, version_end,
                      span_ordinal, span_start, span_end)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL, ?13, ?14, ?15)",
-                libsql::params![
+                rusqlite::params![
                     scope_kind,
                     artifact_id,
                     branch,
@@ -1215,11 +1182,10 @@ async fn execute_edge_plan(
                     span_end,
                 ],
             )
-            .await
             .map_err(|e| {
                 // PK/unique collision ⇒ reused `version_start` on this identity:
                 // branchable `SeqReused`, never opaque `Backend` (ruling 3).
-                let err = LibsqlError::from(e);
+                let err = SqliteError::from(e);
                 if is_pk_unique_violation(&err) {
                     edge_conflict(
                         &edge.scope,
@@ -1262,8 +1228,7 @@ async fn execute_edge_plan(
                     relation_kind,
                     plan.open_start,
                 ),
-            )
-            .await?;
+            )?;
             Ok(1)
         }
 
@@ -1271,7 +1236,7 @@ async fn execute_edge_plan(
     }
 }
 
-impl LibsqlStorage {
+impl SqliteStorage {
     /// Advances a GDD working-band edit for one node in place — a
     /// one-element [`Self::advance_working_set`] fold, so the single- and
     /// set-node paths share ONE implementation (no SQL/CAS drift). See the
@@ -1281,20 +1246,20 @@ impl LibsqlStorage {
     /// guarantees this satisfies.
     ///
     /// # Errors
-    /// - [`LibsqlError::Validation`] if `req.node` fails its own validation
+    /// - [`SqliteError::Validation`] if `req.node` fails its own validation
     ///   (checked BEFORE any write — a failure guarantees zero writes).
-    /// - [`LibsqlError::WorkingAdvance`] on CAS drift (stale seq, `region_hash`
+    /// - [`SqliteError::WorkingAdvance`] on CAS drift (stale seq, `region_hash`
     ///   mismatch / content_hash drift on a locator-less row / no-or-multiple
     ///   open rows).
-    /// - [`LibsqlError::Snapshot`] if the derived new working snapshot would
+    /// - [`SqliteError::Snapshot`] if the derived new working snapshot would
     ///   exceed the band (`seq == SCALE-1` exhaustion) — fail-loud, never a
     ///   silent wrap into the next committed band.
-    /// - [`LibsqlError::Backend`]/[`LibsqlError::Json`] on a libsql or
+    /// - [`SqliteError::Backend`]/[`SqliteError::Json`] on a SQLite or
     ///   locator (de)serialization failure — the transaction drops uncommitted.
     pub async fn advance_working(
         &self,
         req: WorkingAdvance,
-    ) -> Result<WorkingAdvanceReport, LibsqlError> {
+    ) -> Result<WorkingAdvanceReport, SqliteError> {
         let mut reports = self
             .advance_working_set(vec![WorkingSetOp::Advance(req)])
             .await?;
@@ -1323,21 +1288,21 @@ impl LibsqlStorage {
     /// `first_edit=false`, `windows_closed=0`.
     ///
     /// # Errors
-    /// - [`LibsqlError::WorkingAdvanceEmptySet`] on an empty fold.
-    /// - [`LibsqlError::WorkingAdvance`] with
-    ///   [`WorkingAdvanceConflict::DuplicateNode`] / [`LibsqlError::WorkingEdgeAdvance`]
+    /// - [`SqliteError::WorkingAdvanceEmptySet`] on an empty fold.
+    /// - [`SqliteError::WorkingAdvance`] with
+    ///   [`WorkingAdvanceConflict::DuplicateNode`] / [`SqliteError::WorkingEdgeAdvance`]
     ///   with [`WorkingEdgeConflict::DuplicateEdge`] if one identity appears
     ///   twice, or any per-op CAS drift discriminant.
-    /// - [`LibsqlError::Validation`] on any advance's/open's invalid node or
-    ///   edge fields; [`LibsqlError::Snapshot`] on seq exhaustion;
-    ///   [`LibsqlError::Backend`]/[`LibsqlError::Json`] on a backend failure.
+    /// - [`SqliteError::Validation`] on any advance's/open's invalid node or
+    ///   edge fields; [`SqliteError::Snapshot`] on seq exhaustion;
+    ///   [`SqliteError::Backend`]/[`SqliteError::Json`] on a backend failure.
     pub async fn advance_working_set(
         &self,
         ops: Vec<WorkingSetOp>,
-    ) -> Result<Vec<WorkingAdvanceReport>, LibsqlError> {
+    ) -> Result<Vec<WorkingAdvanceReport>, SqliteError> {
         // An empty fold is a caller bug, not a silent zero-node success.
         if ops.is_empty() {
-            return Err(LibsqlError::WorkingAdvanceEmptySet);
+            return Err(SqliteError::WorkingAdvanceEmptySet);
         }
 
         // Validate every NEW node/edge BEFORE the dedup pass (DL-69 NIT: validation
@@ -1357,7 +1322,7 @@ impl LibsqlStorage {
                     .node
                     .validate()
                     .map_err(ChangeSetError::from)
-                    .map_err(LibsqlError::Validation)?,
+                    .map_err(SqliteError::Validation)?,
                 WorkingSetOp::Open(o) => {
                     // A working-band MINT requires an artifact-keyed scope (DL-70
                     // ruling 5): the working band is per-(artifact,branch), so a
@@ -1370,7 +1335,7 @@ impl LibsqlStorage {
                     o.node
                         .validate()
                         .map_err(ChangeSetError::from)
-                        .map_err(LibsqlError::Validation)?;
+                        .map_err(SqliteError::Validation)?;
                 }
                 WorkingSetOp::EdgeOpen(o) => {
                     // Edge working-band mint: same artifact-keyed-scope requirement
@@ -1379,7 +1344,7 @@ impl LibsqlStorage {
                     o.edge
                         .validate()
                         .map_err(ChangeSetError::from)
-                        .map_err(LibsqlError::Validation)?;
+                        .map_err(SqliteError::Validation)?;
                 }
                 // An EdgeClose carries no `Edge` to `.validate()`, but its raw
                 // identity fields MUST still obey the family-conditional
@@ -1389,7 +1354,7 @@ impl LibsqlStorage {
                 WorkingSetOp::EdgeClose(c) => {
                     validate_edge_identity(c.edge_family, c.relation_kind.as_deref())
                         .map_err(ChangeSetError::from)
-                        .map_err(LibsqlError::Validation)?;
+                        .map_err(SqliteError::Validation)?;
                 }
                 WorkingSetOp::Close(c) => {
                     // FULL symmetry with Open/EdgeOpen: a close targets a working
@@ -1405,7 +1370,7 @@ impl LibsqlStorage {
                     require_artifact_scope(&c.scope, &c.id)?;
                     if let Scope::Artifact(a) = &c.scope {
                         a.validate().map_err(|e| {
-                            LibsqlError::Validation(ChangeSetError::Node(NodeError::InvalidScope(
+                            SqliteError::Validation(ChangeSetError::Node(NodeError::InvalidScope(
                                 e,
                             )))
                         })?;
@@ -1419,39 +1384,45 @@ impl LibsqlStorage {
         // false-collide with an edge endpoint. Keyed on the PHYSICAL identity
         // columns (matching the row uniqueness the SQL enforces) over the ALREADY-
         // VALIDATED identities, all BEFORE any write.
-        let mut seen_nodes: HashSet<(&str, &str, &str, &str)> = HashSet::new();
-        let mut seen_edges: HashSet<(&str, &str, &str, &str, &str, &str, &str)> = HashSet::new();
-        for op in &ops {
-            let (scope_kind, artifact_id, branch) = scope_columns(op.scope());
-            match op.identity() {
-                WorkingSetOpIdentity::Node(id) => {
-                    if !seen_nodes.insert((scope_kind, artifact_id, branch, id.as_str())) {
-                        return Err(advance_conflict(id, WorkingAdvanceConflict::DuplicateNode));
+        {
+            let mut seen_nodes: HashSet<(&str, &str, &str, &str)> = HashSet::new();
+            let mut seen_edges: HashSet<(&str, &str, &str, &str, &str, &str, &str)> =
+                HashSet::new();
+            for op in &ops {
+                let (scope_kind, artifact_id, branch) = scope_columns(op.scope());
+                match op.identity() {
+                    WorkingSetOpIdentity::Node(id) => {
+                        if !seen_nodes.insert((scope_kind, artifact_id, branch, id.as_str())) {
+                            return Err(advance_conflict(
+                                id,
+                                WorkingAdvanceConflict::DuplicateNode,
+                            ));
+                        }
                     }
-                }
-                WorkingSetOpIdentity::Edge {
-                    from,
-                    to,
-                    edge_family,
-                    relation_kind,
-                } => {
-                    if !seen_edges.insert((
-                        scope_kind,
-                        artifact_id,
-                        branch,
-                        from.as_str(),
-                        to.as_str(),
-                        edge_family.as_str(),
-                        relation_kind.unwrap_or(""),
-                    )) {
-                        return Err(edge_conflict(
-                            op.scope(),
-                            from,
-                            to,
-                            edge_family,
-                            relation_kind,
-                            WorkingEdgeConflict::DuplicateEdge,
-                        ));
+                    WorkingSetOpIdentity::Edge {
+                        from,
+                        to,
+                        edge_family,
+                        relation_kind,
+                    } => {
+                        if !seen_edges.insert((
+                            scope_kind,
+                            artifact_id,
+                            branch,
+                            from.as_str(),
+                            to.as_str(),
+                            edge_family.as_str(),
+                            relation_kind.unwrap_or(""),
+                        )) {
+                            return Err(edge_conflict(
+                                op.scope(),
+                                from,
+                                to,
+                                edge_family,
+                                relation_kind,
+                                WorkingEdgeConflict::DuplicateEdge,
+                            ));
+                        }
                     }
                 }
             }
@@ -1464,64 +1435,64 @@ impl LibsqlStorage {
                 Scope::Corpus => None,
             })
             .collect();
-        let _write_guard = self.lock_write().await;
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        for artifact in &artifacts {
-            reject_applied_checkpoint(&tx, artifact, "advance_working_set").await?;
-        }
-
-        // VALIDATE ALL (every op's CAS) BEFORE ANY write — a late failure
-        // returns here and drops `tx`, leaving zero writes across the fold.
-        let mut plans = Vec::with_capacity(ops.len());
-        for op in &ops {
-            let plan = match op {
-                WorkingSetOp::EdgeOpen(_) | WorkingSetOp::EdgeClose(_) => {
-                    OpPlan::Edge(validate_and_plan_edge(&tx, op).await?)
+        self.conn
+            .with_conn(move |conn| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                for artifact in &artifacts {
+                    reject_applied_checkpoint(&tx, artifact, "advance_working_set")?;
                 }
-                _ => OpPlan::Node(validate_and_plan(&tx, op).await?),
-            };
-            plans.push(plan);
-        }
 
-        // Whole set validated → write every op, then commit atomically.
-        let mut reports = Vec::with_capacity(ops.len());
-        for (op, plan) in ops.iter().zip(&plans) {
-            let closed = op.is_close();
-            let report = match plan {
-                OpPlan::Node(node_plan) => {
-                    let windows_closed = execute_plan(&tx, op, node_plan).await?;
-                    WorkingAdvanceReport {
-                        new_snapshot: node_plan.new_snapshot,
-                        // A close never inserts a row, so it is never a
-                        // `first_edit` even when it closes a committed row.
-                        first_edit: !closed && node_plan.first_edit,
-                        windows_closed,
-                        closed,
-                    }
+                // VALIDATE ALL (every op's CAS) BEFORE ANY write — a late failure
+                // returns here and drops `tx`, leaving zero writes across the fold.
+                let mut plans = Vec::with_capacity(ops.len());
+                for op in &ops {
+                    let plan = match op {
+                        WorkingSetOp::EdgeOpen(_) | WorkingSetOp::EdgeClose(_) => {
+                            OpPlan::Edge(validate_and_plan_edge(&tx, op)?)
+                        }
+                        _ => OpPlan::Node(validate_and_plan(&tx, op)?),
+                    };
+                    plans.push(plan);
                 }
-                OpPlan::Edge(edge_plan) => {
-                    let windows_closed = execute_edge_plan(&tx, op, edge_plan).await?;
-                    WorkingAdvanceReport {
-                        new_snapshot: edge_plan.new_snapshot,
-                        // Edge legs never carry a node first-edit (no committed→
-                        // working promotion in D3s-1a — mint-only).
-                        first_edit: false,
-                        windows_closed,
-                        closed,
-                    }
-                }
-            };
-            reports.push(report);
-        }
 
-        for artifact in &artifacts {
-            bump_mutation_epoch(&tx, artifact).await?;
-        }
-        tx.commit().await?;
-        Ok(reports)
+                // Whole set validated → write every op, then commit atomically.
+                let mut reports = Vec::with_capacity(ops.len());
+                for (op, plan) in ops.iter().zip(&plans) {
+                    let closed = op.is_close();
+                    let report = match plan {
+                        OpPlan::Node(node_plan) => {
+                            let windows_closed = execute_plan(&tx, op, node_plan)?;
+                            WorkingAdvanceReport {
+                                new_snapshot: node_plan.new_snapshot,
+                                // A close never inserts a row, so it is never a
+                                // `first_edit` even when it closes a committed row.
+                                first_edit: !closed && node_plan.first_edit,
+                                windows_closed,
+                                closed,
+                            }
+                        }
+                        OpPlan::Edge(edge_plan) => {
+                            let windows_closed = execute_edge_plan(&tx, op, edge_plan)?;
+                            WorkingAdvanceReport {
+                                new_snapshot: edge_plan.new_snapshot,
+                                // Edge legs never carry a node first-edit (no committed→
+                                // working promotion in D3s-1a — mint-only).
+                                first_edit: false,
+                                windows_closed,
+                                closed,
+                            }
+                        }
+                    };
+                    reports.push(report);
+                }
+
+                for artifact in &artifacts {
+                    bump_mutation_epoch(&tx, artifact)?;
+                }
+                tx.commit()?;
+                Ok(reports)
+            })
+            .await
     }
 }
 
@@ -1657,7 +1628,7 @@ mod tests {
     /// `None` when the identity has no open row (e.g. after a close). Lets the
     /// zero-write assertions check field-level state, not just row counts.
     async fn open_row_fields(
-        store: &LibsqlStorage,
+        store: &SqliteStorage,
         id: &str,
     ) -> Option<(i64, String, Option<String>)> {
         let mut rows = store
@@ -1677,8 +1648,8 @@ mod tests {
         ))
     }
 
-    async fn fresh() -> (LibsqlStorage, ArtifactRef) {
-        let store = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn fresh() -> (SqliteStorage, ArtifactRef) {
+        let store = SqliteStorage::open_in_memory().await.expect("open");
         store.ensure_schema().await.expect("schema");
         (store, artifact())
     }
@@ -1690,7 +1661,7 @@ mod tests {
     /// collides with the node/edge the test drives, nor appears in `edge_rows` /
     /// per-id `row_counts` assertions. Real `apply` (never `seed_raw`): the anchor
     /// is genuine committed content, `committed(band)` off the working band.
-    async fn seed_committed_head(store: &LibsqlStorage, a: &ArtifactRef, band: i64) {
+    async fn seed_committed_head(store: &SqliteStorage, a: &ArtifactRef, band: i64) {
         store
             .apply(changeset(
                 a,
@@ -1706,7 +1677,7 @@ mod tests {
             .expect("seed committed anchor head");
     }
 
-    async fn row_counts(store: &LibsqlStorage, id: &str) -> (i64, i64, i64) {
+    async fn row_counts(store: &SqliteStorage, id: &str) -> (i64, i64, i64) {
         // (total rows, open rows, working-band rows) for the identity.
         let mut rows = store
             .conn
@@ -2010,7 +1981,7 @@ mod tests {
     }
 
     /// CORPUS-ADV (DL-71 M2): a FIRST-EDIT advance MINTS a working row, so a
-    /// corpus-scoped committed row is a typed [`LibsqlError::CasDrift`] reject
+    /// corpus-scoped committed row is a typed [`SqliteError::CasDrift`] reject
     /// (structurally un-promotable) BEFORE any close/mint — zero mutation. Closes
     /// the gap where `require_artifact_scope` covered only `Open`/`EdgeOpen`.
     #[tokio::test]
@@ -2037,7 +2008,7 @@ mod tests {
             .await
             .expect_err("corpus first-edit advance must reject");
         assert!(
-            matches!(&err, LibsqlError::CasDrift { id: rid, .. } if *rid == id),
+            matches!(&err, SqliteError::CasDrift { id: rid, .. } if *rid == id),
             "expected a CasDrift naming the node, got {err:?}"
         );
 
@@ -2052,7 +2023,7 @@ mod tests {
     }
 
     /// CORPUS-CLOSE (DL-72 ruling 3 / M1): a FIRST-EDIT Close of a corpus-scoped
-    /// COMMITTED row is a typed [`LibsqlError::CasDrift`] reject with ZERO writes.
+    /// COMMITTED row is a typed [`SqliteError::CasDrift`] reject with ZERO writes.
     /// The working-STATE scope guard now covers first-edit CLOSES (closing a
     /// committed row INTO the working band), not just mints — pre-fix the guard
     /// fired on `Open`/`EdgeOpen`/first-edit-Advance only, so a corpus Close
@@ -2084,7 +2055,7 @@ mod tests {
             .await
             .expect_err("corpus first-edit close must reject");
         assert!(
-            matches!(&err, LibsqlError::CasDrift { id: rid, .. } if *rid == id),
+            matches!(&err, SqliteError::CasDrift { id: rid, .. } if *rid == id),
             "expected a CasDrift naming the node, got {err:?}"
         );
 
@@ -2096,7 +2067,7 @@ mod tests {
 
     /// CORPUS-CLOSE-WORKING (up-front-loop symmetry): a `WorkingSetOp::Close`
     /// naming a `Scope::Corpus` row at a WORKING-band `expected_snapshot` is a
-    /// LOUD typed [`LibsqlError::CasDrift`] reject via the pre-fold
+    /// LOUD typed [`SqliteError::CasDrift`] reject via the pre-fold
     /// `require_artifact_scope` gate — the SAME reject `Open`/`EdgeOpen` mint.
     /// Pre-fix, the up-front loop's Close arm ran only the ArtifactRef field
     /// check (a no-op on `Scope::Corpus`), and the downstream working-STATE guard
@@ -2122,7 +2093,7 @@ mod tests {
             .await
             .expect_err("corpus working-band close must reject via scope gate");
         assert!(
-            matches!(&err, LibsqlError::CasDrift { id: rid, .. } if *rid == id),
+            matches!(&err, SqliteError::CasDrift { id: rid, .. } if *rid == id),
             "expected a CasDrift naming the node (not NoOpenRow), got {err:?}"
         );
 
@@ -2160,7 +2131,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                LibsqlError::Validation(hylla_model::ChangeSetError::Node(
+                SqliteError::Validation(hylla_model::ChangeSetError::Node(
                     hylla_model::NodeError::InvalidScope(hylla_model::ModelError::EmptyArtifactId)
                 ))
             ),
@@ -2190,7 +2161,7 @@ mod tests {
             .expect_err("stale seq must reject");
         assert!(matches!(
             err,
-            LibsqlError::WorkingAdvance {
+            SqliteError::WorkingAdvance {
                 conflict: WorkingAdvanceConflict::StaleSeq { expected, actual },
                 ..
             } if expected == Snapshot::working(2, 1).unwrap().value()
@@ -2224,7 +2195,7 @@ mod tests {
             .expect_err("region_hash drift must reject");
         assert!(matches!(
             err,
-            LibsqlError::WorkingAdvance {
+            SqliteError::WorkingAdvance {
                 conflict: WorkingAdvanceConflict::RegionHash { .. },
                 ..
             }
@@ -2322,7 +2293,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                LibsqlError::Snapshot(hylla_model::ModelError::WorkingSeqOutOfRange {
+                SqliteError::Snapshot(hylla_model::ModelError::WorkingSeqOutOfRange {
                     seq
                 }) if seq == Snapshot::SCALE
             ),
@@ -2561,7 +2532,7 @@ mod tests {
             .expect_err("a stale seq must reject the whole fold");
         assert!(matches!(
             err,
-            LibsqlError::WorkingAdvance {
+            SqliteError::WorkingAdvance {
                 id,
                 conflict: WorkingAdvanceConflict::StaleSeq { .. },
             } if id == bad_id
@@ -2612,7 +2583,7 @@ mod tests {
             .expect_err("a region_hash drift must reject the whole fold");
         assert!(matches!(
             err,
-            LibsqlError::WorkingAdvance {
+            SqliteError::WorkingAdvance {
                 id,
                 conflict: WorkingAdvanceConflict::RegionHash { .. },
             } if id == bad_id
@@ -2644,7 +2615,7 @@ mod tests {
             .advance_working_set(Vec::new())
             .await
             .expect_err("an empty fold must reject");
-        assert!(matches!(err, LibsqlError::WorkingAdvanceEmptySet));
+        assert!(matches!(err, SqliteError::WorkingAdvanceEmptySet));
     }
 
     /// A fold naming the same identity twice is a typed `DuplicateNode` reject
@@ -2668,7 +2639,7 @@ mod tests {
             .expect_err("a duplicate identity must reject");
         assert!(matches!(
             err,
-            LibsqlError::WorkingAdvance {
+            SqliteError::WorkingAdvance {
                 id: got,
                 conflict: WorkingAdvanceConflict::DuplicateNode,
             } if got == id
@@ -2682,7 +2653,7 @@ mod tests {
 
     /// Reads the `version_end` of the (single) row for `id`, or `None` when the
     /// row is still open — the close-point assertion for a DL-11 delete.
-    async fn row_version_end(store: &LibsqlStorage, id: &str) -> Option<i64> {
+    async fn row_version_end(store: &SqliteStorage, id: &str) -> Option<i64> {
         let mut rows = store
             .conn
             .query("SELECT version_end FROM nodes WHERE node_id = ?1", [id])
@@ -2754,7 +2725,7 @@ mod tests {
             .get_node(&Scope::Artifact(a.clone()), &cw_id)
             .await
             .expect_err("closed node must be invisible at HEAD");
-        assert!(matches!(err, LibsqlError::NodeNotFound { .. }));
+        assert!(matches!(err, SqliteError::NodeNotFound { .. }));
     }
 
     /// One STALE close in a fold of 3 → typed `StaleSeq` naming the close's
@@ -2782,7 +2753,7 @@ mod tests {
             .expect_err("a stale close must reject the whole fold");
         assert!(matches!(
             err,
-            LibsqlError::WorkingAdvance {
+            SqliteError::WorkingAdvance {
                 id,
                 conflict: WorkingAdvanceConflict::StaleSeq { .. },
             } if id == bad_id
@@ -2847,7 +2818,7 @@ mod tests {
             .get_node(&Scope::Artifact(a.clone()), &id)
             .await
             .expect_err("closed node invisible at HEAD");
-        assert!(matches!(err, LibsqlError::NodeNotFound { .. }));
+        assert!(matches!(err, SqliteError::NodeNotFound { .. }));
 
         // Still resolved at as_of committed(2): window [committed(2),
         // working(2,1)) contains committed(2).
@@ -2907,7 +2878,7 @@ mod tests {
             .get_node(&Scope::Artifact(a.clone()), &id)
             .await
             .expect_err("closed working node invisible at HEAD");
-        assert!(matches!(err, LibsqlError::NodeNotFound { .. }));
+        assert!(matches!(err, SqliteError::NodeNotFound { .. }));
     }
 
     /// A fold naming one identity as BOTH an advance and a close is a typed
@@ -2931,7 +2902,7 @@ mod tests {
             .expect_err("advance+close on one identity must reject");
         assert!(matches!(
             err,
-            LibsqlError::WorkingAdvance {
+            SqliteError::WorkingAdvance {
                 id: got,
                 conflict: WorkingAdvanceConflict::DuplicateNode,
             } if got == id
@@ -3045,7 +3016,7 @@ mod tests {
             .expect_err("opening over an existing open row must reject");
         assert!(matches!(
             err,
-            LibsqlError::WorkingAdvance {
+            SqliteError::WorkingAdvance {
                 id: got,
                 conflict: WorkingAdvanceConflict::AlreadyOpen,
             } if got == id
@@ -3087,7 +3058,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                LibsqlError::CasDrift { id, cause: CasDriftCause::WorkingBandAuthority, .. }
+                SqliteError::CasDrift { id, cause: CasDriftCause::WorkingBandAuthority, .. }
                     if id == node_id
             ),
             "node open reject must be a WorkingBandAuthority CasDrift naming the node"
@@ -3104,7 +3075,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                LibsqlError::CasDrift { id, cause: CasDriftCause::WorkingBandAuthority, .. }
+                SqliteError::CasDrift { id, cause: CasDriftCause::WorkingBandAuthority, .. }
                     if id == from
             ),
             "edge open reject must be a WorkingBandAuthority CasDrift naming the edge's from"
@@ -3235,7 +3206,7 @@ mod tests {
     /// `version_start` — the field-level state a zero-write/round-trip assertion
     /// checks (avoids depending on the reader's dangling/snapshot semantics).
     async fn edge_rows(
-        store: &LibsqlStorage,
+        store: &SqliteStorage,
         from_seg: &str,
         to_seg: &str,
     ) -> Vec<(i64, Option<i64>)> {
@@ -3400,7 +3371,7 @@ mod tests {
             .expect_err("open over an existing open row must reject");
         assert!(matches!(
             err,
-            LibsqlError::WorkingEdgeAdvance { conflict, .. }
+            SqliteError::WorkingEdgeAdvance { conflict, .. }
                 if matches!(*conflict, WorkingEdgeConflict::AlreadyOpen)
         ));
         // Zero writes: still exactly the committed open row.
@@ -3429,7 +3400,7 @@ mod tests {
             .expect_err("close of an absent edge must reject");
         assert!(matches!(
             err,
-            LibsqlError::WorkingEdgeAdvance { conflict, .. }
+            SqliteError::WorkingEdgeAdvance { conflict, .. }
                 if matches!(*conflict, WorkingEdgeConflict::NoOpenRow)
         ));
         assert!(
@@ -3464,7 +3435,7 @@ mod tests {
             .expect_err("a content-hash drift must reject");
         assert!(matches!(
             err,
-            LibsqlError::WorkingEdgeAdvance { conflict, .. }
+            SqliteError::WorkingEdgeAdvance { conflict, .. }
                 if matches!(*conflict, WorkingEdgeConflict::ContentHash { .. })
         ));
         // Zero writes: the open working row is byte-intact.
@@ -3504,7 +3475,7 @@ mod tests {
             .expect_err("a stale seq must reject");
         assert!(matches!(
             err,
-            LibsqlError::WorkingEdgeAdvance { conflict, .. }
+            SqliteError::WorkingEdgeAdvance { conflict, .. }
                 if matches!(*conflict, WorkingEdgeConflict::StaleSeq { expected, actual }
                     if expected == Snapshot::working(2, 1).unwrap().value()
                         && actual == open_at.value())
@@ -3525,7 +3496,7 @@ mod tests {
             .expect_err("a duplicate edge identity must reject");
         assert!(matches!(
             err,
-            LibsqlError::WorkingEdgeAdvance { conflict, .. }
+            SqliteError::WorkingEdgeAdvance { conflict, .. }
                 if matches!(*conflict, WorkingEdgeConflict::DuplicateEdge)
         ));
         assert!(
@@ -3587,7 +3558,7 @@ mod tests {
             .expect_err("a committed open snapshot must reject");
         assert!(matches!(
             err,
-            LibsqlError::WorkingAdvance {
+            SqliteError::WorkingAdvance {
                 conflict: WorkingAdvanceConflict::NonWorkingOpenSnapshot { snapshot },
                 ..
             } if snapshot == committed.value()
@@ -3617,7 +3588,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                LibsqlError::Validation(ChangeSetError::Node(
+                SqliteError::Validation(ChangeSetError::Node(
                     hylla_model::NodeError::InvalidWindow(
                         hylla_model::ModelError::NegativeSnapshot { value: -5 }
                     )
@@ -3647,7 +3618,7 @@ mod tests {
             .expect_err("a closed-window open must reject");
         assert!(matches!(
             err,
-            LibsqlError::WorkingAdvance {
+            SqliteError::WorkingAdvance {
                 conflict: WorkingAdvanceConflict::ClosedOpenWindow,
                 ..
             }
@@ -3697,7 +3668,7 @@ mod tests {
             .expect_err("a backward re-open must reject");
         assert!(matches!(
             err,
-            LibsqlError::WorkingAdvance {
+            SqliteError::WorkingAdvance {
                 conflict: WorkingAdvanceConflict::BackwardOpen { attempted, latest },
                 ..
             } if attempted == Snapshot::working(2, 4).unwrap().value()
@@ -3721,7 +3692,7 @@ mod tests {
             .expect_err("a committed edge open must reject");
         assert!(matches!(
             err,
-            LibsqlError::WorkingEdgeAdvance { conflict, .. }
+            SqliteError::WorkingEdgeAdvance { conflict, .. }
                 if matches!(*conflict, WorkingEdgeConflict::NonWorkingOpenSnapshot { snapshot } if snapshot == committed.value())
         ));
         assert!(
@@ -3743,7 +3714,7 @@ mod tests {
             .expect_err("a closed-window edge open must reject");
         assert!(matches!(
             err,
-            LibsqlError::WorkingEdgeAdvance { conflict, .. }
+            SqliteError::WorkingEdgeAdvance { conflict, .. }
                 if matches!(*conflict, WorkingEdgeConflict::ClosedOpenWindow)
         ));
     }
@@ -3791,7 +3762,7 @@ mod tests {
             .expect_err("a backward edge re-open must reject");
         assert!(matches!(
             err,
-            LibsqlError::WorkingEdgeAdvance { conflict, .. }
+            SqliteError::WorkingEdgeAdvance { conflict, .. }
                 if matches!(*conflict, WorkingEdgeConflict::BackwardOpen { attempted, latest }
                     if attempted == Snapshot::working(2, 4).unwrap().value()
                         && latest == Snapshot::working(2, 6).unwrap().value())
@@ -3828,7 +3799,7 @@ mod tests {
             .expect_err("closing a committed edge row must reject");
         assert!(matches!(
             err,
-            LibsqlError::WorkingEdgeAdvance { conflict, .. }
+            SqliteError::WorkingEdgeAdvance { conflict, .. }
                 if matches!(*conflict, WorkingEdgeConflict::CommittedClose { snapshot } if snapshot == committed.value())
         ));
         assert_eq!(
@@ -3858,7 +3829,7 @@ mod tests {
             .advance_working_set(vec![op])
             .await
             .expect_err("Some(\"\") relation_kind must reject");
-        assert!(matches!(err, LibsqlError::Validation(_)));
+        assert!(matches!(err, SqliteError::Validation(_)));
     }
 
     /// Ruling 3 (edge confidence -0.0): an edge opened with `-0.0` confidence is
@@ -3921,7 +3892,7 @@ mod tests {
             .expect_err("a failing edge leg rejects the whole fold");
         assert!(matches!(
             err,
-            LibsqlError::WorkingEdgeAdvance { conflict, .. }
+            SqliteError::WorkingEdgeAdvance { conflict, .. }
                 if matches!(*conflict, WorkingEdgeConflict::NoOpenRow)
         ));
         let (total, open, working) =
@@ -3958,7 +3929,7 @@ mod tests {
             .expect_err("a failing node leg rejects the whole fold");
         assert!(matches!(
             err,
-            LibsqlError::WorkingAdvance {
+            SqliteError::WorkingAdvance {
                 conflict: WorkingAdvanceConflict::StaleSeq { .. },
                 ..
             }
@@ -3977,17 +3948,17 @@ mod tests {
     /// mapping logic the raced-path fallback relies on.
     #[test]
     fn pk_unique_violation_predicate_matches_only_constraint_codes() {
-        assert!(is_pk_unique_violation(&LibsqlError::from(
-            libsql::Error::SqliteFailure(1555, "PK".into())
-        )));
-        assert!(is_pk_unique_violation(&LibsqlError::from(
-            libsql::Error::SqliteFailure(2067, "UNIQUE".into())
-        )));
-        assert!(!is_pk_unique_violation(&LibsqlError::from(
-            libsql::Error::SqliteFailure(5, "BUSY".into())
-        )));
+        let failure = |code: i32| {
+            SqliteError::from(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(code),
+                None,
+            ))
+        };
+        assert!(is_pk_unique_violation(&failure(1555)));
+        assert!(is_pk_unique_violation(&failure(2067)));
+        assert!(!is_pk_unique_violation(&failure(5)));
         assert!(!is_pk_unique_violation(
-            &LibsqlError::WorkingAdvanceEmptySet
+            &SqliteError::WorkingAdvanceEmptySet
         ));
     }
 
@@ -4029,7 +4000,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                LibsqlError::WorkingAdvance {
+                SqliteError::WorkingAdvance {
                     conflict: WorkingAdvanceConflict::NonWorkingOpenSnapshot { snapshot: 7 },
                     ..
                 }
@@ -4048,7 +4019,7 @@ mod tests {
             .await
             .expect_err("band-0 edge open must reject");
         assert!(
-            matches!(&err, LibsqlError::WorkingEdgeAdvance { conflict, .. }
+            matches!(&err, SqliteError::WorkingEdgeAdvance { conflict, .. }
                 if matches!(**conflict, WorkingEdgeConflict::NonWorkingOpenSnapshot { snapshot: 7 })),
             "band-0 edge open rejects NonWorkingOpenSnapshot(7), got {err:?}"
         );
@@ -4084,7 +4055,7 @@ mod tests {
             .await
             .expect_err("band-0 edge close must reject");
         assert!(
-            matches!(&err, LibsqlError::WorkingEdgeAdvance { conflict, .. }
+            matches!(&err, SqliteError::WorkingEdgeAdvance { conflict, .. }
                 if matches!(**conflict, WorkingEdgeConflict::CommittedClose { snapshot: 7 })),
             "band-0 edge close rejects CommittedClose(7), got {err:?}"
         );
@@ -4129,7 +4100,7 @@ mod tests {
             .await
             .expect_err("empty-string relation on Contains must reject");
         assert!(
-            matches!(err, LibsqlError::Validation(_)),
+            matches!(err, SqliteError::Validation(_)),
             "empty-string relation on a Contains fold is a Validation fault, never DuplicateEdge, got {err:?}"
         );
     }
@@ -4202,7 +4173,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                LibsqlError::WorkingAdvance {
+                SqliteError::WorkingAdvance {
                     conflict: WorkingAdvanceConflict::ContentHash { .. },
                     ..
                 }
@@ -4242,7 +4213,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                LibsqlError::WorkingAdvance {
+                SqliteError::WorkingAdvance {
                     conflict: WorkingAdvanceConflict::SessionBandMismatch {
                         expected_band: 2,
                         got_band: 1,
@@ -4278,7 +4249,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                LibsqlError::WorkingAdvance {
+                SqliteError::WorkingAdvance {
                     conflict: WorkingAdvanceConflict::SessionBandMismatch {
                         expected_band: 1,
                         got_band: 100,
@@ -4311,7 +4282,7 @@ mod tests {
             .await
             .expect_err("a retired-band edge open must reject");
         assert!(
-            matches!(&err, LibsqlError::WorkingEdgeAdvance { conflict, .. }
+            matches!(&err, SqliteError::WorkingEdgeAdvance { conflict, .. }
             if matches!(**conflict, WorkingEdgeConflict::SessionBandMismatch {
                 expected_band: 2,
                 got_band: 1,
@@ -4340,7 +4311,7 @@ mod tests {
             .await
             .expect_err("a future-band edge open must reject");
         assert!(
-            matches!(&err, LibsqlError::WorkingEdgeAdvance { conflict, .. }
+            matches!(&err, SqliteError::WorkingEdgeAdvance { conflict, .. }
             if matches!(**conflict, WorkingEdgeConflict::SessionBandMismatch {
                 expected_band: 1,
                 got_band: 100,

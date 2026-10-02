@@ -91,8 +91,8 @@ pub fn summarize(samples_us: &[f64]) -> LatencySummary {
     }
 }
 
-/// `|approx ∩ exact| / |exact|` over node ids — libsql's own "k-recall@k" for its ANN
-/// index, measured against the exact scan's answer rather than relevance judgments.
+/// `|approx ∩ exact| / |exact|` over node ids — "k-recall@k" for an ANN index, measured
+/// against the exact scan's answer rather than relevance judgments.
 pub fn overlap(approx: &[NodeHit], exact: &[NodeHit]) -> f64 {
     if exact.is_empty() {
         return 1.0;

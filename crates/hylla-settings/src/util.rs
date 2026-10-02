@@ -2,12 +2,12 @@
 
 use std::future::Future;
 
-use libsql::{Connection, Value};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use crate::retry::query_cursor_with_lock_retry;
-use crate::{SealDriverError, SettingsError};
+use crate::SettingsError;
+use crate::db::{Connection, Row, Value};
+use crate::retry::query_rows_with_lock_retry;
 
 /// Current UTC time formatted RFC 3339 — the on-disk form of every
 /// `updated_at`/`created_at` column. UTC-only keeps the text total-orderable.
@@ -25,21 +25,6 @@ pub(crate) fn format_rfc3339(at: OffsetDateTime) -> Result<String, SettingsError
 pub(crate) fn parse_rfc3339(raw: &str) -> Result<OffsetDateTime, SettingsError> {
     OffsetDateTime::parse(raw, &Rfc3339).map_err(SettingsError::time_parse)
 }
-
-/// Upper bound on a limited read's PREALLOCATION hint (NOT a result cap):
-/// caps how many elements `Vec::with_capacity` reserves up front for an
-/// explicit-`limit` read so a pathological `limit` (e.g. `usize::MAX`) cannot
-/// request a giant allocation that aborts the process. The Vec still grows on
-/// demand past this hint, so no row is dropped — this only bounds the initial
-/// reserve. `settings.db` tables read this way are small (LSP servers, harness
-/// profiles, prompt templates, one page of the event log), so a real page is
-/// far under this.
-///
-/// Shared with [`event_log`]'s inlined probe rather than duplicated: two values
-/// would let one arm drift into the abort the other one designed out.
-///
-/// [`event_log`]: crate::event_log
-pub(crate) const PREALLOC_CAP: usize = 1024;
 
 /// The result of a list read: the rows plus whether an explicit `limit`
 /// truncated the full set.
@@ -63,12 +48,10 @@ pub struct Listing<T> {
 /// `base_sql` MUST end after its `ORDER BY`; this appends the `LIMIT` clause.
 /// `row_to` reconstructs one domain value per row.
 ///
-/// The statement and its FIRST step ride the shared write budget
-/// ([`query_cursor_with_lock_retry`]): every list surface in this crate races
+/// The statement rides the shared write budget
+/// ([`query_rows_with_lock_retry`]): every list surface in this crate races
 /// another handle's commit on the same file, and a busy that clears must reach
-/// the caller as an exhausted budget rather than as a server fault. The rest of
-/// the drain stays outside the budget — those rows are already the caller's, and
-/// re-issuing the statement would replay them.
+/// the caller as an exhausted budget rather than as a server fault.
 ///
 /// # Errors
 /// [`SettingsError::LockRetryExhausted`] when contention outlasts the budget,
@@ -80,7 +63,7 @@ pub(crate) async fn list_drained<T, F>(
     row_to: F,
 ) -> Result<Listing<T>, SettingsError>
 where
-    F: FnMut(&libsql::Row) -> Result<T, SettingsError>,
+    F: FnMut(&Row) -> Result<T, SettingsError>,
 {
     list_drained_params(conn, base_sql, Vec::new(), limit, row_to).await
 }
@@ -102,7 +85,7 @@ pub(crate) async fn list_drained_params<T, F>(
     row_to: F,
 ) -> Result<Listing<T>, SettingsError>
 where
-    F: FnMut(&libsql::Row) -> Result<T, SettingsError>,
+    F: FnMut(&Row) -> Result<T, SettingsError>,
 {
     list_drained_with_retry_observer(conn, base_sql, params, limit, row_to, |_| {
         std::future::ready(())
@@ -126,7 +109,7 @@ async fn list_drained_with_retry_observer<T, F, OnRetry, RetryFuture>(
     on_retry: OnRetry,
 ) -> Result<Listing<T>, SettingsError>
 where
-    F: FnMut(&libsql::Row) -> Result<T, SettingsError>,
+    F: FnMut(&Row) -> Result<T, SettingsError>,
     OnRetry: FnMut(u32) -> RetryFuture,
     RetryFuture: Future<Output = ()>,
 {
@@ -139,40 +122,24 @@ where
             let sql = format!("{base_sql} LIMIT ?{}", params.len() + 1);
             let mut bound = params;
             bound.push(Value::Integer(probe as i64));
-            let (mut rows, first) =
-                query_cursor_with_lock_retry(|| conn.query(&sql, bound.clone()), on_retry).await?;
-            // Clamp only the PREALLOCATION hint (never the LIMIT / result
-            // count): reserving `n` elements unclamped lets a
-            // caller-supplied `limit` of `usize::MAX` request a
-            // `usize::MAX`-elem allocation and ABORT the process.
-            let mut items = Vec::with_capacity(n.min(PREALLOC_CAP));
-            let mut count = 0usize;
-            let mut next = first;
-            while let Some(row) = next {
-                count += 1;
-                if count <= n {
-                    items.push(row_to(&row)?);
-                }
-                next = rows.next().await.seal()?;
-            }
-            Ok(Listing {
-                items,
-                truncated: count > n,
-            })
+            let rows =
+                query_rows_with_lock_retry(|| conn.query(&sql, bound.clone()), on_retry).await?;
+            // The page is sized by the rows read, never by `limit`: a
+            // caller-supplied `usize::MAX` must not become an allocation.
+            let truncated = rows.len() > n;
+            let items = rows
+                .take(n)
+                .map(|row| row_to(&row))
+                .collect::<Result<_, _>>()?;
+            Ok(Listing { items, truncated })
         }
-        // No limit: drain the whole cursor; truncation is impossible.
+        // No limit: every row the statement produced; truncation is impossible.
         None => {
-            let (mut rows, first) =
-                query_cursor_with_lock_retry(|| conn.query(base_sql, params.clone()), on_retry)
+            let rows =
+                query_rows_with_lock_retry(|| conn.query(base_sql, params.clone()), on_retry)
                     .await?;
-            let mut items = Vec::new();
-            let mut next = first;
-            while let Some(row) = next {
-                items.push(row_to(&row)?);
-                next = rows.next().await.seal()?;
-            }
             Ok(Listing {
-                items,
+                items: rows.map(|row| row_to(&row)).collect::<Result<_, _>>()?,
                 truncated: false,
             })
         }

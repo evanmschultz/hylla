@@ -126,7 +126,7 @@ impl Fixture {
         )
         .expect("write config");
 
-        let storage = hylla_storage_libsql::LibsqlStorage::open_local(&db)
+        let storage = hylla_storage_sqlite::SqliteStorage::open_local(&db)
             .await
             .expect("open corpus");
         storage.ensure_schema().await.expect("schema");

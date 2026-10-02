@@ -1,4 +1,4 @@
-//! Fast integration tier (in-process libsql, real bage parse, real fixture
+//! Fast integration tier (in-process SQLite, real bage parse, real fixture
 //! repo, no Docker) — the load-bearing regression this unit exists to add:
 //! `hylla-enrich`'s containment gate exercised over a graph that came out of
 //! REAL ingest (`hylla-ingest` + `hylla-blob-fs`), not hand-built
@@ -30,12 +30,12 @@ use hylla_model::{
     EnrichmentStatus, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot,
 };
 use hylla_storage::{Storage, StorageError};
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
 
-/// A thin `Arc<LibsqlStorage>` wrapper implementing `hylla_storage::Storage`
-/// by fully-qualified delegation to `LibsqlStorage`'s own trait impl.
+/// A thin `Arc<SqliteStorage>` wrapper implementing `hylla_storage::Storage`
+/// by fully-qualified delegation to `SqliteStorage`'s own trait impl.
 ///
 /// This single shared handle plays THREE roles below: the `NodeLookup`
 /// `CodeBuilder` reads its slot registry through, the `Storage` the real
@@ -44,12 +44,12 @@ use tempfile::TempDir;
 /// underlying database throughout, so `containment_children`/
 /// `submit_summaries` see exactly what the real build wrote.
 #[derive(Clone)]
-struct SharedLibsql(Arc<LibsqlStorage>);
+struct SharedSqlite(Arc<SqliteStorage>);
 
 #[async_trait]
-impl Storage for SharedLibsql {
+impl Storage for SharedSqlite {
     async fn ensure_schema(&self) -> Result<(), hylla_storage::StorageError> {
-        <LibsqlStorage as Storage>::ensure_schema(&self.0).await
+        <SqliteStorage as Storage>::ensure_schema(&self.0).await
     }
 
     async fn upsert_artifact(
@@ -57,24 +57,24 @@ impl Storage for SharedLibsql {
         r: &ArtifactRef,
         m: &hylla_storage::ArtifactMeta,
     ) -> Result<(), hylla_storage::StorageError> {
-        <LibsqlStorage as Storage>::upsert_artifact(&self.0, r, m).await
+        <SqliteStorage as Storage>::upsert_artifact(&self.0, r, m).await
     }
 
     async fn get_artifact(
         &self,
         r: &ArtifactRef,
     ) -> Result<hylla_storage::ArtifactMeta, hylla_storage::StorageError> {
-        <LibsqlStorage as Storage>::get_artifact(&self.0, r).await
+        <SqliteStorage as Storage>::get_artifact(&self.0, r).await
     }
 
     async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), hylla_storage::StorageError> {
-        <LibsqlStorage as Storage>::delete_artifact(&self.0, r).await
+        <SqliteStorage as Storage>::delete_artifact(&self.0, r).await
     }
 
     async fn list_artifacts(
         &self,
     ) -> Result<Vec<(ArtifactRef, hylla_storage::ArtifactMeta)>, hylla_storage::StorageError> {
-        <LibsqlStorage as Storage>::list_artifacts(&self.0).await
+        <SqliteStorage as Storage>::list_artifacts(&self.0).await
     }
 
     async fn record_snapshot_version(
@@ -82,18 +82,18 @@ impl Storage for SharedLibsql {
         r: &ArtifactRef,
         mapping: &hylla_storage::SnapshotVersion,
     ) -> Result<(), hylla_storage::StorageError> {
-        <LibsqlStorage as Storage>::record_snapshot_version(&self.0, r, mapping).await
+        <SqliteStorage as Storage>::record_snapshot_version(&self.0, r, mapping).await
     }
 
     async fn snapshot_versions(
         &self,
         r: &ArtifactRef,
     ) -> Result<Vec<hylla_storage::SnapshotVersion>, hylla_storage::StorageError> {
-        <LibsqlStorage as Storage>::snapshot_versions(&self.0, r).await
+        <SqliteStorage as Storage>::snapshot_versions(&self.0, r).await
     }
 
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, hylla_storage::StorageError> {
-        <LibsqlStorage as Storage>::apply(&self.0, cs).await
+        <SqliteStorage as Storage>::apply(&self.0, cs).await
     }
 
     async fn apply_cas(
@@ -101,7 +101,7 @@ impl Storage for SharedLibsql {
         cs: ChangeSet,
         expect: hylla_storage::CasExpectation,
     ) -> Result<ApplyReport, hylla_storage::StorageError> {
-        <LibsqlStorage as Storage>::apply_cas(&self.0, cs, expect).await
+        <SqliteStorage as Storage>::apply_cas(&self.0, cs, expect).await
     }
 
     async fn apply_enrichment_submit(
@@ -110,7 +110,7 @@ impl Storage for SharedLibsql {
         expect: hylla_storage::CasExpectation,
         summary_embedding: Vec<f32>,
     ) -> Result<ApplyReport, hylla_storage::StorageError> {
-        <LibsqlStorage as Storage>::apply_enrichment_submit(
+        <SqliteStorage as Storage>::apply_enrichment_submit(
             &self.0,
             changes,
             expect,
@@ -124,11 +124,11 @@ impl Storage for SharedLibsql {
         scope: &Scope,
         id: &NodeId,
     ) -> Result<Node, hylla_storage::StorageError> {
-        <LibsqlStorage as Storage>::get_node(&self.0, scope, id).await
+        <SqliteStorage as Storage>::get_node(&self.0, scope, id).await
     }
 
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, hylla_storage::StorageError>> {
-        <LibsqlStorage as Storage>::nodes(&self.0, q)
+        <SqliteStorage as Storage>::nodes(&self.0, q)
     }
 
     async fn nodes_page(
@@ -137,11 +137,11 @@ impl Storage for SharedLibsql {
         limit: NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<Node>, hylla_storage::StorageError> {
-        <LibsqlStorage as Storage>::nodes_page(&self.0, q, limit, after).await
+        <SqliteStorage as Storage>::nodes_page(&self.0, q, limit, after).await
     }
 
     fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, hylla_storage::StorageError>> {
-        <LibsqlStorage as Storage>::edges(&self.0, q)
+        <SqliteStorage as Storage>::edges(&self.0, q)
     }
 
     async fn edges_page(
@@ -150,33 +150,33 @@ impl Storage for SharedLibsql {
         limit: NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<Edge>, hylla_storage::StorageError> {
-        <LibsqlStorage as Storage>::edges_page(&self.0, q, limit, after).await
+        <SqliteStorage as Storage>::edges_page(&self.0, q, limit, after).await
     }
 
     async fn dep_drift(
         &self,
         r: &ArtifactRef,
     ) -> Result<Vec<DriftFinding>, hylla_storage::StorageError> {
-        <LibsqlStorage as Storage>::dep_drift(&self.0, r).await
+        <SqliteStorage as Storage>::dep_drift(&self.0, r).await
     }
 
     async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, hylla_storage::StorageError> {
-        <LibsqlStorage as Storage>::search(&self.0, q).await
+        <SqliteStorage as Storage>::search(&self.0, q).await
     }
 
     async fn graph_head(
         &self,
         scope: Option<Scope>,
     ) -> Result<hylla_storage::GraphHead, hylla_storage::StorageError> {
-        <LibsqlStorage as Storage>::graph_head(&self.0, scope).await
+        <SqliteStorage as Storage>::graph_head(&self.0, scope).await
     }
 
     fn vector(&self) -> Option<&dyn hylla_storage::VectorIndex> {
-        <LibsqlStorage as Storage>::vector(&self.0)
+        <SqliteStorage as Storage>::vector(&self.0)
     }
 }
 
-/// Adapts [`SharedLibsql`] to `hylla_ingest`'s narrow slot-registry read port
+/// Adapts [`SharedSqlite`] to `hylla_ingest`'s narrow slot-registry read port
 /// — the same "missing node is `None`, not an error" bridge
 /// `hylla_ingest::pipeline`'s private `StorageNodeLookup` provides
 /// production callers; this crate builds its own copy here (that type isn't
@@ -184,7 +184,7 @@ impl Storage for SharedLibsql {
 /// without needing `hylla_ingest::IngestPipeline`'s doc-loader generic (which
 /// would require `hylla-doc` as a dev-dependency this crate does not carry).
 #[async_trait]
-impl NodeLookup for SharedLibsql {
+impl NodeLookup for SharedSqlite {
     type Error = StorageError;
 
     async fn lookup(&self, scope: &Scope, id: &NodeId) -> Result<Option<Node>, StorageError> {
@@ -196,11 +196,11 @@ impl NodeLookup for SharedLibsql {
     }
 }
 
-/// Adapts [`SharedLibsql`] to `hylla_enrich::EnrichmentStore` — the narrow
+/// Adapts [`SharedSqlite`] to `hylla_enrich::EnrichmentStore` — the narrow
 /// port `hylla-enrich`'s handlers depend on, mirroring the identical wrapper
 /// `hylla-mcp::tools::enrich::StorageAdapter` uses over its own
 /// `&dyn Storage`.
-struct RealStore(SharedLibsql);
+struct RealStore(SharedSqlite);
 
 #[async_trait]
 impl hylla_enrich::EnrichmentStore for RealStore {
@@ -225,7 +225,7 @@ impl hylla_enrich::EnrichmentStore for RealStore {
 
 /// Gives the real-ingest regression the same atomic submit authority that
 /// production storage adapters expose: the handler's exact `ChangeSet` and
-/// `CasExpectation` pass through unchanged to the shared real libsql store.
+/// `CasExpectation` pass through unchanged to the shared real SQLite store.
 #[async_trait]
 impl hylla_enrich::handlers::submit::EnrichmentSubmitStore for RealStore {
     async fn apply_enrichment_cas(
@@ -308,11 +308,11 @@ fn tier2_fixture_repo() -> TempDir {
 /// their parent so a function holding only sites needs zero child summaries.
 #[tokio::test]
 async fn real_ingested_tier2_substrate_nodes_classify_graph_only() {
-    let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    let storage = SqliteStorage::open_in_memory().await.expect("open");
     Storage::ensure_schema(&storage)
         .await
         .expect("ensure_schema");
-    let shared = SharedLibsql(Arc::new(storage));
+    let shared = SharedSqlite(Arc::new(storage));
 
     let repo = tier2_fixture_repo();
     let root = utf8_root(&repo);
@@ -385,14 +385,14 @@ async fn real_ingested_tier2_substrate_nodes_classify_graph_only() {
 #[tokio::test]
 async fn containment_children_recalls_real_ingested_children_and_gate_rejects_before_they_are_summarized()
  {
-    let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    let storage = SqliteStorage::open_in_memory().await.expect("open");
     storage
         .configure_embedding_dim(hylla_ingest::testing::dimension())
         .expect("declare the vector width before schema");
     Storage::ensure_schema(&storage)
         .await
         .expect("ensure_schema");
-    let shared = SharedLibsql(Arc::new(storage));
+    let shared = SharedSqlite(Arc::new(storage));
 
     let repo = fixture_repo();
     let root = utf8_root(&repo);
@@ -405,7 +405,7 @@ async fn containment_children_recalls_real_ingested_children_and_gate_rejects_be
     // `apply()` write primitive — the same `Route::Bage` path
     // `hylla_ingest::runner::run_file` dispatches a `.rs` file through, just
     // driven directly rather than via `IngestPipeline` (see
-    // [`SharedLibsql`]'s `NodeLookup` impl doc for why).
+    // [`SharedSqlite`]'s `NodeLookup` impl doc for why).
     let parser = FileParser::new();
     let file_path = root.join("lib.rs");
     let parsed = parser

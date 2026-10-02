@@ -18,7 +18,7 @@ use hylla_model::{
 };
 use hylla_storage::traits::InitializeContentExpected;
 use hylla_storage::{CasExpectation, CasIntent};
-use hylla_storage_libsql::{LibsqlError, LibsqlStorage, WriteContention};
+use hylla_storage_sqlite::{SqliteError, SqliteStorage, WriteContention};
 use tokio::sync::Barrier;
 
 const RACERS: usize = 16;
@@ -77,7 +77,7 @@ fn create_missing(id: &NodeId) -> CasExpectation {
 
 /// Opens the nodes a create links to: a link to a node with no open row is
 /// refused before anything lands.
-async fn seed_targets(storage: &LibsqlStorage, segments: &[&str]) {
+async fn seed_targets(storage: &SqliteStorage, segments: &[&str]) {
     storage
         .apply(ChangeSet {
             scope: Scope::Corpus,
@@ -90,17 +90,22 @@ async fn seed_targets(storage: &LibsqlStorage, segments: &[&str]) {
 }
 
 async fn raw_count(path: &std::path::Path, sql: &str, id: &NodeId) -> i64 {
-    let db = libsql::Builder::new_local(path)
-        .build()
-        .await
-        .expect("verification handle");
-    let conn = db.connect().expect("verification connection");
-    let mut rows = conn
-        .query(sql, libsql::params![id.as_str()])
-        .await
-        .expect("count query");
-    let row = rows.next().await.expect("row read").expect("row present");
-    row.get::<i64>(0).expect("count")
+    let conn = rusqlite::Connection::open(path).expect("verification connection");
+    conn.query_row(sql, [id.as_str()], |row| row.get(0))
+        .expect("count")
+}
+
+/// A rival connection holding the file's write lock until [`release`] runs.
+fn hold_write_lock(path: &std::path::Path) -> rusqlite::Connection {
+    let holder = rusqlite::Connection::open(path).expect("lock holder connection");
+    holder
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("holder takes the write lock");
+    holder
+}
+
+fn release(holder: &rusqlite::Connection) {
+    holder.execute_batch("ROLLBACK").expect("release");
 }
 
 async fn node_rows(path: &std::path::Path, id: &NodeId) -> i64 {
@@ -134,10 +139,11 @@ fn declared_contention() -> WriteContention {
     .expect("valid declared contention policy")
 }
 
-async fn racing_handle(path: &std::path::Path) -> LibsqlStorage {
-    let storage = LibsqlStorage::open_local(path).await.expect("open_local");
+async fn racing_handle(path: &std::path::Path) -> SqliteStorage {
+    let storage = SqliteStorage::open_local(path).await.expect("open_local");
     storage
         .configure_write_contention(declared_contention())
+        .await
         .expect("configure contention");
     storage
 }
@@ -175,7 +181,7 @@ async fn sixteen_racers_on_two_handles_yield_one_winner_and_typed_drift_for_ever
     for task in tasks {
         match task.await.expect("racer task") {
             Ok(_) => winners += 1,
-            Err(LibsqlError::CasDrift { .. }) => {}
+            Err(SqliteError::CasDrift { .. }) => {}
             Err(other) => unexpected.push(format!("{other:?}")),
         }
     }
@@ -192,7 +198,7 @@ async fn sixteen_racers_on_two_handles_yield_one_winner_and_typed_drift_for_ever
 async fn contention_outliving_the_declared_budget_is_a_typed_exhaustion_never_raw_busy() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("initialize-exhausted.db");
-    let storage = LibsqlStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
     storage.ensure_schema().await.expect("ensure schema");
     storage
         .configure_write_contention(
@@ -204,17 +210,10 @@ async fn contention_outliving_the_declared_budget_is_a_typed_exhaustion_never_ra
             )
             .expect("valid policy"),
         )
+        .await
         .expect("configure contention");
 
-    let holder_db = libsql::Builder::new_local(&path)
-        .build()
-        .await
-        .expect("lock holder handle");
-    let holder = holder_db.connect().expect("lock holder connection");
-    holder
-        .execute("BEGIN IMMEDIATE", ())
-        .await
-        .expect("holder takes the write lock");
+    let holder = hold_write_lock(&path);
 
     let id = concept_id("never-created");
     let cs = ChangeSet {
@@ -228,11 +227,11 @@ async fn contention_outliving_the_declared_budget_is_a_typed_exhaustion_never_ra
         .await
         .expect_err("the lock is never released inside the budget");
     assert!(
-        matches!(err, LibsqlError::WriteContention { attempts: 3, .. }),
+        matches!(err, SqliteError::WriteContention { attempts: 3, .. }),
         "typed exhaustion naming the declared attempt count, got {err:?}"
     );
 
-    holder.execute("ROLLBACK", ()).await.expect("release");
+    release(&holder);
     assert_eq!(node_rows(&path, &id).await, 0, "nothing landed");
 }
 
@@ -242,7 +241,7 @@ async fn contention_outliving_the_declared_budget_is_a_typed_exhaustion_never_ra
 async fn the_declared_busy_timeout_waits_out_a_briefly_held_rival_lock() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("initialize-waits.db");
-    let storage = LibsqlStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
     storage.ensure_schema().await.expect("ensure schema");
     storage
         .configure_write_contention(
@@ -254,20 +253,13 @@ async fn the_declared_busy_timeout_waits_out_a_briefly_held_rival_lock() {
             )
             .expect("valid policy"),
         )
+        .await
         .expect("configure contention");
 
-    let holder_db = libsql::Builder::new_local(&path)
-        .build()
-        .await
-        .expect("lock holder handle");
-    let holder = holder_db.connect().expect("lock holder connection");
-    holder
-        .execute("BEGIN IMMEDIATE", ())
-        .await
-        .expect("holder takes the write lock");
-    let release = tokio::spawn(async move {
+    let holder = hold_write_lock(&path);
+    let released = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(150)).await;
-        holder.execute("ROLLBACK", ()).await.expect("release");
+        release(&holder);
     });
 
     let id = concept_id("created-after-wait");
@@ -281,7 +273,7 @@ async fn the_declared_busy_timeout_waits_out_a_briefly_held_rival_lock() {
         .apply_cas(cs, create_missing(&id))
         .await
         .expect("the busy timeout outlasts the rival's hold");
-    release.await.expect("release task");
+    released.await.expect("release task");
     assert_eq!(node_rows(&path, &id).await, 1);
 }
 
@@ -293,7 +285,7 @@ async fn the_declared_busy_timeout_waits_out_a_briefly_held_rival_lock() {
 async fn the_declared_backoff_sleeps_and_doubles_between_attempts_until_the_rival_releases() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("initialize-backoff.db");
-    let storage = LibsqlStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
     storage.ensure_schema().await.expect("ensure schema");
     let base = Duration::from_millis(200);
     let ceiling = Duration::from_millis(400);
@@ -307,20 +299,13 @@ async fn the_declared_backoff_sleeps_and_doubles_between_attempts_until_the_riva
             )
             .expect("valid policy"),
         )
+        .await
         .expect("configure contention");
 
-    let holder_db = libsql::Builder::new_local(&path)
-        .build()
-        .await
-        .expect("lock holder handle");
-    let holder = holder_db.connect().expect("lock holder connection");
-    holder
-        .execute("BEGIN IMMEDIATE", ())
-        .await
-        .expect("holder takes the write lock");
-    let release = tokio::spawn(async move {
+    let holder = hold_write_lock(&path);
+    let released = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(250)).await;
-        holder.execute("ROLLBACK", ()).await.expect("release");
+        release(&holder);
     });
 
     let id = concept_id("created-after-backoff");
@@ -336,7 +321,7 @@ async fn the_declared_backoff_sleeps_and_doubles_between_attempts_until_the_riva
         .await
         .expect("the backoff outlasts the rival's hold");
     let elapsed = started.elapsed();
-    release.await.expect("release task");
+    released.await.expect("release task");
     assert!(
         elapsed >= base + ceiling,
         "both backoff sleeps ran, the second doubled: elapsed {elapsed:?}"
@@ -351,19 +336,11 @@ async fn the_declared_backoff_sleeps_and_doubles_between_attempts_until_the_riva
 async fn contention_on_an_undeclared_store_names_the_missing_declaration() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("initialize-undeclared.db");
-    let storage = LibsqlStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
     storage.ensure_schema().await.expect("ensure schema");
     assert_eq!(storage.write_contention(), None, "nothing declared");
 
-    let holder_db = libsql::Builder::new_local(&path)
-        .build()
-        .await
-        .expect("lock holder handle");
-    let holder = holder_db.connect().expect("lock holder connection");
-    holder
-        .execute("BEGIN IMMEDIATE", ())
-        .await
-        .expect("holder takes the write lock");
+    let holder = hold_write_lock(&path);
 
     let id = concept_id("undeclared-write");
     let cs = ChangeSet {
@@ -376,9 +353,9 @@ async fn contention_on_an_undeclared_store_names_the_missing_declaration() {
         .apply_cas(cs, create_missing(&id))
         .await
         .expect_err("the rival holds the lock");
-    holder.execute("ROLLBACK", ()).await.expect("release");
+    release(&holder);
     assert!(
-        matches!(err, LibsqlError::WriteContentionUndeclared { .. }),
+        matches!(err, SqliteError::WriteContentionUndeclared { .. }),
         "typed undeclared-policy refusal, got {err:?}"
     );
     assert!(
@@ -390,10 +367,11 @@ async fn contention_on_an_undeclared_store_names_the_missing_declaration() {
 
 #[tokio::test]
 async fn a_declared_policy_is_readable_back_from_the_store() {
-    let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    let storage = SqliteStorage::open_in_memory().await.expect("open");
     let policy = declared_contention();
     storage
         .configure_write_contention(policy)
+        .await
         .expect("configure contention");
     assert_eq!(storage.write_contention(), Some(policy));
 }
@@ -407,7 +385,7 @@ fn a_policy_builds_from_declared_milliseconds_and_refuses_zero_attempts() {
     assert_eq!(policy.max_backoff(), Duration::from_millis(500));
     assert!(matches!(
         WriteContention::from_millis(5_000, 0, 10, 500),
-        Err(LibsqlError::InvalidWriteContention { .. })
+        Err(SqliteError::InvalidWriteContention { .. })
     ));
 }
 
@@ -421,7 +399,7 @@ fn a_backoff_base_above_its_ceiling_is_refused() {
     )
     .expect_err("base above ceiling is not a policy");
     assert!(
-        matches!(err, LibsqlError::InvalidWriteContention { .. }),
+        matches!(err, SqliteError::InvalidWriteContention { .. }),
         "typed refusal, got {err:?}"
     );
 }
@@ -430,7 +408,7 @@ fn a_backoff_base_above_its_ceiling_is_refused() {
 async fn initialize_content_creates_the_node_with_its_outgoing_edges_in_one_write() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("initialize-with-edges.db");
-    let storage = LibsqlStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
     storage.ensure_schema().await.expect("ensure schema");
 
     let id = concept_id("created-with-links");
@@ -457,25 +435,19 @@ async fn initialize_content_creates_the_node_with_its_outgoing_edges_in_one_writ
 async fn initialize_content_with_edges_that_fails_mid_write_lands_neither() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("initialize-forced-failure.db");
-    let storage = LibsqlStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
     storage.ensure_schema().await.expect("ensure schema");
 
     let poison = concept_id("poison-target");
-    {
-        let db = libsql::Builder::new_local(&path)
-            .build()
-            .await
-            .expect("trigger handle");
-        let conn = db.connect().expect("trigger connection");
-        conn.execute_batch(&format!(
+    rusqlite::Connection::open(&path)
+        .expect("trigger connection")
+        .execute_batch(&format!(
             "CREATE TRIGGER forced_edge_failure BEFORE INSERT ON edges
              WHEN NEW.to_id = '{}'
              BEGIN SELECT RAISE(ABORT, 'forced edge failure'); END;",
             poison.as_str().replace('\'', "''")
         ))
-        .await
         .expect("install forced-failure trigger");
-    }
 
     let id = concept_id("doomed-with-links");
     let healthy = concept_id("healthy-target");
@@ -492,7 +464,7 @@ async fn initialize_content_with_edges_that_fails_mid_write_lands_neither() {
         .await
         .expect_err("the forced edge failure aborts the write");
     assert!(
-        matches!(err, LibsqlError::Backend(_)),
+        matches!(err, SqliteError::Backend(_)),
         "forced failure surfaces as the backend error, got {err:?}"
     );
 
@@ -501,26 +473,16 @@ async fn initialize_content_with_edges_that_fails_mid_write_lands_neither() {
 }
 
 async fn edge_provenances_from(path: &std::path::Path, id: &NodeId) -> Vec<(String, Option<i64>)> {
-    let db = libsql::Builder::new_local(path)
-        .build()
-        .await
-        .expect("verification handle");
-    let conn = db.connect().expect("verification connection");
-    let mut rows = conn
-        .query(
+    let conn = rusqlite::Connection::open(path).expect("verification connection");
+    let mut stmt = conn
+        .prepare(
             "SELECT algo_provenance, version_end FROM edges WHERE from_id = ?1 ORDER BY version_start",
-            libsql::params![id.as_str()],
         )
-        .await
         .expect("edge query");
-    let mut out = Vec::new();
-    while let Some(row) = rows.next().await.expect("row read") {
-        out.push((
-            row.get::<String>(0).expect("algo_provenance"),
-            row.get::<Option<i64>>(1).expect("version_end"),
-        ));
-    }
-    out
+    stmt.query_map([id.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("edge rows")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("row read")
 }
 
 /// A rival edge already sourced at a node that does not exist yet is someone
@@ -530,7 +492,7 @@ async fn edge_provenances_from(path: &std::path::Path, id: &NodeId) -> Vec<(Stri
 async fn initialize_content_refuses_to_overwrite_a_rival_edge_from_the_new_id() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("initialize-rival-edge.db");
-    let storage = LibsqlStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
     storage.ensure_schema().await.expect("ensure schema");
 
     let id = concept_id("not-yet-created");
@@ -564,7 +526,7 @@ async fn initialize_content_refuses_to_overwrite_a_rival_edge_from_the_new_id() 
         .await
         .expect_err("a same-identity rival edge must not be overwritten");
     assert!(
-        matches!(err, LibsqlError::CasDrift { .. }),
+        matches!(err, SqliteError::CasDrift { .. }),
         "typed drift, got {err:?}"
     );
     assert_eq!(node_rows(&path, &id).await, 0, "node not created");
@@ -581,7 +543,7 @@ async fn initialize_content_refuses_to_overwrite_a_rival_edge_from_the_new_id() 
 async fn initialize_content_refuses_when_closed_edge_history_from_the_new_id_exists() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("initialize-closed-rival-edge.db");
-    let storage = LibsqlStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
     storage.ensure_schema().await.expect("ensure schema");
 
     let id = concept_id("history-only");
@@ -631,7 +593,7 @@ async fn initialize_content_refuses_when_closed_edge_history_from_the_new_id_exi
         .await
         .expect_err("closed same-identity history is not absence");
     assert!(
-        matches!(err, LibsqlError::CasDrift { .. }),
+        matches!(err, SqliteError::CasDrift { .. }),
         "typed drift, got {err:?}"
     );
     assert_eq!(
@@ -648,7 +610,7 @@ async fn initialize_content_refuses_when_closed_edge_history_from_the_new_id_exi
 async fn initialize_content_refuses_an_edge_whose_source_is_not_the_new_node() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("initialize-foreign-edge.db");
-    let storage = LibsqlStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
     storage.ensure_schema().await.expect("ensure schema");
 
     let id = concept_id("owner");
@@ -665,7 +627,7 @@ async fn initialize_content_refuses_an_edge_whose_source_is_not_the_new_node() {
         .await
         .expect_err("a foreign-source edge is not part of creating this node");
     assert!(
-        matches!(err, LibsqlError::CasDrift { .. }),
+        matches!(err, SqliteError::CasDrift { .. }),
         "typed drift, got {err:?}"
     );
     assert_eq!(node_rows(&path, &id).await, 0);
@@ -680,7 +642,7 @@ async fn initialize_content_refuses_an_edge_whose_source_is_not_the_new_node() {
 async fn a_forward_write_at_or_below_the_recorded_mark_is_refused_and_writes_nothing() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("forward-landing.db");
-    let storage = LibsqlStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
     storage.ensure_schema().await.expect("ensure schema");
     let at = |band: i64| Snapshot::committed(band).expect("band");
     let placed = |segment: &str, band: i64| Node {
@@ -702,10 +664,10 @@ async fn a_forward_write_at_or_below_the_recorded_mark_is_refused_and_writes_not
         .await
         .expect("seed a closed row");
 
-    let stale = |err: &LibsqlError, id: &NodeId| {
+    let stale = |err: &SqliteError, id: &NodeId| {
         matches!(
             err,
-            LibsqlError::CasDrift {
+            SqliteError::CasDrift {
                 id: named,
                 cause: hylla_storage::CasDriftCause::StaleSnapshot,
                 ..
@@ -781,11 +743,11 @@ async fn a_forward_write_at_or_below_the_recorded_mark_is_refused_and_writes_not
 async fn a_write_pinned_to_an_epoch_refuses_once_another_handle_writes_the_artifact() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("epoch-pin.db");
-    let pinned = LibsqlStorage::open_local(&path)
+    let pinned = SqliteStorage::open_local(&path)
         .await
         .expect("pinned handle");
     pinned.ensure_schema().await.expect("ensure schema");
-    let rival = LibsqlStorage::open_local(&path)
+    let rival = SqliteStorage::open_local(&path)
         .await
         .expect("rival handle");
     let artifact =
@@ -837,7 +799,7 @@ async fn a_write_pinned_to_an_epoch_refuses_once_another_handle_writes_the_artif
     assert!(
         matches!(
             &err,
-            LibsqlError::MutationEpochDrift { scope: s, expected, actual: Some(actual) }
+            SqliteError::MutationEpochDrift { scope: s, expected, actual: Some(actual) }
                 if *s == scope && *expected == epoch && *actual == epoch + 1
         ),
         "{err:?}"
@@ -871,7 +833,7 @@ async fn a_write_pinned_to_an_epoch_refuses_once_another_handle_writes_the_artif
     assert!(
         matches!(
             corpus,
-            LibsqlError::MutationEpochDrift {
+            SqliteError::MutationEpochDrift {
                 scope: Scope::Corpus,
                 actual: None,
                 ..

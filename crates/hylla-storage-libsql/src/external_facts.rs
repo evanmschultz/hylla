@@ -13,7 +13,7 @@
 //! Append-only vs idempotent, on purpose:
 //! - `external_facts` is APPEND-ONLY: a re-fetch of the same DOI records a NEW
 //!   observation row (the evidence history), never an overwrite — so
-//!   [`LibsqlStorage::list_external_facts`] can replay the full trail.
+//!   [`SqliteStorage::list_external_facts`] can replay the full trail.
 //! - `doi_nodes` is IDEMPOTENT per `(doi, scope, node)` via `ON CONFLICT DO
 //!   NOTHING`: re-binding a paper re-ingested at the same DOI is a benign
 //!   no-op, never a fail-loud conflict. A DOI MAY still bind multiple distinct
@@ -24,11 +24,11 @@
 //! job, Wt2c1/Wt2c2), never interpreted here.
 
 use hylla_storage::{DoiBinding, ExternalFact};
-use libsql::TransactionBehavior;
+use rusqlite::TransactionBehavior;
 
-use crate::{LibsqlError, LibsqlStorage, scope_columns};
+use crate::{SqliteError, SqliteStorage, scope_columns};
 
-impl LibsqlStorage {
+impl SqliteStorage {
     /// Appends `facts` to the `external_facts` side-store in ONE transaction
     /// (all-or-nothing, so a mid-batch failure never leaves a partial evidence
     /// trail). Append-only: no dedup, no upsert — a duplicate fact is a real
@@ -37,34 +37,34 @@ impl LibsqlStorage {
     /// (nothing to observe is not an error).
     ///
     /// # Errors
-    /// [`LibsqlError::Backend`] on a libsql driver/transaction failure — the
+    /// [`SqliteError::Backend`] on a SQLite driver/transaction failure — the
     /// whole batch rolls back.
-    pub async fn record_external_facts(&self, facts: &[ExternalFact]) -> Result<(), LibsqlError> {
+    pub async fn record_external_facts(&self, facts: &[ExternalFact]) -> Result<(), SqliteError> {
         if facts.is_empty() {
             return Ok(());
         }
-        let _write_guard = self.lock_write().await;
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        for fact in facts {
-            tx.execute(
-                "INSERT INTO external_facts
+        let facts = facts.to_vec();
+        self.conn
+            .with_conn(move |conn| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                for fact in &facts {
+                    tx.execute(
+                        "INSERT INTO external_facts
                     (doi, fact_kind, source, payload_json, retrieved_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
-                (
-                    fact.doi.as_str(),
-                    fact.fact_kind.as_str(),
-                    fact.source.as_str(),
-                    fact.payload_json.as_str(),
-                    fact.retrieved_at,
-                ),
-            )
-            .await?;
-        }
-        tx.commit().await?;
-        Ok(())
+                        (
+                            fact.doi.as_str(),
+                            fact.fact_kind.as_str(),
+                            fact.source.as_str(),
+                            fact.payload_json.as_str(),
+                            fact.retrieved_at,
+                        ),
+                    )?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await
     }
 
     /// Reads every [`ExternalFact`] recorded for `doi`, cursor-drained to
@@ -72,29 +72,30 @@ impl LibsqlStorage {
     /// `(retrieved_at, rowid)` so same-instant appends keep insertion order.
     ///
     /// # Errors
-    /// [`LibsqlError::Backend`] on a libsql driver failure.
-    pub async fn list_external_facts(&self, doi: &str) -> Result<Vec<ExternalFact>, LibsqlError> {
-        let _read_guard = self.lock_read().await;
-        let mut rows = self
-            .conn
-            .query(
-                "SELECT doi, fact_kind, source, payload_json, retrieved_at
+    /// [`SqliteError::Backend`] on a SQLite driver failure.
+    pub async fn list_external_facts(&self, doi: &str) -> Result<Vec<ExternalFact>, SqliteError> {
+        let doi = doi.to_owned();
+        self.conn
+            .with_conn(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT doi, fact_kind, source, payload_json, retrieved_at
                  FROM external_facts WHERE doi = ?1
                  ORDER BY retrieved_at ASC, rowid ASC",
-                [doi],
-            )
-            .await?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next().await? {
-            out.push(ExternalFact {
-                doi: row.get(0)?,
-                fact_kind: row.get(1)?,
-                source: row.get(2)?,
-                payload_json: row.get(3)?,
-                retrieved_at: row.get(4)?,
-            });
-        }
-        Ok(out)
+                )?;
+                let mut rows = stmt.query([doi.as_str()])?;
+                let mut out = Vec::new();
+                while let Some(row) = rows.next()? {
+                    out.push(ExternalFact {
+                        doi: row.get(0)?,
+                        fact_kind: row.get(1)?,
+                        source: row.get(2)?,
+                        payload_json: row.get(3)?,
+                        retrieved_at: row.get(4)?,
+                    });
+                }
+                Ok(out)
+            })
+            .await
     }
 
     /// Records a DOI↔node binding, idempotent per `(doi, scope, node)` via
@@ -104,24 +105,32 @@ impl LibsqlStorage {
     /// so the binding round-trips symmetric with every other stored node ref.
     ///
     /// # Errors
-    /// [`LibsqlError::Backend`] on a libsql driver failure.
+    /// [`SqliteError::Backend`] on a SQLite driver failure.
     pub async fn record_doi_binding(
         &self,
         doi: &str,
         scope: &hylla_model::Scope,
         node_id: &hylla_model::NodeId,
-    ) -> Result<(), LibsqlError> {
-        let (scope_kind, artifact_id, branch) = scope_columns(scope);
-        let _write_guard = self.lock_write().await;
+    ) -> Result<(), SqliteError> {
+        let (doi, scope, node_id) = (doi.to_owned(), scope.clone(), node_id.clone());
         self.conn
-            .execute(
-                "INSERT INTO doi_nodes (doi, scope_kind, artifact_id, branch, node_id)
+            .with_conn(move |conn| {
+                let (scope_kind, artifact_id, branch) = scope_columns(&scope);
+                conn.execute(
+                    "INSERT INTO doi_nodes (doi, scope_kind, artifact_id, branch, node_id)
                  VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(doi, scope_kind, artifact_id, branch, node_id) DO NOTHING",
-                (doi, scope_kind, artifact_id, branch, node_id.as_str()),
-            )
-            .await?;
-        Ok(())
+                    (
+                        doi.as_str(),
+                        scope_kind,
+                        artifact_id,
+                        branch,
+                        node_id.as_str(),
+                    ),
+                )?;
+                Ok(())
+            })
+            .await
     }
 
     /// Reads every [`DoiBinding`] recorded for `doi`, cursor-drained (NO
@@ -130,37 +139,38 @@ impl LibsqlStorage {
     /// binding round-trips byte-identical.
     ///
     /// # Errors
-    /// - [`LibsqlError::CorruptRow`] if a stored `scope_kind` is neither
+    /// - [`SqliteError::CorruptRow`] if a stored `scope_kind` is neither
     ///   `"artifact"` nor `"corpus"`, or a stored `node_id`/`artifact_id`
     ///   column no longer reconstructs a valid ref — a row written by something
     ///   other than [`Self::record_doi_binding`]'s own writer.
-    /// - [`LibsqlError::Backend`] on a libsql driver failure.
-    pub async fn doi_bindings(&self, doi: &str) -> Result<Vec<DoiBinding>, LibsqlError> {
-        let _read_guard = self.lock_read().await;
-        let mut rows = self
-            .conn
-            .query(
-                "SELECT scope_kind, artifact_id, branch, node_id
+    /// - [`SqliteError::Backend`] on a SQLite driver failure.
+    pub async fn doi_bindings(&self, doi: &str) -> Result<Vec<DoiBinding>, SqliteError> {
+        let doi = doi.to_owned();
+        self.conn
+            .with_conn(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT scope_kind, artifact_id, branch, node_id
                  FROM doi_nodes WHERE doi = ?1
                  ORDER BY scope_kind ASC, artifact_id ASC, branch ASC, node_id ASC",
-                [doi],
-            )
-            .await?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next().await? {
-            let scope_kind: String = row.get(0)?;
-            let artifact_id: String = row.get(1)?;
-            let branch: String = row.get(2)?;
-            let node_raw: String = row.get(3)?;
-            let scope = scope_from_columns(&scope_kind, &artifact_id, &branch)?;
-            let node_id = crate::search::parse_node_id(&node_raw)?;
-            out.push(DoiBinding {
-                doi: doi.to_owned(),
-                scope,
-                node_id,
-            });
-        }
-        Ok(out)
+                )?;
+                let mut rows = stmt.query([doi.as_str()])?;
+                let mut out = Vec::new();
+                while let Some(row) = rows.next()? {
+                    let scope_kind: String = row.get(0)?;
+                    let artifact_id: String = row.get(1)?;
+                    let branch: String = row.get(2)?;
+                    let node_raw: String = row.get(3)?;
+                    let scope = scope_from_columns(&scope_kind, &artifact_id, &branch)?;
+                    let node_id = crate::search::parse_node_id(&node_raw)?;
+                    out.push(DoiBinding {
+                        doi: doi.clone(),
+                        scope,
+                        node_id,
+                    });
+                }
+                Ok(out)
+            })
+            .await
     }
 }
 
@@ -176,15 +186,15 @@ fn scope_from_columns(
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
-) -> Result<hylla_model::Scope, LibsqlError> {
+) -> Result<hylla_model::Scope, SqliteError> {
     match scope_kind {
         "artifact" => {
             let r = hylla_model::ArtifactRef::new(artifact_id, branch)
-                .map_err(|e| LibsqlError::CorruptRow(e.to_string()))?;
+                .map_err(|e| SqliteError::CorruptRow(e.to_string()))?;
             Ok(hylla_model::Scope::Artifact(r))
         }
         "corpus" => Ok(hylla_model::Scope::Corpus),
-        other => Err(LibsqlError::CorruptRow(format!(
+        other => Err(SqliteError::CorruptRow(format!(
             "unknown stored scope_kind in doi_nodes: {other:?}"
         ))),
     }
@@ -197,8 +207,8 @@ mod tests {
 
     use super::*;
 
-    async fn store() -> LibsqlStorage {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn store() -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
     }
@@ -410,6 +420,6 @@ mod tests {
             .doi_bindings("10.1/a")
             .await
             .expect_err("unknown scope_kind must fail loud");
-        assert!(matches!(err, LibsqlError::CorruptRow(_)));
+        assert!(matches!(err, SqliteError::CorruptRow(_)));
     }
 }

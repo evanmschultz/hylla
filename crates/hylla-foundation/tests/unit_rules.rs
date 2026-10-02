@@ -65,32 +65,24 @@ async fn every_bage_kind_in_foundation_fixture_classifies_once() {
             .await
             .expect("setup: open settings.db"),
     );
-    let conn = libsql::Builder::new_local(world.settings_path().as_str())
-        .build()
-        .await
-        .expect("setup: open settings file")
-        .connect()
-        .expect("setup: connect settings");
-    let mut rows = match conn
-        .query("SELECT language, kind, class FROM unit_kind_rules", ())
-        .await
-    {
-        Ok(rows) => rows,
+    let conn = rusqlite::Connection::open(world.settings_path().as_std_path())
+        .expect("setup: open settings file");
+    let mut rules = match conn.prepare("SELECT language, kind, class FROM unit_kind_rules") {
+        Ok(rules) => rules,
         Err(e) => panic!(
             "the shipped per-language unit-rule declaration is absent: settings.db has no \
              `unit_kind_rules` (hylla-settings `SettingsDb::unit_rules` / \
              `seed_default_unit_rules`): {e}"
         ),
     };
+    let rows: Vec<(String, String, String)> = rules
+        .query_map((), |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .expect("setup: read the rules")
+        .collect::<Result<_, _>>()
+        .expect("setup: rule row");
     let mut declared: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
-    while let Some(row) = rows.next().await.expect("setup: rule row") {
-        declared
-            .entry((
-                row.get::<String>(0).expect("setup: language"),
-                row.get::<String>(1).expect("setup: kind"),
-            ))
-            .or_default()
-            .push(row.get::<String>(2).expect("setup: class"));
+    for (language, kind, class) in rows {
+        declared.entry((language, kind)).or_default().push(class);
     }
     let mut wrong = Vec::new();
     for (language, kinds) in &emitted {

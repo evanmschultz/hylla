@@ -1,5 +1,5 @@
 //! Runs `hylla_test_support::storage_contract_suite` against a real,
-//! in-process (no Docker) [`LibsqlStorage`] — the executable proof that this
+//! in-process (no Docker) [`SqliteStorage`] — the executable proof that this
 //! adapter honors the `Storage` port (SPEC: ONE trait, ONE adapter).
 //!
 //! This is an integration test (`tests/`, its own binary) rather than a
@@ -17,13 +17,27 @@ use hylla_model::{
     SnapshotPredicate,
 };
 use hylla_storage::{DoiBinding, ExternalFact, GraphHead, Storage};
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use hylla_test_support::fixtures::{make_changeset, make_node};
 
+/// Every other test in this binary is evidence about stock SQLite only if the
+/// binary's one SQLite engine IS stock SQLite. A second engine linked in
+/// exports the same C symbols, and the linker then decides which one answers.
+#[test]
+fn this_binary_runs_on_stock_sqlite_and_no_other_engine() {
+    let conn = rusqlite::Connection::open_in_memory().expect("open");
+    let version: String = conn
+        .query_row("SELECT sqlite_version()", [], |row| row.get(0))
+        .expect("engine version");
+    assert_eq!(version, "3.53.2");
+    conn.query_row("SELECT libsql_version()", [], |row| row.get::<_, String>(0))
+        .expect_err("stock SQLite defines no fork-only function");
+}
+
 #[tokio::test]
-async fn libsql_storage_passes_the_full_storage_contract_suite() {
+async fn sqlite_storage_passes_the_full_storage_contract_suite() {
     hylla_test_support::storage_contract_suite(|| async {
-        LibsqlStorage::open_in_memory()
+        SqliteStorage::open_in_memory()
             .await
             .expect("open_in_memory for a fresh contract-suite store")
     })
@@ -34,14 +48,14 @@ async fn libsql_storage_passes_the_full_storage_contract_suite() {
 /// so `search_and_vector_recall_smoke`'s `Some(vector)` arm SKIPs — the real
 /// adapter's `Storage::vector()` / `dim()` / `top_k` PORT path never executes in
 /// any test. Re-run the FULL suite over CONFIGURED-dim stores (the width latched
-/// BEFORE each per-test `ensure_schema` renders the `F32_BLOB(dim)` DDL) so that
+/// BEFORE each per-test `ensure_schema` renders the vector table's DDL) so that
 /// arm exercises a real, configured-dim `top_k` round-trip THROUGH the port —
 /// keeping the vector contract live in-tree, not dead behind a probe-`None`
 /// skip.
 #[tokio::test]
-async fn libsql_storage_passes_the_contract_suite_with_a_configured_vector_dim() {
+async fn sqlite_storage_passes_the_contract_suite_with_a_configured_vector_dim() {
     hylla_test_support::storage_contract_suite(|| async {
-        let storage = LibsqlStorage::open_in_memory()
+        let storage = SqliteStorage::open_in_memory()
             .await
             .expect("open_in_memory for a configured-dim contract-suite store");
         storage
@@ -56,14 +70,14 @@ async fn libsql_storage_passes_the_contract_suite_with_a_configured_vector_dim()
 /// `&dyn Storage` shape every real consumer holds, proving the external-fact
 /// OVERRIDE fires through the trait, not just the inherent method.
 async fn port() -> std::sync::Arc<dyn Storage> {
-    let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    let storage = SqliteStorage::open_in_memory().await.expect("open");
     Storage::ensure_schema(&storage)
         .await
         .expect("ensure_schema");
     std::sync::Arc::new(storage)
 }
 
-/// The libsql adapter OVERRIDES the fail-loud
+/// The adapter OVERRIDES the fail-loud
 /// default — `record_external_facts` persists, `list_external_facts` reads them
 /// back cursor-drained and DOI-isolated, through the `Storage` port.
 #[tokio::test]

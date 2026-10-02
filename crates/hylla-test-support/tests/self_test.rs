@@ -2,7 +2,7 @@
 //!
 //! Per the workspace's real-backend-only test policy, the suite itself must
 //! be proven correct against something before the real adapter
-//! (`hylla-storage-libsql`) trusts it. That "something" is a from-scratch,
+//! (`hylla-storage-sqlite`) trusts it. That "something" is a from-scratch,
 //! fully-functional in-memory [`Storage`]
 //! implementation built here — real forward-only/window-closing/pagination
 //! logic operating on real `hylla-model` values, not a stub that fakes a
@@ -60,7 +60,7 @@ struct Inner {
     edges: Vec<StoredEdge>,
     next_seq: u64,
     /// Write-once snapshot↔version mapping, keyed by `(artifact, packed
-    /// snapshot i64)` — the real PK the libsql adapter enforces via
+    /// snapshot i64)` — the real PK the SQLite adapter enforces via
     /// `(artifact_id, branch, snapshot)` (branch lives inside `ArtifactRef`).
     snapshot_versions: HashMap<(ArtifactRef, i64), SnapshotVersion>,
 }
@@ -79,7 +79,7 @@ struct InMemoryStorage {
 
 /// A batch tried to upsert an identity (`scope` + `NodeId`) at a version
 /// that is not strictly forward of the identity's current open version —
-/// the same forward-only-ingest guard `hylla-storage-libsql` must also
+/// the same forward-only-ingest guard `hylla-storage-sqlite` must also
 /// enforce (SPEC §3.1.13/§3.7).
 #[derive(Debug)]
 struct NotForwardError {
@@ -101,10 +101,10 @@ impl std::fmt::Display for NotForwardError {
 impl std::error::Error for NotForwardError {}
 
 /// A node/edge declared a `scope` different from the `ChangeSet.scope` it was
-/// applied under — the same single-scope invariant the libsql adapter's
+/// applied under — the same single-scope invariant the SQLite adapter's
 /// `validate_batch` enforces (apply.rs `ScopeMismatch`, checked for both `apply`
 /// and `apply_cas`). Wrapped opaquely in [`StorageError::Backend`] at the port,
-/// exactly as the adapter's `LibsqlError::ScopeMismatch` maps (`other => Backend`
+/// exactly as the adapter's `SqliteError::ScopeMismatch` maps (`other => Backend`
 /// in its `From`), so the double is a FAITHFUL mirror (H3).
 #[derive(Debug)]
 struct ScopeMismatchError {
@@ -124,8 +124,8 @@ impl std::fmt::Display for ScopeMismatchError {
 impl std::error::Error for ScopeMismatchError {}
 
 /// A `ChangeSet` carried `evict_file_paths` but no nodes/edges to establish the
-/// version the eviction closes at — the same guard the libsql adapter's
-/// `validate_batch` raises as `LibsqlError::EvictionRequiresVersion` (mapped to
+/// version the eviction closes at — the same guard the SQLite adapter's
+/// `validate_batch` raises as `SqliteError::EvictionRequiresVersion` (mapped to
 /// `Backend`). Wrapped opaquely in [`StorageError::Backend`] so the double is a
 /// FAITHFUL mirror (AF7(d) — the double previously DROPPED `evict_file_paths`
 /// entirely, staging no eviction and never raising this).
@@ -476,7 +476,7 @@ fn validate_concept_mutation_batch(
     Ok(())
 }
 
-/// In-lock mirror of libsql's exact alias-node/projection transition gate.
+/// In-lock mirror of the adapter's exact alias-node/projection transition gate.
 fn validate_alias_transitions_locked(
     inner: &Inner,
     anchors: &BTreeMap<NodeId, hylla_storage::traits::ConceptMutationAnchor>,
@@ -688,7 +688,7 @@ fn validate_alias_transitions_locked(
 /// MIRROR of the adapter's `INGEST_OWNED_OUTBOUND_KINDS` (apply.rs) — the
 /// `(edge_family, relation_kind)` pairs a structural re-ingest re-emits from a
 /// re-stated node, so the double's readded-open incident gate closes the SAME set the
-/// libsql backend does (DL-43 M4: faithful port mirror). `""` = the family's null
+/// SQLite backend does (DL-43 M4: faithful port mirror). `""` = the family's null
 /// verb. Kept as a parallel literal because `hylla-test-support` cannot see the
 /// adapter's private const; the D-group edge-owner column removes both copies (see
 /// open_questions). `(DependsOn,"depends_on")` = within-corpus lockfile dep edges
@@ -718,7 +718,7 @@ fn ingest_owns_outbound_kind(edge: &Edge) -> bool {
 }
 
 /// Stages an eviction against the SCRATCH node/edge stores (AF7(a)/(b)/(e), WG1),
-/// mirroring the libsql adapter's `evict_paths` + `close_incident_edges`: closes
+/// mirroring the SQLite adapter's `evict_paths` + `close_incident_edges`: closes
 /// the open NODE windows under each evicted `file_path` AND the incident EDGE
 /// windows anchored to those retired nodes. Per-row + forward-only-guarded (a
 /// backward close is a TYPED `Backend`-wrapped reject, never a corrupt window); an
@@ -748,7 +748,7 @@ fn stage_evictions(
     // OUTCOME-AWARE (F-D1-2 item 2): only a batch row RE-OPENING the identity (an
     // OPEN window) is `stage_node`'s to close; a pre-CLOSED-window row re-states
     // history without re-opening HEAD, so it must NOT suppress the evict-close of
-    // the prior open window (mirror of the libsql adapter's `evict_paths`).
+    // the prior open window (mirror of the SQLite adapter's `evict_paths`).
     let readded_open: BTreeSet<&NodeId> = cs
         .nodes
         .iter()
@@ -788,7 +788,7 @@ fn stage_evictions(
             // `scope_kind = ? AND artifact_id = ? AND branch = ?` WHERE clause
             // (apply.rs `evict_paths`). Without it, evicting a path under scope A
             // would close a same-`file_path` open row under scope B — a
-            // cross-scope over-close the libsql backend never performs.
+            // cross-scope over-close the SQLite backend never performs.
             let is_under_path = row.node.version.is_open()
                 && row.node.core.scope == cs.scope
                 && row.node.core.locator.as_ref().map(|l| l.file_path.as_str())
@@ -932,7 +932,7 @@ impl InMemoryStorage {
                 // open window; `At` = point-in-time containment; the four
                 // inequalities compare the row's `version_start` birth clock AND
                 // are restricted to COMMITTED-band rows (`version_start % SCALE
-                // == 0`, `push_committed_only` in the libsql adapter) so in-flight
+                // == 0`, `push_committed_only` in the SQLite adapter) so in-flight
                 // GDD working-band edits never leak into a release-range/history
                 // read. Only the EXACT `At(v)` skips the committed-only guard, so
                 // a GDD session still reads its own working snapshot back.
@@ -1024,13 +1024,13 @@ impl InMemoryStorage {
 /// node/edge stores; they are swapped back into `inner` ONLY after the whole
 /// batch succeeds. On ANY typed reject (forward-only, scope) the scratch copies
 /// are dropped and `inner` is byte-identical to the pre-call state — the atomic
-/// `apply(ChangeSet)` contract the libsql adapter gets for free from a rolled-back
+/// `apply(ChangeSet)` contract the SQLite adapter gets for free from a rolled-back
 /// transaction. Edges flow through the SAME close/upsert/forward-only path as
 /// nodes (J4 — previously `cs.edges` was scope-checked then silently dropped, a
 /// "FULL mirror" violation).
 /// First GDD working-band snapshot among `cs`'s node/edge window ENDS (K1
 /// probe5): scans `version_start` AND `version_end` of every node and edge,
-/// returning the offending `i64` value. Byte-mirrors the libsql adapter's
+/// returning the offending `i64` value. Byte-mirrors the SQLite adapter's
 /// `reject_working_band` flatten — a committed `version_start` closed INTO the
 /// working band (`version_end % SCALE != 0`) is the reconcile-RESURRECTION shape
 /// the old `version_start`-only scan let slip. A working band is `>= SCALE` and
@@ -1058,8 +1058,8 @@ fn is_gdd_working_band(s: Snapshot) -> bool {
 }
 
 /// Scope-parity guard (H3, K2): every node/edge must declare the batch's scope,
-/// the single-scope invariant the libsql adapter's `validate_batch` enforces
-/// (`LibsqlError::ScopeMismatch`, mapped to `Backend`). Factored so BOTH the
+/// the single-scope invariant the SQLite adapter's `validate_batch` enforces
+/// (`SqliteError::ScopeMismatch`, mapped to `Backend`). Factored so BOTH the
 /// plain `apply` (via `apply_locked`) AND `apply_cas` can run it in the SAME
 /// pre-gate position the adapter does (validate_batch at apply.rs:153, before the
 /// CAS gate) — a mixed-scope + stale-CAS batch must reject with the scope class,
@@ -1084,7 +1084,7 @@ fn check_scope_parity(cs: &ChangeSet) -> Result<(), StorageError> {
 
 fn apply_locked(inner: &mut Inner, cs: &ChangeSet) -> Result<ApplyReport, StorageError> {
     // Scope parity (H3): checked BEFORE any staging, wrapped in `Backend` exactly
-    // as the adapter's `LibsqlError::ScopeMismatch` maps. Kept here for the plain
+    // as the adapter's `SqliteError::ScopeMismatch` maps. Kept here for the plain
     // `apply` path; `apply_cas` runs the same guard hoisted before its gate (K2).
     check_scope_parity(cs)?;
 
@@ -1131,7 +1131,7 @@ fn apply_locked(inner: &mut Inner, cs: &ChangeSet) -> Result<ApplyReport, Storag
     Ok(report)
 }
 
-/// Stages one node into `rows`, mirroring the libsql adapter's `apply_node`:
+/// Stages one node into `rows`, mirroring the SQLite adapter's `apply_node`:
 /// (1) close any still-open row of this identity whose `version_start` is
 /// strictly earlier (forward-only via [`Snapshot::is_forward_from`]; a backward
 /// write is a TYPED reject, never a panic that would poison the suite mutex);
@@ -1246,7 +1246,7 @@ fn stage_edge(
 
 /// `true` when two edges share the ON CONFLICT identity tuple MINUS
 /// `version_start` — `(scope, from, to, edge_family, relation_kind)`, exactly the
-/// key the libsql adapter's edge PK collapses on.
+/// key the SQLite adapter's edge PK collapses on.
 fn edge_identity_eq(a: &Edge, b: &Edge) -> bool {
     a.scope == b.scope
         && a.from == b.from
@@ -1256,7 +1256,7 @@ fn edge_identity_eq(a: &Edge, b: &Edge) -> bool {
 }
 
 /// Detects a batch carrying TWO+ rows for ONE node/edge identity (DL-63 ruling 1),
-/// mirroring the libsql adapter's `find_duplicate_identity`: the ordered in-place
+/// mirroring the SQLite adapter's `find_duplicate_identity`: the ordered in-place
 /// upsert would clobber, and the `[open, closed]` shape slips the eviction re-add
 /// filter (PROBE-D). Returns the first duplicate id (edge names its `from`), or
 /// `None`. Both `apply` (→ `DuplicateBatchIdentity`) and `apply_cas`
@@ -1285,7 +1285,7 @@ fn find_batch_duplicate(cs: &ChangeSet) -> Option<NodeId> {
 
 /// F1 mirror: validate an ArtifactRef-keyed durable-write key. An empty-field
 /// `ArtifactRef` (pub-field / serde bypass of `ArtifactRef::new`) is a phantom
-/// key; reject through the SAME typed validation path the libsql adapter uses
+/// key; reject through the SAME typed validation path the SQLite adapter uses
 /// (`StorageError::Validation` carrying the `ModelError` `new` returns) so a
 /// contract case sees ONE typed variant on both backends.
 fn validate_artifact_key(r: &ArtifactRef) -> Result<(), StorageError> {
@@ -1353,7 +1353,7 @@ impl Storage for InMemoryStorage {
         r: &ArtifactRef,
         candidate: Snapshot,
     ) -> Result<ArtifactMeta, StorageError> {
-        // DL-79 head-band unify (fork A) MIRROR NOTE: the libsql adapter's
+        // DL-79 head-band unify (fork A) MIRROR NOTE: the SQLite adapter's
         // `promote_working` advances `latest_version` to `committed(N+1)` IN-TXN
         // using EXACTLY this monotone band-`CASE` (band compare, not raw MAX).
         // The double needs no `promote_working` override to stay faithful (DL-43
@@ -1413,7 +1413,7 @@ impl Storage for InMemoryStorage {
         // Real write-once semantics (not a stub): a `HashMap::insert` over an
         // existing key would silently overwrite, so occupancy is checked FIRST
         // and a duplicate key fails LOUD with the typed conflict — mirroring
-        // the libsql adapter's `ON CONFLICT DO NOTHING` + zero-affected reject.
+        // the SQLite adapter's `ON CONFLICT DO NOTHING` + zero-affected reject.
         let mut inner = self
             .inner
             .lock()
@@ -1443,14 +1443,14 @@ impl Storage for InMemoryStorage {
             .filter(|((artifact, _), _)| artifact == r)
             .map(|(_, rec)| rec.clone())
             .collect();
-        // Ascending by snapshot, matching the libsql adapter's ORDER BY.
+        // Ascending by snapshot, matching the SQLite adapter's ORDER BY.
         rows.sort_by_key(|rec| rec.snapshot.value());
         Ok(rows)
     }
 
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
         cs.validate()?;
-        // Scope parity FIRST (K2 ordering): the libsql adapter's plain `apply`
+        // Scope parity FIRST (K2 ordering): the SQLite adapter's plain `apply`
         // runs `validate_batch` (which raises `ScopeMismatch`) BEFORE
         // `reject_working_band` (apply.rs:82-83), so a mixed-scope + working-band
         // batch must reject with the SCOPE class (`Backend`), never
@@ -1473,7 +1473,7 @@ impl Storage for InMemoryStorage {
         }
         // Working-band guard (H4 + K1 probe5): the general write unit must NOT
         // land a GDD working-band row — it is the residue `reconcile_working_band`
-        // sweeps, so accepting it is silent data loss. Mirrors the libsql adapter's
+        // sweeps, so accepting it is silent data loss. Mirrors the SQLite adapter's
         // `reject_working_band` at apply.rs: scans BOTH window ends of every
         // node/edge, so a committed `version_start` closed INTO the working band
         // (`version_end % SCALE != 0`, the row reconcile RESURRECTS) rejects too.
@@ -1506,7 +1506,7 @@ impl Storage for InMemoryStorage {
         // `apply`; running it here matches the adapter's pre-gate ordering exactly.
         check_scope_parity(&cs)?;
 
-        // DL-63 ruling 3 (error-precedence parity): the libsql adapter's
+        // DL-63 ruling 3 (error-precedence parity): the SQLite adapter's
         // `apply_cas` runs `validate_batch` FIRST (apply.rs:153), which raises
         // `EvictionRequiresVersion` for an empty-content eviction batch (evict
         // paths non-empty, zero nodes/edges) BEFORE the gate. The double gated
@@ -1611,7 +1611,7 @@ impl Storage for InMemoryStorage {
             }
         }
 
-        // Pre-transaction fail-loud guards mirroring the libsql adapter (DL-46.5,
+        // Pre-transaction fail-loud guards mirroring the SQLite adapter (DL-46.5,
         // making this double a FULL mirror):
         if let CasIntent::VeracityWrite { anchors } = &expect.intent {
             // (0) anchor-map completeness (G1): an EMPTY map gates nothing, and a
@@ -1910,7 +1910,7 @@ impl Storage for InMemoryStorage {
             .lock()
             .expect("self-test mutex is never poisoned");
 
-        // Gate — intent-selected, mirroring the libsql adapter (M4). `Structural`
+        // Gate — intent-selected, mirroring the SQLite adapter (M4). `Structural`
         // checks ONE node on version_start + `region_hash`; `VeracityWrite` checks
         // EVERY anchored node in the map on version_start + `content_fingerprint`
         // (DL-46.1), any drifted OR absent open row a LOUD `CasDrift`.
@@ -2711,7 +2711,7 @@ impl Storage for InMemoryStorage {
             .lock()
             .expect("self-test mutex is never poisoned");
         // Open (HEAD) rows only — the SAME `version.is_open()` HEAD predicate
-        // every other read here uses, matching the libsql adapter's
+        // every other read here uses, matching the SQLite adapter's
         // `version_end IS NULL`; a closed history row never inflates the marker.
         let mut node_count: u64 = 0;
         let mut max_snapshot: i64 = 0;
@@ -2851,7 +2851,7 @@ async fn default_advance_working_impls_are_unsupported() {
 /// byte-mirroring the adapter's pre-write reject so the backends never diverge.
 /// FAILS on the pre-fix double (which band-compared but never rejected a
 /// working-band candidate, silently no-oping a `3_000_007`-vs-`3_000_000` case
-/// the libsql raw-`MAX` would have ADVANCED).
+/// a raw-`MAX` upsert would have ADVANCED).
 #[tokio::test]
 async fn double_advance_rejects_working_band_candidate() {
     use hylla_model::Snapshot;
@@ -3636,7 +3636,7 @@ fn the_clobber_detail_scan_consumes_an_escaped_quote_char_literal_before_the_nex
 /// `file_path` under scope A must NOT close a same-`file_path` open row under
 /// scope B. FAILS on the pre-fix double, whose eviction matched on `file_path`
 /// alone (scope-blind) and over-closed the unrelated scope-B row — a
-/// cross-scope over-close the libsql backend's `scope_kind/artifact_id/branch`
+/// cross-scope over-close the SQLite backend's `scope_kind/artifact_id/branch`
 /// WHERE clause never performs.
 #[tokio::test]
 async fn double_eviction_is_scope_filtered() {

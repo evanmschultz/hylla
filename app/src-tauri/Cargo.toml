@@ -45,7 +45,7 @@ reqwest = { version = "=0.12.28", default-features = false, features = [
 ] }
 bytes = "=1.12.1"
 futures-util = "=0.3.34"
-# rt-multi-thread + sync: `block_on` a real libsql-backed FeApi at startup
+# rt-multi-thread + sync: `block_on` a real SQLite-backed FeApi at startup
 # (see src/hylla.rs), on top of the terminal shell's own `rt` use.
 tokio = { version = "=1.53.1", default-features = false, features = [
 	"rt",
@@ -73,7 +73,7 @@ hylla-settings = { path = "../../crates/hylla-settings" }
 # IPC boundary, so a malformed definition never reaches `workflow_defs`.
 hylla-workflow = { path = "../../crates/hylla-workflow" }
 hylla-storage = { path = "../../crates/hylla-storage" }
-hylla-storage-libsql = { path = "../../crates/hylla-storage-libsql" }
+hylla-storage-sqlite = { path = "../../crates/hylla-storage-libsql" }
 hylla-search = { path = "../../crates/hylla-search" }
 hylla-config = { path = "../../crates/hylla-config" }
 # `main` answers `serve` through the CLI's own entry, so the agents this app spawns get their MCP
@@ -117,7 +117,9 @@ tokio-tungstenite = "=0.29.0"
 tauri = { version = "=2.11.5", features = ["test"] }
 # The phone's own client, so desktop tests drive the handshake the phone ships.
 hylla-remote-link = { path = "../../crates/hylla-remote-link", features = ["client"] }
-libsql = { version = "=0.9.30", default-features = false, features = ["core"] }
+# WHY: the lock tests hold a database file from a second, raw connection, as a rival process
+# would. Same pin and features as the workspace's, so this graph compiles one SQLite.
+rusqlite = { version = "=0.40.2", features = ["bundled", "functions"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.186"

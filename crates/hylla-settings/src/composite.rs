@@ -22,10 +22,10 @@
 //!
 //! [`workflow`]: crate::workflow
 
-use libsql::{Row, Value};
 use serde_json::Value as Json;
 use time::OffsetDateTime;
 
+use crate::db::{Query, Row, Transaction, Value};
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
 use crate::seed::{
@@ -113,57 +113,60 @@ impl SettingsDb {
         composites: &[(String, Json)],
     ) -> Result<CompositeSeedReport, SettingsError> {
         let now = util::now_rfc3339()?;
-        let tx = begin_migration_tx(self.conn()).await?;
-        let mut report = CompositeSeedReport::default();
-        for (name, body) in composites {
-            let shipped_text = serde_json::to_string(body)?;
-            let shipped_hash = canonical_hash(body)?;
-            let current = current_body_hash(&tx, name).await?;
-            let verdict = conffile_verdict(
-                &tx,
-                SEED_SET,
-                name,
-                &shipped_hash,
-                &[],
-                current.as_deref(),
-                &now,
-            )
-            .await?;
-            match verdict {
-                Conffile::Insert => {
-                    tx.execute(
-                        "INSERT INTO workflow_composites (name, body, created_at, updated_at)
-                         VALUES (?1, ?2, ?3, ?3)",
-                        [
-                            Value::Text(name.clone()),
-                            Value::Text(shipped_text),
-                            Value::Text(now.clone()),
-                        ],
-                    )
-                    .await
-                    .seal()?;
-                    report.inserted += 1;
+        let composites = composites.to_vec();
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_migration_tx(conn)?;
+                let mut report = CompositeSeedReport::default();
+                for (name, body) in &composites {
+                    let shipped_text = serde_json::to_string(body)?;
+                    let shipped_hash = canonical_hash(body)?;
+                    let current = current_body_hash(&tx, name)?;
+                    let verdict = conffile_verdict(
+                        &tx,
+                        SEED_SET,
+                        name,
+                        &shipped_hash,
+                        &[],
+                        current.as_deref(),
+                        &now,
+                    )?;
+                    match verdict {
+                        Conffile::Insert => {
+                            tx.execute(
+                                "INSERT INTO workflow_composites
+                                     (name, body, created_at, updated_at)
+                                 VALUES (?1, ?2, ?3, ?3)",
+                                [
+                                    Value::Text(name.clone()),
+                                    Value::Text(shipped_text),
+                                    Value::Text(now.clone()),
+                                ],
+                            )
+                            .seal()?;
+                            report.inserted += 1;
+                        }
+                        Conffile::Replace => {
+                            tx.execute(
+                                "UPDATE workflow_composites SET body = ?2, updated_at = ?3
+                                 WHERE name = ?1",
+                                [
+                                    Value::Text(name.clone()),
+                                    Value::Text(shipped_text),
+                                    Value::Text(now.clone()),
+                                ],
+                            )
+                            .seal()?;
+                            report.updated.push(name.clone());
+                        }
+                        Conffile::EditedKept => report.edited_kept.push(name.clone()),
+                        Conffile::Current | Conffile::Deleted => {}
+                    }
                 }
-                Conffile::Replace => {
-                    tx.execute(
-                        "UPDATE workflow_composites SET body = ?2, updated_at = ?3
-                         WHERE name = ?1",
-                        [
-                            Value::Text(name.clone()),
-                            Value::Text(shipped_text),
-                            Value::Text(now.clone()),
-                        ],
-                    )
-                    .await
-                    .seal()?;
-                    report.updated.push(name.clone());
-                }
-                Conffile::EditedKept => report.edited_kept.push(name.clone()),
-                Conffile::Current | Conffile::Deleted => {}
-            }
-        }
-        commit_migration_tx(tx).await?;
-        Ok(report)
+                commit_migration_tx(tx)?;
+                Ok(report)
+            })
+            .await
     }
 
     /// Every composite in `shipped` whose stored body is not the shipped one. A composite the
@@ -204,22 +207,26 @@ impl SettingsDb {
         let text = serde_json::to_string(body)?;
         let hash = canonical_hash(body)?;
         let now = util::now_rfc3339()?;
-        let tx = begin_migration_tx(self.conn()).await?;
-        tx.execute(
-            "INSERT INTO workflow_composites (name, body, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?3)
-             ON CONFLICT(name) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at",
-            [
-                Value::Text(name.to_string()),
-                Value::Text(text),
-                Value::Text(now.clone()),
-            ],
-        )
-        .await
-        .seal()?;
-        record_shipped(&tx, SEED_SET, name, &hash, &now).await?;
-        commit_migration_tx(tx).await?;
-        Ok(())
+        let name = name.to_owned();
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_migration_tx(conn)?;
+                tx.execute(
+                    "INSERT INTO workflow_composites (name, body, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?3)
+                     ON CONFLICT(name) DO UPDATE SET
+                        body = excluded.body, updated_at = excluded.updated_at",
+                    [
+                        Value::Text(name.clone()),
+                        Value::Text(text),
+                        Value::Text(now.clone()),
+                    ],
+                )
+                .seal()?;
+                record_shipped(&tx, SEED_SET, &name, &hash, &now)?;
+                commit_migration_tx(tx)
+            })
+            .await
     }
 
     /// Fetches one composite by name; miss = `Ok(None)`.
@@ -236,7 +243,7 @@ impl SettingsDb {
             )
             .await
             .seal()?;
-        match rows.next().await.seal()? {
+        match rows.next() {
             Some(row) => Ok(Some(row_to_composite(&row)?)),
             None => Ok(None),
         }
@@ -250,16 +257,12 @@ impl SettingsDb {
     /// # Errors
     /// Driver failures.
     pub async fn composite_names(&self) -> Result<Vec<String>, SettingsError> {
-        let mut rows = self
+        let rows = self
             .conn()
             .query("SELECT name FROM workflow_composites ORDER BY name", ())
             .await
             .seal()?;
-        let mut names = Vec::new();
-        while let Some(row) = rows.next().await.seal()? {
-            names.push(row.get::<String>(0).seal()?);
-        }
-        Ok(names)
+        rows.map(|row| row.get::<String>(0).seal()).collect()
     }
 
     /// Deletes a composite; returns `true` if a row was removed.
@@ -317,18 +320,14 @@ pub const COMPOSITE_SEED_SET: &str = "workflow_composites";
 const SEED_SET: &str = COMPOSITE_SEED_SET;
 
 /// The [`canonical_hash`] of the row's current body.
-async fn current_body_hash(
-    tx: &libsql::Transaction,
-    name: &str,
-) -> Result<Option<String>, SettingsError> {
+fn current_body_hash(tx: &Transaction, name: &str) -> Result<Option<String>, SettingsError> {
     let mut rows = tx
         .query(
             "SELECT body FROM workflow_composites WHERE name = ?1",
             [Value::Text(name.to_string())],
         )
-        .await
         .seal()?;
-    match rows.next().await.seal()? {
+    match rows.next() {
         Some(row) => {
             let text: String = row.get(0).seal()?;
             let body: Json = serde_json::from_str(&text)?;
@@ -369,12 +368,7 @@ mod tests {
             .query("PRAGMA user_version", ())
             .await
             .expect("pragma");
-        rows.next()
-            .await
-            .expect("row")
-            .expect("some")
-            .get(0)
-            .expect("i64")
+        rows.next().expect("some").get(0).expect("i64")
     }
 
     /// THE ORACLE: a body stored under a name comes back byte-identical from a
@@ -425,18 +419,18 @@ mod tests {
             .expect("some");
         assert_eq!(got.name, UNANTICIPATED_NAME);
 
-        let mut rows = db
+        let rows = db
             .conn()
             .query("PRAGMA table_info(workflow_composites)", ())
             .await
             .expect("table_info");
         let mut saw_name = false;
-        while let Some(row) = rows.next().await.expect("next") {
+        for row in rows {
             // table_info columns: (cid, name, type, notnull, dflt_value, pk).
             let column: String = row.get(1).expect("column name");
-            let default: libsql::Value = row.get_value(4).expect("dflt_value");
+            let default: Value = row.get(4).expect("dflt_value");
             assert!(
-                matches!(default, libsql::Value::Null),
+                matches!(default, Value::Null),
                 "{column} carries a SQL DEFAULT, minting a value nobody declared"
             );
             saw_name |= column == "name";
@@ -626,8 +620,6 @@ mod tests {
             .await
             .expect("query");
         rows.next()
-            .await
-            .expect("row")
             .map(|r| r.get::<Option<String>>(0).expect("hash"))
     }
 

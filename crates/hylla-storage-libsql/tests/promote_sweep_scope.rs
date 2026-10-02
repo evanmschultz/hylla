@@ -35,7 +35,7 @@
 //! predicate is keyed on the STORED column, not that production can produce
 //! the row.
 //!
-//! Raw verification reads go through a SECOND real libsql connection on the same
+//! Raw verification reads go through a SECOND real connection on the same
 //! file and use `count(node_id)`, never `count(*)` (DL-192 misplan hazard).
 
 use std::num::NonZeroU32;
@@ -48,7 +48,7 @@ use hylla_storage::{
     EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, PromoteWorking, VectorIndex, WorkingClose,
     WorkingSetOp,
 };
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 
 const DIM: usize = 8;
 const REGION_A: &str = "ef46db3751d8e999";
@@ -154,65 +154,61 @@ fn embedded_write(node: &Node) -> EmbeddingWrite {
     }
 }
 
-async fn second_conn(path: &std::path::Path) -> libsql::Connection {
-    libsql::Builder::new_local(path)
-        .build()
-        .await
-        .expect("second libsql handle")
-        .connect()
-        .expect("second connection")
+async fn second_conn(path: &std::path::Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(path).expect("second connection")
+}
+
+/// How many rows a direct-SQL write changed, counted from the rows its
+/// `RETURNING` clause hands back rather than from the connection's counter.
+fn rows_written(conn: &rusqlite::Connection, sql: &str, params: impl rusqlite::Params) -> usize {
+    let mut stmt = conn.prepare(sql).expect("direct write");
+    stmt.query_map(params, |_| Ok(()))
+        .expect("direct write runs")
+        .map(|row| row.expect("written row"))
+        .count()
 }
 
 /// `(total rows, OPEN rows)` for one identity in one FULL scope triple.
 async fn embedding_rows(path: &std::path::Path, cols: ScopeCols<'_>, id: &NodeId) -> (i64, i64) {
-    let conn = second_conn(path).await;
-    let mut rows = conn
-        .query(
+    second_conn(path)
+        .await
+        .query_row(
             "SELECT count(node_id), \
              sum(CASE WHEN version_end IS NULL THEN 1 ELSE 0 END) \
              FROM node_embeddings \
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4",
-            libsql::params![cols.kind, cols.artifact_id, cols.branch, id.as_str()],
+            (cols.kind, cols.artifact_id, cols.branch, id.as_str()),
+            |row| Ok((row.get(0)?, row.get::<_, Option<i64>>(1)?.unwrap_or(0))),
         )
-        .await
-        .expect("embedding row query");
-    let row = rows.next().await.expect("row read").expect("row present");
-    (
-        row.get::<i64>(0).expect("total"),
-        row.get::<Option<i64>>(1).expect("open").unwrap_or(0),
-    )
+        .expect("embedding rows")
 }
 
 /// The stored `version_end` of an identity's single node row — the endpoint the
 /// promotion re-stamps forward, and the value the sweep reads its retirement
 /// endpoint from.
 async fn node_close(path: &std::path::Path, cols: ScopeCols<'_>, id: &NodeId) -> Option<i64> {
-    let conn = second_conn(path).await;
-    let mut rows = conn
-        .query(
+    second_conn(path)
+        .await
+        .query_row(
             "SELECT version_end FROM nodes \
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4",
-            libsql::params![cols.kind, cols.artifact_id, cols.branch, id.as_str()],
+            (cols.kind, cols.artifact_id, cols.branch, id.as_str()),
+            |row| row.get(0),
         )
-        .await
-        .expect("node close query");
-    let row = rows.next().await.expect("row read").expect("row present");
-    row.get::<Option<i64>>(0).expect("version_end")
+        .expect("version_end")
 }
 
 async fn open_node_rows(path: &std::path::Path, cols: ScopeCols<'_>, id: &NodeId) -> i64 {
-    let conn = second_conn(path).await;
-    let mut rows = conn
-        .query(
+    second_conn(path)
+        .await
+        .query_row(
             "SELECT count(node_id) FROM nodes \
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 \
                AND node_id = ?4 AND version_end IS NULL",
-            libsql::params![cols.kind, cols.artifact_id, cols.branch, id.as_str()],
+            (cols.kind, cols.artifact_id, cols.branch, id.as_str()),
+            |row| row.get(0),
         )
-        .await
-        .expect("open node count query");
-    let row = rows.next().await.expect("row read").expect("row present");
-    row.get::<i64>(0).expect("open node count")
+        .expect("open node count")
 }
 
 /// Moves one open `nodes` row onto a different scope triple AND identity by
@@ -224,29 +220,28 @@ async fn open_node_rows(path: &std::path::Path, cols: ScopeCols<'_>, id: &NodeId
 /// what a relocated twin grades is that the correlation reads them — the same
 /// warrant S4 carries.
 async fn relocate_node(
-    conn: &libsql::Connection,
+    conn: &rusqlite::Connection,
     from: ScopeCols<'_>,
     from_id: &NodeId,
     to: ScopeCols<'_>,
     to_id: &NodeId,
 ) {
-    let moved = conn
-        .execute(
-            "UPDATE nodes SET scope_kind = ?5, artifact_id = ?6, branch = ?7, node_id = ?8 \
-             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4",
-            libsql::params![
-                from.kind,
-                from.artifact_id,
-                from.branch,
-                from_id.as_str(),
-                to.kind,
-                to.artifact_id,
-                to.branch,
-                to_id.as_str()
-            ],
-        )
-        .await
-        .expect("relocate a twin node row");
+    let moved = rows_written(
+        conn,
+        "UPDATE nodes SET scope_kind = ?5, artifact_id = ?6, branch = ?7, node_id = ?8 \
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4 \
+             RETURNING 1",
+        (
+            from.kind,
+            from.artifact_id,
+            from.branch,
+            from_id.as_str(),
+            to.kind,
+            to.artifact_id,
+            to.branch,
+            to_id.as_str(),
+        ),
+    );
     assert_eq!(moved, 1, "a twin relocation must move exactly one node row");
 }
 
@@ -256,26 +251,25 @@ async fn relocate_node(
 /// the sweep over the row this fixture must preserve, and its verification read
 /// would then raise `CasDrift` before the promotion under test ever ran.
 async fn seed_orphan_close(
-    conn: &libsql::Connection,
+    conn: &rusqlite::Connection,
     cols: ScopeCols<'_>,
     id: &NodeId,
     close_at: i64,
 ) {
-    let closed = conn
-        .execute(
-            "UPDATE nodes SET version_end = ?5 \
+    let closed = rows_written(
+        conn,
+        "UPDATE nodes SET version_end = ?5 \
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 \
-               AND node_id = ?4 AND version_end IS NULL",
-            libsql::params![
-                cols.kind,
-                cols.artifact_id,
-                cols.branch,
-                id.as_str(),
-                close_at
-            ],
-        )
-        .await
-        .expect("seed the orphan by direct SQL");
+               AND node_id = ?4 AND version_end IS NULL \
+             RETURNING 1",
+        (
+            cols.kind,
+            cols.artifact_id,
+            cols.branch,
+            id.as_str(),
+            close_at,
+        ),
+    );
     assert_eq!(closed, 1, "an orphan seed must close exactly one node row");
 }
 
@@ -283,26 +277,25 @@ async fn seed_orphan_close(
 /// candidate read has materialised. This creates a survivor that only the
 /// verification read can observe.
 async fn seed_embedding_close(
-    conn: &libsql::Connection,
+    conn: &rusqlite::Connection,
     cols: ScopeCols<'_>,
     id: &NodeId,
     close_at: i64,
 ) {
-    let closed = conn
-        .execute(
-            "UPDATE node_embeddings SET version_end = ?5 \
+    let closed = rows_written(
+        conn,
+        "UPDATE node_embeddings SET version_end = ?5 \
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 \
-               AND node_id = ?4 AND version_end IS NULL",
-            libsql::params![
-                cols.kind,
-                cols.artifact_id,
-                cols.branch,
-                id.as_str(),
-                close_at
-            ],
-        )
-        .await
-        .expect("seed a closed embedding by direct SQL");
+               AND node_id = ?4 AND version_end IS NULL \
+             RETURNING 1",
+        (
+            cols.kind,
+            cols.artifact_id,
+            cols.branch,
+            id.as_str(),
+            close_at,
+        ),
+    );
     assert_eq!(
         closed, 1,
         "a closed-embedding seed must close exactly one row"
@@ -346,7 +339,7 @@ async fn assert_seeded_orphan(
 async fn promote_sweep_retires_only_the_promoted_scope() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("promote-sweep-scope.sqlite3");
-    let storage = LibsqlStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
     storage
         .configure_embedding_dim(NonZeroU32::new(DIM as u32).expect("dim"))
         .expect("configure dim");
@@ -427,22 +420,21 @@ async fn promote_sweep_retires_only_the_promoted_scope() {
         };
         seed_orphan_close(&conn, born, &s4_node.core.id, committed3.value()).await;
         for table in ["nodes", "node_embeddings"] {
-            let moved = conn
-                .execute(
-                    &format!(
-                        "UPDATE {table} SET artifact_id = ?1, branch = ?2 \
+            let moved = rows_written(
+                &conn,
+                &format!(
+                    "UPDATE {table} SET artifact_id = ?1, branch = ?2 \
                          WHERE scope_kind = ?3 AND artifact_id = '' AND branch = '' \
-                           AND node_id = ?4"
-                    ),
-                    libsql::params![
-                        s4_cols.artifact_id,
-                        s4_cols.branch,
-                        CORPUS_KIND,
-                        s4_node.core.id.as_str()
-                    ],
-                )
-                .await
-                .expect("relocate the S4 orphan onto S1's coordinates");
+                           AND node_id = ?4 \
+                         RETURNING 1"
+                ),
+                (
+                    s4_cols.artifact_id,
+                    s4_cols.branch,
+                    CORPUS_KIND,
+                    s4_node.core.id.as_str(),
+                ),
+            );
             assert_eq!(moved, 1, "S4 relocation must move exactly one {table} row");
         }
     }
@@ -535,7 +527,7 @@ async fn promote_sweep_retires_only_the_promoted_scope() {
 async fn promote_sweep_bounds_each_embedding_by_its_own_scope_node() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("promote-sweep-correlation.sqlite3");
-    let storage = LibsqlStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
     storage
         .configure_embedding_dim(NonZeroU32::new(DIM as u32).expect("dim"))
         .expect("configure dim");
@@ -690,7 +682,7 @@ async fn promote_sweep_verification_uses_the_embeddings_own_scope_node() {
     let path = dir
         .path()
         .join("promote-sweep-verification-correlation.sqlite3");
-    let storage = LibsqlStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
     storage
         .configure_embedding_dim(NonZeroU32::new(DIM as u32).expect("dim"))
         .expect("configure dim");
@@ -808,7 +800,6 @@ async fn promote_sweep_verification_uses_the_embeddings_own_scope_node() {
                   AND version_end IS NOT NULL;
              END",
         )
-        .await
         .expect("install post-candidate survivor trigger");
     }
 

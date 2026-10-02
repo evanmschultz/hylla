@@ -1,4 +1,4 @@
-//! libsql-adapter opaque continuation-token encoding for `nodes_page`/
+//! This adapter's opaque continuation-token encoding for `nodes_page`/
 //! `edges_page`.
 //!
 //! [`hylla_model::Cursor`] is deliberately an opaque newtype (see its own
@@ -10,9 +10,9 @@
 //! skip every later window of that identity in a history read.
 
 use hylla_model::Cursor;
-use libsql::Value;
+use rusqlite::types::Value;
 
-use crate::LibsqlError;
+use crate::SqliteError;
 
 /// Which read a token belongs to, so one read's token is refused by the
 /// other.
@@ -45,14 +45,14 @@ pub(crate) struct ResumeKey {
 
 impl ResumeKey {
     /// # Errors
-    /// [`LibsqlError::CorruptRow`] for a key value that is neither TEXT nor
+    /// [`SqliteError::CorruptRow`] for a key value that is neither TEXT nor
     /// INTEGER.
-    pub(crate) fn new(kind: ResumeKind, values: Vec<Value>) -> Result<Self, LibsqlError> {
+    pub(crate) fn new(kind: ResumeKind, values: Vec<Value>) -> Result<Self, SqliteError> {
         if let Some(bad) = values
             .iter()
             .find(|v| !matches!(v, Value::Text(_) | Value::Integer(_)))
         {
-            return Err(LibsqlError::CorruptRow(format!(
+            return Err(SqliteError::CorruptRow(format!(
                 "a page key holds {bad:?}, which is neither text nor an integer"
             )));
         }
@@ -96,7 +96,7 @@ impl ResumeKey {
     /// keys are `keys`.
     ///
     /// # Errors
-    /// [`LibsqlError::CorruptRow`] when the token is not this adapter's, is a
+    /// [`SqliteError::CorruptRow`] when the token is not this adapter's, is a
     /// token of the other read, or does not carry exactly one value of the
     /// right type per key — a cursor is caller input, and resuming from a
     /// position it does not state would skip rows or repeat them silently.
@@ -104,9 +104,9 @@ impl ResumeKey {
         cursor: &Cursor,
         kind: ResumeKind,
         keys: &[&str],
-    ) -> Result<Self, LibsqlError> {
+    ) -> Result<Self, SqliteError> {
         let raw = cursor.as_str();
-        let corrupt = || LibsqlError::CorruptRow(format!("malformed page cursor: {raw:?}"));
+        let corrupt = || SqliteError::CorruptRow(format!("malformed page cursor: {raw:?}"));
         let mut rest = raw.strip_prefix(kind.tag()).ok_or_else(corrupt)?;
         let mut values = Vec::new();
         while let Some(tag) = rest.chars().next() {
@@ -190,7 +190,7 @@ mod tests {
             .expect("key")
             .into_cursor();
         let err = ResumeKey::decode(&cursor, ResumeKind::Edge, &["node_id"]).unwrap_err();
-        assert!(matches!(err, LibsqlError::CorruptRow(_)));
+        assert!(matches!(err, SqliteError::CorruptRow(_)));
     }
 
     /// A cursor from a read keyed differently — a HEAD page's cursor handed to
@@ -203,10 +203,10 @@ mod tests {
             .into_cursor();
         for keys in [&["node_id", "version_start"][..], &[][..]] {
             let err = ResumeKey::decode(&cursor, ResumeKind::Node, keys).unwrap_err();
-            assert!(matches!(err, LibsqlError::CorruptRow(_)), "{keys:?}");
+            assert!(matches!(err, SqliteError::CorruptRow(_)), "{keys:?}");
         }
         let err = ResumeKey::decode(&cursor, ResumeKind::Node, &["version_start"]).unwrap_err();
-        assert!(matches!(err, LibsqlError::CorruptRow(_)), "wrong type");
+        assert!(matches!(err, SqliteError::CorruptRow(_)), "wrong type");
     }
 
     #[test]
@@ -214,7 +214,7 @@ mod tests {
         for raw in ["rowid:42", "n", "nt5:ab", "nt:ab", "ni12", "nx", "n\u{e9}"] {
             let decoded = ResumeKey::decode(&Cursor::new(raw), ResumeKind::Node, &["node_id"]);
             assert!(
-                matches!(decoded, Err(LibsqlError::CorruptRow(_))),
+                matches!(decoded, Err(SqliteError::CorruptRow(_))),
                 "{raw}: {decoded:?}"
             );
         }
@@ -224,7 +224,7 @@ mod tests {
     fn a_key_value_that_is_neither_text_nor_integer_is_refused() {
         for bad in [Value::Null, Value::Real(1.0), Value::Blob(vec![1])] {
             let err = ResumeKey::new(ResumeKind::Node, vec![bad]).unwrap_err();
-            assert!(matches!(err, LibsqlError::CorruptRow(_)));
+            assert!(matches!(err, SqliteError::CorruptRow(_)));
         }
     }
 }

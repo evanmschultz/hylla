@@ -1,5 +1,5 @@
-//! D3s-2 working-EDGE lifecycle round-trips over the PUBLIC libsql adapter API
-//! (real embedded libsql, no mocks): mint working edges via the real
+//! D3s-2 working-EDGE lifecycle round-trips over the PUBLIC SQLite adapter API
+//! (real embedded SQLite, no mocks): mint working edges via the real
 //! `advance_working_set` fold, then exercise each terminal leg —
 //! `promote_working` (commit), `reconcile_working_band` (crash sweep),
 //! `abandon_working_band` (explicit discard) — plus the DL-69 ruling-3
@@ -18,7 +18,7 @@ use hylla_storage::{
     PromoteWorking, Storage, WorkingAdvance, WorkingEdgeClose, WorkingEdgeOpen, WorkingSetOp,
     edge_content_fingerprint,
 };
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 
 const REGION_A: &str = "ef46db3751d8e999";
 
@@ -26,8 +26,8 @@ fn artifact() -> ArtifactRef {
     ArtifactRef::new("github.com/hylla-io/working-edge-fixture", "main").expect("non-empty ref")
 }
 
-async fn fresh() -> (LibsqlStorage, ArtifactRef) {
-    let store = LibsqlStorage::open_in_memory().await.expect("open");
+async fn fresh() -> (SqliteStorage, ArtifactRef) {
+    let store = SqliteStorage::open_in_memory().await.expect("open");
     store.ensure_schema().await.expect("schema");
     (store, artifact())
 }
@@ -41,7 +41,7 @@ fn id_of(a: &ArtifactRef, segment: &str) -> NodeId {
 /// working-band `EdgeOpen` at `band` now requires (mint band == `max(head, 1)`,
 /// W11-5b). A DISTINCT identity ("anchor") so it never collides with the edge
 /// endpoints the test drives and never appears in `head_edges`.
-async fn seed_committed_head(store: &LibsqlStorage, a: &ArtifactRef, band: i64) {
+async fn seed_committed_head(store: &SqliteStorage, a: &ArtifactRef, band: i64) {
     store
         .apply(ChangeSet {
             scope: Scope::Artifact(a.clone()),
@@ -117,7 +117,7 @@ fn fingerprint(edge: &Edge) -> HashHex {
     )
 }
 
-async fn head_edges(store: &LibsqlStorage, a: &ArtifactRef) -> Vec<Edge> {
+async fn head_edges(store: &SqliteStorage, a: &ArtifactRef) -> Vec<Edge> {
     store
         .edges(EdgeQuery {
             scope: Some(Scope::Artifact(a.clone())),
@@ -128,7 +128,7 @@ async fn head_edges(store: &LibsqlStorage, a: &ArtifactRef) -> Vec<Edge> {
         .await
 }
 
-async fn edges_at(store: &LibsqlStorage, a: &ArtifactRef, pred: SnapshotPredicate) -> Vec<Edge> {
+async fn edges_at(store: &SqliteStorage, a: &ArtifactRef, pred: SnapshotPredicate) -> Vec<Edge> {
     store
         .edges(EdgeQuery {
             scope: Some(Scope::Artifact(a.clone())),

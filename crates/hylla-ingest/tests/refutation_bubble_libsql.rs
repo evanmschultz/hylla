@@ -1,4 +1,4 @@
-//! Refutation bubble against real embedded libsql.
+//! Refutation bubble against real embedded SQLite.
 //!
 //! The load-bearing test here is the NEGATIVE one: a node that merely sits
 //! beside the refuted node — a sibling under its container, the far end of an
@@ -17,7 +17,7 @@ use hylla_model::{
     NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
 };
 use hylla_storage::Storage;
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use pretty_assertions::assert_eq;
 use smol_str::SmolStr;
 
@@ -112,8 +112,8 @@ fn contains_edge(from: &str, to: &str) -> Edge {
 /// - `refuted` ──calls──▶ `dependency`           → CLEAN (wrong direction)
 /// - `citer` ──cites──▶ `refuted`                → CLEAN (undeclared verb)
 /// - `stranger`                                  → CLEAN (unconnected)
-async fn seed() -> LibsqlStorage {
-    let store = LibsqlStorage::open_in_memory().await.expect("open");
+async fn seed() -> SqliteStorage {
+    let store = SqliteStorage::open_in_memory().await.expect("open");
     store.ensure_schema().await.expect("ensure_schema");
 
     let nodes = [
@@ -153,7 +153,7 @@ async fn seed() -> LibsqlStorage {
     store
 }
 
-async fn flagged(store: &LibsqlStorage, segment: &str) -> bool {
+async fn flagged(store: &SqliteStorage, segment: &str) -> bool {
     Storage::get_node(store, &scope(), &id(segment))
         .await
         .expect("get_node")
@@ -162,7 +162,7 @@ async fn flagged(store: &LibsqlStorage, segment: &str) -> bool {
         .review_due
 }
 
-async fn veracity(store: &LibsqlStorage, segment: &str) -> Option<f32> {
+async fn veracity(store: &SqliteStorage, segment: &str) -> Option<f32> {
     Storage::get_node(store, &scope(), &id(segment))
         .await
         .expect("get_node")

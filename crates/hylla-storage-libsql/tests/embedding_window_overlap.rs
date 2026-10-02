@@ -2,8 +2,8 @@
 //!
 //! Nothing in the schema forbids overlapping windows: the primary key includes
 //! `version_start`, so two rows for one identity at different starts are legal
-//! storage, and `node_embeddings_vec_idx` is an ANN expression index rather than
-//! an integrity constraint. The property is produced by writers — a close paired
+//! storage, and the table's only CHECKs are on the facet and the vector's
+//! width. The property is produced by writers — a close paired
 //! with an open inside one `IMMEDIATE` transaction, anchored to the node's open
 //! window start — so a route added by someone who has not read those writers can
 //! break it with nothing structural to catch them.
@@ -40,7 +40,7 @@
 //! that retires it by a plain same-identity upsert undriven; and promotion is
 //! driven with a single working CLOSE, leaving a promoted EDIT that opens a
 //! successor row undriven. Verification reads enumerate ordered rows through a
-//! real libsql connection; no `count(*)` and no bare `SELECT 1` existence probe
+//! real SQLite connection; no `count(*)` and no bare `SELECT 1` existence probe
 //! is used as evidence about this table (DL-192 misplan hazard).
 
 use std::num::NonZeroU32;
@@ -54,7 +54,7 @@ use hylla_storage::{
     INGEST_RECEIPT_PAYLOAD_VERSION, IngestCandidateApply, IngestDigest, IngestFinalize,
     PromoteWorking, StorageError, VectorIndex, WorkingClose, WorkingSetOp,
 };
-use hylla_storage_libsql::{LibsqlError, LibsqlStorage};
+use hylla_storage_sqlite::{SqliteError, SqliteStorage};
 
 const DIM: usize = 8;
 const REGION_A: &str = "ef46db3751d8e999";
@@ -121,8 +121,8 @@ fn digest(seed: char) -> IngestDigest {
     IngestDigest::new(std::iter::repeat_n(seed, 64).collect::<String>()).expect("hex digest")
 }
 
-async fn open_store(path: &std::path::Path) -> LibsqlStorage {
-    let storage = LibsqlStorage::open_local(path).await.expect("open_local");
+async fn open_store(path: &std::path::Path) -> SqliteStorage {
+    let storage = SqliteStorage::open_local(path).await.expect("open_local");
     storage
         .configure_embedding_dim(NonZeroU32::new(DIM as u32).expect("dim"))
         .expect("configure dim");
@@ -130,13 +130,19 @@ async fn open_store(path: &std::path::Path) -> LibsqlStorage {
     storage
 }
 
-async fn second_conn(path: &std::path::Path) -> libsql::Connection {
-    libsql::Builder::new_local(path)
-        .build()
-        .await
-        .expect("second libsql handle")
-        .connect()
-        .expect("second connection")
+async fn second_conn(path: &std::path::Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(path).expect("second connection")
+}
+
+/// A stored unit vector at this file's width: each component's little-endian
+/// `f32` bytes, which is the form the adapter itself writes.
+fn stored_unit_vector() -> Vec<u8> {
+    let mut components = [0.0_f32; DIM];
+    components[0] = 1.0;
+    components
+        .iter()
+        .flat_map(|component| component.to_le_bytes())
+        .collect()
 }
 
 /// Drives one candidate application at the artifact's current mutation epoch.
@@ -145,10 +151,10 @@ async fn second_conn(path: &std::path::Path) -> libsql::Connection {
 /// one, and a hardcoded zero would make every fixture past the first a refusal
 /// this file could mistake for the property holding.
 async fn apply_candidate(
-    storage: &LibsqlStorage,
+    storage: &SqliteStorage,
     artifact: &ArtifactRef,
     fixture: CandidateFixture,
-) -> Result<(), LibsqlError> {
+) -> Result<(), SqliteError> {
     let epoch = storage
         .artifact_mutation_epoch(artifact)
         .await
@@ -201,7 +207,7 @@ struct CandidateFixture {
 /// candidate refuses that combination as unpublished-state drift — so the seed
 /// has to publish, or the route under test never runs.
 async fn seed_published_generation(
-    storage: &LibsqlStorage,
+    storage: &SqliteStorage,
     artifact: &ArtifactRef,
     node: &Node,
     at: Snapshot,
@@ -268,36 +274,35 @@ impl StoredWindow {
 }
 
 /// Every `node_embeddings` row, enumerated in identity-then-start order through
-/// a real libsql connection.
+/// a second real connection.
 ///
-/// Enumeration rather than an aggregate: this table carries the expression
-/// index that makes a counting or existence probe answer from an empty b-tree.
+/// Enumeration rather than an aggregate, so every row the oracle judges is a
+/// row it read.
 async fn stored_windows(path: &std::path::Path) -> Vec<StoredWindow> {
     let conn = second_conn(path).await;
-    let mut rows = conn
-        .query(
+    let mut stmt = conn
+        .prepare(
             "SELECT scope_kind, artifact_id, branch, node_id, version_start, version_end, facet \
              FROM node_embeddings \
              ORDER BY scope_kind, artifact_id, branch, node_id, facet, version_start",
-            (),
         )
-        .await
         .expect("enumerate embedding windows");
-    let mut out = Vec::new();
-    while let Some(row) = rows.next().await.expect("row read") {
-        out.push(StoredWindow {
+    stmt.query_map([], |row| {
+        Ok(StoredWindow {
             identity: (
-                row.get(0).expect("scope_kind"),
-                row.get(1).expect("artifact_id"),
-                row.get(2).expect("branch"),
-                row.get(3).expect("node_id"),
-                row.get(6).expect("facet"),
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(6)?,
             ),
-            start: row.get(4).expect("version_start"),
-            end: row.get(5).expect("version_end"),
-        });
-    }
-    out
+            start: row.get(4)?,
+            end: row.get(5)?,
+        })
+    })
+    .expect("embedding window rows")
+    .collect::<Result<Vec<_>, _>>()
+    .expect("row read")
 }
 
 /// THE ORACLE: no two windows sharing an identity may share a snapshot.
@@ -392,10 +397,9 @@ async fn a_malformed_endpoint_fires_the_guard_and_is_named_by_it() {
                  (scope_kind, artifact_id, branch, node_id, facet, embedding, version_start, \
                   version_end) \
                  VALUES ('artifact', 'github.com/hylla-io/overlap-malformed', 'main', ?1, \
-                         'content', vector('[1,0,0,0,0,0,0,0]'), ?2, ?3)",
-                libsql::params![node_id, start, end],
+                         'content', ?4, ?2, ?3)",
+                rusqlite::params![node_id, start, end, stored_unit_vector()],
             )
-            .await
             .expect("seed an endpoint that terminates nothing");
         }
     }
@@ -449,20 +453,18 @@ async fn migration_leaves_disjoint_embedding_windows() {
                  artifact_id TEXT NOT NULL,
                  branch TEXT NOT NULL,
                  node_id TEXT NOT NULL,
-                 embedding F32_BLOB(8) NOT NULL,
+                 embedding BLOB NOT NULL
+                     CHECK (typeof(embedding) = 'blob' AND length(embedding) = 4 * 8),
                  PRIMARY KEY (scope_kind, artifact_id, branch, node_id)
              )",
         )
-        .await
         .expect("seed a clean pre-WG6 table");
         for node_id in ["legacy/one", "legacy/two"] {
             conn.execute(
                 "INSERT INTO node_embeddings VALUES \
-                 ('artifact', 'github.com/hylla-io/overlap-migration', 'main', ?1, \
-                  vector('[1,0,0,0,0,0,0,0]'))",
-                libsql::params![node_id],
+                 ('artifact', 'github.com/hylla-io/overlap-migration', 'main', ?1, ?2)",
+                rusqlite::params![node_id, stored_unit_vector()],
             )
-            .await
             .expect("seed a legacy embedding");
         }
     }
@@ -529,19 +531,17 @@ async fn a_stale_open_head_is_closed_and_its_successor_opens_abutting() {
                  artifact_id TEXT NOT NULL,
                  branch TEXT NOT NULL,
                  node_id TEXT NOT NULL,
-                 embedding F32_BLOB(8) NOT NULL,
+                 embedding BLOB NOT NULL
+                     CHECK (typeof(embedding) = 'blob' AND length(embedding) = 4 * 8),
                  PRIMARY KEY (scope_kind, artifact_id, branch, node_id)
              )",
         )
-        .await
         .expect("seed a clean pre-WG6 table");
         conn.execute(
             "INSERT INTO node_embeddings VALUES \
-             ('artifact', 'github.com/hylla-io/overlap-reembed', 'main', ?1, \
-              vector('[1,0,0,0,0,0,0,0]'))",
-            libsql::params![node.core.id.as_str()],
+             ('artifact', 'github.com/hylla-io/overlap-reembed', 'main', ?1, ?2)",
+            rusqlite::params![node.core.id.as_str(), stored_unit_vector()],
         )
-        .await
         .expect("seed the legacy embedding this identity will supersede");
     }
 
@@ -792,7 +792,7 @@ async fn a_refused_reopen_rolls_back_and_the_legal_reopen_only_abuts() {
     // the refusal leaves in `node_embeddings`, and the embedding half is the
     // reason the predicate is restated here rather than inherited.
     assert!(
-        matches!(&error, LibsqlError::CasDrift { id, cause: CasDriftCause::WindowOverlap, detail }
+        matches!(&error, SqliteError::CasDrift { id, cause: CasDriftCause::WindowOverlap, detail }
             if *id == node.core.id
                 && detail.contains(&format!("[{},HEAD)", inside.value()))
                 && detail.contains(&format!("[{},{})", opened.value(), closed_at.value()))),
@@ -823,7 +823,7 @@ async fn a_refused_reopen_rolls_back_and_the_legal_reopen_only_abuts() {
     assert_windows_disjoint(&path, "legal boundary reopen", 2).await;
 }
 
-/// INDEPENDENT HANDLES. Two `LibsqlStorage` handles on one file are separate
+/// INDEPENDENT HANDLES. Two `SqliteStorage` handles on one file are separate
 /// writers with separate gates; only SQLite's write lock orders them. The
 /// interleaving that could overlap is a close committed between another handle's
 /// anchor read and its embedding write, which must be refused on the stale

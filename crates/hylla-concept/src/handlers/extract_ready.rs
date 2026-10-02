@@ -11,7 +11,7 @@
 //!   2. no extract-done MARKER has been written yet.
 //!
 //! [`mark_extract_done`] writes that durable marker through a plain `apply()`
-//! [`ChangeSet`] (no libsql schema change — the marker is an ordinary graph
+//! [`ChangeSet`] (no SQLite schema change — the marker is an ordinary graph
 //! node) so a restarted process re-emits ONLY unmarked artifacts: presence of
 //! the marker, not any in-memory flag, is the durable "extraction complete"
 //! record.

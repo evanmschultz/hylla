@@ -1,8 +1,8 @@
 //! FTS5 keyword search — the [`hylla_storage::Storage::search`] capability
-//! surface for the embedded libsql adapter.
+//! surface for the embedded SQLite adapter.
 //!
-//! **Why FTS5, and why triggers instead of touching `crate::apply`:** libsql
-//! bundles a fork of SQLite compiled with `-DSQLITE_ENABLE_FTS5` (verified
+//! **Why FTS5, and why triggers instead of touching `crate::apply`:** the
+//! bundled SQLite is compiled with `-DSQLITE_ENABLE_FTS5` (verified
 //! live below, per this unit's acceptance criteria — see
 //! [`fts5_virtual_table_creation_and_match_query_syntax_works_live`]), so a
 //! `CREATE VIRTUAL TABLE ... USING fts5(...)` index is available with no
@@ -29,7 +29,7 @@
 //! `kind:"code.struct_item"` returning mixed kinds at identical bm25 scores
 //! — [`hylla_model::SearchQuery::kind`], when present, was not applied at
 //! all before this fix, so the caller-supplied kind was silently ignored
-//! rather than narrowing the result set. [`LibsqlStorage::search`] now applies
+//! rather than narrowing the result set. [`SqliteStorage::search`] now applies
 //! it as a strict `n.kind = ?` SQL `WHERE` predicate (never a ranking
 //! boost/tiebreak) so a kind-filtered query can only ever return that exact
 //! kind.
@@ -44,8 +44,8 @@
 //! unpopulated output: for the same "no `language` column on `nodes`"
 //! reason, this adapter cannot honor it, and rather than silently returning
 //! every-language hits when a caller asked to narrow by language,
-//! [`LibsqlStorage::search`] rejects the request loudly with
-//! [`LibsqlError::UnsupportedLanguageFilter`] (SPEC §1.1.22 NO SILENT CAPS —
+//! [`SqliteStorage::search`] rejects the request loudly with
+//! [`SqliteError::UnsupportedLanguageFilter`] (SPEC §1.1.22 NO SILENT CAPS —
 //! a filter parameter that silently does nothing is exactly the failure
 //! class that invariant forbids).
 //!
@@ -54,7 +54,7 @@
 //! token back as [`hylla_model::SearchQuery::after`] resumes exactly where
 //! the previous page stopped; a cursor this adapter did not itself produce
 //! (wrong prefix, non-numeric tail) is rejected loudly via
-//! [`LibsqlError::CorruptRow`] rather than silently resumed from offset zero
+//! [`SqliteError::CorruptRow`] rather than silently resumed from offset zero
 //! (SPEC §1.1.22 NO SILENT CAPS).
 //!
 //! **Multi-word queries:** free text is split into whitespace tokens and
@@ -71,13 +71,14 @@
 use hylla_model::{
     NodeId, NodeIdBuilder, Page, SearchHit, SearchQuery, Snapshot, SnapshotPredicate,
 };
-use libsql::{Row, TransactionBehavior, Value};
+use rusqlite::types::Value;
+use rusqlite::{Connection, Row, TransactionBehavior};
 
-use crate::{LibsqlError, LibsqlStorage, scope_columns};
+use crate::{SqliteError, SqliteStorage, scope_columns};
 
 /// The FTS5 virtual table + sync triggers, run once by
-/// [`LibsqlStorage::ensure_search_schema`]. Depends on `nodes` already
-/// existing (created by [`LibsqlStorage::ensure_schema`] in `crate::schema`),
+/// [`SqliteStorage::ensure_search_schema`]. Depends on `nodes` already
+/// existing (created by [`SqliteStorage::ensure_schema`] in `crate::schema`),
 /// so callers must run that first — [`crate::lib`]'s `impl Storage` wires
 /// the order.
 ///
@@ -147,36 +148,32 @@ fn classify_fts(ddl: Option<&str>) -> FtsShape {
 /// surfaced).
 const DEFAULT_SEARCH_LIMIT: u32 = 20;
 
-impl LibsqlStorage {
+impl SqliteStorage {
     /// Idempotently creates the FTS5 index + sync triggers. Safe to call on
     /// an already-initialized database.
     ///
     /// # Errors
-    /// Returns [`LibsqlError::Backend`] if the underlying `execute_batch`
+    /// Returns [`SqliteError::Backend`] if the underlying `execute_batch`
     /// call fails.
-    pub async fn ensure_search_schema(&self) -> Result<(), LibsqlError> {
-        let _write_guard = self.lock_write().await;
-        self.ensure_search_schema_ungated().await
+    pub async fn ensure_search_schema(&self) -> Result<(), SqliteError> {
+        self.conn
+            .with_conn(Self::ensure_search_schema_ungated)
+            .await
     }
 
-    /// Search-schema body for an outer writer that already owns `write_gate`.
+    /// Search-schema body for an operation that already holds the connection.
     ///
     /// Probe, drop, create and rebuild share ONE immediate transaction: a
     /// crash between create and rebuild would otherwise leave a correctly
     /// shaped but empty index that every later probe accepts as done.
-    pub(crate) async fn ensure_search_schema_ungated(&self) -> Result<(), LibsqlError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
+    pub(crate) fn ensure_search_schema_ungated(conn: &mut Connection) -> Result<(), SqliteError> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let ddl: Option<String> = {
-            let mut rows = tx
-                .query(
-                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'nodes_fts'",
-                    (),
-                )
-                .await?;
-            match rows.next().await? {
+            let mut stmt = tx.prepare(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'nodes_fts'",
+            )?;
+            let mut rows = stmt.query(())?;
+            match rows.next()? {
                 Some(row) => Some(row.get(0)?),
                 None => None,
             }
@@ -185,15 +182,15 @@ impl LibsqlStorage {
             FtsShape::ExternalContent => {
                 // Re-running the IF NOT EXISTS DDL restores a dropped trigger
                 // without touching an intact index.
-                tx.execute_batch(SEARCH_SCHEMA_SQL).await?;
+                tx.execute_batch(SEARCH_SCHEMA_SQL)?;
             }
             FtsShape::Absent | FtsShape::SelfContained => {
-                tx.execute_batch(DROP_LEGACY_SEARCH_SQL).await?;
-                tx.execute_batch(SEARCH_SCHEMA_SQL).await?;
-                tx.execute(REBUILD_SEARCH_SQL, ()).await?;
+                tx.execute_batch(DROP_LEGACY_SEARCH_SQL)?;
+                tx.execute_batch(SEARCH_SCHEMA_SQL)?;
+                tx.execute(REBUILD_SEARCH_SQL, ())?;
             }
         }
-        tx.commit().await?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -221,16 +218,16 @@ impl LibsqlStorage {
     /// module's doc comment for the cursor contract.
     ///
     /// # Errors
-    /// Returns [`LibsqlError::Backend`] on a libsql/FTS5 query failure,
-    /// [`LibsqlError::CorruptRow`] if a matched row's `node_id` was not
+    /// Returns [`SqliteError::Backend`] on a SQLite/FTS5 query failure,
+    /// [`SqliteError::CorruptRow`] if a matched row's `node_id` was not
     /// written by this adapter's own [`crate::apply`], or if `q.after` is
     /// not a cursor this adapter itself produced, or
-    /// [`LibsqlError::UnsupportedLanguageFilter`] if `q.language` is set —
+    /// [`SqliteError::UnsupportedLanguageFilter`] if `q.language` is set —
     /// see this module's doc comment for why that facet cannot be silently
     /// ignored.
-    pub async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, LibsqlError> {
+    pub async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, SqliteError> {
         if let Some(language) = &q.language {
-            return Err(LibsqlError::UnsupportedLanguageFilter {
+            return Err(SqliteError::UnsupportedLanguageFilter {
                 language: language.to_string(),
             });
         }
@@ -284,14 +281,17 @@ impl LibsqlStorage {
         #[allow(clippy::cast_possible_wrap)]
         params.push(Value::Integer(offset as i64));
 
-        let _read_guard = self.lock_read().await;
-        let mut rows = self.conn.query(&sql, params).await?;
-        let mut items = Vec::new();
-        while let Some(row) = rows.next().await? {
-            items.push(row_to_hit(&row)?);
-        }
-
-        Ok(build_search_page(items, offset))
+        self.conn
+            .with_conn(move |conn| {
+                let mut stmt = conn.prepare(&sql)?;
+                let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+                let mut items = Vec::new();
+                while let Some(row) = rows.next()? {
+                    items.push(row_to_hit(row)?);
+                }
+                Ok(build_search_page(items, offset))
+            })
+            .await
     }
 }
 
@@ -504,15 +504,15 @@ const SEARCH_OFFSET_PREFIX: &str = "search-offset:";
 /// the `OFFSET` to resume `search()` from.
 ///
 /// # Errors
-/// [`LibsqlError::CorruptRow`] if `cursor` was not produced by this adapter's
+/// [`SqliteError::CorruptRow`] if `cursor` was not produced by this adapter's
 /// own encoding (wrong prefix, non-numeric tail) — a cursor is
 /// caller-supplied input, so a malformed one is reported loudly rather than
 /// silently resuming from offset zero.
-fn parse_search_offset(cursor: &hylla_model::Cursor) -> Result<usize, LibsqlError> {
+fn parse_search_offset(cursor: &hylla_model::Cursor) -> Result<usize, SqliteError> {
     let raw = cursor.as_str();
     raw.strip_prefix(SEARCH_OFFSET_PREFIX)
         .and_then(|tail| tail.parse::<usize>().ok())
-        .ok_or_else(|| LibsqlError::CorruptRow(format!("malformed search cursor: {raw:?}")))
+        .ok_or_else(|| SqliteError::CorruptRow(format!("malformed search cursor: {raw:?}")))
 }
 
 /// Turns an over-fetched (`DEFAULT_SEARCH_LIMIT + 1`) batch into a
@@ -536,17 +536,17 @@ fn build_search_page(mut items: Vec<SearchHit>, offset: usize) -> Page<SearchHit
 ///
 /// The column is `REAL` and the store is a file on disk, so the write path's
 /// range check is not this read's evidence. A value outside the domain is a
-/// broken store and fails as [`LibsqlError::CorruptRow`] naming the node —
+/// broken store and fails as [`SqliteError::CorruptRow`] naming the node —
 /// never a clamp, and never a rank blend running on a number that promotes.
 pub(crate) fn hit_veracity(
     stored: Option<f64>,
     node_id: &str,
-) -> Result<Option<hylla_model::Veracity>, LibsqlError> {
+) -> Result<Option<hylla_model::Veracity>, SqliteError> {
     stored
         .map(|v| {
             #[allow(clippy::cast_possible_truncation)]
             hylla_model::Veracity::new(v as f32)
-                .map_err(|refused| LibsqlError::CorruptRow(format!("node {node_id:?}: {refused}")))
+                .map_err(|refused| SqliteError::CorruptRow(format!("node {node_id:?}: {refused}")))
         })
         .transpose()
 }
@@ -559,10 +559,10 @@ pub(crate) fn hit_veracity(
 /// this one) carries its own copy of the same reconstruction logic. See
 /// `reads.rs`'s `parse_node_id` doc comment for why the split is safe: every
 /// stored `node_id` is always exactly what `NodeIdBuilder` itself produces.
-pub(crate) fn parse_node_id(raw: &str) -> Result<NodeId, LibsqlError> {
+pub(crate) fn parse_node_id(raw: &str) -> Result<NodeId, SqliteError> {
     let at = raw
         .find('@')
-        .ok_or_else(|| LibsqlError::CorruptRow(format!("stored node id missing '@': {raw:?}")))?;
+        .ok_or_else(|| SqliteError::CorruptRow(format!("stored node id missing '@': {raw:?}")))?;
     let artifact_id = &raw[..at];
     let after_at = &raw[at + 1..];
 
@@ -572,7 +572,7 @@ pub(crate) fn parse_node_id(raw: &str) -> Result<NodeId, LibsqlError> {
     };
 
     let artifact = hylla_model::ArtifactRef::new(artifact_id, branch)
-        .map_err(|e| LibsqlError::CorruptRow(e.to_string()))?;
+        .map_err(|e| SqliteError::CorruptRow(e.to_string()))?;
     let builder = NodeIdBuilder::new(&artifact);
     Ok(match rest {
         Some(segment) => builder.segment(segment).build(),
@@ -581,7 +581,7 @@ pub(crate) fn parse_node_id(raw: &str) -> Result<NodeId, LibsqlError> {
 }
 
 /// Reconstructs one [`SearchHit`] from a `search()` result row.
-fn row_to_hit(row: &Row) -> Result<SearchHit, LibsqlError> {
+fn row_to_hit(row: &Row<'_>) -> Result<SearchHit, SqliteError> {
     let node_id: String = row.get(0)?;
     let kind: String = row.get(1)?;
     let name: String = row.get(2)?;
@@ -617,8 +617,8 @@ mod tests {
 
     use super::*;
 
-    async fn store() -> LibsqlStorage {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn store() -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .ensure_search_schema()
@@ -629,12 +629,12 @@ mod tests {
 
     /// The acceptance test this unit exists for: PROVE the
     /// `CREATE VIRTUAL TABLE ... USING fts5` syntax actually works against
-    /// the real libsql-bundled SQLite fork, standalone (no dependency on the
+    /// the real bundled SQLite, standalone (no dependency on the
     /// `nodes` table or the sync triggers) — written FIRST, before the
     /// higher-level `search()` tests below.
     #[tokio::test]
     async fn fts5_virtual_table_creation_and_match_query_syntax_works_live() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .conn
             .execute_batch("CREATE VIRTUAL TABLE probe_fts USING fts5(body)")
@@ -827,7 +827,7 @@ mod tests {
                 .conn
                 .execute(
                     "UPDATE nodes SET veracity = ?1 WHERE version_end IS NULL",
-                    libsql::params![written],
+                    [written],
                 )
                 .await
                 .expect("write the column directly");
@@ -840,7 +840,7 @@ mod tests {
                 .await
                 .expect_err("a corrupt veracity column must refuse the search");
             assert!(
-                matches!(&err, LibsqlError::CorruptRow(msg)
+                matches!(&err, SqliteError::CorruptRow(msg)
                     if msg.contains("veracprobe_corrupt") && msg.contains(&written.to_string())),
                 "{written} produced {err:?}"
             );
@@ -986,7 +986,7 @@ mod tests {
             .search(q)
             .await
             .expect_err("a cursor this adapter did not produce must be rejected loudly");
-        assert!(matches!(err, LibsqlError::CorruptRow(_)));
+        assert!(matches!(err, SqliteError::CorruptRow(_)));
     }
 
     /// The bake-off bug this unit fixes: `kind` must be a strict WHERE-clause
@@ -1055,7 +1055,7 @@ mod tests {
             .expect_err("a language filter this adapter cannot honor must error, not be ignored");
         assert!(matches!(
             err,
-            LibsqlError::UnsupportedLanguageFilter { language } if language == "go"
+            SqliteError::UnsupportedLanguageFilter { language } if language == "go"
         ));
     }
 
@@ -1329,7 +1329,7 @@ mod tests {
         );
     }
 
-    async fn fts_ddl(storage: &LibsqlStorage) -> Vec<(String, String)> {
+    async fn fts_ddl(storage: &SqliteStorage) -> Vec<(String, String)> {
         let mut rows = storage
             .conn
             .query(
@@ -1347,7 +1347,7 @@ mod tests {
 
     /// Rank arg 1 makes FTS5 check the index against the EXTERNAL content
     /// table, so a trigger that indexes stale values fails here.
-    async fn assert_index_matches_nodes(storage: &LibsqlStorage) {
+    async fn assert_index_matches_nodes(storage: &SqliteStorage) {
         storage
             .conn
             .execute(
@@ -1358,7 +1358,7 @@ mod tests {
             .expect("keyword index diverged from nodes");
     }
 
-    async fn content_hits(storage: &LibsqlStorage, scope: &Scope, token: &str) -> Vec<NodeId> {
+    async fn content_hits(storage: &SqliteStorage, scope: &Scope, token: &str) -> Vec<NodeId> {
         storage
             .search(SearchQuery {
                 query: token.to_string(),

@@ -3,7 +3,7 @@
 //! bytes whole, so a read that stops at the first NUL loses content silently
 //! and desynchronises the embedding CAS preflight from what was written.
 //!
-//! Every read path is asserted against real on-disk libsql, and each NUL case
+//! Every read path is asserted against real on-disk SQLite, and each NUL case
 //! is paired with a NUL-free control: without it a decoder that mangled
 //! ordinary text could satisfy the NUL clause alone.
 
@@ -16,7 +16,7 @@ use hylla_model::{
 };
 use hylla_storage::traits::{CasExpectation, CasIntent, EnrichmentChildAnchor};
 use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, VectorIndex};
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 
 const DIM: usize = 8;
 
@@ -74,7 +74,7 @@ fn embedded_write(node: &Node) -> EmbeddingWrite {
 async fn assert_content_round_trips(db_name: &str, segment: &str, content: &str) {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join(db_name);
-    let storage = LibsqlStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
     storage
         .configure_embedding_dim(NonZeroU32::new(DIM as u32).expect("dim"))
         .expect("configure dim");
@@ -164,7 +164,7 @@ async fn assert_contained_pair_round_trips(
 ) {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join(db_name);
-    let storage = LibsqlStorage::open_local(&path).await.expect("open_local");
+    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
     storage
         .configure_embedding_dim(NonZeroU32::new(DIM as u32).expect("dim"))
         .expect("configure dim");

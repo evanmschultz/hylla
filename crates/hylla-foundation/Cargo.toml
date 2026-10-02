@@ -26,7 +26,7 @@ hylla-model = { path = "../hylla-model" }
 hylla-search = { path = "../hylla-search" }
 hylla-settings = { path = "../hylla-settings" }
 hylla-storage = { path = "../hylla-storage" }
-hylla-storage-libsql = { path = "../hylla-storage-libsql" }
+hylla-storage-sqlite = { path = "../hylla-storage-libsql" }
 hylla-test-support = { path = "../hylla-test-support" }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
@@ -41,9 +41,9 @@ futures = { workspace = true }
 # The fixture repo is authored in-process with pure-Rust git: no `git` binary,
 # no user gitconfig deciding the default branch.
 gix = { workspace = true, features = ["sha1", "tree-editor", "index"] }
-# Vector rows are read straight off the corpus file: `LibsqlStorage` keeps its
+# Vector rows are read straight off the corpus file: `SqliteStorage` keeps its
 # connection private and the facet/content questions are about raw rows.
-libsql = { workspace = true }
+rusqlite = { workspace = true }
 # Serves the real `HyllaServer` over an in-process pipe; the test speaks
 # JSON-RPC lines to it exactly as a stdio client does.
 rmcp = { workspace = true }

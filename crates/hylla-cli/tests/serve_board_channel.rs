@@ -287,21 +287,20 @@ async fn a_session_that_fails_closes_its_audit_run_as_failed() {
     let answered = serve.recv();
     assert_eq!(answered["id"], json!(2), "{answered}");
 
-    let conn = libsql::Builder::new_local(fixture.work_db.as_str())
-        .build()
-        .await
+    // Counted from the rows the statement itself returned.
+    let corrupted: Vec<String> = rusqlite::Connection::open(fixture.work_db.as_std_path())
         .expect("open work.db")
-        .connect()
-        .expect("connect");
-    let corrupted = conn
-        .execute(
-            "UPDATE nodes SET content = 'not a payload' WHERE kind = ?1",
-            [WorkNodeKind::Question.as_str()],
-        )
-        .await
-        .expect("corrupt the question");
-    assert_eq!(corrupted, 1, "exactly the one question row");
-    drop(conn);
+        .prepare("UPDATE nodes SET content = 'not a payload' WHERE kind = ?1 RETURNING kind")
+        .expect("prepare the corruption")
+        .query_map([WorkNodeKind::Question.as_str()], |row| row.get(0))
+        .expect("corrupt the question")
+        .collect::<Result<_, _>>()
+        .expect("corrupted rows");
+    assert_eq!(
+        corrupted,
+        [WorkNodeKind::Question.as_str()],
+        "exactly the one question row"
+    );
     ask(&work, "b-moves-the-head", "someone-else").await;
 
     serve

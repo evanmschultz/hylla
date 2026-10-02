@@ -1,6 +1,6 @@
 # hylla-audit — audit.db (per-agent tool-call audit stream, INV-213).
 # The THIRD database, distinct from corpus hylla.db + settings.db.
-# Direct libsql (corpus Storage trait NOT reused — audit is not the versioned
+# Direct SQLite (corpus Storage trait NOT reused — audit is not the versioned
 # graph, has no ChangeSet write model; reusing the port = YAGNI ceremony).
 [package]
 name = "hylla-audit"
@@ -12,11 +12,15 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
-libsql = { workspace = true }
+# One connection, one operation at a time: the seam every Hylla database opens through.
+hylla-sqlite = { path = "../hylla-sqlite" }
+rusqlite = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 camino = { workspace = true }
 
 [dev-dependencies]
+# WHY the feature: this crate's unit tests arrange and inspect a store with raw statements.
+hylla-sqlite = { path = "../hylla-sqlite", features = ["raw"] }
 tokio = { workspace = true }
 tempfile = { workspace = true }

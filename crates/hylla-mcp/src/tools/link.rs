@@ -483,7 +483,7 @@ mod tests {
         NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
     };
     use hylla_storage::WorkingAdvance;
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use hylla_test_support::fixtures::make_located_node;
     use pretty_assertions::assert_eq;
 
@@ -576,7 +576,7 @@ mod tests {
         scope: Scope,
         binding: ScopeBinding,
     ) -> HyllaServer {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -711,7 +711,7 @@ mod tests {
         let scope = Scope::Artifact(artifact.clone());
         let start = node(&artifact, "start.rs", "code.Function", "start");
         let old = node(&artifact, "old.rs", "code.Function", "old");
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -839,7 +839,7 @@ mod tests {
         // Edge lives in the MAIN scope but its `to` endpoint is the dev node id.
         let cross = edge(main_scope.clone(), &start, &dev_target, "calls");
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -890,7 +890,7 @@ mod tests {
         let mut late_edge = edge(scope.clone(), &start, &late, "calls");
         late_edge.version = SnapshotWindow::open(Snapshot::committed(2).unwrap());
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         for (nodes, edges) in [
             (vec![start.clone()], Vec::new()),
@@ -985,7 +985,7 @@ mod tests {
         let glamour = node(&artifact, "pkg-glamour", "code.Import", "glamour");
         let imports_edge = edge(scope.clone(), &importer_v1, &glamour, "imports");
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -1081,7 +1081,7 @@ mod tests {
         let glamour = node(&artifact, "pkg-glamour", "code.Import", "glamour");
         let imports_edge = edge(scope.clone(), &importer, &glamour, "imports");
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -1137,7 +1137,7 @@ mod tests {
         let main_edge = edge(main_scope.clone(), &main_importer, &main_glamour, "imports");
         let dev_edge = edge(dev_scope.clone(), &dev_importer, &dev_glamour, "imports");
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {

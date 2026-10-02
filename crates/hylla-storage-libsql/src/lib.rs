@@ -1,7 +1,7 @@
-//! Embedded (libsql) storage adapter for Hylla — the primary, no-Docker
+//! Embedded (SQLite) storage adapter for Hylla — the primary, no-Docker
 //! backend.
 //!
-//! This crate builds [`LibsqlStorage`] up incrementally across Wave 1 units:
+//! This crate builds [`SqliteStorage`] up incrementally across Wave 1 units:
 //! the prior unit (schema + apply + artifact bookkeeping) landed the write
 //! side — `ensure_schema`, the sole atomic `apply(ChangeSet)` primitive with
 //! REAL window-closing, and artifact CRUD. This unit (`reads`) lands the
@@ -9,10 +9,10 @@
 //! explicit-`limit` `nodes_page`/`edges_page`. Later units (`search`,
 //! `vector`) round out the remaining capability surface; only once every
 //! method the [`hylla_storage::Storage`] trait requires exists does a single
-//! `impl Storage for LibsqlStorage` block get written (deliberately deferred
+//! `impl Storage for SqliteStorage` block get written (deliberately deferred
 //! rather than half-implementing an object-safe trait here).
 //!
-//! In the meantime `LibsqlStorage` exposes its behavior as inherent `async
+//! In the meantime `SqliteStorage` exposes its behavior as inherent `async
 //! fn`s (plus two non-async `nodes`/`edges` stream methods) whose names and
 //! signatures already match the trait methods they will eventually satisfy,
 //! so wiring the trait later is a mechanical delegation rather than a
@@ -21,7 +21,7 @@
 //! This unit (`search`/`vector`) lands the last two capability methods
 //! (`search`, `vector`) plus `dep_drift`, so every method
 //! [`hylla_storage::Storage`] requires now exists — the `impl Storage for
-//! LibsqlStorage` block below is exactly that promised "mechanical
+//! SqliteStorage` block below is exactly that promised "mechanical
 //! delegation", written once here rather than duplicated per module.
 
 pub mod activation;
@@ -29,10 +29,15 @@ pub mod advance;
 pub mod apply;
 pub mod artifact;
 pub mod artifact_mutation;
+#[cfg(test)]
+mod baseline_tests;
+mod conn;
 pub mod contention;
 pub mod cursor;
+mod distance;
 pub mod external_facts;
 pub mod ingest_checkpoint;
+pub mod legacy_corpus;
 pub mod mapping;
 pub mod page;
 pub mod promote;
@@ -62,87 +67,87 @@ use hylla_storage::{
     PromoteWorking, ReconcileReport, SnapshotVersion, Storage, StorageError, VectorIndex,
     WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport, WorkingBandState, WorkingSetOp,
 };
-use libsql::{Builder, Connection};
 use thiserror::Error;
-use tokio::sync::{Mutex, MutexGuard};
 
+use crate::conn::Conn;
 pub use contention::WriteContention;
 
-/// Which vector index the operator declared for this corpus.
+/// Which vector search the operator declared for this corpus.
 ///
-/// The ANN index costs tens of times the stored vectors and libsql maintains
-/// it on every embedding write, so it exists only where declared. A handle
-/// that never latches one leaves whatever index the corpus already has, since
-/// it has no declaration to enforce.
+/// This adapter answers exact search only. The approximate declaration stays
+/// expressible so a host can pass on what its operator declared and have it
+/// refused by type, rather than drop it and serve exact results under a
+/// declaration that asked for something else.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum VectorIndexDeclaration {
-    /// No ANN index: the next schema pass drops one that exists.
+    /// Every open vector in scope is scored: no index, nothing omitted.
     Exact,
-    /// An ANN index built with exactly these parameters: an index built with
-    /// any others is rebuilt at the next schema pass, never served.
+    /// An approximate index with these parameters. Refused with
+    /// [`SqliteError::ApproximateSearchUnavailable`].
     Approximate(hylla_model::AnnIndexParams),
 }
 
-/// The libsql driver's own failure, sealed.
+/// The SQLite driver's own failure, sealed.
 ///
 /// Naming the driver's error type in a public variant puts it in the contract
-/// of every crate matching on [`LibsqlError`], so the engine could not be
+/// of every crate matching on [`SqliteError`], so the engine could not be
 /// swapped without rewriting them. The cause stays reachable through
 /// [`std::error::Error::source`], so diagnosis loses nothing.
 ///
 /// Callers get the sealed type and nothing more:
 ///
 /// ```
-/// use hylla_storage_libsql::{BackendError, LibsqlError};
+/// use hylla_storage_sqlite::{BackendError, SqliteError};
 ///
-/// fn backend(err: LibsqlError) -> Option<BackendError> {
+/// fn backend(err: SqliteError) -> Option<BackendError> {
 ///     match err {
-///         LibsqlError::Backend(e) => Some(e),
-///         LibsqlError::WriteContention { source, .. } => Some(source),
+///         SqliteError::Backend(e) => Some(e),
+///         SqliteError::WriteContention { source, .. } => Some(source),
 ///         _ => None,
 ///     }
 /// }
 /// // The driver type itself is nameable here, so the refusals below are
 /// // about the variant payload, never an unresolvable path.
-/// let _: Option<libsql::Error> = None;
+/// let _: Option<rusqlite::Error> = None;
 /// ```
 ///
 /// A variant never hands out the driver's type:
 ///
 /// ```compile_fail,E0308
-/// use hylla_storage_libsql::LibsqlError;
+/// use hylla_storage_sqlite::SqliteError;
 ///
-/// fn leak(err: LibsqlError) -> Option<libsql::Error> {
+/// fn leak(err: SqliteError) -> Option<rusqlite::Error> {
 ///     match err {
-///         LibsqlError::Backend(e) => Some(e),
+///         SqliteError::Backend(e) => Some(e),
 ///         _ => None,
 ///     }
 /// }
 /// ```
 ///
 /// ```compile_fail,E0308
-/// use hylla_storage_libsql::LibsqlError;
+/// use hylla_storage_sqlite::SqliteError;
 ///
-/// fn leak(err: LibsqlError) -> Option<libsql::Error> {
+/// fn leak(err: SqliteError) -> Option<rusqlite::Error> {
 ///     match err {
-///         LibsqlError::WriteContention { source, .. }
-///         | LibsqlError::WriteContentionUndeclared { source } => Some(source),
+///         SqliteError::WriteContention { source, .. }
+///         | SqliteError::WriteContentionUndeclared { source } => Some(source),
 ///         _ => None,
 ///     }
 /// }
 /// ```
 #[derive(Debug)]
-pub struct BackendError(libsql::Error);
+pub struct BackendError {
+    /// Read from the driver's error where it is sealed, so nothing past that
+    /// point needs the driver's type to classify the failure.
+    code: Option<SqliteCode>,
+    source: Box<dyn std::error::Error + Send + Sync + 'static>,
+}
 
 impl BackendError {
-    pub(crate) fn new(source: libsql::Error) -> Self {
-        Self(source)
-    }
-
     /// SQLite's own result code, when the driver reported one — what the
     /// in-crate lock and constraint classifiers branch on.
     pub(crate) fn code(&self) -> Option<SqliteCode> {
-        SqliteCode::of(&self.0)
+        self.code
     }
 }
 
@@ -171,33 +176,17 @@ impl SqliteCode {
             extended,
         })
     }
-
-    /// The code the driver attached to `error`, if any.
-    pub(crate) fn of(error: &libsql::Error) -> Option<Self> {
-        match error {
-            libsql::Error::SqliteFailure(code, _) => Self::from_extended(*code),
-            _ => None,
-        }
-    }
 }
 
 impl std::fmt::Display for BackendError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(&self.0, f)
+        std::fmt::Display::fmt(&self.source, f)
     }
 }
 
 impl std::error::Error for BackendError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.0)
-    }
-}
-
-/// Every `?` on a driver result converts through this impl, schema passes
-/// included; sealing each site explicitly instead is what would retire it.
-impl From<libsql::Error> for LibsqlError {
-    fn from(source: libsql::Error) -> Self {
-        Self::Backend(BackendError::new(source))
+        Some(self.source.as_ref())
     }
 }
 
@@ -205,11 +194,11 @@ impl From<libsql::Error> for LibsqlError {
 ///
 /// Mirrors [`hylla_storage::StorageError`]'s variant shapes (never
 /// string-matched by callers) so that the eventual `impl Storage for
-/// LibsqlStorage` can convert via [`From`] rather than re-deriving error
-/// semantics — see the [`From<LibsqlError> for hylla_storage::StorageError`]
+/// SqliteStorage` can convert via [`From`] rather than re-deriving error
+/// semantics — see the [`From<SqliteError> for hylla_storage::StorageError`]
 /// impl below.
 #[derive(Debug, Error)]
-pub enum LibsqlError {
+pub enum SqliteError {
     /// `get_artifact` was asked for a key with no row — never a
     /// silently-returned zero-value `ArtifactMeta` (SPEC identity-triple
     /// round-trip contract).
@@ -279,7 +268,7 @@ pub enum LibsqlError {
         version_start: i64,
     },
 
-    /// A plain [`LibsqlStorage::apply`] batch (the GENERAL write unit) carried
+    /// A plain [`SqliteStorage::apply`] batch (the GENERAL write unit) carried
     /// TWO+ rows for ONE node/edge identity (DL-63 ruling 1). The ordered
     /// `ON CONFLICT (… version_start) DO UPDATE` upsert would resolve them as a
     /// silent in-place clobber whose outcome depends on batch order — a
@@ -531,7 +520,7 @@ pub enum LibsqlError {
         snapshot: i64,
     },
 
-    /// [`crate::advance::LibsqlStorage::advance_working`]'s compare-and-set did
+    /// [`crate::advance::SqliteStorage::advance_working`]'s compare-and-set did
     /// not hold (F5 substrate, DL-5): the GDD working-band edit's target open
     /// row drifted its working snapshot / `region_hash`, or was evicted /
     /// duplicated / lost its locator. Loud, zero writes — mirrors
@@ -545,7 +534,7 @@ pub enum LibsqlError {
         conflict: WorkingAdvanceConflict,
     },
 
-    /// [`crate::advance::LibsqlStorage::advance_working_set`]'s EDGE working-band
+    /// [`crate::advance::SqliteStorage::advance_working_set`]'s EDGE working-band
     /// CAS did not hold (D3s-1a): an `EdgeOpen`/`EdgeClose` leg's
     /// `(from, to, edge_family, relation_kind)` identity drifted its working
     /// snapshot / [`hylla_storage::traits::edge_content_fingerprint`], was
@@ -571,7 +560,7 @@ pub enum LibsqlError {
         conflict: Box<WorkingEdgeConflict>,
     },
 
-    /// [`crate::advance::LibsqlStorage::advance_working_set`] was handed an
+    /// [`crate::advance::SqliteStorage::advance_working_set`] was handed an
     /// EMPTY fold. A no-node intersection fold is a caller bug, surfaced LOUD
     /// (never a silent zero-node success) — mirrors
     /// [`hylla_storage::StorageError::WorkingAdvanceEmptySet`].
@@ -615,7 +604,7 @@ pub enum LibsqlError {
     /// that BRICKS the artifact (all later `max(head,1)+1` promotes fall below
     /// the phantom head → permanent `SnapshotVersionConflict`). LOUD zero-write
     /// reject (executed sol-d3s-1 shape). The below-session case stays
-    /// [`LibsqlError::SnapshotVersionConflict`] (occupied truth). Mirrors
+    /// [`SqliteError::SnapshotVersionConflict`] (occupied truth). Mirrors
     /// [`hylla_storage::StorageError::PromoteBandLeapfrog`].
     #[error(
         "promote_working rejected: band {band} is ahead of the current session band {session_band} \
@@ -648,8 +637,8 @@ pub enum LibsqlError {
         existing_snapshot: i64,
     },
 
-    /// An adapter-internal libsql failure (driver, SQL syntax, IO).
-    #[error("libsql backend error: {0}")]
+    /// An adapter-internal SQLite failure (driver, SQL syntax, IO).
+    #[error("sqlite backend error: {0}")]
     Backend(BackendError),
 
     /// A stored JSON column (locator/enrichment) failed to (de)serialize.
@@ -672,7 +661,7 @@ pub enum LibsqlError {
 
     /// [`crate::vector`]'s `top_k`/`upsert_node_embedding` was given an
     /// embedding whose length does not match this adapter's CONFIGURED
-    /// `F32_BLOB` vector-index dimension. Rejected loudly rather than
+    /// vector width. Rejected loudly rather than
     /// silently padded or truncated, which would corrupt cosine-distance
     /// semantics for every other row already indexed.
     #[error("embedding has {actual} dimensions, vector index expects {expected}")]
@@ -701,7 +690,7 @@ pub enum LibsqlError {
     /// A vector operation (`top_k`/`upsert_node_embedding`/`ensure_vector_schema`
     /// creating the index) was reached on a store whose embedding width was
     /// never set via
-    /// [`LibsqlStorage::configure_embedding_dim`](crate::LibsqlStorage::configure_embedding_dim).
+    /// [`SqliteStorage::configure_embedding_dim`](crate::SqliteStorage::configure_embedding_dim).
     /// The dim is a required PARAMETER (dim-as-parameter ruling DL-88/89); there
     /// is no default width to silently fall back to, so an unconfigured vector
     /// write/query is a loud caller bug rather than a guessed dimension. Reads
@@ -713,15 +702,15 @@ pub enum LibsqlError {
     )]
     VectorNotConfigured,
 
-    /// [`LibsqlStorage::configure_embedding_dim`](crate::LibsqlStorage::configure_embedding_dim)
+    /// [`SqliteStorage::configure_embedding_dim`](crate::SqliteStorage::configure_embedding_dim)
     /// was called a second time with a DIFFERENT width. The width is fixed once
-    /// set (the `F32_BLOB(n)` index is built for exactly one `n`); honoring a
-    /// second width would create/query rows the existing index cannot match.
-    /// Loud reject rather than a silent last-writer-wins (no mixed
-    /// dimensions).
+    /// set (the `embedding` column accepts exactly one width); honoring a
+    /// second width would write and query rows the stored ones cannot be
+    /// compared with. Loud reject rather than a silent last-writer-wins (no
+    /// mixed dimensions).
     #[error(
         "vector index already configured at width {existing}, cannot reconfigure to {requested} \
-         (the F32_BLOB width is fixed once set)"
+         (the embedding width is fixed once set)"
     )]
     VectorDimReconfigured {
         /// The width already latched by a prior `configure_embedding_dim`.
@@ -730,24 +719,16 @@ pub enum LibsqlError {
         requested: u32,
     },
 
-    /// [`LibsqlStorage::configure_vector_index`] was called again with a
-    /// DIFFERENT declaration; the index shape is shared by every clone.
-    #[error("vector index already declared as {existing:?}, cannot redeclare as {requested:?}")]
-    VectorIndexReconfigured {
-        /// The declaration already latched.
-        existing: VectorIndexDeclaration,
-        /// The conflicting declaration requested.
-        requested: VectorIndexDeclaration,
-    },
-
-    /// An approximate search reached a corpus with no ANN index: approximate
-    /// search is undeclared for it, or its declaring handle has not yet run
-    /// `ensure_schema`. Never answered by a silent exact scan.
+    /// Approximate vector search was asked for, as the corpus's declared index
+    /// or as one query's mode. This adapter has no approximate index, so the
+    /// request is refused before anything is read or written: an exact scan
+    /// in its place would cost what the caller declared it did not want to
+    /// pay, and report hits under a mode that did not produce them.
     #[error(
-        "approximate vector search needs the ANN index, which this corpus does not have: declare \
-         search.vector.mode = \"approximate\" with its index parameters and reopen"
+        "approximate vector search is not available: this store answers exact search only, so \
+         declare search.vector.mode = \"exact\""
     )]
-    VectorIndexAbsent,
+    ApproximateSearchUnavailable,
 
     /// Lock contention outlived the declared [`WriteContention`] budget. The
     /// write's outcome relative to its rivals is UNKNOWN, which is why this is
@@ -774,6 +755,21 @@ pub enum LibsqlError {
         source: BackendError,
     },
 
+    /// A storage operation returned success while its transaction was still
+    /// open. The transaction was rolled back, so nothing it wrote is stored: a
+    /// caller told "done" over an uncommitted write would lose it at the next
+    /// rollback, and the next operation would have run inside it.
+    #[error(
+        "a storage operation returned with its transaction still open; it was rolled back and \
+         nothing it wrote is stored"
+    )]
+    TransactionLeftOpen,
+
+    /// The runtime shut down before the operation's turn on the connection
+    /// came, so none of it ran.
+    #[error("the runtime shut down before the storage operation ran; nothing was read or written")]
+    OperationNeverRan,
+
     /// A [`WriteContention`] declaration that describes no coherent policy.
     #[error("invalid write contention declaration: {detail}")]
     InvalidWriteContention {
@@ -781,7 +777,7 @@ pub enum LibsqlError {
         detail: String,
     },
 
-    /// [`LibsqlStorage::configure_write_contention`] was called again with a
+    /// [`SqliteStorage::configure_write_contention`] was called again with a
     /// DIFFERENT policy. The busy timeout lives on the shared connection, so a
     /// second policy would silently rewrite every clone's wait bound.
     #[error(
@@ -794,35 +790,36 @@ pub enum LibsqlError {
         requested: WriteContention,
     },
 
-    /// [`crate::vector::LibsqlStorage::ensure_vector_schema`] opened a database
-    /// whose EXISTING `node_embeddings` table was built for a `F32_BLOB(n)`
-    /// width that differs from the width this store is now configured for.
-    /// Silently re-creating the table or writing mixed-width rows into it would
-    /// corrupt the ANN index (never a silent re-create / mixed
-    /// index), so this fails LOUD naming both widths; the operator must open at
-    /// the matching width or migrate the corpus deliberately.
+    /// [`crate::vector::SqliteStorage::ensure_vector_schema`] opened a database
+    /// whose EXISTING `node_embeddings` table was built for a width that
+    /// differs from the width this store is now configured for. Re-creating
+    /// the table would lose its vectors and the table's own width CHECK
+    /// refuses a row of any other width, so this fails LOUD naming both
+    /// widths; the operator must open at the matching width or migrate the
+    /// corpus deliberately.
     #[error(
         "existing node_embeddings vector index has width {existing}, but this store is configured \
          for {configured} (no silent re-create; open at the matching width or migrate)"
     )]
     VectorDimMismatch {
-        /// The `F32_BLOB(n)` width parsed from the on-disk table DDL.
+        /// The width the on-disk table's CHECK enforces, read from its DDL.
         existing: usize,
         /// The width this store was configured for.
         configured: usize,
     },
 
-    /// [`crate::vector::LibsqlStorage::ensure_vector_schema`] found a
+    /// [`crate::vector::SqliteStorage::ensure_vector_schema`] found a
     /// `node_embeddings` table that PHYSICALLY EXISTS (a `sqlite_master` row)
-    /// but whose `embedding` COLUMN width could not be parsed from its on-disk
-    /// DDL — no `embedding` column, or a column type this adapter does not
-    /// recognize as `F32_BLOB(n)` / `FLOAT32(n)`. A present-but-unparseable
-    /// table is a DRIFTED / foreign schema; treating it as "absent" would
-    /// silently `CREATE TABLE IF NOT EXISTS`-reuse it and advertise the
-    /// configured width over an UNKNOWN physical layout (the mixed-width / drift
-    /// bypass — an auxiliary vector column ahead of `embedding`, or a mangled
-    /// type). Fails LOUD, naming the DDL, so the operator migrates deliberately;
-    /// NEVER a silent absence, NEVER a first-vector-type-anywhere guess.
+    /// but whose `embedding` COLUMN width could not be read from its on-disk
+    /// DDL — no `embedding` column, or one that does not carry this adapter's
+    /// `BLOB` type and width CHECK. A present-but-unparseable table is a
+    /// DRIFTED / foreign schema; treating it as "absent" would silently
+    /// `CREATE TABLE IF NOT EXISTS`-reuse it and advertise the configured
+    /// width over a layout nothing enforces (the mixed-width / drift bypass —
+    /// an auxiliary vector column ahead of `embedding`, or a column with no
+    /// width CHECK). Fails LOUD, naming the DDL, so the operator migrates
+    /// deliberately; NEVER a silent absence, NEVER a width read off another
+    /// column.
     #[error(
         "node_embeddings table exists but its embedding column width is unparseable \
          (drifted/foreign schema); refusing to reuse it under the configured width: {ddl}"
@@ -834,12 +831,12 @@ pub enum LibsqlError {
     },
 
     /// A vector op (`top_k` / `upsert_node_embedding`) ran on a store whose
-    /// width IS configured — so [`crate::LibsqlStorage::vector`] truthfully
+    /// width IS configured — so [`crate::SqliteStorage::vector`] truthfully
     /// probes `Some` — yet whose `node_embeddings` DDL was NEVER rendered:
-    /// [`configure_embedding_dim`](crate::LibsqlStorage::configure_embedding_dim)
-    /// ran AFTER [`ensure_schema`](crate::LibsqlStorage::ensure_schema), which
+    /// [`configure_embedding_dim`](crate::SqliteStorage::configure_embedding_dim)
+    /// ran AFTER [`ensure_schema`](crate::SqliteStorage::ensure_schema), which
     /// (vector-less at the time) created no table. Detected PROACTIVELY from
-    /// `sqlite_master` (never by string-matching libsql's untyped "no such
+    /// `sqlite_master` (never by string-matching the engine's untyped "no such
     /// table") so the configure-after-ensure footgun fails LOUD as an
     /// actionable, downcastable variant guiding a re-`ensure_schema`, instead of
     /// surfacing an opaque `Backend`-wrapped driver error. Reads through the
@@ -847,12 +844,12 @@ pub enum LibsqlError {
     /// configure-BEFORE-ensure store (the DDL ran); it guards the ordering the
     /// probe cannot express.
     #[error(
-        "vector schema missing: configure_embedding_dim ran after ensure_schema (the F32_BLOB \
-         index was never created) — re-run ensure_schema to render the node_embeddings DDL"
+        "vector schema missing: configure_embedding_dim ran after ensure_schema (the \
+         node_embeddings table was never created) — re-run ensure_schema to render its DDL"
     )]
     VectorSchemaMissing,
 
-    /// [`crate::vector::LibsqlStorage::ensure_vector_schema`] tried to migrate a
+    /// [`crate::vector::SqliteStorage::ensure_vector_schema`] tried to migrate a
     /// PRE-WG6 `node_embeddings` table (one shaped before the version-window
     /// columns existed) to the versioned schema, but found DUPLICATE
     /// `(scope_kind, artifact_id, branch, node_id)` identities that cannot
@@ -872,7 +869,7 @@ pub enum LibsqlError {
         duplicates: usize,
     },
 
-    /// [`crate::vector::LibsqlStorage::ensure_vector_schema`] found a
+    /// [`crate::vector::SqliteStorage::ensure_vector_schema`] found a
     /// `node_embeddings` table carrying SOME but not ALL of the WG6 versioned
     /// shape (`version_start` NOT NULL IN the PK + nullable `version_end`) — a
     /// PARTIAL / drifted migration. The completeness probe checks the FULL shape,
@@ -905,7 +902,7 @@ pub enum LibsqlError {
     )]
     VectorSchemaFacetOutsideKey,
 
-    /// [`crate::vector::LibsqlStorage::upsert_node_embedding`] was asked to file
+    /// [`crate::vector::SqliteStorage::upsert_node_embedding`] was asked to file
     /// an embedding under a `(scope, node_id)` identity that has NO row in the
     /// `nodes` table (any window). An embedding is a DERIVED side-index OF a
     /// graph node; filing one under an identity the graph does not contain (a
@@ -922,7 +919,7 @@ pub enum LibsqlError {
         id: NodeId,
     },
 
-    /// [`crate::vector::LibsqlStorage::upsert_node_embedding`] was asked to write
+    /// [`crate::vector::SqliteStorage::upsert_node_embedding`] was asked to write
     /// an embedding at a snapshot STRICTLY EARLIER than the identity's currently-
     /// open (HEAD) embedding row's `version_start` — a stale / out-of-order
     /// writer (DL-92). The open row is NEWER than the incoming snapshot, so
@@ -947,7 +944,14 @@ pub enum LibsqlError {
         attempted: i64,
     },
 
-    /// [`crate::search::LibsqlStorage::search`] was asked to filter by
+    /// The file is a corpus the replaced engine wrote and it could not be
+    /// carried into the shape stock SQLite serves. The operation that found
+    /// it did not run, no later one will, and the file holds what it held
+    /// before.
+    #[error("legacy corpus not migrated: {0}")]
+    LegacyCorpus(#[from] legacy_corpus::LegacyCorpusError),
+
+    /// [`crate::search::SqliteStorage::search`] was asked to filter by
     /// [`hylla_model::SearchQuery::language`], but this adapter's `nodes`
     /// schema (`crate::schema`) carries no `language` column to filter on
     /// yet. Rather than silently ignoring the facet and returning
@@ -964,7 +968,7 @@ pub enum LibsqlError {
     },
 }
 
-impl From<LibsqlError> for hylla_storage::StorageError {
+impl From<SqliteError> for hylla_storage::StorageError {
     /// Converts this adapter's typed errors into the storage-port's typed
     /// errors, preserving the variants callers can meaningfully branch on
     /// (including `ArtifactNotFound`, `Validation`, and
@@ -972,17 +976,17 @@ impl From<LibsqlError> for hylla_storage::StorageError {
     /// `Backend` — the same "callers branch on variant, adapters don't invent
     /// their own error type the port has to know about"
     /// contract `hylla_storage::StorageError`'s own doc comment describes.
-    fn from(err: LibsqlError) -> Self {
+    fn from(err: SqliteError) -> Self {
         match err {
-            LibsqlError::ArtifactNotFound(r) => hylla_storage::StorageError::ArtifactNotFound(r),
-            LibsqlError::Validation(e) => hylla_storage::StorageError::Validation(e),
-            LibsqlError::NodeNotFound { scope, id } => {
+            SqliteError::ArtifactNotFound(r) => hylla_storage::StorageError::ArtifactNotFound(r),
+            SqliteError::Validation(e) => hylla_storage::StorageError::Validation(e),
+            SqliteError::NodeNotFound { scope, id } => {
                 hylla_storage::StorageError::NodeNotFound { scope, id }
             }
-            LibsqlError::CasDrift { id, cause, detail } => {
+            SqliteError::CasDrift { id, cause, detail } => {
                 hylla_storage::StorageError::CasDrift { id, cause, detail }
             }
-            LibsqlError::EmbeddingNonFinite {
+            SqliteError::EmbeddingNonFinite {
                 node_id,
                 index,
                 bits,
@@ -991,22 +995,22 @@ impl From<LibsqlError> for hylla_storage::StorageError {
                 index,
                 bits,
             },
-            LibsqlError::DuplicateBatchIdentity { id, detail } => {
+            SqliteError::DuplicateBatchIdentity { id, detail } => {
                 hylla_storage::StorageError::DuplicateBatchIdentity { id, detail }
             }
-            LibsqlError::SnapshotVersionConflict { artifact, snapshot } => {
+            SqliteError::SnapshotVersionConflict { artifact, snapshot } => {
                 hylla_storage::StorageError::SnapshotVersionConflict { artifact, snapshot }
             }
-            LibsqlError::SnapshotVersionNotCommitted { artifact, snapshot } => {
+            SqliteError::SnapshotVersionNotCommitted { artifact, snapshot } => {
                 hylla_storage::StorageError::SnapshotVersionNotCommitted { artifact, snapshot }
             }
-            LibsqlError::SnapshotVersionSchemeMissing { artifact, snapshot } => {
+            SqliteError::SnapshotVersionSchemeMissing { artifact, snapshot } => {
                 hylla_storage::StorageError::SnapshotVersionSchemeMissing { artifact, snapshot }
             }
-            LibsqlError::IngestCheckpointCorrupt { artifact, detail } => {
+            SqliteError::IngestCheckpointCorrupt { artifact, detail } => {
                 hylla_storage::StorageError::IngestCheckpointCorrupt { artifact, detail }
             }
-            LibsqlError::IngestPayloadVersionUnsupported {
+            SqliteError::IngestPayloadVersionUnsupported {
                 artifact,
                 candidate,
                 found,
@@ -1017,7 +1021,7 @@ impl From<LibsqlError> for hylla_storage::StorageError {
                 found,
                 expected,
             },
-            LibsqlError::IngestHeadDrift {
+            SqliteError::IngestHeadDrift {
                 artifact,
                 expected,
                 actual,
@@ -1026,7 +1030,7 @@ impl From<LibsqlError> for hylla_storage::StorageError {
                 expected,
                 actual,
             },
-            LibsqlError::IngestMutationEpochDrift {
+            SqliteError::IngestMutationEpochDrift {
                 artifact,
                 expected,
                 actual,
@@ -1035,7 +1039,7 @@ impl From<LibsqlError> for hylla_storage::StorageError {
                 expected,
                 actual,
             },
-            LibsqlError::MutationEpochDrift {
+            SqliteError::MutationEpochDrift {
                 scope,
                 expected,
                 actual,
@@ -1044,7 +1048,7 @@ impl From<LibsqlError> for hylla_storage::StorageError {
                 expected,
                 actual,
             },
-            LibsqlError::IngestUnpublishedStateDrift {
+            SqliteError::IngestUnpublishedStateDrift {
                 artifact,
                 expected_head,
                 actual_max,
@@ -1053,7 +1057,7 @@ impl From<LibsqlError> for hylla_storage::StorageError {
                 expected_head,
                 actual_max,
             },
-            LibsqlError::ArtifactMutationBlockedByIngest {
+            SqliteError::ArtifactMutationBlockedByIngest {
                 artifact,
                 active_candidate,
                 operation,
@@ -1062,10 +1066,10 @@ impl From<LibsqlError> for hylla_storage::StorageError {
                 active_candidate,
                 operation,
             },
-            LibsqlError::ArtifactMutationEpochOverflow { artifact, current } => {
+            SqliteError::ArtifactMutationEpochOverflow { artifact, current } => {
                 hylla_storage::StorageError::ArtifactMutationEpochOverflow { artifact, current }
             }
-            LibsqlError::IngestInProgress {
+            SqliteError::IngestInProgress {
                 artifact,
                 active_candidate,
                 requested_candidate,
@@ -1074,7 +1078,7 @@ impl From<LibsqlError> for hylla_storage::StorageError {
                 active_candidate,
                 requested_candidate,
             },
-            LibsqlError::IngestDigestConflict {
+            SqliteError::IngestDigestConflict {
                 artifact,
                 candidate,
                 expected_digest,
@@ -1085,7 +1089,7 @@ impl From<LibsqlError> for hylla_storage::StorageError {
                 expected_digest,
                 actual_digest,
             },
-            LibsqlError::IngestStateConflict {
+            SqliteError::IngestStateConflict {
                 artifact,
                 candidate,
                 expected,
@@ -1096,7 +1100,7 @@ impl From<LibsqlError> for hylla_storage::StorageError {
                 expected,
                 actual,
             },
-            LibsqlError::IngestWorkingStateDrift {
+            SqliteError::IngestWorkingStateDrift {
                 artifact,
                 rows,
                 band,
@@ -1105,17 +1109,17 @@ impl From<LibsqlError> for hylla_storage::StorageError {
                 rows,
                 band,
             },
-            LibsqlError::IngestNothingToAbandon {
+            SqliteError::IngestNothingToAbandon {
                 artifact,
                 requested_candidate,
             } => hylla_storage::StorageError::IngestNothingToAbandon {
                 artifact,
                 requested_candidate,
             },
-            LibsqlError::WorkingAdvance { id, conflict } => {
+            SqliteError::WorkingAdvance { id, conflict } => {
                 hylla_storage::StorageError::WorkingAdvance { id, conflict }
             }
-            LibsqlError::WorkingEdgeAdvance {
+            SqliteError::WorkingEdgeAdvance {
                 from,
                 to,
                 edge_family,
@@ -1128,22 +1132,22 @@ impl From<LibsqlError> for hylla_storage::StorageError {
                 relation_kind,
                 conflict,
             },
-            LibsqlError::WorkingAdvanceEmptySet => {
+            SqliteError::WorkingAdvanceEmptySet => {
                 hylla_storage::StorageError::WorkingAdvanceEmptySet
             }
-            LibsqlError::WorkingBandApply { version_start } => {
+            SqliteError::WorkingBandApply { version_start } => {
                 hylla_storage::StorageError::WorkingBandApply { version_start }
             }
-            LibsqlError::ArtifactAdvanceWorkingBand { candidate } => {
+            SqliteError::ArtifactAdvanceWorkingBand { candidate } => {
                 hylla_storage::StorageError::ArtifactAdvanceWorkingBand { candidate }
             }
-            LibsqlError::PromoteBandInvalid { band } => {
+            SqliteError::PromoteBandInvalid { band } => {
                 hylla_storage::StorageError::PromoteBandInvalid { band }
             }
-            LibsqlError::PromoteBandLeapfrog { band, session_band } => {
+            SqliteError::PromoteBandLeapfrog { band, session_band } => {
                 hylla_storage::StorageError::PromoteBandLeapfrog { band, session_band }
             }
-            LibsqlError::DuplicateGitHash {
+            SqliteError::DuplicateGitHash {
                 artifact,
                 git_hash,
                 existing_snapshot,
@@ -1157,24 +1161,17 @@ impl From<LibsqlError> for hylla_storage::StorageError {
     }
 }
 
-/// The embedded libsql-backed storage adapter.
+/// The embedded SQLite-backed storage adapter.
 ///
-/// Wraps a single [`libsql::Connection`], a cheap `Clone` over an internal
-/// `Arc` (see libsql's own `Connection` doc). Every clone shares that ONE
-/// connection and one write gate, so mutating operations serialize for their
-/// full outer transaction/statement sequence and cannot interleave through
-/// aliases of this handle, and reads take the same gate so none runs inside
-/// another task's open transaction. Independently opened stores retain independent
-/// gates; SQLite/libsql remains the concurrency authority between those
-/// distinct connections.
+/// Every clone shares ONE connection and its turn order, so a whole operation
+/// — a write's full transaction, or a read — runs alone on it and none runs
+/// inside another task's open transaction. Independently opened stores take
+/// independent turns; SQLite's file lock is the concurrency authority between
+/// those distinct connections.
 #[derive(Clone)]
-pub struct LibsqlStorage {
-    pub(crate) conn: Connection,
-    /// Serializes complete write operations, and every read statement, across
-    /// clones that alias `conn`. This is deliberately per constructed store,
-    /// not process-global.
-    pub(crate) write_gate: Arc<Mutex<()>>,
-    /// The CONFIGURED vector-index dimensionality (`F32_BLOB(n)` width), or
+pub struct SqliteStorage {
+    pub(crate) conn: Conn,
+    /// The CONFIGURED vector width (components per embedding), or
     /// unset. Dim is a PARAMETER supplied via
     /// [`configure_embedding_dim`](Self::configure_embedding_dim) BEFORE
     /// schema creation — never a hardcoded constant (dim-as-parameter ruling
@@ -1191,16 +1188,13 @@ pub struct LibsqlStorage {
     /// The DECLARED lock-contention policy, shared by every clone because the
     /// busy timeout it sets lives on the one shared `Connection`. Unset = no
     /// wait and no retry, and contention is reported as
-    /// [`LibsqlError::WriteContentionUndeclared`].
+    /// [`SqliteError::WriteContentionUndeclared`].
     pub(crate) write_contention: Arc<OnceLock<WriteContention>>,
-    /// The DECLARED vector index, shared by every clone. Unset = no index is
-    /// created and an existing one is left as found.
-    pub(crate) vector_index: Arc<OnceLock<VectorIndexDeclaration>>,
 }
 
-impl LibsqlStorage {
+impl SqliteStorage {
     /// Opens a purely in-memory database — the fast test tier's substrate
-    /// (SPEC "embedded libsql should be in-process-testable without Docker").
+    /// (SPEC "embedded SQLite should be in-process-testable without Docker").
     /// Nothing survives past the returned value being dropped.
     ///
     /// The vector-index width is UNSET until
@@ -1208,17 +1202,13 @@ impl LibsqlStorage {
     /// unconfigured store is vector-less by construction.
     ///
     /// # Errors
-    /// Returns [`LibsqlError::Backend`] if libsql fails to open the
-    /// in-memory database or establish a connection.
-    pub async fn open_in_memory() -> Result<Self, LibsqlError> {
-        let db = Builder::new_local(":memory:").build().await?;
-        let conn = db.connect()?;
+    /// Returns [`SqliteError::Backend`] if SQLite fails to open the
+    /// in-memory database.
+    pub async fn open_in_memory() -> Result<Self, SqliteError> {
         Ok(Self {
-            conn,
-            write_gate: Arc::new(Mutex::new(())),
+            conn: Conn::open_in_memory().await?,
             embedding_dim: Arc::new(OnceLock::new()),
             write_contention: Arc::new(OnceLock::new()),
-            vector_index: Arc::new(OnceLock::new()),
         })
     }
 
@@ -1228,65 +1218,58 @@ impl LibsqlStorage {
     /// lock-wait and retry policy through
     /// [`configure_write_contention`](Self::configure_write_contention) before
     /// writing; until then a rival's lock is refused at once as
-    /// [`LibsqlError::WriteContentionUndeclared`].
+    /// [`SqliteError::WriteContentionUndeclared`].
     ///
     /// # Errors
-    /// Returns [`LibsqlError::Backend`] if libsql fails to open the database
-    /// file or establish a connection.
-    pub async fn open_local(path: impl AsRef<Path>) -> Result<Self, LibsqlError> {
-        let db = Builder::new_local(path).build().await?;
-        let conn = db.connect()?;
+    /// Returns [`SqliteError::Backend`] if SQLite fails to open the database
+    /// file.
+    pub async fn open_local(path: impl AsRef<Path>) -> Result<Self, SqliteError> {
         Ok(Self {
-            conn,
-            write_gate: Arc::new(Mutex::new(())),
+            conn: Conn::open_local(path).await?,
             embedding_dim: Arc::new(OnceLock::new()),
             write_contention: Arc::new(OnceLock::new()),
-            vector_index: Arc::new(OnceLock::new()),
         })
     }
 
-    /// Latches the DECLARED vector index, BEFORE
-    /// [`ensure_schema`](Self::ensure_schema) converges the corpus to it. Same
-    /// declaration again is idempotent.
+    /// Checks the DECLARED vector index against what this store can serve.
+    ///
+    /// The store has one search behaviour, so an exact declaration has nothing
+    /// to set. An approximate one is refused here, before the connection is
+    /// touched, so the refusal changes nothing.
     ///
     /// # Errors
-    /// [`LibsqlError::VectorIndexReconfigured`] for a different declaration.
+    /// [`SqliteError::ApproximateSearchUnavailable`] for an approximate
+    /// declaration.
     pub fn configure_vector_index(
         &self,
         declared: VectorIndexDeclaration,
-    ) -> Result<(), LibsqlError> {
-        let latched = *self.vector_index.get_or_init(|| declared);
-        if latched != declared {
-            return Err(LibsqlError::VectorIndexReconfigured {
-                existing: latched,
-                requested: declared,
-            });
+    ) -> Result<(), SqliteError> {
+        match declared {
+            VectorIndexDeclaration::Exact => Ok(()),
+            VectorIndexDeclaration::Approximate(_) => {
+                Err(SqliteError::ApproximateSearchUnavailable)
+            }
         }
-        Ok(())
-    }
-
-    /// The declared vector index, or `None` when this handle declared none.
-    #[must_use]
-    pub fn vector_index(&self) -> Option<VectorIndexDeclaration> {
-        self.vector_index.get().copied()
     }
 
     /// Latches the DECLARED contention policy and sets the connection's busy
     /// timeout from it. Same policy again is idempotent.
     ///
     /// # Errors
-    /// [`LibsqlError::WriteContentionReconfigured`] for a different policy;
-    /// [`LibsqlError::Backend`] if libsql refuses the busy timeout.
-    pub fn configure_write_contention(&self, policy: WriteContention) -> Result<(), LibsqlError> {
+    /// [`SqliteError::WriteContentionReconfigured`] for a different policy;
+    /// [`SqliteError::Backend`] if SQLite refuses the busy timeout.
+    pub async fn configure_write_contention(
+        &self,
+        policy: WriteContention,
+    ) -> Result<(), SqliteError> {
         let latched = *self.write_contention.get_or_init(|| policy);
         if latched != policy {
-            return Err(LibsqlError::WriteContentionReconfigured {
+            return Err(SqliteError::WriteContentionReconfigured {
                 existing: latched,
                 requested: policy,
             });
         }
-        self.conn.busy_timeout(policy.busy_timeout())?;
-        Ok(())
+        self.conn.declare_lock_wait(&policy).await
     }
 
     /// The declared contention policy, or `None` when undeclared — so a host
@@ -1296,51 +1279,26 @@ impl LibsqlStorage {
         self.write_contention.get().copied()
     }
 
-    /// Acquires this connection's clone-shared write gate.
-    ///
-    /// Outer mutating entry points acquire exactly once and keep the guard
-    /// across their entire statement sequence or transaction. Helpers that
-    /// run inside a caller-owned transaction must never acquire it again.
-    pub(crate) async fn lock_write(&self) -> MutexGuard<'_, ()> {
-        self.write_gate.lock().await
-    }
-
-    /// Acquires the SAME gate for a read.
-    ///
-    /// Transaction state belongs to the one raw connection every clone shares,
-    /// so an ungated statement runs INSIDE another task's open transaction and
-    /// sees its half-written rows. A second connection would isolate reads but
-    /// cannot share a `:memory:` database, and under the rollback journal its
-    /// shared lock would turn in-process reads into lock contention for writers.
-    /// Readers wait out an open write instead; SQLite serializes statements on
-    /// one connection regardless, so the gate costs no read parallelism.
-    ///
-    /// Held for the whole of a bounded read. Never acquire it inside a region
-    /// already holding it: the gate is not reentrant.
-    pub(crate) async fn lock_read(&self) -> MutexGuard<'_, ()> {
-        self.write_gate.lock().await
-    }
-
     /// Activates this adapter's vector capability at a CONFIGURED width `dim`,
     /// BEFORE [`ensure_vector_schema`](Self::ensure_vector_schema) /
-    /// [`ensure_schema`](Self::ensure_schema) renders the `F32_BLOB(dim)` DDL.
+    /// [`ensure_schema`](Self::ensure_schema) renders the width into the DDL.
     /// The caller resolves `dim` from config
     /// (`ModelEntry::require_embedding_dim`) — storage NEVER depends on
     /// `hylla-config`; the width crosses the seam as a plain parameter.
     ///
     /// Once set, the width is FIXED for the store's lifetime. Re-configuring
     /// the SAME width is idempotent `Ok`; re-configuring a DIFFERENT width is a
-    /// LOUD [`LibsqlError::VectorDimReconfigured`] (a silently-honored second
+    /// LOUD [`SqliteError::VectorDimReconfigured`] (a silently-honored second
     /// width would create/query rows at a dimension the already-built index
     /// cannot match — the exact mixed-dimension corruption).
     ///
     /// # Errors
-    /// [`LibsqlError::VectorDimReconfigured`] if already configured at a
+    /// [`SqliteError::VectorDimReconfigured`] if already configured at a
     /// different width.
-    pub fn configure_embedding_dim(&self, dim: NonZeroU32) -> Result<(), LibsqlError> {
+    pub fn configure_embedding_dim(&self, dim: NonZeroU32) -> Result<(), SqliteError> {
         match self.embedding_dim.get() {
             Some(existing) if *existing == dim => Ok(()),
-            Some(existing) => Err(LibsqlError::VectorDimReconfigured {
+            Some(existing) => Err(SqliteError::VectorDimReconfigured {
                 existing: existing.get(),
                 requested: dim.get(),
             }),
@@ -1357,7 +1315,7 @@ impl LibsqlStorage {
                         if *existing == dim {
                             Ok(())
                         } else {
-                            Err(LibsqlError::VectorDimReconfigured {
+                            Err(SqliteError::VectorDimReconfigured {
                                 existing: existing.get(),
                                 requested: dim.get(),
                             })
@@ -1386,33 +1344,33 @@ impl LibsqlStorage {
 /// by a future storage extension), so it honestly reports "nothing tracked
 /// yet" via an empty `Vec` rather than a fabricated finding.
 #[async_trait]
-impl Storage for LibsqlStorage {
+impl Storage for SqliteStorage {
     async fn ensure_schema(&self) -> Result<(), StorageError> {
-        LibsqlStorage::ensure_schema(self)
+        SqliteStorage::ensure_schema(self)
             .await
             .map_err(StorageError::from)
     }
 
     async fn upsert_artifact(&self, r: &ArtifactRef, m: &ArtifactMeta) -> Result<(), StorageError> {
-        LibsqlStorage::upsert_artifact(self, r, m)
+        SqliteStorage::upsert_artifact(self, r, m)
             .await
             .map_err(StorageError::from)
     }
 
     async fn get_artifact(&self, r: &ArtifactRef) -> Result<ArtifactMeta, StorageError> {
-        LibsqlStorage::get_artifact(self, r)
+        SqliteStorage::get_artifact(self, r)
             .await
             .map_err(StorageError::from)
     }
 
     async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), StorageError> {
-        LibsqlStorage::delete_artifact(self, r)
+        SqliteStorage::delete_artifact(self, r)
             .await
             .map_err(StorageError::from)
     }
 
     async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
-        LibsqlStorage::list_artifacts(self)
+        SqliteStorage::list_artifacts(self)
             .await
             .map_err(StorageError::from)
     }
@@ -1421,13 +1379,13 @@ impl Storage for LibsqlStorage {
         &self,
         r: &ArtifactRef,
     ) -> Result<Option<IngestCheckpoint>, StorageError> {
-        LibsqlStorage::ingest_checkpoint(self, r)
+        SqliteStorage::ingest_checkpoint(self, r)
             .await
             .map_err(StorageError::from)
     }
 
     async fn artifact_mutation_epoch(&self, r: &ArtifactRef) -> Result<u64, StorageError> {
-        LibsqlStorage::artifact_mutation_epoch(self, r)
+        SqliteStorage::artifact_mutation_epoch(self, r)
             .await
             .map_err(StorageError::from)
     }
@@ -1436,7 +1394,7 @@ impl Storage for LibsqlStorage {
         &self,
         request: IngestCandidateApply,
     ) -> Result<IngestCandidateOutcome, StorageError> {
-        LibsqlStorage::apply_ingest_candidate(self, request)
+        SqliteStorage::apply_ingest_candidate(self, request)
             .await
             .map_err(StorageError::from)
     }
@@ -1445,7 +1403,7 @@ impl Storage for LibsqlStorage {
         &self,
         request: IngestFinalize,
     ) -> Result<IngestFinalizeOutcome, StorageError> {
-        LibsqlStorage::finalize_ingest_candidate(self, request)
+        SqliteStorage::finalize_ingest_candidate(self, request)
             .await
             .map_err(StorageError::from)
     }
@@ -1455,7 +1413,7 @@ impl Storage for LibsqlStorage {
         r: &ArtifactRef,
         candidate: hylla_model::Snapshot,
     ) -> Result<IngestCheckpoint, StorageError> {
-        LibsqlStorage::abandon_ingest_candidate(self, r, candidate)
+        SqliteStorage::abandon_ingest_candidate(self, r, candidate)
             .await
             .map_err(StorageError::from)
     }
@@ -1465,7 +1423,7 @@ impl Storage for LibsqlStorage {
         r: &ArtifactRef,
         candidate: hylla_model::Snapshot,
     ) -> Result<ArtifactMeta, StorageError> {
-        LibsqlStorage::advance_artifact_latest_version(self, r, candidate)
+        SqliteStorage::advance_artifact_latest_version(self, r, candidate)
             .await
             .map_err(StorageError::from)
     }
@@ -1475,7 +1433,7 @@ impl Storage for LibsqlStorage {
         r: &ArtifactRef,
         mapping: &SnapshotVersion,
     ) -> Result<(), StorageError> {
-        LibsqlStorage::record_snapshot_version(self, r, mapping)
+        SqliteStorage::record_snapshot_version(self, r, mapping)
             .await
             .map_err(StorageError::from)
     }
@@ -1484,19 +1442,19 @@ impl Storage for LibsqlStorage {
         &self,
         r: &ArtifactRef,
     ) -> Result<Vec<SnapshotVersion>, StorageError> {
-        LibsqlStorage::snapshot_versions(self, r)
+        SqliteStorage::snapshot_versions(self, r)
             .await
             .map_err(StorageError::from)
     }
 
     async fn record_external_facts(&self, facts: &[ExternalFact]) -> Result<(), StorageError> {
-        LibsqlStorage::record_external_facts(self, facts)
+        SqliteStorage::record_external_facts(self, facts)
             .await
             .map_err(StorageError::from)
     }
 
     async fn list_external_facts(&self, doi: &str) -> Result<Vec<ExternalFact>, StorageError> {
-        LibsqlStorage::list_external_facts(self, doi)
+        SqliteStorage::list_external_facts(self, doi)
             .await
             .map_err(StorageError::from)
     }
@@ -1507,13 +1465,13 @@ impl Storage for LibsqlStorage {
         scope: &Scope,
         node_id: &NodeId,
     ) -> Result<(), StorageError> {
-        LibsqlStorage::record_doi_binding(self, doi, scope, node_id)
+        SqliteStorage::record_doi_binding(self, doi, scope, node_id)
             .await
             .map_err(StorageError::from)
     }
 
     async fn doi_bindings(&self, doi: &str) -> Result<Vec<DoiBinding>, StorageError> {
-        LibsqlStorage::doi_bindings(self, doi)
+        SqliteStorage::doi_bindings(self, doi)
             .await
             .map_err(StorageError::from)
     }
@@ -1523,7 +1481,7 @@ impl Storage for LibsqlStorage {
         ids: &[NodeId],
         snapshot: hylla_model::Snapshot,
     ) -> Result<(), StorageError> {
-        LibsqlStorage::record_activation(self, ids, snapshot)
+        SqliteStorage::record_activation(self, ids, snapshot)
             .await
             .map_err(StorageError::from)
     }
@@ -1532,19 +1490,19 @@ impl Storage for LibsqlStorage {
         &self,
         ids: &[NodeId],
     ) -> Result<HashMap<NodeId, Activation>, StorageError> {
-        LibsqlStorage::activations(self, ids)
+        SqliteStorage::activations(self, ids)
             .await
             .map_err(StorageError::from)
     }
 
     async fn total_retrievals(&self) -> Result<u64, StorageError> {
-        LibsqlStorage::total_retrievals(self)
+        SqliteStorage::total_retrievals(self)
             .await
             .map_err(StorageError::from)
     }
 
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
-        LibsqlStorage::apply(self, cs)
+        SqliteStorage::apply(self, cs)
             .await
             .map_err(StorageError::from)
     }
@@ -1554,7 +1512,7 @@ impl Storage for LibsqlStorage {
         cs: ChangeSet,
         expect: CasExpectation,
     ) -> Result<ApplyReport, StorageError> {
-        LibsqlStorage::apply_cas(self, cs, expect)
+        SqliteStorage::apply_cas(self, cs, expect)
             .await
             .map_err(StorageError::from)
     }
@@ -1564,13 +1522,13 @@ impl Storage for LibsqlStorage {
         cs: ChangeSet,
         expect: CasExpectation,
     ) -> Result<ApplyReport, StorageError> {
-        LibsqlStorage::apply_cas_forward(self, cs, expect)
+        SqliteStorage::apply_cas_forward(self, cs, expect)
             .await
             .map_err(StorageError::from)
     }
 
     async fn apply_forward(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
-        LibsqlStorage::apply_forward(self, cs)
+        SqliteStorage::apply_forward(self, cs)
             .await
             .map_err(StorageError::from)
     }
@@ -1580,7 +1538,7 @@ impl Storage for LibsqlStorage {
         cs: ChangeSet,
         expected_mutation_epoch: u64,
     ) -> Result<ApplyReport, StorageError> {
-        LibsqlStorage::apply_forward_at_epoch(self, cs, expected_mutation_epoch)
+        SqliteStorage::apply_forward_at_epoch(self, cs, expected_mutation_epoch)
             .await
             .map_err(StorageError::from)
     }
@@ -1591,7 +1549,7 @@ impl Storage for LibsqlStorage {
         expect: CasExpectation,
         summary_embedding: Vec<f32>,
     ) -> Result<ApplyReport, StorageError> {
-        LibsqlStorage::apply_enrichment_submit(self, changes, expect, summary_embedding)
+        SqliteStorage::apply_enrichment_submit(self, changes, expect, summary_embedding)
             .await
             .map_err(StorageError::from)
     }
@@ -1600,7 +1558,7 @@ impl Storage for LibsqlStorage {
         &self,
         write: ConceptRefineWrite,
     ) -> Result<ApplyReport, StorageError> {
-        LibsqlStorage::apply_concept_refine(self, write)
+        SqliteStorage::apply_concept_refine(self, write)
             .await
             .map_err(StorageError::from)
     }
@@ -1609,7 +1567,7 @@ impl Storage for LibsqlStorage {
         &self,
         req: WorkingAdvance,
     ) -> Result<WorkingAdvanceReport, StorageError> {
-        LibsqlStorage::advance_working(self, req)
+        SqliteStorage::advance_working(self, req)
             .await
             .map_err(StorageError::from)
     }
@@ -1618,7 +1576,7 @@ impl Storage for LibsqlStorage {
         &self,
         ops: Vec<WorkingSetOp>,
     ) -> Result<Vec<WorkingAdvanceReport>, StorageError> {
-        LibsqlStorage::advance_working_set(self, ops)
+        SqliteStorage::advance_working_set(self, ops)
             .await
             .map_err(StorageError::from)
     }
@@ -1629,13 +1587,13 @@ impl Storage for LibsqlStorage {
         id: &NodeId,
         band: i64,
     ) -> Result<Option<i64>, StorageError> {
-        LibsqlStorage::max_working_seq_in_band(self, scope, id, band)
+        SqliteStorage::max_working_seq_in_band(self, scope, id, band)
             .await
             .map_err(StorageError::from)
     }
 
     async fn promote_working(&self, req: PromoteWorking) -> Result<PromoteReport, StorageError> {
-        LibsqlStorage::promote_working(self, req)
+        SqliteStorage::promote_working(self, req)
             .await
             .map_err(StorageError::from)
     }
@@ -1645,13 +1603,13 @@ impl Storage for LibsqlStorage {
         r: &ArtifactRef,
         head_band: i64,
     ) -> Result<ReconcileReport, StorageError> {
-        LibsqlStorage::reconcile_working_band(self, r, head_band)
+        SqliteStorage::reconcile_working_band(self, r, head_band)
             .await
             .map_err(StorageError::from)
     }
 
     async fn abandon_working_band(&self, r: &ArtifactRef) -> Result<AbandonReport, StorageError> {
-        LibsqlStorage::abandon_working_band(self, r)
+        SqliteStorage::abandon_working_band(self, r)
             .await
             .map_err(StorageError::from)
     }
@@ -1660,20 +1618,20 @@ impl Storage for LibsqlStorage {
         &self,
         r: &ArtifactRef,
     ) -> Result<Option<WorkingBandState>, StorageError> {
-        LibsqlStorage::working_band_state(self, r)
+        SqliteStorage::working_band_state(self, r)
             .await
             .map_err(StorageError::from)
     }
 
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
-        LibsqlStorage::get_node(self, scope, id)
+        SqliteStorage::get_node(self, scope, id)
             .await
             .map_err(StorageError::from)
     }
 
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         Box::pin(futures::StreamExt::map(
-            LibsqlStorage::nodes(self, q),
+            SqliteStorage::nodes(self, q),
             |r| r.map_err(StorageError::from),
         ))
     }
@@ -1682,7 +1640,7 @@ impl Storage for LibsqlStorage {
     // the id column itself, so a membership drain never hydrates the payload.
     fn node_ids(&self, q: NodeQuery) -> BoxStream<'_, Result<NodeId, StorageError>> {
         Box::pin(futures::StreamExt::map(
-            LibsqlStorage::node_ids(self, q),
+            SqliteStorage::node_ids(self, q),
             |r| r.map_err(StorageError::from),
         ))
     }
@@ -1693,14 +1651,14 @@ impl Storage for LibsqlStorage {
         limit: NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<Node>, StorageError> {
-        LibsqlStorage::nodes_page(self, q, limit, after)
+        SqliteStorage::nodes_page(self, q, limit, after)
             .await
             .map_err(StorageError::from)
     }
 
     fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
         Box::pin(futures::StreamExt::map(
-            LibsqlStorage::edges(self, q),
+            SqliteStorage::edges(self, q),
             |r| r.map_err(StorageError::from),
         ))
     }
@@ -1711,7 +1669,7 @@ impl Storage for LibsqlStorage {
         limit: NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<Edge>, StorageError> {
-        LibsqlStorage::edges_page(self, q, limit, after)
+        SqliteStorage::edges_page(self, q, limit, after)
             .await
             .map_err(StorageError::from)
     }
@@ -1721,19 +1679,19 @@ impl Storage for LibsqlStorage {
     }
 
     async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {
-        LibsqlStorage::graph_head(self, scope)
+        SqliteStorage::graph_head(self, scope)
             .await
             .map_err(StorageError::from)
     }
 
     async fn high_water(&self, scope: &Scope) -> Result<Snapshot, StorageError> {
-        LibsqlStorage::high_water(self, scope)
+        SqliteStorage::high_water(self, scope)
             .await
             .map_err(StorageError::from)
     }
 
     async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
-        LibsqlStorage::search(self, q)
+        SqliteStorage::search(self, q)
             .await
             .map_err(StorageError::from)
     }
@@ -1756,8 +1714,8 @@ impl Storage for LibsqlStorage {
 ///
 /// Corpus scope has no artifact identity, so its `artifact_id`/`branch`
 /// columns are the empty string rather than `NULL` — this keeps the
-/// composite `PRIMARY KEY`/index columns non-nullable, which SQLite (and
-/// therefore libsql) needs for `PRIMARY KEY` uniqueness to behave as
+/// composite `PRIMARY KEY`/index columns non-nullable, which SQLite
+/// needs for `PRIMARY KEY` uniqueness to behave as
 /// expected (a `NULL` column never compares equal to itself under SQL
 /// semantics, which would silently break identity-triple collapsing for
 /// concept nodes).
@@ -1769,12 +1727,33 @@ pub(crate) fn scope_columns(scope: &Scope) -> (&'static str, &str, &str) {
 }
 
 #[cfg(test)]
+impl SqliteStorage {
+    /// Opens a handle that waits out a rival handle's write lock.
+    ///
+    /// Two stores on one file contend through SQLite's file lock, and a store
+    /// with no declared policy refuses a held lock at once. A test racing two
+    /// handles over one ROW declares a wait, or it races over the lock
+    /// instead and never reaches the row.
+    pub(crate) async fn open_local_waiting(path: impl AsRef<Path>) -> Self {
+        let storage = Self::open_local(path).await.expect("open handle");
+        storage
+            .configure_write_contention(
+                WriteContention::from_millis(5_000, 8, 5, 200).expect("valid policy"),
+            )
+            .await
+            .expect("declare write contention");
+        storage
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
     use std::time::Duration;
 
     use hylla_model::Snapshot;
-    use libsql::TransactionBehavior;
     use pretty_assertions::assert_eq;
+    use rusqlite::TransactionBehavior;
     use tokio::sync::oneshot;
     use tokio::time::timeout;
 
@@ -1782,7 +1761,7 @@ mod tests {
 
     #[tokio::test]
     async fn open_in_memory_succeeds_and_is_usable() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         // A fresh in-memory connection can run an arbitrary statement —
         // proves the connection is live, not just constructed.
         storage
@@ -1792,34 +1771,36 @@ mod tests {
             .expect("probe table");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn clone_write_waits_for_another_tasks_open_transaction_then_completes() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
 
         let first = storage.clone();
         let second = storage.clone();
         let (opened_tx, opened_rx) = oneshot::channel();
-        let (release_tx, release_rx) = oneshot::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
 
         let first_task = tokio::spawn(async move {
-            let _write_guard = first.lock_write().await;
-            let tx = first
+            first
                 .conn
-                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .with_conn(move |conn| {
+                    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                    tx.execute(
+                        "INSERT INTO artifacts
+                            (artifact_id, branch, display_name, latest_version)
+                         VALUES ('first', 'main', 'first', 1)",
+                        (),
+                    )?;
+                    opened_tx.send(()).expect("announce open transaction");
+                    release_rx
+                        .recv_timeout(Duration::from_secs(60))
+                        .expect("release first transaction");
+                    tx.commit()?;
+                    Ok(())
+                })
                 .await
                 .expect("first transaction");
-            tx.execute(
-                "INSERT INTO artifacts
-                    (artifact_id, branch, display_name, latest_version)
-                 VALUES ('first', 'main', 'first', 1)",
-                (),
-            )
-            .await
-            .expect("first write");
-            opened_tx.send(()).expect("announce open transaction");
-            release_rx.await.expect("release first transaction");
-            tx.commit().await.expect("commit first transaction");
         });
         timeout(Duration::from_secs(5), opened_rx)
             .await
@@ -1866,15 +1847,34 @@ mod tests {
         assert_eq!(artifacts.len(), 2);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn independently_opened_stores_do_not_share_a_write_gate() {
-        let first = LibsqlStorage::open_in_memory().await.expect("first");
-        let second = LibsqlStorage::open_in_memory().await.expect("second");
-        let _first_guard = first.lock_write().await;
+        let first = SqliteStorage::open_in_memory().await.expect("first");
+        let second = SqliteStorage::open_in_memory().await.expect("second");
+        second.ensure_schema().await.expect("schema");
+        let (held_tx, held_rx) = oneshot::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let holder = tokio::spawn(async move {
+            first
+                .conn
+                .with_conn(move |_| {
+                    held_tx.send(()).expect("announce the held connection");
+                    release_rx
+                        .recv_timeout(Duration::from_secs(60))
+                        .expect("release the held connection");
+                    Ok(())
+                })
+                .await
+        });
+        held_rx.await.expect("first store's connection is held");
 
-        let _second_guard = timeout(Duration::from_millis(100), second.lock_write())
+        timeout(Duration::from_secs(5), second.list_artifacts())
             .await
-            .expect("independent store has an independent gate");
+            .expect("independent store has an independent gate")
+            .expect("list artifacts");
+
+        release_tx.send(()).expect("release first store");
+        holder.await.expect("holder task").expect("held operation");
     }
 
     #[test]
@@ -1887,7 +1887,7 @@ mod tests {
         assert_eq!(branch, "main");
     }
 
-    /// `LibsqlError`'s `Display` is the SECOND renderer of the abandon remedy,
+    /// `SqliteError`'s `Display` is the SECOND renderer of the abandon remedy,
     /// and the operator pastes what it prints. Two hand-kept copies of one
     /// operator instruction is how an unrunnable spelling once survived a fix,
     /// so the assertion is byte identity with the PORT's function: whatever the
@@ -1913,7 +1913,7 @@ mod tests {
                 branch: "ma\u{7f}in".into(),
             },
         ] {
-            let rendered = LibsqlError::IngestPayloadVersionUnsupported {
+            let rendered = SqliteError::IngestPayloadVersionUnsupported {
                 artifact: artifact.clone(),
                 candidate: 3_000_000,
                 found: 9,

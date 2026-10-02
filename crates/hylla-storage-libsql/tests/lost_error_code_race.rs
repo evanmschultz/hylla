@@ -1,13 +1,12 @@
-//! A lost create race stays typed drift while other statements run on the
-//! loser's own connection.
+//! A lost create race stays typed drift while readers hammer the loser's own
+//! store and its rival's.
 //!
-//! A read mid-iteration on the writer's connection holds SHARED, so SQLite
-//! refuses that connection's `BEGIN IMMEDIATE` with an immediate BUSY rather
-//! than risk a deadlock through the busy handler. libsql then builds the error
-//! from `sqlite3_extended_errcode` on the shared connection, read AFTER the
-//! step returns, and SQLite documents that a statement another thread runs in
-//! between overwrites that code: the reader's own step reports it as
-//! `SqliteFailure(100 | 101 | 0, ..)`, codes no failed step can return.
+//! A racer's failure must name what happened to it: a rival's lock, or the
+//! winner's committed row. A reader sharing the loser's connection is the
+//! pressure that could blur the two, because a failed step's code lives on the
+//! connection and another statement run before it is read would replace it
+//! with a code no failed step can return. Each store runs one operation at a
+//! time on its connection, so no read can land between a step and its code.
 //! Readers hammer both handles through every round; the rounds multiply the
 //! odds of catching a regression, since each round hits the window only
 //! sometimes.
@@ -23,7 +22,7 @@ use hylla_model::{
 };
 use hylla_storage::traits::InitializeContentExpected;
 use hylla_storage::{CasExpectation, CasIntent};
-use hylla_storage_libsql::{LibsqlError, LibsqlStorage, WriteContention};
+use hylla_storage_sqlite::{SqliteError, SqliteStorage, WriteContention};
 use tokio::sync::Barrier;
 
 const ROUNDS: usize = 40;
@@ -78,10 +77,11 @@ fn declared_contention() -> WriteContention {
     .expect("valid declared contention policy")
 }
 
-async fn racing_handle(path: &std::path::Path) -> LibsqlStorage {
-    let storage = LibsqlStorage::open_local(path).await.expect("open_local");
+async fn racing_handle(path: &std::path::Path) -> SqliteStorage {
+    let storage = SqliteStorage::open_local(path).await.expect("open_local");
     storage
         .configure_write_contention(declared_contention())
+        .await
         .expect("configure contention");
     storage
 }
@@ -117,9 +117,9 @@ async fn a_lost_race_is_typed_drift_even_when_a_same_connection_read_overwrites_
                 let probe = probe.clone();
                 readers.push(tokio::spawn(async move {
                     while !stop.load(Ordering::Relaxed) {
-                        // Row-returning reads keep a SHARED lock open across
-                        // steps, which is what denies a same-connection writer
-                        // its busy wait; their answers are irrelevant here.
+                        // Row-returning reads hold SHARED across their steps,
+                        // which is what a rival handle's writer contends
+                        // with; their answers are irrelevant here.
                         let _ = storage.get_node(&Scope::Corpus, &probe).await;
                         let _ = storage.graph_head(None).await;
                         tokio::task::yield_now().await;
@@ -151,7 +151,7 @@ async fn a_lost_race_is_typed_drift_even_when_a_same_connection_read_overwrites_
         for racer in racers {
             match racer.await.expect("racer task") {
                 Ok(_) => winners += 1,
-                Err(LibsqlError::CasDrift { .. }) => {}
+                Err(SqliteError::CasDrift { .. }) => {}
                 Err(other) => unexpected.push(format!("round {round}: {other:?}")),
             }
         }

@@ -1,6 +1,6 @@
-//! Fast (no-Docker, in-process libsql) integration tier for the E6 concept
+//! Fast (no-Docker, in-process SQLite) integration tier for the E6 concept
 //! EXTRACT-phase gate + marker (`extract_ready` / `mark_extract_done`), over a
-//! REAL `LibsqlStorage` (SPEC §4.11.1 phase 1; no behavioral mocks).
+//! REAL `SqliteStorage` (SPEC §4.11.1 phase 1; no behavioral mocks).
 //!
 //! Locks: the summary-frontier gate (positive/negative), marker idempotence +
 //! ready flip, the corpus marker never polluting the artifact enrichment
@@ -16,8 +16,10 @@ use hylla_model::{
     NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
 };
 use hylla_model::{UnitClass, UnitRules};
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use pretty_assertions::assert_eq;
+
+mod engine_guard;
 
 /// A declaration for these fixtures: every node routes to `fixture`, whose
 /// one kind is a unit.
@@ -27,8 +29,8 @@ fn policy() -> DeclaredEligibilityPolicy {
     DeclaredEligibilityPolicy::new([rules], |_| Some("fixture")).expect("one language")
 }
 
-async fn store() -> LibsqlStorage {
-    let s = LibsqlStorage::open_in_memory().await.expect("open");
+async fn store() -> SqliteStorage {
+    let s = SqliteStorage::open_in_memory().await.expect("open");
     s.ensure_schema().await.expect("ensure_schema");
     s
 }
@@ -87,7 +89,7 @@ fn contains_edge(artifact: &ArtifactRef, from: &str, to: &str) -> Edge {
     }
 }
 
-async fn seed(store: &LibsqlStorage, artifact: &ArtifactRef, nodes: Vec<Node>, edges: Vec<Edge>) {
+async fn seed(store: &SqliteStorage, artifact: &ArtifactRef, nodes: Vec<Node>, edges: Vec<Edge>) {
     store
         .apply(ChangeSet {
             scope: Scope::Artifact(artifact.clone()),
@@ -283,7 +285,7 @@ async fn reopen_reemits_only_unmarked_artifacts() {
     let unmarked = artifact("github.com/me/two");
 
     {
-        let store = LibsqlStorage::open_local(&db_path).await.expect("open");
+        let store = SqliteStorage::open_local(&db_path).await.expect("open");
         store.ensure_schema().await.expect("schema");
         seed(
             &store,
@@ -302,7 +304,7 @@ async fn reopen_reemits_only_unmarked_artifacts() {
         mark_extract_done(&store, &marked).await.expect("mark one");
     } // drop closes the handle
 
-    let store = LibsqlStorage::open_local(&db_path).await.expect("reopen");
+    let store = SqliteStorage::open_local(&db_path).await.expect("reopen");
     assert!(
         !extract_ready(&store, &policy(), &marked, pin())
             .await

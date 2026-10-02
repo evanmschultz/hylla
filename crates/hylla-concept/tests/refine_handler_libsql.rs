@@ -1,5 +1,5 @@
 //! The production refine path — read the live registry, compile, lower,
-//! commit — over a REAL libsql store whose rows were written by the production
+//! commit — over a REAL SQLite store whose rows were written by the production
 //! submit path. Rows are read back; a returned `Ok` is never the evidence.
 
 use std::collections::BTreeSet;
@@ -13,12 +13,14 @@ use hylla_model::{
     ArtifactRef, ChangeSet, EdgeQuery, Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope,
     Snapshot, SnapshotWindow,
 };
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use pretty_assertions::assert_eq;
 use smol_str::SmolStr;
 
-async fn store() -> LibsqlStorage {
-    let s = LibsqlStorage::open_in_memory().await.expect("open");
+mod engine_guard;
+
+async fn store() -> SqliteStorage {
+    let s = SqliteStorage::open_in_memory().await.expect("open");
     s.ensure_schema().await.expect("schema");
     s
 }
@@ -31,7 +33,7 @@ fn band(n: i64) -> Snapshot {
     Snapshot::committed(n).unwrap()
 }
 
-async fn seed_member(store: &LibsqlStorage, artifact: &ArtifactRef, segment: &str) -> NodeId {
+async fn seed_member(store: &SqliteStorage, artifact: &ArtifactRef, segment: &str) -> NodeId {
     let id = NodeIdBuilder::new(artifact).segment(segment).build();
     store
         .apply(ChangeSet {
@@ -62,7 +64,7 @@ async fn seed_member(store: &LibsqlStorage, artifact: &ArtifactRef, segment: &st
 }
 
 async fn sense(
-    store: &LibsqlStorage,
+    store: &SqliteStorage,
     artifact: &ArtifactRef,
     name: &str,
     members: Vec<NodeId>,
@@ -92,7 +94,7 @@ async fn sense(
 }
 
 /// Artifacts holding an open `expresses` edge to `sense`.
-async fn open_members(store: &LibsqlStorage, sense: &ConceptSenseId) -> BTreeSet<String> {
+async fn open_members(store: &SqliteStorage, sense: &ConceptSenseId) -> BTreeSet<String> {
     let edges: Vec<hylla_model::Edge> = store
         .edges(EdgeQuery {
             kinds: vec![SmolStr::from("expresses")],
@@ -109,7 +111,7 @@ async fn open_members(store: &LibsqlStorage, sense: &ConceptSenseId) -> BTreeSet
         .collect()
 }
 
-async fn open_kind(store: &LibsqlStorage, sense: &ConceptSenseId) -> Option<String> {
+async fn open_kind(store: &SqliteStorage, sense: &ConceptSenseId) -> Option<String> {
     let nodes: Vec<Node> = store
         .nodes(NodeQuery {
             scope: Some(Scope::Corpus),

@@ -177,13 +177,8 @@ async fn ingest_declaring(
     .map(|_| ())
 }
 
-async fn corpus(world: &World) -> libsql::Connection {
-    libsql::Builder::new_local(world.state.path().join("corpus.sqlite3"))
-        .build()
-        .await
-        .expect("open corpus")
-        .connect()
-        .expect("connect corpus")
+fn corpus(world: &World) -> rusqlite::Connection {
+    rusqlite::Connection::open(world.state.path().join("corpus.sqlite3")).expect("open corpus")
 }
 
 struct Row {
@@ -199,79 +194,66 @@ struct Row {
 }
 
 /// Every open node of `artifact`, keyed by id.
-async fn open_nodes(conn: &libsql::Connection, artifact: &str) -> BTreeMap<String, Row> {
-    let mut rows = conn
-        .query(
-            "SELECT node_id, kind, file_path, \
-               json_extract(locator_json, '$.start_byte'), json_extract(locator_json, '$.end_byte'), \
-               json_extract(locator_json, '$.start_line'), json_extract(locator_json, '$.start_col'), \
-               json_extract(locator_json, '$.end_line'), json_extract(locator_json, '$.end_col'), \
-               content \
-             FROM nodes WHERE artifact_id = ?1 AND version_end IS NULL",
-            [artifact],
-        )
-        .await
-        .expect("open nodes");
-    let mut out = BTreeMap::new();
-    while let Some(row) = rows.next().await.expect("row") {
-        out.insert(
-            row.get::<String>(0).expect("id"),
+fn open_nodes(conn: &rusqlite::Connection, artifact: &str) -> BTreeMap<String, Row> {
+    conn.prepare(
+        "SELECT node_id, kind, file_path, \
+           json_extract(locator_json, '$.start_byte'), json_extract(locator_json, '$.end_byte'), \
+           json_extract(locator_json, '$.start_line'), json_extract(locator_json, '$.start_col'), \
+           json_extract(locator_json, '$.end_line'), json_extract(locator_json, '$.end_col'), \
+           content \
+         FROM nodes WHERE artifact_id = ?1 AND version_end IS NULL",
+    )
+    .expect("prepare open nodes")
+    .query_map([artifact], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
             Row {
-                kind: row.get(1).expect("kind"),
-                file_path: row.get(2).expect("file_path"),
-                start: row.get(3).expect("start"),
-                end: row.get(4).expect("end"),
-                start_line: row.get(5).expect("start_line"),
-                start_col: row.get(6).expect("start_col"),
-                end_line: row.get(7).expect("end_line"),
-                end_col: row.get(8).expect("end_col"),
-                content: row.get(9).expect("content"),
+                kind: row.get(1)?,
+                file_path: row.get(2)?,
+                start: row.get(3)?,
+                end: row.get(4)?,
+                start_line: row.get(5)?,
+                start_col: row.get(6)?,
+                end_line: row.get(7)?,
+                end_col: row.get(8)?,
+                content: row.get(9)?,
             },
-        );
-    }
-    out
+        ))
+    })
+    .expect("open nodes")
+    .collect::<Result<_, _>>()
+    .expect("row")
 }
 
-/// Ids holding an open content vector, read by `node_id` (never `count(*)`).
-async fn embedded(conn: &libsql::Connection, artifact: &str) -> BTreeSet<String> {
-    let mut rows = conn
-        .query(
-            "SELECT node_id FROM node_embeddings \
-             WHERE artifact_id = ?1 AND version_end IS NULL AND facet = 'content'",
-            [artifact],
-        )
-        .await
-        .expect("embeddings");
-    let mut out = BTreeSet::new();
-    while let Some(row) = rows.next().await.expect("row") {
-        out.insert(row.get::<String>(0).expect("id"));
-    }
-    out
+/// Ids holding an open content vector.
+fn embedded(conn: &rusqlite::Connection, artifact: &str) -> BTreeSet<String> {
+    conn.prepare(
+        "SELECT node_id FROM node_embeddings \
+         WHERE artifact_id = ?1 AND version_end IS NULL AND facet = 'content'",
+    )
+    .expect("prepare embeddings")
+    .query_map([artifact], |row| row.get(0))
+    .expect("embeddings")
+    .collect::<Result<_, _>>()
+    .expect("row")
 }
 
 /// Every open edge as `(from, to, family, relation)`.
-async fn open_edges(
-    conn: &libsql::Connection,
+fn open_edges(
+    conn: &rusqlite::Connection,
     artifact: &str,
 ) -> Vec<(String, String, String, String)> {
-    let mut rows = conn
-        .query(
-            "SELECT from_id, to_id, edge_family, relation_kind FROM edges \
-             WHERE artifact_id = ?1 AND version_end IS NULL",
-            [artifact],
-        )
-        .await
-        .expect("edges");
-    let mut out = Vec::new();
-    while let Some(row) = rows.next().await.expect("row") {
-        out.push((
-            row.get(0).expect("from"),
-            row.get(1).expect("to"),
-            row.get(2).expect("family"),
-            row.get(3).expect("relation"),
-        ));
-    }
-    out
+    conn.prepare(
+        "SELECT from_id, to_id, edge_family, relation_kind FROM edges \
+         WHERE artifact_id = ?1 AND version_end IS NULL",
+    )
+    .expect("prepare edges")
+    .query_map([artifact], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+    })
+    .expect("edges")
+    .collect::<Result<_, _>>()
+    .expect("row")
 }
 
 /// The `_N` pieces `original` split into, in ordinal order; asserts the
@@ -326,14 +308,14 @@ async fn oversized_function_and_paragraph_publish_embedded_pieces_with_live_edge
         .await
         .expect("fallback `split` with a declared size must publish, never abort");
 
-    let conn = corpus(&world).await;
-    let nodes = open_nodes(&conn, artifact).await;
+    let conn = corpus(&world);
+    let nodes = open_nodes(&conn, artifact);
     let wide = pieces_of(&nodes, &format!("{artifact}@main/lib.rs/wide"));
     let notes = pieces_of(&nodes, &format!("{artifact}@main/NOTES.md/notes"));
     assert!(wide.len() > 1, "the long function must land as `_N` pieces");
     assert!(notes.len() > 1, "the long section must land as `_N` pieces");
 
-    let vectors = embedded(&conn, artifact).await;
+    let vectors = embedded(&conn, artifact);
     for piece in wide.iter().chain(&notes) {
         assert!(
             vectors.contains(piece),
@@ -346,7 +328,7 @@ async fn oversized_function_and_paragraph_publish_embedded_pieces_with_live_edge
     assert_pieces_tile(&world.repo, &nodes, &wide, Some(wide_text(&source)));
     assert_pieces_tile(&world.repo, &nodes, &notes, Some(&markdown_source()));
 
-    let edges = open_edges(&conn, artifact).await;
+    let edges = open_edges(&conn, artifact);
     for (from, to, family, relation) in &edges {
         assert!(
             nodes.contains_key(from) && nodes.contains_key(to),
@@ -403,7 +385,7 @@ async fn chunk_ids_stable_under_sibling_insert() {
     let unit = format!("{artifact}@main/lib.rs/wide");
     ingest(&world, artifact).await.expect("first ingest");
 
-    let before_nodes = open_nodes(&corpus(&world).await, artifact).await;
+    let before_nodes = open_nodes(&corpus(&world), artifact);
     let before = pieces_of(&before_nodes, &unit);
     assert!(
         !before.is_empty(),
@@ -422,7 +404,7 @@ async fn chunk_ids_stable_under_sibling_insert() {
     .expect("insert a sibling above the split unit");
     ingest(&world, artifact).await.expect("re-ingest");
 
-    let after_nodes = open_nodes(&corpus(&world).await, artifact).await;
+    let after_nodes = open_nodes(&corpus(&world), artifact);
     let after = pieces_of(&after_nodes, &unit);
     assert_eq!(
         before, after,
@@ -452,8 +434,8 @@ async fn a_per_ingest_size_decides_the_pieces_and_the_global_declaration_does_no
         .await
         .expect("a per-ingest size must publish");
 
-    let conn = corpus(&world).await;
-    let nodes = open_nodes(&conn, artifact).await;
+    let conn = corpus(&world);
+    let nodes = open_nodes(&conn, artifact);
     let wide = pieces_of(&nodes, &format!("{artifact}@main/lib.rs/wide"));
     let notes = pieces_of(&nodes, &format!("{artifact}@main/NOTES.md/notes"));
 
@@ -464,7 +446,7 @@ async fn a_per_ingest_size_decides_the_pieces_and_the_global_declaration_does_no
          {widest} bytes"
     );
 
-    let vectors = embedded(&conn, artifact).await;
+    let vectors = embedded(&conn, artifact);
     for piece in wide.iter().chain(&notes) {
         assert!(vectors.contains(piece), "piece {piece} carries no vector");
     }
@@ -488,9 +470,9 @@ async fn a_per_ingest_size_above_the_model_cap_fails_loud_before_any_write() {
         chain.contains("500") && chain.contains("200"),
         "the refusal names both numbers: {chain}"
     );
-    let conn = corpus(&world).await;
+    let conn = corpus(&world);
     assert!(
-        open_nodes(&conn, artifact).await.is_empty(),
+        open_nodes(&conn, artifact).is_empty(),
         "a refused per-ingest size wrote graph rows"
     );
 }
@@ -531,9 +513,9 @@ async fn a_per_ingest_size_is_refused_under_the_reject_fallback() {
         chain.contains("--split-max-chars") && chain.contains("fallback_policy"),
         "the refusal names the flag and the policy that refuses it: {chain}"
     );
-    let conn = corpus(&world).await;
+    let conn = corpus(&world);
     assert!(
-        open_nodes(&conn, artifact).await.is_empty(),
+        open_nodes(&conn, artifact).is_empty(),
         "a refused per-ingest size wrote graph rows"
     );
 }
@@ -550,9 +532,9 @@ async fn a_split_size_the_model_cannot_take_fails_loud_before_any_write() {
         chain.contains("ingest.split.max_chars") && chain.contains("150") && chain.contains("100"),
         "the refusal names the key and both numbers: {chain}"
     );
-    let conn = corpus(&world).await;
+    let conn = corpus(&world);
     assert!(
-        open_nodes(&conn, artifact).await.is_empty(),
+        open_nodes(&conn, artifact).is_empty(),
         "a refused size wrote graph rows"
     );
 }
@@ -610,38 +592,37 @@ fn nested_world() -> World {
     })
 }
 
+/// One open edge with its `contains` span: `(from, to, relation, ordinal,
+/// span start, span end)`.
+type Span = (
+    String,
+    String,
+    String,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+);
+
 /// Every open edge with its `contains` span.
-async fn open_spans(
-    conn: &libsql::Connection,
-    artifact: &str,
-) -> Vec<(
-    String,
-    String,
-    String,
-    Option<i64>,
-    Option<i64>,
-    Option<i64>,
-)> {
-    let mut rows = conn
-        .query(
-            "SELECT from_id, to_id, relation_kind, span_ordinal, span_start, span_end FROM edges \
-             WHERE artifact_id = ?1 AND version_end IS NULL",
-            [artifact],
-        )
-        .await
-        .expect("edges");
-    let mut out = Vec::new();
-    while let Some(row) = rows.next().await.expect("row") {
-        out.push((
-            row.get(0).expect("from"),
-            row.get(1).expect("to"),
-            row.get(2).expect("relation"),
-            row.get(3).expect("ordinal"),
-            row.get(4).expect("span start"),
-            row.get(5).expect("span end"),
-        ));
-    }
-    out
+fn open_spans(conn: &rusqlite::Connection, artifact: &str) -> Vec<Span> {
+    conn.prepare(
+        "SELECT from_id, to_id, relation_kind, span_ordinal, span_start, span_end FROM edges \
+         WHERE artifact_id = ?1 AND version_end IS NULL",
+    )
+    .expect("prepare edges")
+    .query_map([artifact], |row| {
+        Ok((
+            row.get(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get(3)?,
+            row.get(4)?,
+            row.get(5)?,
+        ))
+    })
+    .expect("edges")
+    .collect::<Result<_, _>>()
+    .expect("row")
 }
 
 /// The piece of `pieces` whose bytes hold `byte`.
@@ -685,9 +666,9 @@ async fn a_split_unit_calling_itself_lands_a_calls_edge_on_its_own_head() {
     let artifact = "github.com/hylla-io/split-recursion";
     ingest(&world, artifact).await.expect("ingest");
 
-    let conn = corpus(&world).await;
-    let nodes = open_nodes(&conn, artifact).await;
-    let edges = open_edges(&conn, artifact).await;
+    let conn = corpus(&world);
+    let nodes = open_nodes(&conn, artifact);
+    let edges = open_edges(&conn, artifact);
     let wide = pieces_of(&nodes, &format!("{artifact}@main/lib.rs/wide"));
     let inner = pieces_of(&nodes, &format!("{artifact}@main/lib.rs/wide/inner"));
     assert!(wide.len() > 1 && inner.len() > 1, "both units must split");
@@ -757,9 +738,9 @@ async fn every_contains_span_opens_inside_the_parent_it_hangs_from() {
     let artifact = "github.com/hylla-io/split-spans";
     ingest(&world, artifact).await.expect("ingest");
 
-    let conn = corpus(&world).await;
-    let nodes = open_nodes(&conn, artifact).await;
-    let spans = open_spans(&conn, artifact).await;
+    let conn = corpus(&world);
+    let nodes = open_nodes(&conn, artifact);
+    let spans = open_spans(&conn, artifact);
     let wide = pieces_of(&nodes, &format!("{artifact}@main/lib.rs/wide"));
     let inner = pieces_of(&nodes, &format!("{artifact}@main/lib.rs/wide/inner"));
     assert!(
@@ -812,8 +793,8 @@ async fn each_piece_opens_and_closes_where_its_own_bytes_do() {
     let artifact = "github.com/hylla-io/split-locators";
     ingest(&world, artifact).await.expect("ingest");
 
-    let conn = corpus(&world).await;
-    let nodes = open_nodes(&conn, artifact).await;
+    let conn = corpus(&world);
+    let nodes = open_nodes(&conn, artifact);
     let source = std::fs::read_to_string(world.repo.join("lib.rs")).expect("fixture bytes");
     let wide = pieces_of(&nodes, &format!("{artifact}@main/lib.rs/wide"));
     assert!(wide.len() > 1, "the unit must split");

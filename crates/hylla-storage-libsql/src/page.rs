@@ -45,8 +45,8 @@ pub(crate) fn build_page<T>(
 
 #[cfg(test)]
 mod tests {
-    use libsql::Value;
     use pretty_assertions::assert_eq;
+    use rusqlite::types::Value;
 
     use super::*;
     use crate::cursor::ResumeKind;

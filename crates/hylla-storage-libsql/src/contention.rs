@@ -6,14 +6,14 @@
 //! own declaration (`hylla_config`'s `storage.write.*` keys) and hands it in;
 //! this crate never depends on `hylla-config`. An unconfigured store neither
 //! waits nor retries, and reports a rival's lock as
-//! [`LibsqlError::WriteContentionUndeclared`], naming the absent declaration
+//! [`SqliteError::WriteContentionUndeclared`], naming the absent declaration
 //! rather than inventing a bound.
 
 use std::future::Future;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use crate::LibsqlError;
+use crate::SqliteError;
 
 /// A validated contention declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +33,7 @@ impl WriteContention {
     /// `max_backoff`.
     ///
     /// # Errors
-    /// [`LibsqlError::InvalidWriteContention`] when `base_backoff` exceeds
+    /// [`SqliteError::InvalidWriteContention`] when `base_backoff` exceeds
     /// `max_backoff` (no sleep could honour both), or when `busy_timeout` does
     /// not fit SQLite's `int` millisecond parameter, which would otherwise be
     /// silently truncated.
@@ -42,16 +42,16 @@ impl WriteContention {
         max_attempts: NonZeroU32,
         base_backoff: Duration,
         max_backoff: Duration,
-    ) -> Result<Self, LibsqlError> {
+    ) -> Result<Self, SqliteError> {
         if base_backoff > max_backoff {
-            return Err(LibsqlError::InvalidWriteContention {
+            return Err(SqliteError::InvalidWriteContention {
                 detail: format!(
                     "base_backoff {base_backoff:?} exceeds max_backoff {max_backoff:?}"
                 ),
             });
         }
         if i32::try_from(busy_timeout.as_millis()).is_err() {
-            return Err(LibsqlError::InvalidWriteContention {
+            return Err(SqliteError::InvalidWriteContention {
                 detail: format!(
                     "busy_timeout {busy_timeout:?} exceeds SQLite's i32 millisecond range"
                 ),
@@ -70,15 +70,15 @@ impl WriteContention {
     ///
     /// # Errors
     /// Everything [`new`](Self::new) refuses, plus
-    /// [`LibsqlError::InvalidWriteContention`] for zero attempts.
+    /// [`SqliteError::InvalidWriteContention`] for zero attempts.
     pub fn from_millis(
         busy_timeout_ms: u32,
         max_attempts: u32,
         base_backoff_ms: u64,
         max_backoff_ms: u64,
-    ) -> Result<Self, LibsqlError> {
+    ) -> Result<Self, SqliteError> {
         let max_attempts =
-            NonZeroU32::new(max_attempts).ok_or_else(|| LibsqlError::InvalidWriteContention {
+            NonZeroU32::new(max_attempts).ok_or_else(|| SqliteError::InvalidWriteContention {
                 detail: "max_attempts must be at least 1".to_string(),
             })?;
         Self::new(
@@ -130,13 +130,8 @@ enum Failure {
     /// A non-error code (`SQLITE_OK`, `SQLITE_ROW`, `SQLITE_DONE`) standing in
     /// for a failed step's real one.
     ///
-    /// libsql builds a failed step's error from `sqlite3_extended_errcode` on
-    /// the connection, read after the step returns, and exposes no way to read
-    /// the step's own return instead. Every statement run between the two on
-    /// another thread sharing this connection overwrites that code, and the
-    /// usual one is the very reader whose open SHARED lock made SQLite refuse
-    /// the writer's lock at once. The real failure is unknown, so a fresh
-    /// attempt is the only way to learn it.
+    /// A failure reported with such a code names no failure at all: the real
+    /// one is unknown, so a fresh attempt is the only way to learn it.
     LostCode,
     /// Deterministic: a retry repeats it.
     Other,
@@ -145,9 +140,9 @@ enum Failure {
 /// Reads the PRIMARY result code so extended forms (`SQLITE_BUSY_SNAPSHOT`,
 /// `SQLITE_BUSY_TIMEOUT`, `SQLITE_LOCKED_SHAREDCACHE`, …) classify with their
 /// family.
-fn classify(err: &LibsqlError) -> Failure {
+fn classify(err: &SqliteError) -> Failure {
     match err {
-        LibsqlError::Backend(source) => match source.code().map(|code| code.primary) {
+        SqliteError::Backend(source) => match source.code().map(|code| code.primary) {
             Some(5 | 6) => Failure::Lock,
             Some(0 | 100 | 101) => Failure::LostCode,
             _ => Failure::Other,
@@ -159,7 +154,7 @@ fn classify(err: &LibsqlError) -> Failure {
 /// Runs `attempt` on fresh state until it succeeds, fails deterministically,
 /// or lock contention outlives `policy`.
 ///
-/// Exhaustion on a lock is [`LibsqlError::WriteContention`], never the raw
+/// Exhaustion on a lock is [`SqliteError::WriteContention`], never the raw
 /// backend error, so a caller can tell "a rival held the lock" from "the write
 /// is wrong". A lost code is retried like a lock, but one that is still lost
 /// when the attempts run out, or that meets no declared policy, returns as the
@@ -168,10 +163,10 @@ fn classify(err: &LibsqlError) -> Failure {
 pub(crate) async fn with_lock_retry<T, F, Fut>(
     policy: Option<&WriteContention>,
     mut attempt: F,
-) -> Result<T, LibsqlError>
+) -> Result<T, SqliteError>
 where
     F: FnMut() -> Fut,
-    Fut: Future<Output = Result<T, LibsqlError>>,
+    Fut: Future<Output = Result<T, SqliteError>>,
 {
     let mut made: u32 = 0;
     loop {
@@ -193,12 +188,12 @@ where
         if failure == Failure::LostCode {
             return Err(err);
         }
-        let LibsqlError::Backend(source) = err else {
+        let SqliteError::Backend(source) = err else {
             unreachable!("classify reports Lock for Backend only")
         };
         return Err(match policy {
-            None => LibsqlError::WriteContentionUndeclared { source },
-            Some(_) => LibsqlError::WriteContention {
+            None => SqliteError::WriteContentionUndeclared { source },
+            Some(_) => SqliteError::WriteContention {
                 attempts: made,
                 source,
             },
@@ -220,8 +215,12 @@ mod tests {
         .unwrap()
     }
 
-    fn failure(code: i32) -> LibsqlError {
-        LibsqlError::from(libsql::Error::SqliteFailure(code, "x".into()))
+    fn driver_failure(code: i32) -> rusqlite::Error {
+        rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None)
+    }
+
+    fn failure(code: i32) -> SqliteError {
+        SqliteError::from(driver_failure(code))
     }
 
     #[test]
@@ -233,8 +232,8 @@ mod tests {
         assert_eq!(p.backoff_after(40), Duration::from_millis(35));
     }
 
-    fn drift() -> LibsqlError {
-        LibsqlError::CasDrift {
+    fn drift() -> SqliteError {
+        SqliteError::CasDrift {
             id: hylla_model::NodeIdBuilder::new(&hylla_model::corpus_concept_namespace())
                 .segment("x")
                 .build(),
@@ -266,19 +265,15 @@ mod tests {
         use crate::SqliteCode;
         for (extended, primary) in [(5, 5), (261, 5), (517, 5), (262, 6), (1555, 19), (2067, 19)] {
             assert_eq!(
-                SqliteCode::of(&libsql::Error::SqliteFailure(extended, "x".into())),
+                SqliteCode::of(&driver_failure(extended)),
                 Some(SqliteCode { primary, extended }),
                 "{extended}"
             );
         }
         for marker in [-1, -251, -256] {
-            assert_eq!(
-                SqliteCode::of(&libsql::Error::SqliteFailure(marker, "x".into())),
-                None,
-                "{marker}"
-            );
+            assert_eq!(SqliteCode::of(&driver_failure(marker)), None, "{marker}");
         }
-        assert_eq!(SqliteCode::of(&libsql::Error::Misuse("x".into())), None);
+        assert_eq!(SqliteCode::of(&rusqlite::Error::InvalidQuery), None);
     }
 
     /// The observed ordering: the loser's attempt fails with a code a
@@ -298,7 +293,7 @@ mod tests {
             .unwrap_err();
             assert_eq!(calls, 2, "code {lost}");
             assert!(
-                matches!(err, LibsqlError::CasDrift { .. }),
+                matches!(err, SqliteError::CasDrift { .. }),
                 "code {lost}: {err:?}"
             );
         }
@@ -316,7 +311,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(calls, 4);
         assert!(
-            matches!(err, LibsqlError::Backend(ref e) if e.code().map(|code| code.primary) == Some(100)),
+            matches!(err, SqliteError::Backend(ref e) if e.code().map(|code| code.primary) == Some(100)),
             "{err:?}"
         );
     }
@@ -332,7 +327,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(calls, 1);
         assert!(
-            matches!(err, LibsqlError::Backend(ref e) if e.code().map(|code| code.primary) == Some(101)),
+            matches!(err, SqliteError::Backend(ref e) if e.code().map(|code| code.primary) == Some(101)),
             "{err:?}"
         );
     }
@@ -351,7 +346,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(calls, 2);
         assert!(
-            matches!(err, LibsqlError::Backend(ref e) if e.code().map(|code| code.primary) == Some(19)),
+            matches!(err, SqliteError::Backend(ref e) if e.code().map(|code| code.primary) == Some(19)),
             "{err:?}"
         );
     }
@@ -365,7 +360,7 @@ mod tests {
             Duration::ZERO,
         )
         .unwrap_err();
-        assert!(matches!(err, LibsqlError::InvalidWriteContention { .. }));
+        assert!(matches!(err, SqliteError::InvalidWriteContention { .. }));
     }
 
     #[tokio::test]
@@ -381,7 +376,7 @@ mod tests {
         assert_eq!(calls, 4);
         assert!(matches!(
             err,
-            LibsqlError::WriteContention { attempts: 4, .. }
+            SqliteError::WriteContention { attempts: 4, .. }
         ));
     }
 
@@ -395,7 +390,7 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(calls, 1);
-        assert!(matches!(err, LibsqlError::WriteContentionUndeclared { .. }));
+        assert!(matches!(err, SqliteError::WriteContentionUndeclared { .. }));
     }
 
     #[tokio::test]
@@ -409,6 +404,6 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(calls, 1);
-        assert!(matches!(err, LibsqlError::Backend(_)));
+        assert!(matches!(err, SqliteError::Backend(_)));
     }
 }

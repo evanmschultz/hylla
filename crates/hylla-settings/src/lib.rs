@@ -5,7 +5,7 @@
 //! GROUP is the user-named, unbounded axis of DL-297: `math`, `ts project`,
 //! however many they want, keyed on [`ProfileName`].
 //!
-//! Deliberately a *direct* [`libsql`] client, NOT the corpus `Storage` trait:
+//! Deliberately a *direct* SQLite client, NOT the corpus `Storage` trait:
 //! settings.db is single-implementation, has no versioned-graph / time-travel
 //! semantics, and shares none of the ChangeSet write model — reusing the port
 //! would be ceremony YAGNI forbids (HYLLA.md §3). The path is resolved by
@@ -32,6 +32,7 @@ mod artifact_root;
 mod artifact_type;
 mod attachment_limits;
 mod composite;
+mod db;
 mod enrich_claim;
 mod enrich_kinds;
 mod error;
@@ -212,10 +213,12 @@ pub fn strip_provider_setting_prefix(key: &str) -> Option<&str> {
 }
 
 use camino::Utf8Path;
-use libsql::{Builder, Connection};
 
-/// Handle to an open `settings.db`. Wraps one [`libsql::Connection`] (a cheap
-/// `Arc`-backed `Clone`), so the value is freely shareable.
+use crate::db::Connection;
+
+/// Handle to an open `settings.db`. Wraps one connection, shared by every
+/// clone, on which one operation runs at a time: a transaction begins and ends
+/// inside one operation, so two callers of one handle never meet inside one.
 #[derive(Clone)]
 pub struct SettingsDb {
     conn: Connection,
@@ -235,11 +238,7 @@ impl SettingsDb {
     /// Driver failures opening the file, or any migration failure (including
     /// an unsupported on-disk schema version).
     pub async fn open(path: impl AsRef<Utf8Path>) -> Result<Self, SettingsError> {
-        let db = Builder::new_local(path.as_ref().as_std_path())
-            .build()
-            .await
-            .seal()?;
-        let conn = db.connect().seal()?;
+        let conn = Connection::open(path.as_ref().as_std_path()).await.seal()?;
         migrate::migrate(&conn).await?;
         Ok(Self {
             conn,
@@ -262,26 +261,22 @@ impl SettingsDb {
         path: impl AsRef<Utf8Path>,
         budget: OpenLockBudget,
     ) -> Result<Self, SettingsError> {
-        let db = Builder::new_local(path.as_ref().as_std_path())
-            .build()
-            .await
-            .seal()?;
-        // A fresh connection per attempt: a refused attempt's connection may
-        // still carry the step transaction its failure rolled back.
+        // A fresh connection per attempt, so no attempt inherits the state a
+        // refused one left on its connection.
         // SQLite's own wait during the open is the budget's pause after this
         // attempt, not the declared in-statement wait. It applies per
-        // statement and an attempt runs several, so one attempt can block its
-        // thread for more than one pause; the declared wait would stretch that
-        // further, `max_attempts` times over.
-        let db = &db;
+        // statement and an attempt runs several, so one attempt can hold its
+        // blocking thread for more than one pause; the declared wait would
+        // stretch that further, `max_attempts` times over.
+        let path = path.as_ref().as_std_path();
         let conn = retry::open_with_lock_budget(&budget, |pause| async move {
-            let conn = db.connect().seal()?;
-            conn.busy_timeout(pause).seal()?;
+            let conn = Connection::open(path).await.seal()?;
+            conn.busy_timeout(pause).await.seal()?;
             migrate::migrate(&conn).await?;
             Ok(conn)
         })
         .await?;
-        conn.busy_timeout(budget.busy_timeout()).seal()?;
+        conn.busy_timeout(budget.busy_timeout()).await.seal()?;
         Ok(Self {
             conn,
             lock_budget: Some(budget),
@@ -294,8 +289,7 @@ impl SettingsDb {
     /// # Errors
     /// Driver or migration failures.
     pub async fn open_in_memory() -> Result<Self, SettingsError> {
-        let db = Builder::new_local(":memory:").build().await.seal()?;
-        let conn = db.connect().seal()?;
+        let conn = Connection::open_in_memory().await.seal()?;
         migrate::migrate(&conn).await?;
         Ok(Self {
             conn,
@@ -375,8 +369,6 @@ mod tests {
                 .expect("query sqlite_master");
             let row = rows
                 .next()
-                .await
-                .expect("fetch")
                 .unwrap_or_else(|| panic!("table {table} not created"));
             let name: String = row.get(0).expect("name");
             assert_eq!(name, table);
@@ -427,11 +419,7 @@ mod tests {
         // Build a v1-shaped file directly (base tables + version stamp 1),
         // deliberately WITHOUT trusted_paths: the fixture IS an older release.
         {
-            let raw = libsql::Builder::new_local(path.as_std_path())
-                .build()
-                .await
-                .expect("build");
-            let conn = raw.connect().expect("connect");
+            let conn = Connection::open(path.as_std_path()).await.expect("open");
             conn.execute_batch(
                 "CREATE TABLE settings (key TEXT PRIMARY KEY NOT NULL, \
                  value TEXT NOT NULL, updated_at TEXT NOT NULL); \
@@ -548,13 +536,7 @@ mod tests {
             .query("PRAGMA busy_timeout", ())
             .await
             .expect("pragma");
-        let ms: i64 = rows
-            .next()
-            .await
-            .expect("row")
-            .expect("some")
-            .get(0)
-            .expect("i64");
+        let ms: i64 = rows.next().expect("some").get(0).expect("i64");
         assert_eq!(ms, 4321);
     }
 
@@ -565,11 +547,6 @@ mod tests {
             .query("PRAGMA user_version", ())
             .await
             .expect("pragma");
-        rows.next()
-            .await
-            .expect("row")
-            .expect("some")
-            .get(0)
-            .expect("i64")
+        rows.next().expect("some").get(0).expect("i64")
     }
 }

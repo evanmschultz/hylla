@@ -12,8 +12,7 @@
 
 use std::future::Future;
 
-use libsql::{Row, Value};
-
+use crate::db::{Row, Value};
 use crate::retry::execute_with_lock_retry;
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
@@ -90,7 +89,7 @@ impl SettingsDb {
             )
             .await
             .seal()?;
-        match rows.next().await.seal()? {
+        match rows.next() {
             Some(row) => Ok(Some(row_to_skill(&row)?)),
             None => Ok(None),
         }

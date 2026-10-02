@@ -293,7 +293,7 @@ mod tests {
         ArtifactRef, ChangeSet, ConfidenceTier, EdgeFamily, Node, NodeCore, NodeIdBuilder,
         Snapshot, SnapshotWindow,
     };
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -346,8 +346,8 @@ mod tests {
         edge_at(from, to, verb, 1)
     }
 
-    async fn store(nodes: Vec<Node>, edges: Vec<Edge>) -> LibsqlStorage {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn store(nodes: Vec<Node>, edges: Vec<Edge>) -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -399,7 +399,7 @@ mod tests {
 
     /// caller → hub → callee, plus `other` calling the hub. The fixture every
     /// direction test reads.
-    async fn hub_fixture() -> (LibsqlStorage, Vec<Node>) {
+    async fn hub_fixture() -> (SqliteStorage, Vec<Node>) {
         let a = artifact();
         let caller = node(&a, "caller");
         let hub = node(&a, "hub");

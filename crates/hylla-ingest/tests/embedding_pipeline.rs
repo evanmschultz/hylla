@@ -1,4 +1,4 @@
-//! Real-libsql pipeline coverage for the value-only content-embedding report.
+//! Real-SQLite pipeline coverage for the value-only content-embedding report.
 
 use std::{
     num::NonZeroU32,
@@ -23,7 +23,7 @@ use hylla_llm::{
 };
 use hylla_model::{ArtifactRef, Scope, Snapshot};
 use hylla_storage::{Storage, StorageError};
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use tempfile::TempDir;
 
 const MODEL: &str = "test/tiny-embed-v1";
@@ -65,8 +65,8 @@ impl Embedder for TinyEmbedder {
     }
 }
 
-async fn store(dimension: Option<NonZeroU32>) -> LibsqlStorage {
-    let storage = LibsqlStorage::open_in_memory().await.expect("open libsql");
+async fn store(dimension: Option<NonZeroU32>) -> SqliteStorage {
+    let storage = SqliteStorage::open_in_memory().await.expect("open SQLite");
     if let Some(dimension) = dimension {
         storage
             .configure_embedding_dim(dimension)
@@ -206,7 +206,7 @@ async fn configured_pipeline_persists_vectors_and_reports_completed_counts() {
     assert_eq!(
         hits.len(),
         1,
-        "persisted embedding is queryable through libsql"
+        "persisted embedding is queryable through SQLite"
     );
 }
 

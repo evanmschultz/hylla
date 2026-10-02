@@ -1,4 +1,4 @@
-//! Schema DDL for the embedded libsql adapter.
+//! Schema DDL for the embedded SQLite adapter.
 //!
 //! Four tables carry the write side: `artifacts` (bookkeeping, keyed by the
 //! identity-triple foundation key), `nodes`, `edges`, and `snapshot_versions`
@@ -47,23 +47,29 @@
 
 use std::collections::BTreeSet;
 
-use libsql::{Transaction, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior};
 
-use crate::{LibsqlError, LibsqlStorage};
+use crate::{SqliteError, SqliteStorage};
 
 /// Column names of `table` in declaration order.
-async fn table_columns(tx: &Transaction, table: &str) -> Result<Vec<String>, LibsqlError> {
-    let mut rows = tx
-        .query(
-            &format!("SELECT name FROM pragma_table_info('{table}')"),
-            (),
-        )
-        .await?;
+///
+/// Read to the end and released before returning, so a caller may alter the
+/// table next: SQLite refuses to change a table a statement is still reading.
+fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>, SqliteError> {
+    let mut stmt = conn.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))?;
+    let mut rows = stmt.query(())?;
     let mut columns = Vec::new();
-    while let Some(row) = rows.next().await? {
-        columns.push(row.get::<String>(0)?);
+    while let Some(row) = rows.next()? {
+        columns.push(row.get::<_, String>(0)?);
     }
     Ok(columns)
+}
+
+/// Whether `table` has a column named `column`.
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, SqliteError> {
+    Ok(table_columns(conn, table)?
+        .iter()
+        .any(|name| name == column))
 }
 
 /// One piece placement is all three span values or none.
@@ -111,9 +117,9 @@ const EDGE_SPAN_CHECK_SQL: &str = concat!("CHECK (", edge_span_rule!(), ")");
 /// Scratch name for the checked `edges` table while it is filled.
 const EDGE_REBUILD_TABLE: &str = "edges_span_rebuild";
 
-/// The full schema DDL, run as one `execute_batch` call so table + index
-/// creation is atomic with respect to any concurrent reader (SQLite/libsql
-/// runs `execute_batch` as an implicit transaction).
+/// The full schema DDL, run as one `execute_batch` call inside the one
+/// operation that owns the store's connection, so no reader of this store sees
+/// it half created.
 const SCHEMA_SQL: &str = concat!(
     r#"
 CREATE TABLE IF NOT EXISTS artifacts (
@@ -347,7 +353,7 @@ CREATE TABLE IF NOT EXISTS ingest_checkpoints (
 
 /// The three promoted enrichment columns, `(name, sql_type, json_path)`,
 /// added additively to a pre-existing `nodes` table by
-/// [`LibsqlStorage::ensure_enrichment_columns`]. Kept in sync with the
+/// [`ensure_enrichment_columns`]. Kept in sync with the
 /// `CREATE TABLE nodes` DDL above (fresh databases get them there directly).
 /// `json_path` is the `json_extract` path into `enrichment_json` used to
 /// backfill the column for rows written before it existed — it MUST mirror
@@ -384,7 +390,7 @@ const INGEST_CHECKPOINT_PUBLICATION_COLUMNS: &[(&str, &str)] = &[
 const EDGE_SPAN_COLUMNS: &[&str] = &["span_ordinal", "span_start", "span_end"];
 
 /// Creates the indexes over the promoted `enrichment_status` and `review_due`
-/// columns. Run AFTER [`LibsqlStorage::ensure_enrichment_columns`] — a database
+/// columns. Run AFTER [`ensure_enrichment_columns`] — a database
 /// created before those columns existed only grows them via `ALTER TABLE`, so
 /// an index naming them cannot be part of the base `SCHEMA_SQL` batch or it
 /// would reference a not-yet-added column on upgrade.
@@ -399,7 +405,7 @@ CREATE INDEX IF NOT EXISTS idx_nodes_review_due
     ON nodes (scope_kind, artifact_id, branch, review_due);
 "#;
 
-impl LibsqlStorage {
+impl SqliteStorage {
     /// Idempotently creates every table/index/trigger this adapter needs —
     /// core (`artifacts`/`nodes`/`edges`), FTS5 keyword search (`nodes_fts` +
     /// its sync triggers, `crate::search`), and the vector index
@@ -413,9 +419,9 @@ impl LibsqlStorage {
     /// version of this method created only the three base tables, leaving
     /// `nodes_fts`/the vector index uncreated for any caller that reached
     /// this inherent method directly (rather than through
-    /// `<LibsqlStorage as Storage>::ensure_schema`, which additionally ran
-    /// [`LibsqlStorage::ensure_search_schema`]/[`LibsqlStorage::ensure_vector_schema`]).
-    /// Because Rust resolves `some_libsql_storage.ensure_schema()` to this
+    /// `<SqliteStorage as Storage>::ensure_schema`, which additionally ran
+    /// [`SqliteStorage::ensure_search_schema`]/[`SqliteStorage::ensure_vector_schema`]).
+    /// Because Rust resolves `some_sqlite_storage.ensure_schema()` to this
     /// inherent method in preference to the trait method of the same name
     /// (inherent methods always win method-resolution over trait methods,
     /// regardless of which traits are in scope), every such call site
@@ -428,513 +434,379 @@ impl LibsqlStorage {
     /// impossible.
     ///
     /// # Errors
-    /// Returns [`LibsqlError::Backend`] if any underlying `execute_batch`
+    /// Returns [`SqliteError::Backend`] if any underlying `execute_batch`
     /// call fails (malformed SQL, IO failure).
-    pub async fn ensure_schema(&self) -> Result<(), LibsqlError> {
-        let _write_guard = self.lock_write().await;
-        self.conn.execute_batch(SCHEMA_SQL).await?;
-        self.ensure_enrichment_columns().await?;
-        self.ensure_snapshot_version_scheme_column().await?;
-        self.ensure_ingest_checkpoint_publication_columns().await?;
-        self.ensure_veracity_columns().await?;
-        self.ensure_edge_span_columns().await?;
-        self.ensure_edge_span_check().await?;
-        self.ensure_embedding_rejected_column().await?;
-        self.ensure_external_calls_column().await?;
-        self.ensure_split_label_columns().await?;
-        self.ensure_structural_only_columns().await?;
-        self.conn.execute_batch(ENRICHMENT_INDEX_SQL).await?;
-        self.ensure_search_schema_ungated().await?;
-        self.ensure_vector_schema_ungated().await?;
-        Ok(())
+    pub async fn ensure_schema(&self) -> Result<(), SqliteError> {
+        let this = self.clone();
+        self.conn
+            .with_conn(move |conn| {
+                conn.execute_batch(SCHEMA_SQL)?;
+                ensure_enrichment_columns(conn)?;
+                ensure_snapshot_version_scheme_column(conn)?;
+                ensure_ingest_checkpoint_publication_columns(conn)?;
+                ensure_veracity_columns(conn)?;
+                ensure_edge_span_columns(conn)?;
+                ensure_edge_span_check(conn)?;
+                ensure_embedding_rejected_column(conn)?;
+                ensure_external_calls_column(conn)?;
+                ensure_split_label_columns(conn)?;
+                ensure_structural_only_columns(conn)?;
+                conn.execute_batch(ENRICHMENT_INDEX_SQL)?;
+                Self::ensure_search_schema_ungated(conn)?;
+                this.ensure_vector_schema_ungated(conn)?;
+                Ok(())
+            })
+            .await
     }
+}
 
-    /// Additively grows a pre-existing `snapshot_versions` table with the
-    /// `scheme` discriminator column (DL-25). Fresh databases already carry it
-    /// from `CREATE TABLE snapshot_versions`; this only fires for a database
-    /// shaped before the column existed (the `CREATE TABLE IF NOT EXISTS` in
-    /// `SCHEMA_SQL` cannot add a column to an already-present table).
-    ///
-    /// TOUCHES ZERO ROWS on purpose: unlike the enrichment backfill, a stored
-    /// `version` cannot be re-derived into a scheme (a bare `i64` is
-    /// scheme-ambiguous by construction — that ambiguity is the whole reason the
-    /// column exists). Existing `version`-bearing rows are LEFT with `scheme
-    /// NULL` so [`crate::mapping`]'s hydration fails LOUD on them (F8), naming
-    /// re-ingest — never a silent scheme guess. `version`-NULL rows already
-    /// satisfy the pairing (both NULL) and read back fine.
-    ///
-    /// Idempotent: reads `pragma_table_info` first and only `ALTER TABLE ... ADD
-    /// COLUMN` when `scheme` is genuinely absent (SQLite has no `ADD COLUMN IF
-    /// NOT EXISTS`; re-adding is a hard error, so the presence check is
-    /// load-bearing).
-    ///
-    /// # Errors
-    /// [`LibsqlError::Backend`] if the `pragma_table_info` query or the
-    /// `ALTER TABLE` fails.
-    async fn ensure_snapshot_version_scheme_column(&self) -> Result<(), LibsqlError> {
-        let mut present = false;
-        let mut rows = self
-            .conn
-            .query(
-                "SELECT name FROM pragma_table_info('snapshot_versions')",
+/// Additively grows a pre-existing `snapshot_versions` table with the
+/// `scheme` discriminator column (DL-25). Fresh databases already carry it
+/// from `CREATE TABLE snapshot_versions`; this only fires for a database
+/// shaped before the column existed (the `CREATE TABLE IF NOT EXISTS` in
+/// `SCHEMA_SQL` cannot add a column to an already-present table).
+///
+/// TOUCHES ZERO ROWS on purpose: unlike the enrichment backfill, a stored
+/// `version` cannot be re-derived into a scheme (a bare `i64` is
+/// scheme-ambiguous by construction — that ambiguity is the whole reason the
+/// column exists). Existing `version`-bearing rows are LEFT with `scheme
+/// NULL` so [`crate::mapping`]'s hydration fails LOUD on them (F8), naming
+/// re-ingest — never a silent scheme guess. `version`-NULL rows already
+/// satisfy the pairing (both NULL) and read back fine.
+///
+/// Idempotent: reads `pragma_table_info` first and only `ALTER TABLE ... ADD
+/// COLUMN` when `scheme` is genuinely absent (SQLite has no `ADD COLUMN IF
+/// NOT EXISTS`; re-adding is a hard error, so the presence check is
+/// load-bearing).
+///
+/// # Errors
+/// [`SqliteError::Backend`] if the `pragma_table_info` query or the
+/// `ALTER TABLE` fails.
+fn ensure_snapshot_version_scheme_column(conn: &Connection) -> Result<(), SqliteError> {
+    if !has_column(conn, "snapshot_versions", "scheme")? {
+        conn.execute("ALTER TABLE snapshot_versions ADD COLUMN scheme TEXT", ())?;
+    }
+    Ok(())
+}
+
+/// Additively grows a pre-publication-intent checkpoint table.
+///
+/// Existing rows retain exact `None` behavior through the discriminator's
+/// `DEFAULT 0`; every payload column remains NULL. Fresh databases receive
+/// the stronger table-level pairing/domain CHECK from [`SCHEMA_SQL`].
+/// Hydration independently validates both shapes, so a permissive legacy or
+/// externally-created table can never coerce malformed intent into `None`.
+///
+/// # Errors
+/// [`SqliteError::Backend`] if schema inspection or an additive column
+/// migration fails.
+fn ensure_ingest_checkpoint_publication_columns(conn: &Connection) -> Result<(), SqliteError> {
+    for (column, definition) in INGEST_CHECKPOINT_PUBLICATION_COLUMNS {
+        if !has_column(conn, "ingest_checkpoints", column)? {
+            conn.execute(
+                &format!("ALTER TABLE ingest_checkpoints ADD COLUMN {column} {definition}"),
                 (),
-            )
-            .await?;
-        while let Some(row) = rows.next().await? {
-            if row.get::<String>(0)? == "scheme" {
-                present = true;
-                break;
-            }
+            )?;
         }
-        if !present {
-            self.conn
-                .execute("ALTER TABLE snapshot_versions ADD COLUMN scheme TEXT", ())
-                .await?;
+    }
+    Ok(())
+}
+
+/// Additively grows a pre-existing `nodes` AND `edges` table with the
+/// nullable `veracity REAL` column (weighted-graph ruling; DL-33 OQ1/OQ2).
+/// Fresh databases already carry it from `CREATE TABLE`; this only fires on
+/// a database shaped before the column existed.
+///
+/// TOUCHES ZERO ROWS on purpose: `NULL` IS the truthful legacy value —
+/// a pre-veracity row asserted NO external fact, and `row_to_node`/
+/// `row_to_edge` hydrate `NULL` → `None`. Backfilling any number (e.g.
+/// `1.0`) would fabricate a measurement, exactly what OQ1 forbids — so,
+/// unlike the enrichment backfill, there is no `UPDATE`.
+///
+/// Idempotent per table: reads `pragma_table_info` first and only
+/// `ALTER TABLE ... ADD COLUMN` when `veracity` is genuinely absent (SQLite
+/// has no `ADD COLUMN IF NOT EXISTS`; re-adding is a hard error, so the
+/// presence check is load-bearing), mirroring
+/// [`ensure_snapshot_version_scheme_column`].
+///
+/// # Errors
+/// [`SqliteError::Backend`] if a `pragma_table_info` query or an
+/// `ALTER TABLE` fails.
+fn ensure_veracity_columns(conn: &Connection) -> Result<(), SqliteError> {
+    for table in ["nodes", "edges"] {
+        if !has_column(conn, table, "veracity")? {
+            conn.execute(&format!("ALTER TABLE {table} ADD COLUMN veracity REAL"), ())?;
         }
-        Ok(())
+    }
+    Ok(())
+}
+
+/// Additively grows a pre-existing `edges` table with the nullable
+/// `span_ordinal` / `span_start` / `span_end` columns. Touches zero rows:
+/// a legacy edge placed no piece, and NULL is exactly that. `ALTER TABLE`
+/// cannot add the all-or-none CHECK; [`ensure_edge_span_check`]
+/// rebuilds the table to carry it.
+///
+/// # Errors
+/// [`SqliteError::Backend`] if a `pragma_table_info` query or an
+/// `ALTER TABLE` fails.
+fn ensure_edge_span_columns(conn: &Connection) -> Result<(), SqliteError> {
+    let present: BTreeSet<String> = table_columns(conn, "edges")?.into_iter().collect();
+    for column in EDGE_SPAN_COLUMNS {
+        if !present.contains(*column) {
+            conn.execute(
+                &format!("ALTER TABLE edges ADD COLUMN {column} INTEGER"),
+                (),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Rebuilds an `edges` table that lacks the span all-or-none CHECK, so a
+/// database created before the rule enforces it on write like a fresh one.
+///
+/// One immediate transaction: scan, create, copy, drop, rename, and replay
+/// of the old table's own indexes and triggers. Any failure rolls back to
+/// the untouched legacy table, and the next open retries from scratch.
+/// Nothing else depends on `edges`: no foreign key, view, FTS or vector
+/// index names it.
+///
+/// # Errors
+/// [`SqliteError::CorruptRow`] naming the first row that breaks the rule,
+/// or a column the checked table has no place for — the table is left
+/// unchanged, never copied lossily. [`SqliteError::Backend`] on any SQL
+/// failure.
+fn ensure_edge_span_check(conn: &mut Connection) -> Result<(), SqliteError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let table_sql: String = {
+        let mut stmt =
+            tx.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'edges'")?;
+        let mut rows = stmt.query(())?;
+        match rows.next()? {
+            Some(row) => row.get(0)?,
+            None => return Err(SqliteError::CorruptRow("edges table is missing".into())),
+        }
+    };
+    if table_sql.contains(EDGE_SPAN_CHECK_SQL) {
+        return Ok(());
     }
 
-    /// Additively grows a pre-publication-intent checkpoint table.
-    ///
-    /// Existing rows retain exact `None` behavior through the discriminator's
-    /// `DEFAULT 0`; every payload column remains NULL. Fresh databases receive
-    /// the stronger table-level pairing/domain CHECK from [`SCHEMA_SQL`].
-    /// Hydration independently validates both shapes, so a permissive legacy or
-    /// externally-created table can never coerce malformed intent into `None`.
-    ///
-    /// # Errors
-    /// [`LibsqlError::Backend`] if schema inspection or an additive column
-    /// migration fails.
-    async fn ensure_ingest_checkpoint_publication_columns(&self) -> Result<(), LibsqlError> {
-        for (column, definition) in INGEST_CHECKPOINT_PUBLICATION_COLUMNS {
-            let mut present = false;
-            let mut rows = self
-                .conn
-                .query(
-                    "SELECT name FROM pragma_table_info('ingest_checkpoints')",
-                    (),
-                )
-                .await?;
-            while let Some(row) = rows.next().await? {
-                if row.get::<String>(0)? == *column {
-                    present = true;
-                    break;
-                }
-            }
-            if !present {
-                self.conn
-                    .execute(
-                        &format!("ALTER TABLE ingest_checkpoints ADD COLUMN {column} {definition}"),
-                        (),
-                    )
-                    .await?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Additively grows a pre-existing `nodes` AND `edges` table with the
-    /// nullable `veracity REAL` column (weighted-graph ruling; DL-33 OQ1/OQ2).
-    /// Fresh databases already carry it from `CREATE TABLE`; this only fires on
-    /// a database shaped before the column existed.
-    ///
-    /// TOUCHES ZERO ROWS on purpose: `NULL` IS the truthful legacy value —
-    /// a pre-veracity row asserted NO external fact, and `row_to_node`/
-    /// `row_to_edge` hydrate `NULL` → `None`. Backfilling any number (e.g.
-    /// `1.0`) would fabricate a measurement, exactly what OQ1 forbids — so,
-    /// unlike the enrichment backfill, there is no `UPDATE`.
-    ///
-    /// Idempotent per table: reads `pragma_table_info` first and only
-    /// `ALTER TABLE ... ADD COLUMN` when `veracity` is genuinely absent (SQLite
-    /// has no `ADD COLUMN IF NOT EXISTS`; re-adding is a hard error, so the
-    /// presence check is load-bearing), mirroring
-    /// [`Self::ensure_snapshot_version_scheme_column`].
-    ///
-    /// # Errors
-    /// [`LibsqlError::Backend`] if a `pragma_table_info` query or an
-    /// `ALTER TABLE` fails.
-    async fn ensure_veracity_columns(&self) -> Result<(), LibsqlError> {
-        for table in ["nodes", "edges"] {
-            let mut present = false;
-            let mut rows = self
-                .conn
-                .query(
-                    &format!("SELECT name FROM pragma_table_info('{table}')"),
-                    (),
-                )
-                .await?;
-            while let Some(row) = rows.next().await? {
-                if row.get::<String>(0)? == "veracity" {
-                    present = true;
-                    break;
-                }
-            }
-            if !present {
-                self.conn
-                    .execute(&format!("ALTER TABLE {table} ADD COLUMN veracity REAL"), ())
-                    .await?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Additively grows a pre-existing `edges` table with the nullable
-    /// `span_ordinal` / `span_start` / `span_end` columns. Touches zero rows:
-    /// a legacy edge placed no piece, and NULL is exactly that. `ALTER TABLE`
-    /// cannot add the all-or-none CHECK; [`Self::ensure_edge_span_check`]
-    /// rebuilds the table to carry it.
-    ///
-    /// # Errors
-    /// [`LibsqlError::Backend`] if a `pragma_table_info` query or an
-    /// `ALTER TABLE` fails.
-    async fn ensure_edge_span_columns(&self) -> Result<(), LibsqlError> {
-        let mut present = BTreeSet::new();
-        let mut rows = self
-            .conn
-            .query("SELECT name FROM pragma_table_info('edges')", ())
-            .await?;
-        while let Some(row) = rows.next().await? {
-            present.insert(row.get::<String>(0)?);
-        }
-        for column in EDGE_SPAN_COLUMNS {
-            if !present.contains(*column) {
-                self.conn
-                    .execute(
-                        &format!("ALTER TABLE edges ADD COLUMN {column} INTEGER"),
-                        (),
-                    )
-                    .await?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Rebuilds an `edges` table that lacks the span all-or-none CHECK, so a
-    /// database created before the rule enforces it on write like a fresh one.
-    ///
-    /// One immediate transaction: scan, create, copy, drop, rename, and replay
-    /// of the old table's own indexes and triggers. Any failure rolls back to
-    /// the untouched legacy table, and the next open retries from scratch.
-    /// Nothing else depends on `edges`: no foreign key, view, FTS or vector
-    /// index names it.
-    ///
-    /// # Errors
-    /// [`LibsqlError::CorruptRow`] naming the first row that breaks the rule,
-    /// or a column the checked table has no place for — the table is left
-    /// unchanged, never copied lossily. [`LibsqlError::Backend`] on any SQL
-    /// failure.
-    async fn ensure_edge_span_check(&self) -> Result<(), LibsqlError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        let table_sql: String = {
-            let mut rows = tx
-                .query(
-                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'edges'",
-                    (),
-                )
-                .await?;
-            match rows.next().await? {
-                Some(row) => row.get(0)?,
-                None => return Err(LibsqlError::CorruptRow("edges table is missing".into())),
-            }
-        };
-        if table_sql.contains(EDGE_SPAN_CHECK_SQL) {
-            return Ok(());
-        }
-
-        {
-            let mut rows = tx
-                .query(
-                    concat!(
-                        "SELECT scope_kind, artifact_id, branch, from_id, to_id, edge_family,
+    {
+        let mut stmt = tx.prepare(concat!(
+            "SELECT scope_kind, artifact_id, branch, from_id, to_id, edge_family,
                             relation_kind, version_start, span_ordinal, span_start, span_end
                          FROM edges WHERE NOT (",
-                        edge_span_rule!(),
-                        ") LIMIT 1"
-                    ),
-                    (),
-                )
-                .await?;
-            if let Some(row) = rows.next().await? {
-                return Err(LibsqlError::CorruptRow(format!(
-                    "edges row has a partial span, so the span CHECK cannot be added: \
+            edge_span_rule!(),
+            ") LIMIT 1"
+        ))?;
+        let mut rows = stmt.query(())?;
+        if let Some(row) = rows.next()? {
+            return Err(SqliteError::CorruptRow(format!(
+                "edges row has a partial span, so the span CHECK cannot be added: \
                      scope_kind={} artifact_id={} branch={} from_id={} to_id={} \
                      edge_family={} relation_kind={} version_start={} \
                      ordinal={:?} start={:?} end={:?}",
-                    row.get::<String>(0)?,
-                    row.get::<String>(1)?,
-                    row.get::<String>(2)?,
-                    row.get::<String>(3)?,
-                    row.get::<String>(4)?,
-                    row.get::<String>(5)?,
-                    row.get::<String>(6)?,
-                    row.get::<i64>(7)?,
-                    row.get::<Option<i64>>(8)?,
-                    row.get::<Option<i64>>(9)?,
-                    row.get::<Option<i64>>(10)?,
-                )));
-            }
-        }
-
-        let mut dependents = Vec::new();
-        {
-            let mut rows = tx
-                .query(
-                    "SELECT sql FROM sqlite_master
-                     WHERE tbl_name = 'edges' AND type IN ('index', 'trigger') AND sql IS NOT NULL",
-                    (),
-                )
-                .await?;
-            while let Some(row) = rows.next().await? {
-                dependents.push(row.get::<String>(0)?);
-            }
-        }
-
-        tx.execute(
-            &format!("CREATE TABLE {EDGE_REBUILD_TABLE} {}", edges_columns!()),
-            (),
-        )
-        .await?;
-        let checked = table_columns(&tx, EDGE_REBUILD_TABLE).await?;
-        let legacy = table_columns(&tx, "edges").await?;
-        if let Some(stray) = legacy.iter().find(|column| !checked.contains(*column)) {
-            return Err(LibsqlError::CorruptRow(format!(
-                "edges column {stray} has no place in the checked table; nothing was copied"
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, Option<i64>>(8)?,
+                row.get::<_, Option<i64>>(9)?,
+                row.get::<_, Option<i64>>(10)?,
             )));
         }
-        let columns = legacy.join(", ");
-        tx.execute(
-            &format!("INSERT INTO {EDGE_REBUILD_TABLE} ({columns}) SELECT {columns} FROM edges"),
+    }
+
+    let mut dependents = Vec::new();
+    {
+        let mut stmt = tx.prepare(
+            "SELECT sql FROM sqlite_master
+                     WHERE tbl_name = 'edges' AND type IN ('index', 'trigger') AND sql IS NOT NULL",
+        )?;
+        let mut rows = stmt.query(())?;
+        while let Some(row) = rows.next()? {
+            dependents.push(row.get::<_, String>(0)?);
+        }
+    }
+
+    tx.execute(
+        &format!("CREATE TABLE {EDGE_REBUILD_TABLE} {}", edges_columns!()),
+        (),
+    )?;
+    let checked = table_columns(&tx, EDGE_REBUILD_TABLE)?;
+    let legacy = table_columns(&tx, "edges")?;
+    if let Some(stray) = legacy.iter().find(|column| !checked.contains(*column)) {
+        return Err(SqliteError::CorruptRow(format!(
+            "edges column {stray} has no place in the checked table; nothing was copied"
+        )));
+    }
+    let columns = legacy.join(", ");
+    tx.execute(
+        &format!("INSERT INTO {EDGE_REBUILD_TABLE} ({columns}) SELECT {columns} FROM edges"),
+        (),
+    )?;
+    tx.execute("DROP TABLE edges", ())?;
+    tx.execute(
+        &format!("ALTER TABLE {EDGE_REBUILD_TABLE} RENAME TO edges"),
+        (),
+    )?;
+    for sql in dependents {
+        tx.execute(&sql, ())?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Additively grows a pre-existing `nodes` table with the
+/// `embedding_rejected INTEGER NOT NULL DEFAULT 0` column (E4C-0, SPEC
+/// §1.1.17 / §6.3.2 — the queryable "over-cap embed rejected" flag). Fresh
+/// databases already carry it from `CREATE TABLE nodes`; this only fires on
+/// a database shaped before the column existed.
+///
+/// TOUCHES ZERO ROWS on purpose: `0` (=`false`) IS the truthful legacy
+/// value — a pre-flag row was never over-cap-rejected (it was embedded or
+/// not yet embed-attempted), so `NOT NULL DEFAULT 0` backfills every
+/// existing row to `false` with no `UPDATE`, mirroring `NodeCore::default`.
+/// A LATER embed pass flips it per node; fabricating `1` here would falsely
+/// mark legacy nodes rejected. The `DEFAULT 0` is load-bearing: SQLite's
+/// `ALTER TABLE ... ADD COLUMN` requires a default for a `NOT NULL` column
+/// (it cannot leave existing rows NULL).
+///
+/// Idempotent: reads `pragma_table_info('nodes')` first and only
+/// `ALTER TABLE ... ADD COLUMN` when `embedding_rejected` is genuinely
+/// absent (SQLite has no `ADD COLUMN IF NOT EXISTS`; re-adding is a hard
+/// error, so the presence check is load-bearing), mirroring
+/// [`ensure_veracity_columns`].
+///
+/// # Errors
+/// [`SqliteError::Backend`] if the `pragma_table_info` query or the
+/// `ALTER TABLE` fails.
+fn ensure_embedding_rejected_column(conn: &Connection) -> Result<(), SqliteError> {
+    if !has_column(conn, "nodes", "embedding_rejected")? {
+        conn.execute(
+            "ALTER TABLE nodes ADD COLUMN embedding_rejected INTEGER NOT NULL DEFAULT 0",
             (),
-        )
-        .await?;
-        tx.execute("DROP TABLE edges", ()).await?;
-        tx.execute(
-            &format!("ALTER TABLE {EDGE_REBUILD_TABLE} RENAME TO edges"),
-            (),
-        )
-        .await?;
-        for sql in dependents {
-            tx.execute(&sql, ()).await?;
-        }
-        tx.commit().await?;
-        Ok(())
+        )?;
     }
+    Ok(())
+}
 
-    /// Additively grows a pre-existing `nodes` table with the
-    /// `embedding_rejected INTEGER NOT NULL DEFAULT 0` column (E4C-0, SPEC
-    /// §1.1.17 / §6.3.2 — the queryable "over-cap embed rejected" flag). Fresh
-    /// databases already carry it from `CREATE TABLE nodes`; this only fires on
-    /// a database shaped before the column existed.
-    ///
-    /// TOUCHES ZERO ROWS on purpose: `0` (=`false`) IS the truthful legacy
-    /// value — a pre-flag row was never over-cap-rejected (it was embedded or
-    /// not yet embed-attempted), so `NOT NULL DEFAULT 0` backfills every
-    /// existing row to `false` with no `UPDATE`, mirroring `NodeCore::default`.
-    /// A LATER embed pass flips it per node; fabricating `1` here would falsely
-    /// mark legacy nodes rejected. The `DEFAULT 0` is load-bearing: SQLite's
-    /// `ALTER TABLE ... ADD COLUMN` requires a default for a `NOT NULL` column
-    /// (it cannot leave existing rows NULL).
-    ///
-    /// Idempotent: reads `pragma_table_info('nodes')` first and only
-    /// `ALTER TABLE ... ADD COLUMN` when `embedding_rejected` is genuinely
-    /// absent (SQLite has no `ADD COLUMN IF NOT EXISTS`; re-adding is a hard
-    /// error, so the presence check is load-bearing), mirroring
-    /// [`Self::ensure_veracity_columns`].
-    ///
-    /// # Errors
-    /// [`LibsqlError::Backend`] if the `pragma_table_info` query or the
-    /// `ALTER TABLE` fails.
-    async fn ensure_embedding_rejected_column(&self) -> Result<(), LibsqlError> {
-        let mut present = false;
-        let mut rows = self
-            .conn
-            .query("SELECT name FROM pragma_table_info('nodes')", ())
-            .await?;
-        while let Some(row) = rows.next().await? {
-            if row.get::<String>(0)? == "embedding_rejected" {
-                present = true;
-                break;
-            }
-        }
-        if !present {
-            self.conn
-                .execute(
-                    "ALTER TABLE nodes ADD COLUMN embedding_rejected INTEGER NOT NULL DEFAULT 0",
-                    (),
-                )
-                .await?;
-        }
-        Ok(())
+/// Additively grows a pre-existing `nodes` table with the nullable
+/// `external_calls_json` column. Touches no row: NULL reads back as no
+/// external call, which is what every row written before the column
+/// recorded.
+///
+/// # Errors
+/// [`SqliteError::Backend`] if the `pragma_table_info` query or the
+/// `ALTER TABLE` fails.
+fn ensure_external_calls_column(conn: &Connection) -> Result<(), SqliteError> {
+    if !has_column(conn, "nodes", "external_calls_json")? {
+        conn.execute("ALTER TABLE nodes ADD COLUMN external_calls_json TEXT", ())?;
     }
+    Ok(())
+}
 
-    /// Additively grows a pre-existing `nodes` table with the nullable
-    /// `external_calls_json` column. Touches no row: NULL reads back as no
-    /// external call, which is what every row written before the column
-    /// recorded.
-    ///
-    /// # Errors
-    /// [`LibsqlError::Backend`] if the `pragma_table_info` query or the
-    /// `ALTER TABLE` fails.
-    async fn ensure_external_calls_column(&self) -> Result<(), LibsqlError> {
-        let mut rows = self
-            .conn
-            .query("SELECT name FROM pragma_table_info('nodes')", ())
-            .await?;
-        while let Some(row) = rows.next().await? {
-            if row.get::<String>(0)? == "external_calls_json" {
-                return Ok(());
-            }
+/// Additively grows pre-existing `nodes` and `artifacts` tables with the
+/// nullable `split_label_json` column (DL-386 item 2). Touches no row:
+/// NULL reads back as no label, which is what every row written before
+/// the column recorded, since no route cut by size before it existed.
+///
+/// # Errors
+/// [`SqliteError::Backend`] if a `pragma_table_info` query or an
+/// `ALTER TABLE` fails.
+fn ensure_split_label_columns(conn: &Connection) -> Result<(), SqliteError> {
+    for table in ["nodes", "artifacts"] {
+        if !has_column(conn, table, "split_label_json")? {
+            conn.execute(
+                &format!("ALTER TABLE {table} ADD COLUMN split_label_json TEXT"),
+                (),
+            )?;
         }
-        self.conn
-            .execute("ALTER TABLE nodes ADD COLUMN external_calls_json TEXT", ())
-            .await?;
-        Ok(())
     }
+    Ok(())
+}
 
-    /// Additively grows pre-existing `nodes` and `artifacts` tables with the
-    /// nullable `split_label_json` column (DL-386 item 2). Touches no row:
-    /// NULL reads back as no label, which is what every row written before
-    /// the column recorded, since no route cut by size before it existed.
-    ///
-    /// # Errors
-    /// [`LibsqlError::Backend`] if a `pragma_table_info` query or an
-    /// `ALTER TABLE` fails.
-    async fn ensure_split_label_columns(&self) -> Result<(), LibsqlError> {
-        for table in ["nodes", "artifacts"] {
-            let mut present = false;
-            let mut rows = self
-                .conn
-                .query(
-                    &format!("SELECT name FROM pragma_table_info('{table}')"),
-                    (),
-                )
-                .await?;
-            while let Some(row) = rows.next().await? {
-                if row.get::<String>(0)? == "split_label_json" {
-                    present = true;
-                    break;
-                }
-            }
-            drop(rows);
-            if !present {
-                self.conn
-                    .execute(
-                        &format!("ALTER TABLE {table} ADD COLUMN split_label_json TEXT"),
-                        (),
-                    )
-                    .await?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Additively grows pre-existing `nodes` and `artifacts` tables with the
-    /// `structural_only` flag (DL-320 item 4). Every row written before the
-    /// column came from an ingest that embedded eligible content or refused, so
-    /// `0` is the truth for all of them.
-    ///
-    /// # Errors
-    /// [`LibsqlError::Backend`] if a `pragma_table_info` query or an
-    /// `ALTER TABLE` fails.
-    async fn ensure_structural_only_columns(&self) -> Result<(), LibsqlError> {
-        for table in ["nodes", "artifacts"] {
-            let mut present = false;
-            let mut rows = self
-                .conn
-                .query(
-                    &format!("SELECT name FROM pragma_table_info('{table}')"),
-                    (),
-                )
-                .await?;
-            while let Some(row) = rows.next().await? {
-                if row.get::<String>(0)? == "structural_only" {
-                    present = true;
-                    break;
-                }
-            }
-            drop(rows);
-            if !present {
-                self.conn
-                    .execute(
-                        &format!(
-                            "ALTER TABLE {table} ADD COLUMN structural_only INTEGER NOT NULL \
+/// Additively grows pre-existing `nodes` and `artifacts` tables with the
+/// `structural_only` flag (DL-320 item 4). Every row written before the
+/// column came from an ingest that embedded eligible content or refused, so
+/// `0` is the truth for all of them.
+///
+/// # Errors
+/// [`SqliteError::Backend`] if a `pragma_table_info` query or an
+/// `ALTER TABLE` fails.
+fn ensure_structural_only_columns(conn: &Connection) -> Result<(), SqliteError> {
+    for table in ["nodes", "artifacts"] {
+        if !has_column(conn, table, "structural_only")? {
+            conn.execute(
+                &format!(
+                    "ALTER TABLE {table} ADD COLUMN structural_only INTEGER NOT NULL \
                              DEFAULT 0 CHECK (structural_only IN (0, 1))"
-                        ),
-                        (),
-                    )
-                    .await?;
-            }
+                ),
+                (),
+            )?;
         }
-        Ok(())
     }
+    Ok(())
+}
 
-    /// Additively grows a pre-existing `nodes` table with the promoted
-    /// enrichment columns ([`ENRICHMENT_COLUMNS`]) AND backfills each freshly
-    /// added column from the lossless `enrichment_json` blob. Fresh databases
-    /// already carry the columns from `CREATE TABLE nodes`; this only fires
-    /// for a database opened before the columns existed. Idempotent: it reads
-    /// `pragma_table_info('nodes')` first and only `ALTER TABLE ... ADD
-    /// COLUMN`s a column that is genuinely absent (SQLite has no
-    /// `ADD COLUMN IF NOT EXISTS`, and re-adding an existing column is a hard
-    /// error, so the presence check is load-bearing, not a micro-optimization).
-    ///
-    /// **Backfill is load-bearing, not cosmetic (U3):** a just-added column is
-    /// `NULL` on every pre-existing row, so `WHERE enrichment_status = ?`
-    /// would forever miss blob-enriched rows written before the upgrade
-    /// (historical rows never re-upsert at the same `version_start`, so the
-    /// drift is permanent, not self-healing) — silently returning wrong filter
-    /// results and falsifying the schema doc's "can never drift" claim. Each
-    /// added column is therefore backfilled via `json_extract(enrichment_json,
-    /// <path>)`, mirroring [`crate::apply`]'s projection exactly (see
-    /// [`ENRICHMENT_COLUMNS`]). Only ADDED columns are backfilled — a column
-    /// that already existed carries live upsert-written values that must not be
-    /// clobbered.
-    ///
-    /// # Errors
-    /// Returns [`LibsqlError::Backend`] if the `pragma_table_info` query, any
-    /// `ALTER TABLE`, or the backfill `UPDATE` fails.
-    async fn ensure_enrichment_columns(&self) -> Result<(), LibsqlError> {
-        let mut existing = std::collections::HashSet::new();
-        let mut rows = self
-            .conn
-            .query("SELECT name FROM pragma_table_info('nodes')", ())
-            .await?;
-        while let Some(row) = rows.next().await? {
-            existing.insert(row.get::<String>(0)?);
+/// Additively grows a pre-existing `nodes` table with the promoted
+/// enrichment columns ([`ENRICHMENT_COLUMNS`]) AND backfills each freshly
+/// added column from the lossless `enrichment_json` blob. Fresh databases
+/// already carry the columns from `CREATE TABLE nodes`; this only fires
+/// for a database opened before the columns existed. Idempotent: it reads
+/// `pragma_table_info('nodes')` first and only `ALTER TABLE ... ADD
+/// COLUMN`s a column that is genuinely absent (SQLite has no
+/// `ADD COLUMN IF NOT EXISTS`, and re-adding an existing column is a hard
+/// error, so the presence check is load-bearing, not a micro-optimization).
+///
+/// **Backfill is load-bearing, not cosmetic (U3):** a just-added column is
+/// `NULL` on every pre-existing row, so `WHERE enrichment_status = ?`
+/// would forever miss blob-enriched rows written before the upgrade
+/// (historical rows never re-upsert at the same `version_start`, so the
+/// drift is permanent, not self-healing) — silently returning wrong filter
+/// results and falsifying the schema doc's "can never drift" claim. Each
+/// added column is therefore backfilled via `json_extract(enrichment_json,
+/// <path>)`, mirroring [`crate::apply`]'s projection exactly (see
+/// [`ENRICHMENT_COLUMNS`]). Only ADDED columns are backfilled — a column
+/// that already existed carries live upsert-written values that must not be
+/// clobbered.
+///
+/// # Errors
+/// Returns [`SqliteError::Backend`] if the `pragma_table_info` query, any
+/// `ALTER TABLE`, or the backfill `UPDATE` fails.
+fn ensure_enrichment_columns(conn: &Connection) -> Result<(), SqliteError> {
+    let existing: std::collections::HashSet<String> =
+        table_columns(conn, "nodes")?.into_iter().collect();
+    let mut added: Vec<(&str, &str)> = Vec::new();
+    for (name, sql_type, json_path) in ENRICHMENT_COLUMNS {
+        if !existing.contains(*name) {
+            conn.execute(
+                &format!("ALTER TABLE nodes ADD COLUMN {name} {sql_type}"),
+                (),
+            )?;
+            added.push((name, json_path));
         }
-        let mut added: Vec<(&str, &str)> = Vec::new();
-        for (name, sql_type, json_path) in ENRICHMENT_COLUMNS {
-            if !existing.contains(*name) {
-                self.conn
-                    .execute(
-                        &format!("ALTER TABLE nodes ADD COLUMN {name} {sql_type}"),
-                        (),
-                    )
-                    .await?;
-                added.push((name, json_path));
-            }
-        }
-        if !added.is_empty() {
-            // Backfill the newly-added columns from the blob source of truth
-            // for every row that carries an `enrichment_json` — one UPDATE,
-            // scoped to the columns this call actually added.
-            let set_clause = added
-                .iter()
-                .map(|(name, path)| format!("{name} = json_extract(enrichment_json, '{path}')"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            self.conn
-                .execute(
-                    &format!("UPDATE nodes SET {set_clause} WHERE enrichment_json IS NOT NULL"),
-                    (),
-                )
-                .await?;
-        }
-        Ok(())
     }
+    if !added.is_empty() {
+        // Backfill the newly-added columns from the blob source of truth
+        // for every row that carries an `enrichment_json` — one UPDATE,
+        // scoped to the columns this call actually added.
+        let set_clause = added
+            .iter()
+            .map(|(name, path)| format!("{name} = json_extract(enrichment_json, '{path}')"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        conn.execute(
+            &format!("UPDATE nodes SET {set_clause} WHERE enrichment_json IS NOT NULL"),
+            (),
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -943,7 +815,7 @@ mod tests {
 
     #[tokio::test]
     async fn ensure_schema_is_idempotent() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("first ensure_schema");
         // Calling it again must not error (every statement is IF NOT EXISTS).
         storage.ensure_schema().await.expect("second ensure_schema");
@@ -951,7 +823,7 @@ mod tests {
 
     #[tokio::test]
     async fn schema_creates_core_and_checkpoint_tables() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
 
         for table in ["artifacts", "nodes", "edges", "ingest_checkpoints"] {
@@ -977,7 +849,7 @@ mod tests {
     /// additively, and a second migration remains an idempotent no-op.
     #[tokio::test]
     async fn legacy_schema_upgrades_with_ingest_checkpoints_idempotently() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .conn
             .execute_batch(
@@ -1035,7 +907,7 @@ mod tests {
 
     #[tokio::test]
     async fn ingest_checkpoint_schema_rejects_invalid_digest_state_and_payload_cardinality() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
 
         let invalid_rows = [
@@ -1117,7 +989,7 @@ mod tests {
     /// over-tightens into rejecting real writes, fails here.
     #[tokio::test]
     async fn ingest_checkpoint_publication_mapping_check_is_null_safe() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
 
         // Only the six `publication_mapping_*` columns vary; everything else is
@@ -1175,19 +1047,19 @@ mod tests {
 
     /// The load-bearing regression proof for the inherent-vs-trait footgun
     /// this module's doc comment describes: calling the CONCRETE
-    /// [`LibsqlStorage`]'s inherent `ensure_schema` via plain dot-syntax
+    /// [`SqliteStorage`]'s inherent `ensure_schema` via plain dot-syntax
     /// (`storage.ensure_schema()`, exactly how a call site with only
-    /// `LibsqlStorage` — not `dyn Storage`/`impl Storage` — in scope resolves
+    /// `SqliteStorage` — not `dyn Storage`/`impl Storage` — in scope resolves
     /// the call) must ALSO create `nodes_fts`. If a future change reverted
     /// this inherent method back to core-tables-only DDL (the historical bug
     /// this whole module exists to fix), this test — unlike a test that goes
-    /// through `<LibsqlStorage as Storage>::ensure_schema`'s UFCS, which
+    /// through `<SqliteStorage as Storage>::ensure_schema`'s UFCS, which
     /// redundantly reruns the search/vector DDL regardless of what the
     /// inherent method does — would fail, because it exercises exactly the
     /// dot-syntax call path the bug lived in.
     #[tokio::test]
     async fn inherent_dot_syntax_ensure_schema_also_creates_the_fts_table() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         // Deliberately dot-syntax, not `Storage::ensure_schema(&storage)` —
         // this is the call shape the historical bug hid behind.
         storage.ensure_schema().await.expect("ensure_schema");
@@ -1212,7 +1084,7 @@ mod tests {
     /// U3 upgrade-path proof: a blob-enriched row written into a
     /// `nodes` table shaped BEFORE the promoted enrichment columns existed
     /// must become visible to `WHERE enrichment_status = ?` after
-    /// [`LibsqlStorage::ensure_schema`] runs — i.e. `ensure_enrichment_columns`
+    /// [`SqliteStorage::ensure_schema`] runs — i.e. `ensure_enrichment_columns`
     /// backfills the just-added columns from `enrichment_json`, not merely
     /// `ALTER`s them into existence NULL. Without the backfill this row stays
     /// permanently invisible to the promoted-column filter (it never
@@ -1221,7 +1093,7 @@ mod tests {
     async fn ensure_schema_backfills_promoted_columns_on_upgrade() {
         use hylla_model::{Enrichment, EnrichmentStatus};
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
 
         // Pre-upgrade `nodes` shape: the base columns WITHOUT
         // enrichment_status/review_due/review_pass (exactly the DDL a database
@@ -1305,7 +1177,7 @@ mod tests {
 
     /// Wt1 AC3 upgrade-path proof: a database whose `nodes`/`edges` tables were
     /// shaped BEFORE `veracity` existed must open fine after
-    /// [`LibsqlStorage::ensure_schema`] adds the column additively, and its
+    /// [`SqliteStorage::ensure_schema`] adds the column additively, and its
     /// legacy rows must hydrate `veracity = None` THROUGH the real
     /// `row_to_node`/`row_to_edge` read path — NULL is the truthful legacy value
     /// (no external fact), never a fabricated backfill.
@@ -1323,7 +1195,7 @@ mod tests {
 
         use hylla_model::{ArtifactRef, EdgeQuery, NodeIdBuilder, NodeQuery, Scope};
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
 
         // Real stored identity shapes: an artifact scope keyed by
         // (artifact_id, branch), plus a corpus row the adapter writes with the
@@ -1463,7 +1335,7 @@ mod tests {
 
     /// E4C-0 AC(b) upgrade-path proof: a `nodes` table shaped BEFORE
     /// `embedding_rejected` existed must open fine after
-    /// [`LibsqlStorage::ensure_schema`] runs [`ensure_embedding_rejected_column`]'s
+    /// [`SqliteStorage::ensure_schema`] runs [`ensure_embedding_rejected_column`]'s
     /// additive `ALTER TABLE ... ADD COLUMN` (present=false branch — the branch
     /// fresh dbs never take, since `CREATE TABLE nodes` already carries the
     /// column), and its legacy rows must hydrate `embedding_rejected = false`
@@ -1486,7 +1358,7 @@ mod tests {
 
         use hylla_model::{ArtifactRef, NodeIdBuilder, NodeQuery, Scope};
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
 
         let artifact = ArtifactRef::new("github.com/me/foo", "main").expect("valid ref");
         let node_id = NodeIdBuilder::new(&artifact).segment("f").build();
@@ -1585,7 +1457,7 @@ mod tests {
 
         use hylla_model::{ArtifactRef, NodeIdBuilder, NodeQuery, Scope};
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         let artifact = ArtifactRef::new("github.com/me/foo", "main").expect("valid ref");
         let node_id = NodeIdBuilder::new(&artifact).segment("f").build();
         storage
@@ -1705,7 +1577,7 @@ mod tests {
         to_id: String,
     }
 
-    async fn seed_legacy_edge(storage: &LibsqlStorage, with_span_columns: bool) -> LegacyEdge {
+    async fn seed_legacy_edge(storage: &SqliteStorage, with_span_columns: bool) -> LegacyEdge {
         use hylla_model::{ArtifactRef, NodeIdBuilder};
 
         storage
@@ -1740,7 +1612,7 @@ mod tests {
         }
     }
 
-    async fn edges_table_sql(storage: &LibsqlStorage) -> String {
+    async fn edges_table_sql(storage: &SqliteStorage) -> String {
         let mut rows = storage
             .conn
             .query(
@@ -1757,7 +1629,7 @@ mod tests {
             .expect("sql")
     }
 
-    async fn edge_index_names(storage: &LibsqlStorage) -> Vec<String> {
+    async fn edge_index_names(storage: &SqliteStorage) -> Vec<String> {
         let mut rows = storage
             .conn
             .query(
@@ -1777,7 +1649,7 @@ mod tests {
     /// Every `edges` object in `sqlite_master`, plus anything named after the
     /// rebuild scratch table, so "left as it was" covers indexes, triggers and
     /// a leaked scratch table rather than one table's SQL.
-    async fn edges_schema(storage: &LibsqlStorage) -> Vec<(String, String, String)> {
+    async fn edges_schema(storage: &SqliteStorage) -> Vec<(String, String, String)> {
         let mut rows = storage
             .conn
             .query(
@@ -1802,9 +1674,9 @@ mod tests {
     /// A partial span with the legacy edge's endpoints, differing only in
     /// `version_start` so no key collides.
     async fn insert_partial_span(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         edge: &LegacyEdge,
-    ) -> Result<u64, libsql::Error> {
+    ) -> Result<(), SqliteError> {
         storage
             .conn
             .execute(
@@ -1822,7 +1694,7 @@ mod tests {
             .await
     }
 
-    async fn hydrated_edges(storage: &LibsqlStorage, edge: &LegacyEdge) -> Vec<hylla_model::Edge> {
+    async fn hydrated_edges(storage: &SqliteStorage, edge: &LegacyEdge) -> Vec<hylla_model::Edge> {
         use hylla_model::{EdgeQuery, Scope};
         storage
             .edges_page(
@@ -1842,7 +1714,7 @@ mod tests {
     /// its indexes, a partial span is refused on write, and reopening is a no-op.
     #[tokio::test]
     async fn pre_span_edges_table_is_rebuilt_with_the_span_check() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         let edge = seed_legacy_edge(&storage, false).await;
         assert!(
             !edges_table_sql(&storage)
@@ -1889,7 +1761,7 @@ mod tests {
     /// the open fails naming the row, and the legacy table is left as it was.
     #[tokio::test]
     async fn pre_span_edges_rebuild_refuses_a_stored_partial_span() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         let edge = seed_legacy_edge(&storage, true).await;
         insert_partial_span(&storage, &edge)
             .await
@@ -1900,7 +1772,7 @@ mod tests {
             .ensure_schema()
             .await
             .expect_err("partial span must refuse the rebuild");
-        let LibsqlError::CorruptRow(detail) = &err else {
+        let SqliteError::CorruptRow(detail) = &err else {
             panic!("expected CorruptRow, got {err:?}");
         };
         assert!(detail.contains(&edge.from_id), "names the row: {detail}");
@@ -1929,7 +1801,7 @@ mod tests {
     /// so the rebuild refuses naming it and leaves the table as it was.
     #[tokio::test]
     async fn pre_span_edges_rebuild_refuses_an_undeclared_column() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         seed_legacy_edge(&storage, true).await;
         storage
             .conn
@@ -1942,7 +1814,7 @@ mod tests {
             .ensure_schema()
             .await
             .expect_err("stray column must refuse the rebuild");
-        let LibsqlError::CorruptRow(detail) = &err else {
+        let SqliteError::CorruptRow(detail) = &err else {
             panic!("expected CorruptRow, got {err:?}");
         };
         assert!(detail.contains("stray_note"), "names the column: {detail}");
@@ -1960,7 +1832,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("hylla.db");
         let edge = {
-            let storage = LibsqlStorage::open_local(&path).await.expect("open");
+            let storage = SqliteStorage::open_local(&path).await.expect("open");
             let edge = seed_legacy_edge(&storage, true).await;
             // RENAME re-parses every view, so one naming a missing table fails
             // the rebuild after DROP TABLE has already run.
@@ -2005,7 +1877,7 @@ mod tests {
                 .await
                 .expect_err("planted fault must fail the rebuild");
             assert!(
-                matches!(&err, LibsqlError::Backend(_))
+                matches!(&err, SqliteError::Backend(_))
                     && err.to_string().contains("rebuild_fault"),
                 "expected the planted view to fail the rebuild, got {err:?}"
             );
@@ -2028,7 +1900,7 @@ mod tests {
             edge
         };
 
-        let storage = LibsqlStorage::open_local(&path).await.expect("reopen");
+        let storage = SqliteStorage::open_local(&path).await.expect("reopen");
         storage.ensure_schema().await.expect("next open completes");
         assert!(
             edges_table_sql(&storage)

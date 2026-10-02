@@ -24,7 +24,7 @@ use hylla_storage::traits::{CasExpectation, CasIntent};
 use hylla_storage::{
     EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, VectorIndex, WorkingAdvance,
 };
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 
 const DIM: usize = 8;
 
@@ -87,8 +87,8 @@ fn node_named(
     }
 }
 
-async fn open_storage(dir: &Path, db_name: &str) -> LibsqlStorage {
-    let storage = LibsqlStorage::open_local(&dir.join(db_name))
+async fn open_storage(dir: &Path, db_name: &str) -> SqliteStorage {
+    let storage = SqliteStorage::open_local(&dir.join(db_name))
         .await
         .expect("open_local");
     storage
@@ -98,30 +98,20 @@ async fn open_storage(dir: &Path, db_name: &str) -> LibsqlStorage {
     storage
 }
 
-/// The stored column's raw bytes, read through a SECOND real libsql connection
-/// with an explicit BLOB cast — the adapter under test cannot vouch for itself.
+/// The stored column's raw bytes, read through a SECOND real connection with
+/// an explicit BLOB cast — the adapter under test cannot vouch for itself.
 async fn raw_column(path: &Path, id: &NodeId, column: &str) -> Vec<u8> {
-    let db = libsql::Builder::new_local(path)
-        .build()
-        .await
-        .expect("second libsql handle");
-    let conn = db.connect().expect("second connection");
-    let mut rows = conn
-        .query(
+    rusqlite::Connection::open(path)
+        .expect("second connection")
+        .query_row(
             &format!(
                 "SELECT CAST({column} AS BLOB) FROM nodes \
                  WHERE node_id = ?1 AND version_end IS NULL"
             ),
-            libsql::params![id.as_str()],
+            [id.as_str()],
+            |row| row.get(0),
         )
-        .await
-        .expect("raw column query");
-    rows.next()
-        .await
-        .expect("raw row read")
-        .expect("open row present")
-        .get::<Vec<u8>>(0)
-        .expect("raw bytes")
+        .expect("raw bytes of the open row")
 }
 
 fn hex(bytes: &[u8]) -> String {

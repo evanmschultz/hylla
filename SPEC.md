@@ -75,20 +75,20 @@ Normative detail for Hylla. Ratified intent = `docs/MVP_DECISIONS_LOG.md` (resol
 **INV-025 — Writes never block reads.** Reads run concurrently; the adapter is WAL single-writer; batched atomic apply replaces per-item serialization.
 *F:* a write path blocking concurrent reads, or serializing item-by-item where one batched apply would do. *G:* storage port contract suite.
 
-**INV-026 — One database, branch is a column.** Branches coexist as filterable `(artifact_id, branch)` rows; graphs partition by a discriminator column, never by separate database files. Branch separation isolates DATA, never writes: committed-band writes on every branch serialize on the adapter's single write gate (`crates/hylla-storage-libsql/src/apply.rs:108`), so no design may assume two branches commit in parallel.
+**INV-026 — One database, branch is a column.** Branches coexist as filterable `(artifact_id, branch)` rows; graphs partition by a discriminator column, never by separate database files. Branch separation isolates DATA, never writes: committed-band writes on every branch serialize on the adapter's single write gate (`crates/hylla-storage-sqlite/src/apply.rs:108`), so no design may assume two branches commit in parallel.
 *F:* an artifact copied per branch; a routine multi-graph operation requiring a separate physical database; a design, doc, or throughput claim asserting cross-branch write concurrency. *G:* storage port contract suite + a write-gate serialization case asserting two concurrent cross-branch applies observe a serial order.
 
 **INV-027 — Relation absence is the empty string, never SQL NULL.** `relation_kind` participates in the edge-identity primary key and NULL-in-PK is per-row-distinct in SQLite, which would break forward-only window-closing. The Rust model surfaces `Option::None`, so reading the Rust misleads you about the SQL; raw-SQL consumers filter `relation_kind = ''`, never `IS NULL`.
 *F:* a NULL persisted in that column; a raw-SQL consumer filtering `IS NULL`. *G:* storage port contract suite.
 
 **INV-028 — No stringified-JSON relation maps, no reverse-edge denormalization.** Lookups stay index-backed; reverse traversal uses the `to_id` index. No inverse edge row and no reverse-pointer column is ever stored — and an inverse spelled with a COMPLEMENTARY VERB (`documented_by` against `documents`) is the same stored inverse, so the relation-verb vocabulary admits no verb whose meaning is another accepted verb's inverse.
-*F:* a JSON-blob relation column on nodes or edges; a stored edge whose endpoints are the transposition of an existing edge, under that edge's verb OR a complementary one; an accepted relation verb naming another accepted verb's inverse. *G:* `idx_edges_open_by_to` (`crates/hylla-storage-libsql/src/schema.rs:123`) serves the REVERSE-TRAVERSAL arm only and can never fail on a stored inverse; GATE-OWED `no_transposed_duplicate_edge_row` — catches a transposed endpoint pair under the same or a complementary verb; GATE-OWED `no_complementary_relation_verb` — catches an accepted verb whose meaning is another accepted verb's inverse.
+*F:* a JSON-blob relation column on nodes or edges; a stored edge whose endpoints are the transposition of an existing edge, under that edge's verb OR a complementary one; an accepted relation verb naming another accepted verb's inverse. *G:* `idx_edges_open_by_to` (`crates/hylla-storage-sqlite/src/schema.rs:123`) serves the REVERSE-TRAVERSAL arm only and can never fail on a stored inverse; GATE-OWED `no_transposed_duplicate_edge_row` — catches a transposed endpoint pair under the same or a complementary verb; GATE-OWED `no_complementary_relation_verb` — catches an accepted verb whose meaning is another accepted verb's inverse.
 
 **INV-029 — Filtering happens at the DB level (DL-222, DL-224).** A vector, keyword, or graph search narrows to one artifact and one field set inside SQL. If Hylla filters, schedules, ranks, or joins on a field, that field is an indexed column. A JSON blob is unindexable by construction and is acceptable for ANY field Hylla never queries, whoever owns it; the moment Hylla selects on a field inside a blob, that field becomes an indexed column. Ownership — user-supplied or algorithm-owned — is not the test.
 *F:* a query predicate, ORDER BY, or join key reading a field out of a JSON blob; a scheduler query that scans rather than seeks; a field Hylla never queries forced into its own column purely because an algorithm rather than a user wrote it. *G:* GATE-OWED `scheduler_queries_seek_not_scan` — catches a scheduler query that scans where it must seek (DES-101).
 
 **INV-030 — No caller assumes libsql-specific semantics.** No consumer depends on FTS5 syntax or free-transaction behaviour leaking through the seam.
-*F:* a caller outside `hylla-storage-libsql` naming an FTS5 or libsql-specific construct. *G:* storage port contract suite.
+*F:* a caller outside `hylla-storage-sqlite` naming an FTS5 or libsql-specific construct. *G:* storage port contract suite.
 
 ---
 
@@ -155,7 +155,7 @@ Rebuilding the graph for an older state, and a version pin to an absent version 
 
 The window-bound fields on `SnapshotWindow` and the matching `nodes`/`edges` columns become `snapshot_start`/`snapshot_end`, so the NAME states the axis the TYPE already carries and cannot teach the INV-040 conflation. `snapshot_versions` keeps its name — it maps a snapshot to its optional release identity, which is honestly what it holds.
 *F:* a landed rename leaving any window-bound field or column spelled `version_*`; a rename that also renames `snapshot_versions`; a `snapshot_*`-named field or column holding a release identity. *G:* GATE-OWED `window_bounds_are_snapshot_named`.
-*S:* the window-bound columns are spelled `version_start`/`version_end` (`crates/hylla-storage-libsql/src/schema.rs:110-111`); the renamed spelling does not exist.
+*S:* the window-bound columns are spelled `version_start`/`version_end` (`crates/hylla-storage-sqlite/src/schema.rs:110-111`); the renamed spelling does not exist.
 
 ### DES-104 — `node_language` as an indexed node column
 
@@ -423,7 +423,7 @@ N roots produce N concurrent cascades with no synthetic repo-root node. The enri
 *F:* a slug reassigned after creation; a path silently collapsing two senses; a retry of one mint key minting a second sense. *G:* `crates/hylla-concept` CAS/sense suite.
 
 **INV-121 — Zero/one/many lookup never guesses.** A many result returns ordered candidates or a typed ambiguity error; nothing silently picks or merges. Aliases, `expresses` membership, and pure-refine plans target exact senses.
-*F:* any resolution path selecting one of N candidates without caller input. *G:* `crates/hylla-mcp/src/tools/concepts.rs` ambiguity tests + `crates/hylla-concept/tests/handlers_libsql.rs`.
+*F:* any resolution path selecting one of N candidates without caller input. *G:* `crates/hylla-mcp/src/tools/concepts.rs` ambiguity tests + `crates/hylla-concept/tests/handlers_sqlite.rs`.
 
 **INV-122 — Concept-group membership requires an embeddings PREFILTER *and* an LLM pairwise VERDICT.** Slug equality is never sufficient, at any stage, for any relation. Thresholds are per-model (INV-116).
 *F:* any `analogous-to` or membership edge whose persisted provenance records fewer than BOTH stages — slug match alone, a prefilter hit with no recorded verdict, or a verdict with no recorded prefilter score. *G:* `crates/hylla-concept` analogy verdict tests + GATE-OWED `membership_edge_records_both_prefilter_and_verdict`.
@@ -435,7 +435,7 @@ N roots produce N concurrent cascades with no synthetic repo-root node. The enri
 *F:* a mint with no preceding registry search. *G:* `crates/hylla-concept/src/handlers/submit.rs` search-first tests.
 
 **INV-125 — Three ordered phases:** (1) per-artifact extract, (2) per-artifact refine, (3) corpus-scoped cross-artifact. Phases 1 and 2 fire only after EVERY summary in that artifact is complete. Phase 3 is a standing pass triggerable by schedule, by end of ingest, or both — the graph self-improves rather than being built once; concept nodes for shared third-party dependencies are created there.
-*F:* an extract pass dispatched while any artifact summary is pending; a build in which end-of-ingest is the only trigger for phase 3. *G:* `crates/hylla-concept/tests/extract_ready_libsql.rs` + GATE-OWED `cross_artifact_schedulable`.
+*F:* an extract pass dispatched while any artifact summary is pending; a build in which end-of-ingest is the only trigger for phase 3. *G:* `crates/hylla-concept/tests/extract_ready_sqlite.rs` + GATE-OWED `cross_artifact_schedulable`.
 
 **INV-126 — Refinement is pure self-correction.** Refine examines each concept node TOGETHER WITH every node edged through it — the membership is the evidence, so judging a concept without it is judging a label. Refine merges, splits, and repoints existing membership and creates concept-to-concept edges; it extracts NO new members. Lowering commits as one typed multi-scope transaction — **partial per-scope lowering is FORBIDDEN**.
 *F:* a refine pass minting a new `expresses` member; an artifact-scope commit landing while the corpus-scope half fails. *G:* `crates/hylla-concept` multi-scope transaction tests.
@@ -573,7 +573,7 @@ The `hylla-fe-api` devserver default-binds `127.0.0.1:4952`, overridable by `HYL
 *F:* a CAS predicate gated on hashes alone. *G:* storage port contract suite.
 
 **INV-172 — GDD edits never reach the live branch's history directly.** Edits are confined to the paired copy (DES-160); the live branch gains committed history only through ingest of merged files, at integer×SCALE boundaries. Copy history is kept for the user's declared retention period. The per-edit storage representation inside the copy is ordinary versioned close/insert, not a packed working band (DL-323 item 4).
-*F:* a committed history row on a live branch at a non-integer×SCALE snapshot; a GDD edit writing a row on the live `(artifact, branch)`. *G:* GATE-OWED `gdd_edit_never_writes_live_branch` — the current storage suite (`crates/hylla-storage-libsql/src/advance.rs`) tests the in-place working band, which cannot certify copy isolation.
+*F:* a committed history row on a live branch at a non-integer×SCALE snapshot; a GDD edit writing a row on the live `(artifact, branch)`. *G:* GATE-OWED `gdd_edit_never_writes_live_branch` — the current storage suite (`crates/hylla-storage-sqlite/src/advance.rs`) tests the in-place working band, which cannot certify copy isolation.
 
 **INV-173 — The WAL is a plain file, deliberately not the embedded store.** It is a transactional outbox carrying an LSN and a durable "graph applied through LSN N" checkpoint; crash recovery classifies each entry by the post-rename committed marker plus the before/after hashes.
 *F:* the edit WAL living inside the corpus store. *G:* `crates/hylla-gdd/src/coordinator.rs` recovery tests.

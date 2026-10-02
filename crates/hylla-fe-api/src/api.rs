@@ -1636,7 +1636,7 @@ mod tests {
         ArtifactMeta, CasExpectation, PromoteReport, PromoteWorking, ReconcileReport, VectorIndex,
         WorkingAdvance, WorkingAdvanceReport, WorkingSetOp,
     };
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
 
@@ -1799,10 +1799,10 @@ mod tests {
     }
 
     async fn store() -> Arc<dyn Storage> {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         // Fully-qualified: `Storage::ensure_schema` chains the FTS5/vector
-        // DDL on top of the inherent `LibsqlStorage::ensure_schema`'s base
-        // tables (see `hylla-storage-libsql/src/lib.rs`'s trait-impl doc) —
+        // DDL on top of the inherent `SqliteStorage::ensure_schema`'s base
+        // tables (see `hylla-storage-sqlite/src/lib.rs`'s trait-impl doc) —
         // calling `storage.ensure_schema()` here would silently resolve to
         // the inherent method by name resolution and leave search unusable.
         Storage::ensure_schema(&storage)
@@ -1815,7 +1815,7 @@ mod tests {
     /// vector DDL renders its column from the configured width, so the reverse
     /// order yields a store no embedding row can land in.
     async fn embedding_store() -> Arc<dyn Storage> {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(hylla_ingest::testing::dimension())
             .expect("configure width before schema");
@@ -5443,7 +5443,7 @@ mod tests {
     }
 
     /// The vector leg ranks through the same blend as the keyword leg: over
-    /// real libsql, a refuted node at the SAME distance as a clean one is
+    /// real SQLite, a refuted node at the SAME distance as a clean one is
     /// served below it, though the index's own tie-break serves it first.
     #[tokio::test]
     async fn vector_mode_ranks_a_refuted_hit_below_an_equal_distance_clean_hit() {

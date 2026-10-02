@@ -46,7 +46,7 @@ pub const DATA_DIR_VAR: &str = "HYLLA_DATA_DIR";
 /// The cascade key holding a most-specific corpus-db path override.
 const DB_PATH_KEY: &str = "storage.db_path";
 
-/// The `:memory:` in-process sentinel — an ephemeral libsql db, never a
+/// The `:memory:` in-process sentinel — an ephemeral SQLite db, never a
 /// filesystem path; passed through unchanged.
 const MEMORY_SENTINEL: &str = ":memory:";
 

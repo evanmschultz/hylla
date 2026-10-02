@@ -1,4 +1,4 @@
-//! `LibsqlStorage::apply` — the sole write primitive, with real
+//! `SqliteStorage::apply` — the sole write primitive, with real
 //! window-closing.
 //!
 //! Every node/edge write goes through the same two-step identity-triple
@@ -9,11 +9,12 @@
 //! if a row already exists at exactly this `version_start`, update it in
 //! place — a re-apply of the same version is idempotent, not a new history
 //! entry). Both steps for every node/edge in the batch, plus any
-//! `evict_file_paths` closes, run inside ONE libsql transaction so the whole
+//! `evict_file_paths` closes, run inside ONE transaction so the whole
 //! `ChangeSet` lands atomically or not at all (SPEC "the sole atomic write
 //! primitive" ruling).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use hylla_model::{
     ApplyReport, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Enrichment, EnrichmentStatus,
@@ -24,10 +25,10 @@ use hylla_storage::{
     CasExpectation, CasIntent, ConceptRefineWrite, EmbeddingFacet, EmbeddingOutcome,
     EmbeddingWrite, VeracityAnchor,
 };
-use libsql::{Transaction, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior};
 
 use crate::{
-    LibsqlError, LibsqlStorage,
+    SqliteError, SqliteStorage,
     artifact_mutation::{
         bump_mutation_epoch, mutation_epoch_in_transaction, reject_applied_checkpoint,
     },
@@ -78,12 +79,12 @@ pub(crate) type SpanColumns = (Option<i64>, Option<i64>, Option<i64>);
 
 /// An edge's span as the three nullable `edges.span_*` columns. Refuses an
 /// offset SQLite's signed INTEGER cannot hold rather than wrapping it.
-pub(crate) fn span_columns(edge: &Edge) -> Result<SpanColumns, LibsqlError> {
+pub(crate) fn span_columns(edge: &Edge) -> Result<SpanColumns, SqliteError> {
     let Some(span) = edge.span else {
         return Ok((None, None, None));
     };
     let out_of_range = || {
-        LibsqlError::Validation(hylla_model::ChangeSetError::Edge(
+        SqliteError::Validation(hylla_model::ChangeSetError::Edge(
             hylla_model::EdgeError::SpanOutOfRange {
                 start: span.start,
                 end: span.end,
@@ -108,23 +109,23 @@ pub(crate) fn enrichment_status_str(status: EnrichmentStatus) -> &'static str {
     }
 }
 
-impl LibsqlStorage {
+impl SqliteStorage {
     /// Applies `cs` atomically: every node/edge upsert and every file
     /// eviction in the batch lands, or none of it does.
     ///
     /// # Errors
-    /// - [`LibsqlError::Validation`] if any node/edge in `cs` fails its own
+    /// - [`SqliteError::Validation`] if any node/edge in `cs` fails its own
     ///   validation (checked BEFORE any write, so a failure here guarantees
     ///   zero writes happened).
-    /// - [`LibsqlError::ScopeMismatch`] if a node/edge declares a `scope`
+    /// - [`SqliteError::ScopeMismatch`] if a node/edge declares a `scope`
     ///   different from `cs.scope`.
-    /// - [`LibsqlError::EvictionRequiresVersion`] if `evict_file_paths` is
+    /// - [`SqliteError::EvictionRequiresVersion`] if `evict_file_paths` is
     ///   non-empty but the batch carries no nodes/edges to derive a write
     ///   version from.
-    /// - [`LibsqlError::Backend`]/[`LibsqlError::Json`] on a libsql or
+    /// - [`SqliteError::Backend`]/[`SqliteError::Json`] on a SQLite or
     ///   locator/enrichment serialization failure — the transaction is
     ///   dropped without committing, rolling back any partial work.
-    pub async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, LibsqlError> {
+    pub async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, SqliteError> {
         self.apply_landing(cs, Landing::Anywhere, None).await
     }
 
@@ -134,9 +135,9 @@ impl LibsqlStorage {
     ///
     /// # Errors
     /// Every error [`apply`](Self::apply) raises, plus
-    /// [`LibsqlError::CasDrift`] with [`CasDriftCause::StaleSnapshot`] naming
+    /// [`SqliteError::CasDrift`] with [`CasDriftCause::StaleSnapshot`] naming
     /// the lowest-landing row when it opens or closes at or below that mark.
-    pub async fn apply_forward(&self, cs: ChangeSet) -> Result<ApplyReport, LibsqlError> {
+    pub async fn apply_forward(&self, cs: ChangeSet) -> Result<ApplyReport, SqliteError> {
         self.apply_landing(cs, Landing::AboveHighWater, None).await
     }
 
@@ -147,13 +148,13 @@ impl LibsqlStorage {
     ///
     /// # Errors
     /// Every error [`apply_forward`](Self::apply_forward) raises, plus
-    /// [`LibsqlError::MutationEpochDrift`] when the epoch moved or the batch is
+    /// [`SqliteError::MutationEpochDrift`] when the epoch moved or the batch is
     /// corpus-scoped, which keeps no epoch.
     pub async fn apply_forward_at_epoch(
         &self,
         cs: ChangeSet,
         expected_mutation_epoch: u64,
-    ) -> Result<ApplyReport, LibsqlError> {
+    ) -> Result<ApplyReport, SqliteError> {
         self.apply_landing(cs, Landing::AboveHighWater, Some(expected_mutation_epoch))
             .await
     }
@@ -163,43 +164,43 @@ impl LibsqlStorage {
         cs: ChangeSet,
         landing: Landing,
         expected_mutation_epoch: Option<u64>,
-    ) -> Result<ApplyReport, LibsqlError> {
+    ) -> Result<ApplyReport, SqliteError> {
         let batch_version = prevalidate_apply_batch(&cs)?;
-        let _write_guard = self.lock_write().await;
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        let artifact = match &cs.scope {
-            Scope::Artifact(artifact) => Some(artifact),
-            Scope::Corpus => None,
-        };
-        if let Some(artifact) = artifact {
-            reject_applied_checkpoint(&tx, artifact, "apply").await?;
-        }
-        if let Some(expected) = expected_mutation_epoch {
-            let actual = match artifact {
-                Some(artifact) => Some(mutation_epoch_in_transaction(&tx, artifact).await?),
-                None => None,
-            };
-            if actual != Some(expected) {
-                return Err(LibsqlError::MutationEpochDrift {
-                    scope: cs.scope.clone(),
-                    expected,
-                    actual,
-                });
-            }
-        }
-        if landing == Landing::AboveHighWater {
-            let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
-            reject_stale_landing(&tx, scope_kind, artifact_id, branch, &cs).await?;
-        }
-        let report = write_prevalidated_batch(&tx, &cs, batch_version).await?;
-        if let Some(artifact) = artifact {
-            bump_mutation_epoch(&tx, artifact).await?;
-        }
-        tx.commit().await?;
-        Ok(report)
+        self.conn
+            .with_conn(move |conn| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let artifact = match &cs.scope {
+                    Scope::Artifact(artifact) => Some(artifact),
+                    Scope::Corpus => None,
+                };
+                if let Some(artifact) = artifact {
+                    reject_applied_checkpoint(&tx, artifact, "apply")?;
+                }
+                if let Some(expected) = expected_mutation_epoch {
+                    let actual = match artifact {
+                        Some(artifact) => Some(mutation_epoch_in_transaction(&tx, artifact)?),
+                        None => None,
+                    };
+                    if actual != Some(expected) {
+                        return Err(SqliteError::MutationEpochDrift {
+                            scope: cs.scope.clone(),
+                            expected,
+                            actual,
+                        });
+                    }
+                }
+                if landing == Landing::AboveHighWater {
+                    let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
+                    reject_stale_landing(&tx, scope_kind, artifact_id, branch, &cs)?;
+                }
+                let report = write_prevalidated_batch(&tx, &cs, batch_version)?;
+                if let Some(artifact) = artifact {
+                    bump_mutation_epoch(&tx, artifact)?;
+                }
+                tx.commit()?;
+                Ok(report)
+            })
+            .await
     }
 
     /// The shared compare-and-set write: applies `cs` only when the selected
@@ -210,7 +211,7 @@ impl LibsqlStorage {
     /// ([`write_batch`]) share ONE `BEGIN IMMEDIATE` transaction, so the write
     /// lock the transaction holds forbids any concurrent commit from slipping
     /// between the predicate check and the row mutation (single-writer TOCTOU
-    /// closure). A failed predicate is a LOUD [`LibsqlError::CasDrift`] with
+    /// closure). A failed predicate is a LOUD [`SqliteError::CasDrift`] with
     /// zero writes — never the silent 0-rows no-op SPEC §6.7.6.2 forbids.
     ///
     /// Enrichment channel: `hylla_submit_summary` writes enrichment IN PLACE
@@ -259,21 +260,21 @@ impl LibsqlStorage {
     /// from the in-transaction open row.
     ///
     /// # Errors
-    /// - [`LibsqlError::CasDrift`] if an anchored node has no open row, drifted
+    /// - [`SqliteError::CasDrift`] if an anchored node has no open row, drifted
     ///   its `version_start`/`region_hash`/`content_hash`, a `VeracityWrite`
     ///   batch row failed to advance past its anchor (DL-46.3), `cs` omits
     ///   `expect.node_id`, or `cs` carries a DUPLICATE node identity (H1 — the
     ///   ordered ON CONFLICT upsert would silently clobber the CAS-anchored row).
-    /// - [`LibsqlError::WorkingBandApply`] if a `VeracityWrite` batch mints at a
+    /// - [`SqliteError::WorkingBandApply`] if a `VeracityWrite` batch mints at a
     ///   GDD working-band snapshot (MAJOR-2).
-    /// - [`LibsqlError::CasDrift`] (W11-5c ruling 1) if a `Structural` batch mints
+    /// - [`SqliteError::CasDrift`] (W11-5c ruling 1) if a `Structural` batch mints
     ///   a working-band NODE at a non-artifact scope
     ///   ([`reject_corpus_scope_working_band`]) or at a band other than the
     ///   artifact session band `max(head, 1)`
     ///   ([`reject_structural_working_band_authority`]) — the CAS-door half of the
     ///   session-band authority the `advance_working_set` open gate enforces.
-    /// - Every error [`LibsqlStorage::apply`] can raise (validation, scope,
-    ///   version, backend), plus [`LibsqlError::WriteContention`] if lock
+    /// - Every error [`SqliteStorage::apply`] can raise (validation, scope,
+    ///   version, backend), plus [`SqliteError::WriteContention`] if lock
     ///   contention outlives the declared
     ///   [`WriteContention`](crate::WriteContention) attempts. Each attempt is a
     ///   FRESH transaction (SPEC §6.7.6.2), so a racer that waited out the
@@ -282,7 +283,7 @@ impl LibsqlStorage {
         &self,
         cs: ChangeSet,
         expect: CasExpectation,
-    ) -> Result<ApplyReport, LibsqlError> {
+    ) -> Result<ApplyReport, SqliteError> {
         self.apply_cas_with_summary_vector(cs, expect, None, Landing::Anywhere)
             .await
     }
@@ -293,14 +294,14 @@ impl LibsqlStorage {
     ///
     /// # Errors
     /// Every error [`apply_cas`](Self::apply_cas) raises, plus
-    /// [`LibsqlError::CasDrift`] with [`CasDriftCause::StaleSnapshot`] naming
+    /// [`SqliteError::CasDrift`] with [`CasDriftCause::StaleSnapshot`] naming
     /// the gated node when a row the batch writes opens or closes at or below
     /// that mark.
     pub async fn apply_cas_forward(
         &self,
         cs: ChangeSet,
         expect: CasExpectation,
-    ) -> Result<ApplyReport, LibsqlError> {
+    ) -> Result<ApplyReport, SqliteError> {
         self.apply_cas_with_summary_vector(cs, expect, None, Landing::AboveHighWater)
             .await
     }
@@ -317,23 +318,23 @@ impl LibsqlStorage {
     /// facet's own accepted-summary gate within this transaction.
     ///
     /// # Errors
-    /// [`LibsqlError::CasDrift`] for a non-`EnrichmentSubmit` intent or any
+    /// [`SqliteError::CasDrift`] for a non-`EnrichmentSubmit` intent or any
     /// drift [`apply_cas`](Self::apply_cas) raises;
-    /// [`LibsqlError::EmbeddingDimensionMismatch`],
-    /// [`LibsqlError::EmbeddingNonFinite`] or the vectorless-store refusal
+    /// [`SqliteError::EmbeddingDimensionMismatch`],
+    /// [`SqliteError::EmbeddingNonFinite`] or the vectorless-store refusal
     /// before the transaction opens.
     pub async fn apply_enrichment_submit(
         &self,
         cs: ChangeSet,
         expect: CasExpectation,
         summary_embedding: Vec<f32>,
-    ) -> Result<ApplyReport, LibsqlError> {
+    ) -> Result<ApplyReport, SqliteError> {
         let CasIntent::EnrichmentSubmit {
             expected_content_fingerprint,
             ..
         } = &expect.intent
         else {
-            return Err(LibsqlError::CasDrift {
+            return Err(SqliteError::CasDrift {
                 id: expect.node_id.clone(),
                 cause: CasDriftCause::MalformedIntent,
                 detail: "apply_enrichment_submit requires the EnrichmentSubmit intent".to_string(),
@@ -348,7 +349,13 @@ impl LibsqlStorage {
         };
         // Width, finiteness and the store's vector capability decide before any
         // write, so an undeclared corpus refuses instead of half-landing.
-        self.prevalidate_embedding_outcomes(std::slice::from_ref(&write))
+        let this = self.clone();
+        let write = self
+            .conn
+            .with_conn(move |conn| {
+                this.prevalidate_embedding_outcomes(conn, std::slice::from_ref(&write))?;
+                Ok(write)
+            })
             .await?;
         self.apply_cas_with_summary_vector(cs, expect, Some(write), Landing::Anywhere)
             .await
@@ -371,20 +378,20 @@ impl LibsqlStorage {
     /// merge that has any member at all.
     ///
     /// # Errors
-    /// - [`LibsqlError::CasDrift`] with [`CasDriftCause::MalformedIntent`] for a
+    /// - [`SqliteError::CasDrift`] with [`CasDriftCause::MalformedIntent`] for a
     ///   corpus batch that is not corpus-scoped, a membership batch that is not
     ///   artifact-scoped, two membership batches naming ONE artifact scope, an
     ///   empty write, or any batch failing the concept-mutation vocabulary.
-    /// - [`LibsqlError::CasDrift`] with [`CasDriftCause::AnchorDrift`] for a
+    /// - [`SqliteError::CasDrift`] with [`CasDriftCause::AnchorDrift`] for a
     ///   drifted anchor, a drifted alias inventory, or a retiring concept that
     ///   still has live `expresses` membership once the batches have landed.
-    /// - Every error [`LibsqlStorage::apply`] can raise, plus
-    ///   [`LibsqlError::WriteContention`].
+    /// - Every error [`SqliteStorage::apply`] can raise, plus
+    ///   [`SqliteError::WriteContention`].
     pub async fn apply_concept_refine(
         &self,
         write: ConceptRefineWrite,
-    ) -> Result<ApplyReport, LibsqlError> {
-        let malformed = |id: &NodeId, detail: String| LibsqlError::CasDrift {
+    ) -> Result<ApplyReport, SqliteError> {
+        let malformed = |id: &NodeId, detail: String| SqliteError::CasDrift {
             id: id.clone(),
             cause: CasDriftCause::MalformedIntent,
             detail,
@@ -439,7 +446,7 @@ impl LibsqlStorage {
         for batch in write.corpus.iter().chain(&write.memberships) {
             let batch_version = validate_batch(batch)?;
             if let Some((id, detail)) = find_duplicate_identity(batch) {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id,
                     cause: CasDriftCause::MalformedIntent,
                     detail,
@@ -464,9 +471,15 @@ impl LibsqlStorage {
             versioned.push(batch_version);
         }
 
-        let _write_guard = self.lock_write().await;
+        // Each attempt is its own operation on the connection, so every step
+        // of it, BEGIN and COMMIT included, is inside the retry.
+        let shared = Arc::new((write, versioned));
         crate::contention::with_lock_retry(self.write_contention().as_ref(), || {
-            self.apply_concept_refine_attempt(&write, &versioned)
+            let shared = Arc::clone(&shared);
+            self.conn.with_conn(move |conn| {
+                let (write, versioned) = &*shared;
+                Self::apply_concept_refine_attempt(conn, write, versioned)
+            })
         })
         .await
     }
@@ -478,19 +491,16 @@ impl LibsqlStorage {
     /// [`apply_cas_attempt`](Self::apply_cas_attempt) does: the graft rewrites
     /// corpus rows from live state, and a batch shared across attempts would
     /// carry attempt N's grafted values into attempt N+1.
-    async fn apply_concept_refine_attempt(
-        &self,
+    fn apply_concept_refine_attempt(
+        conn: &mut Connection,
         write: &ConceptRefineWrite,
         versioned: &[Option<Snapshot>],
-    ) -> Result<ApplyReport, LibsqlError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
+    ) -> Result<ApplyReport, SqliteError> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         for batch in &write.memberships {
             if let Scope::Artifact(artifact) = &batch.scope {
-                reject_applied_checkpoint(&tx, artifact, "apply_concept_refine").await?;
+                reject_applied_checkpoint(&tx, artifact, "apply_concept_refine")?;
             }
         }
 
@@ -520,8 +530,7 @@ impl LibsqlStorage {
             None,
             write.corpus.as_ref().map_or(empty_nodes, |cs| &cs.nodes),
             write.corpus.as_ref().map_or(empty_edges, |cs| &cs.edges),
-        )
-        .await?;
+        )?;
 
         let mut report = ApplyReport::default();
         let mut versions = versioned.iter();
@@ -530,8 +539,8 @@ impl LibsqlStorage {
         if let Some(corpus) = &write.corpus {
             let batch_version = *versions.next().expect("one version per batch");
             let mut attempt = corpus.clone();
-            graft_open_carryforward(&tx, "corpus", "", "", &mut attempt.nodes, &expect).await?;
-            let outcome = write_batch(&tx, &attempt, "corpus", "", "", batch_version, true).await?;
+            graft_open_carryforward(&tx, "corpus", "", "", &mut attempt.nodes, &expect)?;
+            let outcome = write_batch(&tx, &attempt, "corpus", "", "", batch_version, true)?;
             report.nodes_written += attempt.nodes.len() as u64;
             report.edges_written += attempt.edges.len() as u64;
             report.windows_closed += outcome.windows_closed;
@@ -549,8 +558,7 @@ impl LibsqlStorage {
                 branch,
                 batch_version,
                 true,
-            )
-            .await?;
+            )?;
             report.edges_written += batch.edges.len() as u64;
             report.windows_closed += outcome.windows_closed;
             // Membership batches are edge-only (the vocabulary guard rejects a
@@ -561,17 +569,17 @@ impl LibsqlStorage {
         // concept are the membership batches above, and they are in THIS
         // transaction. Reading the predicate first would refuse every merge that
         // had any member at all.
-        gate_retirements_have_no_members(&tx, &write.retirements).await?;
+        gate_retirements_have_no_members(&tx, &write.retirements)?;
 
         if swept_corpus {
-            crate::vector::sweep_orphan_embedding_windows(&tx, "corpus", "", "").await?;
+            crate::vector::sweep_orphan_embedding_windows(&tx, "corpus", "", "")?;
         }
         for batch in &write.memberships {
             if let Scope::Artifact(artifact) = &batch.scope {
-                bump_mutation_epoch(&tx, artifact).await?;
+                bump_mutation_epoch(&tx, artifact)?;
             }
         }
-        tx.commit().await?;
+        tx.commit()?;
         Ok(report)
     }
 
@@ -581,7 +589,7 @@ impl LibsqlStorage {
         expect: CasExpectation,
         summary_vector: Option<EmbeddingWrite>,
         landing: Landing,
-    ) -> Result<ApplyReport, LibsqlError> {
+    ) -> Result<ApplyReport, SqliteError> {
         let batch_version = validate_batch(&cs)?;
 
         // H1 (runtime-proven BLOCKER): a CAS batch carrying TWO rows for one node
@@ -593,7 +601,7 @@ impl LibsqlStorage {
         // as `CasDrift` on this path (a stale-anchor-class fault callers already
         // branch on for the CAS surface).
         if let Some((id, detail)) = find_duplicate_identity(&cs) {
-            return Err(LibsqlError::CasDrift {
+            return Err(SqliteError::CasDrift {
                 id,
                 cause: CasDriftCause::MalformedIntent,
                 detail,
@@ -608,14 +616,14 @@ impl LibsqlStorage {
         // the first-content decision.
         if let CasIntent::InitializeContent { expected } = &expect.intent {
             if !cs.evict_file_paths.is_empty() {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: expect.node_id.clone(),
                     cause: CasDriftCause::MalformedIntent,
                     detail: "InitializeContent batch carries evict_file_paths".to_string(),
                 });
             }
             if !cs.edges.is_empty() && *expected != InitializeContentExpected::Missing {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: expect.node_id.clone(),
                     cause: CasDriftCause::MalformedIntent,
                     detail: "InitializeContent carries edges only when creating (expected Missing)"
@@ -623,7 +631,7 @@ impl LibsqlStorage {
                 });
             }
             if cs.nodes.len() != 1 || cs.nodes[0].core.id != expect.node_id {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: expect.node_id.clone(),
                     cause: CasDriftCause::MalformedIntent,
                     detail: "InitializeContent batch must contain exactly the one CAS-target node"
@@ -636,21 +644,21 @@ impl LibsqlStorage {
                 .as_deref()
                 .is_none_or(|content| content.trim().is_empty())
             {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: expect.node_id.clone(),
                     cause: CasDriftCause::MalformedIntent,
                     detail: "InitializeContent target content must be non-blank".to_string(),
                 });
             }
             if cs.nodes[0].version.version_end.is_some() {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: expect.node_id.clone(),
                     cause: CasDriftCause::MalformedIntent,
                     detail: "InitializeContent target payload must be open".to_string(),
                 });
             }
             if is_gdd_working_band(cs.nodes[0].version.version_start) {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: expect.node_id.clone(),
                     cause: CasDriftCause::MalformedIntent,
                     detail: "InitializeContent target payload must use a committed version_start"
@@ -663,7 +671,7 @@ impl LibsqlStorage {
                     || edge.version.version_end.is_some()
                     || edge.version.version_start != created_at
             }) {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: expect.node_id.clone(),
                     cause: CasDriftCause::MalformedIntent,
                     detail: format!(
@@ -695,14 +703,14 @@ impl LibsqlStorage {
             // LOUD before any transaction opens, so a mis-keyed map cannot
             // silently revert the gated root's veracity.
             if anchors.is_empty() {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: expect.node_id.clone(),
                     cause: CasDriftCause::MalformedIntent,
                     detail: "VeracityWrite anchors map is empty (gates no node)".to_string(),
                 });
             }
             if !anchors.contains_key(&expect.node_id) {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: expect.node_id.clone(),
                     cause: CasDriftCause::MalformedIntent,
                     detail: "VeracityWrite anchors map omits the gated node_id (its veracity would be ungated / silently grafted away)".to_string(),
@@ -714,7 +722,7 @@ impl LibsqlStorage {
             // paper root; letting it also carry `evict_file_paths` would slip a
             // CAS-unprotected mass close past the anchor. Reject LOUD, zero writes.
             if !cs.evict_file_paths.is_empty() {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: expect.node_id.clone(),
                     cause: CasDriftCause::MalformedIntent,
                     detail: "VeracityWrite batch carries evict_file_paths (unanchored destructive close has no place in a veracity CAS)".to_string(),
@@ -792,24 +800,30 @@ impl LibsqlStorage {
         if !matches!(&expect.intent, CasIntent::ConceptMutation { .. })
             && !cs.nodes.iter().any(|n| n.core.id == expect.node_id)
         {
-            return Err(LibsqlError::CasDrift {
+            return Err(SqliteError::CasDrift {
                 id: expect.node_id,
                 cause: CasDriftCause::MalformedIntent,
                 detail: "changeset does not contain the CAS-expected node".to_string(),
             });
         }
 
-        let _write_guard = self.lock_write().await;
         // Every step of an attempt, BEGIN and COMMIT included, is inside the
         // retry: a lock failure anywhere leaves the attempt's outcome unknown.
+        let shared = Arc::new((cs, expect, summary_vector));
         crate::contention::with_lock_retry(self.write_contention().as_ref(), || {
-            self.apply_cas_attempt(
-                &cs,
-                &expect,
-                batch_version,
-                summary_vector.as_ref(),
-                landing,
-            )
+            let this = self.clone();
+            let shared = Arc::clone(&shared);
+            self.conn.with_conn(move |conn| {
+                let (cs, expect, summary_vector) = &*shared;
+                this.apply_cas_attempt(
+                    conn,
+                    cs,
+                    expect,
+                    batch_version,
+                    summary_vector.as_ref(),
+                    landing,
+                )
+            })
         })
         .await
     }
@@ -821,14 +835,15 @@ impl LibsqlStorage {
     /// grafts every target field but the caller's enrichment, and a batch
     /// shared across attempts would carry attempt N's grafted values into
     /// attempt N+1's no-open-row branch as if they were the caller's.
-    async fn apply_cas_attempt(
+    fn apply_cas_attempt(
         &self,
+        conn: &mut Connection,
         cs: &ChangeSet,
         expect: &CasExpectation,
         batch_version: Option<Snapshot>,
         summary_vector: Option<&EmbeddingWrite>,
         landing: Landing,
-    ) -> Result<ApplyReport, LibsqlError> {
+    ) -> Result<ApplyReport, SqliteError> {
         let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
         let artifact = match &cs.scope {
             Scope::Artifact(artifact) => Some(artifact),
@@ -836,13 +851,10 @@ impl LibsqlStorage {
         };
         let mut cs_attempt = cs.clone();
 
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         if let Some(artifact) = artifact {
-            reject_applied_checkpoint(&tx, artifact, "apply_cas").await?;
+            reject_applied_checkpoint(&tx, artifact, "apply_cas")?;
         }
         cas_gate(
             &tx,
@@ -852,14 +864,13 @@ impl LibsqlStorage {
             expect,
             &cs_attempt.nodes,
             &cs_attempt.edges,
-        )
-        .await?;
+        )?;
 
         // After the anchors, so a lost race on the rows themselves reports as
         // the drift it is; before the batch, so the mark is what every other
         // writer committed and nothing of ours.
         if landing == Landing::AboveHighWater {
-            reject_stale_landing(&tx, scope_kind, artifact_id, branch, cs).await?;
+            reject_stale_landing(&tx, scope_kind, artifact_id, branch, cs)?;
         }
 
         // W11-5c ruling 1 (session-band arm): a Structural working-band NODE
@@ -879,8 +890,7 @@ impl LibsqlStorage {
                 artifact_id,
                 branch,
                 &cs_attempt,
-            )
-            .await?;
+            )?;
         }
 
         // Same-transaction carry-forward graft (see the method doc):
@@ -896,8 +906,7 @@ impl LibsqlStorage {
             branch,
             &mut cs_attempt.nodes,
             expect,
-        )
-        .await?;
+        )?;
 
         // The corpus leg of the concept substrate. It rides THIS transaction, so
         // a membership write that fails after it cannot leave the sense behind:
@@ -914,7 +923,7 @@ impl LibsqlStorage {
             };
             // A blank heal writes over a row that may already carry enrichment
             // and veracity the caller never read.
-            graft_open_carryforward(&tx, "corpus", "", "", &mut corpus_cs.nodes, expect).await?;
+            graft_open_carryforward(&tx, "corpus", "", "", &mut corpus_cs.nodes, expect)?;
             let mint_outcome = write_batch(
                 &tx,
                 &corpus_cs,
@@ -923,10 +932,9 @@ impl LibsqlStorage {
                 "",
                 Some(mint.node.version.version_start),
                 true,
-            )
-            .await?;
+            )?;
             if !mint_outcome.committed_node_closes.is_empty() {
-                crate::vector::sweep_orphan_embedding_windows(&tx, "corpus", "", "").await?;
+                crate::vector::sweep_orphan_embedding_windows(&tx, "corpus", "", "")?;
             }
         }
 
@@ -938,22 +946,24 @@ impl LibsqlStorage {
             branch,
             batch_version,
             true,
-        )
-        .await?;
+        )?;
 
         // After the batch, never before: its own closes are what clear the
         // edges it retires, and an edge committed since the caller read is
         // what this exists to catch.
         if let CasIntent::Retire { anchors } = &expect.intent {
-            reject_dangling_edges(&tx, scope_kind, artifact_id, branch, anchors.keys()).await?;
+            reject_dangling_edges(&tx, scope_kind, artifact_id, branch, anchors.keys())?;
         }
 
         // After the submit, never before: the facet's own gate demands an
         // accepted non-empty summary on the open row, and this intent is what
         // puts it there.
         if let Some(write) = summary_vector {
-            self.write_prevalidated_embedding_outcomes(&tx, &cs.scope, std::slice::from_ref(write))
-                .await?;
+            self.write_prevalidated_embedding_outcomes(
+                &tx,
+                &cs.scope,
+                std::slice::from_ref(write),
+            )?;
         }
 
         // Structural CAS has two distinct bands. A committed structural
@@ -971,8 +981,7 @@ impl LibsqlStorage {
                 artifact_id,
                 branch,
                 &write_outcome.retired_embedding_windows,
-            )
-            .await?;
+            )?;
         }
 
         // Retirement is an invariant of the committed transaction, not of
@@ -990,61 +999,59 @@ impl LibsqlStorage {
         // its own node's close, read by the sweep itself, because one batch
         // may close many identities at many snapshots.
         if !write_outcome.committed_node_closes.is_empty() {
-            crate::vector::sweep_orphan_embedding_windows(&tx, scope_kind, artifact_id, branch)
-                .await?;
+            crate::vector::sweep_orphan_embedding_windows(&tx, scope_kind, artifact_id, branch)?;
         }
 
         let mut report = ApplyReport::for_changeset(&cs_attempt);
         report.windows_closed = write_outcome.windows_closed;
 
         if let Some(artifact) = artifact {
-            bump_mutation_epoch(&tx, artifact).await?;
+            bump_mutation_epoch(&tx, artifact)?;
         }
-        tx.commit().await?;
+        tx.commit()?;
         Ok(report)
     }
 }
 
 #[cfg(test)]
-impl LibsqlStorage {
+impl SqliteStorage {
     /// TEST-ONLY fixture seed: runs `cs` through the SAME graph-table
-    /// [`write_batch`] column path + window-close as [`LibsqlStorage::apply`]
+    /// [`write_batch`] column path + window-close as [`SqliteStorage::apply`]
     /// but WITHOUT the public working-band guard ([`reject_working_band`]), so
     /// a test can construct pre-existing GDD working-band rows — the
     /// crashed/abandoned-session residue the guard forbids production writers
     /// from ever creating. It intentionally does NOT consume the returned
     /// embedding-close plan: raw fixtures must not manufacture production
     /// vector retirement. Never compiled into the shipping adapter.
-    pub(crate) async fn seed_raw(&self, cs: ChangeSet) -> Result<(), LibsqlError> {
+    pub(crate) async fn seed_raw(&self, cs: ChangeSet) -> Result<(), SqliteError> {
         let batch_version = validate_batch(&cs)?;
-        let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
-        let _write_guard = self.lock_write().await;
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        let artifact = match &cs.scope {
-            Scope::Artifact(artifact) => Some(artifact),
-            Scope::Corpus => None,
-        };
-        if let Some(artifact) = artifact {
-            reject_applied_checkpoint(&tx, artifact, "seed_raw").await?;
-        }
-        let _ = write_batch(
-            &tx,
-            &cs,
-            scope_kind,
-            artifact_id,
-            branch,
-            batch_version,
-            false,
-        )
-        .await?;
-        if let Some(artifact) = artifact {
-            bump_mutation_epoch(&tx, artifact).await?;
-        }
-        tx.commit().await?;
-        Ok(())
+        self.conn
+            .with_conn(move |conn| {
+                let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let artifact = match &cs.scope {
+                    Scope::Artifact(artifact) => Some(artifact),
+                    Scope::Corpus => None,
+                };
+                if let Some(artifact) = artifact {
+                    reject_applied_checkpoint(&tx, artifact, "seed_raw")?;
+                }
+                let _ = write_batch(
+                    &tx,
+                    &cs,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    batch_version,
+                    false,
+                )?;
+                if let Some(artifact) = artifact {
+                    bump_mutation_epoch(&tx, artifact)?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await
     }
 }
 
@@ -1070,7 +1077,7 @@ pub(crate) fn is_gdd_working_band(s: Snapshot) -> bool {
     v >= Snapshot::SCALE && v % Snapshot::SCALE != 0
 }
 
-/// The clobber vocabulary is the PORT's: [`LibsqlError::CasDrift`] maps to
+/// The clobber vocabulary is the PORT's: [`SqliteError::CasDrift`] maps to
 /// `StorageError::CasDrift`, whose detail carries this text on a documented
 /// route, so the double, the shared contract suite and the MCP boundary read
 /// the same items. [`WindowBound`] is here for the same reason its siblings
@@ -1085,7 +1092,7 @@ pub(crate) use hylla_storage::{CasDriftCause, ClobberRemedy, REMEDY_MARKER, erro
 /// in-flight overlay would be lost with no history, since working rows carry
 /// none. `advance_working`/`promote_working` own that band.
 ///
-/// Surfaced as [`LibsqlError::CasDrift`] naming `id` — the existing typed
+/// Surfaced as [`SqliteError::CasDrift`] naming `id` — the existing typed
 /// variant, matching the VeracityWrite precedent above rather than widening the
 /// sibling lane's error space. `id_raw` is the stored node id (or edge `from`
 /// id): callers hold it as a raw column string, so it is parsed only on the
@@ -1099,9 +1106,9 @@ fn reject_working_clobber(
     end: WindowBound,
     kind: &str,
     remedy: ClobberRemedy,
-) -> Result<(), LibsqlError> {
+) -> Result<(), SqliteError> {
     if is_gdd_working_band(Snapshot::new(offender)) {
-        return Err(LibsqlError::CasDrift {
+        return Err(SqliteError::CasDrift {
             id: crate::reads::parse_node_id(id_raw)?,
             cause: CasDriftCause::WorkingBandClobber { remedy },
             detail: format!(
@@ -1127,9 +1134,9 @@ fn reject_working_frontier(
     id_raw: &str,
     edge_start: i64,
     remedy: ClobberRemedy,
-) -> Result<(), LibsqlError> {
+) -> Result<(), SqliteError> {
     if is_gdd_working_band(Snapshot::new(edge_start)) {
-        return Err(LibsqlError::CasDrift {
+        return Err(SqliteError::CasDrift {
             id: crate::reads::parse_node_id(id_raw)?,
             cause: CasDriftCause::FrontierMidEdit { remedy },
             detail: format!(
@@ -1165,10 +1172,10 @@ fn reject_working_frontier(
 /// EXEMPT because its working-band writes are the legitimate edit path.
 ///
 /// # Errors
-/// [`LibsqlError::WorkingBandApply`] carrying the first offending snapshot (its
+/// [`SqliteError::WorkingBandApply`] carrying the first offending snapshot (its
 /// `version_start` field is the window-end value when the end is the offender —
 /// the offending snapshot, not necessarily a start).
-fn reject_working_band(cs: &ChangeSet) -> Result<(), LibsqlError> {
+fn reject_working_band(cs: &ChangeSet) -> Result<(), SqliteError> {
     // Flatten each window to BOTH its ends: a committed start closed into the
     // working band is a reconcile-resurrection hazard, not just a working start.
     let node_snaps = cs
@@ -1183,7 +1190,7 @@ fn reject_working_band(cs: &ChangeSet) -> Result<(), LibsqlError> {
         .chain(edge_snaps)
         .find(|s| is_gdd_working_band(*s));
     if let Some(s) = offender {
-        return Err(LibsqlError::WorkingBandApply {
+        return Err(SqliteError::WorkingBandApply {
             version_start: s.value(),
         });
     }
@@ -1194,12 +1201,12 @@ fn reject_working_band(cs: &ChangeSet) -> Result<(), LibsqlError> {
 /// or `version_end` lands in a GDD working band.
 ///
 /// SUPERSEDED CONTRACT (D3s-1a): edges CAN now carry a working band — but ONLY
-/// through the GDD edge leg [`LibsqlStorage::advance_working_set`]
+/// through the GDD edge leg [`SqliteStorage::advance_working_set`]
 /// (`EdgeOpen`/`EdgeClose`), never a committed `apply`/`apply_cas` write. A
 /// working-band edge ARRIVING in this batch is therefore a MIS-ROUTED write, not
 /// legitimate working residue: `apply_cas` writes committed content, so it must
 /// refuse a working-band edge and send it back through the working-band leg.
-/// [`LibsqlStorage::promote_working`] + [`crate::reconcile`] NOW re-stamp/sweep
+/// [`SqliteStorage::promote_working`] + [`crate::reconcile`] NOW re-stamp/sweep
 /// working EDGE rows too (D3s-2 landed — promote.rs edge leg + reconcile
 /// reopen-edge sweep). Edges stay mint-only (D3s-1a: no committed edge is closed
 /// INTO a band), so this committed-write reject is the only door that must still
@@ -1212,15 +1219,15 @@ fn reject_working_band(cs: &ChangeSet) -> Result<(), LibsqlError> {
 /// any transaction opens, so a rejection guarantees zero writes.
 ///
 /// # Errors
-/// [`LibsqlError::WorkingBandApply`] carrying the first offending edge snapshot.
-fn reject_working_band_edges(cs: &ChangeSet) -> Result<(), LibsqlError> {
+/// [`SqliteError::WorkingBandApply`] carrying the first offending edge snapshot.
+fn reject_working_band_edges(cs: &ChangeSet) -> Result<(), SqliteError> {
     let offender = cs
         .edges
         .iter()
         .flat_map(|e| std::iter::once(e.version.version_start).chain(e.version.version_end))
         .find(|s| is_gdd_working_band(*s));
     if let Some(s) = offender {
-        return Err(LibsqlError::WorkingBandApply {
+        return Err(SqliteError::WorkingBandApply {
             version_start: s.value(),
         });
     }
@@ -1233,7 +1240,7 @@ fn reject_working_band_edges(cs: &ChangeSet) -> Result<(), LibsqlError> {
 ///
 /// A working-band CLOSE is minted EXCLUSIVELY by the coordinator's generated
 /// close legs ([`close_open_node_window`], run inside [`write_batch`]) or by
-/// [`LibsqlStorage::advance_working_set`] — NEVER a caller `ChangeSet` payload.
+/// [`SqliteStorage::advance_working_set`] — NEVER a caller `ChangeSet` payload.
 /// The `Structural` arm otherwise EXEMPTS working-band NODES (the legit
 /// in-session first-edit OPEN mint, `version_end` None), which left a
 /// caller-supplied working-band NODE END as the door two executed MAJORs walked
@@ -1253,25 +1260,25 @@ fn reject_working_band_edges(cs: &ChangeSet) -> Result<(), LibsqlError> {
 ///   predicate bypass).
 ///
 /// EDGES need no arm here: a working-band EDGE (start OR end) is ALREADY rejected
-/// by [`reject_working_band_edges`] (typed [`LibsqlError::WorkingBandApply`],
+/// by [`reject_working_band_edges`] (typed [`SqliteError::WorkingBandApply`],
 /// contract-locked) — committed `apply_cas` never carries a working edge, opened
 /// OR closed, so the edge pre-closed-end class was never a live door. Scanning
 /// edges here too would only re-type that contract-locked reject.
 ///
 /// Deterministic (no DB read) so it runs BEFORE any transaction opens — a
-/// rejection guarantees ZERO writes. Surfaced as [`LibsqlError::CasDrift`] (the
+/// rejection guarantees ZERO writes. Surfaced as [`SqliteError::CasDrift`] (the
 /// stale-anchor-class fault CAS callers already branch on, matching the sibling
 /// working-band-authority rejects) naming the offending node id.
 ///
 /// # Errors
-/// [`LibsqlError::CasDrift`] naming the first node closed into a working band.
-fn reject_structural_pre_closed_working_end(cs: &ChangeSet) -> Result<(), LibsqlError> {
+/// [`SqliteError::CasDrift`] naming the first node closed into a working band.
+fn reject_structural_pre_closed_working_end(cs: &ChangeSet) -> Result<(), SqliteError> {
     if let Some(n) = cs
         .nodes
         .iter()
         .find(|n| n.version.version_end.is_some_and(is_gdd_working_band))
     {
-        return Err(LibsqlError::CasDrift {
+        return Err(SqliteError::CasDrift {
             id: n.core.id.clone(),
             cause: CasDriftCause::WorkingBandAuthority,
             detail: format!(
@@ -1298,8 +1305,8 @@ fn reject_structural_pre_closed_working_end(cs: &ChangeSet) -> Result<(), Libsql
 /// equality arm ([`reject_structural_working_band_authority`]) runs in-txn.
 ///
 /// # Errors
-/// [`LibsqlError::CasDrift`] naming the first corpus-scoped working-band node.
-fn reject_corpus_scope_working_band(cs: &ChangeSet) -> Result<(), LibsqlError> {
+/// [`SqliteError::CasDrift`] naming the first corpus-scoped working-band node.
+fn reject_corpus_scope_working_band(cs: &ChangeSet) -> Result<(), SqliteError> {
     if matches!(cs.scope, Scope::Artifact(_)) {
         return Ok(());
     }
@@ -1308,7 +1315,7 @@ fn reject_corpus_scope_working_band(cs: &ChangeSet) -> Result<(), LibsqlError> {
             || n.version.version_end.is_some_and(is_gdd_working_band)
     });
     if let Some(n) = offender {
-        return Err(LibsqlError::CasDrift {
+        return Err(SqliteError::CasDrift {
             id: n.core.id.clone(),
             cause: CasDriftCause::WorkingBandAuthority,
             detail: "Structural CAS mints a GDD working-band node at non-artifact (corpus) scope \
@@ -1353,22 +1360,22 @@ fn reject_corpus_scope_working_band(cs: &ChangeSet) -> Result<(), LibsqlError> {
 /// Working mints and head-advancing committed writes never legitimately share a
 /// Structural batch (a GDD first edit closes the committed row it edits at its OWN
 /// band `== head`, never opens a higher committed row), so this is a LOUD
-/// [`LibsqlError::CasDrift`], zero writes. A committed row AT or BELOW the session
+/// [`SqliteError::CasDrift`], zero writes. A committed row AT or BELOW the session
 /// base (the edited row's own close, band `<= head`) is fine — only a band strictly
 /// above the base is a self-advance.
 ///
 /// # Errors
-/// - [`LibsqlError::CasDrift`] naming the first off-band working node, or (ceiling)
+/// - [`SqliteError::CasDrift`] naming the first off-band working node, or (ceiling)
 ///   the first committed row whose band exceeds the session base.
-/// - [`LibsqlError::Backend`] if the in-txn head read hits transient lock
+/// - [`SqliteError::Backend`] if the in-txn head read hits transient lock
 ///   contention (the caller retries under the CAS lock budget).
-async fn reject_structural_working_band_authority(
-    tx: &Transaction,
+fn reject_structural_working_band_authority(
+    tx: &Connection,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
     cs: &ChangeSet,
-) -> Result<(), LibsqlError> {
+) -> Result<(), SqliteError> {
     // Committed-only re-ingest carries no working row — nothing to gate, skip the
     // head read entirely.
     let has_working = cs.nodes.iter().any(|n| {
@@ -1378,8 +1385,7 @@ async fn reject_structural_working_band_authority(
     if !has_working {
         return Ok(());
     }
-    let head =
-        crate::advance::artifact_head_committed_band(tx, scope_kind, artifact_id, branch).await?;
+    let head = crate::advance::artifact_head_committed_band(tx, scope_kind, artifact_id, branch)?;
     let session_band = head.max(1);
     for n in &cs.nodes {
         for snap in [Some(n.version.version_start), n.version.version_end]
@@ -1387,7 +1393,7 @@ async fn reject_structural_working_band_authority(
             .flatten()
         {
             if is_gdd_working_band(snap) && snap.band() != session_band {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: n.core.id.clone(),
                     cause: CasDriftCause::WorkingBandAuthority,
                     detail: format!(
@@ -1413,7 +1419,7 @@ async fn reject_structural_working_band_authority(
             .flatten()
         {
             if !is_gdd_working_band(snap) && snap.band() > session_band {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: n.core.id.clone(),
                     cause: CasDriftCause::WorkingBandAuthority,
                     detail: format!(
@@ -1434,7 +1440,7 @@ async fn reject_structural_working_band_authority(
             .flatten()
         {
             if !is_gdd_working_band(snap) && snap.band() > session_band {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: e.from.clone(),
                     cause: CasDriftCause::WorkingBandAuthority,
                     detail: format!(
@@ -1470,7 +1476,7 @@ async fn reject_structural_working_band_authority(
 /// bug on BOTH write paths — the `apply_cas` gate anchors one lineage, and plain
 /// `apply`'s outcome would otherwise depend on batch order, which is not a
 /// benign last-wins. The two callers wrap this into their own typed variant
-/// ([`LibsqlError::CasDrift`] for CAS, [`LibsqlError::DuplicateBatchIdentity`] for
+/// ([`SqliteError::CasDrift`] for CAS, [`SqliteError::DuplicateBatchIdentity`] for
 /// plain apply); both check it BEFORE any transaction opens, so a rejection
 /// guarantees zero writes.
 ///
@@ -1528,16 +1534,16 @@ fn find_duplicate_identity(cs: &ChangeSet) -> Option<(NodeId, String)> {
 /// a re-issued same-version write.
 ///
 /// # Errors
-/// [`LibsqlError::CasDrift`] naming the first anchored node whose batch row fails
+/// [`SqliteError::CasDrift`] naming the first anchored node whose batch row fails
 /// to advance (or is absent from the batch — an anchored node whose veracity the
 /// caller claims to write MUST be present to write it).
 fn reject_non_advancing_veracity(
     cs: &ChangeSet,
     anchors: &BTreeMap<NodeId, VeracityAnchor>,
-) -> Result<(), LibsqlError> {
+) -> Result<(), SqliteError> {
     for (id, anchor) in anchors {
         let Some(node) = cs.nodes.iter().find(|n| &n.core.id == id) else {
-            return Err(LibsqlError::CasDrift {
+            return Err(SqliteError::CasDrift {
                 id: id.clone(),
                 cause: CasDriftCause::MalformedIntent,
                 detail: "veracity anchor names a node absent from the batch".to_string(),
@@ -1549,14 +1555,14 @@ fn reject_non_advancing_veracity(
         // CAS otherwise succeeds through, so the very veracity we claim to write
         // lands on a dead row. Reject LOUD before any transaction opens.
         if node.version.version_end.is_some() {
-            return Err(LibsqlError::CasDrift {
+            return Err(SqliteError::CasDrift {
                 id: id.clone(),
                 cause: CasDriftCause::MalformedIntent,
                 detail: "veracity write batch row is closed (version_end set) but must land open at HEAD".to_string(),
             });
         }
         if node.version.version_start <= anchor.expected_version_start {
-            return Err(LibsqlError::CasDrift {
+            return Err(SqliteError::CasDrift {
                 id: id.clone(),
                 cause: CasDriftCause::MalformedIntent,
                 detail: format!(
@@ -1584,8 +1590,8 @@ fn validate_enrichment_submit_batch(
     expected_version_start: Snapshot,
     expected_content_fingerprint: &hylla_model::HashHex,
     expected_prior_enrichment: Option<&Enrichment>,
-) -> Result<(), LibsqlError> {
-    let malformed = |detail: &str| LibsqlError::CasDrift {
+) -> Result<(), SqliteError> {
+    let malformed = |detail: &str| SqliteError::CasDrift {
         id: gated_id.clone(),
         cause: CasDriftCause::MalformedIntent,
         detail: detail.to_string(),
@@ -1693,8 +1699,8 @@ fn validate_concept_mint(
     anchors: &BTreeMap<NodeId, hylla_storage::traits::ConceptMutationAnchor>,
     retirements: &BTreeSet<NodeId>,
     mint: &hylla_storage::traits::ConceptMint,
-) -> Result<(), LibsqlError> {
-    let malformed = |id: NodeId, detail: &str| LibsqlError::CasDrift {
+) -> Result<(), SqliteError> {
+    let malformed = |id: NodeId, detail: &str| SqliteError::CasDrift {
         id,
         cause: CasDriftCause::MalformedIntent,
         detail: detail.to_string(),
@@ -1790,8 +1796,8 @@ fn validate_concept_mutation_batch(
     anchors: &BTreeMap<NodeId, hylla_storage::traits::ConceptMutationAnchor>,
     retirements: &BTreeSet<NodeId>,
     mint: Option<&hylla_storage::traits::ConceptMint>,
-) -> Result<(), LibsqlError> {
-    let malformed = |id: NodeId, detail: &str| LibsqlError::CasDrift {
+) -> Result<(), SqliteError> {
+    let malformed = |id: NodeId, detail: &str| SqliteError::CasDrift {
         id,
         cause: CasDriftCause::MalformedIntent,
         detail: detail.to_string(),
@@ -2006,21 +2012,21 @@ fn validate_concept_mutation_batch(
 }
 
 /// Validates `cs` and derives the version this batch writes at — the shared
-/// pre-transaction checks of [`LibsqlStorage::apply`] and
-/// [`LibsqlStorage::apply_cas`]. Returns the batch write version (`None` only
+/// pre-transaction checks of [`SqliteStorage::apply`] and
+/// [`SqliteStorage::apply_cas`]. Returns the batch write version (`None` only
 /// for an empty batch, which the eviction guard already rejects when it would
 /// matter).
 ///
 /// # Errors
-/// - [`LibsqlError::Validation`] if `cs` fails its own validation.
-/// - [`LibsqlError::ScopeMismatch`] if any node/edge declares a foreign scope.
-/// - [`LibsqlError::EvictionRequiresVersion`] if evictions carry no version.
-fn validate_batch(cs: &ChangeSet) -> Result<Option<Snapshot>, LibsqlError> {
+/// - [`SqliteError::Validation`] if `cs` fails its own validation.
+/// - [`SqliteError::ScopeMismatch`] if any node/edge declares a foreign scope.
+/// - [`SqliteError::EvictionRequiresVersion`] if evictions carry no version.
+fn validate_batch(cs: &ChangeSet) -> Result<Option<Snapshot>, SqliteError> {
     cs.validate()?;
 
     for node in &cs.nodes {
         if node.core.scope != cs.scope {
-            return Err(LibsqlError::ScopeMismatch {
+            return Err(SqliteError::ScopeMismatch {
                 expected: cs.scope.clone(),
                 actual: node.core.scope.clone(),
             });
@@ -2028,7 +2034,7 @@ fn validate_batch(cs: &ChangeSet) -> Result<Option<Snapshot>, LibsqlError> {
     }
     for edge in &cs.edges {
         if edge.scope != cs.scope {
-            return Err(LibsqlError::ScopeMismatch {
+            return Err(SqliteError::ScopeMismatch {
                 expected: cs.scope.clone(),
                 actual: edge.scope.clone(),
             });
@@ -2046,18 +2052,18 @@ fn validate_batch(cs: &ChangeSet) -> Result<Option<Snapshot>, LibsqlError> {
         .max();
 
     if !cs.evict_file_paths.is_empty() && batch_version.is_none() {
-        return Err(LibsqlError::EvictionRequiresVersion);
+        return Err(SqliteError::EvictionRequiresVersion);
     }
     Ok(batch_version)
 }
 
-/// Runs the complete zero-write validation used by ordinary [`LibsqlStorage::apply`]
+/// Runs the complete zero-write validation used by ordinary [`SqliteStorage::apply`]
 /// and the combined ingest-candidate transaction.
 ///
 /// Keeping this as one helper prevents the journal path from accepting a
 /// batch shape ordinary `apply` rejects (duplicate identity or working-band
 /// content) while letting both callers open their own transaction boundary.
-pub(crate) fn prevalidate_apply_batch(cs: &ChangeSet) -> Result<Option<Snapshot>, LibsqlError> {
+pub(crate) fn prevalidate_apply_batch(cs: &ChangeSet) -> Result<Option<Snapshot>, SqliteError> {
     let batch_version = validate_batch(cs)?;
     // DL-63 ruling 1: a duplicate identity in ONE batch is a deterministic
     // caller bug — the ordered ON CONFLICT upsert would clobber in place and
@@ -2065,7 +2071,7 @@ pub(crate) fn prevalidate_apply_batch(cs: &ChangeSet) -> Result<Option<Snapshot>
     // stranding a dangling open incident edge. Reject LOUD, ZERO writes, so
     // per-identity outcome stays well-defined (one row per identity).
     if let Some((id, detail)) = find_duplicate_identity(cs) {
-        return Err(LibsqlError::DuplicateBatchIdentity { id, detail });
+        return Err(SqliteError::DuplicateBatchIdentity { id, detail });
     }
     reject_working_band(cs)?;
     Ok(batch_version)
@@ -2077,36 +2083,35 @@ pub(crate) fn prevalidate_apply_batch(cs: &ChangeSet) -> Result<Option<Snapshot>
 /// This is deliberately the same [`write_batch`] body ordinary `apply` uses;
 /// the ingest checkpoint composes it with vector writes and journal insertion
 /// before committing.
-pub(crate) async fn write_prevalidated_batch(
-    tx: &Transaction,
+pub(crate) fn write_prevalidated_batch(
+    tx: &Connection,
     cs: &ChangeSet,
     batch_version: Option<Snapshot>,
-) -> Result<ApplyReport, LibsqlError> {
+) -> Result<ApplyReport, SqliteError> {
     let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
-    let outcome = write_batch(tx, cs, scope_kind, artifact_id, branch, batch_version, true).await?;
+    let outcome = write_batch(tx, cs, scope_kind, artifact_id, branch, batch_version, true)?;
     crate::vector::close_retired_embedding_windows(
         tx,
         scope_kind,
         artifact_id,
         branch,
         &outcome.retired_embedding_windows,
-    )
-    .await?;
+    )?;
     // Retirement is an invariant of this transaction, not of the eviction
     // route: any other way a node window closes here would otherwise leave the
     // embedding row open, and `top_k` filters the EMBEDDING window. Gated on
     // what this batch actually CLOSED; the endpoint is per node and belongs to
     // the sweep, so the batch version stays out of the retirement decision.
     if !outcome.committed_node_closes.is_empty() {
-        crate::vector::sweep_orphan_embedding_windows(tx, scope_kind, artifact_id, branch).await?;
+        crate::vector::sweep_orphan_embedding_windows(tx, scope_kind, artifact_id, branch)?;
     }
     let mut report = ApplyReport::for_changeset(cs);
     report.windows_closed = outcome.windows_closed;
     Ok(report)
 }
 
-/// The transactional body shared by [`LibsqlStorage::apply`] and
-/// [`LibsqlStorage::apply_cas`]: runs `cs`'s evictions, node upserts, and edge
+/// The transactional body shared by [`SqliteStorage::apply`] and
+/// [`SqliteStorage::apply_cas`]: runs `cs`'s evictions, node upserts, and edge
 /// upserts against `tx` (which the caller opened `IMMEDIATE` and commits).
 /// Returns graph close counts plus each retired node's exact embedding-close
 /// plan; the caller decides whether its committed/GDD authority may consume
@@ -2117,18 +2122,18 @@ pub(crate) async fn write_prevalidated_batch(
 /// unable to create; every production route passes TRUE.
 ///
 /// # Errors
-/// [`LibsqlError::Snapshot`] on a backward write, [`LibsqlError::CasDrift`] on a
-/// window overlapping the identity's closed history, [`LibsqlError::Backend`]/
-/// [`LibsqlError::Json`] on a libsql or serialization failure.
-async fn write_batch(
-    tx: &Transaction,
+/// [`SqliteError::Snapshot`] on a backward write, [`SqliteError::CasDrift`] on a
+/// window overlapping the identity's closed history, [`SqliteError::Backend`]/
+/// [`SqliteError::Json`] on a SQLite or serialization failure.
+fn write_batch(
+    tx: &Connection,
     cs: &ChangeSet,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
     batch_version: Option<Snapshot>,
     enforce_non_overlap: bool,
-) -> Result<BatchWriteOutcome, LibsqlError> {
+) -> Result<BatchWriteOutcome, SqliteError> {
     let mut outcome = BatchWriteOutcome::default();
 
     // Evictions run first (before this batch's own upserts): they close the
@@ -2136,7 +2141,7 @@ async fn write_batch(
     // to those nodes (WG1 / AF7(a)(b)(e)). Per-row + forward-guarded + re-add-aware
     // — see [`evict_paths`].
     if let Some(version) = batch_version {
-        let eviction = evict_paths(tx, cs, scope_kind, artifact_id, branch, version).await?;
+        let eviction = evict_paths(tx, cs, scope_kind, artifact_id, branch, version)?;
         outcome.windows_closed += eviction.windows_closed;
         outcome.committed_node_closes.extend(
             eviction
@@ -2158,8 +2163,7 @@ async fn write_batch(
             branch,
             node,
             enforce_non_overlap,
-        )
-        .await?;
+        )?;
         outcome.windows_closed += closed;
         // A close belongs to the NODE that caused it, never to the batch: the
         // endpoint is this row's own `version_end` when it states one, else the
@@ -2182,8 +2186,7 @@ async fn write_batch(
             branch,
             edge,
             enforce_non_overlap,
-        )
-        .await?;
+        )?;
     }
 
     Ok(outcome)
@@ -2215,17 +2218,17 @@ async fn write_batch(
 ///   retired so its OTHER incident edges close.
 /// - Every OTHER retired identity (no batch row) closes at the batch MAX.
 /// - Each close goes through [`SnapshotWindow::close`], so a close version not
-///   strictly forward of the open row is a LOUD [`LibsqlError::Snapshot`], never a
+///   strictly forward of the open row is a LOUD [`SqliteError::Snapshot`], never a
 ///   corrupt backward window (forward-guarded on BOTH the MAX and the restated
 ///   path, AF7(b) probe6).
-async fn evict_paths(
-    tx: &Transaction,
+fn evict_paths(
+    tx: &Connection,
     cs: &ChangeSet,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
     version: Snapshot,
-) -> Result<BatchWriteOutcome, LibsqlError> {
+) -> Result<BatchWriteOutcome, SqliteError> {
     let mut windows_closed = 0u64;
     // Identities the batch RE-OPENS — their prior window is `apply_node`'s to
     // close, at the identity's own new version. OUTCOME-AWARE (F-D1-2 item 2):
@@ -2302,17 +2305,16 @@ async fn evict_paths(
     for path in &cs.evict_file_paths {
         // Drain the open rows under the path FIRST (no reentrant statement on
         // `tx` while a query cursor is live), then close each individually.
-        let mut rows = match evict_artifact {
-            None => {
-                tx.query(
-                    locator_sql.as_str(),
-                    (scope_kind, artifact_id, branch, path.as_str()),
-                )
-                .await?
-            }
+        let open: Vec<(String, i64)> = match evict_artifact {
+            None => open_rows_in_scope(
+                tx,
+                locator_sql.as_str(),
+                (scope_kind, artifact_id, branch, path.as_str()),
+            )?,
             Some(artifact) => {
                 let bounds = evict_id_bounds(artifact, path);
-                tx.query(
+                open_rows_in_scope(
+                    tx,
                     union_sql.as_str(),
                     (
                         scope_kind,
@@ -2326,15 +2328,9 @@ async fn evict_paths(
                         bounds.content_anchor_children.start.as_str(),
                         bounds.content_anchor_children.end.as_str(),
                     ),
-                )
-                .await?
+                )?
             }
         };
-        let mut open: Vec<(String, i64)> = Vec::new();
-        while let Some(row) = rows.next().await? {
-            open.push((row.get(0)?, row.get(1)?));
-        }
-        drop(rows);
 
         for (node_id, open_start) in open {
             // AF7(h) evict path (DL-70 item b): an eviction (a committed write)
@@ -2388,8 +2384,7 @@ async fn evict_paths(
                     node_id.as_str(),
                     open_start,
                 ),
-            )
-            .await?;
+            )?;
             windows_closed += 1;
             retired_embedding_windows.insert(crate::reads::parse_node_id(&node_id)?, close_at);
             evicted.insert(node_id);
@@ -2408,8 +2403,7 @@ async fn evict_paths(
                 evicted: &evicted,
                 readded_present: &readded_present,
             },
-        )
-        .await?;
+        )?;
     }
     Ok(BatchWriteOutcome {
         windows_closed,
@@ -2421,6 +2415,22 @@ async fn evict_paths(
         // `retired_embedding_windows`; `write_batch` folds them in.
         committed_node_closes: Vec::new(),
     })
+}
+
+/// Every `(node_id, version_start)` a statement selects, read to the end and
+/// released before returning so the caller may write the rows it names.
+fn open_rows_in_scope<P: rusqlite::Params>(
+    tx: &Connection,
+    sql: &str,
+    params: P,
+) -> Result<Vec<(String, i64)>, SqliteError> {
+    let mut stmt = tx.prepare(sql)?;
+    let mut rows = stmt.query(params)?;
+    let mut open = Vec::new();
+    while let Some(row) = rows.next()? {
+        open.push((row.get(0)?, row.get(1)?));
+    }
+    Ok(open)
 }
 
 /// Structural-ingest-OWNED OUTBOUND edge kinds — the `(edge_family, relation_kind)`
@@ -2563,10 +2573,7 @@ struct IncidentCloseCtx<'a> {
 ///
 /// # Panics on unknown kinds? No — the gate is an ALLOWLIST membership test, so an
 /// edge kind ingest does not own simply survives (the safe direction).
-async fn close_incident_edges(
-    tx: &Transaction,
-    ctx: IncidentCloseCtx<'_>,
-) -> Result<u64, LibsqlError> {
+fn close_incident_edges(tx: &Connection, ctx: IncidentCloseCtx<'_>) -> Result<u64, SqliteError> {
     let IncidentCloseCtx {
         cs,
         scope_kind,
@@ -2605,10 +2612,9 @@ async fn close_incident_edges(
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                    AND {column} = ?4 AND version_end IS NULL"
             );
-            let mut rows = tx
-                .query(&sql, (scope_kind, artifact_id, branch, node_id))
-                .await?;
-            while let Some(row) = rows.next().await? {
+            let mut stmt = tx.prepare(&sql)?;
+            let mut rows = stmt.query((scope_kind, artifact_id, branch, node_id))?;
+            while let Some(row) = rows.next()? {
                 let from_id: String = row.get(0)?;
                 let to_id: String = row.get(1)?;
                 let edge_family: String = row.get(2)?;
@@ -2684,7 +2690,6 @@ async fn close_incident_edges(
                     close_at,
                 ));
             }
-            drop(rows);
         }
     }
 
@@ -2716,8 +2721,7 @@ async fn close_incident_edges(
                 relation_kind.as_str(),
                 open_start,
             ),
-        )
-        .await?;
+        )?;
         windows_closed += 1;
     }
     Ok(windows_closed)
@@ -2728,7 +2732,7 @@ async fn close_incident_edges(
 /// with its identity's CURRENTLY open-row values, read inside the caller's
 /// `IMMEDIATE` transaction. [`CasIntent::EnrichmentSubmit`] is the inverse:
 /// caller enrichment is authoritative while every other target field comes from
-/// the current open row. This [`LibsqlStorage::apply_cas`] graft prevents a
+/// the current open row. This [`SqliteStorage::apply_cas`] graft prevents a
 /// stale batch from clobbering an in-place `hylla_submit_summary` or prior
 /// veracity write.
 ///
@@ -2751,16 +2755,16 @@ async fn close_incident_edges(
 /// (freshly minted in this batch) keeps whatever the caller supplied.
 ///
 /// # Errors
-/// [`LibsqlError::Backend`]/[`LibsqlError::Json`] on a libsql or
+/// [`SqliteError::Backend`]/[`SqliteError::Json`] on a SQLite or
 /// enrichment-deserialization failure.
-async fn graft_open_carryforward(
-    tx: &Transaction,
+fn graft_open_carryforward(
+    tx: &Connection,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
     nodes: &mut [Node],
     expect: &CasExpectation,
-) -> Result<(), LibsqlError> {
+) -> Result<(), SqliteError> {
     // EnrichmentSubmit INVERTS the graft (E4C-1B1E unit A): the caller's
     // enrichment is the ONLY authoritative field, and EVERY other current field
     // of the open row is grafted onto the payload. The gate already proved
@@ -2770,16 +2774,12 @@ async fn graft_open_carryforward(
     // in-place summary submit can never clobber a concurrent structural,
     // veracity, or embed-reject write with the submitter's stale read.
     if let CasIntent::EnrichmentSubmit { .. } = &expect.intent {
-        for node in nodes {
-            let mut rows = tx
-                .query(
-                    // Every raw-text column casts to BLOB because this graft
-                    // REWRITES what it reads: `kind`, `name` (a tier-2 node's is
-                    // its whole source expression) and `content` may each legally
-                    // contain U+0000, where the text path stops (`crate::text`),
-                    // so a text read here would truncate the stored value
-                    // permanently.
-                    "SELECT CAST(kind AS BLOB) AS kind,
+        // Every raw-text column casts to BLOB because this graft REWRITES what
+        // it reads: `kind`, `name` (a tier-2 node's is its whole source
+        // expression) and `content` may each legally contain U+0000
+        // (`crate::text`), and a short read here would be written back.
+        let mut stmt = tx.prepare(
+            "SELECT CAST(kind AS BLOB) AS kind,
                             CAST(name AS BLOB) AS name,
                             locator_json,
                             CAST(content AS BLOB) AS content,
@@ -2788,14 +2788,14 @@ async fn graft_open_carryforward(
                      FROM nodes
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                        AND version_end IS NULL",
-                    (scope_kind, artifact_id, branch, node.core.id.as_str()),
-                )
-                .await?;
-            let Some(row) = rows.next().await? else {
+        )?;
+        for node in nodes {
+            let mut rows = stmt.query((scope_kind, artifact_id, branch, node.core.id.as_str()))?;
+            let Some(row) = rows.next()? else {
                 continue;
             };
             node.core.external_calls = row
-                .get::<Option<String>>(6)?
+                .get::<_, Option<String>>(6)?
                 .as_deref()
                 .map(serde_json::from_str)
                 .transpose()?
@@ -2804,26 +2804,31 @@ async fn graft_open_carryforward(
             node.core.structural_only = crate::reads::structural_only_from(row.get(8)?)?;
             // `kind`/`name` are NOT NULL in the schema, so a NULL here is
             // corruption rather than an absent value.
-            node.core.kind = crate::text::blob_text(&row, 0, "kind")?
-                .ok_or_else(|| LibsqlError::CorruptRow("node kind is NULL".to_string()))?
+            node.core.kind = crate::text::blob_text(row, 0, "kind")?
+                .ok_or_else(|| SqliteError::CorruptRow("node kind is NULL".to_string()))?
                 .into();
-            node.core.name = crate::text::blob_text(&row, 1, "name")?
-                .ok_or_else(|| LibsqlError::CorruptRow("node name is NULL".to_string()))?
+            node.core.name = crate::text::blob_text(row, 1, "name")?
+                .ok_or_else(|| SqliteError::CorruptRow("node name is NULL".to_string()))?
                 .into();
             node.core.locator = row
-                .get::<Option<String>>(2)?
+                .get::<_, Option<String>>(2)?
                 .as_deref()
                 .map(serde_json::from_str::<Locator>)
                 .transpose()?;
-            node.core.content = crate::text::blob_text(&row, 3, "content")?;
+            node.core.content = crate::text::blob_text(row, 3, "content")?;
             // f64→f32 narrow, mirroring `row_to_node` hydration.
-            node.core.veracity = row.get::<Option<f64>>(4)?.map(|v| v as f32);
-            node.core.embedding_rejected = row.get::<i64>(5)? != 0;
+            node.core.veracity = row.get::<_, Option<f64>>(4)?.map(|v| v as f32);
+            node.core.embedding_rejected = row.get::<_, i64>(5)? != 0;
             // `node.enrichment` deliberately UNTOUCHED — the submitted summary.
         }
         return Ok(());
     }
 
+    let mut stmt = tx.prepare(
+        "SELECT enrichment_json, veracity, embedding_rejected, structural_only FROM nodes
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                   AND version_end IS NULL",
+    )?;
     for node in nodes {
         // The nodes whose caller-supplied veracity is authoritative under
         // VeracityWrite: EVERY id keyed in the anchor map (the gated root AND
@@ -2841,15 +2846,8 @@ async fn graft_open_carryforward(
             | CasIntent::Retire { .. } => false,
         };
 
-        let mut rows = tx
-            .query(
-                "SELECT enrichment_json, veracity, embedding_rejected, structural_only FROM nodes
-                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                   AND version_end IS NULL",
-                (scope_kind, artifact_id, branch, node.core.id.as_str()),
-            )
-            .await?;
-        let Some(row) = rows.next().await? else {
+        let mut rows = stmt.query((scope_kind, artifact_id, branch, node.core.id.as_str()))?;
+        let Some(row) = rows.next()? else {
             continue;
         };
         // No CAS write embeds content, so a node a structural-only ingest wrote
@@ -2864,7 +2862,7 @@ async fn graft_open_carryforward(
         // 0/1 → `bool`, mirroring `row_to_node` hydration), ALWAYS: no
         // VeracityWrite-style authority carve-out — a concurrent in-place embed
         // pass owns this flag, and a stale structural batch must not revert it.
-        node.core.embedding_rejected = row.get::<i64>(2)? != 0;
+        node.core.embedding_rejected = row.get::<_, i64>(2)? != 0;
         if !keep_caller_veracity {
             // f64→f32 narrow, mirroring `row_to_node` hydration; a stored value
             // is already range-validated so it round-trips without a re-check.
@@ -2879,26 +2877,24 @@ async fn graft_open_carryforward(
 /// `node_id` in this scope.
 ///
 /// # Errors
-/// [`LibsqlError::CasDrift`] naming the first such row's identity;
-/// [`LibsqlError::Backend`] on a libsql failure.
-async fn reject_existing_edges_from(
-    tx: &Transaction,
+/// [`SqliteError::CasDrift`] naming the first such row's identity;
+/// [`SqliteError::Backend`] on a SQLite failure.
+fn reject_existing_edges_from(
+    tx: &Connection,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
     node_id: &NodeId,
-) -> Result<(), LibsqlError> {
-    let mut rows = tx
-        .query(
-            "SELECT to_id, edge_family, relation_kind, version_start, version_end
+) -> Result<(), SqliteError> {
+    let mut stmt = tx.prepare(
+        "SELECT to_id, edge_family, relation_kind, version_start, version_end
              FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND from_id = ?4
              ORDER BY version_start
              LIMIT 1",
-            (scope_kind, artifact_id, branch, node_id.as_str()),
-        )
-        .await?;
-    let Some(row) = rows.next().await? else {
+    )?;
+    let mut rows = stmt.query((scope_kind, artifact_id, branch, node_id.as_str()))?;
+    let Some(row) = rows.next()? else {
         return Ok(());
     };
     let to_id: String = row.get(0)?;
@@ -2906,7 +2902,7 @@ async fn reject_existing_edges_from(
     let relation_kind: String = row.get(2)?;
     let version_start: i64 = row.get(3)?;
     let version_end: Option<i64> = row.get(4)?;
-    Err(LibsqlError::CasDrift {
+    Err(SqliteError::CasDrift {
         id: node_id.clone(),
         cause: CasDriftCause::AnchorDrift,
         detail: format!(
@@ -2927,11 +2923,11 @@ async fn reject_existing_edges_from(
 /// CORPUS row it mints inside an ARTIFACT-scoped membership transaction.
 ///
 /// # Errors
-/// [`LibsqlError::CasDrift`] when the observed state is not the expected one;
-/// [`LibsqlError::Backend`]/[`LibsqlError::Json`] on a libsql or decode failure.
+/// [`SqliteError::CasDrift`] when the observed state is not the expected one;
+/// [`SqliteError::Backend`]/[`SqliteError::Json`] on a SQLite or decode failure.
 #[allow(clippy::too_many_arguments)]
-async fn gate_initialize_content(
-    tx: &Transaction,
+fn gate_initialize_content(
+    tx: &Connection,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
@@ -2939,40 +2935,37 @@ async fn gate_initialize_content(
     expected: InitializeContentExpected,
     expected_version_start: Snapshot,
     batch_edges: &[Edge],
-) -> Result<(), LibsqlError> {
-    let mut rows = tx
-        .query(
-            // `content` casts to BLOB so the blankness gate below sees the
-            // whole stored value: content may legally begin with U+0000,
-            // where the text path stops (`crate::text`), and a populated
-            // row would then read blank and be healed over.
-            "SELECT version_start, version_end, CAST(content AS BLOB) AS content
+) -> Result<(), SqliteError> {
+    let mut stmt = tx.prepare(
+        // `content` casts to BLOB so the blankness gate below sees the whole
+        // stored value: content may legally begin with U+0000 (`crate::text`),
+        // and a populated row read short would look blank and be healed over.
+        "SELECT version_start, version_end, CAST(content AS BLOB) AS content
              FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
              ORDER BY version_start",
-            (scope_kind, artifact_id, branch, node_id.as_str()),
-        )
-        .await?;
+    )?;
+    let mut rows = stmt.query((scope_kind, artifact_id, branch, node_id.as_str()))?;
     let mut physical_rows = 0_u64;
     let mut open_row: Option<(i64, Option<String>)> = None;
-    while let Some(row) = rows.next().await? {
+    while let Some(row) = rows.next()? {
         physical_rows += 1;
         let version_end: Option<i64> = row.get(1)?;
         if version_end.is_none() {
             if open_row.is_some() {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: node_id.clone(),
                     cause: CasDriftCause::CorruptHistory,
                     detail: "multiple open rows for identity (corrupt version lineage)".to_string(),
                 });
             }
-            open_row = Some((row.get(0)?, crate::text::blob_text(&row, 2, "content")?));
+            open_row = Some((row.get(0)?, crate::text::blob_text(row, 2, "content")?));
         }
     }
 
     if expected == InitializeContentExpected::Missing {
         if physical_rows != 0 {
-            return Err(LibsqlError::CasDrift {
+            return Err(SqliteError::CasDrift {
                 id: node_id.clone(),
                 cause: CasDriftCause::AnchorDrift,
                 detail: format!(
@@ -2984,16 +2977,13 @@ async fn gate_initialize_content(
         // sourced at this not-yet-existing id would be rewritten in
         // place. Absence of the node proves nothing about its edges.
         if !batch_edges.is_empty() {
-            reject_existing_edges_from(tx, scope_kind, artifact_id, branch, node_id).await?;
+            reject_existing_edges_from(tx, scope_kind, artifact_id, branch, node_id)?;
         }
         // Read here, under the write lock, because the caller's own read of a
         // link target proves nothing once another writer can close it first.
         for edge in batch_edges.iter().filter(|edge| edge.to != *node_id) {
-            if open_row_version_start(tx, scope_kind, artifact_id, branch, &edge.to)
-                .await?
-                .is_none()
-            {
-                return Err(LibsqlError::CasDrift {
+            if open_row_version_start(tx, scope_kind, artifact_id, branch, &edge.to)?.is_none() {
+                return Err(SqliteError::CasDrift {
                     id: edge.to.clone(),
                     cause: CasDriftCause::TargetAbsent,
                     detail: format!(
@@ -3008,7 +2998,7 @@ async fn gate_initialize_content(
     }
 
     let Some((version_start, content)) = open_row else {
-        return Err(LibsqlError::CasDrift {
+        return Err(SqliteError::CasDrift {
             id: node_id.clone(),
             cause: CasDriftCause::TargetAbsent,
             detail: "InitializeContent expected a blank open row but found only closed history or physical absence"
@@ -3023,7 +3013,7 @@ async fn gate_initialize_content(
         ClobberRemedy::ConceptSubmit,
     )?;
     if version_start != expected_version_start.value() {
-        return Err(LibsqlError::CasDrift {
+        return Err(SqliteError::CasDrift {
             id: node_id.clone(),
             cause: CasDriftCause::AnchorDrift,
             detail: format!(
@@ -3037,7 +3027,7 @@ async fn gate_initialize_content(
         .as_deref()
         .is_some_and(|content| !content.trim().is_empty())
     {
-        return Err(LibsqlError::CasDrift {
+        return Err(SqliteError::CasDrift {
             id: node_id.clone(),
             cause: CasDriftCause::AnchorDrift,
             detail: "open row already has non-blank content".to_string(),
@@ -3066,7 +3056,7 @@ async fn gate_initialize_content(
 ///   region-hash analog a locator-less paper root has instead, DL-44). Checking
 ///   every entry in THIS transaction is what closes the stale-sibling clobber and
 ///   the evicted-node resurrection a single-node gate let through: an anchored
-///   node that drifted OR has no open row is a LOUD [`LibsqlError::CasDrift`].
+///   node that drifted OR has no open row is a LOUD [`SqliteError::CasDrift`].
 /// - [`CasIntent::ConceptMutation`] — gates every exact corpus concept anchor on
 ///   live kind + `version_start` + set-equal live `alias-of` source inventory,
 ///   then checks each retirement target has no live `expresses` edge in ANY
@@ -3085,36 +3075,33 @@ async fn gate_initialize_content(
 /// index-key-uniqueness argument guarantees for the `WHERE`-predicate form.
 ///
 /// # Errors
-/// [`LibsqlError::CasDrift`] on drift/missing/duplicate open row;
-/// [`LibsqlError::Backend`]/[`LibsqlError::Json`] on a libsql or
+/// [`SqliteError::CasDrift`] on drift/missing/duplicate open row;
+/// [`SqliteError::Backend`]/[`SqliteError::Json`] on a SQLite or
 /// locator-deserialization failure.
-async fn cas_gate(
-    tx: &Transaction,
+fn cas_gate(
+    tx: &Connection,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
     expect: &CasExpectation,
     batch_nodes: &[Node],
     batch_edges: &[Edge],
-) -> Result<(), LibsqlError> {
+) -> Result<(), SqliteError> {
     match &expect.intent {
-        CasIntent::InitializeContent { expected } => {
-            gate_initialize_content(
-                tx,
-                scope_kind,
-                artifact_id,
-                branch,
-                &expect.node_id,
-                *expected,
-                expect.expected_version_start,
-                batch_edges,
-            )
-            .await
-        }
+        CasIntent::InitializeContent { expected } => gate_initialize_content(
+            tx,
+            scope_kind,
+            artifact_id,
+            branch,
+            &expect.node_id,
+            *expected,
+            expect.expected_version_start,
+            batch_edges,
+        ),
         CasIntent::Structural {
             expected_region_hash,
         } => {
-            let row = open_cas_row(tx, scope_kind, artifact_id, branch, &expect.node_id).await?;
+            let row = open_cas_row(tx, scope_kind, artifact_id, branch, &expect.node_id)?;
             // AF7(h) TOCTOU (DL-70 item b): a concurrent advance_working may have
             // moved this identity into a working band AFTER the caller's read but
             // BEFORE this gate. The `version_start` equality below matches by
@@ -3130,7 +3117,7 @@ async fn cas_gate(
                 ClobberRemedy::GddSession,
             )?;
             if row.version_start != expect.expected_version_start.value() {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: expect.node_id.clone(),
                     cause: CasDriftCause::AnchorDrift,
                     detail: format!(
@@ -3141,7 +3128,7 @@ async fn cas_gate(
                 });
             }
             let Some(json) = row.locator_json else {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: expect.node_id.clone(),
                     cause: CasDriftCause::MalformedIntent,
                     detail:
@@ -3151,7 +3138,7 @@ async fn cas_gate(
             };
             let locator: Locator = serde_json::from_str(&json)?;
             if locator.region_hash != *expected_region_hash {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: expect.node_id.clone(),
                     cause: CasDriftCause::AnchorDrift,
                     detail: format!(
@@ -3169,7 +3156,7 @@ async fn cas_gate(
             // evicted anchored sibling can never resurrect via the graft's
             // else-continue because the gate rejects the whole batch first.
             for (id, anchor) in anchors {
-                let row = open_cas_row(tx, scope_kind, artifact_id, branch, id).await?;
+                let row = open_cas_row(tx, scope_kind, artifact_id, branch, id)?;
                 // AF7(h) in-txn TOCTOU close: a concurrent `advance_working` may have
                 // moved this paper root into a GDD working band AFTER the wire's
                 // phase-1 `is_working()` check but BEFORE this gate. The wire's
@@ -3186,7 +3173,7 @@ async fn cas_gate(
                     ClobberRemedy::Ingest,
                 )?;
                 if row.version_start != anchor.expected_version_start.value() {
-                    return Err(LibsqlError::CasDrift {
+                    return Err(SqliteError::CasDrift {
                         id: id.clone(),
                         cause: CasDriftCause::AnchorDrift,
                         detail: format!(
@@ -3212,7 +3199,7 @@ async fn cas_gate(
                     open_locator.as_ref(),
                 );
                 if open_hash != anchor.expected_content_hash {
-                    return Err(LibsqlError::CasDrift {
+                    return Err(SqliteError::CasDrift {
                         id: id.clone(),
                         cause: CasDriftCause::AnchorDrift,
                         detail: format!(
@@ -3236,8 +3223,7 @@ async fn cas_gate(
                     continue; // already gated above (working start rejected there)
                 }
                 let Some(open_start) =
-                    open_row_version_start(tx, scope_kind, artifact_id, branch, &node.core.id)
-                        .await?
+                    open_row_version_start(tx, scope_kind, artifact_id, branch, &node.core.id)?
                 else {
                     continue;
                 };
@@ -3263,13 +3249,12 @@ async fn cas_gate(
                 mint.as_deref(),
                 batch_nodes,
                 batch_edges,
-            )
-            .await?;
+            )?;
             // Nothing in an `apply_cas` batch can empty a retiring concept: its
             // artifact membership lives in another scope this single-scope batch
             // cannot reach. `apply_concept_refine` is exactly the caller that
             // can, and it runs this predicate AFTER its own membership closes.
-            gate_retirements_have_no_members(tx, retirements).await
+            gate_retirements_have_no_members(tx, retirements)
         }
         CasIntent::EnrichmentSubmit {
             expected_content_fingerprint,
@@ -3280,7 +3265,7 @@ async fn cas_gate(
             //     CasDrift for missing OR duplicate), never a live working row —
             //     an in-place enrichment write onto a GDD working overlay would
             //     be lost when the session is abandoned.
-            let row = open_cas_row(tx, scope_kind, artifact_id, branch, &expect.node_id).await?;
+            let row = open_cas_row(tx, scope_kind, artifact_id, branch, &expect.node_id)?;
             reject_working_clobber(
                 expect.node_id.as_str(),
                 row.version_start,
@@ -3289,7 +3274,7 @@ async fn cas_gate(
                 ClobberRemedy::EnrichmentSubmit,
             )?;
             if row.version_start != expect.expected_version_start.value() {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: expect.node_id.clone(),
                     cause: CasDriftCause::AnchorDrift,
                     detail: format!(
@@ -3301,7 +3286,7 @@ async fn cas_gate(
             }
             let open_hash = row.content_fingerprint()?;
             if open_hash != *expected_content_fingerprint {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: expect.node_id.clone(),
                     cause: CasDriftCause::AnchorDrift,
                     detail: format!(
@@ -3317,7 +3302,7 @@ async fn cas_gate(
             // last-writing. Compared TYPED, not by pass counter — a competing
             // re-review that landed different prose at the same pass is drift.
             if row.enrichment()? != *expected_prior_enrichment {
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: expect.node_id.clone(),
                     cause: CasDriftCause::AnchorDrift,
                     detail: "prior enrichment drifted (a competing summary submit landed first)"
@@ -3329,16 +3314,15 @@ async fn cas_gate(
             //     transaction. A working-band edge means the frontier is mid-GDD
             //     edit and no committed grounding claim can be made about it.
             let mut live_children = BTreeSet::<NodeId>::new();
-            let mut rows = tx
-                .query(
-                    "SELECT to_id, version_start FROM edges
+            let mut stmt = tx.prepare(
+                "SELECT to_id, version_start FROM edges
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                        AND from_id = ?4 AND edge_family = 'contains'
                        AND version_end IS NULL",
-                    (scope_kind, artifact_id, branch, expect.node_id.as_str()),
-                )
-                .await?;
-            while let Some(edge_row) = rows.next().await? {
+            )?;
+            let mut rows =
+                stmt.query((scope_kind, artifact_id, branch, expect.node_id.as_str()))?;
+            while let Some(edge_row) = rows.next()? {
                 let to_raw: String = edge_row.get(0)?;
                 let edge_start: i64 = edge_row.get(1)?;
                 reject_working_frontier(
@@ -3351,7 +3335,7 @@ async fn cas_gate(
                     // A set-equality check alone would silently collapse corrupt
                     // duplicate live containment rows. Do not name the child:
                     // this detail can reach an agent-facing boundary.
-                    return Err(LibsqlError::CasDrift {
+                    return Err(SqliteError::CasDrift {
                         id: expect.node_id.clone(),
                         cause: CasDriftCause::CorruptHistory,
                         detail: "duplicate live contains child identity in containment frontier (corrupt edge lineage)".to_string(),
@@ -3366,7 +3350,7 @@ async fn cas_gate(
             if anchored != live_ref {
                 let added = live_ref.difference(&anchored).count();
                 let removed = anchored.difference(&live_ref).count();
-                return Err(LibsqlError::CasDrift {
+                return Err(SqliteError::CasDrift {
                     id: expect.node_id.clone(),
                     cause: CasDriftCause::AnchorDrift,
                     detail: format!(
@@ -3379,7 +3363,7 @@ async fn cas_gate(
 
             // (3) Each anchored child still exactly as the summary was grounded.
             for (child_id, anchor) in children {
-                let child = open_cas_row(tx, scope_kind, artifact_id, branch, child_id).await?;
+                let child = open_cas_row(tx, scope_kind, artifact_id, branch, child_id)?;
                 reject_working_clobber(
                     child_id.as_str(),
                     child.version_start,
@@ -3388,7 +3372,7 @@ async fn cas_gate(
                     ClobberRemedy::EnrichmentSubmit,
                 )?;
                 if child.version_start != anchor.expected_version_start.value() {
-                    return Err(LibsqlError::CasDrift {
+                    return Err(SqliteError::CasDrift {
                         id: child_id.clone(),
                         cause: CasDriftCause::AnchorDrift,
                         detail: format!(
@@ -3400,7 +3384,7 @@ async fn cas_gate(
                 }
                 let child_hash = child.content_fingerprint()?;
                 if child_hash != anchor.expected_content_hash {
-                    return Err(LibsqlError::CasDrift {
+                    return Err(SqliteError::CasDrift {
                         id: child_id.clone(),
                         cause: CasDriftCause::AnchorDrift,
                         detail: format!(
@@ -3411,7 +3395,7 @@ async fn cas_gate(
                     });
                 }
                 if child.enrichment()? != anchor.expected_prior_enrichment {
-                    return Err(LibsqlError::CasDrift {
+                    return Err(SqliteError::CasDrift {
                         id: child_id.clone(),
                         cause: CasDriftCause::AnchorDrift,
                         detail: "child enrichment drifted (the summary was grounded in a superseded child summary)"
@@ -3423,7 +3407,7 @@ async fn cas_gate(
         }
         CasIntent::Retire { anchors } => {
             for (id, anchor) in anchors {
-                let row = open_cas_row(tx, scope_kind, artifact_id, branch, id).await?;
+                let row = open_cas_row(tx, scope_kind, artifact_id, branch, id)?;
                 reject_working_clobber(
                     id.as_str(),
                     row.version_start,
@@ -3432,7 +3416,7 @@ async fn cas_gate(
                     ClobberRemedy::Ingest,
                 )?;
                 if row.version_start != anchor.expected_version_start.value() {
-                    return Err(LibsqlError::CasDrift {
+                    return Err(SqliteError::CasDrift {
                         id: id.clone(),
                         cause: CasDriftCause::AnchorDrift,
                         detail: format!(
@@ -3444,7 +3428,7 @@ async fn cas_gate(
                 }
                 let open_hash = row.content_fingerprint()?;
                 if open_hash != anchor.expected_content_hash {
-                    return Err(LibsqlError::CasDrift {
+                    return Err(SqliteError::CasDrift {
                         id: id.clone(),
                         cause: CasDriftCause::AnchorDrift,
                         detail: format!(
@@ -3466,30 +3450,28 @@ async fn cas_gate(
 /// committed after the caller read.
 ///
 /// # Errors
-/// [`LibsqlError::CasDrift`] (`AnchorDrift`) naming the retired node and the
-/// edge still open on it; [`LibsqlError::Backend`] on a libsql failure.
-async fn reject_dangling_edges<'a>(
-    tx: &Transaction,
+/// [`SqliteError::CasDrift`] (`AnchorDrift`) naming the retired node and the
+/// edge still open on it; [`SqliteError::Backend`] on a SQLite failure.
+fn reject_dangling_edges<'a>(
+    tx: &Connection,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
     retired: impl IntoIterator<Item = &'a NodeId>,
-) -> Result<(), LibsqlError> {
-    for id in retired {
-        let mut rows = tx
-            .query(
-                "SELECT from_id, to_id, relation_kind FROM edges
+) -> Result<(), SqliteError> {
+    let mut stmt = tx.prepare(
+        "SELECT from_id, to_id, relation_kind FROM edges
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                    AND version_end IS NULL AND (from_id = ?4 OR to_id = ?4)
                  LIMIT 1",
-                (scope_kind, artifact_id, branch, id.as_str()),
-            )
-            .await?;
-        if let Some(row) = rows.next().await? {
+    )?;
+    for id in retired {
+        let mut rows = stmt.query((scope_kind, artifact_id, branch, id.as_str()))?;
+        if let Some(row) = rows.next()? {
             let from: String = row.get(0)?;
             let to: String = row.get(1)?;
             let relation: String = row.get(2)?;
-            return Err(LibsqlError::CasDrift {
+            return Err(SqliteError::CasDrift {
                 id: id.clone(),
                 cause: CasDriftCause::AnchorDrift,
                 detail: format!(
@@ -3513,7 +3495,7 @@ enum Landing {
     /// Wherever the intent's own gate admits.
     Anywhere,
     /// Strictly above the scope's high-water mark as the write transaction
-    /// reads it: [`LibsqlStorage::apply_cas_forward`].
+    /// reads it: [`SqliteStorage::apply_cas_forward`].
     AboveHighWater,
 }
 
@@ -3523,16 +3505,16 @@ enum Landing {
 /// the window it ends, which was recorded long ago.
 ///
 /// # Errors
-/// [`LibsqlError::CasDrift`] (`StaleSnapshot`) naming the lowest-landing row
-/// (an edge by its source), or [`LibsqlError::Backend`] on a libsql failure.
-async fn reject_stale_landing(
-    tx: &Transaction,
+/// [`SqliteError::CasDrift`] (`StaleSnapshot`) naming the lowest-landing row
+/// (an edge by its source), or [`SqliteError::Backend`] on a SQLite failure.
+fn reject_stale_landing(
+    tx: &Connection,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
     cs: &ChangeSet,
-) -> Result<(), LibsqlError> {
-    let high = crate::reads::scope_high_water(tx, scope_kind, artifact_id, branch).await?;
+) -> Result<(), SqliteError> {
+    let high = crate::reads::scope_high_water(tx, scope_kind, artifact_id, branch)?;
     let landing = |window: SnapshotWindow| window.version_end.unwrap_or(window.version_start);
     let lowest = cs
         .nodes
@@ -3545,7 +3527,7 @@ async fn reject_stale_landing(
         )
         .min_by_key(|(at, _)| *at);
     match lowest {
-        Some((at, id)) if at <= high => Err(LibsqlError::CasDrift {
+        Some((at, id)) if at <= high => Err(SqliteError::CasDrift {
             id: id.clone(),
             cause: CasDriftCause::StaleSnapshot,
             detail: format!(
@@ -3563,14 +3545,14 @@ async fn reject_stale_landing(
 /// edge it carries is a close touching one of them.
 ///
 /// # Errors
-/// [`LibsqlError::CasDrift`] (`MalformedIntent`) naming the first offence, or
-/// [`LibsqlError::WorkingBandApply`] for a working-band snapshot.
+/// [`SqliteError::CasDrift`] (`MalformedIntent`) naming the first offence, or
+/// [`SqliteError::WorkingBandApply`] for a working-band snapshot.
 fn validate_retire_batch(
     cs: &ChangeSet,
     gated: &NodeId,
     anchors: &BTreeMap<NodeId, hylla_storage::RetireAnchor>,
-) -> Result<(), LibsqlError> {
-    let malformed = |id: &NodeId, detail: String| LibsqlError::CasDrift {
+) -> Result<(), SqliteError> {
+    let malformed = |id: &NodeId, detail: String| SqliteError::CasDrift {
         id: id.clone(),
         cause: CasDriftCause::MalformedIntent,
         detail,
@@ -3634,22 +3616,20 @@ fn validate_retire_batch(
 
 /// Exact source-id inventory of live corpus `depends_on/alias-of` edges
 /// targeting `concept_id`.
-async fn live_alias_inventory(
-    tx: &Transaction,
+fn live_alias_inventory(
+    tx: &Connection,
     concept_id: &NodeId,
-) -> Result<BTreeSet<NodeId>, LibsqlError> {
-    let mut rows = tx
-        .query(
-            "SELECT from_id FROM edges
+) -> Result<BTreeSet<NodeId>, SqliteError> {
+    let mut stmt = tx.prepare(
+        "SELECT from_id FROM edges
              WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = ''
                AND to_id = ?1 AND edge_family = 'depends_on'
                AND relation_kind = 'alias-of' AND version_end IS NULL
              ORDER BY from_id",
-            [concept_id.as_str()],
-        )
-        .await?;
+    )?;
+    let mut rows = stmt.query([concept_id.as_str()])?;
     let mut aliases = BTreeSet::new();
-    while let Some(row) = rows.next().await? {
+    while let Some(row) = rows.next()? {
         let raw: String = row.get(0)?;
         aliases.insert(crate::reads::parse_node_id(&raw)?);
     }
@@ -3670,14 +3650,14 @@ struct LiveAliasProjection {
 /// Split from the retirement predicate because the two run at DIFFERENT points
 /// for a multi-scope refine: anchors before any write, zero-member after the
 /// membership closes that make it true.
-async fn gate_concept_anchors(
-    tx: &Transaction,
+fn gate_concept_anchors(
+    tx: &Connection,
     anchors: &BTreeMap<NodeId, hylla_storage::traits::ConceptMutationAnchor>,
     retirements: &BTreeSet<NodeId>,
     mint: Option<&hylla_storage::traits::ConceptMint>,
     batch_nodes: &[Node],
     batch_edges: &[Edge],
-) -> Result<(), LibsqlError> {
+) -> Result<(), SqliteError> {
     // A mint under `Missing` has no live corpus row to anchor — this
     // transaction is what creates it — so the create-or-heal gate stands
     // in for the liveness check on exactly that id.
@@ -3697,16 +3677,15 @@ async fn gate_concept_anchors(
             mint.expected,
             anchor.expected_version_start,
             &[],
-        )
-        .await?;
+        )?;
     }
     for (id, anchor) in anchors {
         if minted_missing == Some(id) {
             continue;
         }
-        let row = open_cas_row(tx, "corpus", "", "", id).await?;
+        let row = open_cas_row(tx, "corpus", "", "", id)?;
         if row.kind != "concept.Concept" {
-            return Err(LibsqlError::CasDrift {
+            return Err(SqliteError::CasDrift {
                 id: id.clone(),
                 cause: CasDriftCause::AnchorDrift,
                 detail: format!(
@@ -3716,7 +3695,7 @@ async fn gate_concept_anchors(
             });
         }
         if row.version_start != anchor.expected_version_start.value() {
-            return Err(LibsqlError::CasDrift {
+            return Err(SqliteError::CasDrift {
                 id: id.clone(),
                 cause: CasDriftCause::AnchorDrift,
                 detail: format!(
@@ -3726,9 +3705,9 @@ async fn gate_concept_anchors(
                 ),
             });
         }
-        let actual_aliases = live_alias_inventory(tx, id).await?;
+        let actual_aliases = live_alias_inventory(tx, id)?;
         if actual_aliases != anchor.expected_aliases {
-            return Err(LibsqlError::CasDrift {
+            return Err(SqliteError::CasDrift {
                 id: id.clone(),
                 cause: CasDriftCause::AnchorDrift,
                 detail: format!(
@@ -3738,18 +3717,18 @@ async fn gate_concept_anchors(
             });
         }
     }
-    validate_alias_transitions(tx, anchors, retirements, batch_nodes, batch_edges).await
+    validate_alias_transitions(tx, anchors, retirements, batch_nodes, batch_edges)
 }
 
 /// Proves every retiring concept has ZERO live `expresses` membership across ALL
 /// artifact scopes, read inside the caller's write-locked transaction.
-async fn gate_retirements_have_no_members(
-    tx: &Transaction,
+fn gate_retirements_have_no_members(
+    tx: &Connection,
     retirements: &BTreeSet<NodeId>,
-) -> Result<(), LibsqlError> {
+) -> Result<(), SqliteError> {
     for id in retirements {
-        if let Some(member) = first_live_expresses_member(tx, id).await? {
-            return Err(LibsqlError::CasDrift {
+        if let Some(member) = first_live_expresses_member(tx, id)? {
+            return Err(SqliteError::CasDrift {
                 id: id.clone(),
                 cause: CasDriftCause::AnchorDrift,
                 detail: format!(
@@ -3763,21 +3742,21 @@ async fn gate_retirements_have_no_members(
 
 /// Validates each corpus alias mutation against its exact live node/projection
 /// state while the caller's IMMEDIATE transaction holds the write lock.
-async fn validate_alias_transitions(
-    tx: &Transaction,
+fn validate_alias_transitions(
+    tx: &Connection,
     anchors: &BTreeMap<NodeId, hylla_storage::traits::ConceptMutationAnchor>,
     retirements: &BTreeSet<NodeId>,
     batch_nodes: &[Node],
     batch_edges: &[Edge],
-) -> Result<(), LibsqlError> {
+) -> Result<(), SqliteError> {
     // The request alone decides a `malformed` refusal; `drifted` is reserved
     // for a check that read live state the caller's view no longer matches.
-    let malformed = |id: NodeId, detail: String| LibsqlError::CasDrift {
+    let malformed = |id: NodeId, detail: String| SqliteError::CasDrift {
         id,
         cause: CasDriftCause::MalformedIntent,
         detail,
     };
-    let drifted = |id: NodeId, detail: String| LibsqlError::CasDrift {
+    let drifted = |id: NodeId, detail: String| SqliteError::CasDrift {
         id,
         cause: CasDriftCause::AnchorDrift,
         detail,
@@ -3832,7 +3811,7 @@ async fn validate_alias_transitions(
             .iter()
             .filter(|edge| edge.from == *source && edge.version.version_end.is_some())
             .collect::<Vec<_>>();
-        let live = live_alias_projections(tx, source).await?;
+        let live = live_alias_projections(tx, source)?;
 
         if retirements.contains(source) {
             let anchor = anchors
@@ -3873,7 +3852,7 @@ async fn validate_alias_transitions(
                     .to_string(),
             ));
         };
-        let current = open_cas_row(tx, "corpus", "", "", source).await?;
+        let current = open_cas_row(tx, "corpus", "", "", source)?;
         if current.kind != "concept.ConceptAlias"
             || current.content.as_deref() != Some(old_target.as_str())
         {
@@ -3941,22 +3920,20 @@ async fn validate_alias_transitions(
     Ok(())
 }
 
-async fn live_alias_projections(
-    tx: &Transaction,
+fn live_alias_projections(
+    tx: &Connection,
     alias_id: &NodeId,
-) -> Result<Vec<LiveAliasProjection>, LibsqlError> {
-    let mut rows = tx
-        .query(
-            "SELECT to_id, version_start FROM edges
+) -> Result<Vec<LiveAliasProjection>, SqliteError> {
+    let mut stmt = tx.prepare(
+        "SELECT to_id, version_start FROM edges
              WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = ''
                AND from_id = ?1 AND edge_family = 'depends_on'
                AND relation_kind = 'alias-of' AND version_end IS NULL
              ORDER BY to_id, version_start",
-            [alias_id.as_str()],
-        )
-        .await?;
+    )?;
+    let mut rows = stmt.query([alias_id.as_str()])?;
     let mut projections = Vec::new();
-    while let Some(row) = rows.next().await? {
+    while let Some(row) = rows.next()? {
         let raw: String = row.get(0)?;
         projections.push(LiveAliasProjection {
             to: crate::reads::parse_node_id(&raw)?,
@@ -3970,21 +3947,19 @@ async fn live_alias_projections(
 ///
 /// Deliberately omits scope predicates: retirement is corpus-global while
 /// memberships live under every artifact scope.
-async fn first_live_expresses_member(
-    tx: &Transaction,
+fn first_live_expresses_member(
+    tx: &Connection,
     concept_id: &NodeId,
-) -> Result<Option<String>, LibsqlError> {
-    let mut rows = tx
-        .query(
-            "SELECT from_id FROM edges
+) -> Result<Option<String>, SqliteError> {
+    let mut stmt = tx.prepare(
+        "SELECT from_id FROM edges
              WHERE to_id = ?1 AND edge_family = 'depends_on'
                AND relation_kind = 'expresses' AND version_end IS NULL
              ORDER BY scope_kind, artifact_id, branch, from_id
              LIMIT 1",
-            [concept_id.as_str()],
-        )
-        .await?;
-    match rows.next().await? {
+    )?;
+    let mut rows = stmt.query([concept_id.as_str()])?;
+    match rows.next()? {
         Some(row) => Ok(Some(row.get(0)?)),
         None => Ok(None),
     }
@@ -4002,22 +3977,20 @@ async fn first_live_expresses_member(
 /// `close_open_node_window` (which likewise reads one row). `open_cas_row` alone
 /// probes a second row, and only on the anchored CAS surface. Double-mirror
 /// (InMemory) fidelity for the corrupt-lineage divergence is routed to DL-43 M4.
-async fn open_row_version_start(
-    tx: &Transaction,
+fn open_row_version_start(
+    tx: &Connection,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
     node_id: &NodeId,
-) -> Result<Option<i64>, LibsqlError> {
-    let mut rows = tx
-        .query(
-            "SELECT version_start FROM nodes
+) -> Result<Option<i64>, SqliteError> {
+    let mut stmt = tx.prepare(
+        "SELECT version_start FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND version_end IS NULL",
-            (scope_kind, artifact_id, branch, node_id.as_str()),
-        )
-        .await?;
-    match rows.next().await? {
+    )?;
+    let mut rows = stmt.query((scope_kind, artifact_id, branch, node_id.as_str()))?;
+    match rows.next()? {
         Some(row) => Ok(Some(row.get(0)?)),
         None => Ok(None),
     }
@@ -4040,7 +4013,7 @@ impl OpenCasRow {
     /// This open row's [`hylla_model::content_fingerprint`] — the same primitive
     /// the caller hashes its own `NodeCore` with, so both sides of a CAS anchor
     /// are computed once and identically.
-    fn content_fingerprint(&self) -> Result<hylla_model::HashHex, LibsqlError> {
+    fn content_fingerprint(&self) -> Result<hylla_model::HashHex, SqliteError> {
         let locator = self
             .locator_json
             .as_deref()
@@ -4055,7 +4028,7 @@ impl OpenCasRow {
     }
 
     /// This open row's exact stored enrichment (`None` = never enriched).
-    fn enrichment(&self) -> Result<Option<Enrichment>, LibsqlError> {
+    fn enrichment(&self) -> Result<Option<Enrichment>, SqliteError> {
         Ok(self
             .enrichment_json
             .as_deref()
@@ -4067,38 +4040,36 @@ impl OpenCasRow {
 /// Reads the SINGLE currently-open row for `node_id` inside the caller's
 /// `IMMEDIATE` transaction — the shared read every [`cas_gate`] anchor check is
 /// grounded in. A missing open row (evicted / never ingested) OR a duplicated
-/// one (corrupt version lineage) is a LOUD [`LibsqlError::CasDrift`], never a
+/// one (corrupt version lineage) is a LOUD [`SqliteError::CasDrift`], never a
 /// silent CAS against an arbitrary row.
 ///
 /// # Errors
-/// [`LibsqlError::CasDrift`] on a missing/duplicate open row;
-/// [`LibsqlError::Backend`] on a libsql read failure.
-async fn open_cas_row(
-    tx: &Transaction,
+/// [`SqliteError::CasDrift`] on a missing/duplicate open row;
+/// [`SqliteError::Backend`] on a SQLite read failure.
+fn open_cas_row(
+    tx: &Connection,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
     node_id: &NodeId,
-) -> Result<OpenCasRow, LibsqlError> {
-    let mut rows = tx
-        .query(
-            // Every raw-text column the anchors cover casts to BLOB so they see
-            // the bytes that were written: `kind`, `name` (a tier-2 node's is its
-            // whole source expression) and `content` may each legally contain
-            // U+0000, where the text path stops (`crate::text`).
-            "SELECT version_start, locator_json,
+) -> Result<OpenCasRow, SqliteError> {
+    let mut stmt = tx.prepare(
+        // Every raw-text column the anchors cover casts to BLOB so they see
+        // the bytes that were written: `kind`, `name` (a tier-2 node's is its
+        // whole source expression) and `content` may each legally contain
+        // U+0000 (`crate::text`).
+        "SELECT version_start, locator_json,
                     CAST(kind AS BLOB) AS kind,
                     CAST(name AS BLOB) AS name,
                     CAST(content AS BLOB) AS content, enrichment_json
              FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND version_end IS NULL",
-            (scope_kind, artifact_id, branch, node_id.as_str()),
-        )
-        .await?;
+    )?;
+    let mut rows = stmt.query((scope_kind, artifact_id, branch, node_id.as_str()))?;
 
-    let Some(row) = rows.next().await? else {
-        return Err(LibsqlError::CasDrift {
+    let Some(row) = rows.next()? else {
+        return Err(SqliteError::CasDrift {
             id: node_id.clone(),
             cause: CasDriftCause::TargetAbsent,
             detail: "no open row for node identity (evicted or never ingested)".to_string(),
@@ -4109,19 +4080,19 @@ async fn open_cas_row(
         locator_json: row.get(1)?,
         // `kind`/`name` are NOT NULL in the schema, so a NULL here is corruption
         // rather than an absent value.
-        kind: crate::text::blob_text(&row, 2, "kind")?
-            .ok_or_else(|| LibsqlError::CorruptRow("node kind is NULL".to_string()))?,
-        name: crate::text::blob_text(&row, 3, "name")?
-            .ok_or_else(|| LibsqlError::CorruptRow("node name is NULL".to_string()))?,
-        content: crate::text::blob_text(&row, 4, "content")?,
+        kind: crate::text::blob_text(row, 2, "kind")?
+            .ok_or_else(|| SqliteError::CorruptRow("node kind is NULL".to_string()))?,
+        name: crate::text::blob_text(row, 3, "name")?
+            .ok_or_else(|| SqliteError::CorruptRow("node name is NULL".to_string()))?,
+        content: crate::text::blob_text(row, 4, "content")?,
         enrichment_json: row.get(5)?,
     };
 
     // Exactly-one-open-row is the crate's own identity invariant; a second
     // open row means corrupt lineage, surfaced loudly rather than silently
     // CAS-ing against an arbitrary one.
-    if rows.next().await?.is_some() {
-        return Err(LibsqlError::CasDrift {
+    if rows.next()?.is_some() {
+        return Err(SqliteError::CasDrift {
             id: node_id.clone(),
             cause: CasDriftCause::CorruptHistory,
             detail: "multiple open rows for identity (corrupt version lineage)".to_string(),
@@ -4156,19 +4127,18 @@ fn describe_window(start: i64, end: Option<i64>) -> String {
 /// multiplying.
 ///
 /// # Errors
-/// [`LibsqlError::CasDrift`] naming the identity and both windows.
-async fn reject_closed_window_overlap(
-    tx: &libsql::Transaction,
+/// [`SqliteError::CasDrift`] naming the identity and both windows.
+fn reject_closed_window_overlap(
+    tx: &Connection,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
     node_id: &NodeId,
     new_start: i64,
     new_end: Option<i64>,
-) -> Result<(), LibsqlError> {
-    let mut rows = tx
-        .query(
-            "SELECT version_start, version_end FROM nodes
+) -> Result<(), SqliteError> {
+    let mut stmt = tx.prepare(
+        "SELECT version_start, version_end FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND version_end IS NOT NULL
                AND version_start <> ?5
@@ -4176,23 +4146,22 @@ async fn reject_closed_window_overlap(
                AND (?6 IS NULL OR version_start < ?6)
              ORDER BY version_start
              LIMIT 1",
-            (
-                scope_kind,
-                artifact_id,
-                branch,
-                node_id.as_str(),
-                new_start,
-                new_end,
-            ),
-        )
-        .await?;
+    )?;
+    let mut rows = stmt.query((
+        scope_kind,
+        artifact_id,
+        branch,
+        node_id.as_str(),
+        new_start,
+        new_end,
+    ))?;
 
-    let Some(row) = rows.next().await? else {
+    let Some(row) = rows.next()? else {
         return Ok(());
     };
     let prior_start: i64 = row.get(0)?;
     let prior_end: Option<i64> = row.get(1)?;
-    Err(LibsqlError::CasDrift {
+    Err(SqliteError::CasDrift {
         id: node_id.clone(),
         cause: CasDriftCause::WindowOverlap,
         detail: format!(
@@ -4206,14 +4175,14 @@ async fn reject_closed_window_overlap(
 /// Closes any open prior window for `node`'s identity, then upserts its row
 /// at its own `version_start`. Returns how many rows the close step
 /// affected (0 or 1 — an identity has at most one open row at a time).
-async fn apply_node(
-    tx: &libsql::Transaction,
+fn apply_node(
+    tx: &Connection,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
     node: &Node,
     enforce_non_overlap: bool,
-) -> Result<u64, LibsqlError> {
+) -> Result<u64, SqliteError> {
     let node_id = node.core.id.as_str();
     let new_start = node.version.version_start.value();
 
@@ -4226,8 +4195,7 @@ async fn apply_node(
             &node.core.id,
             new_start,
             node.version.version_end.map(Snapshot::value),
-        )
-        .await?;
+        )?;
     }
 
     let closed = close_open_node_window(
@@ -4238,8 +4206,7 @@ async fn apply_node(
         node_id,
         new_start,
         node.version.version_end.map(Snapshot::value),
-    )
-    .await?;
+    )?;
 
     let file_path = node
         .core
@@ -4303,9 +4270,9 @@ async fn apply_node(
             external_calls_json = excluded.external_calls_json,
             split_label_json = excluded.split_label_json,
             structural_only = excluded.structural_only",
-        // `libsql::params!`, not a tuple: libsql's `IntoParams` tuple impls
-        // stop at 16 and this binds more.
-        libsql::params![
+        // `params!`, not a tuple: the driver's tuple parameter impls stop at
+        // 16 and this binds more.
+        rusqlite::params![
             scope_kind,
             artifact_id,
             branch,
@@ -4328,7 +4295,7 @@ async fn apply_node(
             structural_only,
         ],
     )
-    .await?;
+    ?;
 
     Ok(closed)
 }
@@ -4345,10 +4312,10 @@ async fn apply_node(
 /// [`reject_closed_window_overlap`].
 ///
 /// # Errors
-/// [`LibsqlError::CasDrift`] naming the edge's `from` endpoint and both windows.
+/// [`SqliteError::CasDrift`] naming the edge's `from` endpoint and both windows.
 #[allow(clippy::too_many_arguments)]
-async fn reject_closed_edge_window_overlap(
-    tx: &libsql::Transaction,
+fn reject_closed_edge_window_overlap(
+    tx: &Connection,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
@@ -4356,10 +4323,9 @@ async fn reject_closed_edge_window_overlap(
     relation_kind: &str,
     new_start: i64,
     new_end: Option<i64>,
-) -> Result<(), LibsqlError> {
-    let mut rows = tx
-        .query(
-            "SELECT version_start, version_end FROM edges
+) -> Result<(), SqliteError> {
+    let mut stmt = tx.prepare(
+        "SELECT version_start, version_end FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
                AND version_end IS NOT NULL
@@ -4368,26 +4334,25 @@ async fn reject_closed_edge_window_overlap(
                AND (?9 IS NULL OR version_start < ?9)
              ORDER BY version_start
              LIMIT 1",
-            libsql::params![
-                scope_kind,
-                artifact_id,
-                branch,
-                edge.from.as_str(),
-                edge.to.as_str(),
-                edge.edge_family.as_str(),
-                relation_kind,
-                new_start,
-                new_end,
-            ],
-        )
-        .await?;
+    )?;
+    let mut rows = stmt.query(rusqlite::params![
+        scope_kind,
+        artifact_id,
+        branch,
+        edge.from.as_str(),
+        edge.to.as_str(),
+        edge.edge_family.as_str(),
+        relation_kind,
+        new_start,
+        new_end,
+    ])?;
 
-    let Some(row) = rows.next().await? else {
+    let Some(row) = rows.next()? else {
         return Ok(());
     };
     let prior_start: i64 = row.get(0)?;
     let prior_end: Option<i64> = row.get(1)?;
-    Err(LibsqlError::CasDrift {
+    Err(SqliteError::CasDrift {
         id: edge.from.clone(),
         cause: CasDriftCause::WindowOverlap,
         detail: format!(
@@ -4404,14 +4369,14 @@ async fn reject_closed_edge_window_overlap(
 /// Closes any open prior window for `edge`'s identity, then upserts its row
 /// at its own `version_start`. See [`apply_node`] for the shared shape and
 /// [`write_batch`] for why `enforce_non_overlap` exists.
-async fn apply_edge(
-    tx: &libsql::Transaction,
+fn apply_edge(
+    tx: &Connection,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
     edge: &Edge,
     enforce_non_overlap: bool,
-) -> Result<u64, LibsqlError> {
+) -> Result<u64, SqliteError> {
     let from_id = edge.from.as_str();
     let to_id = edge.to.as_str();
     let edge_family = edge.edge_family.as_str();
@@ -4432,8 +4397,7 @@ async fn apply_edge(
             relation_kind,
             new_start,
             edge.version.version_end.map(Snapshot::value),
-        )
-        .await?;
+        )?;
     }
 
     let closed = close_open_edge_window(
@@ -4447,8 +4411,7 @@ async fn apply_edge(
         relation_kind,
         new_start,
         edge.version.version_end.map(Snapshot::value),
-    )
-    .await?;
+    )?;
 
     let version_end = edge.version.version_end.map(Snapshot::value);
     // Durable external-fact weight (DL-33 OQ2). The field exists NOW so the
@@ -4473,7 +4436,7 @@ async fn apply_edge(
             span_ordinal = excluded.span_ordinal,
             span_start = excluded.span_start,
             span_end = excluded.span_end",
-        libsql::params![
+        rusqlite::params![
             scope_kind,
             artifact_id,
             branch,
@@ -4492,7 +4455,7 @@ async fn apply_edge(
             span_end,
         ],
     )
-    .await?;
+    ?;
 
     Ok(closed)
 }
@@ -4512,39 +4475,42 @@ async fn apply_edge(
 /// `INSERT` that follows create a SECOND open row for the same identity,
 /// which corrupts the crate's own "at most one open row per identity"
 /// invariant that real `as_of` reads depend on. Looking the open row
-/// up first lets a backward write fail loudly with [`LibsqlError::Snapshot`]
+/// up first lets a backward write fail loudly with [`SqliteError::Snapshot`]
 /// instead.
 ///
 /// # Errors
-/// [`LibsqlError::Snapshot`] if an open row exists whose `version_start` is
+/// [`SqliteError::Snapshot`] if an open row exists whose `version_start` is
 /// not strictly less than `new_start` (i.e. the write is backward or, if
 /// truly a duplicate of the SAME `version_start`, is left untouched here and
 /// handled by the caller's `ON CONFLICT` upsert instead of being treated as
 /// a window close).
 #[allow(clippy::too_many_arguments)]
-async fn close_open_node_window(
-    tx: &libsql::Transaction,
+fn close_open_node_window(
+    tx: &Connection,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
     node_id: &str,
     new_start: i64,
     new_end: Option<i64>,
-) -> Result<u64, LibsqlError> {
-    let mut rows = tx
-        .query(
+) -> Result<u64, SqliteError> {
+    // Read and released before the close below writes the same table.
+    let open_start: Option<i64> = {
+        let mut stmt = tx.prepare(
             "SELECT version_start FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND version_end IS NULL",
-            (scope_kind, artifact_id, branch, node_id),
-        )
-        .await?;
-
-    let Some(row) = rows.next().await? else {
+        )?;
+        let mut rows = stmt.query((scope_kind, artifact_id, branch, node_id))?;
+        match rows.next()? {
+            Some(row) => Some(row.get(0)?),
+            None => None,
+        }
+    };
+    let Some(open_start) = open_start else {
         // No prior open row for this identity — nothing to close.
         return Ok(0);
     };
-    let open_start: i64 = row.get(0)?;
 
     // AF7(h): a committed apply must not close a LIVE working open row into the
     // committed band (DL-70 item b) — that is a mid-session GDD edit only
@@ -4583,8 +4549,7 @@ async fn close_open_node_window(
             node_id,
             open_start,
         ),
-    )
-    .await?;
+    )?;
 
     Ok(1)
 }
@@ -4597,11 +4562,11 @@ async fn close_open_node_window(
 /// window close (the upsert transitions open→closed — fixB / sol-d1-8).
 ///
 /// # Errors
-/// [`LibsqlError::Snapshot`] under the same condition as
+/// [`SqliteError::Snapshot`] under the same condition as
 /// [`close_open_node_window`].
 #[allow(clippy::too_many_arguments)]
-async fn close_open_edge_window(
-    tx: &libsql::Transaction,
+fn close_open_edge_window(
+    tx: &Connection,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
@@ -4611,29 +4576,32 @@ async fn close_open_edge_window(
     relation_kind: &str,
     new_start: i64,
     new_end: Option<i64>,
-) -> Result<u64, LibsqlError> {
-    let mut rows = tx
-        .query(
+) -> Result<u64, SqliteError> {
+    // Read and released before the close below writes the same table.
+    let open_start: Option<i64> = {
+        let mut stmt = tx.prepare(
             "SELECT version_start FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
                AND version_end IS NULL",
-            (
-                scope_kind,
-                artifact_id,
-                branch,
-                from_id,
-                to_id,
-                edge_family,
-                relation_kind,
-            ),
-        )
-        .await?;
-
-    let Some(row) = rows.next().await? else {
+        )?;
+        let mut rows = stmt.query((
+            scope_kind,
+            artifact_id,
+            branch,
+            from_id,
+            to_id,
+            edge_family,
+            relation_kind,
+        ))?;
+        match rows.next()? {
+            Some(row) => Some(row.get(0)?),
+            None => None,
+        }
+    };
+    let Some(open_start) = open_start else {
         return Ok(0);
     };
-    let open_start: i64 = row.get(0)?;
 
     // AF7(h) edge counterpart (DL-70 item b): a committed apply must not close a
     // LIVE working open EDGE row into the committed band. `from_id` names it.
@@ -4670,8 +4638,7 @@ async fn close_open_edge_window(
             relation_kind,
             open_start,
         ),
-    )
-    .await?;
+    )?;
 
     Ok(1)
 }
@@ -4689,15 +4656,15 @@ mod tests {
 
     use super::*;
 
-    async fn store() -> LibsqlStorage {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn store() -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
     }
 
     /// Schema-ready test store with a concrete vector capability.
-    async fn vector_store() -> LibsqlStorage {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn vector_store() -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(std::num::NonZeroU32::new(8).expect("non-zero"))
             .expect("configure vector dim");
@@ -4706,7 +4673,7 @@ mod tests {
     }
 
     /// Raw vector windows for one artifact identity.
-    async fn embedding_windows(storage: &LibsqlStorage, id: &NodeId) -> Vec<(i64, Option<i64>)> {
+    async fn embedding_windows(storage: &SqliteStorage, id: &NodeId) -> Vec<(i64, Option<i64>)> {
         let scope = Scope::Artifact(artifact());
         let (scope_kind, artifact_id, branch) = scope_columns(&scope);
         let mut rows = storage
@@ -4778,7 +4745,7 @@ mod tests {
             .await
             .expect_err("working-band ChangeSet must be rejected");
         assert!(
-            matches!(err, LibsqlError::WorkingBandApply { version_start } if version_start == working),
+            matches!(err, SqliteError::WorkingBandApply { version_start } if version_start == working),
             "typed WorkingBandApply carrying the offender, got {err:?}"
         );
         // Zero writes: the guard runs before the transaction opens.
@@ -4862,7 +4829,7 @@ mod tests {
             .await
             .expect_err("closed-into-working ChangeSet must be rejected");
         assert!(
-            matches!(err, LibsqlError::WorkingBandApply { version_start } if version_start == working),
+            matches!(err, SqliteError::WorkingBandApply { version_start } if version_start == working),
             "typed WorkingBandApply carrying the offending window END, got {err:?}"
         );
         let mut rows = storage
@@ -4979,7 +4946,7 @@ mod tests {
 
     /// Every stored `(version_start, version_end)` node window for the shared
     /// test identity, in start order.
-    async fn node_windows(storage: &LibsqlStorage) -> Vec<(i64, Option<i64>)> {
+    async fn node_windows(storage: &SqliteStorage) -> Vec<(i64, Option<i64>)> {
         let mut rows = storage
             .conn
             .query(
@@ -5029,7 +4996,7 @@ mod tests {
         let err = outcome.expect_err("an apply inside a closed window must be refused");
         let id = NodeIdBuilder::new(&artifact()).segment("thing").build();
         assert!(
-            matches!(&err, LibsqlError::CasDrift { id: got, cause: CasDriftCause::WindowOverlap, detail }
+            matches!(&err, SqliteError::CasDrift { id: got, cause: CasDriftCause::WindowOverlap, detail }
                 if *got == id
                     && detail.contains("[3,HEAD)")
                     && detail.contains("[1,5)")),
@@ -5090,7 +5057,7 @@ mod tests {
 
     /// Every stored `(version_start, version_end)` edge window for the shared
     /// `edge_at("dep", ..)` identity, in start order.
-    async fn edge_windows(storage: &LibsqlStorage) -> Vec<(i64, Option<i64>)> {
+    async fn edge_windows(storage: &SqliteStorage) -> Vec<(i64, Option<i64>)> {
         let mut rows = storage
             .conn
             .query(
@@ -5146,7 +5113,7 @@ mod tests {
 
         let err = outcome.expect_err("an edge apply inside a closed window must be refused");
         assert!(
-            matches!(&err, LibsqlError::CasDrift { id: got, cause: CasDriftCause::WindowOverlap, detail }
+            matches!(&err, SqliteError::CasDrift { id: got, cause: CasDriftCause::WindowOverlap, detail }
                 if *got == located_id()
                     && detail.contains("[3,HEAD)")
                     && detail.contains("[1,5)")),
@@ -5197,7 +5164,7 @@ mod tests {
     /// Regression test for the adversarial-QA finding: applying a node at
     /// `version_start=5` (opening a row), then applying the SAME identity at
     /// `version_start=2` (backward) must be REJECTED with
-    /// `LibsqlError::Snapshot`, and must leave exactly the original open row
+    /// `SqliteError::Snapshot`, and must leave exactly the original open row
     /// in place — never a second, simultaneously-open row for one identity.
     #[tokio::test]
     async fn backward_version_write_is_rejected_and_does_not_open_a_second_row() {
@@ -5212,8 +5179,8 @@ mod tests {
             .await
             .expect_err("backward write must be rejected");
         assert!(
-            matches!(err, LibsqlError::Snapshot(_)),
-            "expected LibsqlError::Snapshot, got {err:?}"
+            matches!(err, SqliteError::Snapshot(_)),
+            "expected SqliteError::Snapshot, got {err:?}"
         );
 
         let mut rows = storage
@@ -5265,7 +5232,7 @@ mod tests {
         node.core.scope = Scope::Artifact(other);
 
         let err = storage.apply(changeset_with(vec![node])).await.unwrap_err();
-        assert!(matches!(err, LibsqlError::ScopeMismatch { .. }));
+        assert!(matches!(err, SqliteError::ScopeMismatch { .. }));
     }
 
     #[tokio::test]
@@ -5275,7 +5242,7 @@ mod tests {
         cs.evict_file_paths.push("src/old.rs".into());
 
         let err = storage.apply(cs).await.unwrap_err();
-        assert!(matches!(err, LibsqlError::EvictionRequiresVersion));
+        assert!(matches!(err, SqliteError::EvictionRequiresVersion));
     }
 
     #[tokio::test]
@@ -5285,7 +5252,7 @@ mod tests {
         bad.core.name = Default::default();
 
         let err = storage.apply(changeset_with(vec![bad])).await.unwrap_err();
-        assert!(matches!(err, LibsqlError::Validation(_)));
+        assert!(matches!(err, SqliteError::Validation(_)));
 
         let mut rows = storage.conn.query("SELECT * FROM nodes", ()).await.unwrap();
         assert!(
@@ -5294,12 +5261,12 @@ mod tests {
         );
     }
 
-    /// Wt1 AC1: node `veracity` round-trips through real libsql for the full
+    /// Wt1 AC1: node `veracity` round-trips through real SQLite for the full
     /// boundary set `Some(0.0)`/`Some(0.5)`/`None` — reads hydrate EXACTLY what
     /// was written (`Some(0.0)` is a real asserted zero-fact, distinct from
     /// `None` = no fact). Each identity is distinct so all three coexist.
     #[tokio::test]
-    async fn node_veracity_round_trips_some_and_none_through_libsql() {
+    async fn node_veracity_round_trips_some_and_none_through_sqlite() {
         let storage = store().await;
         let scope = Scope::Artifact(artifact());
         let cases = [
@@ -5349,7 +5316,7 @@ mod tests {
                 .await
                 .expect_err("out-of-range veracity must be rejected");
             assert!(
-                matches!(err, LibsqlError::Validation(_)),
+                matches!(err, SqliteError::Validation(_)),
                 "typed, got {err:?}"
             );
             let mut rows = storage
@@ -5594,7 +5561,7 @@ mod tests {
     }
 
     async fn initialize_physical_rows(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
     ) -> Vec<(
         i64,
         Option<i64>,
@@ -5634,8 +5601,8 @@ mod tests {
     }
 
     async fn assert_initialize_race(
-        a: &LibsqlStorage,
-        b: &LibsqlStorage,
+        a: &SqliteStorage,
+        b: &SqliteStorage,
         first_content: &'static str,
         second_content: &'static str,
         expected: InitializeContentExpected,
@@ -5662,8 +5629,8 @@ mod tests {
         let (first_result, second_result) = tokio::join!(first, second);
 
         match (first_result, second_result) {
-            (Ok(_), Err(LibsqlError::CasDrift { .. })) => first_content,
-            (Err(LibsqlError::CasDrift { .. }), Ok(_)) => second_content,
+            (Ok(_), Err(SqliteError::CasDrift { .. })) => first_content,
+            (Err(SqliteError::CasDrift { .. }), Ok(_)) => second_content,
             (first, second) => {
                 panic!("expected exactly one Ok and one CasDrift, got {first:?}, {second:?}")
             }
@@ -5674,13 +5641,9 @@ mod tests {
     async fn initialize_content_simultaneous_miss_has_exactly_one_winner() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("initialize-miss.db");
-        let a = LibsqlStorage::open_local(&path)
-            .await
-            .expect("open handle a");
+        let a = SqliteStorage::open_local_waiting(&path).await;
         a.ensure_schema().await.expect("ensure schema");
-        let b = LibsqlStorage::open_local(&path)
-            .await
-            .expect("open handle b");
+        let b = SqliteStorage::open_local_waiting(&path).await;
 
         let winner = assert_initialize_race(
             &a,
@@ -5712,13 +5675,9 @@ mod tests {
     async fn initialize_content_simultaneous_blank_heal_has_exactly_one_winner_and_grafts() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("initialize-blank.db");
-        let a = LibsqlStorage::open_local(&path)
-            .await
-            .expect("open handle a");
+        let a = SqliteStorage::open_local_waiting(&path).await;
         a.ensure_schema().await.expect("ensure schema");
-        let b = LibsqlStorage::open_local(&path)
-            .await
-            .expect("open handle b");
+        let b = SqliteStorage::open_local_waiting(&path).await;
 
         let mut blank = initialize_node(" \n\t");
         blank.core.veracity = Some(0.75);
@@ -5908,7 +5867,7 @@ mod tests {
     }
 
     async fn seed_alias_transition(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         a_segment: &str,
         b_segment: &str,
         alias_segment: &str,
@@ -5938,7 +5897,7 @@ mod tests {
     type AliasEdgeHistory = Vec<(String, i64, Option<i64>)>;
 
     async fn alias_transition_state(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         alias_id: &NodeId,
     ) -> (AliasNodeHistory, AliasEdgeHistory) {
         let mut node_rows = storage
@@ -6029,7 +5988,7 @@ mod tests {
             .await
             .expect_err("unpaired X→A plus X→B must reject");
         assert!(
-            matches!(err, LibsqlError::CasDrift { ref id, .. } if id == &alias_id),
+            matches!(err, SqliteError::CasDrift { ref id, .. } if id == &alias_id),
             "{err:?}"
         );
         assert_eq!(
@@ -6089,7 +6048,7 @@ mod tests {
             .await
             .expect_err("same-start canonical replacement must reject");
         assert!(
-            matches!(err, LibsqlError::CasDrift { ref id, .. } if id == &a.core.id),
+            matches!(err, SqliteError::CasDrift { ref id, .. } if id == &a.core.id),
             "{err:?}"
         );
         assert_eq!(
@@ -6230,7 +6189,7 @@ mod tests {
             .await
             .expect_err("same-batch A→B/B→A cycle must reject");
         assert!(
-            matches!(err, LibsqlError::CasDrift { ref id, .. } if id == &a.core.id),
+            matches!(err, SqliteError::CasDrift { ref id, .. } if id == &a.core.id),
             "{err:?}"
         );
         assert_eq!(
@@ -6299,7 +6258,7 @@ mod tests {
             .await
             .expect_err("X→B while B retires must reject");
         assert!(
-            matches!(err, LibsqlError::CasDrift { ref id, .. } if id == &alias_id),
+            matches!(err, SqliteError::CasDrift { ref id, .. } if id == &alias_id),
             "{err:?}"
         );
         assert_eq!(
@@ -6314,7 +6273,7 @@ mod tests {
         );
     }
 
-    /// Two independent real-libsql handles start from the same exact live
+    /// Two independent real-SQLite handles start from the same exact live
     /// concept read. A membership write and zero-member corpus retirement that
     /// BOTH explicitly use `ConceptMutation` serialize so exactly one lands and
     /// durable state is never "retired + live member" or "live + missing
@@ -6323,13 +6282,9 @@ mod tests {
     async fn concept_cas_membership_vs_zero_member_prune_has_exactly_one_consistent_winner() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("concept-submit-prune.db");
-        let a = LibsqlStorage::open_local(&path)
-            .await
-            .expect("open handle a");
+        let a = SqliteStorage::open_local_waiting(&path).await;
         a.ensure_schema().await.expect("ensure schema");
-        let b = LibsqlStorage::open_local(&path)
-            .await
-            .expect("open handle b");
+        let b = SqliteStorage::open_local_waiting(&path).await;
         let version = Snapshot::committed(1).expect("c1");
         let close_at = Snapshot::committed(2).expect("c2");
         let concept = race_concept(version);
@@ -6403,8 +6358,8 @@ mod tests {
         };
         let (submit_result, prune_result) = tokio::join!(submit, prune);
         let submit_won = match (&submit_result, &prune_result) {
-            (Ok(_), Err(LibsqlError::CasDrift { .. })) => true,
-            (Err(LibsqlError::CasDrift { .. }), Ok(_)) => false,
+            (Ok(_), Err(SqliteError::CasDrift { .. })) => true,
+            (Err(SqliteError::CasDrift { .. }), Ok(_)) => false,
             pair => panic!("expected one Ok + one CasDrift, got {pair:?}"),
         };
 
@@ -6457,7 +6412,7 @@ mod tests {
             )
             .await
             .expect_err("Missing expectation must reject an existing blank row");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
         let blank_head = blank_store
             .get_node(&Scope::Corpus, &initialize_id())
             .await
@@ -6472,7 +6427,7 @@ mod tests {
             )
             .await
             .expect_err("Blank expectation must reject physical absence");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
         let mut rows = missing_store
             .conn
             .query(
@@ -6525,7 +6480,7 @@ mod tests {
             )
             .await
             .expect_err("blank v1 expectation must reject blank v2");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
         assert_eq!(
             initialize_physical_rows(&storage).await,
             before,
@@ -6628,7 +6583,7 @@ mod tests {
             )
             .await
             .expect_err("Missing must reject physical closed history");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
         assert_eq!(
             initialize_physical_rows(&storage).await,
             before,
@@ -6654,7 +6609,7 @@ mod tests {
             )
             .await
             .expect_err("working payload must reject");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
 
         let preclosed_store = store().await;
         let mut preclosed = initialize_node("preclosed payload");
@@ -6673,7 +6628,7 @@ mod tests {
             )
             .await
             .expect_err("preclosed payload must reject");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
 
         for storage in [&working_store, &preclosed_store] {
             let mut rows = storage
@@ -6692,14 +6647,14 @@ mod tests {
         }
     }
 
-    async fn open_row(storage: &LibsqlStorage) -> Node {
+    async fn open_row(storage: &SqliteStorage) -> Node {
         storage
             .get_node(&Scope::Artifact(artifact()), &located_id())
             .await
             .expect("located node present")
     }
 
-    async fn total_rows(storage: &LibsqlStorage) -> i64 {
+    async fn total_rows(storage: &SqliteStorage) -> i64 {
         let mut rows = storage
             .conn
             .query(
@@ -6840,7 +6795,7 @@ mod tests {
             )
             .await
             .expect_err("stale CAS must be rejected");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
 
         // Not orphaned: HEAD is still the concurrent v2/B write, and no v3 row
         // was created — exactly two rows total (closed v1 + open v2).
@@ -6882,7 +6837,7 @@ mod tests {
             )
             .await
             .expect_err("ABA must be rejected via version_start");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
         assert_eq!(
             open_row(&storage).await.version.version_start,
             Snapshot::new(3),
@@ -6907,7 +6862,7 @@ mod tests {
             )
             .await
             .expect_err("region_hash drift must be rejected");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
         assert_eq!(
             open_row(&storage).await.version.version_start,
             Snapshot::new(1),
@@ -6927,7 +6882,7 @@ mod tests {
             )
             .await
             .expect_err("no open row is drift");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
     }
 
     // --- W11-5c ruling 1: CAS-door session-band + artifact-scope authority -----
@@ -6979,7 +6934,7 @@ mod tests {
             )
             .await
             .expect_err("retired-band Structural CAS must be rejected");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
         // Zero writes: A's HEAD is still the untouched committed(1) row.
         let head = storage
             .get_node(
@@ -7014,7 +6969,7 @@ mod tests {
             )
             .await
             .expect_err("leapfrog-band Structural CAS must be rejected");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
     }
 
     /// W11-5c ruling 1 (scope arm): a Structural CAS minting a GDD working-band
@@ -7067,7 +7022,7 @@ mod tests {
             .apply_cas(mint_cs, expectation)
             .await
             .expect_err("corpus-scope working-band Structural CAS must be rejected");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
     }
 
     /// W11-5d ruling 2 (executed PROBE-X): a SELF-ADVANCING Structural batch —
@@ -7101,7 +7056,7 @@ mod tests {
             )
             .await
             .expect_err("a self-advancing Structural batch must be rejected");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
         // Zero writes: X absent, A's HEAD still the untouched committed(1) row.
         let scope = Scope::Artifact(artifact());
         let x_absent = storage
@@ -7111,7 +7066,7 @@ mod tests {
             )
             .await;
         assert!(
-            matches!(x_absent, Err(LibsqlError::NodeNotFound { .. })),
+            matches!(x_absent, Err(SqliteError::NodeNotFound { .. })),
             "X never written: {x_absent:?}"
         );
         let a_head = storage
@@ -7146,7 +7101,7 @@ mod tests {
             .await
             .expect_err("band-1 mint is retired once head is band 5");
         assert!(
-            matches!(retired, LibsqlError::CasDrift { .. }),
+            matches!(retired, SqliteError::CasDrift { .. }),
             "{retired:?}"
         );
         let a_at_band5 = Snapshot::working(5, 1).unwrap().value();
@@ -7221,7 +7176,7 @@ mod tests {
             .apply_cas(cs, expectation(committed2, REGION_A))
             .await
             .expect_err("a working-END-only carrier must be rejected at the door");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
 
         // ZERO writes: the victim is STILL live at HEAD (pre-fix it was evicted at
         // a committed end no reconcile could reopen — permanent loss).
@@ -7313,7 +7268,7 @@ mod tests {
             .apply_cas(cs, expectation(committed1, REGION_A))
             .await
             .expect_err("a working-END sibling rewriting a committed deletion must be rejected");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
 
         // ZERO writes: the deletion evidence is INTACT — `gone`'s closed row still
         // ends at committed(2), NOT the working band (pre-fix it was rewritten).
@@ -7515,7 +7470,7 @@ mod tests {
             .await
             .expect_err("a working-stamped submit payload must fail loud");
 
-        let LibsqlError::CasDrift { detail, .. } = &err else {
+        let SqliteError::CasDrift { detail, .. } = &err else {
             panic!("the clobber producer's typed CasDrift, got {err:?}");
         };
         assert!(
@@ -7734,7 +7689,7 @@ mod tests {
             )
             .await
             .expect_err("stale veracity CAS must be rejected");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
 
         // HEAD untouched: still the concurrent v2 write, no v3 row minted.
         let head = storage.get_node(&scope, &id).await.expect("HEAD");
@@ -7800,7 +7755,7 @@ mod tests {
             )
             .await
             .expect_err("structural CAS on a locator-less node has no region anchor");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
 
         // VeracityWrite intent gates on version_start ALONE → the same node lands.
         let mut verac = node_at(2);
@@ -7825,7 +7780,7 @@ mod tests {
             )
             .await
             .expect_err("stale version_start under veracity intent must be rejected");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
     }
 
     /// The batch must contain the node it claims to CAS — a mismatch is a
@@ -7843,7 +7798,7 @@ mod tests {
             .apply_cas(changeset_with(vec![node_at(2)]), expectation(1, REGION_A))
             .await
             .expect_err("changeset omits the CAS-expected node");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
     }
 
     /// A locator-less paper root under `segment`, for multi-paper VeracityWrite
@@ -7913,7 +7868,7 @@ mod tests {
             .await
             .expect_err("a veracity write over a working-band open row must be rejected");
         assert!(
-            matches!(err, LibsqlError::CasDrift { ref detail, .. } if detail.contains("working band")),
+            matches!(err, SqliteError::CasDrift { ref detail, .. } if detail.contains("working band")),
             "in-txn working-band reject is a typed CasDrift naming the live edit session, got {err:?}"
         );
 
@@ -7991,7 +7946,7 @@ mod tests {
             )
             .await
             .expect_err("stale content at the same version_start must be rejected");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
 
         // HEAD untouched: still the v1 re-applied content, veracity unset.
         let head = storage.get_node(&scope, &id).await.expect("HEAD");
@@ -8018,7 +7973,7 @@ mod tests {
             .await
             .expect_err("a working-band VeracityWrite batch must be rejected");
         assert!(
-            matches!(err, LibsqlError::WorkingBandApply { version_start } if version_start == working),
+            matches!(err, SqliteError::WorkingBandApply { version_start } if version_start == working),
             "typed WorkingBandApply carrying the offender, got {err:?}"
         );
         // Zero writes: the guard runs before the transaction opens.
@@ -8172,7 +8127,7 @@ mod tests {
             )
             .await
             .expect_err("a stale authoritative sibling must fail the whole batch");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
 
         // Zero writes: A never got its veracity, B's HEAD is still the racing v2.
         let ha = storage.get_node(&scope, &a_id).await.expect("HEAD A");
@@ -8247,14 +8202,14 @@ mod tests {
             )
             .await
             .expect_err("an evicted authoritative sibling must fail the batch");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
 
         // Zero writes / no resurrection: A untouched, sib has no open row.
         let ha = storage.get_node(&scope, &a_id).await.expect("HEAD A");
         assert_eq!(ha.core.veracity, None, "gated node got nothing");
         let sib_head = storage.get_node(&scope, &sib_id).await;
         assert!(
-            matches!(sib_head, Err(LibsqlError::NodeNotFound { .. })),
+            matches!(sib_head, Err(SqliteError::NodeNotFound { .. })),
             "sib stays evicted (no open row), never resurrected: {sib_head:?}"
         );
     }
@@ -8296,7 +8251,7 @@ mod tests {
             )
             .await
             .expect_err("a same-version in-place veracity write must be rejected");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
 
         // The first writer's value stands — never silently clobbered.
         let head = storage.get_node(&scope, &id).await.expect("HEAD");
@@ -8408,7 +8363,7 @@ mod tests {
             )
             .await
             .expect_err("open-row content drift must reject even when incoming matches the anchor");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
 
         let head = storage.get_node(&scope, &id).await.expect("HEAD");
         assert_eq!(head.version.version_start, Snapshot::new(1));
@@ -8442,7 +8397,7 @@ mod tests {
             )
             .await
             .expect_err("an empty anchors map gates nothing and must be rejected");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
 
         // Zero writes: HEAD untouched at v1, veracity unset.
         let head = storage.get_node(&scope, &id).await.expect("HEAD");
@@ -8488,7 +8443,7 @@ mod tests {
             )
             .await
             .expect_err("anchors omitting the gated node must be rejected");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
 
         // The gated root's veracity is intact — never silently grafted away.
         let head = storage.get_node(&scope, &id).await.expect("HEAD");
@@ -8539,7 +8494,7 @@ mod tests {
             )
             .await
             .expect_err("a duplicate-identity CAS batch must be rejected");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
 
         // Zero writes: the seeded open v1 row and its veracity are byte-intact.
         let head = storage.get_node(&scope, &id).await.expect("HEAD");
@@ -8582,7 +8537,7 @@ mod tests {
             )
             .await
             .expect_err("a closed-window anchored veracity row must be rejected");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
 
         // HEAD intact: still the open v1 row, veracity unset.
         let head = storage.get_node(&scope, &id).await.expect("HEAD");
@@ -8618,7 +8573,7 @@ mod tests {
         }
     }
 
-    async fn total_edge_rows(storage: &LibsqlStorage) -> i64 {
+    async fn total_edge_rows(storage: &SqliteStorage) -> i64 {
         let mut rows = storage
             .conn
             .query("SELECT COUNT(*) FROM edges", ())
@@ -8652,7 +8607,7 @@ mod tests {
             .apply_cas(cs, expectation(1, REGION_A))
             .await
             .expect_err("a duplicate-edge-identity CAS batch must be rejected");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
 
         // Zero writes: the reject runs before any transaction opens, so no edge
         // row landed AND the node stayed at v1.
@@ -8686,7 +8641,7 @@ mod tests {
             .apply_cas(cs, paper_expectation(1, veracity_intent(1)))
             .await
             .expect_err("a VeracityWrite batch with evict_file_paths must be rejected");
-        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert!(matches!(err, SqliteError::CasDrift { .. }), "{err:?}");
 
         // HEAD intact: still the open v1 row, veracity unset.
         let head = storage.get_node(&scope, &id).await.expect("HEAD");
@@ -8747,7 +8702,7 @@ mod tests {
     /// working edit into the committed band (advance/promote_working own that
     /// band). Pre-fix the kept node was skipped in `evict_paths`, so its working
     /// edge was never probed; the outbound-close fix makes this clobber guard
-    /// reachable, and this locks it as a typed [`LibsqlError::CasDrift`] naming the
+    /// reachable, and this locks it as a typed [`SqliteError::CasDrift`] naming the
     /// node, ZERO writes (rollback leaves the working edge open).
     #[tokio::test]
     async fn reingest_readded_node_with_live_working_outbound_edge_is_rejected() {
@@ -8799,7 +8754,7 @@ mod tests {
             .await
             .expect_err("re-ingest clobbering a live working outbound edge must be rejected");
         assert!(
-            matches!(&err, LibsqlError::CasDrift { id, .. } if *id == kept.core.id),
+            matches!(&err, SqliteError::CasDrift { id, .. } if *id == kept.core.id),
             "typed CasDrift naming the kept node whose working edge would clobber, got {err:?}"
         );
 
@@ -8840,7 +8795,7 @@ mod tests {
 
     /// Every still-open node id across EVERY scope, so a foreign-scope leak is
     /// visible rather than filtered out by the assertion itself.
-    async fn open_node_ids(storage: &LibsqlStorage) -> BTreeSet<String> {
+    async fn open_node_ids(storage: &SqliteStorage) -> BTreeSet<String> {
         let mut rows = storage
             .conn
             .query("SELECT node_id FROM nodes WHERE version_end IS NULL", ())
@@ -8979,7 +8934,7 @@ mod tests {
             .await
             .expect_err("eviction over a live GDD working row must be rejected");
         assert!(
-            matches!(&err, LibsqlError::CasDrift { id, .. } if *id == live.core.id),
+            matches!(&err, SqliteError::CasDrift { id, .. } if *id == live.core.id),
             "typed CasDrift naming the offending path's node, got {err:?}"
         );
         assert!(
@@ -9183,7 +9138,7 @@ mod tests {
     /// A frontier refusal stops a submit that closes NOTHING, so the clobber
     /// sentence would mis-describe the fault — yet the agent needs the same
     /// remedy, and it can only receive one if the frontier site renders it too.
-    /// Driven through the production submit surface over embedded libsql,
+    /// Driven through the production submit surface over embedded SQLite,
     /// because a remedy present only in the guard is invisible from the caller.
     #[tokio::test]
     async fn enrichment_submit_on_a_working_frontier_edge_states_its_remedy() {
@@ -9223,7 +9178,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                LibsqlError::CasDrift {
+                SqliteError::CasDrift {
                     cause: CasDriftCause::FrontierMidEdit {
                         remedy: ClobberRemedy::EnrichmentSubmit
                     },
@@ -9261,7 +9216,7 @@ mod tests {
     /// context request, so both of the older remedies name authority it does
     /// not hold. The only move it has is to come back once the session settles,
     /// and it learns that only if this site renders its own remedy. Driven
-    /// through the production `apply_cas` surface over embedded libsql.
+    /// through the production `apply_cas` surface over embedded SQLite.
     #[tokio::test]
     async fn concept_submit_over_a_working_open_row_states_the_resubmit_remedy() {
         let storage = store().await;
@@ -9317,9 +9272,9 @@ mod tests {
     async fn enrichment_submit_two_handles_same_stale_expectation_have_one_winner() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("enrichment-submit-race.db");
-        let a = LibsqlStorage::open_local(&path).await.expect("handle a");
+        let a = SqliteStorage::open_local_waiting(&path).await;
         a.ensure_schema().await.expect("ensure schema");
-        let b = LibsqlStorage::open_local(&path).await.expect("handle b");
+        let b = SqliteStorage::open_local_waiting(&path).await;
 
         let committed = Snapshot::committed(1).unwrap().value();
         let (parent, child, edge) = enrichment_seed(committed);
@@ -9353,8 +9308,8 @@ mod tests {
         };
         let (first_result, second_result) = tokio::join!(first, second);
         let winner = match (&first_result, &second_result) {
-            (Ok(_), Err(LibsqlError::CasDrift { .. })) => "summary from writer A",
-            (Err(LibsqlError::CasDrift { .. }), Ok(_)) => "summary from writer B",
+            (Ok(_), Err(SqliteError::CasDrift { .. })) => "summary from writer A",
+            (Err(SqliteError::CasDrift { .. }), Ok(_)) => "summary from writer B",
             pair => panic!("expected exactly one Ok + one CasDrift, got {pair:?}"),
         };
 
@@ -9427,7 +9382,7 @@ mod tests {
         // only `EnrichmentSubmit`'s. The offending bound here is a START, which
         // is what keeps the end label a real choice rather than a constant the
         // sibling end-offender test could not tell apart.
-        let LibsqlError::CasDrift { detail, .. } = &err else {
+        let SqliteError::CasDrift { detail, .. } = &err else {
             panic!("working-band target rejects with the clobber producer's CasDrift, got {err:?}");
         };
         assert!(
@@ -9461,7 +9416,7 @@ mod tests {
             .await
             .expect_err("a working-band child must be rejected");
         assert!(
-            matches!(&err, LibsqlError::CasDrift { id, .. } if *id == working_child.core.id),
+            matches!(&err, SqliteError::CasDrift { id, .. } if *id == working_child.core.id),
             "typed CasDrift naming the working-band child, got {err:?}"
         );
         assert_eq!(
@@ -9491,7 +9446,7 @@ mod tests {
             .await
             .expect_err("a working-band contains edge must be rejected");
         assert!(
-            matches!(&err, LibsqlError::CasDrift { id, .. } if *id == parent.core.id),
+            matches!(&err, SqliteError::CasDrift { id, .. } if *id == parent.core.id),
             "typed CasDrift naming the target, got {err:?}"
         );
         assert_eq!(
@@ -9503,7 +9458,7 @@ mod tests {
 
     /// How many rows currently carry any enrichment blob — the zero-write probe
     /// for a rejected submit.
-    async fn enriched_row_count(storage: &LibsqlStorage) -> i64 {
+    async fn enriched_row_count(storage: &SqliteStorage) -> i64 {
         let mut rows = storage
             .conn
             .query(
@@ -9563,7 +9518,7 @@ mod tests {
             .await
             .expect_err("a duplicated open child row must be rejected");
         assert!(
-            matches!(&err, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
+            matches!(&err, SqliteError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if *id == child.core.id && detail.contains("multiple open rows")),
             "typed CasDrift naming the corrupt child lineage, got {err:?}"
         );
@@ -9628,7 +9583,7 @@ mod tests {
             .await
             .expect_err("duplicated live containment child must reject");
         assert!(
-            matches!(&err, LibsqlError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
+            matches!(&err, SqliteError::CasDrift { id, cause: CasDriftCause::CorruptHistory, detail }
                 if *id == parent.core.id
                     && detail.contains("duplicate live contains child identity")
                     && !detail.contains(child.core.id.as_str())),

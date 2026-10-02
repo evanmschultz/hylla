@@ -597,7 +597,7 @@ pub(crate) fn enforce_orch_only(
 mod tests {
     use hylla_model::{Scope, Version};
     use hylla_storage::SnapshotVersion;
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use hylla_test_support::fixtures::{make_changeset, make_node};
     use pretty_assertions::assert_eq;
 
@@ -608,12 +608,12 @@ mod tests {
         ArtifactRef::new("github.com/me/foo", "main").unwrap()
     }
 
-    /// An in-memory libsql store with `count` committed snapshot bands seeded as
+    /// An in-memory SQLite store with `count` committed snapshot bands seeded as
     /// open node windows (so `graph_head.max_snapshot` = the top committed
     /// band), plus one `snapshot_versions` mapping per band: band `n` carries
     /// release `v{n}.0.0` and git hash `h{n}`.
-    async fn seeded(count: i64) -> LibsqlStorage {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn seeded(count: i64) -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let art = artifact();
         for n in 1..=count {
@@ -645,7 +645,7 @@ mod tests {
         pin: VersionPin,
         range: Option<VersionRange>,
         binding: Option<&AuthorityBinding>,
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
     ) -> Result<BoundedRead, McpError> {
         resolve_bounded_read(
             Some("github.com/me/foo".into()),
@@ -669,7 +669,7 @@ mod tests {
 
     #[tokio::test]
     async fn ac1_partial_call_authority_is_authority_missing_before_storage() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         // branch + version_pin absent → partial tuple, fails loud pre-storage
         // (no schema even ensured).
         let err = resolve_bounded_read(
@@ -687,7 +687,7 @@ mod tests {
 
     #[tokio::test]
     async fn ac1_absent_call_authority_is_authority_missing() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         let err = resolve_bounded_read(None, None, None, None, None, &storage)
             .await
             .unwrap_err();
@@ -1319,7 +1319,7 @@ mod working_band_isolation {
 
     use hylla_model::{Scope, SnapshotPredicate};
     use hylla_storage::{Storage, WorkingOpen, WorkingSetOp};
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use hylla_test_support::fixtures::{make_changeset, make_located_node};
 
     use super::*;
@@ -1341,10 +1341,10 @@ mod working_band_isolation {
     /// minted through the production `advance_working_set` leg — a raw
     /// sub-`SCALE` mint would exercise the LEGACY band-0 class instead, which is
     /// exactly the class the gate must keep readable.
-    async fn overlay_corpus() -> (LibsqlStorage, hylla_model::Node, hylla_model::Node) {
+    async fn overlay_corpus() -> (SqliteStorage, hylla_model::Node, hylla_model::Node) {
         let a = art();
         let scope = Scope::Artifact(a.clone());
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
 
         let committed = make_located_node(

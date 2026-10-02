@@ -7,85 +7,45 @@
 //! replay before that comparison by contract.
 
 use hylla_model::{ArtifactRef, ChangeSetError, NodeError, Snapshot};
-use libsql::Transaction;
+use rusqlite::Connection;
 
-use crate::{LibsqlError, LibsqlStorage};
+use crate::{SqliteError, SqliteStorage};
 
-impl LibsqlStorage {
+impl SqliteStorage {
     /// Reads the committed mutation epoch for `artifact`; absence is epoch 0.
-    ///
-    /// The clone-shared connection gate is acquired even though this is a read:
-    /// otherwise a clone could observe another task's uncommitted epoch inside
-    /// its open transaction.
     pub async fn artifact_mutation_epoch(
         &self,
         artifact: &ArtifactRef,
-    ) -> Result<u64, LibsqlError> {
+    ) -> Result<u64, SqliteError> {
         validate_artifact(artifact)?;
-        let _write_guard = self.lock_write().await;
-        let mut rows = self
-            .conn
-            .query(
-                "SELECT epoch FROM artifact_mutation_epochs
-                 WHERE artifact_id = ?1 AND branch = ?2",
-                (artifact.artifact_id.as_str(), artifact.branch.as_str()),
-            )
-            .await?;
-        let epoch = match rows.next().await? {
-            Some(row) => decode_epoch(row.get(0)?, artifact)?,
-            None => 0,
-        };
-        if rows.next().await?.is_some() {
-            return Err(LibsqlError::CorruptRow(format!(
-                "multiple artifact mutation epochs for {artifact}"
-            )));
-        }
-        Ok(epoch)
+        let artifact = artifact.clone();
+        self.conn
+            .with_conn(move |conn| mutation_epoch_in_transaction(conn, &artifact))
+            .await
     }
 }
 
 /// Rejects an ordinary mutation while an `Applied` ingest checkpoint owns the
 /// artifact. This must be the first operation after `BEGIN IMMEDIATE`.
-pub(crate) async fn reject_applied_checkpoint(
-    tx: &Transaction,
+pub(crate) fn reject_applied_checkpoint(
+    tx: &Connection,
     artifact: &ArtifactRef,
     operation: &'static str,
-) -> Result<(), LibsqlError> {
+) -> Result<(), SqliteError> {
     // A legacy permissive mapping write can leave a noncommitted snapshot in
     // durable state. Reject it before the aggregate below can misclassify the
     // row as ordinary unpublished-head drift. Nonnegative raw band-0 values
     // remain compatible mappings by contract.
-    let mut invalid_mapping_rows = tx
-        .query(
-            "SELECT snapshot FROM snapshot_versions
-             WHERE artifact_id = ?1 AND branch = ?2
-               AND (snapshot < 0 OR (snapshot >= ?3 AND snapshot % ?3 != 0))
-             LIMIT 1",
-            (
-                artifact.artifact_id.as_str(),
-                artifact.branch.as_str(),
-                Snapshot::SCALE,
-            ),
-        )
-        .await?;
-    if let Some(row) = invalid_mapping_rows.next().await? {
-        let snapshot: i64 = row.get(0)?;
-        return Err(LibsqlError::SnapshotVersionNotCommitted {
-            artifact: artifact.clone(),
-            snapshot,
-        });
-    }
+    reject_noncommitted_mapping(tx, artifact)?;
 
-    let mut rows = tx
-        .query(
-            "SELECT candidate_snapshot FROM ingest_checkpoints
+    let mut stmt = tx.prepare(
+        "SELECT candidate_snapshot FROM ingest_checkpoints
              WHERE artifact_id = ?1 AND branch = ?2 AND state = 'applied'",
-            (artifact.artifact_id.as_str(), artifact.branch.as_str()),
-        )
-        .await?;
-    if let Some(row) = rows.next().await? {
+    )?;
+    let mut rows = stmt.query((artifact.artifact_id.as_str(), artifact.branch.as_str()))?;
+    if let Some(row) = rows.next()? {
         let active_candidate: i64 = row.get(0)?;
-        return Err(LibsqlError::ArtifactMutationBlockedByIngest {
+        return Err(SqliteError::ArtifactMutationBlockedByIngest {
             artifact: artifact.clone(),
             active_candidate,
             operation: operation.to_owned(),
@@ -94,24 +54,46 @@ pub(crate) async fn reject_applied_checkpoint(
     Ok(())
 }
 
-/// Reads an artifact epoch inside a caller-owned transaction; absence is 0.
-pub(crate) async fn mutation_epoch_in_transaction(
-    tx: &Transaction,
+/// Refuses an artifact whose snapshot mapping holds a snapshot no commit made.
+fn reject_noncommitted_mapping(tx: &Connection, artifact: &ArtifactRef) -> Result<(), SqliteError> {
+    let mut stmt = tx.prepare(
+        "SELECT snapshot FROM snapshot_versions
+             WHERE artifact_id = ?1 AND branch = ?2
+               AND (snapshot < 0 OR (snapshot >= ?3 AND snapshot % ?3 != 0))
+             LIMIT 1",
+    )?;
+    let mut rows = stmt.query((
+        artifact.artifact_id.as_str(),
+        artifact.branch.as_str(),
+        Snapshot::SCALE,
+    ))?;
+    if let Some(row) = rows.next()? {
+        let snapshot: i64 = row.get(0)?;
+        return Err(SqliteError::SnapshotVersionNotCommitted {
+            artifact: artifact.clone(),
+            snapshot,
+        });
+    }
+    Ok(())
+}
+
+/// Reads an artifact epoch on the caller's connection, inside its transaction
+/// when it has one; absence is 0.
+pub(crate) fn mutation_epoch_in_transaction(
+    tx: &Connection,
     artifact: &ArtifactRef,
-) -> Result<u64, LibsqlError> {
-    let mut rows = tx
-        .query(
-            "SELECT epoch FROM artifact_mutation_epochs
+) -> Result<u64, SqliteError> {
+    let mut stmt = tx.prepare(
+        "SELECT epoch FROM artifact_mutation_epochs
              WHERE artifact_id = ?1 AND branch = ?2",
-            (artifact.artifact_id.as_str(), artifact.branch.as_str()),
-        )
-        .await?;
-    let epoch = match rows.next().await? {
+    )?;
+    let mut rows = stmt.query((artifact.artifact_id.as_str(), artifact.branch.as_str()))?;
+    let epoch = match rows.next()? {
         Some(row) => decode_epoch(row.get(0)?, artifact)?,
         None => 0,
     };
-    if rows.next().await?.is_some() {
-        return Err(LibsqlError::CorruptRow(format!(
+    if rows.next()?.is_some() {
+        return Err(SqliteError::CorruptRow(format!(
             "multiple artifact mutation epochs for {artifact}"
         )));
     }
@@ -119,14 +101,14 @@ pub(crate) async fn mutation_epoch_in_transaction(
 }
 
 /// Requires the candidate's planning epoch to equal durable state exactly.
-pub(crate) async fn require_mutation_epoch(
-    tx: &Transaction,
+pub(crate) fn require_mutation_epoch(
+    tx: &Connection,
     artifact: &ArtifactRef,
     expected: u64,
-) -> Result<(), LibsqlError> {
-    let actual = mutation_epoch_in_transaction(tx, artifact).await?;
+) -> Result<(), SqliteError> {
+    let actual = mutation_epoch_in_transaction(tx, artifact)?;
     if actual != expected {
-        return Err(LibsqlError::IngestMutationEpochDrift {
+        return Err(SqliteError::IngestMutationEpochDrift {
             artifact: artifact.clone(),
             expected,
             actual,
@@ -137,35 +119,35 @@ pub(crate) async fn require_mutation_epoch(
 
 /// Advances the durable epoch exactly once inside the caller's transaction.
 ///
-/// libSQL INTEGER is a signed 64-bit domain. The nonnegative schema constraint
+/// SQLite INTEGER is a signed 64-bit domain. The nonnegative schema constraint
 /// therefore makes `i64::MAX` the durable counter ceiling; reaching it fails
 /// before arithmetic or a statement, with no mutation.
-pub(crate) async fn bump_mutation_epoch(
-    tx: &Transaction,
+pub(crate) fn bump_mutation_epoch(
+    tx: &Connection,
     artifact: &ArtifactRef,
-) -> Result<u64, LibsqlError> {
-    let current = mutation_epoch_in_transaction(tx, artifact).await?;
+) -> Result<u64, SqliteError> {
+    let current = mutation_epoch_in_transaction(tx, artifact)?;
     let next = current
         .checked_add(1)
         .filter(|next| *next <= i64::MAX as u64)
-        .ok_or_else(|| LibsqlError::ArtifactMutationEpochOverflow {
+        .ok_or_else(|| SqliteError::ArtifactMutationEpochOverflow {
             artifact: artifact.clone(),
             current,
         })?;
-    let affected = tx
-        .execute(
-            "INSERT INTO artifact_mutation_epochs (artifact_id, branch, epoch)
+    let affected = crate::conn::returned_rows(
+        tx,
+        "INSERT INTO artifact_mutation_epochs (artifact_id, branch, epoch)
              VALUES (?1, ?2, ?3)
-             ON CONFLICT(artifact_id, branch) DO UPDATE SET epoch = excluded.epoch",
-            (
-                artifact.artifact_id.as_str(),
-                artifact.branch.as_str(),
-                next as i64,
-            ),
-        )
-        .await?;
+             ON CONFLICT(artifact_id, branch) DO UPDATE SET epoch = excluded.epoch
+             RETURNING epoch",
+        (
+            artifact.artifact_id.as_str(),
+            artifact.branch.as_str(),
+            next as i64,
+        ),
+    )?;
     if affected != 1 {
-        return Err(LibsqlError::CorruptRow(format!(
+        return Err(SqliteError::CorruptRow(format!(
             "artifact mutation epoch bump for {artifact} affected {affected} rows"
         )));
     }
@@ -174,39 +156,19 @@ pub(crate) async fn bump_mutation_epoch(
 
 /// Rejects committed graph/vector/mapping state above the published artifact
 /// head, or any committed state when the head is absent.
-pub(crate) async fn reject_unpublished_committed_state(
-    tx: &Transaction,
+pub(crate) fn reject_unpublished_committed_state(
+    tx: &Connection,
     artifact: &ArtifactRef,
     expected_head: Option<i64>,
-) -> Result<(), LibsqlError> {
+) -> Result<(), SqliteError> {
     // A legacy permissive mapping write can leave a noncommitted snapshot in
     // durable state. Reject it before the aggregate below can misclassify the
     // row as ordinary unpublished-head drift. Nonnegative raw band-0 values
     // remain compatible mappings by contract.
-    let mut invalid_mapping_rows = tx
-        .query(
-            "SELECT snapshot FROM snapshot_versions
-             WHERE artifact_id = ?1 AND branch = ?2
-               AND (snapshot < 0 OR (snapshot >= ?3 AND snapshot % ?3 != 0))
-             LIMIT 1",
-            (
-                artifact.artifact_id.as_str(),
-                artifact.branch.as_str(),
-                Snapshot::SCALE,
-            ),
-        )
-        .await?;
-    if let Some(row) = invalid_mapping_rows.next().await? {
-        let snapshot: i64 = row.get(0)?;
-        return Err(LibsqlError::SnapshotVersionNotCommitted {
-            artifact: artifact.clone(),
-            snapshot,
-        });
-    }
+    reject_noncommitted_mapping(tx, artifact)?;
 
-    let mut rows = tx
-        .query(
-            "SELECT MAX(snapshot) FROM (
+    let mut stmt = tx.prepare(
+        "SELECT MAX(snapshot) FROM (
                  SELECT MAX(version_start) AS snapshot FROM nodes
                   WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
                     AND (version_start < ?3 OR version_start % ?3 = 0)
@@ -229,27 +191,24 @@ pub(crate) async fn reject_unpublished_committed_state(
                   WHERE artifact_id = ?1 AND branch = ?2
                     AND (snapshot < ?3 OR snapshot % ?3 = 0)
              )",
-            (
-                artifact.artifact_id.as_str(),
-                artifact.branch.as_str(),
-                Snapshot::SCALE,
-            ),
-        )
-        .await?;
+    )?;
+    let mut rows = stmt.query((
+        artifact.artifact_id.as_str(),
+        artifact.branch.as_str(),
+        Snapshot::SCALE,
+    ))?;
     let mut actual_max: Option<i64> = rows
-        .next()
-        .await?
+        .next()?
         .ok_or_else(|| {
-            LibsqlError::CorruptRow(format!(
+            SqliteError::CorruptRow(format!(
                 "unpublished-state aggregate yielded no row for {artifact}"
             ))
         })?
         .get(0)?;
 
-    if vector_table_present(tx).await? {
-        let mut vector_rows = tx
-            .query(
-                "SELECT MAX(snapshot) FROM (
+    if vector_table_present(tx)? {
+        let mut vector_stmt = tx.prepare(
+            "SELECT MAX(snapshot) FROM (
                      SELECT MAX(version_start) AS snapshot FROM node_embeddings
                       WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
                         AND (version_start < ?3 OR version_start % ?3 = 0)
@@ -259,18 +218,16 @@ pub(crate) async fn reject_unpublished_committed_state(
                         AND version_end IS NOT NULL
                         AND (version_end < ?3 OR version_end % ?3 = 0)
                  )",
-                (
-                    artifact.artifact_id.as_str(),
-                    artifact.branch.as_str(),
-                    Snapshot::SCALE,
-                ),
-            )
-            .await?;
+        )?;
+        let mut vector_rows = vector_stmt.query((
+            artifact.artifact_id.as_str(),
+            artifact.branch.as_str(),
+            Snapshot::SCALE,
+        ))?;
         let vector_max: Option<i64> = vector_rows
-            .next()
-            .await?
+            .next()?
             .ok_or_else(|| {
-                LibsqlError::CorruptRow(format!(
+                SqliteError::CorruptRow(format!(
                     "vector unpublished-state aggregate yielded no row for {artifact}"
                 ))
             })?
@@ -284,7 +241,7 @@ pub(crate) async fn reject_unpublished_committed_state(
     if let Some(actual_max) = actual_max
         && expected_head.is_none_or(|head| actual_max > head)
     {
-        return Err(LibsqlError::IngestUnpublishedStateDrift {
+        return Err(SqliteError::IngestUnpublishedStateDrift {
             artifact: artifact.clone(),
             expected_head,
             actual_max,
@@ -293,28 +250,26 @@ pub(crate) async fn reject_unpublished_committed_state(
     Ok(())
 }
 
-async fn vector_table_present(tx: &Transaction) -> Result<bool, LibsqlError> {
-    let mut rows = tx
-        .query(
-            "SELECT 1 FROM sqlite_master
+fn vector_table_present(tx: &Connection) -> Result<bool, SqliteError> {
+    let mut stmt = tx.prepare(
+        "SELECT 1 FROM sqlite_master
              WHERE type = 'table' AND name = 'node_embeddings' LIMIT 1",
-            (),
-        )
-        .await?;
-    Ok(rows.next().await?.is_some())
+    )?;
+    let mut rows = stmt.query(())?;
+    Ok(rows.next()?.is_some())
 }
 
-fn decode_epoch(raw: i64, artifact: &ArtifactRef) -> Result<u64, LibsqlError> {
+fn decode_epoch(raw: i64, artifact: &ArtifactRef) -> Result<u64, SqliteError> {
     u64::try_from(raw).map_err(|_| {
-        LibsqlError::CorruptRow(format!(
+        SqliteError::CorruptRow(format!(
             "negative artifact mutation epoch {raw} for {artifact}"
         ))
     })
 }
 
-fn validate_artifact(artifact: &ArtifactRef) -> Result<(), LibsqlError> {
+fn validate_artifact(artifact: &ArtifactRef) -> Result<(), SqliteError> {
     artifact.validate().map_err(|error| {
-        LibsqlError::Validation(ChangeSetError::Node(NodeError::InvalidScope(error)))
+        SqliteError::Validation(ChangeSetError::Node(NodeError::InvalidScope(error)))
     })
 }
 
@@ -369,16 +324,16 @@ mod tests {
         }
     }
 
-    async fn independent_handles() -> (tempfile::TempDir, LibsqlStorage, LibsqlStorage) {
+    async fn independent_handles() -> (tempfile::TempDir, SqliteStorage, SqliteStorage) {
         let dir = tempdir().expect("tempdir");
         let path = dir.path().join("artifact-mutation.db");
-        let first = LibsqlStorage::open_local(&path).await.expect("first");
-        let second = LibsqlStorage::open_local(&path).await.expect("second");
+        let first = SqliteStorage::open_local(&path).await.expect("first");
+        let second = SqliteStorage::open_local(&path).await.expect("second");
         first.ensure_schema().await.expect("schema");
         (dir, first, second)
     }
 
-    async fn scoped_node_count(storage: &LibsqlStorage, artifact: &ArtifactRef) -> i64 {
+    async fn scoped_node_count(storage: &SqliteStorage, artifact: &ArtifactRef) -> i64 {
         let mut rows = storage
             .conn
             .query(
@@ -440,7 +395,7 @@ mod tests {
         ));
         assert!(matches!(
             second.get_artifact(&protected).await,
-            Err(LibsqlError::ArtifactNotFound(_))
+            Err(SqliteError::ArtifactNotFound(_))
         ));
         assert_eq!(second.artifact_mutation_epoch(&protected).await.unwrap(), 1);
         assert_eq!(
@@ -577,7 +532,7 @@ mod tests {
 
     #[tokio::test]
     async fn clean_reconcile_and_abandon_do_not_advance_the_epoch() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("store");
+        let storage = SqliteStorage::open_in_memory().await.expect("store");
         storage.ensure_schema().await.expect("schema");
         let target = artifact("clean-recovery");
 
@@ -692,7 +647,7 @@ mod tests {
 
     #[tokio::test]
     async fn exhausted_epoch_is_typed_and_rolls_back_the_ordinary_mutation() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let target = artifact("epoch-overflow");
         let c1 = Snapshot::committed(1).expect("c1");
@@ -735,7 +690,7 @@ mod tests {
         );
         assert!(matches!(
             storage.get_artifact(&target).await,
-            Err(LibsqlError::ArtifactNotFound(_))
+            Err(SqliteError::ArtifactNotFound(_))
         ));
         assert!(storage.ingest_checkpoint(&target).await.unwrap().is_none());
     }

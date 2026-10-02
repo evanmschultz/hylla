@@ -11,10 +11,10 @@
 //! `hylla_workflow::WorkflowDefinition::{persist,load}`; this layer only
 //! guarantees the bytes are well-formed JSON.
 
-use libsql::{Row, Value};
 use serde_json::Value as Json;
 use time::OffsetDateTime;
 
+use crate::db::{Row, Value};
 use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
@@ -137,7 +137,7 @@ impl SettingsDb {
             )
             .await
             .seal()?;
-        match rows.next().await.seal()? {
+        match rows.next() {
             Some(row) => Ok(Some(row_to_workflow(&row)?)),
             None => Ok(None),
         }

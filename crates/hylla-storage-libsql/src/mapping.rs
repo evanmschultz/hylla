@@ -12,7 +12,7 @@
 //! Exact replay is idempotent: re-recording the complete stored mapping returns
 //! success without advancing the artifact mutation epoch. Any field mismatch at
 //! an existing `(artifact_id, branch, snapshot)` key fails loud with typed
-//! [`LibsqlError::SnapshotVersionConflict`] and zero writes — a wrong
+//! [`SqliteError::SnapshotVersionConflict`] and zero writes — a wrong
 //! version/hash silently replacing the mapping would poison the time-travel
 //! deps-context query §3.1.2 names as its consumer.
 
@@ -20,20 +20,20 @@ use std::str::FromStr;
 
 use hylla_model::{ArtifactRef, ChangeSetError, NodeError, ReleaseStamp, Snapshot, VersionScheme};
 use hylla_storage::SnapshotVersion;
-use libsql::{Transaction, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior};
 
 use crate::{
-    LibsqlError, LibsqlStorage,
+    SqliteError, SqliteStorage,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
 };
 
-impl LibsqlStorage {
+impl SqliteStorage {
     /// Records the first-owner-wins snapshot↔version mapping row for `r`.
     ///
     /// The existing-key read and conditional insert run inside one
     /// `BEGIN IMMEDIATE` transaction. An exact, fully hydrated replay commits
     /// successfully without advancing the mutation epoch. A replay that differs
-    /// in any field returns [`LibsqlError::SnapshotVersionConflict`] with zero
+    /// in any field returns [`SqliteError::SnapshotVersionConflict`] with zero
     /// writes. Nullable `version`/`scheme`/`label`/`git_hash` bind as SQL `NULL`
     /// (never coerced to `0`/`""`).
     ///
@@ -43,40 +43,41 @@ impl LibsqlStorage {
     /// value) row cannot be written from this API at all.
     ///
     /// # Errors
-    /// [`LibsqlError::SnapshotVersionConflict`] if an existing row for
+    /// [`SqliteError::SnapshotVersionConflict`] if an existing row for
     /// `(artifact_id, branch, snapshot)` differs from the offered mapping;
-    /// [`LibsqlError::DuplicateGitHash`] if a row for `(artifact_id, branch)`
+    /// [`SqliteError::DuplicateGitHash`] if a row for `(artifact_id, branch)`
     /// already carries this non-NULL `git_hash` at a DIFFERENT snapshot
     /// (injective hash->ordinal, DL-82(3));
-    /// [`LibsqlError::Backend`] on a libsql driver failure.
+    /// [`SqliteError::Backend`] on a SQLite driver failure.
     pub async fn record_snapshot_version(
         &self,
         r: &ArtifactRef,
         mapping: &SnapshotVersion,
-    ) -> Result<(), LibsqlError> {
+    ) -> Result<(), SqliteError> {
         // F1 (close-the-class): a durable ArtifactRef-keyed write outside any
         // `ChangeSet::validate` path. An empty-field `r` (pub-field / serde bypass
         // of `ArtifactRef::new`) would mint a phantom mapping row on a `("",
         // branch)` key. Validate the key FIRST through the SAME typed validation
         // path the ChangeSet boundary uses, ZERO writes — never string-matched.
         r.validate().map_err(|e| {
-            LibsqlError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
+            SqliteError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
         })?;
-        let _write_guard = self.lock_write().await;
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        reject_applied_checkpoint(&tx, r, "record_snapshot_version").await?;
-        let inserted =
-            record_snapshot_version_in_transaction(&tx, r, mapping.snapshot, mapping).await?;
-        if !inserted {
-            tx.commit().await?;
-            return Ok(());
-        }
-        bump_mutation_epoch(&tx, r).await?;
-        tx.commit().await?;
-        Ok(())
+        let (r, mapping) = (r.clone(), mapping.clone());
+        self.conn
+            .with_conn(move |conn| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                reject_applied_checkpoint(&tx, &r, "record_snapshot_version")?;
+                let inserted =
+                    record_snapshot_version_in_transaction(&tx, &r, mapping.snapshot, &mapping)?;
+                if !inserted {
+                    tx.commit()?;
+                    return Ok(());
+                }
+                bump_mutation_epoch(&tx, &r)?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await
     }
 
     /// Reads every [`SnapshotVersion`] mapping row for `r`, ascending by
@@ -86,32 +87,33 @@ impl LibsqlStorage {
     /// a [`ReleaseStamp`].
     ///
     /// # Errors
-    /// - [`LibsqlError::SnapshotVersionSchemeMissing`] (F8) if a row has a
+    /// - [`SqliteError::SnapshotVersionSchemeMissing`] (F8) if a row has a
     ///   non-NULL `version` but a NULL `scheme` — a STALE pre-discriminator row
     ///   whose encoding is unknowable; fails LOUD naming re-ingest, NEVER a
     ///   silent scheme default.
-    /// - [`LibsqlError::CorruptRow`] if `scheme` holds an unknown token, or if
+    /// - [`SqliteError::CorruptRow`] if `scheme` holds an unknown token, or if
     ///   `version` is NULL while `scheme` is non-NULL (a pairing this API cannot
     ///   write — a hand-corrupted row).
-    /// - [`LibsqlError::Backend`] on a libsql driver failure.
+    /// - [`SqliteError::Backend`] on a SQLite driver failure.
     pub async fn snapshot_versions(
         &self,
         r: &ArtifactRef,
-    ) -> Result<Vec<SnapshotVersion>, LibsqlError> {
-        let _read_guard = self.lock_read().await;
-        let mut rows = self
-            .conn
-            .query(
-                "SELECT snapshot, version, scheme, label, git_hash FROM snapshot_versions
+    ) -> Result<Vec<SnapshotVersion>, SqliteError> {
+        let r = r.clone();
+        self.conn
+            .with_conn(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT snapshot, version, scheme, label, git_hash FROM snapshot_versions
                  WHERE artifact_id = ?1 AND branch = ?2 ORDER BY snapshot ASC",
-                (r.artifact_id.as_str(), r.branch.as_str()),
-            )
-            .await?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next().await? {
-            out.push(hydrate_snapshot_version(&row, r)?);
-        }
-        Ok(out)
+                )?;
+                let mut rows = stmt.query((r.artifact_id.as_str(), r.branch.as_str()))?;
+                let mut out = Vec::new();
+                while let Some(row) = rows.next()? {
+                    out.push(hydrate_snapshot_version(row, &r)?);
+                }
+                Ok(out)
+            })
+            .await
     }
 }
 
@@ -122,15 +124,14 @@ impl LibsqlStorage {
 /// finalization can publish mapping, receipt, epoch, and HEAD atomically.
 /// `Ok(true)` means this transaction inserted the row; `Ok(false)` means an
 /// exact fully hydrated row already existed.
-pub(crate) async fn record_snapshot_version_in_transaction(
-    tx: &Transaction,
+pub(crate) fn record_snapshot_version_in_transaction(
+    tx: &Connection,
     artifact: &ArtifactRef,
     candidate: Snapshot,
     mapping: &SnapshotVersion,
-) -> Result<bool, LibsqlError> {
+) -> Result<bool, SqliteError> {
     validate_mapping_identity(artifact, candidate, mapping)?;
-    if let Some(existing) =
-        snapshot_version_in_transaction(tx, artifact, mapping.snapshot.value()).await?
+    if let Some(existing) = snapshot_version_in_transaction(tx, artifact, mapping.snapshot.value())?
     {
         if existing == *mapping {
             return Ok(false);
@@ -142,9 +143,9 @@ pub(crate) async fn record_snapshot_version_in_transaction(
     // UNIQUE index remains the structural race backstop.
     if let Some(hash) = mapping.git_hash.as_deref()
         && let Some(existing_snapshot) =
-            duplicate_git_hash_snapshot(tx, artifact, hash, mapping.snapshot).await?
+            duplicate_git_hash_snapshot(tx, artifact, hash, mapping.snapshot)?
     {
-        return Err(LibsqlError::DuplicateGitHash {
+        return Err(SqliteError::DuplicateGitHash {
             artifact: artifact.clone(),
             git_hash: hash.to_owned(),
             existing_snapshot,
@@ -155,24 +156,23 @@ pub(crate) async fn record_snapshot_version_in_transaction(
     // unrepresentable through this write boundary.
     let version = mapping.version.as_ref().map(|stamp| stamp.value);
     let scheme = mapping.version.as_ref().map(|stamp| stamp.scheme.as_str());
-    let affected = match tx
-        .execute(
-            "INSERT INTO snapshot_versions
+    let affected = match crate::conn::returned_rows(
+        tx,
+        "INSERT INTO snapshot_versions
                 (artifact_id, branch, snapshot, version, scheme, label, git_hash)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(artifact_id, branch, snapshot) DO NOTHING",
-            (
-                artifact.artifact_id.as_str(),
-                artifact.branch.as_str(),
-                mapping.snapshot.value(),
-                version,
-                scheme,
-                mapping.label.as_deref(),
-                mapping.git_hash.as_deref(),
-            ),
-        )
-        .await
-    {
+             ON CONFLICT(artifact_id, branch, snapshot) DO NOTHING
+             RETURNING snapshot",
+        (
+            artifact.artifact_id.as_str(),
+            artifact.branch.as_str(),
+            mapping.snapshot.value(),
+            version,
+            scheme,
+            mapping.label.as_deref(),
+            mapping.git_hash.as_deref(),
+        ),
+    ) {
         Ok(affected) => affected,
         Err(error) => {
             // A hard error is not the snapshot PK because that conflict is
@@ -180,15 +180,15 @@ pub(crate) async fn record_snapshot_version_in_transaction(
             // string-matching driver text; propagate any other backend error.
             if let Some(hash) = mapping.git_hash.as_deref()
                 && let Some(existing_snapshot) =
-                    duplicate_git_hash_snapshot(tx, artifact, hash, mapping.snapshot).await?
+                    duplicate_git_hash_snapshot(tx, artifact, hash, mapping.snapshot)?
             {
-                return Err(LibsqlError::DuplicateGitHash {
+                return Err(SqliteError::DuplicateGitHash {
                     artifact: artifact.clone(),
                     git_hash: hash.to_owned(),
                     existing_snapshot,
                 });
             }
-            return Err(error.into());
+            return Err(error);
         }
     };
     if affected != 1 {
@@ -198,68 +198,64 @@ pub(crate) async fn record_snapshot_version_in_transaction(
 }
 
 /// Requires a finalized publication mapping to remain exactly durable.
-pub(crate) async fn require_snapshot_version_in_transaction(
-    tx: &Transaction,
+pub(crate) fn require_snapshot_version_in_transaction(
+    tx: &Connection,
     artifact: &ArtifactRef,
     candidate: Snapshot,
     mapping: &SnapshotVersion,
-) -> Result<(), LibsqlError> {
+) -> Result<(), SqliteError> {
     validate_mapping_identity(artifact, candidate, mapping)?;
-    match snapshot_version_in_transaction(tx, artifact, candidate.value()).await? {
+    match snapshot_version_in_transaction(tx, artifact, candidate.value())? {
         Some(existing) if existing == *mapping => Ok(()),
         Some(_) | None => Err(mapping_conflict(artifact, candidate)),
     }
 }
 
-async fn snapshot_version_in_transaction(
-    tx: &Transaction,
+fn snapshot_version_in_transaction(
+    tx: &Connection,
     artifact: &ArtifactRef,
     snapshot: i64,
-) -> Result<Option<SnapshotVersion>, LibsqlError> {
-    let mut rows = tx
-        .query(
-            "SELECT snapshot, version, scheme, label, git_hash
+) -> Result<Option<SnapshotVersion>, SqliteError> {
+    let mut stmt = tx.prepare(
+        "SELECT snapshot, version, scheme, label, git_hash
              FROM snapshot_versions
              WHERE artifact_id = ?1 AND branch = ?2 AND snapshot = ?3",
-            (
-                artifact.artifact_id.as_str(),
-                artifact.branch.as_str(),
-                snapshot,
-            ),
-        )
-        .await?;
-    let existing = match rows.next().await? {
-        Some(row) => Some(hydrate_snapshot_version(&row, artifact)?),
+    )?;
+    let mut rows = stmt.query((
+        artifact.artifact_id.as_str(),
+        artifact.branch.as_str(),
+        snapshot,
+    ))?;
+    let existing = match rows.next()? {
+        Some(row) => Some(hydrate_snapshot_version(row, artifact)?),
         None => None,
     };
-    if rows.next().await?.is_some() {
-        return Err(LibsqlError::CorruptRow(format!(
+    if rows.next()?.is_some() {
+        return Err(SqliteError::CorruptRow(format!(
             "multiple snapshot_versions rows for {artifact} at snapshot {snapshot}"
         )));
     }
     Ok(existing)
 }
 
-pub(crate) async fn duplicate_git_hash_snapshot(
-    tx: &Transaction,
+pub(crate) fn duplicate_git_hash_snapshot(
+    tx: &Connection,
     artifact: &ArtifactRef,
     hash: &str,
     snapshot: Snapshot,
-) -> Result<Option<i64>, LibsqlError> {
-    let mut rows = tx
-        .query(
-            "SELECT snapshot FROM snapshot_versions
+) -> Result<Option<i64>, SqliteError> {
+    let mut stmt = tx.prepare(
+        "SELECT snapshot FROM snapshot_versions
              WHERE artifact_id = ?1 AND branch = ?2 AND git_hash = ?3
                AND snapshot <> ?4 LIMIT 1",
-            (
-                artifact.artifact_id.as_str(),
-                artifact.branch.as_str(),
-                hash,
-                snapshot.value(),
-            ),
-        )
-        .await?;
-    Ok(match rows.next().await? {
+    )?;
+    let mut rows = stmt.query((
+        artifact.artifact_id.as_str(),
+        artifact.branch.as_str(),
+        hash,
+        snapshot.value(),
+    ))?;
+    Ok(match rows.next()? {
         Some(row) => Some(row.get(0)?),
         None => None,
     })
@@ -269,11 +265,11 @@ fn validate_mapping_identity(
     artifact: &ArtifactRef,
     candidate: Snapshot,
     mapping: &SnapshotVersion,
-) -> Result<(), LibsqlError> {
+) -> Result<(), SqliteError> {
     validate_mapping_snapshot(candidate.value(), artifact)?;
     validate_mapping_snapshot(mapping.snapshot.value(), artifact)?;
     if mapping.snapshot != candidate {
-        return Err(LibsqlError::CorruptRow(format!(
+        return Err(SqliteError::CorruptRow(format!(
             "snapshot-version mapping for {artifact} names snapshot {}, expected candidate {}",
             mapping.snapshot.value(),
             candidate.value()
@@ -282,17 +278,17 @@ fn validate_mapping_identity(
     Ok(())
 }
 
-fn mapping_conflict(artifact: &ArtifactRef, snapshot: Snapshot) -> LibsqlError {
-    LibsqlError::SnapshotVersionConflict {
+fn mapping_conflict(artifact: &ArtifactRef, snapshot: Snapshot) -> SqliteError {
+    SqliteError::SnapshotVersionConflict {
         artifact: artifact.clone(),
         snapshot: snapshot.value(),
     }
 }
 
 fn hydrate_snapshot_version(
-    row: &libsql::Row,
+    row: &rusqlite::Row<'_>,
     artifact: &ArtifactRef,
-) -> Result<SnapshotVersion, LibsqlError> {
+) -> Result<SnapshotVersion, SqliteError> {
     let snapshot: i64 = row.get(0)?;
     validate_mapping_snapshot(snapshot, artifact)?;
     let version: Option<i64> = row.get(1)?;
@@ -303,7 +299,7 @@ fn hydrate_snapshot_version(
         (None, None) => None,
         (Some(value), Some(scheme)) => {
             let scheme = VersionScheme::from_str(&scheme).map_err(|e| {
-                LibsqlError::CorruptRow(format!(
+                SqliteError::CorruptRow(format!(
                     "snapshot_versions row for {artifact} at snapshot {snapshot}: {e}"
                 ))
             })?;
@@ -311,14 +307,14 @@ fn hydrate_snapshot_version(
         }
         // F8: a version with no scheme is a stale pre-discriminator row.
         (Some(_), None) => {
-            return Err(LibsqlError::SnapshotVersionSchemeMissing {
+            return Err(SqliteError::SnapshotVersionSchemeMissing {
                 artifact: artifact.clone(),
                 snapshot,
             });
         }
         // A scheme with no version is a pairing this API never writes.
         (None, Some(scheme)) => {
-            return Err(LibsqlError::CorruptRow(format!(
+            return Err(SqliteError::CorruptRow(format!(
                 "snapshot_versions row for {artifact} at snapshot {snapshot} has scheme \
                  {scheme:?} but a NULL version"
             )));
@@ -334,9 +330,9 @@ fn hydrate_snapshot_version(
 
 /// Rejects values that cannot name committed snapshot↔release identity while
 /// retaining DL-71's nonnegative unscaled band-0 compatibility.
-fn validate_mapping_snapshot(snapshot: i64, artifact: &ArtifactRef) -> Result<(), LibsqlError> {
+fn validate_mapping_snapshot(snapshot: i64, artifact: &ArtifactRef) -> Result<(), SqliteError> {
     if snapshot < 0 || (snapshot >= Snapshot::SCALE && snapshot % Snapshot::SCALE != 0) {
-        return Err(LibsqlError::SnapshotVersionNotCommitted {
+        return Err(SqliteError::SnapshotVersionNotCommitted {
             artifact: artifact.clone(),
             snapshot,
         });
@@ -353,8 +349,8 @@ mod tests {
 
     use super::*;
 
-    async fn store() -> LibsqlStorage {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn store() -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
     }
@@ -363,7 +359,7 @@ mod tests {
         ArtifactRef::new("github.com/me/foo", "main").unwrap()
     }
 
-    async fn mapping_row_count(storage: &LibsqlStorage, artifact: &ArtifactRef) -> i64 {
+    async fn mapping_row_count(storage: &SqliteStorage, artifact: &ArtifactRef) -> i64 {
         let mut rows = storage
             .conn
             .query(
@@ -477,7 +473,7 @@ mod tests {
             .expect_err("negative mapping snapshot must be rejected");
         assert!(matches!(
             err,
-            LibsqlError::SnapshotVersionNotCommitted { artifact, snapshot }
+            SqliteError::SnapshotVersionNotCommitted { artifact, snapshot }
                 if artifact == r && snapshot == -1
         ));
         assert_eq!(mapping_row_count(&storage, &r).await, 0);
@@ -502,7 +498,7 @@ mod tests {
             .expect_err("working-band mapping snapshot must be rejected");
         assert!(matches!(
             err,
-            LibsqlError::SnapshotVersionNotCommitted { artifact, snapshot: value }
+            SqliteError::SnapshotVersionNotCommitted { artifact, snapshot: value }
                 if artifact == r && value == snapshot.value()
         ));
         assert_eq!(mapping_row_count(&storage, &r).await, 0);
@@ -564,7 +560,7 @@ mod tests {
                 .expect_err("stored noncommitted mapping snapshot must fail loud");
             assert!(matches!(
                 &err,
-                LibsqlError::SnapshotVersionNotCommitted { artifact, snapshot: value }
+                SqliteError::SnapshotVersionNotCommitted { artifact, snapshot: value }
                     if artifact == &r && *value == snapshot
             ));
             assert!(matches!(
@@ -615,7 +611,7 @@ mod tests {
                 .expect_err("any differing field at the occupied key must conflict");
             assert!(matches!(
                 err,
-                LibsqlError::SnapshotVersionConflict { artifact, snapshot }
+                SqliteError::SnapshotVersionConflict { artifact, snapshot }
                     if artifact == r && snapshot == original.snapshot.value()
             ));
         }
@@ -635,13 +631,9 @@ mod tests {
     async fn concurrent_identical_independent_handles_converge_once() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("mapping-identical-replay.db");
-        let first = LibsqlStorage::open_local(&path)
-            .await
-            .expect("open first handle");
+        let first = SqliteStorage::open_local_waiting(&path).await;
         first.ensure_schema().await.expect("ensure schema");
-        let second = LibsqlStorage::open_local(&path)
-            .await
-            .expect("open second handle");
+        let second = SqliteStorage::open_local_waiting(&path).await;
         let r = artifact();
         let offered = SnapshotVersion {
             snapshot: Snapshot::committed(2).expect("committed(2)"),
@@ -676,13 +668,9 @@ mod tests {
     async fn concurrent_conflicting_independent_handles_have_one_owner() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("mapping-conflicting-replay.db");
-        let first = LibsqlStorage::open_local(&path)
-            .await
-            .expect("open first handle");
+        let first = SqliteStorage::open_local_waiting(&path).await;
         first.ensure_schema().await.expect("ensure schema");
-        let second = LibsqlStorage::open_local(&path)
-            .await
-            .expect("open second handle");
+        let second = SqliteStorage::open_local_waiting(&path).await;
         let r = artifact();
         let first_offer = SnapshotVersion {
             snapshot: Snapshot::committed(2).expect("committed(2)"),
@@ -710,12 +698,12 @@ mod tests {
             }
         );
         let winner = match (first_result, second_result) {
-            (Ok(()), Err(LibsqlError::SnapshotVersionConflict { artifact, snapshot })) => {
+            (Ok(()), Err(SqliteError::SnapshotVersionConflict { artifact, snapshot })) => {
                 assert_eq!(artifact, r);
                 assert_eq!(snapshot, first_offer.snapshot.value());
                 first_offer
             }
-            (Err(LibsqlError::SnapshotVersionConflict { artifact, snapshot }), Ok(())) => {
+            (Err(SqliteError::SnapshotVersionConflict { artifact, snapshot }), Ok(())) => {
                 assert_eq!(artifact, r);
                 assert_eq!(snapshot, second_offer.snapshot.value());
                 second_offer
@@ -730,7 +718,7 @@ mod tests {
 
     /// F1 injectivity (sol BLOCKER): recording the SAME `git_hash` at a DIFFERENT
     /// snapshot through this PUBLIC ingest door is a typed
-    /// [`LibsqlError::DuplicateGitHash`] with ZERO second write — the hash->ordinal
+    /// [`SqliteError::DuplicateGitHash`] with ZERO second write — the hash->ordinal
     /// mapping stays injective at every write door, not just `promote_working`.
     /// Without the pre-read this door mapped one commit to two ordinals, which
     /// `resolve_git_hash` resolves by silent first-match (release) / panic (debug).
@@ -760,7 +748,7 @@ mod tests {
             .expect_err("same hash at a different snapshot must be a DuplicateGitHash");
         assert!(matches!(
             err,
-            LibsqlError::DuplicateGitHash { artifact, git_hash, existing_snapshot }
+            SqliteError::DuplicateGitHash { artifact, git_hash, existing_snapshot }
                 if artifact == r
                     && git_hash == "deadbeef"
                     && existing_snapshot == Snapshot::committed(2).unwrap().value()
@@ -798,7 +786,7 @@ mod tests {
     /// surfaces the corruption rather than silently accepting a non-injective map.
     #[tokio::test]
     async fn ensure_schema_fails_loud_over_preexisting_duplicate_git_hash() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .conn
             .execute_batch(
@@ -872,7 +860,7 @@ mod tests {
     /// NULL ⇒ `version: None`). Mirrors the ENRICHMENT_COLUMNS ALTER precedent.
     #[tokio::test]
     async fn ensure_schema_adds_scheme_column_to_preexisting_table_touching_zero_rows() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
 
         // A pre-scheme snapshot_versions table with one version-NULL row.
         storage
@@ -939,7 +927,7 @@ mod tests {
 
     /// F8 fail-loud (acceptance item 4): a STALE pre-discriminator row — version
     /// NON-NULL, scheme NULL — is UNINTERPRETABLE, so hydration returns the
-    /// typed [`LibsqlError::SnapshotVersionSchemeMissing`] naming re-ingest,
+    /// typed [`SqliteError::SnapshotVersionSchemeMissing`] naming re-ingest,
     /// NEVER a silent scheme default. Hand-seeded because the write API cannot
     /// produce this pairing.
     #[tokio::test]
@@ -977,7 +965,7 @@ mod tests {
             .expect_err("replay must fully hydrate and reject the stale stored row");
         assert!(matches!(
             replay_err,
-            LibsqlError::SnapshotVersionSchemeMissing { artifact, snapshot }
+            SqliteError::SnapshotVersionSchemeMissing { artifact, snapshot }
                 if artifact == r && snapshot == Snapshot::committed(2).unwrap().value()
         ));
         assert_eq!(
@@ -992,13 +980,13 @@ mod tests {
             .expect_err("a version-without-scheme row must fail loud");
         assert!(matches!(
             err,
-            LibsqlError::SnapshotVersionSchemeMissing { artifact, snapshot }
+            SqliteError::SnapshotVersionSchemeMissing { artifact, snapshot }
                 if artifact == r && snapshot == Snapshot::committed(2).unwrap().value()
         ));
     }
 
     /// A stored `scheme` token that names no known [`VersionScheme`] is a
-    /// [`LibsqlError::CorruptRow`], never a silent default — locks the FromStr
+    /// [`SqliteError::CorruptRow`], never a silent default — locks the FromStr
     /// fail-loud through the hydration path.
     #[tokio::test]
     async fn unknown_scheme_token_is_corrupt_row() {
@@ -1023,7 +1011,7 @@ mod tests {
             .snapshot_versions(&r)
             .await
             .expect_err("unknown scheme token must fail loud");
-        assert!(matches!(err, LibsqlError::CorruptRow(_)));
+        assert!(matches!(err, SqliteError::CorruptRow(_)));
     }
 
     /// Additive-schema proof (acceptance item 3): running `ensure_schema` over
@@ -1033,7 +1021,7 @@ mod tests {
     /// like the ENRICHMENT_COLUMNS upgrade precedent).
     #[tokio::test]
     async fn ensure_schema_adds_table_to_preexisting_db_without_touching_nodes() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
 
         // A pre-existing db: the base `nodes` table with a live row, and NO
         // `snapshot_versions` table.

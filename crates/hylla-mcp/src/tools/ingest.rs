@@ -1973,7 +1973,7 @@ mod tests {
 
     use hylla_model::NodeIdBuilder;
     use hylla_model::node::EmbeddingEligibility;
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -2285,8 +2285,8 @@ mod tests {
     /// a green result cannot come from a cap nothing reaches.
     async fn splitting_server(
         max_input_tokens: usize,
-    ) -> (HyllaServer, Arc<LibsqlStorage>, tempfile::TempDir) {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    ) -> (HyllaServer, Arc<SqliteStorage>, tempfile::TempDir) {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("configure the declared test vector width");
@@ -2329,7 +2329,7 @@ mod tests {
 
     /// Every open node id of `artifact`, read back through the store rather
     /// than taken from the ingest's own report.
-    async fn open_node_ids(storage: &LibsqlStorage, artifact: &ArtifactRef) -> Vec<String> {
+    async fn open_node_ids(storage: &SqliteStorage, artifact: &ArtifactRef) -> Vec<String> {
         use futures::StreamExt;
         storage
             .nodes(hylla_model::NodeQuery {
@@ -2777,8 +2777,8 @@ mod tests {
     /// rejects on the runtime/storage width match before any embed runs.
     /// Hands the concrete store back so a probe can read persisted vector rows
     /// rather than trust the ingest's own report.
-    async fn server_with_storage() -> (HyllaServer, Arc<LibsqlStorage>, tempfile::TempDir) {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn server_with_storage() -> (HyllaServer, Arc<SqliteStorage>, tempfile::TempDir) {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         // Width BEFORE schema: the vector DDL renders its column from the
         // configured width, so configuring after leaves an unbuilt index.
         storage
@@ -3068,7 +3068,7 @@ mod tests {
     /// was built with actually REACHES the pipeline, so an `hylla_ingest` of
     /// eligible content leaves persisted vector rows behind.
     ///
-    /// Proven by reading the rows back through libsql's own engine, never from
+    /// Proven by reading the rows back through SQLite's own engine, never from
     /// the ingest's success report — a report can be green over a wholly
     /// vector-less publish, which is precisely the falsifier. `k` exceeds the
     /// node count the ingest wrote, so a full result set cannot be a truncation
@@ -3854,7 +3854,7 @@ mod tests {
     /// (a privileged, `full`-tier-only tool) actually uses.
     #[tokio::test]
     async fn hylla_ingest_tool_rejects_a_denied_wire_name_before_running() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let mut binding = ScopeBinding::unrestricted();
         binding.tools_deny = std::collections::HashSet::from([String::from("hylla_ingest")]);
@@ -4281,7 +4281,7 @@ mod tests {
     }
 
     async fn published_nodes(
-        storage: &Arc<LibsqlStorage>,
+        storage: &Arc<SqliteStorage>,
         artifact: &ArtifactRef,
     ) -> Vec<hylla_model::Node> {
         futures::StreamExt::collect::<Vec<_>>(storage.nodes(NodeQuery {
@@ -4485,8 +4485,8 @@ mod tests {
     /// production write API and still hold the handle afterwards.
     async fn server_over_settings(
         settings: hylla_settings::SettingsDb,
-    ) -> (HyllaServer, Arc<LibsqlStorage>, tempfile::TempDir) {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    ) -> (HyllaServer, Arc<SqliteStorage>, tempfile::TempDir) {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("configure the declared test vector width");

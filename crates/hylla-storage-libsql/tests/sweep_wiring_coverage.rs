@@ -169,7 +169,7 @@
 //!
 //! THREE MORE ARE OWNER SPELLINGS THE PREDICATE CANNOT SEE. An owner is found
 //! by the literal `transaction_with_behavior` plus `.commit()` in one body, so
-//! all three are invisible: a writer opening its transaction with libsql's
+//! all three are invisible: a writer opening its transaction with the driver's
 //! other constructor, `Connection::transaction()`; a writer issuing `BEGIN` and
 //! `COMMIT` as raw SQL; and a SPLIT owner, one function taking the transaction
 //! by value and committing it while another opened it. Each has zero instances

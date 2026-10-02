@@ -15,8 +15,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hylla_model::{ContainerScope, LanguageContainer, ReExportRule, UnitClass, UnitRules};
-use libsql::{Row, Value};
 
+use crate::db::{Row, Value};
 use crate::lsp::LSP_SEED_SET;
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
@@ -297,7 +297,7 @@ impl SettingsDb {
     /// failures.
     pub async fn unit_rules(&self, language: &str) -> Result<UnitRules, SettingsError> {
         let language = language.to_ascii_lowercase();
-        let mut rows = self
+        let rows = self
             .conn()
             .query(
                 "SELECT kind, class FROM unit_kind_rules WHERE language = ?1 ORDER BY kind",
@@ -305,11 +305,9 @@ impl SettingsDb {
             )
             .await
             .seal()?;
-        let mut pairs = Vec::new();
-        while let Some(row) = rows.next().await.seal()? {
-            pairs.push(row_to_pair(&row)?);
-        }
-        drop(rows);
+        let pairs = rows
+            .map(|row| row_to_pair(&row))
+            .collect::<Result<_, _>>()?;
         self.assemble(language, pairs).await
     }
 
@@ -416,7 +414,7 @@ impl SettingsDb {
     /// [`SettingsError::CorruptRow`] for a stored class no rule admits; driver
     /// failures.
     pub async fn unit_rules_all(&self) -> Result<Vec<UnitRules>, SettingsError> {
-        let mut rows = self
+        let rows = self
             .conn()
             .query(
                 "SELECT language, kind, class FROM unit_kind_rules ORDER BY language, kind",
@@ -425,7 +423,7 @@ impl SettingsDb {
             .await
             .seal()?;
         let mut by_language: BTreeMap<String, Vec<(String, UnitClass)>> = BTreeMap::new();
-        while let Some(row) = rows.next().await.seal()? {
+        for row in rows {
             let language: String = row.get(0).seal()?;
             let kind: String = row.get(1).seal()?;
             let class: String = row.get(2).seal()?;
@@ -434,7 +432,6 @@ impl SettingsDb {
             })?;
             by_language.entry(language).or_default().push((kind, class));
         }
-        drop(rows);
         let mut out = Vec::with_capacity(by_language.len());
         for (language, pairs) in by_language {
             out.push(self.assemble(language, pairs).await?);
@@ -519,7 +516,7 @@ impl SettingsDb {
     pub async fn unit_language_containers(
         &self,
     ) -> Result<BTreeMap<String, LanguageContainer>, SettingsError> {
-        let mut rows = self
+        let rows = self
             .conn()
             .query(
                 "SELECT language, container_kind, container_scope FROM unit_language_rules
@@ -529,7 +526,7 @@ impl SettingsDb {
             .await
             .seal()?;
         let mut out = BTreeMap::new();
-        while let Some(row) = rows.next().await.seal()? {
+        for row in rows {
             let language: String = row.get(0).seal()?;
             let kind: Option<String> = row.get(1).seal()?;
             let scope: Option<String> = row.get(2).seal()?;
@@ -562,7 +559,7 @@ impl SettingsDb {
     pub async fn unit_language_requirements(
         &self,
     ) -> Result<BTreeMap<String, bool>, SettingsError> {
-        let mut rows = self
+        let rows = self
             .conn()
             .query(
                 "SELECT language, requires_server FROM unit_language_rules ORDER BY language",
@@ -571,7 +568,7 @@ impl SettingsDb {
             .await
             .seal()?;
         let mut out = BTreeMap::new();
-        while let Some(row) = rows.next().await.seal()? {
+        for row in rows {
             let language: String = row.get(0).seal()?;
             let flag: i64 = row.get(1).seal()?;
             let requires_server = match flag {
@@ -734,79 +731,77 @@ impl SettingsDb {
             .ok_or_else(|| SettingsError::NotShipped {
                 id: shipped_row_id(UNIT_RULES_SEED_SET, &key),
             })?;
-        let rules = &declared.rules;
         let now = util::now_rfc3339()?;
-        let tx = begin_migration_tx(self.conn()).await?;
-        tx.execute(
-            "DELETE FROM unit_kind_rules WHERE language = ?1",
-            [Value::Text(key.clone())],
-        )
-        .await
-        .seal()?;
-        for (kind, class) in rules.iter() {
-            tx.execute(
-                "INSERT INTO unit_kind_rules (language, kind, class, updated_at)
-                 VALUES (?1, ?2, ?3, ?4)",
-                vec![
-                    Value::Text(key.clone()),
-                    Value::Text(kind.to_string()),
-                    Value::Text(class.as_str().to_string()),
-                    Value::Text(now.clone()),
-                ],
-            )
+        self.conn()
+            .with_conn(move |conn| {
+                let rules = &declared.rules;
+                let tx = begin_migration_tx(conn)?;
+                tx.execute(
+                    "DELETE FROM unit_kind_rules WHERE language = ?1",
+                    [Value::Text(key.clone())],
+                )
+                .seal()?;
+                for (kind, class) in rules.iter() {
+                    tx.execute(
+                        "INSERT INTO unit_kind_rules (language, kind, class, updated_at)
+                         VALUES (?1, ?2, ?3, ?4)",
+                        [
+                            Value::Text(key.clone()),
+                            Value::Text(kind.to_string()),
+                            Value::Text(class.as_str().to_string()),
+                            Value::Text(now.clone()),
+                        ],
+                    )
+                    .seal()?;
+                }
+                tx.execute(
+                    "INSERT INTO unit_language_rules
+                        (language, requires_server, updated_at, container_kind, container_scope)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(language) DO UPDATE SET
+                        requires_server = excluded.requires_server,
+                        updated_at = excluded.updated_at,
+                        container_kind = excluded.container_kind,
+                        container_scope = excluded.container_scope",
+                    [
+                        Value::Text(key.clone()),
+                        Value::Integer(i64::from(declared.requires_server)),
+                        Value::Text(now.clone()),
+                        container_value(declared.container.as_ref().map(|c| c.kind.as_str())),
+                        container_value(declared.container.as_ref().map(|c| c.scope.as_str())),
+                    ],
+                )
+                .seal()?;
+                let mut settings = Vec::new();
+                let kinds: Vec<&str> = rules.call_hierarchy_kinds().collect();
+                if !kinds.is_empty() {
+                    settings.push((call_hierarchy_key(&key), serde_json::to_string(&kinds)?));
+                }
+                if let Some(rule) = rules.re_exports() {
+                    settings.push((re_exports_key(&key), serde_json::to_string(rule)?));
+                }
+                tx.execute(
+                    "DELETE FROM settings WHERE key IN (?1, ?2)",
+                    [
+                        Value::Text(call_hierarchy_key(&key)),
+                        Value::Text(re_exports_key(&key)),
+                    ],
+                )
+                .seal()?;
+                for (setting, value) in settings {
+                    tx.execute(
+                        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)",
+                        [
+                            Value::Text(setting),
+                            Value::Text(value),
+                            Value::Text(now.clone()),
+                        ],
+                    )
+                    .seal()?;
+                }
+                commit_migration_tx(tx)
+            })
             .await
-            .seal()?;
-        }
-        tx.execute(
-            "INSERT INTO unit_language_rules
-                (language, requires_server, updated_at, container_kind, container_scope)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(language) DO UPDATE SET
-                requires_server = excluded.requires_server,
-                updated_at = excluded.updated_at,
-                container_kind = excluded.container_kind,
-                container_scope = excluded.container_scope",
-            vec![
-                Value::Text(key.clone()),
-                Value::Integer(i64::from(declared.requires_server)),
-                Value::Text(now.clone()),
-                container_value(declared.container.as_ref().map(|c| c.kind.as_str())),
-                container_value(declared.container.as_ref().map(|c| c.scope.as_str())),
-            ],
-        )
-        .await
-        .seal()?;
-        let mut settings = Vec::new();
-        let kinds: Vec<&str> = rules.call_hierarchy_kinds().collect();
-        if !kinds.is_empty() {
-            settings.push((call_hierarchy_key(&key), serde_json::to_string(&kinds)?));
-        }
-        if let Some(rule) = rules.re_exports() {
-            settings.push((re_exports_key(&key), serde_json::to_string(rule)?));
-        }
-        tx.execute(
-            "DELETE FROM settings WHERE key IN (?1, ?2)",
-            [
-                Value::Text(call_hierarchy_key(&key)),
-                Value::Text(re_exports_key(&key)),
-            ],
-        )
-        .await
-        .seal()?;
-        for (setting, value) in settings {
-            tx.execute(
-                "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)",
-                [
-                    Value::Text(setting),
-                    Value::Text(value),
-                    Value::Text(now.clone()),
-                ],
-            )
-            .await
-            .seal()?;
-        }
-        commit_migration_tx(tx).await?;
-        Ok(())
     }
 }
 

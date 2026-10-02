@@ -22,7 +22,7 @@ async-trait = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-hylla-storage-libsql = { path = "../hylla-storage-libsql" }
+hylla-storage-sqlite = { path = "../hylla-storage-libsql" }
 hylla-test-support = { path = "../hylla-test-support" }
 # real-ingest fixtures for the containment-gate regression (real data, not hand-built edges)
 # the carry-forward acceptance drives the PRODUCTION code_only_pipeline, whose
@@ -33,7 +33,7 @@ hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
 hylla-settings = { path = "../hylla-settings" }
 # vector rows are read back off the file itself: a facet the adapter never
 # surfaces is exactly what the summary-embedding acceptance must see
-libsql = { workspace = true }
+rusqlite = { workspace = true }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
 camino = { workspace = true }

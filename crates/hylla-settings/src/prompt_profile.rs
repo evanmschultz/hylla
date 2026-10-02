@@ -20,14 +20,12 @@
 
 use std::collections::BTreeSet;
 
-use libsql::{Row, Transaction, TransactionBehavior, Value};
 use thiserror::Error;
 use time::OffsetDateTime;
 
+use crate::db::{Query, Row, Transaction, TransactionBehavior, Value};
 use crate::prompt_seed::{component_present, shipped_layer_on};
-use crate::retry::{
-    begin_with_lock_retry, count_returned_with_lock_retry, execute_with_lock_retry,
-};
+use crate::retry::{begin_with_lock_retry, commit_with_lock_retry, count_returned_with_lock_retry};
 use crate::util::{self, Listing, list_drained};
 use crate::{
     ComponentSeed, ProfileName, SealDriverError, SettingsDb, SettingsError, ShippedPromptLayer,
@@ -236,24 +234,23 @@ pub(crate) fn clash_message(
 ///
 /// Read in the caller's transaction, so a profile or body written by a rival
 /// between this read and the body write cannot slip past it.
-pub(crate) async fn body_clashes(
+pub(crate) fn body_clashes(
     tx: &Transaction,
     layer: &ShippedPromptLayer,
     group: &ProfileName,
     node_type: &str,
     action: &str,
 ) -> Result<Vec<ProfileClash>, SettingsError> {
-    let mut rows = tx
+    let rows = tx
         .query(
             "SELECT name, components FROM prompt_profiles
              WHERE EXISTS (SELECT 1 FROM json_each(prompt_profiles.components) WHERE value = ?1)
              ORDER BY name",
             [Value::Text(group.as_str().to_owned())],
         )
-        .await
         .seal()?;
     let mut profiles = Vec::new();
-    while let Some(row) = rows.next().await.seal()? {
+    for row in rows {
         let name: String = row.get(0).seal()?;
         let components: String = row.get(1).seal()?;
         let corrupt =
@@ -267,13 +264,10 @@ pub(crate) async fn body_clashes(
         let profile = ProfileName::parse(&name).map_err(|_| corrupt("unusable name"))?;
         profiles.push((profile, listed));
     }
-    // Dropped before the next statement: an open cursor locks the caller's
-    // write.
-    drop(rows);
 
     let mut clashes = Vec::new();
     for (profile, listed) in profiles {
-        let mut held = tx
+        let held = tx
             .query(
                 "SELECT prompt_group FROM prompt_templates
                  WHERE node_type = ?1 AND action = ?2 AND prompt_group != ?3
@@ -285,14 +279,12 @@ pub(crate) async fn body_clashes(
                     Value::Text(components_json(&listed)?),
                 ],
             )
-            .await
             .seal()?;
         let mut holders = std::collections::BTreeSet::new();
-        while let Some(row) = held.next().await.seal()? {
+        for row in held {
             let holder: String = row.get(0).seal()?;
             holders.insert(holder);
         }
-        drop(held);
         for (holder, body) in &layer.bodies {
             if holder != group
                 && body.node_type == node_type
@@ -322,7 +314,7 @@ const PROFILE_COLUMNS: &str = "uuid, name, description, components, created_at, 
 /// Refuses an empty list, a repeated name, any name that is not a component
 /// (stored, or shipped and standing in `layer`), then any kind-and-action two
 /// of the listed components both serve.
-async fn check_components(
+fn check_components(
     tx: &Transaction,
     layer: &ShippedPromptLayer,
     name: &ProfileName,
@@ -342,7 +334,7 @@ async fn check_components(
     }
     let mut missing = Vec::new();
     for component in components {
-        if !component_present(tx, layer, component).await? {
+        if !component_present(tx, layer, component)? {
             missing.push(component.clone());
         }
     }
@@ -352,7 +344,7 @@ async fn check_components(
             missing,
         });
     }
-    let overlaps = body_overlaps(tx, layer, components).await?;
+    let overlaps = body_overlaps(tx, layer, components)?;
     if overlaps.is_empty() {
         Ok(())
     } else {
@@ -368,24 +360,23 @@ async fn check_components(
 ///
 /// Read in the caller's transaction, so a body written by a rival between
 /// this read and the profile write cannot slip past it.
-pub(crate) async fn body_overlaps(
+pub(crate) fn body_overlaps(
     tx: &Transaction,
     layer: &ShippedPromptLayer,
     components: &[ProfileName],
 ) -> Result<Vec<BodyOverlap>, SettingsError> {
-    let mut rows = tx
+    let rows = tx
         .query(
             "SELECT node_type, action, prompt_group FROM prompt_templates
              WHERE prompt_group IN (SELECT value FROM json_each(?1))",
             [Value::Text(components_json(components)?)],
         )
-        .await
         .seal()?;
     // A set per coordinate: a body a seeding pass has just written is both a
     // row and still in the layer it read first, and is one holder, not two.
     let mut holders: std::collections::BTreeMap<(String, String), BTreeSet<usize>> =
         std::collections::BTreeMap::new();
-    while let Some(row) = rows.next().await.seal()? {
+    for row in rows {
         let node_type: String = row.get(0).seal()?;
         let action: String = row.get(1).seal()?;
         let group: String = row.get(2).seal()?;
@@ -403,7 +394,6 @@ pub(crate) async fn body_overlaps(
             .or_default()
             .insert(position);
     }
-    drop(rows);
     for (group, body) in &layer.bodies {
         if let Some(position) = components.iter().position(|c| c == group) {
             holders
@@ -433,22 +423,14 @@ pub(crate) fn components_json(components: &[ProfileName]) -> Result<String, Sett
     )?)
 }
 
-async fn profile_present(tx: &Transaction, name: &ProfileName) -> Result<bool, SettingsError> {
+fn profile_present(tx: &Transaction, name: &ProfileName) -> Result<bool, SettingsError> {
     let mut rows = tx
         .query(
             "SELECT 1 FROM prompt_profiles WHERE name = ?1",
             [Value::Text(name.as_str().to_owned())],
         )
-        .await
         .seal()?;
-    Ok(rows.next().await.seal()?.is_some())
-}
-
-pub(crate) async fn commit(tx: Transaction) -> Result<(), SettingsError> {
-    // COMMIT upgrades to EXCLUSIVE; a concurrent reader refuses it, so it
-    // acquires through the shared budget.
-    execute_with_lock_retry(|| tx.execute("COMMIT", ()), |_| std::future::ready(())).await?;
-    Ok(())
+    Ok(rows.next().is_some())
 }
 
 impl SettingsDb {
@@ -469,28 +451,36 @@ impl SettingsDb {
         components: &[ProfileName],
     ) -> Result<PromptProfile, PromptProfileError> {
         let now = util::now_rfc3339()?;
-        let tx = begin_with_lock_retry(self.conn(), TransactionBehavior::Immediate, |_| {
-            std::future::ready(())
-        })
-        .await?;
-        if profile_present(&tx, name).await? {
-            return Err(PromptProfileError::AlreadyExists { name: name.clone() });
-        }
-        let layer = shipped_layer_on(&tx, shipped).await?;
-        check_components(&tx, &layer, name, components).await?;
-        tx.execute(
-            "INSERT INTO prompt_profiles (name, description, components, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?4)",
-            [
-                Value::Text(name.as_str().to_owned()),
-                Value::Text(description.as_str().to_owned()),
-                Value::Text(components_json(components)?),
-                Value::Text(now),
-            ],
-        )
-        .await
-        .seal()?;
-        commit(tx).await?;
+        let (shipped, created, description, components) = (
+            shipped.to_vec(),
+            name.clone(),
+            description.clone(),
+            components.to_vec(),
+        );
+        self.conn()
+            .with_conn(move |conn| {
+                let name = &created;
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                if profile_present(&tx, name)? {
+                    return Err(PromptProfileError::AlreadyExists { name: name.clone() });
+                }
+                let layer = shipped_layer_on(&tx, &shipped)?;
+                check_components(&tx, &layer, name, &components)?;
+                tx.execute(
+                    "INSERT INTO prompt_profiles
+                         (name, description, components, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?4)",
+                    [
+                        Value::Text(name.as_str().to_owned()),
+                        Value::Text(description.as_str().to_owned()),
+                        Value::Text(components_json(&components)?),
+                        Value::Text(now),
+                    ],
+                )
+                .seal()?;
+                Ok(commit_with_lock_retry(tx)?)
+            })
+            .await?;
         self.profile_get(name).await
     }
 
@@ -510,7 +500,7 @@ impl SettingsDb {
             )
             .await
             .seal()?;
-        match rows.next().await.seal()? {
+        match rows.next() {
             Some(row) => Ok(row_to_profile(&row)?),
             None => Err(PromptProfileError::NotFound { name: name.clone() }),
         }
@@ -550,28 +540,36 @@ impl SettingsDb {
         components: &[ProfileName],
     ) -> Result<PromptProfile, PromptProfileError> {
         let now = util::now_rfc3339()?;
-        let tx = begin_with_lock_retry(self.conn(), TransactionBehavior::Immediate, |_| {
-            std::future::ready(())
-        })
-        .await?;
-        if !profile_present(&tx, name).await? {
-            return Err(PromptProfileError::NotFound { name: name.clone() });
-        }
-        let layer = shipped_layer_on(&tx, shipped).await?;
-        check_components(&tx, &layer, name, components).await?;
-        tx.execute(
-            "UPDATE prompt_profiles SET description = ?2, components = ?3, updated_at = ?4
-             WHERE name = ?1",
-            [
-                Value::Text(name.as_str().to_owned()),
-                Value::Text(description.as_str().to_owned()),
-                Value::Text(components_json(components)?),
-                Value::Text(now),
-            ],
-        )
-        .await
-        .seal()?;
-        commit(tx).await?;
+        let (shipped, updated, description, components) = (
+            shipped.to_vec(),
+            name.clone(),
+            description.clone(),
+            components.to_vec(),
+        );
+        self.conn()
+            .with_conn(move |conn| {
+                let name = &updated;
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                if !profile_present(&tx, name)? {
+                    return Err(PromptProfileError::NotFound { name: name.clone() });
+                }
+                let layer = shipped_layer_on(&tx, &shipped)?;
+                check_components(&tx, &layer, name, &components)?;
+                tx.execute(
+                    "UPDATE prompt_profiles
+                        SET description = ?2, components = ?3, updated_at = ?4
+                      WHERE name = ?1",
+                    [
+                        Value::Text(name.as_str().to_owned()),
+                        Value::Text(description.as_str().to_owned()),
+                        Value::Text(components_json(&components)?),
+                        Value::Text(now),
+                    ],
+                )
+                .seal()?;
+                Ok(commit_with_lock_retry(tx)?)
+            })
+            .await?;
         self.profile_get(name).await
     }
 
@@ -598,20 +596,19 @@ impl SettingsDb {
 
 /// Every profile naming `component`, ascending — the refusal a component
 /// delete owes.
-pub(crate) async fn profiles_naming(
+pub(crate) fn profiles_naming(
     tx: &Transaction,
     component: &ProfileName,
 ) -> Result<Vec<ProfileName>, SettingsError> {
-    let mut rows = tx
+    let rows = tx
         .query(
             "SELECT DISTINCT p.name FROM prompt_profiles p, json_each(p.components) c
              WHERE c.value = ?1 ORDER BY p.name",
             [Value::Text(component.as_str().to_owned())],
         )
-        .await
         .seal()?;
     let mut names = Vec::new();
-    while let Some(row) = rows.next().await.seal()? {
+    for row in rows {
         let raw: String = row.get(0).seal()?;
         names.push(ProfileName::parse(&raw).map_err(|_| {
             SettingsError::CorruptRow("prompt_profiles row has an unusable name".to_owned())
