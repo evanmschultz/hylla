@@ -52,7 +52,6 @@
   fails loud. It NEVER retries unrelated errors or converts a lock into overwrite authority.
   Em4f owns a self-built real devserver, per-worker on-disk DB, restart proof, native CORS,
   exact child/port cleanup (DL-118).
-- Keep terax's JS size-limit values measured locally as regression tripwires. The nested
-  `app/.github/workflows/ci.yml` is reference/local workflow configuration, NOT loaded by root
-  GitHub Actions; root hosted CI currently does not run `pnpm size`. Any miss follows DL-111
-  review/rebaseline and does not veto justified capability.
+- Keep terax's JS size-limit values measured locally as regression tripwires. Root hosted CI does
+  not run `pnpm size`. Any miss follows DL-111 review/rebaseline and does not veto justified
+  capability.
