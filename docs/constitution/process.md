@@ -182,7 +182,7 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   parallel branches. Confirm `pwd` before edits/tests/commits. Worktree completion
   (fetch/pull/merge/rebase/push/remove/branch -d) = consent-gated. rust-analyzer targets active
   worktree — resync after switching.
-- Codex-orchestrated headless Claude during MVP DEVELOPMENT may run `-p` without `--bare` solely
+- Headless `claude -p` during MVP DEVELOPMENT may run without `--bare` solely
   to load the repository's `CLAUDE.md`, settings, hooks, skills under the exact
   tool/deny/stream-audit controls in this file. This NEVER changes Hylla PRODUCT orchestration:
   every Hylla-initiated agent still runs in a harness RunDir, receives only lagom-pinned

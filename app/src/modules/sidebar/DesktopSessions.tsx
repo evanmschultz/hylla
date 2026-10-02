@@ -1,92 +1,68 @@
-import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
-import { ComputerDesk01Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
-import { useCallback, useEffect, useState } from "react";
+import { onLinkStatus } from "@/lib/remote/linkStatus";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   type DesktopSessionInfo,
-  desktopSession,
   listDesktopSessions,
 } from "./lib/desktopSession";
 
-type Props = {
-  device: string;
-  onAttach: (target: RemoteTarget) => void;
-};
+/** How often an open list asks the computer again. */
+export const LIST_REFRESH_MS = 3000;
 
-type Listing =
+export type SessionListing =
   | { kind: "loading" }
   | { kind: "ready"; sessions: DesktopSessionInfo[] }
   | { kind: "failed"; reason: string };
 
-/** The desktop's own terminals; a row mirrors that session in a new tab. */
-export function DesktopSessions({ device, onAttach }: Props) {
-  const [listing, setListing] = useState<Listing>({ kind: "loading" });
+/**
+ * The terminals running on the paired computer, read over the link. Read again
+ * whenever `changed` moves and each time the link comes back: the computer may
+ * have opened or closed one while nobody was looking. `enabled` false is a
+ * phone with no computer paired, which has nothing to ask.
+ */
+export function useDesktopSessions(
+  enabled: boolean,
+  changed: unknown,
+): { listing: SessionListing; refresh: () => void } {
+  const [listing, setListing] = useState<SessionListing>({ kind: "loading" });
+
+  const asking = useRef(false);
 
   const refresh = useCallback(() => {
-    setListing({ kind: "loading" });
-    listDesktopSessions().then(
-      (sessions) => setListing({ kind: "ready", sessions }),
-      (e: unknown) => setListing({ kind: "failed", reason: String(e) }),
-    );
-  }, []);
+    // One ask at a time: a slow link must not queue an ask per tick behind it.
+    if (!enabled || asking.current) return;
+    asking.current = true;
+    // The rows already shown stay while the new answer is on its way.
+    setListing((now) => (now.kind === "ready" ? now : { kind: "loading" }));
+    listDesktopSessions()
+      .then(
+        (sessions) => setListing({ kind: "ready", sessions }),
+        (e: unknown) => setListing({ kind: "failed", reason: String(e) }),
+      )
+      .finally(() => {
+        asking.current = false;
+      });
+  }, [enabled]);
 
-  useEffect(refresh, [refresh]);
+  // The computer says nothing when a terminal opens or closes there, so a list
+  // left open is asked again while it is on screen: a list that shows last
+  // minute's terminals is the same fault as a terminal showing last minute's
+  // screen.
+  useEffect(() => {
+    if (!enabled) return;
+    const timer = setInterval(refresh, LIST_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [enabled, refresh]);
 
-  return (
-    <section aria-label="Desktop sessions" className="flex flex-col gap-1">
-      <div className="flex items-center justify-between px-1">
-        <h2 className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-          Desktop sessions
-        </h2>
-        <button
-          type="button"
-          onClick={refresh}
-          className="rounded px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
-        >
-          Refresh
-        </button>
-      </div>
-      {listing.kind === "loading" ? (
-        <p role="status" className="px-1 text-xs text-muted-foreground">
-          Loading...
-        </p>
-      ) : listing.kind === "failed" ? (
-        <p
-          role="alert"
-          data-tone="error"
-          className="px-1 text-xs text-destructive"
-        >
-          Could not list desktop sessions: {listing.reason}
-        </p>
-      ) : listing.sessions.length === 0 ? (
-        <p className="px-1 text-xs text-muted-foreground">
-          No shared desktop sessions.
-        </p>
-      ) : (
-        <ul className="flex flex-col">
-          {listing.sessions.map((s) => (
-            <li key={s.id}>
-              <button
-                type="button"
-                onClick={() =>
-                  onAttach({
-                    ...desktopSession(device),
-                    sessionId: s.id,
-                    shellPid: s.shell_pid,
-                  })
-                }
-                className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-foreground/[0.06]"
-              >
-                <HugeiconsIcon icon={ComputerDesk01Icon} size={14} />
-                <span className="flex-1">Session {s.id}</span>
-                <span className="text-[11px] tabular-nums text-muted-foreground">
-                  {s.cols}x{s.rows}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `changed` is the caller's signal that the computer's terminals may have moved.
+  useEffect(refresh, [refresh, changed]);
+
+  useEffect(
+    () =>
+      onLinkStatus((status) => {
+        if (status === "live") refresh();
+      }),
+    [refresh],
   );
+
+  return { listing, refresh };
 }

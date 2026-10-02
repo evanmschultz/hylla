@@ -39,8 +39,8 @@
 }
 
 .cm-history-text {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  font-family: var(--code-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.75rem;
   white-space: pre;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -63,8 +63,8 @@
 
 .cm-tooltip-autocomplete > ul {
   max-height: 21rem;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  font-family: var(--code-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.75rem;
 }
 
 .cm-tooltip-autocomplete > ul > li {
@@ -92,7 +92,7 @@
   display: block;
   padding: 5px 10px;
   border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
-  font-size: 10px;
+  font-size: 0.625rem;
   color: var(--muted-foreground, rgba(160, 160, 160, 0.8));
 }
 
@@ -143,7 +143,7 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  font-size: 10px;
+  font-size: 0.625rem;
   color: var(--muted-foreground, rgba(170, 170, 170, 0.85));
 }
 
@@ -152,7 +152,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--code-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
 }
 
 .bt-clock {
@@ -165,14 +165,14 @@
 
 .bt-dur {
   font-variant-numeric: tabular-nums;
-  font-size: 10px;
+  font-size: 0.625rem;
   padding: 0 5px;
   opacity: 0.85;
 }
 
 .bt-exit {
   font-variant-numeric: tabular-nums;
-  font-size: 10px;
+  font-size: 0.625rem;
   padding: 0 5px;
   border-radius: 4px;
   color: var(--destructive, #e5706b);
@@ -227,7 +227,7 @@
   background: transparent;
   border: none;
   outline: none;
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--foreground, #e6e6e6);
   padding: 0 4px;
 }
@@ -237,7 +237,7 @@
 }
 
 .bt-search-count {
-  font-size: 10px;
+  font-size: 0.625rem;
   font-variant-numeric: tabular-nums;
   opacity: 0.7;
   padding: 0 4px;
@@ -263,8 +263,8 @@
 
 .bt-sticky-cmd {
   flex: 1;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
+  font-family: var(--code-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.6875rem;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -275,6 +275,6 @@
 .cm-history-footer {
   padding: 5px 10px;
   border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
-  font-size: 10px;
+  font-size: 0.625rem;
   color: var(--muted-foreground, rgba(160, 160, 160, 0.8));
 }

@@ -1,0 +1,88 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const db = vi.hoisted(() => ({
+  entries: [] as [string, unknown][],
+  writes: [] as [string, unknown][],
+  saves: 0,
+}));
+const build = vi.hoisted(() => ({ phone: false }));
+
+vi.mock("@/lib/appStore", () => ({
+  appStore: () => ({
+    async set(key: string, value: unknown) {
+      db.writes.push([key, value]);
+    },
+    async save() {
+      db.saves++;
+    },
+    async entries() {
+      return db.entries;
+    },
+  }),
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  emit: async () => {},
+  listen: async () => () => {},
+}));
+vi.mock("./settingsSheet", () => ({ isPhoneBuild: () => build.phone }));
+
+const { loadPreferences, terminalBaseFontSize } = await import("./store");
+const { editorFontSize } = await import("./fontSettings");
+
+beforeEach(() => {
+  db.entries = [];
+  db.writes = [];
+  db.saves = 0;
+  build.phone = false;
+});
+
+describe("loading settings saved before the General font", () => {
+  it("keeps a saved terminal size by turning its override on, and says it ran", async () => {
+    db.entries = [["terminalFontSize", 17]];
+    const prefs = await loadPreferences();
+    expect(prefs.terminalFontOverride).toBe(true);
+    expect(terminalBaseFontSize(prefs)).toBe(17);
+    expect(db.writes).toEqual([
+      ["terminalFontOverride", true],
+      ["editorFontOverride", false],
+      ["fontSettingsVersion", 1],
+    ]);
+    expect(db.saves).toBe(1);
+  });
+
+  it("keeps a saved editor size the same way", async () => {
+    db.entries = [["editorFontSize", 16]];
+    const prefs = await loadPreferences();
+    expect(prefs.editorFontOverride).toBe(true);
+    expect(editorFontSize(prefs)).toBe(16);
+  });
+
+  it("the phone keeps its own saved size", async () => {
+    build.phone = true;
+    db.entries = [["phoneTerminalFontSize", 12]];
+    const prefs = await loadPreferences();
+    expect(terminalBaseFontSize(prefs)).toBe(12);
+  });
+
+  it("never overwrites a switch the user already set", async () => {
+    db.entries = [
+      ["terminalFontSize", 17],
+      ["terminalFontOverride", false],
+    ];
+    const prefs = await loadPreferences();
+    expect(prefs.terminalFontOverride).toBe(false);
+    expect(db.writes).not.toContainEqual(["terminalFontOverride", true]);
+  });
+
+  it("runs once: a migrated store is read, never written", async () => {
+    db.entries = [
+      ["fontSettingsVersion", 1],
+      ["terminalFontSize", 17],
+      ["fontSize", 20],
+    ];
+    const prefs = await loadPreferences();
+    expect(db.writes).toEqual([]);
+    expect(prefs.terminalFontOverride).toBe(false);
+    expect(terminalBaseFontSize(prefs)).toBe(20);
+  });
+});

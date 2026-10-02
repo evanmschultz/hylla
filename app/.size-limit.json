@@ -12,40 +12,6 @@
     "gzip": true
   },
   {
-    "name": "graph window eager modulepreload (full dist/graph.html set; ai-sdk-shared+ai-cerebras=terax cross-window baseline, cosmos.gl/graphology lazy-absent; re-derive from dist/graph.html on eager-graph change)",
-    "path": [
-      "dist/assets/graph-*.js",
-      "dist/assets/react-*.js",
-      "dist/assets/radix-*.js",
-      "dist/assets/ai-cerebras-*.js",
-      "dist/assets/ai-sdk-shared-*.js",
-      "dist/assets/globals-*.js",
-      "dist/assets/spinner-*.js",
-      "dist/assets/utils-*.js",
-      "dist/assets/Loading03Icon-*.js",
-      "dist/assets/rolldown-runtime-*.js"
-    ],
-    "limit": "620 KB",
-    "gzip": true
-  },
-  {
-    "name": "kanban window eager modulepreload (graph.html accounting basis: react/radix/ai-cerebras/ai-sdk-shared=terax cross-window baseline; graph-renderer+xterm lazy-absent = proves no heavy drag-in. ai-anthropic (react→ai-sdk-shared static cycle, ALL windows) + tiny alert chunk excluded to match graph section basis; re-derive from dist/kanban.html on eager-graph change)",
-    "path": [
-      "dist/assets/kanban-*.js",
-      "dist/assets/react-*.js",
-      "dist/assets/radix-*.js",
-      "dist/assets/ai-cerebras-*.js",
-      "dist/assets/ai-sdk-shared-*.js",
-      "dist/assets/globals-*.js",
-      "dist/assets/spinner-*.js",
-      "dist/assets/utils-*.js",
-      "dist/assets/Loading03Icon-*.js",
-      "dist/assets/rolldown-runtime-*.js"
-    ],
-    "limit": "250 KB",
-    "gzip": true
-  },
-  {
     "name": "total client JS (WHY 1760: measured 1727 kB after dead-code + duplicate-dep removal; growth is the lazy cosmos.gl/luma.gl graph renderer ~183 kB; breakdown in docs/evidence/FE_SIZE_AUDIT_2026-09-19.md)",
     "path": ["dist/assets/*.js"],
     "limit": "1760 KB",

@@ -70,6 +70,81 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("a terminal at a glance, as a list row reads it", () => {
+  it("says mine, theirs, typing, or nobody's, and typing outranks control", async () => {
+    phoneBuild = true;
+    const owner = await import("./terminalOwner");
+    owner.rememberMyConnection(7);
+    const mac = { device: "this Mac", connection: 0 };
+    const pad = { device: "iPad", connection: 9 };
+    const me = { device: "iPhone", connection: 7 };
+    const at = (holder: unknown, own: unknown) =>
+      owner.glanceOf({
+        pty: PTY,
+        holder,
+        holdMs: HOLD,
+        owner: own,
+        size: null,
+      } as never);
+
+    expect([
+      owner.glanceOf(null),
+      // Shared and never used: nobody's, so an untouched row says nothing.
+      at(null, null),
+      at(null, me),
+      at(me, me),
+      at(null, pad),
+      // The computer itself carries no device name: the list has its own.
+      at(null, mac),
+      at(mac, me),
+      at(pad, mac),
+    ]).toEqual([
+      { kind: "free" },
+      { kind: "free" },
+      { kind: "mine" },
+      { kind: "mine" },
+      { kind: "theirs", device: "iPad", typing: false },
+      { kind: "theirs", device: null, typing: false },
+      { kind: "theirs", device: null, typing: true },
+      { kind: "theirs", device: "iPad", typing: true },
+    ]);
+  });
+
+  /**
+   * The computer says when a burst starts and never when it ends: the hold
+   * runs out. A row that kept saying "typing" until the next keystroke would
+   * say it for hours.
+   */
+  it("stops saying typing when the hold runs out, with no word from the computer", async () => {
+    vi.useFakeTimers();
+    phoneBuild = true;
+    const owner = await import("./terminalOwner");
+    owner.rememberMyConnection(7);
+    const seen: unknown[] = [];
+    const stop = owner.watchGlance(PTY, (g) => seen.push(g));
+    emit({ payload: word(9, "iPad") });
+    expect(drawn(seen)).toEqual({
+      kind: "theirs",
+      device: "iPad",
+      typing: true,
+    });
+
+    await vi.advanceTimersByTimeAsync(HOLD - 1);
+    expect(drawn(seen)).toEqual({
+      kind: "theirs",
+      device: "iPad",
+      typing: true,
+    });
+    await vi.advanceTimersByTimeAsync(2);
+    expect(drawn(seen)).toEqual({
+      kind: "theirs",
+      device: "iPad",
+      typing: false,
+    });
+    stop();
+  });
+});
+
 describe("the ownership cursor", () => {
   it("reads the owner on mount, so a view need not wait for a keystroke", async () => {
     invoke.mockImplementation(async (cmd: string) =>

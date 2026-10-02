@@ -22,7 +22,7 @@
 ## 2. Agent/LLM strategy — harnesses, not infrastructure
 
 - IF terax lacks generic openai-compat endpoint support → we do NOT build one for thinking agents.
-  Thinking/summary agents = existing harnesses (codex, claude code, omp). Embeddings = our own
+  Thinking/summary agents = existing harnesses (codex, claude code, omp) — **MVP proves Claude Code only; the rest is after MVP (DL-417)**. Embeddings = our own
   openai-compat adapter working vs ANY openai-compat endpoint, user-configured in FE.
 - Harness config tuple (FE-customizable), dev's draft pattern — research + refine:
   `prefix | cmd | headless-cmd | args | api-info`

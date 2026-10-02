@@ -73,7 +73,8 @@ const props = () => ({
   onActivateAgent: vi.fn(),
   onActivateLocalAgent: vi.fn(),
   onOpenSettings: vi.fn(),
-  spaceSwitcher: <div data-testid="space-switcher" />,
+  onOpenSpaces: vi.fn(),
+  spaceSwitcher: () => <div data-testid="space-switcher" />,
   searchTarget: null as never,
   searchRef: createRef<SearchInlineHandle>(),
 });
@@ -92,17 +93,38 @@ describe("the phone header is not the desktop header", () => {
     expect(screen.queryByRole("button", { name: "Settings" })).toBeNull();
   });
 
-  it("Menu opens the sidebar; More carries the rest, labelled", () => {
+  // The tab bar at the bottom is the one way to the sidebar and the graph; an
+  // icon-only sidebar button up here was the second, odd route to it.
+  it("carries no sidebar or graph route; More carries the rest, labelled", () => {
     const p = props();
     render(<Header {...p} touch />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Menu" }));
-    expect(p.onToggleSidebar).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Menu" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "More" }));
-    fireEvent.click(screen.getByRole("button", { name: "Open the graph" }));
-    expect(p.onOpenGraph).toHaveBeenCalledTimes(1);
-    expect(p.onOpenCommandPalette).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Open the graph" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Commands" }));
+    expect(p.onOpenCommandPalette).toHaveBeenCalledTimes(1);
+    expect(p.onToggleSidebar).not.toHaveBeenCalled();
+  });
+
+  // A fixed 192 px field overran the row at 150% zoom (268 CSS px wide) and
+  // pushed More off the screen; the tab name steps aside instead.
+  it("an open search takes the tab name's room, never a fixed width", () => {
+    const p = props();
+    const { container } = render(<Header {...p} touch />);
+    fireEvent.click(screen.getByRole("button", { name: /^Search/ }));
+
+    const field = container.querySelector("input");
+    expect(field).not.toBeNull();
+    const box = field?.closest(".relative.h-7") as HTMLElement;
+    expect(box.className).toMatch(/\bflex-1\b/);
+    expect(box.style.width).toBe("");
+    expect(
+      screen.getByRole("button", { name: "Tabs (2)", hidden: true }).className,
+    ).toMatch(/(^|\s)hidden(\s|$)/);
+    // What the row must keep reachable while typing.
+    expect(screen.getByRole("button", { name: "More" })).toBeTruthy();
   });
 
   it("the desktop header keeps its own chrome", () => {

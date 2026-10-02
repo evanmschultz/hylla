@@ -1,9 +1,12 @@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { WindowControls } from "@/components/WindowControls";
+import { PairingPanel } from "@/features/pairing/PairingPanel";
 import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/lib/platform";
+import { useSecondaryWindowZoom } from "@/lib/useZoom";
 import type { SettingsTab } from "@/modules/settings/openSettingsWindow";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { visibleSettingsTabs } from "@/modules/settings/settingsSheet";
+import { useApplyFonts } from "@/modules/settings/useApplyFonts";
 import {
   AiScanIcon,
   CommandLineIcon,
@@ -18,9 +21,8 @@ import {
   UserMultiple02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { PairingPanel } from "@/features/pairing/PairingPanel";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { type JSX, lazy, Suspense, useEffect, useState } from "react";
+import { type JSX, lazy, Suspense, useEffect, useId, useState } from "react";
 import { ShippedDefaultsNotice } from "./components/ShippedDefaultsNotice";
 import { AboutSection } from "./sections/AboutSection";
 import { AgentsSection } from "./sections/AgentsSection";
@@ -151,10 +153,19 @@ export function SettingsApp({
   );
   const init = usePreferencesStore((s) => s.init);
   const ActiveSection = VISIBLE_TABS.find((t) => t.id === active)?.component;
+  const ids = useId();
+  const panelId = `${ids}-panel`;
+  const tabId = (tab: SettingsTab) => `${ids}-tab-${tab}`;
 
   useEffect(() => {
     void init();
   }, [init]);
+
+  // The settings window is its own webview; an embedded sheet shares the
+  // main window's, which already zooms and owns the keys.
+  useSecondaryWindowZoom(!embedded);
+  // Unlike zoom, harmless when embedded: the same prefs write the same values.
+  useApplyFonts();
 
   // The phone sheet's tab strip scrolls, so a tab opened by name must be
   // brought into view.
@@ -185,10 +196,16 @@ export function SettingsApp({
     };
   }, [embedded]);
 
-  // The whole window is one Tabs root, so each tab's aria-controls names the
-  // panel that is really there.
+  // One mounted panel whose content follows the tab, inside one Tabs root.
+  // Every tab controls THAT panel and it is named by the tab showing: Radix
+  // would point each tab at a panel of its own, and only the open one exists.
   const panel = (
-    <TabsContent value={active} className={PANEL_CLASS}>
+    <TabsContent
+      value={active}
+      id={panelId}
+      aria-labelledby={tabId(active)}
+      className={PANEL_CLASS}
+    >
       {ActiveSection && <ActiveSection />}
     </TabsContent>
   );
@@ -208,8 +225,10 @@ export function SettingsApp({
                 <TabsTrigger
                   key={t.id}
                   value={t.id}
+                  id={tabId(t.id)}
+                  aria-controls={panelId}
                   data-settings-tab={t.id}
-                  className="h-7 shrink-0 grow-0 gap-1.5 px-2.5 text-[12px]"
+                  className="h-7 shrink-0 grow-0 gap-1.5 px-2.5 text-[0.75rem]"
                 >
                   <HugeiconsIcon icon={t.icon} size={13} strokeWidth={1.75} />
                   <span>{t.label}</span>
@@ -218,7 +237,7 @@ export function SettingsApp({
             </TabsList>
           </div>
         </header>
-        <main className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-[max(1.75rem,env(safe-area-inset-bottom))]">
+        <main className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-[max(1.75rem,var(--safe-bottom))]">
           <ShippedDefaultsNotice />
           {panel}
         </main>
@@ -236,7 +255,7 @@ export function SettingsApp({
       <header
         data-tauri-drag-region
         className={`flex min-h-11 shrink-0 items-center border-b border-border/60 bg-card/60 py-1.5 ${
-          IS_MAC ? "pr-3 pl-22" : "pr-0 pl-3"
+          IS_MAC ? "mac-window-buttons-gap-settings pr-3" : "pr-0 pl-3"
         }`}
       >
         <div
@@ -249,8 +268,10 @@ export function SettingsApp({
               <TabsTrigger
                 key={t.id}
                 value={t.id}
+                id={tabId(t.id)}
+                aria-controls={panelId}
                 data-settings-tab={t.id}
-                className="h-6 shrink-0 grow-0 gap-1.5 px-2.5 text-[11.5px]"
+                className="h-6 shrink-0 grow-0 gap-1.5 px-2.5 text-[0.71875rem]"
               >
                 <HugeiconsIcon icon={t.icon} size={12} strokeWidth={1.75} />
                 <span>{t.label}</span>

@@ -45,11 +45,25 @@ const BACKEND = BACKEND_ADDR;
 const SETTINGS_URL = "/settings.html?tab=prompts";
 const ACTION = "summarize";
 /**
- * The reserved group a template lands in when no profile is named — the same
- * literal the section restates. `the prefilled profile is the group the backend
- * assigns` is what pins both to what the live backend actually does.
+ * The shipped component the section prefills — the same literal it restates.
+ * `the prefilled profile is a component the backend holds` pins it to what the
+ * live backend actually stores.
  */
 const DEFAULT_GROUP = "default";
+
+/**
+ * Creates one described prompt component on the live backend. A body is
+ * written only into a component that exists, so every case that writes under
+ * a name of its own creates it first.
+ */
+async function createComponent(page: Page, name: string): Promise<void> {
+  const res = await page.request.fetch(`http://${BACKEND}/prompt_group`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    data: { name, description: "E2E prompts." },
+  });
+  expect(res.status(), `create component ${name}`).toBe(204);
+}
 
 /** Installs a CORS passthrough (+ DELETE/OPTIONS) for the devserver. */
 async function allowCors(page: Page): Promise<void> {
@@ -455,6 +469,7 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
 
     const nodeType = freshNodeType(testInfo);
     const group = `${nodeType}-profile`;
+    await createComponent(page, group);
     createdKeys.add(createdKey(group, nodeType));
     const tpl = "HTTP-leg {{node}} — verbatim.  <no-fallback>";
 
@@ -570,6 +585,7 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
 
     const nodeType = freshNodeType(testInfo);
     const group = `${nodeType}-math-books`;
+    await createComponent(page, group);
     createdKeys.add(createdKey(DEFAULT_GROUP, nodeType));
     createdKeys.add(createdKey(group, nodeType));
 
@@ -658,6 +674,7 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
     const decomposed = `${nodeType}-cafe\u{301}`;
     expect(decomposed.normalize("NFC")).toBe(composed);
     expect(decomposed).not.toBe(composed);
+    await createComponent(page, composed);
     createdKeys.add(createdKey(composed, nodeType));
 
     const original = "ORIGINAL BODY — a second spelling must not replace this.";
@@ -709,20 +726,18 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
   });
 
-  // DRIFT LOCK on the section's `DEFAULT_GROUP` literal. `hylla-settings` keeps
-  // the reserved spelling private and no wire surface returns it, so the UI
-  // restates it to prefill the Profile field. This is what keeps the
-  // restatement honest: a write carrying NO profile comes back tagged with the
-  // backend's own reserved group, and that is what the form must be offering.
-  test("the prefilled profile is the group the backend assigns", async ({
+  // DRIFT LOCK on the section's `DEFAULT_GROUP` literal. The backend picks no
+  // component for a caller who names none: a write carrying NO profile is
+  // refused and stores nothing. So the form's prefill is only honest if it
+  // names a component the backend actually holds bodies under.
+  test("the prefilled profile is a component the backend holds", async ({
     page,
   }, testInfo) => {
     const consoleErrors = collectBrowserErrors(page);
     const nodeType = freshNodeType(testInfo);
-    createdKeys.add(createdKey(DEFAULT_GROUP, nodeType));
 
-    // No `prompt_group` on the wire at all — the backend picks the reserved one.
-    await page.request.fetch(`http://${BACKEND}/prompt`, {
+    // No `prompt_group` on the wire at all — refused, never defaulted.
+    const refused = await page.request.fetch(`http://${BACKEND}/prompt`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       data: {
@@ -731,22 +746,24 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
         template: "unnamed-profile",
       },
     });
+    expect(refused.status(), "a write naming no profile").toBe(400);
     const rows = (await (
       await page.request.fetch(`http://${BACKEND}/prompt`)
     ).json()) as { prompt_group: string; node_type: string; action: string }[];
-    const assigned = rows.find(
-      (r) => r.node_type === nodeType && r.action === ACTION,
-    )?.prompt_group;
+    expect(
+      rows.some((r) => r.node_type === nodeType),
+      "a write naming no profile stored a row",
+    ).toBe(false);
+    expect(
+      rows.some((r) => r.prompt_group === DEFAULT_GROUP),
+      "the UI's prefilled profile names no component the backend holds",
+    ).toBe(true);
 
     await openPrompts(page);
     await page.getByTestId("prompt-new").click();
     await expect(page.getByTestId("prompt-field-prompt_group")).toHaveValue(
       DEFAULT_GROUP,
     );
-    expect(
-      assigned,
-      "the UI's reserved-group literal drifted from the backend's",
-    ).toBe(DEFAULT_GROUP);
 
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
   });

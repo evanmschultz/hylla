@@ -34,7 +34,7 @@ pub const HOSTED_ARCH: &str = "linux/amd64";
 /// nothing while still blocking the push. Native, the identical workflow provisions and runs.
 /// What is given up is stated where the run reports, not hidden here: see [`arch_note`].
 /// Forces the container architecture, for a host that wants hosted parity and can pay for it.
-pub const ARCH_ENV: &str = "HYLLA_ACT_ARCH";
+pub const ARCH_ENV: &str = "XTASK_ACT_ARCH";
 
 pub fn arch_from(declared: Option<&str>) -> String {
     match declared.map(str::trim) {
@@ -663,7 +663,7 @@ pub const TARGET_LOCK: &str = "hylla-lin-target.lock";
 /// Declares, in whole seconds, how long a run waits for another run's [`TARGET_LOCK`] before
 /// its jobs fail. Undeclared, a held lock fails them at once: an unbounded wait behind a wedged
 /// run is a hang, and a hang reports nothing.
-pub const LOCK_WAIT_ENV: &str = "HYLLA_ACT_LOCK_WAIT_SECS";
+pub const LOCK_WAIT_ENV: &str = "XTASK_ACT_LOCK_WAIT_SECS";
 
 /// How often a waiting run retries the lock. `flock` has no timed wait.
 const LOCK_POLL: Duration = Duration::from_millis(250);
@@ -905,7 +905,7 @@ fn guarded_run<J, Held>(
 }
 
 /// Declares how many jobs cargo runs inside the act container.
-pub const BUILD_JOBS_ENV: &str = "HYLLA_ACT_BUILD_JOBS";
+pub const BUILD_JOBS_ENV: &str = "XTASK_ACT_BUILD_JOBS";
 /// Memory budgeted per cargo job when nothing is declared.
 ///
 /// Cargo defaults to one job per core the container sees, which is every host core, while the
@@ -3339,7 +3339,7 @@ version = "0.0.0"
     }
 
     #[cfg(unix)]
-    const KILL_PROBE_ENV: &str = "HYLLA_ACT_KILL_PROBE_DIR";
+    const KILL_PROBE_ENV: &str = "XTASK_ACT_KILL_PROBE_DIR";
 
     /// The xtask [`a_killed_run_frees_the_lock_with_act_and_its_orphan_fails_the_next_run`] runs
     /// and then kills: a real run through [`run_jobs_with`] whose act behaves as a real act does.

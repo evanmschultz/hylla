@@ -104,6 +104,25 @@ def image_inside_a_kept_ignored_dir():
         shutil.rmtree(bare, True)
 
 
+def test_runner_output_is_not_junk():
+    """Playwright writes hundreds of images per run into a rotated, ignored run dir. Naming them
+    changed the report on every e2e run, so it spoke on every prompt about files nobody left."""
+    bare, main = layout()
+    try:
+        touch(main / ".gitignore", (main / ".gitignore").read_text()
+              + "test-results/\nplaywright-report/\n")
+        touch(main / "crates/a/test-results/run-1/shot.png")
+        touch(main / "crates/a/playwright-report/data/trace.png")
+        touch(main / "crates/a/stray.png")
+        got = wh.ignored_junk(main)
+        if any("test-results" in p or "playwright-report" in p for p in got):
+            fail(f"ignored_junk named test-runner output: {got}")
+        if "crates/a/stray.png" not in got:
+            fail(f"ignored_junk stopped naming a real capture beside test output: {got}")
+    finally:
+        shutil.rmtree(bare, True)
+
+
 def bare_root_junk():
     bare, main = layout()
     try:
@@ -163,8 +182,8 @@ def report_names_both_and_stays_quiet():
 
 
 def main():
-    for case in (tree_junk, image_inside_a_kept_ignored_dir, bare_root_junk,
-                 report_names_both_and_stays_quiet):
+    for case in (tree_junk, image_inside_a_kept_ignored_dir, test_runner_output_is_not_junk,
+                 bare_root_junk, report_names_both_and_stays_quiet):
         try:
             case()
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip

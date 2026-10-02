@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { REPO_URL } from "@/lib/repository";
 import { listBuiltinThemes } from "@/modules/theme/themes";
 import { GithubIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -21,8 +22,6 @@ import {
   type LoadTexts,
   useLicenceDialog,
 } from "./about/LicenceTextDialog";
-
-const REPO_URL = "https://github.com/evanmschultz/hylla";
 
 /** "A, B and C". */
 function joinNames(names: string[]): string {
@@ -139,26 +138,26 @@ function Credits({ openText }: { openText: OpenText }) {
       <h2 id="about-credits-heading" className="text-sm font-semibold">
         Credits
       </h2>
-      <p className="text-[13px] text-muted-foreground">
+      <p className="text-[0.8125rem] text-muted-foreground">
         Hylla is built on other people's work. Thank you.
       </p>
-      <ul className="flex flex-col gap-2.5 text-[13px]">
+      <ul className="flex flex-col gap-2.5 text-[0.8125rem]">
         <CreditRow credit={TERAX} openText={openText} texts="terax" />
       </ul>
-      <h3 className="text-[13px] font-semibold">Themes</h3>
-      <ul className="flex flex-col gap-1.5 text-[13px]">
+      <h3 className="text-[0.8125rem] font-semibold">Themes</h3>
+      <ul className="flex flex-col gap-1.5 text-[0.8125rem]">
         {themes.map((c) => (
           <CreditRow key={c.name} credit={c} openText={openText} />
         ))}
       </ul>
       {withTerax.length > 0 ? (
-        <p className="text-[13px] text-muted-foreground">
+        <p className="text-[0.8125rem] text-muted-foreground">
           The {joinNames(withTerax)} themes came with Terax. We could not trace
           where they came from before that.
         </p>
       ) : null}
-      <h3 className="text-[13px] font-semibold">Our own projects</h3>
-      <ul className="flex flex-col gap-2.5 text-[13px]">
+      <h3 className="text-[0.8125rem] font-semibold">Our own projects</h3>
+      <ul className="flex flex-col gap-2.5 text-[0.8125rem]">
         {OWN_PROJECTS.map((c) => (
           <CreditRow key={c.name} credit={c} />
         ))}
@@ -203,16 +202,17 @@ export function AboutSection({ loadTexts }: { loadTexts?: LoadTexts } = {}) {
           description="Version, credits and the open-source software Hylla uses."
         />
 
-        <div className="flex items-center gap-4 rounded-xl border border-border/60 bg-card/60 p-5">
+        {/* The words move below the logo once a word would not fit beside it. */}
+        <div className="flex flex-wrap items-center gap-4 rounded-xl border border-border/60 bg-card/60 p-5">
           <img src="/logo.png" alt="" className="size-12" draggable={false} />
-          <div className="flex min-w-0 flex-col break-words">
-            <span className="text-[15px] font-semibold tracking-tight">
+          <div className="flex min-w-0 flex-[1_1_8rem] flex-col break-words">
+            <span className="text-[0.9375rem] font-semibold tracking-tight">
               {name}
             </span>
-            <span className="text-[12px] text-muted-foreground">
+            <span className="text-[0.75rem] text-muted-foreground">
               Local-first knowledge-graph workbench
             </span>
-            <span className="mt-1 font-mono text-[12px] text-muted-foreground">
+            <span className="mt-1 font-mono text-[0.75rem] text-muted-foreground">
               v{version || "—"}
             </span>
           </div>
@@ -220,14 +220,14 @@ export function AboutSection({ loadTexts }: { loadTexts?: LoadTexts } = {}) {
 
         {/* minmax(0, 1fr): a long value wraps in its column instead of
             widening the grid past the page. */}
-        <dl className="grid grid-cols-[110px_minmax(0,1fr)] gap-y-2.5 text-[13px] break-words">
+        <dl className="grid grid-cols-[110px_minmax(0,1fr)] gap-y-2.5 text-[0.8125rem] break-words">
           <dt className="text-muted-foreground">Build</dt>
-          <dd className="font-mono text-[12px]">
+          <dd className="font-mono text-[0.75rem]">
             {build ? `${build} · v${version}` : `v${version}`}
           </dd>
 
           <dt className="text-muted-foreground">Bundle ID</dt>
-          <dd className="font-mono text-[12px]">{identifier || "—"}</dd>
+          <dd className="font-mono text-[0.75rem]">{identifier || "—"}</dd>
 
           <dt className="text-muted-foreground">Licence</dt>
           <dd>
@@ -246,15 +246,22 @@ export function AboutSection({ loadTexts }: { loadTexts?: LoadTexts } = {}) {
             <button
               type="button"
               onClick={() => void openUrl(REPO_URL)}
-              className="inline-flex items-center gap-1.5 rounded-md underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-3 focus-visible:ring-ring/30"
+              // Breaks anywhere: the name has no space to wrap at, and the
+              // column is what is left of a zoomed phone's width.
+              className="inline-flex max-w-full items-center gap-1.5 rounded-md text-left [overflow-wrap:anywhere] underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-3 focus-visible:ring-ring/30"
             >
-              <HugeiconsIcon icon={GithubIcon} size={12} strokeWidth={1.75} />
+              <HugeiconsIcon
+                icon={GithubIcon}
+                size={12}
+                strokeWidth={1.75}
+                className="shrink-0"
+              />
               evanmschultz/hylla
             </button>
           </dd>
         </dl>
 
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button
             variant="outline"
             size="sm"

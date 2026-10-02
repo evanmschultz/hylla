@@ -375,6 +375,8 @@ mod tests {
             experimental_capabilities: None,
             ready_failures: Vec::new(),
             ready_signals: Vec::new(),
+            diagnostic_failures: Vec::new(),
+            hover_content_format: SessionBounds::default().hover_content_format,
             stderr_tail_bytes: 16 * 1024,
         }
     }

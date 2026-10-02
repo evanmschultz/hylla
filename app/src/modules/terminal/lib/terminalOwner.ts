@@ -95,6 +95,76 @@ function stateOf(word: Ownership | null): OwnerState {
   };
 }
 
+/**
+ * A terminal at a glance, for a list row: whether anyone else is in it. Typing
+ * outranks control, since it is what is happening now.
+ */
+export type Glance =
+  | { kind: "free" }
+  | { kind: "mine" }
+  | {
+      kind: "theirs";
+      /** The other device's label, or null for the computer itself. */
+      device: string | null;
+      typing: boolean;
+    };
+
+export function glanceOf(word: Ownership | null): Glance {
+  const typist = word?.holder ?? null;
+  if (typist !== null && typist.connection !== mine) {
+    return {
+      kind: "theirs",
+      device: typist.connection === DESKTOP_CONNECTION ? null : typist.device,
+      typing: true,
+    };
+  }
+  const owner = word?.owner ?? null;
+  // A terminal nobody has used since it was shared is nobody's: a list where
+  // every untouched row named the computer would say nothing about any of them.
+  if (owner === null) return { kind: "free" };
+  if (owner.connection === mine) return { kind: "mine" };
+  return {
+    kind: "theirs",
+    device: owner.connection === DESKTOP_CONNECTION ? null : owner.device,
+    typing: false,
+  };
+}
+
+/** `pty` at a glance until the returned call; null before the first word. */
+export function watchGlance(
+  pty: number,
+  draw: (glance: Glance) => void,
+): () => void {
+  let told = false;
+  let last: Ownership | null = null;
+  const redraw = () => {
+    if (told) draw(glanceOf(last));
+  };
+  redraws.add(redraw);
+  // The computer says when a burst starts and renews it while it lasts, never
+  // when it ends: the hold simply runs out. So does "typing" here.
+  let burst: ReturnType<typeof setTimeout> | null = null;
+  const stop = watchOwnership(pty, (word) => {
+    told = true;
+    last = word;
+    if (burst !== null) clearTimeout(burst);
+    burst = null;
+    if (word?.holder) {
+      burst = setTimeout(() => {
+        burst = null;
+        if (last !== null) last = { ...last, holder: null };
+        redraw();
+      }, word.holdMs);
+    }
+    draw(glanceOf(word));
+  });
+  return () => {
+    if (burst !== null) clearTimeout(burst);
+    redraws.delete(redraw);
+    stop();
+  };
+}
+
 function holderOf(raw: unknown): Holder | null | undefined {
   if (raw === null || raw === undefined) return null;
   const h = raw as Partial<Holder>;

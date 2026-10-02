@@ -16,6 +16,10 @@ import {
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { LspStatusPill } from "@/modules/lsp";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
+import {
+  setTerminalKeysSlot,
+  setTerminalOwnerSlot,
+} from "@/modules/terminal/lib/keysSlot";
 import type { WorkspaceEnv } from "@/modules/workspace";
 import {
   FloppyDiskIcon,
@@ -90,14 +94,28 @@ export function StatusBar({
 
   if (compact) {
     return (
-      <footer className="flex h-11 shrink-0 items-center gap-1 border-t border-border/60 bg-card/60 pl-3 text-[11px]">
-        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+      <footer
+        data-phone-status
+        data-testid="phone-status-strip"
+        // Padding on every side: a button drawn edge to edge reads as part of
+        // the strip's border, and the strip is as tall as its buttons need.
+        className="@container flex shrink-0 items-center gap-1 border-t border-border/60 bg-card/60 py-1 pr-1 pl-3 text-[0.6875rem]"
+      >
+        {/* A strip too narrow for the name and who holds it side by side, as
+            under a big text size, stacks them: both stay words on the glass. */}
+        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden @max-[22rem]:flex-col @max-[22rem]:items-start @max-[22rem]:justify-center @max-[22rem]:gap-0 @max-[22rem]:leading-tight">
           <CwdBreadcrumb
             cwd={cwd}
             filePath={filePath}
             home={home}
             onCd={onCd}
             fallbackLabel={fallbackLabel}
+          />
+          {/* Who holds the terminal named beside it: over the terminal, the
+              mark covered the first line of its output. */}
+          <div
+            ref={setTerminalOwnerSlot}
+            className="flex shrink-0 items-center empty:hidden"
           />
           {privateActive ? (
             <span
@@ -117,9 +135,10 @@ export function StatusBar({
         {saveDirty && onSave ? (
           <Button
             variant="ghost"
-            size="sm"
-            className="h-11 shrink-0 gap-1.5 px-3 text-[13px]"
+            size="touch"
+            className="text-[0.8125rem]"
             aria-label="Save file"
+            data-testid="status-save"
             onMouseDown={keepFocus}
             onClick={onSave}
           >
@@ -127,13 +146,21 @@ export function StatusBar({
             Save
           </Button>
         ) : null}
+        {/* The terminal puts its keys button here: the strip has width to
+            spare, and a row of its own would cost the terminal two rows. */}
+        <div
+          ref={setTerminalKeysSlot}
+          data-keys-slot
+          className="flex shrink-0 items-center"
+        />
         <Popover>
           <PopoverTrigger asChild>
             <Button
               variant="ghost"
-              size="icon"
-              className="size-11 shrink-0 text-muted-foreground"
+              size="icon-touch"
+              className="text-muted-foreground"
               aria-label="More status"
+              data-testid="status-more"
             >
               <HugeiconsIcon
                 icon={MoreHorizontalIcon}
@@ -144,7 +171,7 @@ export function StatusBar({
           </PopoverTrigger>
           <PopoverContent
             {...COMPACT_MENU_POSITION}
-            className="flex max-h-(--radix-popover-content-available-height) w-auto max-w-(--radix-popover-content-available-width) flex-col items-start gap-2 overflow-y-auto p-2 text-[11px]"
+            className="flex max-h-(--radix-popover-content-available-height) w-auto max-w-(--radix-popover-content-available-width) flex-col items-start gap-2 overflow-y-auto p-2 text-[0.6875rem]"
           >
             <WorkspaceEnvSelector onSelect={onWorkspaceChange} />
             <LspStatusPill filePath={filePath ?? null} />
@@ -167,7 +194,7 @@ export function StatusBar({
   }
 
   return (
-    <footer className="flex h-8 shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-card/60 pl-3 pr-4 text-[11px]">
+    <footer className="flex h-8 shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-card/60 pl-3 pr-4 text-[0.6875rem]">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <WorkspaceEnvSelector onSelect={onWorkspaceChange} />
         <CwdBreadcrumb
@@ -186,7 +213,7 @@ export function StatusBar({
             <PopoverTrigger asChild>
               <button
                 type="button"
-                className="flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-medium text-amber-700 outline-none focus-visible:ring-3 focus-visible:ring-ring/30 dark:text-amber-400"
+                className="flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[0.65625rem] font-medium text-amber-700 outline-none focus-visible:ring-3 focus-visible:ring-ring/30 dark:text-amber-400"
               >
                 <HugeiconsIcon
                   icon={IncognitoIcon}
@@ -200,7 +227,7 @@ export function StatusBar({
             <PopoverContent
               side="top"
               align="start"
-              className="w-auto max-w-64 rounded-lg p-2 text-[11px] leading-relaxed"
+              className="w-auto max-w-64 rounded-lg p-2 text-[0.6875rem] leading-relaxed"
             >
               {PRIVATE_DETAIL}
             </PopoverContent>

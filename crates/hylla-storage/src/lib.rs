@@ -28,7 +28,8 @@ pub use traits::{
     DoiBinding, EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite, ExternalFact, GraphHead,
     INGEST_RECEIPT_PAYLOAD_VERSION, IngestCandidateApply, IngestCandidateOutcome, IngestCheckpoint,
     IngestCheckpointState, IngestDigest, IngestFinalize, IngestFinalizeOutcome, PromoteReport,
-    PromoteWorking, ReconcileReport, SnapshotVersion, Storage, VectorIndex, VeracityAnchor,
-    WorkingAdvance, WorkingAdvanceReport, WorkingBandState, WorkingClose, WorkingEdgeClose,
-    WorkingEdgeOpen, WorkingOpen, WorkingSetOp, WorkingSetOpIdentity, edge_content_fingerprint,
+    PromoteWorking, ReconcileReport, RetireAnchor, SnapshotVersion, Storage, VectorIndex,
+    VeracityAnchor, WorkingAdvance, WorkingAdvanceReport, WorkingBandState, WorkingClose,
+    WorkingEdgeClose, WorkingEdgeOpen, WorkingOpen, WorkingSetOp, WorkingSetOpIdentity,
+    edge_content_fingerprint,
 };

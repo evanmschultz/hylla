@@ -11,6 +11,7 @@
 import {
   type KanbanBoard,
   type KanbanCard,
+  type KanbanColumn,
   type KanbanFreeCard,
   type KanbanQuestion,
   SEEDED_WORKFLOW_EVENT_NAMES,
@@ -26,7 +27,27 @@ interface ColumnCards {
 
 /** One declared column with its cards. */
 export interface LaidOutColumn extends ColumnCards {
+  /** The column's id, as cards and the declaration hold it. */
   name: string;
+  /** The words shown for it ({@link columnLabel}). */
+  label: string;
+}
+
+/**
+ * The words a column is shown by: its declared label. A column declared with
+ * none is shown by its own id, with the separators an id is written with read
+ * as spaces. No id is given words here, so a column a user declares never needs
+ * an FE change.
+ */
+export function columnLabel(
+  columns: readonly KanbanColumn[],
+  id: string,
+): string {
+  const declared = columns.find((c) => c.name === id)?.label?.trim();
+  if (declared) return declared;
+  const words = id.replace(/[_-]+/g, " ").trim();
+  if (words === "") return id;
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 /** Cards naming a column the declaration lacks, grouped by that column. */
@@ -75,6 +96,7 @@ export function layoutBoard(
   return {
     columns: board.columns.map((col) => ({
       name: col.name,
+      label: columnLabel(board.columns, col.name),
       ...(byColumn.get(col.name) ?? { cards: [], boardCards: [] }),
     })),
     undeclared: [...undeclared].map(([column, held]) => ({
@@ -82,6 +104,19 @@ export function layoutBoard(
       ...held,
     })),
   };
+}
+
+/** Every file on a card: its own, and those on anything in its thread. */
+export function attachmentCount(card: KanbanCard | KanbanFreeCard): number {
+  const n = (x: { attachments?: unknown[] }): number =>
+    x.attachments?.length ?? 0;
+  let total = n(card);
+  for (const e of [...card.comments, ...card.outcomes]) total += n(e);
+  for (const q of card.questions) {
+    total += n(q);
+    for (const a of q.answers) total += n(a);
+  }
+  return total;
 }
 
 /** A question as the reader meets it: one line first, the rest on request. */

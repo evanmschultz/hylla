@@ -8,19 +8,8 @@ use std::process::{Command, Output};
 const ARTIFACT_ID: &str = "github.com/hylla-io/requires-server-fixture";
 
 /// Every code language the shipped declarations give a server.
-const SEEDED_SERVER_LANGUAGES: [&str; 11] = [
-    "c",
-    "cpp",
-    "csharp",
-    "go",
-    "java",
-    "javascript",
-    "python",
-    "ruby",
-    "rust",
-    "tsx",
-    "typescript",
-];
+const SEEDED_SERVER_LANGUAGES: [&str; 6] =
+    ["go", "javascript", "python", "rust", "tsx", "typescript"];
 
 fn hylla(data_dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_hylla"))

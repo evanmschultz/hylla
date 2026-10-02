@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::process::{Command, Stdio};
 
-pub use bage::lsp::{ReadyFailure, ReadySignal};
+pub use bage::lsp::{ReadyFailure, ReadyMode, ReadySignal};
 use camino::{Utf8Path, Utf8PathBuf};
 use thiserror::Error;
 
@@ -218,6 +218,29 @@ impl LanguageServers {
             .get(&language.to_ascii_lowercase())
             .copied()
             .unwrap_or(false)
+    }
+
+    /// Whether `language` is declared at all, either way. A language outside
+    /// the declaration is one Hylla does not ingest.
+    pub fn is_declared(&self, language: &str) -> bool {
+        self.requirements
+            .contains_key(&language.to_ascii_lowercase())
+    }
+
+    /// Whether any language is declared. An empty declaration cannot say
+    /// which code is supported, so ingest refuses every code file under it.
+    pub fn declares_languages(&self) -> bool {
+        !self.requirements.is_empty()
+    }
+
+    /// The declared code languages — those whose code ingests only with a
+    /// server — in name order.
+    pub fn code_languages(&self) -> Vec<String> {
+        self.requirements
+            .iter()
+            .filter(|(_, requires)| **requires)
+            .map(|(language, _)| language.clone())
+            .collect()
     }
 
     /// Whether `language`'s own declaration says its code ingests without a
@@ -458,11 +481,13 @@ mod tests {
         let signal = ReadySignal {
             method: "x/status".into(),
             when: serde_json::json!({"quiescent": true}),
+            mode: ReadyMode::Latest,
         };
         let failure = ReadyFailure {
             method: "x/status".into(),
             when: serde_json::json!({"health": "error"}),
             message_pointer: Some("/message".into()),
+            mode: ReadyMode::Latest,
         };
         let declared = ServerCandidate {
             experimental_capabilities: Some(serde_json::json!({"statusNotification": true})),
@@ -475,6 +500,7 @@ mod tests {
             ready_signals: vec![ReadySignal {
                 method: "other".into(),
                 when: serde_json::json!(null),
+                mode: ReadyMode::Latest,
             }],
             ..SessionBounds::default()
         };

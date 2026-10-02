@@ -1,5 +1,10 @@
 # HYLLA.md — the constitution
 
+> **SLOW IS SMOOTH, AND SMOOTH IS FAST. WE NEED IT TO BE RIGHT.**
+> "Slow" means METHODICAL AND DELIBERATE, never idle: find the cause before the fix, prove it by
+> watching it fail, and land one verified piece at a time. Keep moving, in parallel where it is
+> wise, because time matters — but a fast wrong step costs more than a careful right one.
+
 > **TWO TIERS.** This file states every rule in brief and loads into every session. Full text, WHY
 > and worked detail live in `docs/constitution/*.md` — same authority, NOT auto-loaded. Each section
 > names its detail file and when to read it. **Where a line here is narrower than its detail file,
@@ -65,12 +70,15 @@ its subsystem.**
   - In scope, a compiled constant a user cannot override is a violation even when its value is right
     (DL-196, DL-197). The one ruled exception: a summary is ALWAYS embedded (DL-320 item 3).
   - **Calling an agent is JUST running a CLI command**: one declared `argv` with user-written
-    placeholders; a new harness needs a definition, never a recompile.
+    placeholders; a new harness needing a definition, never a recompile, is the intent, not an MVP
+    claim (DL-417).
   - **Isolation is NOT an exception**: per-agent settings/CLAUDE.md/MCP is the REQUIRED default
     definition. Users may keep a harness's built-in workflows.
   - **Lagom is dual-purpose AND cross-harness**: authority gating (narrow-only merge) plus
     user-definable settings translation between harnesses (DL-158; translation half unbuilt — derive
-    from code). Other conformance defects: HANDOFF.
+    from code). **MVP IS CLAUDE CODE ONLY, PROVEN (DL-417)**: no other harness is proven, supported
+    or claimed before release; user-built translation for other harnesses is after MVP, and with it
+    every hardcoded Claude Code conversion is removed. Other conformance defects: HANDOFF.
 - **CODE INGEST IS LSP-FIRST, LEVEL-BUILT, ROOT-RELATIVE, BRANCH-TRUE AND SUMMARY-EMBEDDED (DL-345,
   DL-346, DL-348 items 1-10). THESE ARE THE FOUNDATION**; everything in the corpus stands on them.
   The model is the developer's own 2023 fenec/python_parser work and his 2025 PLAN.md (`d726cd0f`),
@@ -239,7 +247,10 @@ its subsystem.**
   CODE"; non-LSP ingest stays static (isolated gix, repo config denied). Per-artifact trust and
   sandboxing are roadmap (RM19/RM20/RM23). (2) **GDD/editing: TRUSTED repos only**, via the MVP trust
   popup; falsifiers hunt exec vulns on ingest/static/PDF surfaces, not GDD. Hostile PDF: pure-Rust
-  pre-parse gate; sandboxed worker is roadmap (RM22, SPEC §12.24).
+  pre-parse gate; sandboxed worker is roadmap (RM22, SPEC §12.24). (3) **EVERYTHING THAT COULD
+  CARRY MALWARE ASKS "DO YOU TRUST THIS SOURCE?" FIRST (DL-420)** — ingesting, and opening a file
+  to view it: approve or deny, an expandable why, an invitation to help make it safe. Sandboxing
+  stays roadmap; the prompt is the MVP answer, and it amends "no trust machinery" in (1).
 - **Comms rigor**: outward claims are paper posture — only what is DONE, reproducible method and
   data, gaps acknowledged.
 - **Vulnerability = cross-surface JOIN** of SARIF findings, never re-detection. Open quality

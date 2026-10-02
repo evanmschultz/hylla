@@ -1,0 +1,848 @@
+//! Board attachments: files on this computer that a card points at.
+//!
+//! Every command takes an ATTACHMENT ID and nothing else. The path comes from
+//! the work graph's record, so no caller, the phone included, can name a file
+//! of its own choosing; no byte is read until the owner said they trust that
+//! file; the size is checked against the declared limit before a byte is
+//! read; and the bytes are served only while they still hash to what was
+//! attached.
+//!
+//! No file is handed to another app, and none is copied: the viewer in Hylla
+//! shows the bytes read here, on the desktop and on the phone.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use hylla_fe_api::work_board::{
+    attachment_read, attachment_refusal, attachment_trust_set, file_trust_rows, owner_decision,
+    sentence, the_file, AttachmentRefusal, AttachmentTrust, FileTrustRow, KanbanBoardError,
+};
+use hylla_fe_api::WorkError;
+use hylla_settings::{AttachmentLimits, SettingsDb};
+use tauri::State;
+
+use crate::hylla::HyllaState;
+
+/// How long verified bytes wait for their next part. A reader that stops
+/// half way, such as a phone whose link dropped, never asks again, so what it
+/// left is released on the next read after this.
+const HELD_FOR: Duration = Duration::from_secs(120);
+
+/// One whole verified read, held while its parts are asked for.
+struct Held {
+    at: Instant,
+    file_name: String,
+    bytes: Arc<Vec<u8>>,
+}
+
+/// Verified bytes of the files being read in parts, by attachment id.
+///
+/// A part is cut from one whole read that matched the hash recorded at
+/// attach, so the parts of one read always join into exactly the bytes
+/// attached, and the file is read and hashed once per open, not once per
+/// part.
+#[derive(Default)]
+pub(crate) struct PartReads(Mutex<HashMap<String, Held>>);
+
+impl PartReads {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Held>> {
+        // A panic while held left at worst one stale entry; the map is still
+        // whole, so the reads go on.
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn take(&self, id: &str) -> Option<(String, Arc<Vec<u8>>)> {
+        let mut held = self.lock();
+        held.retain(|_, h| h.at.elapsed() < HELD_FOR);
+        held.get(id).map(|h| (h.file_name.clone(), h.bytes.clone()))
+    }
+
+    fn keep(&self, id: &str, file_name: String, bytes: Arc<Vec<u8>>) {
+        self.lock().insert(
+            id.to_owned(),
+            Held {
+                at: Instant::now(),
+                file_name,
+                bytes,
+            },
+        );
+    }
+
+    fn release(&self, id: &str) {
+        self.lock().remove(id);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> usize {
+        self.lock().len()
+    }
+}
+
+/// Why a part could not be served, before it is put in a reader's words.
+pub(crate) enum PartError {
+    /// The file could not be read as attached.
+    Read(KanbanBoardError),
+    /// The offset is past the end of the file named.
+    PastEnd(String),
+}
+
+/// At most `max_part` bytes of attachment `attachment_id` from `offset`.
+///
+/// Offset 0 is a new open: the file is read afresh and checked against its
+/// recorded size and hash, so a file changed or deleted since the last open
+/// is refused. A later part comes from that same verified read while it is
+/// held, and from a fresh verified read otherwise. The last part releases
+/// the read.
+pub(crate) async fn attachment_part(
+    state: &HyllaState,
+    attachment_id: &str,
+    offset: u64,
+    max_part: usize,
+) -> Result<Vec<u8>, PartError> {
+    let parts = state.part_reads();
+    let held = if offset == 0 {
+        None
+    } else {
+        parts.take(attachment_id)
+    };
+    let (file_name, bytes) = match held {
+        Some(held) => held,
+        None => {
+            let (meta, bytes) = attachment_read(state.work(), state.settings(), attachment_id)
+                .await
+                .map_err(PartError::Read)?;
+            (meta.file_name, Arc::new(bytes))
+        }
+    };
+    let Some(start) = usize::try_from(offset)
+        .ok()
+        .filter(|start| *start <= bytes.len())
+    else {
+        parts.release(attachment_id);
+        return Err(PartError::PastEnd(file_name));
+    };
+    let end = start.saturating_add(max_part).min(bytes.len());
+    if end == bytes.len() {
+        parts.release(attachment_id);
+    } else {
+        parts.keep(attachment_id, file_name, bytes.clone());
+    }
+    Ok(bytes[start..end].to_vec())
+}
+
+/// [`attachment_part`] in the desktop's words: a refusal names the file in
+/// short words and keeps the full path for "More".
+pub(crate) async fn attachment_part_desktop(
+    state: &HyllaState,
+    attachment_id: &str,
+    offset: u64,
+    max_part: usize,
+) -> Result<Vec<u8>, AttachmentRefusal> {
+    attachment_part(state, attachment_id, offset, max_part)
+        .await
+        .map_err(|e| match e {
+            PartError::Read(e) => attachment_refusal(&e),
+            PartError::PastEnd(name) => AttachmentRefusal::plain(past_end(&name)),
+        })
+}
+
+/// [`attachment_part`] in words the phone reader can act on, never a path.
+pub(crate) async fn phone_attachment_part(
+    state: &HyllaState,
+    attachment_id: &str,
+    offset: u64,
+    max_part: usize,
+) -> Result<Vec<u8>, String> {
+    attachment_part(state, attachment_id, offset, max_part)
+        .await
+        .map_err(|e| match e {
+            PartError::Read(e) => phone_words(&e),
+            PartError::PastEnd(name) => past_end(&name),
+        })
+}
+
+fn past_end(file_name: &str) -> String {
+    format!("Hylla asked for more of {file_name} than the file holds. Close the file and open it again.")
+}
+
+/// A refusal in words the phone reader can act on. The phone has no size
+/// setting of its own, so a refusal that names a setting points at Settings
+/// on the computer. It names the file, never its path: a computer's path
+/// means nothing on the phone and tells whoever holds it how the computer's
+/// folders are laid out. A refusal reason, or any other failure, can name a
+/// folder too, so the phone is told only that the computer says why, and the
+/// computer logs the full text. "Your computer", never "the desktop": on a
+/// Mac that reads as the Desktop folder.
+///
+/// One refusal is the exception: a file the owner has not trusted yet. Its
+/// short words still name no path, but the facts beside them do, because the
+/// phone asks the owner the same "trust this file?" question and the path is
+/// what they are asked to trust.
+fn phone_words(e: &KanbanBoardError) -> String {
+    match e {
+        KanbanBoardError::Work(WorkError::AttachmentTooLarge { path, max_bytes, .. }) => sentence(&format!(
+            "{} is over the {} limit for board files. To read it, raise \"Largest attachment\" in Hylla's Settings on your computer.",
+            the_file(path),
+            hylla_fe_api::plain_size(*max_bytes)
+        )),
+        KanbanBoardError::AttachmentLimitsUndeclared => "No size limit is set for board files, so Hylla cannot read this one. Set \"Largest attachment\" in Hylla's Settings on your computer.".to_owned(),
+        KanbanBoardError::Work(WorkError::AttachmentGone { path, .. }) => sentence(&format!(
+            "{} was moved or deleted on your computer.",
+            the_file(path)
+        )),
+        KanbanBoardError::Work(WorkError::AttachmentChanged { path }) => sentence(&format!(
+            "{} changed after it was attached. Attach it again on your computer to share the new version.",
+            the_file(path)
+        )),
+        KanbanBoardError::Work(WorkError::AttachmentRefused { path, .. }) => format!(
+            "Hylla will not read {}. Open the card in Hylla on your computer to see why.",
+            the_file(path)
+        ),
+        KanbanBoardError::Work(WorkError::UnknownAttachment { .. }) => {
+            "This file is no longer on the board.".to_owned()
+        }
+        // The one refusal the phone gets whole, as its JSON text: the phone
+        // shows the same "trust this file?" prompt the computer does, and the
+        // owner cannot decide about a file without seeing which file it is.
+        KanbanBoardError::AttachmentUntrusted(_) => {
+            let refusal = attachment_refusal(e);
+            serde_json::to_string(&refusal).unwrap_or(refusal.error)
+        }
+        other => {
+            log::warn!("hylla: the phone could not read an attachment: {other}");
+            "Hylla could not read this file. Open the card in Hylla on your computer to see why.".to_owned()
+        }
+    }
+}
+
+/// The bytes of one attachment from `offset`, raw, for the in-app viewer.
+/// The webview's channel has no frame limit, so offset 0 answers the whole
+/// file; the phone asks the same command over its link and gets parts.
+#[tauri::command]
+pub async fn hylla_attachment_read(
+    state: State<'_, HyllaState>,
+    attachment_id: String,
+    offset: u64,
+) -> Result<tauri::ipc::Response, AttachmentRefusal> {
+    attachment_part_desktop(&state, &attachment_id, offset, usize::MAX)
+        .await
+        .map(tauri::ipc::Response::new)
+}
+
+/// Tauri-free core of [`hylla_attachment_trust_set`].
+pub(crate) async fn attachment_trust_set_impl(
+    state: &HyllaState,
+    attachment_id: &str,
+    decision: &str,
+) -> Result<AttachmentTrust, AttachmentRefusal> {
+    let decision = owner_decision(decision).map_err(AttachmentRefusal::plain)?;
+    // A read in parts began under the earlier answer; the next part must
+    // meet the new one.
+    state.part_reads().release(attachment_id);
+    attachment_trust_set(state.work(), state.settings(), attachment_id, decision)
+        .await
+        .map_err(|e| attachment_refusal(&e))
+}
+
+/// The owner's answer to "trust this file?" for one linked file, named by its
+/// attachment id and nothing else: `decision` is `trusted` or `denied`.
+/// Answers the file's facts with its new state.
+///
+/// Only the app calls this, on the computer or the paired phone, when a
+/// person presses a button in the prompt. No agent tool reaches it.
+#[tauri::command]
+pub async fn hylla_attachment_trust_set(
+    state: State<'_, HyllaState>,
+    attachment_id: String,
+    decision: String,
+) -> Result<AttachmentTrust, AttachmentRefusal> {
+    attachment_trust_set_impl(&state, &attachment_id, &decision).await
+}
+
+/// Every file decision the owner has made, for Settings.
+#[tauri::command]
+pub async fn hylla_file_trust_list(
+    state: State<'_, HyllaState>,
+) -> Result<Vec<FileTrustRow>, String> {
+    file_trust_rows(state.settings())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Removes the decision stored for exactly `path`; `true` when one existed.
+/// It grants nothing: the file is back to not asked about.
+#[tauri::command]
+pub async fn hylla_file_trust_revoke(
+    state: State<'_, HyllaState>,
+    path: String,
+) -> Result<bool, String> {
+    state
+        .settings()
+        .file_trust_revoke(camino::Utf8PathBuf::from(path))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Removes the folder of PDF copies. Nothing writes one: a PDF is read from
+/// the linked file and shown in Hylla. A release that opened PDFs in another
+/// app left copies of the user's files there, so each launch removes them.
+pub(crate) fn clear_copies(dir: &Path) {
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        // A copy left behind costs disk, never correctness: nothing reads it.
+        Err(e) => log::warn!(
+            "hylla: could not remove the PDF copies at {}: {e}",
+            dir.display()
+        ),
+    }
+}
+
+/// The attachment size limit on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttachmentLimitsWire {
+    /// The largest file, in bytes, a card may attach or read back; above zero.
+    pub max_bytes: u64,
+}
+
+async fn limits_get_impl(settings: &SettingsDb) -> Result<Option<AttachmentLimitsWire>, String> {
+    Ok(settings
+        .attachment_limits()
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|l| AttachmentLimitsWire {
+            max_bytes: l.max_bytes.get(),
+        }))
+}
+
+/// A zero is refused before any write; the answer is the row read back.
+async fn limits_set_impl(
+    settings: &SettingsDb,
+    limits: AttachmentLimitsWire,
+) -> Result<AttachmentLimitsWire, String> {
+    let max_bytes = std::num::NonZeroU64::new(limits.max_bytes)
+        .ok_or_else(|| "The largest attachment must be more than 0 bytes.".to_owned())?;
+    settings
+        .attachment_limits_set(&AttachmentLimits { max_bytes })
+        .await
+        .map_err(|e| e.to_string())?;
+    limits_get_impl(settings)
+        .await?
+        .ok_or_else(|| "The attachment limit is absent after it was saved.".to_owned())
+}
+
+/// The declared attachment size limit; `None` when none is declared.
+#[tauri::command]
+pub async fn hylla_attachment_limits_get(
+    state: State<'_, HyllaState>,
+) -> Result<Option<AttachmentLimitsWire>, String> {
+    limits_get_impl(state.settings()).await
+}
+
+/// Declares the attachment size limit, replacing any earlier one.
+#[tauri::command]
+pub async fn hylla_attachment_limits_set(
+    state: State<'_, HyllaState>,
+    limits: AttachmentLimitsWire,
+) -> Result<AttachmentLimitsWire, String> {
+    limits_set_impl(state.settings(), limits).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_limit_commands_read_and_set_the_row_the_attach_path_checks() {
+        let db = SettingsDb::open_in_memory().await.expect("settings");
+        assert_eq!(limits_get_impl(&db).await.expect("get"), None);
+        let set = limits_set_impl(&db, AttachmentLimitsWire { max_bytes: 4096 })
+            .await
+            .expect("set");
+        assert_eq!(set, AttachmentLimitsWire { max_bytes: 4096 });
+        let refused = limits_set_impl(&db, AttachmentLimitsWire { max_bytes: 0 })
+            .await
+            .expect_err("zero");
+        assert!(refused.contains("more than 0 bytes"), "{refused}");
+        assert_eq!(
+            db.attachment_limits()
+                .await
+                .expect("read")
+                .map(|l| l.max_bytes.get()),
+            Some(4096)
+        );
+    }
+
+    /// Copies an earlier release left behind go at launch, with their
+    /// folder; a folder that was never there is not an error.
+    #[test]
+    fn copies_an_earlier_release_left_are_removed() {
+        let root = tempfile::tempdir().expect("root");
+        let copies = root.path().join("attachment-copies");
+        std::fs::create_dir_all(copies.join("one")).expect("folder");
+        std::fs::write(copies.join("one").join("paper.pdf"), b"%PDF-1.7").expect("copy");
+        clear_copies(&copies);
+        assert!(!copies.exists());
+        clear_copies(&copies);
+        assert!(!copies.exists());
+    }
+
+    /// Attaches `path` to a new card, and answers "trust this file?" with yes
+    /// as the owner would, so the test reads what it attached.
+    async fn attach(state: &HyllaState, path: &Path) -> hylla_fe_api::WorkNode {
+        let node = attach_unasked(state, path).await;
+        attachment_trust_set_impl(state, node.id.as_str(), "trusted")
+            .await
+            .expect("the owner trusts the file");
+        node
+    }
+
+    /// The prompt's facts from a refusal, or a panic saying what came instead.
+    fn asked(refusal: AttachmentRefusal) -> AttachmentTrust {
+        *refusal
+            .trust
+            .unwrap_or_else(|| panic!("refused for another reason: {}", refusal.error))
+    }
+
+    /// The gate itself: on the desktop and over the phone's link, a linked
+    /// file's bytes are refused until the owner says yes; "no" is kept; and
+    /// both readers refuse in the same typed way, with the same facts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_reader_gets_a_file_the_owner_has_not_trusted() {
+        let root = tempfile::tempdir().expect("root");
+        let (state, _storage) = crate::hylla::test_state(root.path()).await;
+        let files = tempfile::tempdir().expect("files");
+        let pdf = files.path().join("paper.pdf");
+        let bytes: Vec<u8> = b"%PDF-1.7\n"
+            .iter()
+            .copied()
+            .chain((0..5000u32).map(|i| (i % 251) as u8))
+            .collect();
+        std::fs::write(&pdf, &bytes).expect("pdf");
+        let node = attach_unasked(&state, &pdf).await;
+        let id = node.id.as_str();
+
+        async fn both_refuse(state: &HyllaState, id: &str) -> AttachmentTrust {
+            let desktop = attachment_bytes(state, id)
+                .await
+                .expect_err("the desktop refuses");
+            let phone = phone_attachment_part(state, id, 0, 2048)
+                .await
+                .expect_err("the phone refuses");
+            // The phone's refusal is the desktop's, as JSON text.
+            let phone: AttachmentRefusal =
+                serde_json::from_str(&phone).expect("the phone's refusal is structured");
+            assert_eq!(phone, desktop);
+            asked(desktop)
+        }
+        let both = |state| both_refuse(state, id);
+
+        let first = both(&state).await;
+        assert_eq!(first.state, "unknown");
+        assert_eq!(first.file_name, "paper.pdf");
+        assert_eq!(first.attached_by, "orchestrator");
+        assert_eq!(first.attached_to, "card");
+        assert_eq!(first.card_title.as_deref(), Some("Files"));
+        assert_eq!(
+            std::path::Path::new(&first.path),
+            pdf.canonicalize().expect("real path")
+        );
+        assert_eq!(state.part_reads().held(), 0, "nothing was read");
+        // A later part with nothing held is a new read, so it is gated too.
+        assert!(phone_attachment_part(&state, id, 2048, 2048).await.is_err());
+
+        // An answer that is not one of the two is refused, and decides nothing.
+        for bad in ["unknown", "yes", ""] {
+            let refused = attachment_trust_set_impl(&state, id, bad)
+                .await
+                .expect_err("not an answer");
+            assert!(refused.error.contains("expected"), "{}", refused.error);
+        }
+        assert_eq!(both(&state).await.state, "unknown");
+
+        // "Don't open" is kept.
+        let denied = attachment_trust_set_impl(&state, id, "denied")
+            .await
+            .expect("deny");
+        assert_eq!(denied.state, "denied");
+        assert_eq!(both(&state).await.state, "denied");
+        assert_eq!(both(&state).await.state, "denied");
+
+        // "Trust and open" opens it, on both.
+        let trusted = attachment_trust_set_impl(&state, id, "trusted")
+            .await
+            .expect("trust");
+        assert_eq!(trusted.state, "trusted");
+        assert_eq!(attachment_bytes(&state, id).await.expect("whole"), bytes);
+        assert_eq!(phone_parts(&state, id, 2048).await.concat(), bytes);
+
+        // Changing the answer while the phone is part way through a file
+        // stops the rest of it.
+        let part = phone_attachment_part(&state, id, 0, 2048)
+            .await
+            .expect("the first part");
+        assert_eq!(part.len(), 2048);
+        assert_eq!(state.part_reads().held(), 1);
+        attachment_trust_set_impl(&state, id, "denied")
+            .await
+            .expect("deny");
+        assert_eq!(state.part_reads().held(), 0);
+        let rest = phone_attachment_part(&state, id, 2048, 2048)
+            .await
+            .expect_err("the rest is refused");
+        let rest: AttachmentRefusal = serde_json::from_str(&rest).expect("structured");
+        assert_eq!(asked(rest).state, "denied");
+    }
+
+    /// Attaches `path` to a new card. Attaching answers nothing.
+    async fn attach_unasked(state: &HyllaState, path: &Path) -> hylla_fe_api::WorkNode {
+        let author = || hylla_fe_api::Author::new("orchestrator").expect("author");
+        let card = state
+            .work()
+            .create_card(
+                hylla_fe_api::NewCard {
+                    key: uuid::Uuid::new_v4().to_string(),
+                    author: author(),
+                    title: "Files".into(),
+                    column: "todo".into(),
+                    body: "b".into(),
+                },
+                &hylla_fe_api::DeclaredColumns::new(["todo"]).expect("columns"),
+            )
+            .await
+            .expect("card");
+        let policy = hylla_fe_api::AttachPolicy::new(
+            hylla_settings::shipped_attachment_limits()
+                .expect("limits")
+                .max_bytes,
+        );
+        state
+            .work()
+            .attach(
+                &card.id,
+                author(),
+                hylla_fe_api::AttachmentFile::probe(path, None, &policy).expect("probe"),
+            )
+            .await
+            .expect("attach")
+    }
+
+    /// A PDF reaches the viewer as the linked file's own bytes, on the desktop
+    /// in one answer and on the phone in parts, and reading it writes nothing
+    /// under Hylla's data folder.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pdf_is_read_from_the_linked_file_and_never_copied() {
+        let root = tempfile::tempdir().expect("root");
+        let (state, _storage) = crate::hylla::test_state(root.path()).await;
+        let files = tempfile::tempdir().expect("files");
+        let pdf = files.path().join("paper.pdf");
+        let bytes: Vec<u8> = b"%PDF-1.7\n"
+            .iter()
+            .copied()
+            .chain((0..5000u32).map(|i| (i % 251) as u8))
+            .collect();
+        std::fs::write(&pdf, &bytes).expect("pdf");
+        let node = attach(&state, &pdf).await;
+        let pdfs_under_root = || {
+            walk(root.path())
+                .into_iter()
+                .filter(|p| std::fs::read(p).is_ok_and(|b| b.starts_with(b"%PDF-")))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(pdfs_under_root(), Vec::<std::path::PathBuf>::new());
+
+        assert_eq!(
+            attachment_bytes(&state, node.id.as_str())
+                .await
+                .expect("whole"),
+            bytes
+        );
+        assert_eq!(
+            phone_parts(&state, node.id.as_str(), 2048).await.concat(),
+            bytes
+        );
+        assert_eq!(pdfs_under_root(), Vec::<std::path::PathBuf>::new());
+    }
+
+    /// Every file under `dir`, at any depth.
+    fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(dir).expect("dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                out.extend(walk(&path));
+            } else {
+                out.push(path);
+            }
+        }
+        out
+    }
+
+    /// The whole file as the desktop viewer asks for it.
+    async fn attachment_bytes(state: &HyllaState, id: &str) -> Result<Vec<u8>, AttachmentRefusal> {
+        attachment_part_desktop(state, id, 0, usize::MAX).await
+    }
+
+    /// Every part the phone asks for, from 0 until an empty one, joined.
+    async fn phone_parts(state: &HyllaState, id: &str, max_part: usize) -> Vec<Vec<u8>> {
+        let mut parts = Vec::new();
+        let mut offset = 0u64;
+        loop {
+            let part = phone_attachment_part(state, id, offset, max_part)
+                .await
+                .expect("a part");
+            if part.is_empty() {
+                return parts;
+            }
+            assert!(
+                part.len() <= max_part,
+                "a part is never over the link's size"
+            );
+            offset += u64::try_from(part.len()).expect("fits");
+            parts.push(part);
+        }
+    }
+
+    /// A file larger than one link answer reaches the phone whole, in parts
+    /// that join into exactly the bytes attached; one exactly a part long, or
+    /// empty, too. An offset past the end is refused in plain words.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_file_larger_than_one_link_answer_reaches_the_phone_in_parts() {
+        let root = tempfile::tempdir().expect("root");
+        let (state, _storage) = crate::hylla::test_state(root.path()).await;
+        let files = tempfile::tempdir().expect("files");
+        let big = files.path().join("big.bin");
+        let bytes: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&big, &bytes).expect("big");
+        let node = attach(&state, &big).await;
+
+        let parts = phone_parts(&state, node.id.as_str(), 2048).await;
+        assert_eq!(
+            parts.iter().map(Vec::len).collect::<Vec<_>>(),
+            vec![2048, 2048, 904]
+        );
+        assert_eq!(parts.concat(), bytes);
+
+        let exact = files.path().join("exact.bin");
+        std::fs::write(&exact, vec![b'x'; 2048]).expect("exact");
+        let node_exact = attach(&state, &exact).await;
+        assert_eq!(
+            phone_parts(&state, node_exact.id.as_str(), 2048).await,
+            vec![vec![b'x'; 2048]]
+        );
+        let empty = files.path().join("empty.txt");
+        std::fs::write(&empty, b"").expect("empty");
+        let node_empty = attach(&state, &empty).await;
+        assert!(phone_parts(&state, node_empty.id.as_str(), 2048)
+            .await
+            .is_empty());
+
+        let past = phone_attachment_part(&state, node.id.as_str(), 5001, 2048)
+            .await
+            .expect_err("past the end");
+        assert_eq!(
+            past,
+            "Hylla asked for more of big.bin than the file holds. Close the file and open it again."
+        );
+
+        // One open reads the file once: the later parts come from that one
+        // verified read, so they never mix two versions of the file, even
+        // when it changes or goes between two parts.
+        let first = phone_attachment_part(&state, node.id.as_str(), 0, 2048)
+            .await
+            .expect("the first part");
+        // A new open never reuses what another open holds: it reads afresh.
+        std::fs::write(&big, b"other bytes").expect("edit");
+        let reopened = phone_attachment_part(&state, node.id.as_str(), 0, 2048)
+            .await
+            .expect_err("a changed file, opened again");
+        assert!(
+            reopened.contains("changed after it was attached"),
+            "{reopened}"
+        );
+        std::fs::remove_file(&big).expect("remove");
+        let second = phone_attachment_part(&state, node.id.as_str(), 2048, 2048)
+            .await
+            .expect("the second part, from the same read");
+        assert_eq!(state.part_reads().held(), 1, "held until the last part");
+        let last = phone_attachment_part(&state, node.id.as_str(), 4096, 2048)
+            .await
+            .expect("the last part");
+        assert_eq!([first, second, last].concat(), bytes);
+        assert_eq!(state.part_reads().held(), 0, "the last part releases it");
+
+        // The next open reads afresh, and the file is gone.
+        let gone = phone_attachment_part(&state, node.id.as_str(), 0, 2048)
+            .await
+            .expect_err("gone");
+        assert!(gone.contains("moved or deleted"), "{gone}");
+        std::fs::write(&big, b"other bytes").expect("put back, changed");
+        let changed = phone_attachment_part(&state, node.id.as_str(), 0, 2048)
+            .await
+            .expect_err("changed");
+        assert!(
+            changed.contains("changed after it was attached"),
+            "{changed}"
+        );
+    }
+
+    /// The desktop's webview asks with no part limit: offset 0 answers the
+    /// whole file and holds nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_desktop_viewer_reads_a_whole_file_in_one_answer() {
+        let root = tempfile::tempdir().expect("root");
+        let (state, _storage) = crate::hylla::test_state(root.path()).await;
+        let files = tempfile::tempdir().expect("files");
+        let big = files.path().join("big.bin");
+        let bytes: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&big, &bytes).expect("big");
+        let node = attach(&state, &big).await;
+        let whole = attachment_part_desktop(&state, node.id.as_str(), 0, usize::MAX)
+            .await
+            .expect("whole");
+        assert_eq!(whole, bytes);
+        assert_eq!(state.part_reads().held(), 0);
+    }
+
+    /// A file that is gone, changed or refused is named to the phone by its
+    /// file name alone: no desktop path, and no folder from a refusal reason.
+    /// The desktop's short words name the file too; its path waits behind
+    /// "More".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_phone_is_never_shown_a_desktop_path() {
+        let root = tempfile::tempdir().expect("root");
+        let (state, _storage) = crate::hylla::test_state(root.path()).await;
+        let files = tempfile::tempdir().expect("files");
+        let file = files.path().join("notes.txt");
+        std::fs::write(&file, b"first").expect("file");
+        let node = attach(&state, &file).await;
+
+        std::fs::write(&file, b"other").expect("edit");
+        let changed = phone_attachment_part(&state, node.id.as_str(), 0, 4096)
+            .await
+            .expect_err("changed");
+        assert_eq!(
+            changed,
+            "The file notes.txt changed after it was attached. Attach it again on your computer to share the new version."
+        );
+        let desktop_changed = attachment_bytes(&state, node.id.as_str())
+            .await
+            .expect_err("the desktop is told too");
+        std::fs::remove_file(&file).expect("remove");
+        let gone = phone_attachment_part(&state, node.id.as_str(), 0, 4096)
+            .await
+            .expect_err("gone");
+        assert_eq!(
+            gone,
+            "The file notes.txt was moved or deleted on your computer."
+        );
+        let desktop_gone = attachment_bytes(&state, node.id.as_str())
+            .await
+            .expect_err("the desktop is told where");
+        assert_eq!(
+            desktop_changed.error,
+            "The file notes.txt changed after it was attached. Attach it again to share the new version."
+        );
+        assert_eq!(
+            desktop_gone.error,
+            "The file notes.txt was moved or deleted after it was attached."
+        );
+        for desktop in [&desktop_changed, &desktop_gone] {
+            let detail = desktop.detail.as_deref().expect("the path behind More");
+            assert!(detail.contains("notes.txt"), "{detail}");
+            assert!(
+                detail.contains(&files.path().display().to_string()),
+                "{detail}"
+            );
+        }
+
+        // A refusal reason can itself name a folder; the phone sees neither.
+        let refused = KanbanBoardError::Work(WorkError::AttachmentRefused {
+            path: "/Users/someone/private/prod.env".into(),
+            reason: "files under /Users/someone/private are never attached".into(),
+        });
+        assert_eq!(
+            phone_words(&refused),
+            "Hylla will not read the file prod.env. Open the card in Hylla on your computer to see why."
+        );
+        let other = KanbanBoardError::Corrupt {
+            id: "/Users/someone/private/row".into(),
+            reason: "under /Users/someone/private".into(),
+        };
+        assert_eq!(
+            phone_words(&other),
+            "Hylla could not read this file. Open the card in Hylla on your computer to see why."
+        );
+        for words in [
+            &changed,
+            &gone,
+            &phone_words(&refused),
+            &desktop_changed.error,
+            &desktop_gone.error,
+        ] {
+            assert!(!words.contains('/'), "{words}");
+            assert!(words.starts_with(char::is_uppercase), "{words}");
+        }
+        // "The desktop" reads as the Desktop folder on a Mac.
+        for words in [
+            &changed,
+            &gone,
+            &phone_words(&refused),
+            &phone_words(&other),
+        ] {
+            assert!(!words.contains("desktop"), "{words}");
+        }
+    }
+
+    /// A refusal that names a setting tells the phone reader to change it on
+    /// the computer, names the file rather than its path, and names no tool.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_phone_is_told_to_raise_the_limit_on_the_computer_in_plain_words() {
+        let root = tempfile::tempdir().expect("root");
+        let (state, _storage) = crate::hylla::test_state(root.path()).await;
+        let files = tempfile::tempdir().expect("files");
+        let file = files.path().join("notes.txt");
+        std::fs::write(&file, vec![b'x'; 2048]).expect("file");
+        let node = attach(&state, &file).await;
+        state
+            .settings()
+            .attachment_limits_set(&AttachmentLimits {
+                max_bytes: std::num::NonZeroU64::new(1024).expect("non-zero"),
+            })
+            .await
+            .expect("lower the limit");
+
+        let err = phone_attachment_part(&state, node.id.as_str(), 0, 4096)
+            .await
+            .expect_err("over the declared limit");
+        assert_eq!(
+            err,
+            "The file notes.txt is over the 1.0 KB limit for board files. To read it, raise \"Largest attachment\" in Hylla's Settings on your computer."
+        );
+        let desktop = attachment_bytes(&state, node.id.as_str())
+            .await
+            .expect_err("the desktop refuses it too");
+        assert_eq!(
+            desktop.error,
+            "The file notes.txt is 2.0 KB, over the 1.0 KB limit. To open it, raise \"Largest attachment\" in Settings."
+        );
+
+        state
+            .settings()
+            .setting_delete(hylla_settings::ATTACHMENT_LIMITS_KEY)
+            .await
+            .expect("remove the limit");
+        let err = phone_attachment_part(&state, node.id.as_str(), 0, 4096)
+            .await
+            .expect_err("no limit is set");
+        assert_eq!(
+            err,
+            "No size limit is set for board files, so Hylla cannot read this one. Set \"Largest attachment\" in Hylla's Settings on your computer."
+        );
+    }
+}

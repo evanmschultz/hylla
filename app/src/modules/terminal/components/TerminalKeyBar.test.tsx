@@ -10,6 +10,7 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetModifiers } from "../lib/keyBar";
@@ -104,6 +105,7 @@ vi.mock("../lib/rendererPool", () => {
     setLeafOwnsSize: noop,
     setSlotFocused: noop,
     focusSlot: noop,
+    focusSlotOnShow: noop,
     poolSize: () => 0,
     poolSlotStats: () => [],
     applyBackgroundActive: noop,
@@ -145,11 +147,16 @@ vi.mock("@/modules/settings/store", () => ({
   setTerminalFontSize: saved.setTerminalFontSize,
   setPhoneTerminalFontSize: saved.setPhoneTerminalFontSize,
   terminalBaseFontSize: (p: { terminalFontSize: number }) => p.terminalFontSize,
+  terminalFontFamilyOf: () => "",
+  terminalFontWeightOf: () => "normal",
+  terminalLetterSpacingOf: () => 0,
   TERMINAL_FONT_SIZE_MIN: 8,
   TERMINAL_FONT_SIZE_MAX: 32,
 }));
 
 let writes: string[] = [];
+/** What the desktop answers `desktop_platform` with; null refuses the call. */
+let desktopOs: string | null = null;
 const decoder = new TextDecoder();
 
 beforeEach(() => {
@@ -173,6 +180,11 @@ beforeEach(() => {
     if (cmd.startsWith("plugin:event|")) return null;
     if (cmd === "pty_write") writes.push(decoder.decode(args as Uint8Array));
     if (cmd === "pty_open") return 41;
+    if (cmd === "desktop_platform") {
+      // An older desktop, or a command list that does not declare it.
+      if (desktopOs === null) throw new Error("desktop_platform: undeclared");
+      return desktopOs;
+    }
     return null;
   });
 });
@@ -181,6 +193,9 @@ afterEach(async () => {
   vi.useRealTimers();
   cleanup();
   resetModifiers();
+  desktopOs = null;
+  (await import("../lib/desktopPlatform")).forgetDesktopPlatform();
+  delete document.documentElement.dataset.terminalKeys;
   const mod = await import("../lib/useTerminalSession");
   for (const s of mod.terminalDebugStats().sessions)
     mod.disposeSession(s.leafId);
@@ -264,26 +279,6 @@ describe("key bar with the soft keyboard up", { timeout: 60_000 }, () => {
     });
     delete document.documentElement.dataset.keyboard;
   });
-  const barRow = () =>
-    screen.getByRole("toolbar", { name: "Terminal keys" }).parentElement;
-
-  // The phone frame already ends at the keyboard; floating the row there
-  // leaves its in-flow spacer as a blank strip above the row.
-  it("stays in flow when the frame is pinned to the visual viewport", async () => {
-    keyboardUp(true);
-    const leafId = await liveLeaf();
-    await barFor(leafId);
-    expect(barRow()?.className).not.toMatch(/\bfixed\b/);
-    expect(barRow()?.parentElement?.className).not.toMatch(/h-\[52px\]/);
-  });
-
-  it("floats onto the keyboard when nothing pins the frame", async () => {
-    keyboardUp(false);
-    const leafId = await liveLeaf();
-    await barFor(leafId);
-    expect(barRow()?.className).toMatch(/\bfixed\b/);
-  });
-
   /** The terminal's own input, which xterm focuses on any tap. */
   function inputOf(leafId: number): HTMLTextAreaElement {
     const field = document.createElement("textarea");
@@ -511,76 +506,14 @@ describe("pinch zoom on the terminal surface", () => {
   });
 });
 
-describe("overflowEdges", () => {
-  // The fade is the only sign the row continues; claiming an edge that is
-  // already at its end is the same defect pointed the other way.
-  it("claims an edge only where keys are actually past it", async () => {
-    const { overflowEdges } = await import("./TerminalKeyBar");
-    expect(overflowEdges(0, 900, 390)).toBe("end");
-    expect(overflowEdges(510, 900, 390)).toBe("start");
-    expect(overflowEdges(200, 900, 390)).toBe("both");
-    expect(overflowEdges(0, 390, 390)).toBe("none");
-  });
-
-  it("calls a sub-pixel remainder an end, not more keys", async () => {
-    const { overflowEdges } = await import("./TerminalKeyBar");
-    expect(overflowEdges(0, 390.4, 390)).toBe("none");
-    expect(overflowEdges(0.4, 900, 390)).toBe("end");
-  });
-
-  // JetBrains Mono arrives at `font-display: swap`, after the first paint. It
-  // rewidths every key while the row's own box stands still, so a watcher on
-  // the row alone reads the pre-swap width forever.
-  it("re-reads when a KEY rewidths and the row's own box does not", async () => {
-    const { useOverflowEdges } = await import("./TerminalKeyBar");
-    const targets: Element[] = [];
-    let fire = () => {};
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        constructor(cb: () => void) {
-          fire = cb;
-        }
-        observe(t: Element) {
-          targets.push(t);
-        }
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-
-    const row = document.createElement("div");
-    // More than one, because the swap rewidths EVERY key at once and a row
-    // with a single child cannot tell "every key" from "the first key".
-    const keys = ["ctrl", "alt", "esc", "tab"].map((name) => {
-      const key = document.createElement("button");
-      key.textContent = name;
-      row.appendChild(key);
-      return key;
-    });
-    document.body.appendChild(row);
-    // The row is parent-sized: its client box is fixed for the whole test.
-    Object.defineProperty(row, "clientWidth", { value: 390 });
-    let content = 390;
-    Object.defineProperty(row, "scrollWidth", { get: () => content });
-
-    const ref = { current: row };
-    const { result } = renderHook(() => useOverflowEdges(ref));
-    expect(result.current).toBe("none");
-    // EVERY key is watched, not only the row and not only the first — the last
-    // key is the one whose width decides where the end of the row sits.
-    for (const key of keys) expect(targets).toContain(key);
-    expect(targets).toContain(row);
-
-    content = 900;
-    act(() => fire());
-    expect(result.current).toBe("end");
-    row.remove();
-  });
-});
-
 describe("TerminalKeyBar", () => {
-  it("shown for an active terminal tab in compact only; Ctrl then c sends \\x03 via pty_write", async () => {
+  const openKeys = () =>
+    fireEvent.click(screen.getByRole("button", { name: "Keys" }));
+  const sheet = () => screen.getByRole("dialog", { name: "Keys" });
+  const inSheet = (name: string) =>
+    within(sheet()).getByRole("button", { name });
+
+  it("shown for an active terminal tab in compact only", async () => {
     const leafId = await liveLeaf();
     const { ActiveTerminalKeyBar } = await import("./TerminalKeyBar");
     const tabs = tabsFor(leafId);
@@ -592,82 +525,104 @@ describe("TerminalKeyBar", () => {
     expect(screen.queryByRole("toolbar")).toBeNull();
     view.rerender(<ActiveTerminalKeyBar tabs={tabs} activeId={1} compact />);
     expect(screen.getByRole("toolbar", { name: "Terminal keys" })).toBeTruthy();
+  });
 
-    const ctrl = screen.getByRole("button", { name: "Ctrl" });
+  /**
+   * A standing row of fourteen keys took two rows from every terminal, and a
+   * full-screen program's prompt and status lines were what it pushed out.
+   * What stands now is the way in and the keyboard's own toggle, nothing else.
+   */
+  it("keeps one button for the keys, and none of the keys, on screen", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    const standing = within(
+      screen.getByRole("toolbar", { name: "Terminal keys" }),
+    ).getAllByRole("button");
+    expect(standing.map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Keys",
+      "Show keyboard",
+    ]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // Both at the one touch size, by the shared button's own variants.
+    expect(standing.map((b) => b.getAttribute("data-size"))).toEqual([
+      "touch",
+      "icon-touch",
+    ]);
+  });
+
+  it("borrows the status strip's slot, so it costs the terminal no row", async () => {
+    const { setTerminalKeysSlot } = await import("../lib/keysSlot");
+    const strip = document.createElement("div");
+    document.body.append(strip);
+    act(() => setTerminalKeysSlot(strip));
+    try {
+      const leafId = await liveLeaf();
+      const view = await barFor(leafId);
+      const bar = screen.getByRole("toolbar", { name: "Terminal keys" });
+      expect(strip.contains(bar)).toBe(true);
+      expect(view.container.contains(bar)).toBe(false);
+    } finally {
+      act(() => setTerminalKeysSlot(null));
+      strip.remove();
+    }
+  });
+
+  it("builds Ctrl + C in the sheet and sends \\x03 on Send, then closes", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    const ctrl = inSheet("Control");
     fireEvent.click(ctrl);
+    fireEvent.click(inSheet("C"));
     expect(ctrl.getAttribute("aria-pressed")).toBe("true");
-    expect(ctrl.dataset.state).toBe("once");
-    // The soft keyboard's letter arrives through xterm's onData, not the bar.
-    act(() => typed(leafId, "c"));
+    expect(inSheet("C").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("chord-preview").textContent).toBe("Ctrl + C");
+    // Picking sends nothing: the chord goes when the reader says so.
+    expect(writes).toEqual([]);
+    fireEvent.click(inSheet("Send"));
     expect(writes).toEqual(["\x03"]);
-    expect(ctrl.getAttribute("aria-pressed")).toBe("false");
-    act(() => typed(leafId, "c"));
-    expect(writes).toEqual(["\x03", "c"]);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
-  it("long-press locks Ctrl across keys until tapped off", async () => {
+  // Esc, Tab and the arrows are what a terminal is asked for most: with
+  // nothing held they cost one tap, and the sheet stays for the next one.
+  it("with nothing held, a key is sent at once and the sheet stays open", async () => {
     const leafId = await liveLeaf();
     await barFor(leafId);
+    openKeys();
+    fireEvent.click(inSheet("Escape"));
+    fireEvent.click(inSheet("Shift Tab"));
+    fireEvent.click(inSheet("Tab"));
+    expect(writes).toEqual(["\x1b", "\x1b[Z", "\t"]);
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    expect((inSheet("Send") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  /**
+   * The sheet is anchored at the bottom, so a row that appears in it moves
+   * every key above it. Send appearing only once Ctrl was picked moved C from
+   * under the finger reaching for it, and the tap landed on U.
+   */
+  it("keeps every control in place when a modifier is picked", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    const names = () =>
+      within(sheet())
+        .getAllByRole("button")
+        .map((b) => b.getAttribute("aria-label") ?? b.textContent);
+    const before = names();
+    fireEvent.click(inSheet("Control"));
+    fireEvent.click(inSheet("C"));
+    expect(names()).toEqual(before);
+  });
+
+  it("an arrow repeats while held: first at 0.5 s, then every 0.1 s", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
     vi.useFakeTimers();
-    const ctrl = screen.getByRole("button", { name: "Ctrl" });
-    fireEvent.pointerDown(ctrl);
-    act(() => {
-      vi.advanceTimersByTime(500);
-    });
-    fireEvent.pointerUp(ctrl);
-    fireEvent.click(ctrl);
-    expect(ctrl.dataset.state).toBe("locked");
-    expect(ctrl.getAttribute("aria-pressed")).toBe("true");
-    act(() => typed(leafId, "c"));
-    act(() => typed(leafId, "d"));
-    fireEvent.click(screen.getByRole("button", { name: "Up" }));
-    expect(writes).toEqual(["\x03", "\x04", "\x1b[1;5A"]);
-    expect(ctrl.dataset.state).toBe("locked");
-    fireEvent.click(ctrl);
-    expect(ctrl.dataset.state).toBe("off");
-    act(() => typed(leafId, "e"));
-    expect(writes[writes.length - 1]).toBe("e");
-  });
-
-  it("compose_send_pastes_then_presses_return", async () => {
-    const leafId = await liveLeaf();
-    await barFor(leafId);
-    const term = pool.state.bound.get(leafId)?.term as FakeTerm;
-    term.modes.bracketedPasteMode = true;
-    fireEvent.click(screen.getByRole("button", { name: "Compose" }));
-    const box = screen.getByRole("textbox", { name: "Compose" });
-    fireEvent.change(box, { target: { value: "fix the bug\nthen test" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    expect(writes).toEqual(["\x1b[200~fix the bug\rthen test\x1b[201~\r"]);
-    expect(screen.queryByRole("textbox", { name: "Compose" })).toBeNull();
-  });
-
-  it("compose_insert_pastes_without_return", async () => {
-    const leafId = await liveLeaf();
-    await barFor(leafId);
-    fireEvent.click(screen.getByRole("button", { name: "Compose" }));
-    const box = screen.getByRole("textbox", { name: "Compose" });
-    fireEvent.change(box, { target: { value: "git status" } });
-    fireEvent.click(screen.getByRole("button", { name: "Insert" }));
-    expect(writes).toEqual(["git status"]);
-    expect(screen.queryByRole("textbox", { name: "Compose" })).toBeNull();
-  });
-
-  it("compose_field_types_commands_verbatim", async () => {
-    const leafId = await liveLeaf();
-    await barFor(leafId);
-    fireEvent.click(screen.getByRole("button", { name: "Compose" }));
-    const box = screen.getByRole("textbox", { name: "Compose" });
-    expect(box.getAttribute("autocorrect")).toBe("off");
-    expect(box.getAttribute("autocapitalize")).toBe("off");
-    expect(box.getAttribute("spellcheck")).toBe("false");
-  });
-
-  it("arrow repeats while held: first at 0.5 s, then every 0.1 s", async () => {
-    const leafId = await liveLeaf();
-    await barFor(leafId);
-    vi.useFakeTimers();
-    const up = screen.getByRole("button", { name: "Up" });
+    const up = inSheet("Up");
     fireEvent.pointerDown(up);
     expect(writes).toEqual(["\x1b[A"]);
     act(() => {
@@ -689,6 +644,147 @@ describe("TerminalKeyBar", () => {
       vi.advanceTimersByTime(1000);
     });
     expect(writes).toHaveLength(4);
+  });
+
+  /**
+   * Which keys a keyboard has is the desktop's fact. The phone's own platform
+   * is always iOS and says nothing about it, so Cmd rests on the desktop's
+   * answer and is withheld when there is none.
+   */
+  it("offers Cmd only when the desktop says it is a Mac", async () => {
+    const leafId = await liveLeaf();
+    for (const [answer, offered] of [
+      ["macos", true],
+      ["linux", false],
+      [null, false],
+    ] as const) {
+      desktopOs = answer;
+      const { forgetDesktopPlatform } = await import("../lib/desktopPlatform");
+      forgetDesktopPlatform();
+      const view = await barFor(leafId);
+      openKeys();
+      await act(async () => {});
+      expect(
+        within(sheet()).queryByRole("button", { name: "Command" }) !== null,
+      ).toBe(offered);
+      view.unmount();
+    }
+  });
+
+  /**
+   * A desktop paired before it could say what it is refuses the question.
+   * Updated, it answers, and the phone asks again on the link that comes back
+   * rather than waiting for the terminal to be closed and opened.
+   */
+  it("offers Cmd once an updated desktop answers on a new link", async () => {
+    const { setLinkStatus } = await import("@/lib/remote/linkStatus");
+    const { forgetDesktopPlatform } = await import("../lib/desktopPlatform");
+    forgetDesktopPlatform();
+    desktopOs = null;
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    await act(async () => {});
+    expect(within(sheet()).queryByRole("button", { name: "Command" })).toBe(
+      null,
+    );
+
+    desktopOs = "macos";
+    await act(async () => {
+      setLinkStatus("lost");
+      setLinkStatus("live");
+    });
+
+    await waitFor(() => expect(inSheet("Command")).toBeTruthy());
+  });
+
+  it("says why a Cmd chord cannot be sent, and sends the ones a terminal gets", async () => {
+    desktopOs = "macos";
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    await waitFor(() => expect(inSheet("Command")).toBeTruthy());
+    fireEvent.click(inSheet("Command"));
+    fireEvent.click(inSheet("D"));
+    expect((inSheet("Send") as HTMLButtonElement).disabled).toBe(true);
+    expect(within(sheet()).getByRole("alert").textContent).toMatch(/Mac keeps/);
+
+    // Cmd+Left is the line's start, sent as the Mac's own terminal sends it.
+    fireEvent.click(inSheet("Left"));
+    fireEvent.click(inSheet("Send"));
+    expect(writes).toEqual(["\x1bOH"]);
+  });
+
+  it("holds Ctrl for the next key typed on the soft keyboard", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    fireEvent.click(inSheet("Control"));
+    fireEvent.click(inSheet("Type the key"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(
+      screen.getByRole("button", { name: /Ctrl held for the next key/ }),
+    ).toBeTruthy();
+    // The soft keyboard's letter arrives through xterm's onData.
+    act(() => typed(leafId, "c"));
+    act(() => typed(leafId, "c"));
+    expect(writes).toEqual(["\x03", "c"]);
+    expect(screen.getByRole("button", { name: "Keys" })).toBeTruthy();
+  });
+
+  /**
+   * The sheet takes the bottom of the screen as the keyboard does. The
+   * terminal must read it the same way, or opening the sheet resizes the
+   * program it was opened to send a key to.
+   */
+  it("marks the screen while the sheet is open, and unmarks it on close", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    const root = document.documentElement;
+    expect(root.dataset.terminalKeys).toBeUndefined();
+    openKeys();
+    expect(root.dataset.terminalKeys).toBe("open");
+    fireEvent.click(inSheet("Close"));
+    expect(root.dataset.terminalKeys).toBeUndefined();
+  });
+
+  const openCompose = () => {
+    openKeys();
+    fireEvent.click(inSheet("Compose"));
+  };
+
+  it("compose_send_pastes_then_presses_return", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    const term = pool.state.bound.get(leafId)?.term as FakeTerm;
+    term.modes.bracketedPasteMode = true;
+    openCompose();
+    const box = screen.getByRole("textbox", { name: "Compose" });
+    fireEvent.change(box, { target: { value: "fix the bug\nthen test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(writes).toEqual(["\x1b[200~fix the bug\rthen test\x1b[201~\r"]);
+    expect(screen.queryByRole("textbox", { name: "Compose" })).toBeNull();
+  });
+
+  it("compose_insert_pastes_without_return", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openCompose();
+    const box = screen.getByRole("textbox", { name: "Compose" });
+    fireEvent.change(box, { target: { value: "git status" } });
+    fireEvent.click(screen.getByRole("button", { name: "Insert" }));
+    expect(writes).toEqual(["git status"]);
+    expect(screen.queryByRole("textbox", { name: "Compose" })).toBeNull();
+  });
+
+  it("compose_field_types_commands_verbatim", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openCompose();
+    const box = screen.getByRole("textbox", { name: "Compose" });
+    expect(box.getAttribute("autocorrect")).toBe("off");
+    expect(box.getAttribute("autocapitalize")).toBe("off");
+    expect(box.getAttribute("spellcheck")).toBe("false");
   });
 });
 

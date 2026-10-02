@@ -1,3 +1,5 @@
+import { appliedZoom } from "@/lib/useZoom";
+
 /**
  * iOS keeps the layout viewport full-height when the soft keyboard opens and
  * shrinks only the visual viewport, shifting it by `offsetTop`. The app shell
@@ -6,20 +8,53 @@
  */
 export type ViewportBox = { top: number; height: number; keyboard: boolean };
 
-/** A shrink smaller than this is browser chrome settling, not a keyboard. */
+/**
+ * A shrink smaller than this, in screen points, is browser chrome settling,
+ * not a keyboard. A phone's landscape keyboard is about 160 points tall.
+ */
 const KEYBOARD_MIN = 120;
 
+/**
+ * `zoom` is the page's own: the keyboard keeps its size on the glass while a
+ * zoomed page's px grow, so the same keyboard measures fewer of them.
+ */
 export function viewportBox(
   layoutHeight: number,
   visualHeight: number,
   visualOffsetTop: number,
+  zoom = 1,
 ): ViewportBox {
   const height = Math.max(0, Math.round(visualHeight));
   return {
     top: Math.max(0, Math.round(visualOffsetTop)),
     height,
-    keyboard: layoutHeight - height > KEYBOARD_MIN,
+    keyboard: (layoutHeight - height) * zoom > KEYBOARD_MIN,
   };
+}
+
+let resting = { width: 0, height: 0 };
+
+/**
+ * The layout viewport's height with no keyboard up: the tallest it has been
+ * at this width. WebKit does not always leave the layout viewport alone: with
+ * some fields focused it shrinks it to the visual one, and a keyboard measured
+ * against that is no keyboard at all. A new width is a turned or re-zoomed
+ * page, whose heights start over.
+ */
+export function restingLayoutHeight(): number {
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  if (resting.width !== width || height > resting.height) {
+    resting = { width, height };
+  }
+  return resting.height;
+}
+
+/** How much of the screen's height the keyboard covers now, in CSS px. */
+export function keyboardInset(): number {
+  const vv = window.visualViewport;
+  if (!vv) return 0;
+  return Math.max(0, restingLayoutHeight() - vv.height - vv.offsetTop);
 }
 
 /**
@@ -63,6 +98,12 @@ const NOT_TYPED = new Set([
 /** Space kept between a revealed field and the keyboard's edge. */
 const REVEAL_MARGIN = 12;
 
+/** A stretch of the screen, top to bottom, in viewport px. */
+type Span = { top: number; bottom: number };
+
+/** Lines kept in view above the one being typed, so it is read in context. */
+const CONTEXT_LINES = 1;
+
 /**
  * A field the soft keyboard types into. The terminal's own input is not one:
  * the terminal keeps its prompt in view itself, and a second hand scrolling
@@ -77,53 +118,291 @@ function isTypingField(el: Element | null): el is HTMLElement {
   return el.isContentEditable === true;
 }
 
+/** What a hidden copy of a text box needs to wrap its text as the box does. */
+const MIRRORED = [
+  "boxSizing",
+  "width",
+  "paddingTop",
+  "paddingRight",
+  "paddingBottom",
+  "paddingLeft",
+  "borderTopWidth",
+  "borderRightWidth",
+  "borderBottomWidth",
+  "borderLeftWidth",
+  "borderTopStyle",
+  "borderRightStyle",
+  "borderBottomStyle",
+  "borderLeftStyle",
+  "fontFamily",
+  "fontSize",
+  "fontWeight",
+  "fontStyle",
+  "fontVariant",
+  "fontStretch",
+  "letterSpacing",
+  "wordSpacing",
+  "lineHeight",
+  "textTransform",
+  "textIndent",
+  "tabSize",
+  "wordBreak",
+  "overflowWrap",
+] as const;
+
+/**
+ * Where the caret's line sits in a text area, from its top edge: the text up
+ * to the caret is laid out in a hidden copy that wraps as the box does. A
+ * text area exposes no caret geometry of its own.
+ */
+function textAreaCaret(field: HTMLTextAreaElement): {
+  top: number;
+  height: number;
+} {
+  const style = getComputedStyle(field);
+  const copy = document.createElement("div");
+  for (const key of MIRRORED) copy.style[key] = style[key];
+  Object.assign(copy.style, {
+    position: "absolute",
+    top: "0",
+    left: "0",
+    visibility: "hidden",
+    pointerEvents: "none",
+    overflow: "hidden",
+    height: "auto",
+    whiteSpace: "pre-wrap",
+  });
+  copy.setAttribute("aria-hidden", "true");
+  const end = field.selectionEnd ?? field.value.length;
+  copy.textContent = field.value.slice(0, end);
+  const mark = document.createElement("span");
+  // Zero width, so it sits on the caret's line and moves no wrap.
+  mark.textContent = "​";
+  copy.append(mark);
+  document.body.append(copy);
+  try {
+    // The marker spans only the glyphs; the line is `line-height` tall, the
+    // difference split above and below them.
+    const glyphs = mark.offsetHeight;
+    const lineHeight = Number.parseFloat(style.lineHeight);
+    const height = lineHeight > glyphs ? lineHeight : glyphs;
+    return {
+      top:
+        field.clientTop +
+        mark.offsetTop -
+        (height - glyphs) / 2 -
+        field.scrollTop,
+      height,
+    };
+  } finally {
+    copy.remove();
+  }
+}
+
+/**
+ * The line being typed, with `CONTEXT_LINES` above it, in viewport px. A
+ * one-line input is its own line. Where no caret can be read, the field.
+ */
+export function caretSpan(field: HTMLElement): { top: number; bottom: number } {
+  const box = field.getBoundingClientRect();
+  if (field instanceof HTMLTextAreaElement) {
+    const caret = textAreaCaret(field);
+    if (caret.height > 0) {
+      const top = box.top + caret.top;
+      // The first line has none above it; the padding above it is no line
+      // to keep in view, and counting it can crowd Send off the space.
+      const firstLine =
+        box.top +
+        field.clientTop +
+        (Number.parseFloat(getComputedStyle(field).paddingTop) || 0) -
+        field.scrollTop;
+      return {
+        top: Math.max(
+          box.top,
+          Math.min(firstLine, top),
+          top - caret.height * CONTEXT_LINES,
+        ),
+        bottom: Math.min(box.bottom, top + caret.height),
+      };
+    }
+    return box;
+  }
+  if (field instanceof HTMLInputElement) return box;
+  const selection = document.getSelection();
+  if (selection === null || selection.rangeCount === 0) return box;
+  const range = selection.getRangeAt(0);
+  if (!field.contains(range.endContainer)) return box;
+  const line = range.getBoundingClientRect();
+  // A caret on an empty line has no box of its own.
+  if (line.height === 0) return box;
+  return {
+    top: Math.max(box.top, line.top - line.height * CONTEXT_LINES),
+    bottom: line.bottom,
+  };
+}
+
 /**
  * Scrolls every pane holding `field` just far enough that it sits inside
  * `band`, the part of the screen the keyboard leaves. Only panes that scroll
  * are moved: the shell is fixed, so the pinned layout viewport cannot carry
  * the field up the way WebKit's own focus scroll would.
+ *
+ * `whole` brings the field and its Send where both fit, else the line being
+ * typed and Send, else the field alone. Otherwise only the line being typed
+ * is kept in view, so typing moves nothing while that line and, with `send`,
+ * the form's Send below it show. A box that grows as it fills pushes its Send
+ * down a line at a time, and a Send under the keyboard cannot be pressed
+ * until the keyboard is put away. Either way the caret's line is never left
+ * under the keyboard.
+ *
+ * A text box whose text outgrew it scrolls inside itself, and its own scroll
+ * can hide the caret's line where no pane holding it can reach: its text
+ * re-wraps when the box changes width, and the scroll that showed the caret
+ * no longer does. So the box's own text is scrolled first, to the caret's
+ * line within the box, and again last, within what of the box shows.
  */
 export function revealField(
   field: HTMLElement,
   band: { top: number; bottom: number },
+  whole = true,
+  send = whole,
 ): void {
+  const box = field instanceof HTMLTextAreaElement ? field : null;
+  if (box) keepCaretInBox(box, box.getBoundingClientRect());
   // A field in a form is typed to be sent: its Send comes up with it when
   // both fit, or the answer cannot be sent until the keyboard goes away.
-  const send = field
-    .closest("form")
-    ?.querySelector<HTMLElement>('[type="submit"]');
+  const submit = send
+    ? field.closest("form")?.querySelector<HTMLElement>('[type="submit"]')
+    : null;
   for (let pane = field.parentElement; pane; pane = pane.parentElement) {
     const { overflowY } = getComputedStyle(pane);
     if (overflowY !== "auto" && overflowY !== "scroll") continue;
     if (pane.scrollHeight <= pane.clientHeight) continue;
     const shown = pane.getBoundingClientRect();
-    const top = Math.max(shown.top, band.top) + REVEAL_MARGIN;
-    const bottom = Math.min(shown.bottom, band.bottom) - REVEAL_MARGIN;
-    const at = withSend(field.getBoundingClientRect(), send, bottom - top);
-    if (at.bottom > bottom) {
-      // A field taller than the space keeps its top in view, where typing starts.
-      pane.scrollTop += Math.max(0, Math.min(at.bottom - bottom, at.top - top));
-    } else if (at.top < top) {
-      pane.scrollTop -= top - at.top;
-    }
+    const edge = {
+      top: Math.max(shown.top, band.top),
+      bottom: Math.min(shown.bottom, band.bottom),
+    };
+    const spaced = {
+      top: edge.top + REVEAL_MARGIN,
+      bottom: edge.bottom - REVEAL_MARGIN,
+    };
+    const fieldBox = field.getBoundingClientRect();
+    const caret = caretSpan(field);
+    const sendBottom = submit?.getBoundingClientRect().bottom;
+    const toSend = (from: Span): Span =>
+      sendBottom === undefined
+        ? from
+        : { top: from.top, bottom: Math.max(from.bottom, sendBottom) };
+    // The most that fits, Send before the rest of the field: the answer can
+    // be sent, and the line being typed shows, whatever else is scrolled off.
+    // A zoomed phone leaves so little that the line and Send may fit only
+    // edge to edge, and that still beats leaving Send under the keyboard.
+    const tries: [Span, Span][] = whole
+      ? [
+          [toSend(fieldBox), spaced],
+          [toSend(caret), spaced],
+          [toSend(caret), edge],
+          [fieldBox, spaced],
+        ]
+      : [
+          [toSend(caret), spaced],
+          [toSend(caret), edge],
+        ];
+    const [target, within] = tries.find(
+      ([t, room]) => t.bottom - t.top <= room.bottom - room.top,
+    ) ?? [caret, spaced];
+    scrollInto(pane, field, target, within.top, within.bottom);
   }
+  if (box) keepCaretInBox(box, shownOf(box, band));
 }
 
 /**
- * The span from `field` down to its form's Send, where that fits in `room`;
- * otherwise the field alone, since typing is what the keyboard is up for.
+ * What of `field` can be seen, in viewport px: inside `band`, less the reveal
+ * margin, and inside every box that clips what it holds.
  */
-function withSend(
-  field: DOMRect,
-  send: HTMLElement | null | undefined,
-  room: number,
+function shownOf(
+  field: HTMLElement,
+  band: { top: number; bottom: number },
 ): { top: number; bottom: number } {
-  if (!send) return field;
-  const at = send.getBoundingClientRect();
-  if (at.bottom <= field.bottom) return field;
-  return at.bottom - field.top <= room
-    ? { top: field.top, bottom: at.bottom }
-    : field;
+  let top = band.top + REVEAL_MARGIN;
+  let bottom = band.bottom - REVEAL_MARGIN;
+  for (let el = field.parentElement; el; el = el.parentElement) {
+    if (getComputedStyle(el).overflowY === "visible") continue;
+    const at = el.getBoundingClientRect();
+    top = Math.max(top, at.top);
+    bottom = Math.min(bottom, at.bottom);
+  }
+  return { top, bottom };
+}
+
+/**
+ * Scrolls a text box's own text so the caret's line, with `CONTEXT_LINES`
+ * above it, lies within the box's visible text and within `shown`. Where both
+ * do not fit, the caret's line wins. A line already there moves nothing.
+ */
+function keepCaretInBox(
+  field: HTMLTextAreaElement,
+  shown: { top: number; bottom: number },
+): void {
+  if (field.scrollHeight <= field.clientHeight) return;
+  const caret = textAreaCaret(field);
+  if (caret.height <= 0) return;
+  const at = field.getBoundingClientRect();
+  // Inside the box's padding, where its text rests when scrolled to an end.
+  const style = getComputedStyle(field);
+  const inner = at.top + field.clientTop;
+  const top = Math.max(
+    inner + (Number.parseFloat(style.paddingTop) || 0),
+    shown.top,
+  );
+  const bottom = Math.min(
+    inner + field.clientHeight - (Number.parseFloat(style.paddingBottom) || 0),
+    shown.bottom,
+  );
+  // Nothing of the box shows: its own scroll cannot bring anything into view.
+  if (bottom <= top) return;
+  const line = at.top + caret.top;
+  const lineBottom = line + caret.height;
+  const context = line - caret.height * CONTEXT_LINES;
+  let by = 0;
+  if (lineBottom > bottom) {
+    by = lineBottom - bottom;
+  } else if (context < top) {
+    by = Math.max(context - top, lineBottom - bottom);
+  }
+  // Whole pixels, rounded away from the edge: a fraction left over would
+  // leave the line's edge clipped.
+  by = by > 0 ? Math.ceil(by) : Math.floor(by);
+  if (by !== 0) field.scrollTop = field.scrollTop + by;
+}
+
+/**
+ * Moves `pane` so `target` lies within `top`..`bottom`, and puts it back when
+ * the field did not move with it: a field pinned by `position: sticky` stays
+ * where it is, and scrolling under it only moves what the reader is reading.
+ */
+function scrollInto(
+  pane: HTMLElement,
+  field: HTMLElement,
+  target: { top: number; bottom: number },
+  top: number,
+  bottom: number,
+): void {
+  let by = 0;
+  if (target.bottom > bottom) {
+    // Too tall to fit: its top stays in view, where the reading starts.
+    by = Math.max(0, Math.min(target.bottom - bottom, target.top - top));
+  } else if (target.top < top) {
+    by = target.top - top;
+  }
+  if (by === 0) return;
+  const was = pane.scrollTop;
+  const before = field.getBoundingClientRect().top;
+  pane.scrollTop = was + by;
+  if (Math.abs(field.getBoundingClientRect().top - before) < 1) {
+    pane.scrollTop = was;
+  }
 }
 
 /**
@@ -134,6 +413,14 @@ function withSend(
  *
  * With the keyboard up, the focused field is brought above it, on the frame
  * after the shell has shrunk and again whenever focus moves to another field.
+ * Each keystroke and caret move then keeps the line being typed above it, and
+ * the form's Send with it where both fit: a box that grows as it fills, or a
+ * caret moved down a long answer, would otherwise carry the text, or the one
+ * button that sends it, under the keyboard.
+ *
+ * The caret's line is kept in view with the keyboard down too, and after the
+ * phone turns: a turn re-wraps a text box's text without moving its own
+ * scroll, and can leave the visual viewport's box as it was.
  */
 export function trackVisualViewport(root: HTMLElement): () => void {
   const unpin = pinLayoutViewport();
@@ -141,46 +428,109 @@ export function trackVisualViewport(root: HTMLElement): () => void {
   if (!vv) return unpin;
   let frame = 0;
   let revealFrame = 0;
+  let whole = false;
   let last = "";
   const reveal = () => {
     revealFrame = 0;
-    if (root.dataset.keyboard !== "open") return;
+    // With no keyboard to clear, only the line being typed is kept in view.
+    const up = root.dataset.keyboard === "open";
+    const all = whole && up;
+    whole = false;
     const field = document.activeElement;
     if (!isTypingField(field)) return;
-    revealField(field, { top: vv.offsetTop, bottom: vv.offsetTop + vv.height });
+    revealField(
+      field,
+      { top: vv.offsetTop, bottom: vv.offsetTop + vv.height },
+      all,
+      up,
+    );
   };
-  // A frame later, so the shell's new height has been laid out first.
+  // A frame later, so the shell's new height, or the box's new text, has
+  // been laid out first.
   const scheduleReveal = () => {
+    whole = true;
     if (revealFrame === 0) revealFrame = requestAnimationFrame(reveal);
   };
+  const scheduleCaret = () => {
+    if (revealFrame === 0) revealFrame = requestAnimationFrame(reveal);
+  };
+  let mounted = false;
   const write = () => {
     frame = 0;
-    const box = viewportBox(window.innerHeight, vv.height, vv.offsetTop);
+    // One height for both: WebKit can report the layout viewport as short as
+    // the visual one while a keyboard is up, which would read as no keyboard
+    // and put overlays under it.
+    const layout = restingLayoutHeight();
+    const box = viewportBox(layout, vv.height, vv.offsetTop, appliedZoom());
     const next = `${box.top}/${box.height}/${box.keyboard}`;
     if (next === last) return;
     last = next;
     // Overlays portal outside the shell, so they are told where the keyboard
     // starts rather than inheriting the shell's box.
-    const bottom = Math.max(0, window.innerHeight - box.top - box.height);
+    const bottom = Math.max(0, layout - box.top - box.height);
     root.style.setProperty("--vv-top", `${box.top}px`);
     root.style.setProperty("--vv-height", `${box.height}px`);
     root.style.setProperty("--vv-bottom", `${Math.round(bottom)}px`);
     root.dataset.keyboard = box.keyboard ? "open" : "closed";
     if (box.keyboard) scheduleReveal();
+    // The first box is the page's own, before anything could have moved.
+    else if (mounted) scheduleCaret();
   };
   const schedule = () => {
     if (frame === 0) frame = requestAnimationFrame(write);
   };
+  const onTurn = () => {
+    schedule();
+    scheduleCaret();
+  };
+  // What holds the field can move it after it was brought up: the board's
+  // answer box stops being pinned once the keyboard shortens its panel, and
+  // drops back into the page below what shows. A layout change on the field
+  // or anything holding it is followed as a new focus is.
+  const holders =
+    typeof MutationObserver === "undefined"
+      ? null
+      : new MutationObserver(scheduleReveal);
+  const onFocusIn = () => {
+    holders?.disconnect();
+    const field = document.activeElement;
+    if (isTypingField(field)) {
+      for (
+        let el: HTMLElement | null = field;
+        el !== null && el !== root && el !== document.body;
+        el = el.parentElement
+      ) {
+        holders?.observe(el, {
+          attributes: true,
+          attributeFilter: ["class", "style"],
+        });
+      }
+    }
+    scheduleReveal();
+  };
+  const onFocusOut = () => holders?.disconnect();
   write();
+  mounted = true;
   vv.addEventListener("resize", schedule);
   vv.addEventListener("scroll", schedule);
-  document.addEventListener("focusin", scheduleReveal, true);
+  window.addEventListener("resize", onTurn);
+  window.addEventListener("orientationchange", onTurn);
+  document.addEventListener("focusin", onFocusIn, true);
+  document.addEventListener("focusout", onFocusOut, true);
+  document.addEventListener("input", scheduleCaret, true);
+  document.addEventListener("selectionchange", scheduleCaret);
   return () => {
     if (frame !== 0) cancelAnimationFrame(frame);
     if (revealFrame !== 0) cancelAnimationFrame(revealFrame);
+    holders?.disconnect();
     unpin();
     vv.removeEventListener("resize", schedule);
     vv.removeEventListener("scroll", schedule);
-    document.removeEventListener("focusin", scheduleReveal, true);
+    window.removeEventListener("resize", onTurn);
+    window.removeEventListener("orientationchange", onTurn);
+    document.removeEventListener("focusin", onFocusIn, true);
+    document.removeEventListener("focusout", onFocusOut, true);
+    document.removeEventListener("input", scheduleCaret, true);
+    document.removeEventListener("selectionchange", scheduleCaret);
   };
 }

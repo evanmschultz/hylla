@@ -102,11 +102,11 @@ function HookAgentRow({
         size={14}
         className="shrink-0 text-muted-foreground"
       />
-      <span className="flex-1 truncate text-[12px] text-muted-foreground">
+      <span className="flex-1 truncate text-[0.75rem] text-muted-foreground">
         {label}
       </span>
       {ready ? (
-        <span className="flex items-center gap-1 text-[11px] font-medium text-primary">
+        <span className="flex items-center gap-1 text-[0.6875rem] font-medium text-primary">
           <HugeiconsIcon
             icon={CheckmarkCircle02Icon}
             size={13}
@@ -119,7 +119,7 @@ function HookAgentRow({
           type="button"
           onClick={onEnable}
           disabled={installing}
-          className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-60"
+          className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.6875rem] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-60"
         >
           {installing ? (
             <HugeiconsIcon
@@ -170,7 +170,7 @@ function NotificationRow({
         {n.title ?? displayAgent(n.agent)}{" "}
         <span className="text-muted-foreground">{NOTIF_LABEL[n.kind]}</span>
       </span>
-      <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">
+      <span className="shrink-0 text-[0.625rem] tabular-nums text-muted-foreground">
         {relativeTime(n.at)}
       </span>
     </button>
@@ -262,7 +262,7 @@ export function NotificationBell({ onActivate, onActivateLocal }: Props) {
             strokeWidth={1.75}
           />
           {badge > 0 ? (
-            <span className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[9px] font-semibold leading-none text-primary-foreground">
+            <span className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[0.5625rem] font-semibold leading-none text-primary-foreground">
               {badge > 9 ? "9+" : badge}
             </span>
           ) : null}
@@ -274,12 +274,12 @@ export function NotificationBell({ onActivate, onActivateLocal }: Props) {
         className="w-80 overflow-hidden p-0 gap-0.5"
       >
         <div className="flex h-10 items-center gap-2 px-3 pt-0.5">
-          <span className="flex gap-1 text-[13px] text-foreground">
+          <span className="flex gap-1 text-[0.8125rem] text-foreground">
             Notifications
           </span>
           <div className="ml-auto flex items-center gap-2">
             {activeCount > 0 ? (
-              <span className="rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
+              <span className="rounded-full bg-accent px-1.5 py-0.5 text-[0.625rem] font-medium tabular-nums text-muted-foreground">
                 {activeCount} active
               </span>
             ) : null}
@@ -287,7 +287,7 @@ export function NotificationBell({ onActivate, onActivateLocal }: Props) {
               <button
                 type="button"
                 onClick={clearNotifications}
-                className="rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                className="rounded-md px-1.5 py-0.5 text-[0.6875rem] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               >
                 Clear
               </button>
@@ -332,7 +332,7 @@ export function NotificationBell({ onActivate, onActivateLocal }: Props) {
         )}
 
         <div className="border-t border-border/60 p-1">
-          <div className="flex items-center gap-1.5 px-2 pt-1 pb-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground/70">
+          <div className="flex items-center gap-1.5 px-2 pt-1 pb-0.5 text-[0.625rem] font-medium uppercase tracking-wide text-muted-foreground/70">
             <HugeiconsIcon
               icon={Notification03Icon}
               size={11}

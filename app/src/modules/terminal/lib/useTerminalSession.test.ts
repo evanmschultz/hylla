@@ -58,11 +58,14 @@ const pool = vi.hoisted(() => {
         kickPty(c: number, r: number): void;
       } | null;
     } | null;
+    // Each focus asked of the pool, and whether it came from a show or a tap.
+    focus: string[];
   } = {
     bound: new Map(),
     ownsSize: new Map(),
     fitOnBind: null,
     adapter: null,
+    focus: [],
   };
   const decode = (d: string | Uint8Array) =>
     typeof d === "string" ? d : new TextDecoder().decode(d);
@@ -161,7 +164,8 @@ vi.mock("./rendererPool", () => {
       pool.state.ownsSize.set(id, owns);
     },
     setSlotFocused: noop,
-    focusSlot: noop,
+    focusSlot: (id: number) => pool.state.focus.push(`focus:${id}`),
+    focusSlotOnShow: (id: number) => pool.state.focus.push(`show:${id}`),
     poolSize: () => 0,
     poolSlotStats: () => [],
     applyBackgroundActive: noop,
@@ -240,7 +244,22 @@ afterEach(() => {
   pool.state.bound.clear();
   pool.state.ownsSize.clear();
   pool.state.fitOnBind = null;
+  pool.state.focus = [];
   link.heard = [];
+});
+
+// Whether a show may focus is the pool's to say (`focusSlotOnShow`); the
+// session must ask it rather than focus outright, or the phone's keyboard
+// rises every time a terminal is opened from the tab bar.
+describe("a terminal coming on screen", () => {
+  it("asks the pool's on-show focus, never a bare focus", async () => {
+    const { leafId, hook } = await mount();
+    await waitFor(() => expect(pool.state.focus).toContain(`show:${leafId}`));
+    expect(pool.state.focus).not.toContain(`focus:${leafId}`);
+    // A tap is a different thing: it focuses outright.
+    hook.result.current.focus();
+    expect(pool.state.focus).toContain(`focus:${leafId}`);
+  });
 });
 
 let nextLeaf = 1000;

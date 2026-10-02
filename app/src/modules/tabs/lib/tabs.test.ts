@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // timeout runs. Cold, it costs seconds under load inside the first spec's 5 s,
 // and a spec timed out inside `act` leaves React's act queue open for the next.
 import "./useTabs";
-import "@/modules/sidebar/DesktopSessions";
+import "@/modules/phoneNav/TerminalsList";
 import "@/modules/sidebar/lib/desktopSession";
 import "@/modules/terminal/lib/remote-bridge";
 
@@ -162,27 +162,37 @@ describe("desktop sessions in the drawer", () => {
       return null;
     });
     const { useTabs } = await load();
-    const { DesktopSessions } = await import(
-      "@/modules/sidebar/DesktopSessions"
-    );
+    const { TerminalsList } = await import("@/modules/phoneNav/TerminalsList");
     const { attachRemote } = await import(
       "@/modules/terminal/lib/remote-bridge"
     );
     const tabs = renderHook(() => useTabs());
     render(
-      createElement(DesktopSessions, {
-        device: "iPhone",
-        onAttach: tabs.result.current.attachDesktopSessionTab,
+      createElement(TerminalsList, {
+        terminals: [],
+        activeId: 0,
+        onPick: () => {},
+        onNew: () => {},
+        desktop: {
+          device: "iPhone",
+          onAttach: tabs.result.current.attachDesktopSessionTab,
+        },
+        shells: { of: () => null, subscribe: () => () => {} },
       }),
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: /Session 7/ }));
+    const row = await screen.findByRole("button", { name: /^Terminal 7/ });
+    const named = row.firstElementChild;
+    fireEvent.click(row);
     const attached = tabs.result.current.tabs.find(
       (t) => t.kind === "terminal" && t.remote !== undefined,
     );
     if (attached?.kind !== "terminal" || !attached.remote) {
       throw new Error("no attached terminal tab");
     }
+    // One shell, one name: the row it was picked from and the tab it opens.
+    expect(attached.customTitle).toBe(named?.textContent);
+    expect(attached.customTitle).toBe("Terminal 7");
     expect(tabs.result.current.activeId).toBe(attached.id);
     expect(attached.remote.sessionId).toBe(7);
 
@@ -215,6 +225,45 @@ describe("desktop sessions in the drawer", () => {
     await pty.write("ls\r");
     const write = invoke.mock.calls.find(([c]) => c === "pty_write");
     expect(write).toBeUndefined();
+  });
+
+  it("opening a shell that is already open goes to its tab", async () => {
+    viewport(true);
+    const { useTabs } = await load();
+    const { desktopSession } = await import(
+      "@/modules/sidebar/lib/desktopSession"
+    );
+    const { result } = renderHook(() => useTabs());
+    const open = (sessionId: number, shellPid: number) => {
+      let id = -1;
+      act(() => {
+        id = result.current.attachDesktopSessionTab({
+          ...desktopSession("iPhone"),
+          sessionId,
+          shellPid,
+        });
+      });
+      return id;
+    };
+    const mirrors = () =>
+      result.current.tabs.filter(
+        (t) => t.kind === "terminal" && t.remote !== undefined,
+      );
+
+    const first = open(7, 4242);
+    const other = open(8, 4300);
+    expect(result.current.activeId).toBe(other);
+    // The same shell again, twice: no new tab, and the first one is shown.
+    expect(open(7, 4242)).toBe(first);
+    expect(open(7, 4242)).toBe(first);
+    expect(mirrors()).toHaveLength(2);
+    expect(result.current.activeId).toBe(first);
+
+    // The desktop restarted and gave the number to another shell: that is a
+    // different terminal, so it gets its own tab.
+    const reused = open(7, 5555);
+    expect(reused).not.toBe(first);
+    expect(mirrors()).toHaveLength(3);
   });
 
   it("typing into an attached session writes to that desktop pty", async () => {

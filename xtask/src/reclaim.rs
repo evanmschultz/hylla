@@ -64,7 +64,7 @@ const GATE_PREFIX: &str = "hylla-gate";
 /// Explicit scratch-root override. WHY an env var: the harness derives the root from uid +
 /// workspace, and a hardcoded session id would report one session while the accumulation is
 /// per-session and cross-session.
-const SCRATCH_ROOT_ENV: &str = "HYLLA_SCRATCH_ROOT";
+const SCRATCH_ROOT_ENV: &str = "XTASK_SCRATCH_ROOT";
 
 /// Scratch entries itemized. Enough to name the offender (a 1.1 GiB tree copy was measured
 /// 2026-08-08); the total above them is never truncated.

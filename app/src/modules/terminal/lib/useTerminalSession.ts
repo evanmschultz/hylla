@@ -4,7 +4,12 @@ import type { CloseInfo } from "@/lib/remote/frames";
 import { isPtyGone } from "@/lib/remote/ptyGone";
 import { isLinkFailure } from "@/mobile/ipc/routes";
 import { usePreferencesStore } from "@/modules/settings/preferences";
-import { terminalBaseFontSize } from "@/modules/settings/store";
+import {
+  terminalBaseFontSize,
+  terminalFontFamilyOf,
+  terminalFontWeightOf,
+  terminalLetterSpacingOf,
+} from "@/modules/settings/store";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { SearchAddon } from "@xterm/addon-search";
@@ -54,6 +59,7 @@ import {
   discardRetainedSlot,
   disposeLeafSlot,
   focusSlot,
+  focusSlotOnShow,
   getLiveSlotForLeaf,
   getSlotForLeaf,
   isLeafAltScreen,
@@ -1607,7 +1613,7 @@ export function useTerminalSession({
         onExit: (c) => cbRef.current.onExit?.(c),
         onCwd: (c) => cbRef.current.onCwd?.(c),
       });
-      if (s.visibleNow && s.focusedNow && !s.blocks) focusSlot(leafId);
+      if (s.visibleNow && s.focusedNow && !s.blocks) focusSlotOnShow(leafId);
     });
     return () => {
       cancelled = true;
@@ -1628,22 +1634,21 @@ export function useTerminalSession({
   }, [leafId, blocks]);
 
   const fontSize = usePreferencesStore(terminalBaseFontSize);
-  const zoomLevel = usePreferencesStore((p) => p.zoomLevel);
   useEffect(() => {
-    applyFontSize(Math.max(4, Math.round(fontSize * zoomLevel)));
-  }, [fontSize, zoomLevel]);
+    applyFontSize(fontSize);
+  }, [fontSize]);
 
-  const fontFamily = usePreferencesStore((p) => p.terminalFontFamily);
+  const fontFamily = usePreferencesStore(terminalFontFamilyOf);
   useEffect(() => {
     applyFontFamily(fontFamily);
   }, [fontFamily]);
 
-  const fontWeight = usePreferencesStore((p) => p.terminalFontWeight);
+  const fontWeight = usePreferencesStore(terminalFontWeightOf);
   useEffect(() => {
     applyFontWeight(fontWeight);
   }, [fontWeight]);
 
-  const letterSpacing = usePreferencesStore((p) => p.terminalLetterSpacing);
+  const letterSpacing = usePreferencesStore(terminalLetterSpacingOf);
   useEffect(() => {
     applyLetterSpacing(letterSpacing);
   }, [letterSpacing]);
@@ -1680,7 +1685,7 @@ export function useTerminalSession({
       if (s.container && !s.hasSlot) bindLeafToSlot(leafId, s);
       else if (s.hasSlot) refreshLeafSlot(leafId);
       setSlotFocused(leafId, focused);
-      if (focused && !blocks) focusSlot(leafId);
+      if (focused && !blocks) focusSlotOnShow(leafId);
     } else if (s.hasSlot) {
       // Always park first (keeps the grid live, pauses rendering); release
       // only after confirming nothing owns the terminal. Sync signals (OSC

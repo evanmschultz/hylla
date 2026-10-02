@@ -318,6 +318,7 @@ mod tests {
         let artifact = ArtifactRef::new("example/evict-inventory", "main").expect("artifact");
 
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .ingest(
@@ -429,6 +430,7 @@ mod tests {
         let artifact = ArtifactRef::new("example/evict-inventory-build", "main").expect("artifact");
 
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .ingest(
@@ -572,6 +574,7 @@ mod tests {
             ArtifactRef::new("example/evict-inventory-vanished", "main").expect("artifact");
 
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .ingest(

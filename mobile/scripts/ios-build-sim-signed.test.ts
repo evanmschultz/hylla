@@ -14,11 +14,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { certList, devSubject, identityList, makeCert, stubKeychain } from "./keychainFixture";
 
 const scripts = dirname(fileURLToPath(import.meta.url));
 const mobile = dirname(scripts);
 const clear = join(scripts, "ios-clear-sim-output.sh");
 const signed = join(scripts, "ios-build-sim-signed.sh");
+const appleTeam = join(scripts, "apple-team.sh");
 
 const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 const productOf = (conf: string) => json(join(mobile, "src-tauri", conf)).productName as string;
@@ -75,23 +77,40 @@ describe("ios-clear-sim-output.sh", () => {
   });
 });
 
+/**
+ * The environment a build sees on a Mac with no signing certificate: no team
+ * declared, and a keychain that lists no valid identity.
+ */
+function noCertificateEnv(team?: string): NodeJS.ProcessEnv {
+  const stub = stubKeychain(identityList([]), "");
+  roots.push(stub.dir);
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${stub.bin}:${process.env.PATH}` };
+  if (team === undefined) delete env.APPLE_DEVELOPMENT_TEAM;
+  else env.APPLE_DEVELOPMENT_TEAM = team;
+  return env;
+}
+
 describe("ios-build-sim-signed.sh", () => {
-  it("refuses to build without APPLE_DEVELOPMENT_TEAM, before clearing anything", () => {
-    const env = { ...process.env };
-    delete env.APPLE_DEVELOPMENT_TEAM;
-    const run = spawnSync("bash", [signed, "Hylla Dev"], { encoding: "utf8", env });
+  it("refuses with no team and no signing certificate, before clearing anything", () => {
+    const run = spawnSync("bash", [signed, "Hylla Dev"], { encoding: "utf8", env: noCertificateEnv() });
     expect(run.status).toBe(2);
-    expect(run.stderr).toContain("APPLE_DEVELOPMENT_TEAM");
+    expect(run.stderr).toContain("no valid 'Apple Development' signing certificate");
+    expect(run.stderr).toContain("Manage Certificates");
+    expect(run.stderr).toContain("not starting");
     expect(run.stdout).not.toContain("clearing");
   });
 
-  it("refuses an empty APPLE_DEVELOPMENT_TEAM the same way", () => {
-    const run = spawnSync("bash", [signed, "Hylla Dev"], {
-      encoding: "utf8",
-      env: { ...process.env, APPLE_DEVELOPMENT_TEAM: "" },
-    });
+  it("treats an empty APPLE_DEVELOPMENT_TEAM as unset", () => {
+    const run = spawnSync("bash", [signed, "Hylla Dev"], { encoding: "utf8", env: noCertificateEnv("") });
     expect(run.status).toBe(2);
-    expect(run.stderr).toContain("APPLE_DEVELOPMENT_TEAM");
+    expect(run.stderr).toContain("no valid 'Apple Development' signing certificate");
+  });
+
+  it("refuses a device build the same way, before tauri runs", () => {
+    const run = spawnSync("bash", [signed, "--device"], { encoding: "utf8", env: noCertificateEnv() });
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("no valid 'Apple Development' signing certificate");
+    expect(run.stdout).not.toContain("building for a device");
   });
 });
 
@@ -114,6 +133,13 @@ printf 'DEVELOPMENT_TEAM = %s;\\n' "$APPLE_DEVELOPMENT_TEAM" >> src-tauri/gen/ap
 const tauriStagesTheId = `${tauriWritesTheId}git add -A
 `;
 
+/** The build script and the team lookup it calls, as the repo lays them out. */
+function copyScripts(root: string) {
+  mkdirSync(join(root, "mobile/scripts"), { recursive: true });
+  copyFileSync(signed, join(root, "mobile/scripts/ios-build-sim-signed.sh"));
+  copyFileSync(appleTeam, join(root, "mobile/scripts/apple-team.sh"));
+}
+
 function fixtureRepo(tauri?: string): string {
   const root = mkdtempSync(join(tmpdir(), "ios-signed-"));
   roots.push(root);
@@ -124,8 +150,7 @@ function fixtureRepo(tauri?: string): string {
   write("other.txt", "a tracked file the team id is not in\n");
   write(pbxRel, "generated project\n");
   write(`${genRel}/.gitignore`, "build/\n");
-  mkdirSync(join(root, "mobile/scripts"), { recursive: true });
-  copyFileSync(signed, join(root, "mobile/scripts/ios-build-sim-signed.sh"));
+  copyScripts(root);
   if (tauri !== undefined) {
     write("mobile/scripts/ios-clear-sim-output.sh", "exit 0\n");
     write("mobile/node_modules/.bin/tauri", tauri);
@@ -298,8 +323,7 @@ describe("ios-build-sim-signed.sh guards, against a real repo", () => {
     const root = mkdtempSync(join(tmpdir(), "ios-signed-"));
     roots.push(root);
     mkdirSync(join(root, genRel), { recursive: true });
-    mkdirSync(join(root, "mobile/scripts"), { recursive: true });
-    copyFileSync(signed, join(root, "mobile/scripts/ios-build-sim-signed.sh"));
+    copyScripts(root);
     writeFileSync(join(root, genRel, "ExportOptions.plist"), "leftover\n");
     git(root, "init", "-q", "-b", "main", ".");
     const run = runIn(root);
@@ -320,6 +344,62 @@ describe("ios-build-sim-signed.sh guards, against a real repo", () => {
   });
 });
 
+/**
+ * With no team declared, the build asks the (stub) keychain, hands tauri what
+ * it found, and still clears every copy tauri wrote.
+ */
+describe("ios-build-sim-signed.sh with the team read from the keychain", () => {
+  const KEYCHAIN_TEAM = "ZZKEYCHN01";
+
+  /** tauri, recording what it was given outside the repo, then stamping the id. */
+  const tauriRecords = `#!/bin/sh
+printf '%s' "$*" > "$SEEN/args"
+printf '%s' "$APPLE_DEVELOPMENT_TEAM" > "$SEEN/team"
+mkdir -p "src-tauri/gen/apple/build/arm64-sim/Hylla Dev.app"
+${tauriWritesTheId.replace("#!/bin/sh\n", "")}`;
+
+  function runDerived(...args: string[]) {
+    const root = fixtureRepo(tauriRecords);
+    const seen = mkdtempSync(join(tmpdir(), "ios-signed-seen-"));
+    roots.push(seen);
+    const certs = mkdtempSync(join(tmpdir(), "ios-signed-cert-"));
+    roots.push(certs);
+    const cert = makeCert(certs, "dev", devSubject(KEYCHAIN_TEAM));
+    const stub = stubKeychain(
+      identityList([{ sha1: cert.sha1, label: "Apple Development: Test Person (ZZPERSON01)" }]),
+      certList([cert]),
+    );
+    roots.push(stub.dir);
+    const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${stub.bin}:${process.env.PATH}`, SEEN: seen };
+    delete env.APPLE_DEVELOPMENT_TEAM;
+    const run = spawnSync("bash", [join(root, "mobile/scripts/ios-build-sim-signed.sh"), ...args], {
+      encoding: "utf8",
+      env,
+    });
+    const read = (name: string) => (existsSync(join(seen, name)) ? readFileSync(join(seen, name), "utf8") : null);
+    return { root, run, team: read("team"), args: read("args") };
+  }
+
+  it("hands a simulator build the keychain's team, and prints it nowhere", () => {
+    const { run, team } = runDerived("Hylla Dev");
+    expect(team).toBe(KEYCHAIN_TEAM);
+    expect(run.stdout + run.stderr).not.toContain(KEYCHAIN_TEAM);
+  });
+
+  it("runs a device build signed, with the caller's args and no simulator target", () => {
+    const { run, team, args, root } = runDerived("--device", "--config", "src-tauri/tauri.dev.conf.json");
+    expect(run.stderr).not.toContain("not starting");
+    expect(run.status).toBe(0);
+    expect(team).toBe(KEYCHAIN_TEAM);
+    expect(args).toBe("ios build --config src-tauri/tauri.dev.conf.json");
+    expect(run.stdout).not.toContain("clearing");
+    expect(run.stdout + run.stderr).not.toContain(KEYCHAIN_TEAM);
+    // tauri stamped the id into the tracked project; none of it survives.
+    expect(spawnSync("git", ["-C", root, "grep", "-l", "-F", "-e", KEYCHAIN_TEAM, "--untracked", "--", "."]).stdout.toString()).toBe("");
+    expect(git(root, "status", "--porcelain", "--untracked-files=all")).toBe("");
+  });
+});
+
 describe("package.json signed simulator scripts", () => {
   const scriptsOf = json(join(mobile, "package.json")).scripts as Record<string, string>;
   const prod = productOf("tauri.conf.json");
@@ -330,6 +410,19 @@ describe("package.json signed simulator scripts", () => {
     expect(scriptsOf["ios:build:sim:dev:signed"]).toBe(
       `bash scripts/ios-build-sim-signed.sh '${dev}' --config src-tauri/tauri.dev.conf.json`,
     );
+  });
+
+  it("build for a device through the same team lookup and leak guard", () => {
+    expect(scriptsOf["ios:build"]).toBe("bash scripts/ios-build-sim-signed.sh --device");
+    expect(scriptsOf["ios:build:dev"]).toBe(
+      "bash scripts/ios-build-sim-signed.sh --device --config src-tauri/tauri.dev.conf.json",
+    );
+  });
+
+  it("never call tauri's signed build directly, which would skip both", () => {
+    for (const [name, command] of Object.entries(scriptsOf)) {
+      if (/\btauri ios build\b/.test(command)) expect(command, name).toContain("--no-sign");
+    }
   });
 
   it("install the path tauri moves the signed product to", () => {

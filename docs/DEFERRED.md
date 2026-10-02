@@ -80,10 +80,10 @@ open_q[8]{id,q,owning_lane,needed_for}:
 
 ```toon
 upstream[5]{id,what,workaround,fix_signal}:
-  UB1,"codex --json/--output-schema broken with MCP servers active (openai/codex#15451)","parse non-schema output OR disable MCP for JSON runs","issue closed upstream"
-  UB2,"claude CLAUDE_CONFIG_DIR undocumented + local .claude leak (anthropics/claude-code#3833)","dual route: standalone Claude/product isolation retains --bare -p --settings --mcp-config; DL-128 Codex-orchestrated MVP development deliberately omits --bare to load repo context but requires exact --tools/--allowedTools, CLI deny-first --disallowedTools, dontAsk, strict MCP, no Agent, exact add-dir, and durable verbose stream-json audit","documented config-root override that can retain explicit project instructions without local/user leakage"
-  UB3,"omp auto-inherits ~/.claude+~/.codex MCP config on first run","harness wrapper seeds clean profile BEFORE first run; isolation e2e regression test","upstream opt-out flag"
-  UB4,"claude CLI + OpenRouter base_url: unsupported/unknown","claude default profile = subscription/Anthropic only; OpenRouter via omp/codex profiles","upstream support"
+  UB1,"AFTER MVP (DL-417): codex --json/--output-schema broken with MCP servers active (openai/codex#15451)","parse non-schema output OR disable MCP for JSON runs","issue closed upstream"
+  UB2,"claude CLAUDE_CONFIG_DIR undocumented + local .claude leak (anthropics/claude-code#3833)","dual route: standalone Claude/product isolation retains --bare -p --settings --mcp-config; DL-128 Codex-orchestrated MVP development (STALE route: MVP is Claude Code only, DL-417) deliberately omits --bare to load repo context but requires exact --tools/--allowedTools, CLI deny-first --disallowedTools, dontAsk, strict MCP, no Agent, exact add-dir, and durable verbose stream-json audit","documented config-root override that can retain explicit project instructions without local/user leakage"
+  UB3,"AFTER MVP (DL-417): omp auto-inherits ~/.claude+~/.codex MCP config on first run","harness wrapper seeds clean profile BEFORE first run; isolation e2e regression test","upstream opt-out flag"
+  UB4,"claude CLI + OpenRouter base_url: unsupported/unknown","claude default profile = subscription/Anthropic only; OpenRouter via omp/codex profiles is AFTER MVP (DL-417)","upstream support"
   UB5,"quickjs-ng 0.15.1 SIGSEGV during GC-under-OOM in memory_bytes band ~[1,970,000,2,040,000] bytes → host crash (rquickjs in-process) — DL-34/DL-113","QJS1 pushed/CI-green at 73d5b1b through checkpoint 0c25dc1/run 30148178750: reject inclusive 1,970,000..=2,040,000 before runtime/allocation; default 8 MiB remains outside it; full upstream closure stays deferred","audited quickjs-ng GC/OOM fix release"
 ```
 
@@ -184,7 +184,7 @@ pending) · human-in-the-loop curation surface.
 w9g14_residuals[10]{id,what,why_deferred,unblocked_by}:
   WG1,"CLOSED: eviction closes incident edge windows (apply.rs close_incident_edges on the evict path). Re-open only for an independently demonstrated residual case","read-side endpoint-existence defenses (read_node_at/node_exists_at) remain in place","a demonstrated residual"
   WG2,"CLOSED: lagom's ArgPolicy::Forbid refuses a call carrying an argument by name; the authority compiler forbids version_pin and version_range on every pair-shaped tool, and verify_authority_pins checks the forbids. A full-triple tool's version_range stays the ceiling's to declare, bounded server-side by authority_gate (upper <= pin)","—","re-open only for a demonstrated residual"
-  WG3,"codex mcp_tool_call parses to Raw; omp text mode emits no tool events — audit tool-call counts undercount for those harnesses","H5 parser-normalization unit, out of W9 scope; claude stream-json path is complete","parser unit any wave; audit agent reads full stream regardless"
+  WG3,"AFTER MVP (DL-417): codex mcp_tool_call parses to Raw; omp text mode emits no tool events — audit tool-call counts undercount for those harnesses","H5 parser-normalization unit, out of W9 scope; claude stream-json path is complete","parser unit any wave; audit agent reads full stream regardless"
   WG4,"fusion spawn_agent transports authority but discards returned audit_run_id (no AgentPromotedToAudit for fusion sub-agents)","emission needs EventEmitter threading through naive.rs/bage.rs callers (out of W9-C allowlist)","small workflow unit"
   WG5,"resume-cache key (run_id,step_key,input_hash) omits authority — same run_id reused across artifacts would replay stale steps","pre-existing; run_id documented as unique-run namespace so contract holds","fold into workflow_defs/W1b persistence review"
   WG6,"historical vector retrieval: node_embeddings HAS version_start/version_end (vector.rs), but MCP vector search is HEAD-only and refuses a historical pin, version_range and cursor. Do NOT re-plan the version-column migration","the read-side historical query is unbuilt; the refusal is loud, not silent","a vector read path that honours temporal pins"
@@ -1230,7 +1230,7 @@ NO server state (its `thresholds_toml` sibling documents the pattern), so making
 changes that tool's contract and is the developer's to rule.
 
 **WHAT IS STILL OPEN #2 — THE SPAWNED-HARNESS HALF, a SCOPE fork only the developer rules
-(HYLLA §5).** How a declared tier reaches a SPAWNED CLI harness — `claude`, `codex` — is undecided.
+(HYLLA §5).** How a declared tier reaches a SPAWNED CLI harness — `claude`; others are after MVP (DL-417) — is undecided.
 `AgentSpawnRequest` (`crates/hylla-workflow/src/engine.rs`) and `HarnessProfile`
 (`crates/hylla-harness/src/profile.rs`) carry no effort field, and no API names one: an argv
 placeholder is the OPERATOR's to declare, and §1 forbids Hylla picking a flag spelling for a harness

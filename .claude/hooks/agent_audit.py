@@ -91,7 +91,8 @@ def categorize(name: str) -> str:
         return "task"
     if name.startswith("mcp__graphify__"):
         return "graphify"
-    if name.startswith("mcp__hylla__"):
+    # Every Hylla server, whatever it is registered as: `hylla`, `hylla_board`, `hylla_researcher`.
+    if name.startswith("mcp__hylla_"):
         return "hylla"
     if name.startswith("mcp__plugin_context7_"):
         return "context7"

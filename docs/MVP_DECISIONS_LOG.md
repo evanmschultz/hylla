@@ -15280,3 +15280,607 @@ Rust. The developer chose option A.
 
 Broken if: a lane minted without a seed; sccache reintroduced without new measurements; one target
 dir shared by two lanes.
+
+## DL-412 · MVP CODE LANGUAGES ARE THE FIVE; BAGE NAMES CODE AS THE LANGUAGE DOES (dev-ruled 2026-09-30, board bd136a30, 38cde764)
+
+His words: "We do our core languages, which are JS, TS, Python, Go, and Rust. Those are the MVPs."
+Supersedes every earlier MVP language list that named C, C++, C#, Java or Ruby (DL-348 item 11:
+a scope change only he may make; he made it).
+
+Measured before the ruling (board bd136a30): bage v0.12.0 names matched each language server's
+documentSymbol for Rust (bar trait impls), Python and Go; missed all 826 TS/JS arrow functions;
+were badly wrong on C/C++, where clangd sees no macros and no platform-`#if` file. Hylla's own repo
+holds no hand-written C, C++ or C#.
+
+1. Code ingest supports exactly Rust, TypeScript/TSX, JavaScript, Python, Go. The supported set is
+   the DECLARED `unit_language_rules` data; any other code language refuses the whole ingest before
+   any write (`UnsupportedLanguage`, on CLI, MCP and FE), and an empty declaration refuses every
+   code file. Shipped C, C++, C#, Java and Ruby rows are retired by settings step 45.
+2. bage v0.13.0 names blocks the way the language does: an arrow, function or class expression takes
+   the name it is bound to (variable, assignment target, object key, class field), else empty; a
+   Rust impl takes its type, a trait impl is qualified `<Type as Trait>` (his rule: "what rust does
+   and would actually find and connect to code best always"). Hylla pins v0.13.0.
+3. Asking language servers for names (documentSymbol) was measured NOT simpler: range matching,
+   per-server name styles and unlisted blocks. Revisit only with new measurements.
+
+Broken if: a C/C++/C#/Java/Ruby file ingests under the shipped settings; an empty declaration
+ingests code; a trait impl named after its trait; a doc listing a non-MVP language as supported.
+
+## DL-413 · STORAGE CRATE NAME, FONT SIZING, AND THE BOARD CHANNEL AUTHOR (dev-ruled 2026-09-30)
+
+1. The stock-SQLite storage crate is `hylla-storage-sqlite` (types `SqliteStorage`, `SqliteError`),
+   replacing `hylla-storage-libsql` in the DL-363 swap.
+2. Font sizes are `rem` in the source, scaled by one General font size through the root size; no
+   build step rewrites CSS. Terminal and editor overrides apply only behind their own switches.
+3. Orchestrator questions are asked as author `orchestrator`: the live answer channel
+   (`hylla serve --board-channel orchestrator`) pushes only that author's answers.
+
+Broken if: a new `*libsql*` crate or type; a px font size outside the justified allow-list; a
+question asked under another author that the orchestrator waits on.
+
+## DL-414 · THE PERSON HAS A USERNAME THEY SET, AND THE BOARD IS A KANBAN BOARD FOR THEM (dev-ruled 2026-09-30, board 25469e82, 7a432ca1)
+
+1. At first sign-in the person chooses a username. Everything they author on the board runs under
+   it. The compiled word `developer` (`app/src-tauri/src/hylla.rs`, `DEVELOPER`) is a defect.
+2. Each user also has a UUID. Locally, agents address their user by the plain-text name, so no
+   tokens are spent on ids; Hylla translates name to identity.
+3. MVP builds the foundation only: the chosen username, not hardcoded. Linking that identity to
+   Discord, Slack, Jira and teams is after MVP and attaches to the same identity.
+4. Before MVP the person can, on desktop and phone: make, edit, move, comment on, attach to and
+   archive cards, and send a card with `@` to the orchestrator, a running agent or a user, where
+   only the one tagged receives it. It blocks release (7a432ca1).
+
+Open: whether the person adds and renames columns from the app; the shape of the `sent to` field.
+
+Broken if: a card or answer authored by a person carries a name they did not choose; a person
+cannot create or edit a card from the app; an `@`-sent card reaches anyone but its target.
+
+## DL-415 · COMMENTS ON ANY NODE, AND THE DEVELOPER TESTS RELEASE FEATURES HIMSELF (dev-ruled 2026-09-30, board 7a432ca1)
+
+1. The user, the orchestrator, or anyone holding communication authority for that level can add a
+   comment to a node. It starts with GDD nodes (the code and Markdown being developed) and extends
+   to every node kind.
+2. It is required before release, not necessarily now.
+3. A requirement the developer holds as obvious is written down as a requirement. An agent or
+   orchestrator treating it as understood is how it went unbuilt.
+4. Before release the developer tests each release-blocking feature himself. A workflow's tests and
+   an orchestrator's claim are not his acceptance.
+
+Open: where a node comment is stored and how authority per level is declared.
+
+Broken if: a GDD node cannot take a comment from the user or the orchestrator; a release-blocking
+card is closed as accepted without the developer's own test recorded on it.
+
+## DL-416 · NO STRUCTURAL INGEST UNTIL THE LANGUAGE SERVER HAS LOADED; ITS FAILURE IS THE USER'S ERROR TO SEE (dev-ruled 2026-09-30, board a7710442)
+
+1. The structural phase of a code ingest never runs before the language server has loaded the
+   whole project. Without the server there are no proper code edges, so there is no ingest.
+2. Each server is handled the way that server really works; readiness comes from the server, never
+   from a time Hylla picks.
+3. A server that fails to load (malformed code, a syntax error, anything) refuses the ingest loudly.
+   The error carries the exact location, the server's own message and every piece of context Hylla
+   holds, so the user can fix the cause.
+4. "Edges may be missing" is not an outcome. An ingest either has the server's answers or refuses.
+   This retires the report field and warning added in `50cab3c0b`.
+
+Open, asked on the board: what bounds a server that never answers and never fails.
+
+Broken if: an ingest publishes code edges from a server that had not finished loading; a server
+load failure ends as a warning, a partial graph or an error with no location.
+
+## DL-417 · MVP IS CLAUDE CODE ONLY, PROVEN; OTHER HARNESSES AND USER-BUILT TRANSLATION ARE AFTER MVP (dev-ruled 2026-09-30, board 5d096ef7)
+
+1. The developer never ruled that Hylla works with any harness at MVP; harnesses change too fast
+   for that. MVP is Claude Code, proven. Codex and omp are out of MVP. Claude Code can run OpenAI
+   models through OpenAI's own sign-in, which covers that need.
+2. After MVP: users adapt the conversion between harnesses themselves, so Hylla never hardcodes
+   one. That work includes removing every hardcoded Claude Code conversion, with other cleanup.
+3. Until then, Claude Code's settings live in the shipped, user-editable default definition, never
+   in a compiled rule that refuses a user's own settings (the 2026-09-28 correction stands).
+4. This narrows the MVP reading of DL-158 and of "a new harness needs a definition, never a
+   recompile": both stay the intent, neither is an MVP deliverable or claim.
+5. The direct, harness-free agent loop for workflows follows from item 1: after MVP.
+
+Broken if: MVP work, tests or claims target a harness other than Claude Code; a doc says Hylla
+supports another harness today; a compiled rule overrides a user's declared harness settings.
+
+## DL-418 · CARGO-SHEAR APPROVED AS A DEV TOOL; GRAPHIFY SKIPS THE 72-HOUR WAIT (dev-ruled 2026-09-30, board f45dbc63)
+
+1. `cargo-shear` `=1.14.0` is approved as a development and CI tool, never shipped, so an unused
+   dependency fails the gate (DL-401). Age, yank and advisory state are re-checked at install.
+2. Graphify is exempt from the 72-hour wait: it is development scaffolding, never shipped, and the
+   comparison against it is always against its newest version.
+
+Broken if: `cargo-shear` reaches a shipped binary's dependency tree; the exemption is used for any
+dependency other than graphify.
+
+## DL-419 · WHAT A PROJECT IS, BRANCHES FOR ANYTHING, APPLETS ARE MVP, WHO OWNS A SETTING (dev-ruled 2026-09-30, board 46bb4de8)
+
+1. A project is a repo, a directory, an artifact, or however the user defines it inside reasonable
+   constraints Hylla sets. It is not defined as a board node. The projects design (board c31ba9cc)
+   is to be talked through with the developer before anything is built on it.
+2. A project has branches in git's sense: the same work, diverged, to be merged. For code Hylla
+   knows how. For anything else (a children's book, a thesis) the user decides how to merge; Hylla
+   gives the tool that collapses a branch back to `main` in the artifact's graph.
+3. A merge keeps the history. The closing `_end` fields (version, snapshot, and git hash where
+   there is one) are updated, as git would. Where git cannot be relied on because the content is
+   not code, Hylla follows git's model.
+4. Applets are MVP and in full: several examples, several templates. Their design is a later
+   session, after more of the base works.
+5. Settings split by owner. Visual settings (theme, fonts and the like) belong to each device:
+   phone, iPad and desktop may each differ. Every other setting (prompt templates, workflows and
+   so on) is owned by the desktop; a phone may change one only over a live connection.
+
+Open: the reasonable constraints on a user-defined project; the design talk for items 1 to 4.
+
+Broken if: a non-visual setting is stored on or edited from a phone with no live link; a merge
+drops history; MVP ships without applets.
+
+## DL-420 · ANYTHING THAT COULD CARRY MALWARE ASKS "DO YOU TRUST THIS SOURCE?" FIRST (dev-ruled 2026-09-30, board 5bb2c03f)
+
+1. The policy covers ingestion, opening a file to view it (PDFs and the rest), and every other
+   path by which hostile content could run or leak.
+2. Before the first such action on a source the user is asked whether they trust it, as VS Code
+   asks for a folder, with the extra facts Hylla holds about the source. They approve or deny.
+3. The prompt carries an expandable explanation of why Hylla does not allow it by default, and
+   ends by inviting contributions to the repository that would make it safe regardless.
+4. Once trusted, the action proceeds. The remaining risk is stated to the user as a risk; real
+   containment (sandboxing) is roadmap.
+5. Files must be viewable on desktop and phone; the prompt is the gate, not a refusal to view.
+6. The developer's `isEvalSupported: false` condition on pdf.js was aimed at ingestion; the viewer
+   keeps code generation from PDF content off (`useWasm: false`) as defence in depth.
+
+This supersedes the "ingest gets no trust gate" reading of DL-250 and the orchestrator's ruling
+of that on board 4d8d690a: ingest asks too.
+
+Open: what a "source" is (a file, its folder, an artifact, a repo); where the answer is stored
+and how it is undone; the wording of the explanation.
+
+Broken if: a PDF opens, or an ingest starts, from a source the user has not been asked about; a
+denied source is opened or ingested anyway; the prompt offers no explanation.
+
+## DL-421 · WHAT A CODE SUMMARY IS GIVEN, WHAT IT IGNORES, AND THE DOCSTRING-ACCURACY SCORE (dev-ruled 2026-09-30, board 4abd62fe)
+
+The developer states this was always the design and was built in his earlier Go version.
+
+1. EXTERNAL dependency, third-party and standard library alike: its docstring is given to the
+   summary agent as context for the code block that uses it.
+2. INTERNAL dependency: its SUMMARY is given as context, not its docstring.
+3. The summary prompt tells the agent to mostly ignore the docstring of the block it is
+   summarising, and for a container such as a class (language dependent) the docstrings of its
+   members, so the summary comes from the code.
+4. The agent returns a float from 0 to 1: its confidence that the block's own docstring is
+   accurate against the code. It is stored, and it is how documentation drift is found.
+5. The shipped concept prompt asks for CONCEPTS, never keywords, section titles or named entities.
+   Concept edges are weighted down afterwards through sweeps, use, experts and users.
+6. A summary-quality test (a hand-written sample whose expected content real summary agents must
+   produce) runs locally before a push. A second form that runs only when a change touches the
+   shipped default prompts is wanted before release; where it runs is undecided.
+
+Open: where the docstring-accuracy score is stored and whether a submit without it is refused;
+how external documentation is fetched per language.
+
+Broken if: a code block that calls an external or standard-library symbol is summarised without
+that symbol's documentation; an internal dependency contributes its docstring where it has a
+summary; a code summary is stored with no docstring-accuracy score where the block has a docstring.
+
+## DL-422 · A LOST LINK IS SHOWN EVERYWHERE AND HEALS ITSELF; TYPED TEXT IS NEVER LOST (dev-ruled 2026-09-30, board 7a432ca1)
+
+1. When the phone or tablet loses its connection to the desktop, that is shown on whatever screen
+   the user is on, not only on the board screen.
+2. The app tries to reconnect by itself and reconnects the moment the desktop is reachable. A
+   "try again" button is a fallback, never the only way back.
+3. Text typed into a field is kept until the user deletes it or sends it. Leaving the screen,
+   switching apps or losing the link does not discard it.
+4. Wanted, timing open: text typed for the board and for every other communication surface is
+   held on the desktop, as a terminal's input is, so work started on one connected device can be
+   continued and finished on another. Whether surfaces beyond the terminal get this before release
+   is a question to research and answer before release.
+
+Broken if: a link loss is visible on one screen only; the user must press a button to reconnect
+while the desktop is reachable; navigating away from a field loses its unsent text.
+
+## DL-423 · SUMMARY CONTEXT IS NEVER STORED AND IS PER BLOCK; THE BOARD CAN BE EMBEDDED, SCOPED (dev-ruled 2026-09-30, board 4abd62fe)
+
+Sharpens DL-421 and overrules two orchestrator readings of it.
+
+1. External documentation given to a summary agent is CONTEXT IN THE PROMPT, placed in a clearly
+   marked part of the prompt template. It is NOT stored on the node. Hylla does not duplicate what
+   a search can find.
+2. A block gets an external dependency's documentation ONLY when that block itself uses the
+   dependency. A file-level import used by one function is context for that function alone.
+   Tree-sitter and the language server give this; Hylla uses them for it.
+3. The docstring-accuracy score IS stored, so "accuracy below X" is a query (DL-421 item 4).
+4. A block's own doc comment belongs to that block. Where the parse attaches it elsewhere, that
+   is a defect in how Hylla uses the parser, fixed at the parser.
+5. The shipped prompts are to be reviewed by the developer, each with what it is for and why,
+   then rewritten. One sentence per prompt is not acceptable.
+6. Board content can be embedded, as a declared option, so search over the work graph can use
+   vectors as it uses graph navigation. A board query is scoped exactly as a corpus query is (by
+   database, artifact, version, snapshot, git hash): it never returns another project's or
+   branch's content.
+
+Open: when external documentation is fetched, given it is not stored (summaries run after
+ingest); whether corpus query scoping is today as strict as item 6 assumes.
+
+Broken if: external documentation is persisted on a node; a block receives documentation for a
+dependency it does not use; a board search returns content from outside its scope.
+
+## DL-424 · BLOCKERS GATE A CARD, AND THE BOARD GRAPH VIEW IS BUILT WITH THEM (dev-ruled 2026-10-01, board d0926-owed-work-graph-view-with-blocker-navigation)
+
+1. A card can be blocked by another card. That is a link in the work graph, as Tillsyn had.
+2. A blocked card cannot move forward at all, not even into in-progress, while a card that blocks
+   it is unfinished. Hylla refuses the move and names the blocker.
+3. Which columns count as started and as finished is declared on the column, never compiled.
+4. The read-only view of the work graph in the app's graph viewer (DL-336 item 1) is built in the
+   same piece of work as blockers, in the simplest form that can be proven.
+
+Open: whether a parent card is refused "finished" while a child is open; changing a card's parent
+after creation (both wait for the projects talk).
+
+Broken if: a card with an unfinished blocker moves into a started or finished column; the refusal
+does not name the blocker; the started/finished meaning of a column is compiled.
+
+## DL-425 · ONE SET OF CSS VARIABLES, USED EVERYWHERE; FRONT-END CLEANUP BEFORE RELEASE (dev-ruled 2026-10-01, board 7a432ca1)
+
+1. Shape, spacing, size, colour and type come from ONE set of CSS variables, used by every
+   control. A new control takes the existing variables; it does not bring its own radius, padding
+   or colour.
+2. The variables are what settings change, so a setting changes every surface at once.
+3. The same variables are what applets and their templates build on, which is why this is
+   settled before applets.
+4. Work is not done twice and code that is not needed is not added: a look that exists is reused.
+5. A cleanup of the front-end TypeScript and CSS to meet this is owed before release.
+
+Broken if: a shipped control hardcodes a radius, spacing, size or colour that a variable already
+defines; changing a variable leaves some surface unchanged; two components restyle the same thing.
+
+## DL-426 · NOTHING DISAPPEARS WHILE THE PERSON HAS IT OPEN (dev-ruled 2026-10-01, board 7a432ca1)
+
+1. A card the person has open and is active in never disappears from under them, whoever or
+   whatever changed the board. This holds even if deleting cards without approval is allowed.
+2. When something would remove or replace what they have open, the app asks them in a modal to
+   approve or deny it; their typed text is kept either way.
+3. To be discussed, not ruled: whether deleting a board item always raises a notice in the app
+   and needs the person's approval.
+
+Broken if: an open card closes, or its typed text is lost, because of a change the person did not
+make; a card open on the person's screen is deleted without their answer.
+
+## DL-427 · A PUSH MAY GO AHEAD ON LOAD FLAKES THAT PASS A STRICT RE-RUN (dev-ruled 2026-10-01, board 1362158b)
+
+Amends the pre-push gate rule that only a full clean run allows a push.
+
+1. Only a failure that looks like load is re-run: a timeout, a binary missing while something
+   rebuilds it, a lock wait. A wrong value is never load; it is fixed.
+2. The re-run names the exact test, keeps the first failure's log, records the machine load, and
+   must pass three times in a row.
+3. Every flake gets a board card so its cause is found.
+4. The gate script performs this itself and prints `GATE_RESULT: PASS` only when items 1 and 2
+   hold. No agent waves a red through by hand. Until the script does it, the orchestrator applies
+   items 1 to 3 by hand and records each on the board.
+
+Broken if: a deterministic failure is re-run to green; a push follows a red that was not re-run
+under these rules; a flake leaves no card.
+
+## DL-428 · A TRUST ANSWER COVERS A FOLDER; AN AGENT THAT MEETS AN UNTRUSTED SOURCE ASKS THE PERSON (dev-ruled 2026-10-02, board 527639e7)
+
+Settles what "source" means in DL-420. The developer's answer: "Folder, ask".
+
+1. The thing trusted is the FOLDER a file lives in and everything under it. Trusting it once opens
+   every file below without asking again. It uses the trusted-folders list Hylla already stores,
+   with its undo. For an ingest the folder is the repository root.
+2. The per-file trust that guards card attachments today is replaced by this rule; a "Don't open"
+   answer stays remembered.
+3. When an AGENT attaches a file or starts an ingest from a folder the person has not trusted, Hylla
+   stops and asks the person through a board question with a phone alert. It does not fail the agent
+   and leave it to ask.
+4. The prompt still shows what Hylla knows: the full path, who attached it and to which card, size
+   and type, and whether it sits inside a folder already trusted.
+
+Still open: whether Hylla's own file explorer and editor ask (board Q20).
+
+Broken if: a file under a trusted folder asks again; a file outside every trusted folder opens with
+no prompt; an agent's attach or ingest from an untrusted folder fails without a question reaching
+the person; an agent can grant trust.
+
+## DL-429 · EVERY TERMINAL IS THE DESKTOP'S; THE PHONE, THE DESKTOP AND MCP ALL LIST, OPEN, CREATE AND KILL THEM (dev-ruled 2026-10-02, board cb7def84)
+
+The developer, on the repeated "Desktop 1" rows on the phone: "They are all owned by the desktop. We
+can just make new ones from the phone."
+
+1. A terminal never belongs to the phone. Every terminal session runs on the desktop and is owned by
+   it. The phone holds no "opened here" or "phone-owned" record of one.
+2. The phone shows ONE list: the terminals running for the project (its directory). No split
+   between "on this phone" and "on the desktop".
+3. Creating a terminal from the phone creates a terminal in the desktop app, visible there, synced
+   like one started on the desktop.
+4. A terminal can be closed from the phone, and closing it kills the whole session and its process.
+5. The desktop, the phone and MCP can each list every session and kill one.
+6. The desktop gets the same way to open, move through and create terminals that the phone has;
+   its sidebar is brought in line with the phone's.
+7. A persistent session a Hylla workflow starts for an agent is killed and deleted when the agent is
+   done. None is left behind.
+
+Broken if: one session shows as two rows; a terminal made on the phone is missing on the desktop;
+a closed terminal leaves its process running; a finished workflow agent leaves a session; the
+desktop cannot list or kill a session the phone can.
+
+## DL-430 · THE PHONE'S TERMINAL STRIP SHOWS THE NAME AND A STATUS LIGHT, NEVER "YOURS"; LANDSCAPE FLOATS THE BUTTONS; KEYS ARE MAC KEYS (dev-ruled 2026-10-02, board cb7def84)
+
+The developer, on a screenshot of the strip: "This should be 'terminal-name status-light'. The
+'yours' thing doesn't tell us anything since each terminal is the users and all run and are synced
+on the desktop. So that adds no info only confusion!"
+
+1. The strip shows the terminal's name and a status light. The word "Yours" is removed everywhere;
+   with every terminal the desktop's (DL-429) it says nothing.
+2. In landscape with the keyboard up, the Keys and keyboard buttons float over the terminal's
+   corner and the strip is dropped. Approved as built.
+3. The Keys sheet names keys as a Mac does: Control, Option (never "Alt"), Command. It offers every
+   key a terminal program can use, not only the modifiers.
+4. The Keys sheet does not repeat what the phone's own keyboard has: Enter, Backspace and Space are
+   removed from it ("those are on the built in keyboard so not needed"). Approved additions: Page
+   Up, Page Down, Home, End, forward Delete, F1 to F12, Control+Home and Control+End. A chord with
+   a removed key (Shift+Enter, Control+Space) is made by holding the modifier on the sheet and
+   pressing the key on the phone's keyboard.
+
+Still open: whether a full-screen program is told the terminal is shorter while the phone keyboard
+is up, or the terminal keeps its height and the person drags to read (board Q2 item a). The
+developer leans to dragging and asked for research on whether scrollback survives a resize.
+
+Broken if: "Yours" appears on the phone; a key is labelled "Alt" on the phone; landscape with the
+keyboard up shows the strip over the typed line.
+
+## DL-431 · AT MOST TWO RUST WORKFLOWS AT ONCE, AIM FOR TWO; UP TO THREE FRONT-END-ONLY ONES, WHICH RUN NO CARGO TESTS (dev-ruled 2026-10-02, chat)
+
+Supersedes the 2026-10-01 order "one lane at a time".
+
+1. At most two workflows that change Rust run at once. Two is also the target: do not idle at one
+   when a second is ready.
+2. Up to three front-end-only workflows may run at once beside them.
+3. A front-end-only lane runs no cargo test, clippy or nextest step to close, because no Rust
+   changed. A check confirms that no Rust file changed in the lane before its closing tests run;
+   if one did, the lane is a Rust lane and takes the Rust gate.
+4. A front-end-only lane still proves itself against the real thing: a real Rust backend and
+   server, the real app, and a simulator, seen.
+
+The developer's reason: cargo bogs the machine down, and it buys nothing when no Rust changed.
+
+Broken if: three Rust workflows run together; a front-end-only lane runs the cargo test tier; a
+lane that changed Rust closes on the front-end tests alone; a front-end lane closes on fakes.
+
+## DL-432 · THE PERSON CAN ARCHIVE A QUESTION OR NOTE CARD; ARCHIVE AND DELETE BOTH ASK FIRST (dev-ruled 2026-10-02, board d51b0309)
+
+The developer: "we also should have an archive button on questions like this. And delete and archive
+give you a prompt to confirm the action."
+
+1. A question, note, command or attention card the person is done with has an Archive button, on
+   desktop and phone.
+2. Archive asks the person to confirm before it acts. Delete asks too.
+3. An "Ok" on a note is not approval of anything the note describes. The orchestrator checks the
+   note against what was ruled since and reports what changed.
+
+Broken if: a note card can only be left or deleted; archive or delete acts on one tap; an "Ok" on a
+status note is recorded as a ruling.
+
+## DL-433 · A PROJECT THAT CANNOT LOAD, OR A SOURCE FILE WITH A SYNTAX ERROR, STOPS THE INGEST; A TYPE ERROR DOES NOT (dev-ruled 2026-10-02, board 55c63a2a)
+
+Settles the "fails" half of DL-416. The developer took the recommended option, SYNTAX: "Your recs
+look good!"
+
+1. The ingest is refused when the language server reports that the PROJECT cannot load: a broken
+   project file, a dependency that cannot be resolved.
+2. The ingest is refused when any source file has a SYNTAX error. A file that does not parse cannot
+   give correct edges; measured, servers answer empty or wrong for it with no error.
+3. A type error or a lint warning does not refuse. Measured: it changed no answer on any server.
+4. Every refusal names the file, the line where the server gives one, the server's own message and
+   what Hylla knows, and nothing is written.
+5. Which diagnostics count as syntax is a DECLARED rule per language server, matched on the fields
+   that server sets; severity alone cannot tell syntax from type errors.
+
+Still open: what stops a server that never answers and never fails (board Q4).
+
+Broken if: an ingest publishes from a project with a file that does not parse; a type error refuses
+an ingest; a refusal carries no server message; a syntax rule is compiled in.
+
+## DL-434 · THE CARD HEADER HIDES ON SCROLL; ONE "CARD ACTIONS" CONTROL CHANGES STATE; STATUS IS COLOURED AND TAPPABLE; THE PHONE BOARD SHOWS ONE COLUMN (dev-ruled 2026-10-02, board 55c63a2a)
+
+Replaces the sticky card header (the developer: "the wrong solution on my part") and amends DL-432
+item 1.
+
+1. The card header hides when the card is scrolled. A small see-through bar stays at the top with
+   the close control and, on its left, a control that brings the header back. When pressed, the
+   header returns with an OPAQUE background, so its text is never mixed with the card's content.
+2. There is no lone Archive button and no lone Delete button. One card-actions control holds every
+   change of state: move one column left, move one right, move to a named column, archive, delete.
+   Archive and delete still ask to confirm.
+3. The column a card is in is shown as its STATUS on the header's line, in a colour that depends on
+   the column and the theme. Tapping the status opens the same change-of-state choices.
+4. On the phone the board shows ONE column at a time and the person swipes between columns, as
+   Trello's mobile app does.
+
+Broken if: the header covers card text while scrolling; the restored header is see-through; archive
+or delete sits beside the close control as its own button; a status has no colour or cannot be
+tapped; the phone board shows several columns side by side.
+
+## DL-435 · TESTS FOLLOW EACH ECOSYSTEM'S ESTABLISHED PRACTICE; WHERE A STAND-IN IS THE ONLY PROOF OF OUR OWN CODE, FIX IT (dev-ruled 2026-10-02, board fac7e5a8)
+
+The developer, on an audit that found Hylla's own modules mocked in 83 TypeScript test files and
+every real-external test tier switched off: "fix in accordance with best practices!"
+
+1. Each test tier follows the documented practice of its ecosystem, cited from that ecosystem's own
+   documentation at the pinned version: Rust (unit tests beside the code, integration tests through
+   the public interface), the TypeScript testing library in use, and Tauri (its documented boundary
+   mock for front-end tests, and a real-app tier).
+2. Something Hylla builds is never proven ONLY through a stand-in. A stand-in is for a thing
+   outside Hylla, and it sits at the true boundary.
+3. A test that cannot run reports SKIP. It never reports a pass.
+4. A tier against the real external thing exists for each stand-in, and a gate RUNS it.
+5. First to fix, as found by the audit: Claude Code spawning and isolation against the real
+   `claude`; the terminal-to-PTY bridge; the phone link's TypeScript client; argument and return
+   shapes of desktop commands; PDF ingest through the real loader; the phone Keychain; the
+   embedding guard and concept judge against a real model.
+
+Still open (board Q23): whether old tests are converted when next touched or in one sweep, and how
+often the real tier runs.
+
+Broken if: a new test mocks a Hylla module that could be run for real; a skipped test counts as a
+pass; a real tier exists that no gate runs.
+
+## DL-436 · UNTIL MVP: SPEED FIRST. TEST FIXES RIDE WITH THE LANE THAT TOUCHES THE CODE; THE PUSH SKIPS THE LOCAL CONTAINER HOOK; THE BOARD GOES THROUGH THE MCP ONLY (dev-ruled 2026-10-02, chat)
+
+The developer: "movement is most important now as we need to race to MVP... once MVP is there we
+can have better more methodical practices."
+
+1. Test fixes under DL-435 are not one separate wave. EVERY lane brings the crate or area of code
+   it works in up to DL-435, as part of that lane: it removes the stand-ins for Hylla's own code
+   there, moves those tests onto the real thing or one fake at the true boundary, turns repeated
+   cases into tables, makes skips honest, and adds that area's real-tier test. The lane's
+   independent check refuses the lane if a stand-in for Hylla's own code is left in the area it
+   touched. Answers board Q23 question 2: old tests are converted when their code is next touched.
+   Only two pieces go ahead of the lanes, because every lane needs them: honest skips everywhere,
+   and the harness the real tier runs in.
+2. A push goes out after the local gate prints `GATE_RESULT: PASS`, with `git push --no-verify`,
+   the hook's own documented skip. The local pre-push hook's container run is skipped; hosted CI
+   is the second check and is watched. Whether this becomes the standing rule for the maintainer's
+   machine is to be discussed.
+3. The orchestrator uses the board ONLY through the MCP. The gap that forces a helper script (the
+   orchestrator's connection cannot comment, attach or record an outcome) is fixed first, as soon
+   as the running Rust lanes land and the apps are updated. Any other workaround of this kind is
+   reported to the developer.
+4. No new Rust or front-end lane starts until the running bage and SQLite lanes have landed and
+   stable is updated; then the next wave starts clean.
+
+Broken if: a "fix all tests" wave blocks feature work; a push goes out on a red or unrun local
+gate; the orchestrator writes to the board through a script once the MCP can do it.
+
+## DL-437 · HYLLA ENFORCES THE PHONE'S APPLET RULES; DESKTOP APPLETS MAY DO MORE AND SYNC ONLY IN ALLOWED WAYS; TEMPLATES AND COMPONENTS SHIP (dev-ruled 2026-10-02, chat)
+
+Adds to DL-343 and DL-419 item 4, after research into what an iPhone app may run (kept at
+`.hylla/evidence/2026-10-02-applets/`, card 6015ec56).
+
+1. An applet meant for the phone must meet the phone's rules, and HYLLA REFUSES one that does not.
+   The refusal is Hylla's own check, loud, naming the rule broken, before the applet reaches the
+   phone. It is never left for App Store review to find.
+2. Those checks are hardened and proven: each rule has a test that was watched to fail, on a real
+   device or simulator where the rule is about the device.
+3. Hylla ships components and templates for applets that a developer can reuse and edit. They are
+   offered, never required (DL-343 item 3).
+4. A desktop applet may be bigger and do more than a phone applet. It may sync with the phone, but
+   only in the ways the phone's rules allow.
+5. The README and every user-facing document about applets is correct when the applet wave lands:
+   what an applet may do on each device, how to build one, and what is refused and why.
+
+Still open, for the applet design session: whether the backend limit is accepted (logic in the
+applet's frame, data through Hylla's storage calls, no server on the phone), the first list of
+calls an applet may make, sharing, the iOS floor, Python in the frame, and whether to ask App
+Review first.
+
+Broken if: an applet that breaks a phone rule syncs to the phone; a phone rule has no test that
+fails without it; a desktop applet reaches the phone by a path the rules do not allow; a document
+tells a developer something an applet cannot do.
+
+## DL-438 · AN ORCHESTRATOR REACHES ITS OWN LEVEL AND BELOW; EVERY AGENT HAS A UUID AND A REUSABLE NAME (dev-ruled 2026-10-02, chat)
+
+Corrects how the 2026-09-28 ruling on board card ba83e12e was restated ("the orchestrator may write
+to any card"). The developer: "it isn't that orchs can read write to any card on the board. Only
+their level and below!!!"
+
+1. An orchestrator reads and writes the cards of its own level and the levels below it, and no
+   others. Levels are constrained the way Tillsyn did it, enforced by lagom.
+2. A project may have several orchestrators. The suggested practice is one per level: one at the
+   main or bare root, then one per git branch, each running in that branch's directory. A user may
+   run several at one level.
+3. An AGENT is one terminal session. A session that runs its harness's own built-in workflows is
+   still ONE agent with one id on the board; how its inner agents are recorded is the user's to
+   declare.
+4. Every agent has its own UUID and a human-readable name the user can set, such as `orch-main-1`.
+   Messages are addressed with `@` and that name.
+5. One name maps to one UUID at a time. A name may be reused later by a new UUID. Every comment,
+   message and card change stores the agent's UUID AND the name it had at that moment, so history
+   and audit stay true after a name is reused.
+6. Projects, levels, board metadata and the board's backend fixes are decided and planned together
+   and built in ONE push and update cycle, so the board is done once and done right.
+
+Broken if: an orchestrator reads or writes a card above its level or in a sibling's; two live
+agents hold one name; a past comment shows a name its author did not have then; an inner workflow
+agent appears on the board as a second agent without the user declaring it.
+
+## DL-439 · AN @ MENTION REACHES ITS AGENT AT ONCE THROUGH THE MCP CHANNEL; HYLLA NEVER TYPES INTO AN INTERACTIVE TERMINAL (dev-ruled 2026-10-02, chat)
+
+1. An `@` mention is delivered the moment it is sent: when the person presses Send, or when an
+   agent's MCP call declares the send. It goes to the named agent through the MCP channel, so the
+   agent is told at once and does not have to poll.
+2. Hylla does not inject text into an interactive terminal to deliver a message. An orchestrator is
+   expected to run in an interactive shell; if one is launched by a program, the person goes to
+   that terminal and approves the channel there. The documentation says so.
+3. Headless agents, which is what most Hylla workflow agents are, need the channel approved with
+   no person present. A way to do that is owed; the documentation states exactly how an agent must
+   be launched for its channel to work, for the interactive and the headless case.
+4. A scheduled daily read of the harness maker's documentation on channels runs and reports any
+   change, so Hylla's launch definitions and documentation stay current.
+
+5. Hylla confirms that a mention was received and saves that receipt on the card. Every comment
+   and every other item on a card carries its own small record for audit: who sent it, when, to
+   whom, and its receipt.
+
+6. If the only proof that an agent saw a mention is a call the agent makes, that call exists and
+   is small: it takes the card and the comment's id and nothing more, so acknowledging costs
+   almost nothing. The documentation and the contributing guide describe this mechanism, say it is
+   open to a better one, and say it will change if MCP or channels come to do it for us.
+7. Two times are recorded where both exist: handed to the agent's connection, and acknowledged by
+   the agent. The card shows the state plainly and without clutter, including "sent, not yet
+   received", a failed delivery and an unapproved channel. Items sent but never received can be
+   filtered for. When no receipt arrives within a declared time, the orchestrator of that level and
+   the person are notified.
+
+How the channel is switched on is a property of the harness and may change; it lives in the
+declared agent definition and the documentation, never in compiled code.
+
+Broken if: a sent `@` mention waits for the agent to poll; Hylla writes a message into an
+interactive terminal's input; a headless workflow agent cannot receive a mention; the documented
+launch line no longer matches the harness.
+
+## DL-440 · A GATE TESTS ONLY WHAT CHANGED; THE CONTAINER PRE-PUSH HOOK IS RETIRED (dev-ruled 2026-10-02, chat)
+
+Tightens DL-431 item 3 and DL-436 item 2. The developer: "we need to ONLY test the things actually
+changed by a workflow or lane or whatever. we NEED to stop wasting time and resources running
+things that didn't get changed!!!" and "we are done with pre-push gh act. it has been killing our
+time!"
+
+1. Every gate, for a lane and for a push, runs only the tiers that the changed files can affect. A
+   declared map from paths to tiers decides it; a path the map does not know runs everything, so
+   an unknown change is never under-tested.
+2. A tier is skipped only by that map, and the gate names every tier it skipped and why.
+3. The container run in the local pre-push hook (`gh act`) is retired. Hosted CI is the second
+   check after the local gate.
+4. A tier that exercises changed code through another layer still runs: a storage change runs the
+   browser tier, because that tier's server sits on storage.
+
+Broken if: a docs-only change runs a test tier; a front-end-only change runs cargo tests; a change
+the map does not cover is pushed without the full gate; a skipped tier is not named.
+
+## DL-441 · A LANGUAGE SERVER THAT HANGS IS STOPPED BY A LIMIT THE USER DECLARES (dev-ruled 2026-10-02, board c70d4b56)
+
+Completes DL-416 and DL-433 for the case they did not cover: a server that never says it loaded,
+never says it failed, and never answers. The developer chose DECLARED.
+
+1. Hylla compiles in no time limit. Each language server's definition carries a limit the user
+   declares, editable, per server, and it may be set to "no limit".
+2. When the declared limit passes, the ingest refuses loudly and shows what the server last said.
+   Nothing is written.
+3. While Hylla waits, it shows that it is waiting and what the server last said.
+
+Broken if: a hung server makes an ingest wait in silence; a limit is compiled in; the refusal does
+not show the server's last message.
+
+## DL-442 · CODEX AND OMP ARE HIDDEN UNTIL THE HARNESS TRANSLATION WORK REPLACES THEM (dev-ruled 2026-10-02, board ecb23f59)
+
+Follows DL-417 (MVP is Claude Code only). The developer chose HIDE.
+
+1. Hylla stops shipping the Codex and omp profiles and deny sets. A fresh install lists Claude Code
+   only.
+2. The adapter code for both stays in the tree, unused, until the post-MVP translation work decides
+   what replaces it. Nothing claims either works.
+
+Broken if: a fresh install offers Codex or omp; a document or screen says either is supported.

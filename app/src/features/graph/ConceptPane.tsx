@@ -48,7 +48,7 @@
 
 import type { ConceptGroup, NodeId } from "@/lib/hylla";
 import { useMemo, useState } from "react";
-import { splitHitId } from "./hitLocation";
+import { idSegments } from "./hitLocation";
 import { useGraphStore } from "./store";
 
 /**
@@ -68,12 +68,20 @@ export function memberListId(conceptId: NodeId): string {
   return `concept-members-${encodeURIComponent(conceptId)}`;
 }
 
-/** A member id split into the leaf a person reads and the path that locates it. */
-function memberParts(id: NodeId): { leaf: string; where: string } {
-  const { path } = splitHitId(id);
-  const segments = path === "" ? [] : path.split("/");
-  const leaf = segments.pop() ?? id;
-  return { leaf, where: segments.join("/") };
+/**
+ * A member split into the leaf a person reads and the path that locates it.
+ *
+ * The leaf is the node's NAME when the view holds the node. Concept groups are
+ * corpus-wide, so a member can be absent from the view; only then is the leaf
+ * read off the id, decoded so a name holding `/` reads as written.
+ */
+function memberParts(
+  id: NodeId,
+  name: string | undefined,
+): { leaf: string; where: string } {
+  const segments = idSegments(id);
+  const last = segments.pop();
+  return { leaf: name ?? last ?? id, where: segments.join("/") };
 }
 
 export interface ConceptPaneProps {
@@ -101,7 +109,7 @@ export function ConceptPane({
   // legitimately be absent from this canvas. Knowing which is what lets the row
   // say "not in this view" instead of silently failing to fly anywhere.
   const inView = useMemo(
-    () => new Set((view?.nodes ?? []).map((n) => n.id)),
+    () => new Map((view?.nodes ?? []).map((n) => [n.id, n.name])),
     [view],
   );
 
@@ -172,7 +180,10 @@ export function ConceptPane({
                   data-testid="concept-members"
                 >
                   {group.members.map((member) => {
-                    const { leaf, where } = memberParts(member);
+                    const { leaf, where } = memberParts(
+                      member,
+                      inView.get(member),
+                    );
                     const here = inView.has(member);
                     return (
                       <li key={member}>

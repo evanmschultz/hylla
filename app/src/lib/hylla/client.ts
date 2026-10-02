@@ -12,6 +12,7 @@
 import {
   DEFAULT_FE_API_URL,
   HyllaClientError,
+  httpBytes,
   httpRequest,
   isTauriRuntime,
   resolveFeApiUrl,
@@ -21,12 +22,15 @@ import {
 import type {
   ArtifactRef,
   ArtifactSummary,
+  AttachmentTrust,
   CardAnswerOutcome,
+  CardDeleteOutcome,
   ConfidenceTier,
   Edge,
   EdgeFamily,
   EnrichmentCoverage,
   EnrichmentStatus,
+  FileTrustRow,
   GraphHead,
   GraphStats,
   GraphView,
@@ -128,6 +132,53 @@ function expectList<T>(what: string, raw: unknown): T[] {
     "decode",
     `${what} came back as ${JSON.stringify(raw) ?? String(raw)}, not a list`,
   );
+}
+
+/** The attachment size limit as both backends send it. */
+interface AttachmentLimitsWire {
+  max_bytes: number;
+}
+
+/** A positive whole byte count, fail-loud on anything else. */
+function parseMaxBytes(wire: AttachmentLimitsWire): number {
+  const n = wire?.max_bytes;
+  if (typeof n === "number" && Number.isSafeInteger(n) && n > 0) return n;
+  throw new HyllaClientError(
+    "decode",
+    `attachment limit came back as ${JSON.stringify(wire)}, not a positive whole number of bytes`,
+  );
+}
+
+/**
+ * `raw` as an {@link AttachmentTrust}, or `undefined` when it is not one. Read
+ * off a refusal as well as off an answer, so a refusal with no such object is
+ * simply another kind of refusal.
+ */
+export function attachmentTrustOf(raw: unknown): AttachmentTrust | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const t = raw as Record<string, unknown>;
+  const text = (k: string) => typeof t[k] === "string";
+  const state = t.state;
+  if (
+    (state === "trusted" ||
+      state === "denied" ||
+      state === "changed" ||
+      state === "unknown") &&
+    [
+      "attachment_id",
+      "file_name",
+      "path",
+      "media_type",
+      "sha256",
+      "attached_by",
+      "attached_to",
+    ].every(text) &&
+    typeof t.size === "number" &&
+    (t.card_title === undefined || typeof t.card_title === "string")
+  ) {
+    return raw as AttachmentTrust;
+  }
+  return undefined;
 }
 
 /** Narrows a raw trust-kind wire token to {@link TrustKind}, fail-loud on else. */
@@ -471,6 +522,37 @@ export interface HyllaClient {
    */
   kanbanBoard(): Promise<KanbanBoard>;
   /**
+   * One board attachment's bytes, by its id alone, size-checked against the
+   * declared limit and verified against the hash recorded when it was
+   * attached. `size` is the size recorded when it was attached, which the
+   * verified bytes always match. Held in memory; nothing is written. A file
+   * gone, changed or too large raises a {@link HyllaClientError} saying which.
+   */
+  attachmentRead(attachmentId: string, size: number): Promise<ArrayBuffer>;
+  /**
+   * Records the person's answer to "trust this file?" for one linked file,
+   * named by its attachment id. Resolves to the file's facts with its new
+   * state. Call it only from a button a person pressed.
+   */
+  attachmentTrustSet(
+    attachmentId: string,
+    decision: "trusted" | "denied",
+  ): Promise<AttachmentTrust>;
+  /** Every file decision the person has made, by path. */
+  fileTrustList(): Promise<FileTrustRow[]>;
+  /**
+   * Removes the decision for exactly `path`; `true` when one existed. The
+   * file is back to not asked about.
+   */
+  fileTrustRevoke(path: string): Promise<boolean>;
+  /**
+   * The largest file, in bytes, a board card may attach or read back, or
+   * `null` when none is declared (every attach then refuses).
+   */
+  attachmentLimitsGet(): Promise<number | null>;
+  /** Declares that limit; a zero is refused. Resolves to the stored value. */
+  attachmentLimitsSet(maxBytes: number): Promise<number>;
+  /**
    * The developer's answer `text` to question `questionId` on card `cardId`,
    * resolving once the run it resumed stops. A refusal raises a
    * {@link HyllaClientError} carrying the server's message (HTTP: its status —
@@ -482,6 +564,19 @@ export interface HyllaClient {
     questionId: string,
     text: string,
   ): Promise<CardAnswerOutcome>;
+  /**
+   * Deletes board card `cardId` with its whole thread. `cardVersion` is the
+   * card version and `thread` every thread node id the person was shown; a
+   * card or thread that has changed since is refused. A refusal raises a
+   * {@link HyllaClientError} carrying the server's message (HTTP: its status —
+   * 400 a run's card, 404 unknown card, 409 something still points at it or it
+   * changed since it was read).
+   */
+  kanbanCardDelete(
+    cardId: string,
+    cardVersion: string,
+    thread: string[],
+  ): Promise<CardDeleteOutcome>;
   /**
    * Starts the declared workflow `request.workflow_id`, resolving once that run stops or stops to
    * wait. A refusal raises a {@link HyllaClientError} carrying the server's message (HTTP: its
@@ -970,6 +1065,141 @@ class HyllaTransportClient implements HyllaClient {
       : httpRequest(t.baseUrl, "/kanban_board");
   }
 
+  async attachmentRead(
+    attachmentId: string,
+    size: number,
+  ): Promise<ArrayBuffer> {
+    const t = this.transport;
+    if (t.kind !== "tauri") {
+      return httpBytes(t.baseUrl, "/attachment", { id: attachmentId });
+    }
+    // The phone's link carries one frame per answer, so the desktop answers
+    // it in parts; the desktop's own webview gets the whole file at once.
+    const parts: Uint8Array[] = [];
+    let held = 0;
+    do {
+      const part = new Uint8Array(
+        await tauriInvoke<ArrayBuffer>("hylla_attachment_read", {
+          attachmentId,
+          offset: held,
+        }),
+      );
+      if (part.byteLength === 0) break;
+      parts.push(part);
+      held += part.byteLength;
+    } while (held < size);
+    if (held !== size) {
+      throw new HyllaClientError(
+        "decode",
+        `attachment ${attachmentId} came back as ${held} bytes, not the ${size} recorded`,
+      );
+    }
+    const whole = new Uint8Array(held);
+    let at = 0;
+    for (const part of parts) {
+      whole.set(part, at);
+      at += part.byteLength;
+    }
+    return whole.buffer;
+  }
+
+  async attachmentTrustSet(
+    attachmentId: string,
+    decision: "trusted" | "denied",
+  ): Promise<AttachmentTrust> {
+    const t = this.transport;
+    const trust =
+      t.kind === "tauri"
+        ? await tauriInvoke<unknown>("hylla_attachment_trust_set", {
+            attachmentId,
+            decision,
+          })
+        : await httpRequest<unknown>(t.baseUrl, "/attachment_trust", {
+            body: { id: attachmentId, decision },
+          });
+    const parsed = attachmentTrustOf(trust);
+    if (parsed === undefined) {
+      throw new HyllaClientError(
+        "decode",
+        `the trust answer came back as ${JSON.stringify(trust)}`,
+      );
+    }
+    return parsed;
+  }
+
+  async fileTrustList(): Promise<FileTrustRow[]> {
+    const t = this.transport;
+    const rows =
+      t.kind === "tauri"
+        ? await tauriInvoke<unknown>("hylla_file_trust_list")
+        : await httpRequest<unknown>(t.baseUrl, "/file_trust_list");
+    if (
+      !Array.isArray(rows) ||
+      !rows.every(
+        (r) =>
+          typeof r?.path === "string" &&
+          (r.decision === "trusted" || r.decision === "denied") &&
+          typeof r.decided_at === "number",
+      )
+    ) {
+      throw new HyllaClientError(
+        "decode",
+        `file decisions came back as ${JSON.stringify(rows)}`,
+      );
+    }
+    return rows as FileTrustRow[];
+  }
+
+  async fileTrustRevoke(path: string): Promise<boolean> {
+    const t = this.transport;
+    const removed =
+      t.kind === "tauri"
+        ? await tauriInvoke<unknown>("hylla_file_trust_revoke", { path })
+        : await httpRequest<unknown>(t.baseUrl, "/file_trust_revoke", {
+            body: { path },
+          });
+    if (typeof removed !== "boolean") {
+      throw new HyllaClientError(
+        "decode",
+        `file trust revoke came back as ${JSON.stringify(removed)}, not true/false`,
+      );
+    }
+    return removed;
+  }
+
+  async attachmentLimitsGet(): Promise<number | null> {
+    const t = this.transport;
+    const wire =
+      t.kind === "tauri"
+        ? await tauriInvoke<AttachmentLimitsWire | null>(
+            "hylla_attachment_limits_get",
+          )
+        : (
+            await httpRequest<{ limits: AttachmentLimitsWire | null }>(
+              t.baseUrl,
+              "/attachment_limits",
+            )
+          ).limits;
+    return wire === null ? null : parseMaxBytes(wire);
+  }
+
+  async attachmentLimitsSet(maxBytes: number): Promise<number> {
+    const t = this.transport;
+    const limits = { max_bytes: maxBytes };
+    const wire =
+      t.kind === "tauri"
+        ? await tauriInvoke<AttachmentLimitsWire>(
+            "hylla_attachment_limits_set",
+            { limits },
+          )
+        : await httpRequest<AttachmentLimitsWire>(
+            t.baseUrl,
+            "/attachment_limits_set",
+            { body: limits },
+          );
+    return parseMaxBytes(wire);
+  }
+
   async kanbanCardAnswer(
     cardId: string,
     questionId: string,
@@ -980,6 +1210,18 @@ class HyllaTransportClient implements HyllaClient {
     return t.kind === "tauri"
       ? tauriInvoke("hylla_card_answer", { request })
       : httpRequest(t.baseUrl, "/card_answer", { body: request });
+  }
+
+  async kanbanCardDelete(
+    cardId: string,
+    cardVersion: string,
+    thread: string[],
+  ): Promise<CardDeleteOutcome> {
+    const t = this.transport;
+    const request = { card_id: cardId, card_version: cardVersion, thread };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_card_delete", { request })
+      : httpRequest(t.baseUrl, "/card_delete", { body: request });
   }
 
   async workflowRun(

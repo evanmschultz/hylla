@@ -1,6 +1,7 @@
 import babel from "@rolldown/plugin-babel";
 import tailwindcss from "@tailwindcss/vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
+import { readdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import {
@@ -62,6 +63,83 @@ function mobileIpcRedirect(): Plugin {
   };
 }
 
+const PDFJS_ROOT = path.dirname(require.resolve("pdfjs-dist/package.json"));
+
+/**
+ * The data files pdf.js fetches by NAME while it reads a PDF: character maps,
+ * the standard fonts a PDF may leave out, and the image decoders that run
+ * without WebAssembly. A hashed import cannot serve a name pdf.js builds
+ * itself, so they are served at `/pdfjs/` in dev and written there in a build.
+ * From the app's own origin on purpose: the viewer must work offline and under
+ * a CSP that admits no other source.
+ */
+const PDFJS_DATA: Readonly<Record<string, (file: string) => boolean>> = {
+  // Each folder's licence files ship beside what they cover.
+  cmaps: (file) => file.endsWith(".bcmap") || file.startsWith("LICENSE"),
+  // The Foxit fonts only. pdf.js also carries Liberation Sans, which is
+  // licensed under the GPL: it must never be served or shipped, so a PDF
+  // that leaves Helvetica out is drawn with the device's own font instead.
+  standard_fonts: (file) => file.endsWith(".pfb") || file === "LICENSE_FOXIT",
+  wasm: (file) =>
+    file.endsWith("_nowasm_fallback.js") ||
+    /^LICENSE_(PDFJS_)?(JBIG2|OPENJPEG)$/.test(file),
+};
+
+function pdfjsData(): Plugin {
+  const MIME: Record<string, string> = {
+    ".js": "text/javascript",
+    ".bcmap": "application/octet-stream",
+    ".pfb": "application/octet-stream",
+  };
+  return {
+    name: "hylla:pdfjs-data",
+    configureServer(server) {
+      server.middlewares.use("/pdfjs", (req, res, next) => {
+        const [dir, file, ...rest] = decodeURIComponent(
+          (req.url ?? "").split("?")[0],
+        )
+          .split("/")
+          .filter(Boolean);
+        // One exact name inside one declared folder: nothing else under
+        // node_modules is reachable through this route.
+        if (
+          rest.length > 0 ||
+          !dir ||
+          !file ||
+          !Object.hasOwn(PDFJS_DATA, dir) ||
+          file !== path.basename(file) ||
+          !PDFJS_DATA[dir](file)
+        ) {
+          next();
+          return;
+        }
+        readFile(path.join(PDFJS_ROOT, dir, file)).then(
+          (bytes) => {
+            res.setHeader(
+              "Content-Type",
+              MIME[path.extname(file)] ?? "application/octet-stream",
+            );
+            res.end(bytes);
+          },
+          () => next(),
+        );
+      });
+    },
+    async generateBundle() {
+      for (const [dir, wanted] of Object.entries(PDFJS_DATA)) {
+        for (const file of await readdir(path.join(PDFJS_ROOT, dir))) {
+          if (!wanted(file)) continue;
+          this.emitFile({
+            type: "asset",
+            fileName: `pdfjs/${dir}/${file}`,
+            source: await readFile(path.join(PDFJS_ROOT, dir, file)),
+          });
+        }
+      }
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig(
   async ({ mode }): Promise<UserConfig> => ({
@@ -74,6 +152,7 @@ export default defineConfig(
       }),
       react(),
       tailwindcss(),
+      pdfjsData(),
       ...(mode === "mobile" ? [mobileIpcRedirect()] : []),
       // Module-graph inspector at /__inspect (who-imports-what, per-plugin
       // transforms). Opt-in via `pnpm dev:inspect`, never in a production build.
@@ -92,7 +171,15 @@ export default defineConfig(
           ]
         : []),
     ],
-    ...(mode === "mobile" ? { optimizeDeps: { exclude: TAURI_PACKAGES } } : {}),
+    // Its own dependency cache: the phone's optimizeDeps differs from the
+    // desktop's, and two dev servers sharing one cache re-optimize it out from
+    // under each other.
+    ...(mode === "mobile"
+      ? {
+          optimizeDeps: { exclude: TAURI_PACKAGES },
+          cacheDir: "node_modules/.vite-mobile",
+        }
+      : {}),
     resolve: {
       alias: {
         "@": path.resolve(__dirname, "./src"),
@@ -120,12 +207,10 @@ export default defineConfig(
             : {
                 main: path.resolve(__dirname, "index.html"),
                 settings: path.resolve(__dirname, "settings.html"),
-                // Separate production window entry. Own eager bundle; the heavy
-                // cosmos.gl/graphology stack loads on demand with GraphPage.
-                graph: path.resolve(__dirname, "graph.html"),
-                // Kanban window entry. Own eager bundle; the board UI loads on
-                // demand so this window's eager modulepreload stays free of graph/xterm.
-                kanban: path.resolve(__dirname, "kanban.html"),
+                // No graph.html or kanban.html: the graph and the board are
+                // panes of the one app window, so a shipped build
+                // carries no page that opens either alone. Both pages stay for
+                // `vite dev`, where Playwright drives them without Tauri.
               },
         // Oxc drops `debugger` by default. These calls return undefined, so
         // marking them pure lets DCE strip them from production builds.
@@ -175,9 +260,7 @@ export default defineConfig(
             if (id.includes("@ai-sdk/")) return "ai-sdk-shared";
 
             // Graph semantic model → its own lazy chunk so it stays out of every
-            // eager window bundle and only loads when GraphPage mounts. NOT named
-            // 'graph': that collides with the graph.html entry-chunk key →
-            // indistinguishable `graph-*.js` outputs, defeating the eager budget.
+            // eager bundle and only loads when GraphPage mounts.
             if (id.includes("/graphology")) return "graphology";
 
             if (id.includes("/xterm/") || id.includes("@xterm/"))

@@ -1,6 +1,9 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { endPairing } from "@/lib/remote/linkStatus";
+import { useApplyZoom } from "@/lib/useZoom";
+import { usePreferencesStore } from "@/modules/settings/preferences";
+import { useApplyFonts } from "@/modules/settings/useApplyFonts";
 import { getName } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import * as React from "react";
@@ -258,7 +261,24 @@ function PairedPhone({
   );
 }
 
+/**
+ * The zoom setting sizes pairing, the lock and a broken link too, not only the
+ * app behind them. The setting is the phone's own, so it reads with no desktop.
+ */
+function usePhoneZoom(): void {
+  const init = usePreferencesStore((s) => s.init);
+  React.useEffect(() => {
+    init().catch((e: unknown) => {
+      console.error("hylla: the phone's settings could not be read:", e);
+    });
+  }, [init]);
+  useApplyZoom();
+  // The pair and lock screens draw before the app does, and follow it too.
+  useApplyFonts();
+}
+
 export function MobileApp(): React.ReactElement {
+  usePhoneZoom();
   const [state, setState] = React.useState<State>({ kind: "loading" });
   /** What this phone shows while it waits; the computer lists it under the same code. */
   const [matchCode, setMatchCode] = React.useState<string | null>(null);

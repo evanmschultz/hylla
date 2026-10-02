@@ -70,7 +70,13 @@
 //! that predates it, then [`NEEDS_HUMAN_STEP`] `workflow_board_columns.needs_human`,
 //! the declared column property that makes a card entering it ask the
 //! developer, then [`TYPE_SPLIT_STEP`] `artifact_types.splitter` and
-//! `.split_max_chars`, the break points a type declares). Each
+//! `.split_max_chars`, the break points a type declares, then
+//! [`RETIRED_LANGUAGES_STEP`] removes the shipped C, C++, C#, Java and Ruby
+//! declarations,
+//! which the shipped language set no longer holds, then [`COLUMN_LABEL_STEP`]
+//! `workflow_board_columns.label`, the words a board shows for a column, then
+//! [`FILE_TRUST_STEP`] `file_trust`, the owner's answer to whether one file may
+//! be opened to view). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -85,7 +91,19 @@ use serde_json::Value as JsonValue;
 use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = TYPE_SPLIT_STEP;
+pub const SCHEMA_VERSION: i64 = FILE_TRUST_STEP;
+
+/// The version the `file_trust` table step stamps. ONE constant, so its place
+/// in the sequence moves in one place.
+pub(crate) const FILE_TRUST_STEP: i64 = COLUMN_LABEL_STEP + 1;
+
+/// The version the step adding `workflow_board_columns.label` stamps. ONE
+/// constant, so its place in the sequence moves in one place.
+pub(crate) const COLUMN_LABEL_STEP: i64 = RETIRED_LANGUAGES_STEP + 1;
+
+/// The version the step removing the shipped C, C++, C#, Java and Ruby
+/// declarations stamps. ONE constant, so its place in the sequence moves in one place.
+pub(crate) const RETIRED_LANGUAGES_STEP: i64 = TYPE_SPLIT_STEP + 1;
 
 /// The version the step adding each artifact type's declared splitter and
 /// size stamps. ONE constant, so its place in the sequence moves in one place.
@@ -1124,6 +1142,35 @@ const DDL_NEEDS_HUMAN_SEED: &str = r#"
 UPDATE workflow_board_columns SET needs_human = 1 WHERE name = 'waiting_on_human';
 "#;
 
+/// The [`COLUMN_LABEL_STEP`] column: `workflow_board_columns.label`, the words a
+/// board shows for the column. Its `name` is an id that cards and events store,
+/// so it cannot be reworded; the label can. NULL is a column declared with no
+/// label, which a board shows by its name. FROZEN once shipped.
+const DDL_COLUMN_LABEL: &str = r#"
+ALTER TABLE workflow_board_columns ADD COLUMN label TEXT
+    CHECK (label IS NULL OR length(trim(label)) > 0);
+"#;
+
+/// The [`COLUMN_LABEL_STEP`] seed: plain words for the shipped columns. A seeded
+/// default like the v18 rows, and the user may reword any of them. Only a row
+/// with no label is written, so a column the user declared under a shipped name
+/// keeps whatever it holds. FROZEN once shipped.
+const DDL_COLUMN_LABEL_SEED: &str = r#"
+UPDATE workflow_board_columns SET label = CASE name
+    WHEN 'backlog' THEN 'Backlog'
+    WHEN 'ready' THEN 'Ready'
+    WHEN 'running' THEN 'Running'
+    WHEN 'blocked' THEN 'Blocked'
+    WHEN 'waiting_on_human' THEN 'Waiting on you'
+    WHEN 'failed' THEN 'Failed'
+    WHEN 'skipped' THEN 'Skipped'
+    WHEN 'done' THEN 'Done'
+END
+WHERE label IS NULL
+  AND name IN ('backlog', 'ready', 'running', 'blocked', 'waiting_on_human',
+               'failed', 'skipped', 'done');
+"#;
+
 /// The [`PHONE_LINK_RECHECK_STEP`] step: a `phone_link` row written before `tuning.settings_recheck_ms`
 /// existed gains the shipped value, written into the row where the panel and
 /// MCP show it. Without it every such row reads as corrupt and the link goes
@@ -1278,6 +1325,60 @@ ALTER TABLE artifact_types ADD COLUMN split_max_chars INTEGER
     CHECK (split_max_chars IS NULL OR split_max_chars > 0);
 "#;
 
+/// The [`RETIRED_LANGUAGES_STEP`] unit-rule delete: C, C++, C#, Java and Ruby
+/// are outside the shipped language set, and a language with no declaration
+/// is refused by ingest, so their code refuses instead of ingesting.
+///
+/// WHY a migration and not a seed edit: the seed never writes or removes a key
+/// it recorded, so a language dropped from the shipped JSON would stay declared
+/// in every existing file — the developer's own included.
+///
+/// The kind rows, the requirement row and the call-hierarchy and re-export
+/// settings go together: half a declaration is not one. The unit-rule seed
+/// records no hash, so a user's edit to these rows cannot be told from the
+/// shipped body; the language is retired either way. The seed records stay,
+/// so no later seed brings the rows back. Self-idempotent. FROZEN once shipped.
+const DDL_RETIRE_UNIT_KINDS: &str = r#"
+DELETE FROM unit_kind_rules WHERE language IN ('c', 'cpp', 'csharp', 'java', 'ruby');
+"#;
+
+const DDL_RETIRE_UNIT_LANGUAGES: &str = r#"
+DELETE FROM unit_language_rules WHERE language IN ('c', 'cpp', 'csharp', 'java', 'ruby');
+"#;
+
+const DDL_RETIRE_UNIT_SETTINGS: &str = r#"
+DELETE FROM settings WHERE key IN (
+    'unit_rules.call_hierarchy.c', 'unit_rules.call_hierarchy.cpp',
+    'unit_rules.call_hierarchy.csharp', 'unit_rules.call_hierarchy.java',
+    'unit_rules.call_hierarchy.ruby', 'unit_rules.re_exports.c',
+    'unit_rules.re_exports.cpp', 'unit_rules.re_exports.csharp',
+    'unit_rules.re_exports.java', 'unit_rules.re_exports.ruby'
+);
+"#;
+
+/// The [`RETIRED_LANGUAGES_STEP`] server delete. Pinned to the shipped
+/// command and layout, as the v28 fill is, and to every later column's
+/// shipped value, so a server, layout or option the user declared stays
+/// theirs; with no unit rules beside it, such a row ingests nothing.
+/// `install_hint` is not matched: it changes nothing a server does, and a row
+/// seeded before v22 carries NULL there. Self-idempotent. FROZEN once shipped.
+const DDL_RETIRE_LSP_SERVERS: &str = r#"
+DELETE FROM lsp_servers
+ WHERE ((language IN ('c', 'cpp') AND command = 'clangd'
+         AND (root_markers IS NULL
+              OR root_markers = '["compile_commands.json","build/compile_commands.json","compile_flags.txt"]'))
+        OR (language = 'csharp' AND command = 'csharp-ls' AND root_markers IS NULL)
+        OR (language = 'java' AND command = 'jdtls' AND root_markers IS NULL)
+        OR (language = 'ruby' AND command = 'ruby-lsp' AND root_markers IS NULL))
+   AND args = '[]'
+   AND fallbacks = '[]'
+   AND initialization_options IS NULL
+   AND send_process_id = 1
+   AND experimental_capabilities IS NULL
+   AND ready_signals = '[]'
+   AND ready_failures = '[]';
+"#;
+
 /// The [`TRUST_REQUESTS_STEP`] table: one row per path a refused GDD leg asks
 /// the owner to decide. `path` is the canonical key, so asking twice keeps one
 /// row. A request grants nothing — decisions live in `trusted_paths` only.
@@ -1292,6 +1393,26 @@ fn trust_requests_ddl() -> String {
     kind         TEXT NOT NULL CHECK (kind IN ('dir', 'repo')),
     requested_at TEXT NOT NULL,
     uuid         TEXT NOT NULL UNIQUE DEFAULT {uuid}
+);
+"
+    )
+}
+
+/// The [`FILE_TRUST_STEP`] table: one row per file the owner decided on, keyed
+/// by its path, with the hash of the content the decision was about so new
+/// content at that path is asked about again. The two `CHECK`s keep out a row
+/// no decision could mean. Additive `CREATE TABLE IF NOT EXISTS` —
+/// self-idempotent. FROZEN once shipped.
+fn file_trust_ddl() -> String {
+    // The total mint, as on `trust_requests`.
+    let uuid = UUID_V4_SQL.replace("abs(random()) % 4", "random() & 3");
+    format!(
+        "CREATE TABLE IF NOT EXISTS file_trust (
+    path       TEXT PRIMARY KEY NOT NULL,
+    sha256     TEXT NOT NULL CHECK (length(sha256) = 64),
+    decision   TEXT NOT NULL CHECK (decision IN ('trusted', 'denied')),
+    decided_at TEXT NOT NULL,
+    uuid       TEXT NOT NULL UNIQUE DEFAULT {uuid}
 );
 "
     )
@@ -2231,6 +2352,35 @@ async fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), S
                     }
                 }
             }
+        }
+        from if from == RETIRED_LANGUAGES_STEP - 1 => {
+            // TABLE guards as on the `15` arm: a file without a table has no
+            // row to remove.
+            for (table, ddl) in [
+                ("unit_kind_rules", DDL_RETIRE_UNIT_KINDS),
+                ("unit_language_rules", DDL_RETIRE_UNIT_LANGUAGES),
+                ("settings", DDL_RETIRE_UNIT_SETTINGS),
+                ("lsp_servers", DDL_RETIRE_LSP_SERVERS),
+            ] {
+                if table_exists(tx, table).await? {
+                    tx.execute_batch(ddl).await.seal()?;
+                }
+            }
+        }
+        from if from == COLUMN_LABEL_STEP - 1 => {
+            // Guarded as on the `NEEDS_HUMAN_STEP` arm: `ALTER ADD COLUMN` is not
+            // self-idempotent, and the seed rides the guard so a replay never
+            // rewrites a label the user cleared.
+            if table_exists(tx, "workflow_board_columns").await?
+                && !column_exists(tx, "workflow_board_columns", "label").await?
+            {
+                tx.execute_batch(DDL_COLUMN_LABEL).await.seal()?;
+                tx.execute_batch(DDL_COLUMN_LABEL_SEED).await.seal()?;
+            }
+        }
+        from if from == FILE_TRUST_STEP - 1 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            tx.execute_batch(&file_trust_ddl()).await.seal()?;
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
@@ -4953,8 +5103,15 @@ mod tests {
             .await
             .expect("stage a v27 file holding the prior marker-less rows");
 
-        migrate(db.conn()).await.expect("migrate 27 -> 28");
-        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        // One step, not the whole run: a later step retires the shipped C and
+        // C++ rows this one fills.
+        let tx = begin_migration_tx(db.conn())
+            .await
+            .expect("step transaction");
+        apply_step(&tx, 27).await.expect("v28 step");
+        tx.execute_batch(&stamp_sql(28)).await.expect("stamp");
+        tx.commit().await.expect("commit");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), 28);
         assert_eq!(
             db.lsp_declaration("c").await.expect("c").root_markers(),
             Some(
@@ -5528,7 +5685,7 @@ mod tests {
 
         let rust = crate::ProfileName::parse("rust").expect("name");
         let described = crate::Description::parse("Rust code.").expect("description");
-        db.profile_create(&rust, &described, std::slice::from_ref(&rust))
+        db.profile_create(&[], &rust, &described, std::slice::from_ref(&rust))
             .await
             .expect("the new table works on a migrated file");
         assert!(
@@ -5970,11 +6127,202 @@ mod tests {
                 NOTICES_STEP,
                 NEEDS_HUMAN_STEP,
                 TYPE_SPLIT_STEP,
+                RETIRED_LANGUAGES_STEP,
+                COLUMN_LABEL_STEP,
+                FILE_TRUST_STEP,
                 SCHEMA_VERSION,
             ],
-            [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 44],
+            [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 47],
             "a shipped step number never moves; a new step appends"
         );
+    }
+
+    /// A file an earlier build seeded with C, C++, C#, Java and Ruby loses
+    /// those shipped declarations, so their code refuses as undeclared; every
+    /// other language, a C++ server the user swapped in and a Ruby server the
+    /// user configured are untouched.
+    #[tokio::test]
+    async fn retired_languages_step_removes_the_shipped_non_mvp_languages() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build");
+        let early = raw.connect().expect("connect");
+        for from in 0..RETIRED_LANGUAGES_STEP - 1 {
+            let tx = begin_migration_tx(&early).await.expect("tx");
+            apply_step(&tx, from).await.expect("shipped step");
+            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+            commit_migration_tx(tx).await.expect("commit");
+        }
+        let now = "2026-01-01T00:00:00Z";
+        for language in ["c", "cpp", "csharp", "go", "java", "ruby"] {
+            early
+                .execute(
+                    "INSERT INTO settings (key, value, updated_at) VALUES (?1, '{}', ?2)",
+                    [format!("unit_rules.re_exports.{language}").as_str(), now],
+                )
+                .await
+                .expect("re-export row");
+            early
+                .execute(
+                    "INSERT INTO unit_kind_rules (language, kind, class, updated_at)
+                     VALUES (?1, 'file.Source', 'container', ?2)",
+                    [language, now],
+                )
+                .await
+                .expect("kind row");
+            early
+                .execute(
+                    "INSERT INTO unit_language_rules (language, requires_server, updated_at)
+                     VALUES (?1, 1, ?2)",
+                    [language, now],
+                )
+                .await
+                .expect("language row");
+            early
+                .execute(
+                    "INSERT INTO settings (key, value, updated_at) VALUES (?1, '[\"x\"]', ?2)",
+                    [
+                        format!("unit_rules.call_hierarchy.{language}").as_str(),
+                        now,
+                    ],
+                )
+                .await
+                .expect("call hierarchy row");
+        }
+        // `c` holds the layout the shipped seed and the v28 fill wrote, which is
+        // what every existing install holds; `cpp` a server the user swapped in.
+        // Serialized as every write path serializes it, so the pin is checked
+        // against the bytes an install really holds.
+        let shipped_layout = serde_json::to_string(&[
+            "compile_commands.json",
+            "build/compile_commands.json",
+            "compile_flags.txt",
+        ])
+        .expect("serialize");
+        for (language, command, markers) in [
+            ("c", "clangd", Some(shipped_layout.as_str())),
+            ("cpp", "/opt/my-clangd", Some(shipped_layout.as_str())),
+            ("csharp", "csharp-ls", None),
+            ("go", "gopls", Some(r#"["go.mod","go.work"]"#)),
+            ("java", "jdtls", None),
+            ("ruby", "ruby-lsp", None),
+        ] {
+            early
+                .execute(
+                    "INSERT INTO lsp_servers (language, command, args, root_markers, updated_at)
+                     VALUES (?1, ?2, '[]', ?3, ?4)",
+                    libsql::params![language, command, markers, now],
+                )
+                .await
+                .expect("server row");
+        }
+        // The shipped command with an option the user added is their row.
+        early
+            .execute(
+                "UPDATE lsp_servers SET initialization_options = '{\"x\":1}'
+                 WHERE language = 'ruby'",
+                (),
+            )
+            .await
+            .expect("user option");
+        drop(early);
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let column = |sql: &'static str| {
+            let conn = db.conn();
+            async move {
+                let mut rows = conn.query(sql, ()).await.expect("select");
+                let mut out = Vec::new();
+                while let Some(row) = rows.next().await.expect("row") {
+                    out.push(row.get::<String>(0).expect("text"));
+                }
+                out
+            }
+        };
+        assert_eq!(
+            column("SELECT DISTINCT language FROM unit_kind_rules ORDER BY 1").await,
+            ["go"]
+        );
+        assert_eq!(
+            column("SELECT language FROM unit_language_rules ORDER BY 1").await,
+            ["go"]
+        );
+        assert_eq!(
+            column(
+                "SELECT key FROM settings WHERE key LIKE 'unit_rules.call_hierarchy.%' ORDER BY 1"
+            )
+            .await,
+            ["unit_rules.call_hierarchy.go"]
+        );
+        assert_eq!(
+            column("SELECT key FROM settings WHERE key LIKE 'unit_rules.re_exports.%' ORDER BY 1")
+                .await,
+            ["unit_rules.re_exports.go"]
+        );
+        assert_eq!(
+            column("SELECT language || '=' || command FROM lsp_servers ORDER BY 1").await,
+            ["cpp=/opt/my-clangd", "go=gopls", "ruby=ruby-lsp"],
+            "only the shipped servers go; a swapped-in or configured one is the user's"
+        );
+    }
+
+    /// A file a released build left at the column-label step gains `file_trust`,
+    /// and a raw insert there carries a uuid (DL-321).
+    #[tokio::test]
+    async fn file_trust_step_upgrades_a_shipped_file() {
+        assert_eq!(COLUMN_LABEL_STEP, 46, "a shipped step number never moves");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build");
+        let early = raw.connect().expect("connect");
+        for from in 0..COLUMN_LABEL_STEP {
+            let tx = begin_migration_tx(&early).await.expect("tx");
+            apply_step(&tx, from).await.expect("shipped step");
+            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+            commit_migration_tx(tx).await.expect("commit");
+        }
+        assert!(
+            !column_exists(&early, "file_trust", "path")
+                .await
+                .expect("probe"),
+            "the prior-version file must lack the table, or this test proves nothing"
+        );
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let hash = "a".repeat(64);
+        db.conn()
+            .execute(
+                "INSERT INTO file_trust (path, sha256, decision, decided_at) \
+                 VALUES ('/w/paper.pdf', ?1, 'denied', '2026-01-01T00:00:00Z')",
+                [hash.as_str()],
+            )
+            .await
+            .expect("insert");
+        let mut rows = db
+            .conn()
+            .query("SELECT uuid FROM file_trust", ())
+            .await
+            .expect("select");
+        let uuid: String = rows
+            .next()
+            .await
+            .expect("row")
+            .expect("one row")
+            .get(0)
+            .expect("uuid");
+        drop(rows);
+        assert_eq!(uuid.len(), 36, "a v4 uuid: {uuid}");
+        assert_every_uuid_mint_is_total(db.conn()).await;
     }
 
     /// A file a released build left at the lsp-status step gains `trust_requests`,

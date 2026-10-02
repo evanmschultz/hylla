@@ -18,12 +18,13 @@ import {
   useRef,
   useState,
 } from "react";
+import { HeaderMore } from "./HeaderMore";
+import { PhoneHeader } from "./PhoneHeader";
 import {
   SearchInline,
   type SearchInlineHandle,
   type SearchTarget,
 } from "./SearchInline";
-import { PhoneHeader } from "./PhoneHeader";
 
 type Props = {
   tabs: Tab[];
@@ -53,7 +54,9 @@ type Props = {
   onActivateAgent: (tabId: number, leafId: number) => void;
   onActivateLocalAgent: () => void;
   onOpenSettings: () => void;
-  spaceSwitcher: ReactNode;
+  /** Opens the spaces list, as its key does. */
+  onOpenSpaces: () => void;
+  spaceSwitcher: (slot: SpaceSwitcherSlot) => ReactNode;
   searchTarget: SearchTarget;
   searchRef: RefObject<SearchInlineHandle | null>;
   /** Phone layout: 44 pt targets, a tab switcher sheet, no space switcher. */
@@ -61,6 +64,47 @@ type Props = {
 };
 
 const COMPACT_WIDTH = 720;
+
+/**
+ * How much of the header fits, from the CSS px its controls have (a small
+ * window, a big zoom, or both). Whatever does not fit moves into the More
+ * menu; nothing is clipped out of reach.
+ *
+ * - `full`: every control in the row.
+ * - `tight`: the command palette and search move into More.
+ * - `minimal`: spaces, tabs and New tab move too. What stays is what the
+ *   smallest window at 200% still fits: sidebar, graph, More, notifications
+ *   and Settings.
+ */
+export type HeaderRoom = "full" | "tight" | "minimal";
+export const TIGHT_WIDTH = 420;
+export const MINIMAL_WIDTH = 340;
+
+/**
+ * Below this the space's name gives way to its avatar: the name never
+ * shrinks, so it must leave the tab strip room to show a tab.
+ */
+export const SPACE_NAME_WIDTH = 560;
+
+/**
+ * Below this New tab moves into More, so the tab strip keeps room for a whole
+ * tab with a readable label. It sits inside the `tight` tier, where More is.
+ */
+export const NEW_TAB_WIDTH = 400;
+
+export function headerRoom(width: number): HeaderRoom {
+  if (width < MINIMAL_WIDTH) return "minimal";
+  if (width < TIGHT_WIDTH) return "tight";
+  return "full";
+}
+
+/** Where the header hands the spaces list its button, or none. */
+export type SpaceSwitcherSlot = {
+  triggerHidden: boolean;
+  returnFocus?: () => void;
+  /** Too little room for the space's name: its avatar instead. */
+  compact?: boolean;
+};
 
 /** Two headers, never one row bending: a phone is not a narrow desktop. */
 export function Header(props: Props) {
@@ -71,9 +115,7 @@ export function Header(props: Props) {
       onSelect={props.onSelect}
       onNew={props.onNew}
       onClose={props.onClose}
-      onToggleSidebar={props.onToggleSidebar}
       onOpenCommandPalette={props.onOpenCommandPalette}
-      onOpenGraph={props.onOpenGraph}
       onActivateAgent={props.onActivateAgent}
       onActivateLocalAgent={props.onActivateLocalAgent}
       onOpenSettings={props.onOpenSettings}
@@ -107,23 +149,44 @@ function DesktopHeader({
   onActivateAgent,
   onActivateLocalAgent,
   onOpenSettings,
+  onOpenSpaces,
   spaceSwitcher,
   searchTarget,
   searchRef,
 }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
+  const controlsRef = useRef<HTMLDivElement>(null);
+  const moreRef = useRef<HTMLButtonElement>(null);
   const [compact, setCompact] = useState(false);
+  const [room, setRoom] = useState<HeaderRoom>("full");
+  const [spaceCompact, setSpaceCompact] = useState(false);
+  const [newTabInMore, setNewTabInMore] = useState(false);
+  const [searching, setSearching] = useState(false);
 
   useEffect(() => {
     const el = rootRef.current;
     if (!el) return;
     const ro = new ResizeObserver((entries) => {
+      // The content box: the macOS window-button gap is padding and changes
+      // with the zoom, so it is already out of this.
       const w = entries[0]?.contentRect.width ?? 0;
       setCompact(w < COMPACT_WIDTH);
+      const controls = controlsRef.current?.getBoundingClientRect().width ?? 0;
+      setRoom(headerRoom(w - controls));
+      setSpaceCompact(w - controls < SPACE_NAME_WIDTH);
+      setNewTabInMore(w - controls < NEW_TAB_WIDTH);
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  const tight = room !== "full";
+  const minimal = room === "minimal";
+  // The open search field takes the whole row until it closes.
+  const searchOnly = tight && searching;
+  const focusMore = () => moreRef.current?.focus();
+  // The smallest window at 200% fits five 28px buttons and no more.
+  const leftSize = minimal ? "size-7" : "";
 
   const settingsButton = (
     <Button
@@ -141,104 +204,162 @@ function DesktopHeader({
     <div
       ref={rootRef}
       data-tauri-drag-region
-      className={`flex h-10 shrink-0 items-center gap-2 border-b border-border/60 bg-card select-none ${
-        IS_MAC ? "pr-2 pl-20" : "pr-0 pl-2"
-      }`}
+      data-room={room}
+      className={`flex h-10 shrink-0 items-center border-b border-border/60 bg-card select-none ${
+        minimal ? "gap-1" : "gap-2"
+      } ${IS_MAC ? "mac-window-buttons-gap pr-2" : "pr-0 pl-2"}`}
     >
-      <div className="flex shrink-0 items-center gap-0.5">
-        <Button
-          onClick={onToggleSidebar}
-          title="Toggle sidebar"
-          variant="ghost"
-          size="icon-sm"
-          className="shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-        >
-          <HugeiconsIcon icon={SidebarLeftIcon} size={18} strokeWidth={1.75} />
-        </Button>
-
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          onClick={onOpenCommandPalette}
-          title="Command palette"
-          className="shrink-0 gap-1.5 rounded-md px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-        >
-          <HugeiconsIcon icon={CommandIcon} size={14} strokeWidth={1.75} />
-        </Button>
-
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          onClick={onOpenGraph}
-          title="Open the graph"
-          aria-label="Open the graph"
-          data-testid="open-graph"
-          className="shrink-0 gap-1.5 rounded-md px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-        >
-          <HugeiconsIcon
-            icon={HierarchyCircle01Icon}
-            size={14}
-            strokeWidth={1.75}
-          />
-        </Button>
-
-        {!IS_MAC && (
-          <NotificationBell
-            onActivate={onActivateAgent}
-            onActivateLocal={onActivateLocalAgent}
-          />
-        )}
-      </div>
-
-      {!IS_MAC && <span className="mx-1 h-full w-px shrink-0 bg-border/70" />}
-
-      {IS_MAC && <span className="mr-1 h-full w-px shrink-0 bg-border/70" />}
-
-      <div
-        className="flex min-w-0 flex-1 items-center gap-2"
-        data-tauri-drag-region
-      >
-        {spaceSwitcher}
-        <TabBar
-          tabs={tabs}
-          activeId={activeId}
-          onSelect={onSelect}
-          onNew={onNew}
-          onNewBlock={onNewBlock}
-          onNewPrivate={onNewPrivate}
-          onNewPreview={onNewPreview}
-          onNewEditor={onNewEditor}
-          onNewGitGraph={onNewGitGraph}
-          onClose={onClose}
-          onPin={onPin}
-          onRename={onRename}
-          onSetLaunch={onSetLaunch}
-          onReorder={onReorder}
-          onOverrideLanguage={onOverrideLanguage}
-          compact={compact}
-        />
-        <div data-tauri-drag-region className="h-full min-w-2 flex-1" />
-      </div>
-
-      <SearchInline ref={searchRef} target={searchTarget} compact={compact} />
-
-      {IS_MAC && (
+      {!searchOnly && (
         <>
-          <NotificationBell
-            onActivate={onActivateAgent}
-            onActivateLocal={onActivateLocalAgent}
-          />
+          <div className="flex shrink-0 items-center gap-0.5">
+            <Button
+              onClick={onToggleSidebar}
+              title="Toggle sidebar"
+              variant="ghost"
+              size="icon-sm"
+              className={`shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground ${leftSize}`}
+            >
+              <HugeiconsIcon
+                icon={SidebarLeftIcon}
+                size={18}
+                strokeWidth={1.75}
+              />
+            </Button>
+
+            {!tight && (
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                onClick={onOpenCommandPalette}
+                title="Command palette"
+                className="shrink-0 gap-1.5 rounded-md px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <HugeiconsIcon
+                  icon={CommandIcon}
+                  size={14}
+                  strokeWidth={1.75}
+                />
+              </Button>
+            )}
+
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              onClick={onOpenGraph}
+              title="Open the graph"
+              aria-label="Open the graph"
+              data-testid="open-graph"
+              className={`shrink-0 gap-1.5 rounded-md px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground ${leftSize}`}
+            >
+              <HugeiconsIcon
+                icon={HierarchyCircle01Icon}
+                size={14}
+                strokeWidth={1.75}
+              />
+            </Button>
+
+            {!IS_MAC && (
+              <NotificationBell
+                onActivate={onActivateAgent}
+                onActivateLocal={onActivateLocalAgent}
+              />
+            )}
+          </div>
+
+          {!minimal && (
+            <span
+              className={`${IS_MAC ? "mr-1" : "mx-1"} h-full w-px shrink-0 bg-border/70`}
+            />
+          )}
+
+          {/* A last guard only: the room tiers keep this from ever clipping
+              a whole control. */}
+          <div
+            className="flex min-w-0 flex-1 items-center gap-2 overflow-x-clip"
+            data-tauri-drag-region
+          >
+            {!minimal && (
+              <>
+                {spaceSwitcher({
+                  triggerHidden: false,
+                  compact: spaceCompact,
+                })}
+                <TabBar
+                  tabs={tabs}
+                  activeId={activeId}
+                  onSelect={onSelect}
+                  onNew={onNew}
+                  onNewBlock={onNewBlock}
+                  onNewPrivate={onNewPrivate}
+                  onNewPreview={onNewPreview}
+                  onNewEditor={onNewEditor}
+                  onNewGitGraph={onNewGitGraph}
+                  onClose={onClose}
+                  onPin={onPin}
+                  onRename={onRename}
+                  onSetLaunch={onSetLaunch}
+                  onReorder={onReorder}
+                  onOverrideLanguage={onOverrideLanguage}
+                  compact={compact}
+                  pinNewTab
+                  newTab={!newTabInMore}
+                />
+              </>
+            )}
+            {/* Where tabs show, their own room drags the window. */}
+            {minimal && (
+              <div data-tauri-drag-region className="h-full min-w-2 flex-1" />
+            )}
+          </div>
+        </>
+      )}
+
+      <SearchInline
+        ref={searchRef}
+        target={searchTarget}
+        compact={compact}
+        triggerHidden={tight}
+        fill={tight}
+        onExpandedChange={setSearching}
+      />
+
+      {!searchOnly && (
+        <>
+          {minimal &&
+            spaceSwitcher({ triggerHidden: true, returnFocus: focusMore })}
+          {tight && (
+            <HeaderMore
+              triggerRef={moreRef}
+              palette
+              search
+              spaces={minimal}
+              newTab={minimal || newTabInMore}
+              onOpenCommandPalette={onOpenCommandPalette}
+              onSearch={() => searchRef.current?.focus()}
+              onOpenSpaces={onOpenSpaces}
+              onNew={onNew}
+              onNewBlock={onNewBlock}
+              onNewPrivate={onNewPrivate}
+              onNewPreview={onNewPreview}
+              onNewEditor={onNewEditor}
+              onNewGitGraph={onNewGitGraph}
+            />
+          )}
+          {IS_MAC && (
+            <NotificationBell
+              onActivate={onActivateAgent}
+              onActivateLocal={onActivateLocalAgent}
+            />
+          )}
           {settingsButton}
         </>
       )}
 
-      {!IS_MAC && settingsButton}
-
       {USE_CUSTOM_WINDOW_CONTROLS && (
-        <>
+        <div ref={controlsRef} className="flex shrink-0 items-center">
           <span className="ml-1 h-5 w-px shrink-0 bg-border/60" />
           <WindowControls />
-        </>
+        </div>
       )}
     </div>
   );

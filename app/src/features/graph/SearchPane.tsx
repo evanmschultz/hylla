@@ -25,7 +25,12 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import type { NodeId } from "@/lib/hylla";
 import { useEffect, useMemo, useState } from "react";
-import { hitLocation, markRuns, sharedArtifact } from "./hitLocation";
+import {
+  type HitWhereParts,
+  hitWhere,
+  markRuns,
+  sharedArtifact,
+} from "./hitLocation";
 import { useGraphStore } from "./store";
 import { useSearch } from "./useSearch";
 
@@ -38,10 +43,7 @@ const ANY = "__any__";
  * width pressure while the trailing segment — the one that differs between two
  * otherwise identical rows — never does.
  */
-function HitWhere({ where }: { where: string }): React.ReactElement {
-  const cut = where.lastIndexOf("/");
-  const head = cut === -1 ? "" : where.slice(0, cut + 1);
-  const tail = cut === -1 ? where : where.slice(cut + 1);
+function HitWhere({ head, tail }: HitWhereParts): React.ReactElement {
   return (
     <span
       className="flex w-full min-w-0 text-xs text-muted-foreground"
@@ -277,7 +279,7 @@ export function SearchPane({ focusNode }: SearchPaneProps): React.ReactElement {
             data-testid="search-results"
           >
             {hits.map((hit) => {
-              const where = hitLocation(hit.id, hit.name, hideArtifact);
+              const where = hitWhere(hit.id, hit.name, hideArtifact);
               return (
                 <li key={hit.id}>
                   <button
@@ -287,15 +289,15 @@ export function SearchPane({ focusNode }: SearchPaneProps): React.ReactElement {
                     data-testid="search-hit"
                     data-node-id={hit.id}
                     title={hit.id}
-                    aria-label={`${hit.name}, ${hit.kind}, in ${where}`}
+                    aria-label={`${hit.name}, ${hit.kind}, in ${where.head}${where.tail}`}
                   >
                     <span className="flex w-full min-w-0 items-baseline gap-2">
                       <HitName name={hit.name} query={resultQuery} />
-                      <span className="shrink-0 text-[11px] text-muted-foreground">
+                      <span className="shrink-0 text-[0.6875rem] text-muted-foreground">
                         {hit.kind}
                       </span>
                     </span>
-                    <HitWhere where={where} />
+                    <HitWhere head={where.head} tail={where.tail} />
                   </button>
                 </li>
               );

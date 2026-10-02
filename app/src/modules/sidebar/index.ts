@@ -1,4 +1,4 @@
-export { DesktopSessions } from "./DesktopSessions";
+export { useDesktopSessions } from "./DesktopSessions";
 export { FeatureLaunchPanel } from "./FeatureLaunchPanel";
 export {
   LEGACY_LAYOUT_KEYS,
@@ -9,6 +9,7 @@ export {
   resolveSidebarLayout,
   SIDEBAR_GROUP_LABEL,
 } from "./layout";
+export { PhoneDrawer } from "./PhoneDrawer";
 export { PhoneDrawerSection } from "./PhoneDrawerSection";
 export {
   FEATURE_LAUNCH,

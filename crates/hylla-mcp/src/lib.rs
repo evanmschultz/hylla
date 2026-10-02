@@ -103,11 +103,11 @@ pub mod tools {
     pub mod search;
     /// `hylla_settings_model_{set,get,list}` — the ORCH-ONLY settings-admin
     /// family for per-algo model tiering (EM4B/DL-89; `AuthorityClass::Sm`),
-    /// plus `hylla_settings_enrichment_claim_policy_set` /
-    /// `hylla_settings_enrichment_claim_policy_get`.
+    /// plus `hylla_settings_enrichment_claim_policy_{set,get}` and
+    /// `hylla_settings_attachment_limits_{set,get}`.
     pub mod settings;
-    /// `hylla_shadow_copy` / `hylla_shadow_diff` / `hylla_shadow_merge` —
-    /// the shadow-workspace lifecycle.
+    /// `hylla_shadow_copy` / `hylla_shadow_diff` / `hylla_shadow_merge` /
+    /// `hylla_shadow_delete` — the shadow-workspace lifecycle.
     pub mod shadow;
     /// `hylla_skill_run` / `hylla_skill_list` — the deterministic
     /// skill layer.
@@ -1730,8 +1730,16 @@ mod tests {
             .required_coordinate_for_kind("code.function_item", "summarize")
             .expect("declared")
             .expect("a function is summarized");
+        // A write lands only in a component that exists, so the body is written
+        // over a shipped layer that holds `math-books` with no row: the group
+        // exists for the write and stays UNLISTED in `prompt_groups`.
+        let beneath = [hylla_settings::ComponentSeed {
+            name: group.clone(),
+            description: hylla_settings::Description::parse("math").expect("description"),
+            bodies: Vec::new(),
+        }];
         settings
-            .prompt_upsert(&group, &key.0, &key.1, "summarize it.")
+            .prompt_upsert(&beneath, &group, &key.0, &key.1, "summarize it.")
             .await
             .expect("write the body");
 
@@ -2069,23 +2077,24 @@ mod tests {
             }
         }
 
-        // Sanity: `shadow.delete` is the ONLY remaining committed planned
-        // surface — present-and-non-callable. (The 4 Mode-2 graph_edit legs went
-        // LIVE in D3, asserted below.)
-        // Single ghost today — re-loop over an array when a second planned ghost appears.
-        let ghost = "hylla_shadow_delete";
-        let spec = crate::registry::find(ghost).expect("planned ghost registered");
-        assert!(spec.planned, "{ghost} must stay planned");
-        assert!(!routed.contains(ghost), "{ghost} must not be callable");
-        // The 4 Mode-2 legs + `hylla_graph_edit` are ALL live-and-routed (the
-        // previously-false shape: D3 flipped the 4 legs `planned:false` and wired
-        // their handlers).
+        // No committed surface is a ghost: every registry entry is callable.
+        let ghosts: Vec<&str> = crate::registry::REGISTRY
+            .iter()
+            .filter(|spec| spec.planned)
+            .map(|spec| spec.wire_name)
+            .collect();
+        assert!(ghosts.is_empty(), "planned ghosts remain: {ghosts:?}");
+        // The GDD write family, including the shadow lifecycle, is live-and-routed.
         for live in [
             "hylla_graph_edit",
             "hylla_graph_edit_add_node",
             "hylla_graph_edit_add_edge",
             "hylla_graph_edit_update_metadata",
             "hylla_graph_edit_remove_edge",
+            "hylla_shadow_copy",
+            "hylla_shadow_diff",
+            "hylla_shadow_merge",
+            "hylla_shadow_delete",
         ] {
             let spec = crate::registry::find(live).unwrap_or_else(|| panic!("{live} registered"));
             assert!(!spec.planned, "{live} must be live (not planned)");

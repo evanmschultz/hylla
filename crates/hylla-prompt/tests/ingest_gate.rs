@@ -151,7 +151,13 @@ impl Fixture {
         self.settings.group_create(&name).await.expect("create");
         for key in keys {
             self.settings
-                .prompt_upsert(&name, key, SUMMARIZE_ACTION, &format!("summarize {key}"))
+                .prompt_upsert(
+                    &[],
+                    &name,
+                    key,
+                    SUMMARIZE_ACTION,
+                    &format!("summarize {key}"),
+                )
                 .await
                 .expect("seed body");
         }
@@ -217,6 +223,7 @@ impl Fixture {
                     loader,
                     FsBlobStore::new(self.blob_root.clone()),
                 )
+                .with_language_servers(testing::serverless_languages())
                 .with_content_embedding(testing::content_embedding_runtime())
                 .with_embedding_units(units)
                 .with_language_containers(containers),

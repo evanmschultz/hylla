@@ -41,6 +41,36 @@ export function gridFontSize(
   return Math.floor(size * 10) / 10;
 }
 
+/** A font step this small draws the same cells, so it is not worth a redraw. */
+export const FONT_DEADBAND = 0.1;
+
+/**
+ * The font to draw at, given the one drawn now. A size that sits on a tenth's
+ * edge measures a hair either side of it from one frame to the next, and each
+ * flip redraws the whole grid under the reader's eyes.
+ */
+export function steadyFontSize(
+  current: number | undefined,
+  wanted: number,
+): number {
+  if (current === undefined) return wanted;
+  return Math.abs(wanted - current) <= FONT_DEADBAND + 1e-9 ? current : wanted;
+}
+
+/**
+ * The row the view's bottom edge rests on. A full-screen program keeps rows
+ * under the cursor — its status lines — so the view goes on to the last row
+ * with anything on it, but never so far that the cursor row leaves the top.
+ */
+export function pinRow(
+  cursorRow: number,
+  lastContentRow: number,
+  rowsInView: number,
+): number {
+  const reach = cursorRow + Math.max(1, Math.floor(rowsInView)) - 1;
+  return Math.max(cursorRow, Math.min(lastContentRow, reach));
+}
+
 /**
  * The grid this screen holds at the reader's own font: what the terminal is
  * resized to when this phone takes control. Null until laid out.
@@ -52,8 +82,9 @@ export function screenGrid(
 ): { cols: number; rows: number } | null {
   if (!(box.width > 0) || !(box.height > 0) || !(fontSize > 0)) return null;
   if (!(cell.advance > 0) || !(cell.line > 0)) return null;
-  const cols = Math.floor(box.width / (cell.advance * fontSize));
-  const rows = Math.floor(box.height / (cell.line * fontSize));
+  // A screen that holds a whole number of cells divides to a hair under it.
+  const cols = Math.floor(box.width / (cell.advance * fontSize) + 1e-6);
+  const rows = Math.floor(box.height / (cell.line * fontSize) + 1e-6);
   return cols > 0 && rows > 0 ? { cols, rows } : null;
 }
 
@@ -85,6 +116,11 @@ export function pinScrollTop(
 /**
  * scrollLeft that keeps the cursor's column in view, moving as little as it
  * can: a pan that re-centred on every keystroke would be unusable.
+ *
+ * `home` is a view the reader has not panned by hand. It goes back to the
+ * grid's left edge whenever the cursor fits there, because that is where text
+ * starts: a view left panned right by one long line shows the blank end of
+ * every shorter line after it, and reads as a terminal that stopped drawing.
  */
 export function panScrollLeft(
   cursorCol: number,
@@ -92,11 +128,13 @@ export function panScrollLeft(
   gridWidth: number,
   viewWidth: number,
   scrollLeft: number,
+  home = false,
 ): number {
   const max = Math.max(0, gridWidth - viewWidth);
   const at = Math.min(max, Math.max(0, scrollLeft));
   const left = cursorCol * colWidth;
   const right = left + colWidth;
+  if (home && right <= viewWidth) return 0;
   if (left < at) return Math.min(max, left);
   if (right > at + viewWidth) return Math.min(max, right - viewWidth);
   return at;
@@ -121,6 +159,12 @@ export function followsCursor(
  * is, so measuring after the resize reads every keyboard as "they scrolled
  * away" and strands the prompt off-screen. What the reader was doing BEFORE
  * the resize is the only honest answer, so a resize carries it forward.
+ *
+ * Measured against the NEW pin alone, the view also "leaves" when the cursor
+ * jumps many rows in one go (a replay, a burst of output) or when the browser
+ * clamped the last pin because the grid had not grown yet — and the prompt is
+ * stranded below. So a view still where it was last put (`pinnedAt`) keeps
+ * following: only the reader scrolling up from there stops it.
  */
 export function pinsToCursor(
   resized: boolean,
@@ -128,6 +172,9 @@ export function pinsToCursor(
   scrollTop: number,
   pinTop: number,
   rowHeight: number,
+  pinnedAt: number | null = null,
 ): boolean {
-  return resized ? wasFollowing : followsCursor(scrollTop, pinTop, rowHeight);
+  if (resized) return wasFollowing;
+  if (followsCursor(scrollTop, pinTop, rowHeight)) return true;
+  return wasFollowing && pinnedAt !== null && scrollTop >= pinnedAt - rowHeight;
 }

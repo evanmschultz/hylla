@@ -283,6 +283,22 @@ pub fn shipped_prompt_seeds() -> Result<(Vec<ComponentSeed>, Vec<ProfileSeed>), 
     shipped_prompt_seeds_from(&shipped_prompts()?)
 }
 
+/// The shipped prompt components that stand beneath settings.db's rows,
+/// parsed once per process: the definitions are compiled in, so a second parse
+/// can only repeat the first. Every prompt write and every prompt read passes
+/// this same set, so the two judge one layer.
+///
+/// # Errors
+/// As [`shipped_prompt_seeds`].
+pub fn shipped_prompt_components() -> Result<&'static [ComponentSeed], SeedError> {
+    static SHIPPED: std::sync::OnceLock<Vec<ComponentSeed>> = std::sync::OnceLock::new();
+    if let Some(components) = SHIPPED.get() {
+        return Ok(components);
+    }
+    let (components, _profiles) = shipped_prompt_seeds()?;
+    Ok(SHIPPED.get_or_init(|| components))
+}
+
 fn parse_name(raw: &str) -> Result<ProfileName, SeedError> {
     ProfileName::parse(raw).map_err(|source| SeedError::Group {
         group: raw.to_owned(),

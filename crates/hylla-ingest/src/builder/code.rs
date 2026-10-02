@@ -42,6 +42,11 @@
 //!    NEVER broken by falling back to source position, since that is
 //!    exactly the misattribution shape above wearing a different hat; a
 //!    genuine tie mints a fresh identity for every party to it instead.
+//!
+//! Both signals can hand a block a slug its CURRENT name would not mint, so
+//! the siblings under one parent are settled together last
+//! ([`settle_sibling_slugs`]): a held slug outranks a fresh one, and a fresh
+//! block never takes a slug a sibling holds.
 
 use std::collections::{HashMap, HashSet};
 
@@ -205,13 +210,10 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
         let mut resolved_segments: Vec<Vec<String>> = Vec::with_capacity(parsed.blocks.len());
         let mut resolved_ids: Vec<NodeId> = Vec::with_capacity(parsed.blocks.len());
         let mut dedup = SlugDeduper::new();
-        // `dedup.next` must run exactly once per block, in ascending
-        // source-index order, regardless of whether that call happens at
-        // the block's own turn in this loop or earlier — via a group
-        // resolution lookahead (see `resolve_unmatched_group`'s doc). This
-        // cache is what makes "compute once, read many times" safe.
+        // Each block's current-name-derived slug, computed once per block in
+        // ascending source order among its siblings.
         let mut candidate_slugs: HashMap<usize, String> = HashMap::new();
-        let mut resolved_groups: HashSet<(Option<usize>, String)> = HashSet::new();
+        let mut resolved_parents: HashSet<Option<usize>> = HashSet::new();
         let mut slot_decisions: HashMap<usize, SlotDecision> = HashMap::new();
 
         for (i, block) in parsed.blocks.iter().enumerate() {
@@ -221,95 +223,87 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
                 None => (vec![file_segment.clone()], file_id.clone()),
             };
 
-            // Scoped by parent path ONLY, deliberately NOT also by
-            // `block.kind`: a resolved `NodeId` is built purely from
-            // `parent_segments` + the stable slug (`own_segments` below) —
-            // it carries no kind marker — so two same-named siblings that
-            // differ only in kind under the SAME parent (e.g. `struct Foo`
-            // and `impl Foo` both top-level, or `impl Foo` and `impl Trait
-            // for Foo`, a hugely common real-Rust shape) must still be
-            // deduped against EACH OTHER, not against a kind-partitioned
-            // counter that would let both mint the un-suffixed `Foo` slug
-            // and collide into the same id ([`BuildError::DuplicateNodeId`],
-            // reproduced live ingesting `hylla-model`'s own
-            // `ArtifactRef`/`impl ArtifactRef`/`impl fmt::Display for
-            // ArtifactRef` trio).
-            let dedup_scope = parent_segments.join("/");
+            // Every sibling under one parent is resolved together, the first
+            // time any of them is reached: a slug is unique only among ALL
+            // its siblings, and which slugs are already held is known only
+            // once every sibling's content match and rename claim is.
+            if resolved_parents.insert(pos.parent) {
+                let siblings: Vec<usize> = (0..parsed.blocks.len())
+                    .filter(|&j| positions[j].parent == pos.parent)
+                    .collect();
+
+                // Scoped by parent path ONLY, deliberately NOT also by
+                // `block.kind`: a resolved `NodeId` carries no kind marker,
+                // so `struct Foo` and `impl Foo` under one parent must be
+                // deduped against EACH OTHER or both mint `Foo` and collide.
+                let dedup_scope = parent_segments.join("/");
+                for &j in &siblings {
+                    candidate_slugs.insert(
+                        j,
+                        dedup.next(&dedup_scope, effective_name(&parsed.blocks[j].name)),
+                    );
+                }
+
+                // Signal 2: resolve each WHOLE (parent, kind) group of
+                // unmatched siblings together — see `resolve_unmatched_group`'s
+                // doc for why per-block greedy ordinal matching alone is
+                // insufficient.
+                let mut kinds: Vec<&str> = Vec::new();
+                for &j in &siblings {
+                    let kind = parsed.blocks[j].kind.as_str();
+                    if content_matches[j].is_none() && !kinds.contains(&kind) {
+                        kinds.push(kind);
+                    }
+                }
+                let mut decisions: HashMap<usize, SlotDecision> = HashMap::new();
+                for kind in kinds {
+                    let members: Vec<(usize, String)> = siblings
+                        .iter()
+                        .filter(|&&j| parsed.blocks[j].kind == kind && content_matches[j].is_none())
+                        .map(|&j| (j, candidate_slugs[&j].clone()))
+                        .collect();
+                    let (group, anchor_nodes) = resolve_unmatched_group(
+                        self.reader,
+                        &scope,
+                        artifact,
+                        &parent_segments,
+                        kind,
+                        &members,
+                        &consumed_slugs,
+                        version,
+                    )
+                    .await
+                    .map_err(BuildError::Registry)?;
+                    out.nodes.extend(anchor_nodes);
+                    decisions.extend(group);
+                }
+
+                slot_decisions.extend(settle_sibling_slugs(
+                    &siblings,
+                    &content_matches,
+                    decisions,
+                    &candidate_slugs,
+                    |j| effective_name(&parsed.blocks[j].name),
+                ));
+            }
 
             // `renamed_from`, once `Some`, is the OLD slug this block's
             // primary id must alias FROM — the only case that mints a
             // `renamed-to` edge.
-            let (stable_slug, renamed_from): (String, Option<String>) =
-                if let Some(prior_slug) = &content_matches[i] {
-                    // Signal 1 hit: unchanged content, no rename, no
-                    // ordinal anchor needed for this block. Still advance
-                    // the dedup counter for this block's own name so a
-                    // later unmatched same-named sibling gets the correct
-                    // disambiguating suffix.
-                    candidate_slugs
-                        .entry(i)
-                        .or_insert_with(|| dedup.next(&dedup_scope, effective_name(&block.name)));
-                    (prior_slug.clone(), None)
-                } else {
-                    // Signal 2: resolve this block's WHOLE (parent, kind)
-                    // group together, the first time any member of it is
-                    // reached — see `resolve_unmatched_group`'s doc for why
-                    // per-block greedy ordinal matching alone is
-                    // insufficient.
-                    let group_key = (pos.parent, block.kind.clone());
-                    if !resolved_groups.contains(&group_key) {
-                        resolved_groups.insert(group_key.clone());
-
-                        let member_indices: Vec<usize> = (0..parsed.blocks.len())
-                            .filter(|&j| {
-                                positions[j].parent == pos.parent
-                                    && parsed.blocks[j].kind == block.kind
-                                    && content_matches[j].is_none()
-                            })
-                            .collect();
-
-                        let mut members: Vec<(usize, String)> =
-                            Vec::with_capacity(member_indices.len());
-                        for &j in &member_indices {
-                            let slug = candidate_slugs
-                                .entry(j)
-                                .or_insert_with(|| {
-                                    dedup.next(&dedup_scope, effective_name(&parsed.blocks[j].name))
-                                })
-                                .clone();
-                            members.push((j, slug));
-                        }
-
-                        let (decisions, anchor_nodes) = resolve_unmatched_group(
-                            self.reader,
-                            &scope,
-                            artifact,
-                            &parent_segments,
-                            &block.kind,
-                            &members,
-                            &consumed_slugs,
-                            version,
-                        )
-                        .await
-                        .map_err(BuildError::Registry)?;
-                        out.nodes.extend(anchor_nodes);
-                        slot_decisions.extend(decisions);
-                    }
-
-                    let decision = slot_decisions.remove(&i).expect(
-                        "resolve_unmatched_group resolves every member of this block's group, \
-                         including this block, before any of them is read back",
-                    );
-                    (decision.stable_slug, decision.renamed_from)
-                };
+            let SlotDecision {
+                stable_slug,
+                renamed_from,
+                ..
+            } = slot_decisions.remove(&i).expect(
+                "every sibling under this block's parent is settled before any is read back",
+            );
 
             let candidate_slug = candidate_slugs
                 .get(&i)
                 .cloned()
                 .expect("candidate_slug computed for every block above");
 
-            let mut own_segments = parent_segments.clone();
-            own_segments.push(stable_slug.clone());
+            let own_segments = child_segments(&parent_segments, &stable_slug);
             let id = ids::build_id(artifact, &own_segments);
 
             // The content anchor always gets (re)written under this
@@ -323,9 +317,8 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
                 // `id` already carries the prior (stable) slug; the alias
                 // edge's target is the id a fresh encounter of the CURRENT
                 // name would compute.
-                let mut naive_segments = parent_segments.clone();
-                naive_segments.push(candidate_slug.clone());
-                let naive_id = ids::build_id(artifact, &naive_segments);
+                let naive_id =
+                    ids::build_id(artifact, &child_segments(&parent_segments, &candidate_slug));
                 out.edges.push(rename_edge(&id, &naive_id, &scope, version));
             }
 
@@ -475,6 +468,98 @@ struct SlotDecision {
     /// prior slug differs from its own current name) — the only case that
     /// mints a `renamed-to` alias edge.
     renamed_from: Option<String>,
+    /// Whether `stable_slug` is a recorded prior slug this block claimed, as
+    /// opposed to one minted fresh from its current name.
+    claimed: bool,
+}
+
+/// The id segments of a child named `slug` under `parent_segments`: the ONE
+/// place a declared name becomes an id segment, so a `/` inside a name never
+/// splits the id (see [`hylla_model::escape_name_segment`]).
+fn child_segments(parent_segments: &[String], slug: &str) -> Vec<String> {
+    let mut segments = parent_segments.to_vec();
+    segments.push(hylla_model::escape_name_segment(slug).into_owned());
+    segments
+}
+
+/// Settles the final slug of every sibling under one parent so no two share
+/// one.
+///
+/// A slug held by history outranks one minted fresh: a byte-for-byte unchanged
+/// block keeps the slug it was recorded under first, then a rename claim keeps
+/// the prior slug it claimed. Neither need equal what the block's CURRENT name
+/// would mint — a rename keeps its old slug, and an upgraded parser can name
+/// the same bytes differently — so a new block's own name can dedupe onto a
+/// slug a sibling already holds. A fresh block therefore steps to the next
+/// `-N` suffix no sibling holds. A claim or content slug that is itself already
+/// held falls back to fresh the same way rather than collide.
+///
+/// Returns one [`SlotDecision`] per sibling. `claims` holds
+/// [`resolve_unmatched_group`]'s decision for every sibling with no content
+/// match.
+fn settle_sibling_slugs<'n>(
+    siblings: &[usize],
+    content_matches: &[Option<String>],
+    mut claims: HashMap<usize, SlotDecision>,
+    candidate_slugs: &HashMap<usize, String>,
+    base_name: impl Fn(usize) -> &'n str,
+) -> HashMap<usize, SlotDecision> {
+    let mut taken: HashSet<String> = HashSet::with_capacity(siblings.len());
+    let mut settled: HashMap<usize, SlotDecision> = HashMap::with_capacity(siblings.len());
+    let mut fresh: Vec<usize> = Vec::new();
+
+    for &j in siblings {
+        if let Some(slug) = &content_matches[j] {
+            if taken.insert(slug.clone()) {
+                settled.insert(
+                    j,
+                    SlotDecision {
+                        stable_slug: slug.clone(),
+                        renamed_from: None,
+                        claimed: true,
+                    },
+                );
+            } else {
+                fresh.push(j);
+            }
+        }
+    }
+    for &j in siblings {
+        if content_matches[j].is_some() {
+            continue;
+        }
+        let decision = claims
+            .remove(&j)
+            .expect("resolve_unmatched_group decides every unmatched sibling");
+        if decision.claimed && taken.insert(decision.stable_slug.clone()) {
+            settled.insert(j, decision);
+        } else {
+            fresh.push(j);
+        }
+    }
+
+    fresh.sort_unstable();
+    for j in fresh {
+        let candidate = &candidate_slugs[&j];
+        let slug = if taken.contains(candidate) {
+            (2u32..)
+                .map(|n| format!("{}-{n}", base_name(j)))
+                .find(|s| !taken.contains(s))
+                .expect("an unbounded suffix range always has a free slug")
+        } else {
+            candidate.clone()
+        };
+        taken.insert(slug.clone());
+        settled.insert(
+            j,
+            SlotDecision {
+                stable_slug: slug,
+                renamed_from: None,
+                claimed: false,
+            },
+        );
+    }
+    settled
 }
 
 /// The shared leading-character run length between `a` and `b` — a cheap
@@ -654,11 +739,13 @@ async fn resolve_unmatched_group<R: NodeLookup>(
                 SlotDecision {
                     stable_slug: recorded,
                     renamed_from,
+                    claimed: true,
                 }
             }
             None => SlotDecision {
                 stable_slug: candidate_slug.clone(),
                 renamed_from: None,
+                claimed: false,
             },
         };
         decisions.insert(*block_index, decision);

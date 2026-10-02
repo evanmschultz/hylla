@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createHyllaClient } from "./client";
+import { attachmentTrustOf, createHyllaClient } from "./client";
 import { HyllaClientError } from "./transport";
 import {
   type GraphViewQuery,
@@ -1041,6 +1041,288 @@ describe("kanbanCardAnswer client seam (offline)", () => {
         card_id: "card-1",
         question_id: "question-1",
         text: "ship it",
+      },
+    });
+  });
+});
+
+describe("attachmentRead over the tauri arm (offline)", () => {
+  const invokeMock = vi.mocked(invoke);
+  afterEach(() => invokeMock.mockReset());
+
+  /** Answers each read with the bytes of `file` from `offset`, `part` at a time. */
+  function serve(file: Uint8Array, part: number) {
+    invokeMock.mockImplementation(async (_cmd, args) => {
+      const { offset } = args as { offset: number };
+      return file.slice(offset, offset + part).buffer;
+    });
+  }
+
+  const file = Uint8Array.from({ length: 10 }, (_, i) => i);
+
+  it("asks for parts in turn until it holds the recorded size, and joins them", async () => {
+    // The phone's link carries one frame per answer, so a file larger than
+    // one frame arrives as parts.
+    serve(file, 4);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    const got = new Uint8Array(await client.attachmentRead("att-1", 10));
+    expect([...got]).toEqual([...file]);
+    expect(invokeMock.mock.calls).toEqual([
+      ["hylla_attachment_read", { attachmentId: "att-1", offset: 0 }],
+      ["hylla_attachment_read", { attachmentId: "att-1", offset: 4 }],
+      ["hylla_attachment_read", { attachmentId: "att-1", offset: 8 }],
+    ]);
+  });
+
+  it("takes a whole file in one answer when the desktop sends it whole", async () => {
+    serve(file, Number.MAX_SAFE_INTEGER);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    const got = new Uint8Array(await client.attachmentRead("att-1", 10));
+    expect(got.byteLength).toBe(10);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks once for an empty file", async () => {
+    serve(new Uint8Array(0), 4);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    const got = await client.attachmentRead("att-1", 0);
+    expect(got.byteLength).toBe(0);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails loud when the parts end short of the recorded size", async () => {
+    serve(file, 4);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    await expect(client.attachmentRead("att-1", 12)).rejects.toMatchObject({
+      name: "HyllaClientError",
+      kind: "decode",
+    });
+  });
+});
+
+/**
+ * The file-trust seam. The desktop holds a file back with a refusal that
+ * carries the file's facts: as an object from the webview's own command and
+ * as that object's JSON text over the phone's link. Both must reach the
+ * prompt as the same typed facts.
+ */
+describe("file trust client seam (offline)", () => {
+  const invokeMock = vi.mocked(invoke);
+  afterEach(() => {
+    vi.restoreAllMocks();
+    invokeMock.mockReset();
+  });
+
+  const trust = {
+    attachment_id: "hylla.work@main/attachment/a1",
+    state: "unknown",
+    file_name: "paper.pdf",
+    path: "/Users/dev/papers/paper.pdf",
+    size: 2048,
+    media_type: "application/pdf",
+    sha256: "0".repeat(64),
+    attached_by: "research-agent",
+    attached_to: "card",
+    card_title: "Read the paper",
+  };
+  const refusal = {
+    error: "The file paper.pdf has not been opened before. Hylla asks first.",
+    detail: "File: /Users/dev/papers/paper.pdf",
+    trust,
+  };
+
+  it.each([
+    ["the desktop's own object", refusal],
+    ["the phone link's JSON text", JSON.stringify(refusal)],
+  ])("a held-back read carries the file's facts from %s", async (_from, thrown) => {
+    invokeMock.mockRejectedValue(thrown);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    const err = await client.attachmentRead("a1", 2048).catch((e) => e);
+    expect(err).toBeInstanceOf(HyllaClientError);
+    expect(err.message).toBe(refusal.error);
+    expect(attachmentTrustOf(err.body?.trust)).toEqual(trust);
+  });
+
+  it("a held-back read over http carries the same facts", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify(refusal), { status: 403 }),
+    );
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+    const err = await client.attachmentRead("a1", 2048).catch((e) => e);
+    expect(err.status).toBe(403);
+    expect(attachmentTrustOf(err.body?.trust)).toEqual(trust);
+  });
+
+  it("reads no facts off anything that is not exactly them", () => {
+    expect(attachmentTrustOf(undefined)).toBeUndefined();
+    expect(attachmentTrustOf("trusted")).toBeUndefined();
+    expect(attachmentTrustOf({ ...trust, state: "maybe" })).toBeUndefined();
+    expect(attachmentTrustOf({ ...trust, path: undefined })).toBeUndefined();
+    expect(attachmentTrustOf({ ...trust, size: "2048" })).toBeUndefined();
+    const { card_title: _none, ...untitled } = trust;
+    expect(attachmentTrustOf(untitled)).toEqual(untitled);
+  });
+
+  it("saves an answer by attachment id on both legs", async () => {
+    const answered = { ...trust, state: "trusted" };
+    invokeMock.mockResolvedValue(answered);
+    const tauri = createHyllaClient({ transport: { kind: "tauri" } });
+    await expect(tauri.attachmentTrustSet("a1", "trusted")).resolves.toEqual(
+      answered,
+    );
+    expect(invokeMock.mock.calls).toEqual([
+      [
+        "hylla_attachment_trust_set",
+        { attachmentId: "a1", decision: "trusted" },
+      ],
+    ]);
+
+    let sent: { path: string; body: unknown } | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      sent = {
+        path: new URL(String(input)).pathname,
+        body: JSON.parse(String(init?.body)),
+      };
+      return new Response(JSON.stringify({ ...trust, state: "denied" }));
+    });
+    const http = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+    await expect(http.attachmentTrustSet("a1", "denied")).resolves.toEqual({
+      ...trust,
+      state: "denied",
+    });
+    expect(sent).toEqual({
+      path: "/attachment_trust",
+      body: { id: "a1", decision: "denied" },
+    });
+  });
+
+  it("fails loud on an answer or a list that is not the declared shape", async () => {
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    invokeMock.mockResolvedValue(null);
+    await expect(
+      client.attachmentTrustSet("a1", "trusted"),
+    ).rejects.toMatchObject({ kind: "decode" });
+    invokeMock.mockResolvedValue([{ path: "/w/a.pdf", decision: "unknown" }]);
+    await expect(client.fileTrustList()).rejects.toMatchObject({
+      kind: "decode",
+    });
+    invokeMock.mockResolvedValue("yes");
+    await expect(client.fileTrustRevoke("/w/a.pdf")).rejects.toMatchObject({
+      kind: "decode",
+    });
+  });
+
+  it("lists and removes file decisions on both legs", async () => {
+    const rows = [
+      { path: "/w/a.pdf", decision: "trusted", decided_at: 1_790_000_000 },
+    ];
+    invokeMock.mockResolvedValueOnce(rows).mockResolvedValueOnce(true);
+    const tauri = createHyllaClient({ transport: { kind: "tauri" } });
+    await expect(tauri.fileTrustList()).resolves.toEqual(rows);
+    await expect(tauri.fileTrustRevoke("/w/a.pdf")).resolves.toBe(true);
+    expect(invokeMock.mock.calls).toEqual([
+      ["hylla_file_trust_list", undefined],
+      ["hylla_file_trust_revoke", { path: "/w/a.pdf" }],
+    ]);
+
+    const asked: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      asked.push(`${init?.method ?? "GET"} ${url.pathname}`);
+      return new Response(
+        JSON.stringify(url.pathname === "/file_trust_list" ? rows : false),
+      );
+    });
+    const http = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+    await expect(http.fileTrustList()).resolves.toEqual(rows);
+    await expect(http.fileTrustRevoke("/w/a.pdf")).resolves.toBe(false);
+    expect(asked).toEqual(["GET /file_trust_list", "POST /file_trust_revoke"]);
+  });
+});
+
+/**
+ * The card-delete seam: the HTTP leg POSTs `{card_id, card_version, thread}` to `/card_delete`, the
+ * Tauri leg passes it as `hylla_card_delete`'s `request` arg, and a refusal
+ * surfaces with the server's status and message.
+ */
+describe("kanbanCardDelete client seam (offline)", () => {
+  const invokeMock = vi.mocked(invoke);
+  afterEach(() => {
+    vi.restoreAllMocks();
+    invokeMock.mockReset();
+  });
+
+  const outcome = { card_id: "hylla.work@main/card/k", nodes_closed: 3 };
+
+  it("http arm POSTs /card_delete with the card id", async () => {
+    let captured: { url: URL; method: string; body: unknown } | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      captured = {
+        url: new URL(String(input)),
+        method: init?.method ?? "GET",
+        body: JSON.parse(String(init?.body)),
+      };
+      return new Response(JSON.stringify(outcome), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+
+    await expect(
+      client.kanbanCardDelete("hylla.work@main/card/k", "v1", [
+        "hylla.work@main/comment/c",
+      ]),
+    ).resolves.toEqual(outcome);
+    expect(captured?.url.pathname).toBe("/card_delete");
+    expect(captured?.method).toBe("POST");
+    expect(captured?.body).toEqual({
+      card_id: "hylla.work@main/card/k",
+      card_version: "v1",
+      thread: ["hylla.work@main/comment/c"],
+    });
+  });
+
+  it("http arm surfaces a 409 with the server's message", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ error: "still pointed at by child" }), {
+          status: 409,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+
+    const err = await client
+      .kanbanCardDelete("hylla.work@main/card/parent", "v1", [])
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(HyllaClientError);
+    expect(err).toMatchObject({ kind: "http", status: 409 });
+    expect((err as Error).message).toContain("still pointed at by child");
+  });
+
+  it("tauri arm invokes hylla_card_delete with the request object", async () => {
+    invokeMock.mockResolvedValue(outcome);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+
+    await expect(
+      client.kanbanCardDelete("hylla.work@main/card/k", "v1", []),
+    ).resolves.toEqual(outcome);
+    expect(invokeMock).toHaveBeenCalledWith("hylla_card_delete", {
+      request: {
+        card_id: "hylla.work@main/card/k",
+        card_version: "v1",
+        thread: [],
       },
     });
   });

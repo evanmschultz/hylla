@@ -1,15 +1,13 @@
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { NotificationBell } from "@/modules/agents";
-import { type Tab, labelFor } from "@/modules/tabs";
+import { labelFor, type Tab } from "@/modules/tabs";
 import {
   Add01Icon,
   CommandIcon,
-  HierarchyCircle01Icon,
   Menu01Icon,
   MoreHorizontalIcon,
   Settings01Icon,
-  SidebarLeftIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type RefObject, useState } from "react";
@@ -26,9 +24,7 @@ type Props = {
   onSelect: (id: number) => void;
   onNew: () => void;
   onClose: (id: number) => void;
-  onToggleSidebar: () => void;
   onOpenCommandPalette: () => void;
-  onOpenGraph: () => void;
   onActivateAgent: (tabId: number, leafId: number) => void;
   onActivateLocalAgent: () => void;
   onOpenSettings: () => void;
@@ -41,9 +37,12 @@ type Entry = { label: string; icon: typeof Add01Icon; run: () => void };
 /**
  * The phone's header. A desktop row of eight icon buttons plus a tab strip
  * reads as noise at 393 pt and leaves no room for the one thing that tells you
- * where you are, so the row carries four targets and the name of the open tab,
- * and everything else moves one tap away into a labelled sheet: words, one per
- * line, rather than icons a reader has to decode.
+ * where you are, so the row carries the name of the open tab and three
+ * targets, and everything else moves one tap away into a labelled sheet:
+ * words, one per line, rather than icons a reader has to decode.
+ *
+ * The way between the main areas and to the sidebar is the tab bar at the
+ * bottom, so nothing here duplicates it.
  */
 export function PhoneHeader({
   tabs,
@@ -51,9 +50,7 @@ export function PhoneHeader({
   onSelect,
   onNew,
   onClose,
-  onToggleSidebar,
   onOpenCommandPalette,
-  onOpenGraph,
   onActivateAgent,
   onActivateLocalAgent,
   onOpenSettings,
@@ -61,30 +58,24 @@ export function PhoneHeader({
   searchRef,
 }: Props) {
   const [more, setMore] = useState(false);
+  // An open search takes the tab name's room: a fixed-width field overran the
+  // row at a big zoom, and a wider one shows more of what is being typed.
+  const [searching, setSearching] = useState(false);
   const active = tabs.find((t) => t.id === activeId);
 
   const entries: Entry[] = [
     { label: "New tab", icon: Add01Icon, run: onNew },
     { label: "Commands", icon: CommandIcon, run: onOpenCommandPalette },
-    // Same words as the desktop button and the command: the drawer rail's
-    // "Graph" switches a panel, so this action cannot share that name.
-    { label: "Open the graph", icon: HierarchyCircle01Icon, run: onOpenGraph },
     { label: "Settings", icon: Settings01Icon, run: onOpenSettings },
   ];
 
   return (
-    <div className="flex h-11 shrink-0 items-center gap-0.5 border-b border-border/60 bg-card px-0.5 select-none">
-      <Button
-        variant="ghost"
-        size="icon"
-        className="size-11 shrink-0 rounded-md text-muted-foreground"
-        onClick={onToggleSidebar}
-        aria-label="Menu"
-        title="Menu"
-      >
-        <HugeiconsIcon icon={SidebarLeftIcon} size={20} strokeWidth={1.75} />
-      </Button>
-
+    // Wraps rather than squeezes: under a big zoom the buttons drop to a row
+    // of their own, so the name of the open tab keeps room to be read whole.
+    <div
+      data-phone-header
+      className="flex min-h-11 shrink-0 flex-wrap items-center justify-end gap-0.5 border-b border-border/60 bg-card px-0.5 select-none"
+    >
       <TabSheet
         tabs={tabs}
         activeId={activeId}
@@ -96,7 +87,7 @@ export function PhoneHeader({
             type="button"
             onClick={open}
             aria-label={`Tabs (${tabs.length})`}
-            className="flex h-11 min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-left text-sm font-medium"
+            className={`${searching ? "hidden" : "flex"} h-11 min-w-0 flex-[1_1_8rem] items-center gap-1.5 rounded-md px-2 text-left text-sm font-medium`}
           >
             <span className="truncate">
               {active ? labelFor(active) : "No tab"}
@@ -111,7 +102,14 @@ export function PhoneHeader({
         )}
       />
 
-      <SearchInline ref={searchRef} target={searchTarget} compact touch />
+      <SearchInline
+        ref={searchRef}
+        target={searchTarget}
+        compact
+        touch
+        fill
+        onExpandedChange={setSearching}
+      />
 
       <NotificationBell
         onActivate={onActivateAgent}
@@ -120,8 +118,8 @@ export function PhoneHeader({
 
       <Button
         variant="ghost"
-        size="icon"
-        className="size-11 shrink-0 rounded-md text-muted-foreground"
+        size="icon-touch"
+        className="rounded-md text-muted-foreground"
         onClick={() => setMore(true)}
         aria-label="More"
         title="More"
@@ -134,7 +132,7 @@ export function PhoneHeader({
           side="bottom"
           showCloseButton={false}
           aria-describedby={undefined}
-          className="gap-0 rounded-t-xl pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]"
+          className="gap-0"
         >
           <SheetTitle className="flex h-12 shrink-0 items-center border-b border-border/60 px-4 text-sm">
             More

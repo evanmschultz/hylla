@@ -8,9 +8,35 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/*
+ * THE GENERAL FONT SIZE IS THE ROOT FONT SIZE (`useApplyFonts`), so every text
+ * size written in rem follows it. Tailwind also sizes spacing, widths and radii
+ * in rem; they are pinned to the same px here so the setting moves text only.
+ * Page zoom is what scales the whole layout.
+ */
+@theme {
+    --spacing: 4px;
+    --radius-xs: 2px;
+    --container-3xs: 256px;
+    --container-2xs: 288px;
+    --container-xs: 320px;
+    --container-sm: 384px;
+    --container-md: 448px;
+    --container-lg: 512px;
+    --container-xl: 576px;
+    --container-2xl: 672px;
+    --container-3xl: 768px;
+    --container-4xl: 896px;
+    --container-5xl: 1024px;
+    --container-6xl: 1152px;
+    --container-7xl: 1280px;
+}
+
 @theme inline {
     --font-heading: var(--font-sans);
-    --font-sans: 'Inter Variable', sans-serif;
+    /* The General font settings write these on each window's root. */
+    --font-sans: var(--ui-font-family, 'Inter Variable', sans-serif);
+    --font-mono: var(--code-font-family, "JetBrains Mono", SFMono-Regular, Menlo, monospace);
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-border: var(--sidebar-border);
     --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -79,7 +105,7 @@
     --chart-3: oklch(0.45 0.017 213.2);
     --chart-4: oklch(0.378 0.015 216);
     --chart-5: oklch(0.275 0.011 216.9);
-    --radius: 0.625rem;
+    --radius: 10px;
     --sidebar: oklch(0.987 0.002 197.1);
     --sidebar-foreground: oklch(0.148 0.004 228.8);
     --sidebar-primary: oklch(0.218 0.008 223.9);
@@ -167,18 +193,52 @@
 }
 
 :root {
+  /* Mirrors the page zoom; `useZoom` sets it. Only what must keep a physical
+   * size reads it. */
   --app-zoom: 1;
-  --editor-font-size: 13px;
+  /* Rem, so it follows the General font size until `useApplyFonts` writes the
+   * editor's resolved size. */
+  --editor-font-size: 0.8125rem;
+  /* The notch and home-bar insets. iOS reports them unscaled under the phone's
+   * zoom, so read raw they would grow with it and eat the screen. */
+  --safe-top: calc(env(safe-area-inset-top) / var(--app-zoom));
+  --safe-right: calc(env(safe-area-inset-right) / var(--app-zoom));
+  --safe-bottom: calc(env(safe-area-inset-bottom) / var(--app-zoom));
+  --safe-left: calc(env(safe-area-inset-left) / var(--app-zoom));
+  /* The side of a control a finger presses: 44 pt on the glass, the smallest
+   * target hit reliably. A zoomed page's px are larger than a point, so it
+   * takes fewer of them, never fewer than a label needs. Every touch-size
+   * control reads this (`Button` size `touch`), so none restates it. */
+  --touch-target: max(2rem, calc(44px / var(--app-zoom)));
+  /* What is left of the usual margin inside a bottom sheet once the sheet
+   * itself has cleared the home bar and, sideways, the notch (`Sheet`). The
+   * two are never added up: sideways on a zoomed phone a row of keys is all
+   * the height there is to give. */
+  --sheet-pad-right: max(0px, calc(var(--spacing) * 3 - var(--safe-right)));
+  --sheet-pad-bottom: max(0px, calc(var(--spacing) * 2 - var(--safe-bottom)));
+  --sheet-pad-left: max(0px, calc(var(--spacing) * 3 - var(--safe-left)));
+  /* The terminal's keys sheet on a screen too short for its usual room
+   * (`phoneInputs.css`). The height that shows its title row, two rows of
+   * keys and its Send row; and the least of the terminal it leaves above
+   * itself, a prompt's line and the one over it. Rem: the text in both is. */
+  --keys-sheet-height: 14rem;
+  --keys-sheet-leaves: 3rem;
 }
 
 html[data-chrome="borderless"] .hylla-bg-surface {
   border-radius: 12px;
 }
-.zoom-content {
-  zoom: var(--app-zoom);
+
+/* The macOS window buttons sit at a fixed spot the page zoom never moves, so
+ * the gap left for them keeps its physical size at every zoom. Pixels, not
+ * rem: WebKit's minimum font size lifts rem at low zoom. */
+.mac-window-buttons-gap {
+  padding-left: calc(80px / var(--app-zoom));
+  min-height: max(40px, calc(40px / var(--app-zoom)));
 }
-.zoom-exempt {
-  zoom: calc(1 / var(--app-zoom));
+.mac-window-buttons-gap-settings {
+  padding-left: calc(88px / var(--app-zoom));
+  min-height: max(44px, calc(44px / var(--app-zoom)));
 }
 
 /* Custom window chrome (Linux/Windows): the OS gives us a transparent
@@ -218,12 +278,30 @@ html[data-chrome="borderless"] #settings-root {
 .xterm-viewport {
   scrollbar-width: none !important;
   -ms-overflow-style: none !important;
+  /*
+   * xterm's stylesheet paints this layer black and its own theme colour goes
+   * on the layer in front. Where a scaled page leaves that front layer a
+   * fraction of a pixel short, the black shows as a hairline down the
+   * terminal's right edge.
+   */
+  background-color: transparent !important;
 }
 .xterm .xterm-viewport::-webkit-scrollbar,
 .xterm-viewport::-webkit-scrollbar {
   width: 0 !important;
   height: 0 !important;
   display: none !important;
+}
+/*
+ * A mirrored terminal's grid sits in a pane that scrolls, and is drawn at
+ * whatever font fits it. xterm keeps its input field at the cursor's row as
+ * last placed: once the font shrinks, the field is left under the grid's new
+ * last row, and unclipped it makes the pane scroll on into empty space there.
+ * Downward only: a grid wider than the pane is panned sideways, and must not
+ * be cut.
+ */
+[data-mirror-scroll] .xterm {
+  overflow-y: clip;
 }
 .xterm,
 .xterm-screen,

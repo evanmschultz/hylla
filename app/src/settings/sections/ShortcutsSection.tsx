@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { setShortcuts } from "@/modules/settings/store";
+import { beginShortcutRecording } from "@/modules/shortcuts/lib/recording";
 import {
   getBindingTokens,
   type KeyBinding,
@@ -75,7 +76,7 @@ export function ShortcutsSection() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <SectionHeader
           title="Shortcuts"
           description="View and customize keyboard shortcuts."
@@ -83,7 +84,7 @@ export function ShortcutsSection() {
         <Button
           variant="outline"
           size="sm"
-          className="h-8 gap-1.5 px-2.5 text-[11px]"
+          className="h-8 gap-1.5 px-2.5 text-[0.6875rem]"
           onClick={() => setResetDialogOpen(true)}
         >
           <HugeiconsIcon
@@ -103,10 +104,11 @@ export function ShortcutsSection() {
           className="absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"
         />
         <Input
+          aria-label="Search shortcuts"
           placeholder="Search shortcuts..."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          className="h-9 pl-9 text-[12.5px]"
+          className="h-9 pl-9 text-[0.78125rem]"
         />
       </div>
 
@@ -117,9 +119,9 @@ export function ShortcutsSection() {
 
           return (
             <div key={group} className="flex flex-col gap-3">
-              <h3 className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+              <h2 className="text-[0.6875rem] font-semibold tracking-wider text-muted-foreground uppercase">
                 {group}
-              </h3>
+              </h2>
               <div className="flex flex-col divide-y divide-border/40 rounded-lg border border-border/60 bg-card/40 overflow-hidden">
                 {items.map((s) => (
                   <ShortcutRow
@@ -192,9 +194,10 @@ function ShortcutRow({
     : [];
 
   return (
-    <div className="group flex items-center justify-between px-3 py-2.5 transition-colors hover:bg-muted/30">
-      <div className="flex flex-col gap-0.5">
-        <span className="text-[12.5px] font-medium">{shortcut.label}</span>
+    // The keys move below the name once both do not fit one line.
+    <div className="group flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2.5 transition-colors hover:bg-muted/30">
+      <div className="flex min-w-0 flex-[1_1_8rem] flex-col gap-0.5">
+        <span className="text-[0.78125rem] font-medium">{shortcut.label}</span>
       </div>
 
       <div className="flex items-center gap-2">
@@ -205,7 +208,9 @@ function ShortcutRow({
             <button
               type="button"
               onClick={onStartRecording}
-              className="flex min-w-[100px] cursor-pointer items-center justify-end gap-1"
+              // As wide as its keys: beside the name they end at the row's
+              // edge, and below it they start where the name does.
+              className="flex cursor-pointer items-center gap-1"
               aria-label={`Record shortcut for ${shortcut.label}`}
             >
               {hasBindings ? (
@@ -220,7 +225,7 @@ function ShortcutRow({
                   ))}
                 </KbdGroup>
               ) : (
-                <span className="text-[11px] text-muted-foreground italic">
+                <span className="text-[0.6875rem] text-muted-foreground italic">
                   Unassigned
                 </span>
               )}
@@ -282,6 +287,7 @@ function Recorder({
   });
 
   useEffect(() => {
+    const endRecording = beginShortcutRecording();
     const onDown = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
@@ -334,13 +340,14 @@ function Recorder({
     window.addEventListener("keydown", onDown, { capture: true });
     window.addEventListener("keyup", onUp, { capture: true });
     return () => {
+      endRecording();
       window.removeEventListener("keydown", onDown, { capture: true });
       window.removeEventListener("keyup", onUp, { capture: true });
     };
   }, [onRecord, onCancel]);
 
   return (
-    <div className="flex items-center gap-2 rounded bg-accent/50 px-2 py-1 text-[11px] ring-1 ring-accent">
+    <div className="flex items-center gap-2 rounded bg-accent/50 px-2 py-1 text-[0.6875rem] ring-1 ring-accent">
       <span className="animate-pulse font-medium">Recording...</span>
       <span className="text-muted-foreground">(Esc to cancel)</span>
     </div>

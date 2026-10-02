@@ -13,7 +13,7 @@ use tauri::{AppHandle, Manager, Runtime, State};
 
 use super::{Args, Reply, Table};
 use crate::hylla::{self, HyllaState};
-use crate::{settings_cmds, settings_groups, trust};
+use crate::{attachments, settings_cmds, settings_groups, trust};
 
 /// One named argument of one command, deserialized as Tauri's `CommandItem`
 /// does, so the phone meets the webview's refusals word for word.
@@ -167,6 +167,10 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         trust::hylla_trust_check("path"),
         trust::hylla_trust_set("path", "kind", "decision"),
         trust::hylla_trust_list("limit"),
+        // The owner's answer about one linked file, by attachment id only:
+        // the phone shows the same prompt the computer does. Listing and
+        // removing decisions stay on the computer, where Settings shows them.
+        attachments::hylla_attachment_trust_set("attachmentId", "decision"),
         settings_cmds::hylla_harness_list(),
         settings_cmds::hylla_harness_upsert("profile"),
         settings_cmds::hylla_harness_delete("name"),
@@ -186,6 +190,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_provider_settings_delete("providerId"),
         settings_cmds::hylla_workflow_events("after", "runId", "limit"),
         settings_cmds::hylla_kanban_board(),
+        settings_cmds::hylla_card_delete("request"),
         settings_cmds::hylla_workflow_upsert("definition"),
         settings_cmds::hylla_workflow_list(),
         settings_cmds::hylla_workflow_get("id"),
@@ -194,6 +199,29 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_shipped_differences(),
         settings_cmds::hylla_shipped_reset("id"),
     );
+    // The one arm that answers raw bytes. It takes an attachment id and an
+    // offset and nothing else, so the phone reaches only files a card already
+    // points at, never a path of its own; and it shares the webview command's
+    // lookup and checks. One answer on the link carries at most one frame, so
+    // a file larger than that arrives as parts the phone asks for in turn.
+    let app = app.clone();
+    table.add("hylla_attachment_read", move |args: Args, _| {
+        let app = app.clone();
+        async move {
+            const CMD: &str = "hylla_attachment_read";
+            let state = managed(&app)?;
+            let id: String = arg(CMD, "attachmentId", &args)?;
+            let offset: u64 = arg(CMD, "offset", &args)?;
+            crate::attachments::phone_attachment_part(
+                &state,
+                &id,
+                offset,
+                super::frames::MAX_RAW_REPLY,
+            )
+            .await
+            .map(Reply::Raw)
+        }
+    });
 }
 
 #[cfg(all(test, unix))]
@@ -211,7 +239,7 @@ mod tests {
     use crate::hylla::{self, HyllaState};
     use crate::modules::remote::mock_app_handle;
     use crate::modules::remote::testing::{self, Served};
-    use crate::{settings_cmds, settings_groups, trust};
+    use crate::{attachments, settings_cmds, settings_groups, trust};
 
     type Ws = testing::Phone;
 
@@ -336,6 +364,8 @@ mod tests {
             };
             match DesktopFrame::decode(&b).expect("a desktop frame") {
                 DesktopFrame::OkJson { id: got, value } if got == id => Ok(value),
+                // Raw bytes compare as the byte list the direct call's bytes make.
+                DesktopFrame::OkRaw { id: got, bytes } if got == id => Ok(json!(bytes)),
                 DesktopFrame::Error { id: got, message } if got == id => Err(message),
                 other => panic!("call {id}: unexpected answer {other:?}"),
             }
@@ -524,6 +554,98 @@ mod tests {
         assert!(r.is_err(), "an unknown card is refused: {r:?}");
         pairs.push(("hylla_card_answer", r, d));
 
+        let attachment = seed_attachment(st().work(), root.path()).await;
+        // Not asked yet: both are refused, with the same facts.
+        let r = p
+            .call(
+                "hylla_attachment_read",
+                json!({"attachmentId": attachment.id.as_str(), "offset": 0}),
+            )
+            .await;
+        let d = seen_typed(
+            crate::attachments::attachment_part_desktop(
+                &st(),
+                attachment.id.as_str(),
+                0,
+                usize::MAX,
+            )
+            .await,
+        );
+        assert!(
+            matches!(&r, Err(m) if m.contains("\"state\":\"unknown\"")),
+            "an unasked file is refused with its facts: {r:?}"
+        );
+        pairs.push(("hylla_attachment_read(not asked)", r, d));
+        let r = p
+            .call(
+                "hylla_attachment_trust_set",
+                json!({"attachmentId": attachment.id.as_str(), "decision": "trusted"}),
+            )
+            .await;
+        let d = seen_typed(
+            attachments::hylla_attachment_trust_set(
+                st(),
+                attachment.id.as_str().to_owned(),
+                "trusted".into(),
+            )
+            .await,
+        );
+        assert!(
+            matches!(&r, Ok(v) if v["state"] == "trusted"),
+            "the owner's yes lands from the phone: {r:?}"
+        );
+        pairs.push(("hylla_attachment_trust_set", r, d));
+        let r = p
+            .call(
+                "hylla_attachment_trust_set",
+                json!({"attachmentId": attachment.id.as_str(), "decision": "unknown"}),
+            )
+            .await;
+        let d = seen_typed(
+            attachments::hylla_attachment_trust_set(
+                st(),
+                attachment.id.as_str().to_owned(),
+                "unknown".into(),
+            )
+            .await,
+        );
+        assert!(r.is_err(), "only yes or no is an answer: {r:?}");
+        pairs.push(("hylla_attachment_trust_set(not an answer)", r, d));
+        // The answer is one row on the computer; the phone has no command
+        // that lists or removes it.
+        assert_eq!(
+            attachments::hylla_file_trust_list(st())
+                .await
+                .expect("list")
+                .iter()
+                .map(|row| row.decision.as_str())
+                .collect::<Vec<_>>(),
+            ["trusted"]
+        );
+        for desktop_only in ["hylla_file_trust_list", "hylla_file_trust_revoke"] {
+            assert!(
+                !registered().contains(desktop_only),
+                "{desktop_only} is on the phone's table"
+            );
+        }
+        let r = p
+            .call(
+                "hylla_attachment_read",
+                json!({"attachmentId": attachment.id.as_str(), "offset": 0}),
+            )
+            .await;
+        let d = seen_typed(
+            crate::attachments::attachment_part_desktop(
+                &st(),
+                attachment.id.as_str(),
+                0,
+                usize::MAX,
+            )
+            .await,
+        );
+        assert!(r.is_ok(), "the phone reads an attachment by id: {r:?}");
+        pairs.push(("hylla_attachment_read", r, d));
+
         // Trust: each side writes its own path, then both read both.
         let w = root.path().join("w");
         let w_deep = w.join("deep");
@@ -679,7 +801,7 @@ mod tests {
         let d = seen(
             settings_cmds::hylla_prompt_upsert(
                 st(),
-                Some("math-books".into()),
+                "math-books".into(),
                 "code.function".into(),
                 "summarize".into(),
                 "desk ⟪HYLLA_DATA⟫".into(),
@@ -696,7 +818,7 @@ mod tests {
         let d = seen(
             settings_cmds::hylla_prompt_get(
                 st(),
-                Some("rust-project".into()),
+                "rust-project".into(),
                 "code.function".into(),
                 "summarize".into(),
             )
@@ -710,12 +832,17 @@ mod tests {
         let r = p
             .call(
                 "hylla_prompt_get",
-                json!({"nodeType": "code.nothing", "action": "summarize"}),
+                json!({"promptGroup": "rust-project", "nodeType": "code.nothing", "action": "summarize"}),
             )
             .await;
         let d = seen(
-            settings_cmds::hylla_prompt_get(st(), None, "code.nothing".into(), "summarize".into())
-                .await,
+            settings_cmds::hylla_prompt_get(
+                st(),
+                "rust-project".into(),
+                "code.nothing".into(),
+                "summarize".into(),
+            )
+            .await,
         );
         pairs.push(("hylla_prompt_get(missing)", r, d));
         let r = p.call("hylla_prompt_list", json!({})).await;
@@ -730,7 +857,7 @@ mod tests {
         let d = seen(
             settings_cmds::hylla_prompt_delete(
                 st(),
-                Some("rust-project".into()),
+                "rust-project".into(),
                 "code.function".into(),
                 "summarize".into(),
             )
@@ -856,6 +983,15 @@ mod tests {
         let r = p.call("hylla_kanban_board", json!({})).await;
         let d = seen(settings_cmds::hylla_kanban_board(st()).await);
         pairs.push(("hylla_kanban_board", r, d));
+        let gone = json!({
+            "card_id": "hylla.work@main/card/no-such-card",
+            "card_version": "",
+            "thread": [],
+        });
+        let r = p.call("hylla_card_delete", json!({"request": gone})).await;
+        let d = seen(settings_cmds::hylla_card_delete(st(), from(&gone)).await);
+        assert!(r.is_err(), "an unknown card is refused: {r:?}");
+        pairs.push(("hylla_card_delete", r, d));
 
         // Argument handling matches Tauri's own refusals.
         let r = p.call("hylla_search", json!({})).await;
@@ -867,13 +1003,25 @@ mod tests {
         let r = p
             .call(
                 "hylla_prompt_get",
-                json!({"node_type": "code.function", "action": "summarize"}),
+                json!({"promptGroup": "rust-project", "node_type": "code.function", "action": "summarize"}),
             )
             .await;
         pairs.push((
             "hylla_prompt_get(snake_case key)",
             r,
             Err("invalid args `nodeType` for command `hylla_prompt_get`: command hylla_prompt_get missing required key nodeType".to_owned()),
+        ));
+        // No prompt command picks a component for the caller.
+        let r = p
+            .call(
+                "hylla_prompt_upsert",
+                json!({"nodeType": "code.function", "action": "summarize", "template": "x"}),
+            )
+            .await;
+        pairs.push((
+            "hylla_prompt_upsert(no group)",
+            r,
+            Err("invalid args `promptGroup` for command `hylla_prompt_upsert`: command hylla_prompt_upsert missing required key promptGroup".to_owned()),
         ));
         let r = p.raw("hylla_trust_check").await;
         pairs.push((
@@ -899,6 +1047,278 @@ mod tests {
             (mismatched, uncovered),
             (Vec::<String>::new(), Vec::<String>::new()),
             "(rpc answers differing from the direct call, commands never called)"
+        );
+    }
+
+    /// A PNG in `dir/desktop` attached to a new board card in `work`.
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nphone-attachment-3b7e91";
+
+    async fn seed_attachment(
+        work: &hylla_fe_api::WorkGraph,
+        dir: &std::path::Path,
+    ) -> hylla_fe_api::WorkNode {
+        let desktop = dir.join("desktop");
+        std::fs::create_dir_all(&desktop).expect("desktop dir");
+        let png = desktop.join("shot.png");
+        std::fs::write(&png, PNG).expect("png");
+        let author = || hylla_fe_api::Author::new("orchestrator").expect("author");
+        let card = work
+            .create_card(
+                hylla_fe_api::NewCard {
+                    key: "shots".into(),
+                    author: author(),
+                    title: "Shots".into(),
+                    column: "todo".into(),
+                    body: "b".into(),
+                },
+                &hylla_fe_api::DeclaredColumns::new(["todo"]).expect("columns"),
+            )
+            .await
+            .expect("card");
+        let policy = hylla_fe_api::AttachPolicy::new(
+            hylla_settings::shipped_attachment_limits()
+                .expect("shipped limits")
+                .max_bytes,
+        );
+        work.attach(
+            &card.id,
+            author(),
+            hylla_fe_api::AttachmentFile::probe(&png, None, &policy).expect("probe"),
+        )
+        .await
+        .expect("attach")
+    }
+
+    /// Every file under `dir` holding `needle`.
+    fn holding(dir: &std::path::Path, needle: &[u8]) -> Vec<std::path::PathBuf> {
+        let mut found = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for entry in std::fs::read_dir(&d).expect("read_dir") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if std::fs::read(&path)
+                    .expect("read")
+                    .windows(needle.len())
+                    .any(|w| w == needle)
+                {
+                    found.push(path);
+                }
+            }
+        }
+        found
+    }
+
+    /// The phone reads an attached file's bytes by attachment id and by nothing
+    /// else: a path, a card id and an unknown id are refused, a changed file
+    /// is refused in plain words, and no copy of the bytes is ever written.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_phone_reads_an_attachment_by_id_only_and_never_a_changed_file() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        let attachment = seed_attachment(st().work(), root.path()).await;
+        let path = attachment
+            .attachment
+            .as_ref()
+            .expect("file")
+            .path()
+            .to_owned();
+
+        let server = testing::serve(
+            &declaration("hylla_attachment_read,hylla_attachment_trust_set"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let read = |id: &str| json!({"attachmentId": id, "offset": 0});
+        let answer = |id: &str, decision: &str| json!({"attachmentId": id, "decision": decision});
+        // The refusal's `trust` object, or a panic saying what came instead.
+        let asked = |got: Result<Value, String>| -> Value {
+            let text = got.expect_err("an untrusted file is never read");
+            let refusal: Value = serde_json::from_str(&text)
+                .unwrap_or_else(|_| panic!("the refusal is not structured: {text}"));
+            assert!(refusal["error"].is_string(), "{refusal}");
+            refusal["trust"].clone()
+        };
+
+        // Nobody was asked: the phone gets the prompt's facts and no bytes.
+        let facts = asked(
+            p.call("hylla_attachment_read", read(attachment.id.as_str()))
+                .await,
+        );
+        assert_eq!(
+            (
+                &facts["state"],
+                &facts["file_name"],
+                &facts["attached_by"],
+                &facts["card_title"],
+                facts["path"].as_str(),
+            ),
+            (
+                &json!("unknown"),
+                &json!("shot.png"),
+                &json!("orchestrator"),
+                &json!("Shots"),
+                Some(path.as_str()),
+            )
+        );
+        // "Don't open", answered on the phone, is kept on the computer.
+        let denied = p
+            .call(
+                "hylla_attachment_trust_set",
+                answer(attachment.id.as_str(), "denied"),
+            )
+            .await
+            .expect("the answer lands");
+        assert_eq!(denied["state"], "denied");
+        for _ in 0..2 {
+            let again = asked(
+                p.call("hylla_attachment_read", read(attachment.id.as_str()))
+                    .await,
+            );
+            assert_eq!(again["state"], "denied");
+        }
+        assert_eq!(
+            st().settings()
+                .file_trust_check(path.as_str(), facts["sha256"].as_str().expect("hash"))
+                .await
+                .expect("check"),
+            hylla_settings::FileTrust::Denied
+        );
+        // No answer can be given about anything but a linked file.
+        for other in [path.as_str(), "hylla.work@main/card/shots"] {
+            let refused = p
+                .call("hylla_attachment_trust_set", answer(other, "trusted"))
+                .await;
+            assert!(
+                matches!(&refused, Err(m) if m.contains("no longer on the board")),
+                "{other}: {refused:?}"
+            );
+        }
+        let trusted = p
+            .call(
+                "hylla_attachment_trust_set",
+                answer(attachment.id.as_str(), "trusted"),
+            )
+            .await
+            .expect("the answer lands");
+        assert_eq!(trusted["state"], "trusted");
+
+        let got = p
+            .call("hylla_attachment_read", read(attachment.id.as_str()))
+            .await
+            .expect("bytes by id");
+        assert_eq!(got, json!(PNG));
+
+        let card = hylla_fe_api::parse_node_id("hylla.work@main/card/shots").expect("id");
+        for other in [
+            path.as_str(),
+            card.as_str(),
+            "hylla.work@main/attachment/nope",
+        ] {
+            let refused = p.call("hylla_attachment_read", read(other)).await;
+            assert!(
+                matches!(&refused, Err(m) if m == "This file is no longer on the board."),
+                "{other}: {refused:?}"
+            );
+        }
+        let by_path_key = p.call("hylla_attachment_read", json!({"path": path})).await;
+        assert!(
+            matches!(&by_path_key, Err(m) if m.contains("missing required key attachmentId")),
+            "{by_path_key:?}"
+        );
+
+        let mut edited = PNG.to_vec();
+        *edited.last_mut().expect("byte") ^= 1;
+        std::fs::write(&path, &edited).expect("edit");
+        let changed = p
+            .call("hylla_attachment_read", read(attachment.id.as_str()))
+            .await;
+        assert!(
+            matches!(&changed, Err(m) if m.contains("changed after it was attached")),
+            "{changed:?}"
+        );
+        std::fs::remove_file(&path).expect("delete");
+        let gone = p
+            .call("hylla_attachment_read", read(attachment.id.as_str()))
+            .await;
+        assert!(
+            matches!(&gone, Err(m) if m.contains("moved or deleted")),
+            "{gone:?}"
+        );
+
+        // One byte more than an answer on the link carries arrives whole, in
+        // two parts asked for in turn, each within one frame.
+        let big = root.path().join("desktop").join("big.bin");
+        let big_bytes: Vec<u8> = (0..super::super::frames::MAX_RAW_REPLY + 1)
+            .map(|i| u8::try_from(i % 251).expect("fits"))
+            .collect();
+        std::fs::write(&big, &big_bytes).expect("big");
+        let policy = hylla_fe_api::AttachPolicy::new(
+            hylla_settings::shipped_attachment_limits()
+                .expect("limits")
+                .max_bytes,
+        );
+        let big_node = st()
+            .work()
+            .attach(
+                &card,
+                hylla_fe_api::Author::new("orchestrator").expect("author"),
+                hylla_fe_api::AttachmentFile::probe(&big, None, &policy).expect("probe"),
+            )
+            .await
+            .expect("attach");
+        p.call(
+            "hylla_attachment_trust_set",
+            answer(big_node.id.as_str(), "trusted"),
+        )
+        .await
+        .expect("the owner trusts the larger file");
+        let part = |offset: usize| json!({"attachmentId": big_node.id.as_str(), "offset": offset});
+        let bytes_of =
+            |v: Value| -> Vec<u8> { serde_json::from_value(v).expect("an answer of bytes") };
+        let first = bytes_of(
+            p.call("hylla_attachment_read", part(0))
+                .await
+                .expect("the first part"),
+        );
+        assert_eq!(first.len(), super::super::frames::MAX_RAW_REPLY);
+        // The file changes between the parts: the second still comes from the
+        // one verified read, so the two never mix versions.
+        std::fs::write(&big, b"replaced").expect("replace");
+        let second = bytes_of(
+            p.call("hylla_attachment_read", part(first.len()))
+                .await
+                .expect("the second part"),
+        );
+        assert_eq!([first, second].concat(), big_bytes);
+        assert_eq!(
+            st().part_reads().held(),
+            0,
+            "the last part releases the read"
+        );
+        // Opened again, the file is read afresh and the change is refused.
+        let reopened = p.call("hylla_attachment_read", part(0)).await;
+        assert!(
+            matches!(&reopened, Err(m) if m.contains("changed after it was attached")),
+            "{reopened:?}"
+        );
+        std::fs::remove_file(&big).expect("remove");
+
+        // The only file that ever held the bytes was the desktop's own, now gone.
+        assert_eq!(
+            holding(root.path(), &PNG[8..]),
+            Vec::<std::path::PathBuf>::new()
         );
     }
 

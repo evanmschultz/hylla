@@ -465,7 +465,13 @@ async fn write_settings(path: &Path) {
         .await
         .expect("artifact type seed");
     db.seed_default_unit_rules().await.expect("unit rule seed");
+    // A body is refused into a component that does not exist, and this writer
+    // passes no shipped layer, so the component must stand as a row.
+    db.group_create(&hylla_settings::DEFAULT_PROFILE)
+        .await
+        .expect("prompt group");
     db.prompt_upsert(
+        &[],
         &hylla_settings::DEFAULT_PROFILE,
         "code.Function",
         "summarize",
@@ -799,9 +805,57 @@ fn first_difference(recorded: &Json, fresh: &Json, path: &str) -> Option<String>
                     &format!("{path}.{k}"),
                 )
             }),
+        (Json::String(a), Json::String(b)) if same_score(path, a, b) => None,
         _ if recorded == fresh => None,
         _ => Some(format!("{path}: recorded {recorded} vs now {fresh}")),
     }
+}
+
+/// The fields [`exact_float`] writes.
+const SCORE_FIELDS: [&str; 3] = ["score", "distance", "bm25"];
+
+/// A score field whose two values agree to within one part in 10^12. Scores
+/// are floating point and each platform's maths library rounds the last bit
+/// its own way: bm25 recorded on macOS as `-0.30712707119192845` reads
+/// `-0.3071270711919285` on Linux. A real change to ranking moves far more.
+fn same_score(path: &str, a: &str, b: &str) -> bool {
+    let field = path.rsplit('.').next().unwrap_or_default();
+    if !SCORE_FIELDS.contains(&field) {
+        return false;
+    }
+    match (a.parse::<f64>(), b.parse::<f64>()) {
+        (Ok(x), Ok(y)) => (x - y).abs() <= 1e-12 * x.abs().max(y.abs()).max(1.0),
+        _ => false,
+    }
+}
+
+/// The tolerance absorbs a last-digit rounding difference in a score field
+/// and nothing larger: a score moved in its ninth digit, a text field, or a
+/// number outside the score fields still reads as a moved answer.
+#[test]
+fn a_last_digit_rounding_is_the_same_score_and_a_real_move_is_not() {
+    let s = |v: &str| Json::String(v.to_owned());
+    let differs = |path: &str, a: &str, b: &str| first_difference(&s(a), &s(b), path).is_some();
+    for field in SCORE_FIELDS {
+        let path = format!("fts[0].bm25[6].{field}");
+        assert!(!differs(
+            &path,
+            "-0.30712707119192845",
+            "-0.3071270711919285"
+        ));
+        assert!(differs(
+            &path,
+            "-0.30712707119192845",
+            "-0.3071270721919285"
+        ));
+        assert!(differs(&path, "0.5", "n/a"));
+    }
+    assert!(differs(
+        "fts[0].bm25[6].id",
+        "-0.30712707119192845",
+        "-0.3071270711919285"
+    ));
+    assert!(differs("x", "-0.30712707119192845", "-0.3071270711919285"));
 }
 
 fn load_baseline() -> Json {
@@ -935,6 +989,40 @@ async fn regenerate_legacy_fixtures() {
         serde_json::to_string_pretty(&baseline).expect("json") + "\n",
     )
     .expect("write baseline");
+}
+
+/// The settings writer the regeneration uses runs against today's settings
+/// API. Regeneration is ignored and run by hand, so without this a change to
+/// that API breaks it unseen until the day the fixtures must be rebuilt.
+#[tokio::test]
+async fn the_fixture_settings_writer_runs_on_a_fresh_database() {
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let path = scratch.path().join("settings.db");
+    write_settings(&path).await;
+
+    let db = hylla_settings::SettingsDb::open(&Utf8PathBuf::from_path_buf(path).expect("utf8"))
+        .await
+        .expect("settings");
+    let group = db
+        .group_get(&hylla_settings::DEFAULT_PROFILE)
+        .await
+        .expect("the fixture's prompt group");
+    assert_eq!(group.name, *hylla_settings::DEFAULT_PROFILE);
+    let prompt = db
+        .prompt_get(
+            &hylla_settings::DEFAULT_PROFILE,
+            "code.Function",
+            "summarize",
+        )
+        .await
+        .expect("the fixture's prompt");
+    assert!(
+        prompt
+            .template
+            .contains("⟪HYLLA_DATA⟫{{content}}⟪/HYLLA_DATA⟫"),
+        "{}",
+        prompt.template
+    );
 }
 
 /// The committed baseline was recorded from real model vectors; a stand-in
@@ -1074,6 +1162,38 @@ async fn libsql_stores_a_float32_vector_as_raw_little_endian_floats() {
             );
         }
     }
+}
+
+/// The fixtures are the baseline the move to stock SQLite is proven against,
+/// so they must hold the FINAL schema today's build writes. A migration step
+/// added after the last regeneration would otherwise leave the move proven
+/// against a database no user has; this names the gap and the fix.
+#[tokio::test]
+async fn the_committed_fixtures_hold_every_schema_step_todays_build_writes() {
+    let scratch = scratch_copy_of(&data_dir());
+    let mut behind = Vec::new();
+    for (name, today) in [
+        ("settings.db", hylla_settings::SCHEMA_VERSION),
+        ("audit.db", hylla_audit::SCHEMA_VERSION),
+    ] {
+        let conn = raw(&scratch.path().join(name)).await;
+        let held = match query_rows(&conn, "PRAGMA user_version", Vec::new()).await[0][0] {
+            libsql::Value::Integer(v) => v,
+            ref other => panic!("{name}: user_version answered {other:?}"),
+        };
+        if held != today {
+            behind.push(format!(
+                "{name} holds schema step {held}, today's build writes step {today}"
+            ));
+        }
+    }
+    assert!(
+        behind.is_empty(),
+        "the committed legacy fixtures are not at today's schema: {}. Regenerate them, with \
+         OPENROUTER_API_KEY in the environment: cargo nextest run -p hylla-test-support \
+         --test legacy_fixtures --run-ignored only",
+        behind.join("; ")
+    );
 }
 
 /// Every committed fixture is at the schema today's build writes: opening a

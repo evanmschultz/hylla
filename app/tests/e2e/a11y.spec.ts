@@ -1,7 +1,20 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import type { NodeResult, Result } from "axe-core";
+import type { NodeResult } from "axe-core";
 
+import {
+  assertClean,
+  type FocusState,
+  focusState,
+  hasVisibleIndicator,
+  NAME_AND_ROLE_RULES,
+  render,
+  scan,
+  scanRules,
+  snapshotRest,
+  TARGET_SIZE_RULE,
+  WCAG_TAGS,
+} from "./a11y-scan";
 import {
   GRAPH_ROUTES,
   installTauriShellBridge,
@@ -10,7 +23,8 @@ import {
 
 /**
  * Automated accessibility floor (RULE ZERO §2), run against the LIVE devserver
- * on both real windows — the main window at `/` and `/graph.html`.
+ * on the app window at `/` and on the standalone graph route `/graph.html`,
+ * which only the dev server serves.
  *
  * EVERY TEST HERE STATES ITS SCOPE, and the scope is the claim. Two kinds are
  * used, and the difference matters: a REGION scope (the welcome pane) narrows
@@ -33,12 +47,9 @@ import {
  * means "no broken markup and a working keyboard path", never "usable
  * non-visually".
  *
- * `@axe-core/playwright` is pinned EXACT, not caretted: a rule ADDED in a minor
- * turns this gate red with no change of ours, so the version is a deliberate
- * input to the verdict rather than whatever resolved today.
+ * Settings, pairing and the phone have their own files (`a11y-settings`,
+ * `a11y-phone`); the instrument all three share is `a11y-scan.ts`.
  */
-
-const WCAG_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] as const;
 
 const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
 
@@ -82,56 +93,6 @@ async function openHome(page: Page): Promise<void> {
   ).toBeVisible();
 }
 
-async function scan(page: Page, include?: string): Promise<Result[]> {
-  const builder = new AxeBuilder({ page }).withTags([...WCAG_TAGS]);
-  if (include !== undefined) builder.include(include);
-  const { violations } = await builder.analyze();
-  return violations;
-}
-
-/**
- * SCOPE BY RULE INSTEAD OF BY REGION.
- *
- * A region scope buys a passing gate by shrinking the surface; a rule scope
- * buys one by narrowing the CLAIM, and the claim is then true of the WHOLE
- * window. Names and roles are clean app-wide where contrast is not, so the
- * broad statement is available here and nowhere else in this file.
- */
-async function scanRules(
-  page: Page,
-  rules: readonly string[],
-): Promise<Result[]> {
-  const { violations } = await new AxeBuilder({ page })
-    .withRules([...rules])
-    .analyze();
-  return violations;
-}
-
-/**
- * Every rule that decides whether a control ANNOUNCES itself — the half of
- * RULE ZERO §2 a screen reader depends on, and the half an icon-only button
- * silently fails.
- */
-const NAME_AND_ROLE_RULES = [
-  "button-name",
-  "link-name",
-  "aria-command-name",
-  "aria-toggle-field-name",
-  "input-button-name",
-  "image-alt",
-  "input-image-alt",
-  "select-name",
-  "aria-input-field-name",
-  "label",
-  "frame-title",
-  "aria-roles",
-  "aria-valid-attr-value",
-  "aria-required-attr",
-] as const;
-
-/** WCAG 2.2's pointer-target floor. Absent from {@link WCAG_TAGS} — 2.2 only. */
-const TARGET_SIZE_RULE = "target-size";
-
 const HOME_PANE = '[data-testid="home-pane"]';
 
 /**
@@ -157,16 +118,6 @@ const KNOWN_CONTRAST_DEBT: Readonly<Record<string, readonly string[]>> = {
  */
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
-interface FocusState {
-  readonly order: string | null;
-  readonly tag: string;
-  readonly name: string;
-  readonly focusVisible: boolean;
-  readonly outlineWidth: string;
-  readonly outlineStyle: string;
-  readonly boxShadow: string;
-}
 
 /**
  * Stamps the pane's focusable children with their DOM index and returns the
@@ -199,59 +150,6 @@ async function tabIntoPane(page: Page): Promise<boolean> {
     if (inPane) return true;
   }
   return false;
-}
-
-/** What the browser says about whatever currently holds focus. */
-async function focusState(page: Page): Promise<FocusState | null> {
-  return await page.evaluate(() => {
-    const el = document.activeElement as HTMLElement | null;
-    if (!el || el === document.body) return null;
-    const s = getComputedStyle(el);
-    return {
-      order: el.getAttribute("data-a11y-order"),
-      tag: el.tagName.toLowerCase(),
-      name: (el.getAttribute("aria-label") ?? el.textContent ?? "")
-        .trim()
-        .slice(0, 60),
-      focusVisible: el.matches(":focus-visible"),
-      outlineWidth: s.outlineWidth,
-      outlineStyle: s.outlineStyle,
-      boxShadow: s.boxShadow,
-    };
-  });
-}
-
-/**
- * A focus ring is EITHER an outline or a ring — Tailwind v4 compiles `ring-*`
- * to `box-shadow`, so checking only `outline` would call the shipped Button's
- * real indicator missing.
- */
-function hasVisibleIndicator(state: FocusState): boolean {
-  const outlined =
-    state.outlineStyle !== "none" && Number.parseFloat(state.outlineWidth) > 0;
-  return outlined || (state.boxShadow !== "none" && state.boxShadow !== "");
-}
-
-/** One line per violating node — the readable form of the verdict. */
-function render(violations: Result[]): string[] {
-  return violations.flatMap((v) =>
-    v.nodes.map(
-      (n: NodeResult) =>
-        `${v.impact ?? "unknown"} ${v.id} ${n.target.join(" ")}`,
-    ),
-  );
-}
-
-/**
- * THE assertion. Both the inventory and the firing control call THIS, so the
- * control proves the instrument the inventory rests on — a control that
- * exercised a different code path would prove nothing about it.
- */
-function assertClean(violations: Result[], label: string): void {
-  expect(
-    render(violations),
-    `${label}\n${JSON.stringify(violations, null, 2)}`,
-  ).toEqual([]);
 }
 
 test.describe("accessibility floor", () => {
@@ -447,6 +345,7 @@ test.describe("accessibility floor", () => {
     page,
   }, testInfo) => {
     await openHome(page);
+    await snapshotRest(page);
 
     const total = await stampFocusOrder(page);
     expect(total).toBeGreaterThan(0);
@@ -494,7 +393,15 @@ test.describe("accessibility floor", () => {
         waitUntil: "load",
       });
       await page.waitForLoadState("networkidle");
-      await page.getByRole("button", { name: "Command palette" }).click();
+      // A narrow window keeps the palette one menu away, under More.
+      const palette = page.getByRole("button", { name: "Command palette" });
+      const more = page.getByRole("button", { name: "More", exact: true });
+      await expect(palette.or(more).first()).toBeVisible();
+      if (await palette.isVisible()) await palette.click();
+      else {
+        await more.click();
+        await page.getByRole("menuitem", { name: /Command palette/ }).click();
+      }
       await page.getByPlaceholder("Type a command").fill(feature.command);
       await page
         .getByRole("option", { name: feature.command, exact: true })

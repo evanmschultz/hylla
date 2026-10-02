@@ -31,7 +31,7 @@
 > UI work accepted with no executed run and no screenshot the agent actually read; an accessibility
 > requirement asserted with no automated check behind it.*
 
-> Loaded as common project memory from workspace root by any harness. **THIS FILE IS THE OPERATIVE
+> Loaded as common project memory from workspace root by Claude Code. **THIS FILE IS THE OPERATIVE
 > AUTHORITY** for architecture, quality, safety, sequencing, AND dispatch/model policy: where it and
 > another doc conflict on HOW TO EXECUTE, this file wins.
 >

@@ -1,0 +1,153 @@
+import { Button } from "@/components/ui/button";
+import { useDesktopSessions } from "@/modules/sidebar/DesktopSessions";
+import { desktopSession } from "@/modules/sidebar/lib/desktopSession";
+import type { HyllaSidebarPanel } from "@/modules/sidebar/panels";
+import {
+  PhoneDrawerSection,
+  terminalRows,
+} from "@/modules/sidebar/PhoneDrawerSection";
+import type { Tab } from "@/modules/tabs/lib/useTabs";
+import { runsOn, useDesktopName } from "@/modules/terminal/lib/desktopName";
+import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
+import { Add01Icon, ComputerTerminal02Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { useSyncExternalStore } from "react";
+import { TERMINALS_VIEW } from "./usePhoneDrawer";
+
+type Props = {
+  /** The tabs on this phone that show a terminal, in tab order. */
+  terminals: readonly Tab[];
+  activeId: number;
+  onPick: (id: number) => void;
+  /** Starts a terminal on the paired computer. */
+  onNew: () => void;
+  /** The paired computer, or null where none is paired. */
+  desktop: { device: string; onAttach: (target: RemoteTarget) => void } | null;
+  /**
+   * The shell a pane runs, or null before one starts, and a way to hear that
+   * any pane's shell changed. Handed in, so the list stays free of the
+   * terminal engine.
+   */
+  shells: {
+    of: (leafId: number) => number | null;
+    subscribe: (changed: () => void) => () => void;
+  };
+};
+
+/**
+ * Every running terminal in ONE list. A terminal never runs on the phone: it
+ * runs on the paired computer and the phone shows it, so there is no list of
+ * "the phone's" terminals beside "the computer's". Each terminal is one row,
+ * named by its number there and by the computer it runs on.
+ */
+export function TerminalsList({
+  terminals,
+  activeId,
+  onPick,
+  onNew,
+  desktop,
+  shells,
+}: Props) {
+  const computer = useDesktopName();
+  // A shell gets its number after its tab is drawn, so the rows are made
+  // again whenever any pane is bound. A string, so an unchanged read is equal.
+  const bound = useSyncExternalStore(shells.subscribe, () =>
+    terminals
+      .map((t) => (t.kind === "terminal" ? shells.of(t.activeLeafId) : null))
+      .join(","),
+  );
+  const { listing, refresh } = useDesktopSessions(
+    desktop !== null,
+    `${terminals.length}|${bound}`,
+  );
+  const rows = terminalRows(
+    terminals,
+    listing.kind === "ready" ? listing.sessions : [],
+    shells.of,
+  );
+
+  return (
+    <section
+      aria-labelledby="terminals-title"
+      data-testid="terminals-list"
+      className="flex h-full min-h-0 flex-col"
+    >
+      {/* Wraps rather than clips: at a big zoom the button drops under the
+          title instead of running off the drawer. */}
+      <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-2 border-b border-border/60 pr-1 pl-4">
+        <h2 id="terminals-title" className="text-base font-semibold">
+          Terminals
+        </h2>
+        <Button
+          variant="ghost"
+          size="touch"
+          aria-label="New terminal"
+          onClick={onNew}
+        >
+          <HugeiconsIcon icon={Add01Icon} size={16} strokeWidth={1.75} />
+          New
+        </Button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto py-1">
+        {rows.length > 0 ? (
+          <PhoneDrawerSection
+            rows={rows}
+            activeId={activeId}
+            computer={computer}
+            onPick={onPick}
+            onOpen={(s) =>
+              desktop?.onAttach({
+                ...desktopSession(desktop.device),
+                sessionId: s.id,
+                shellPid: s.shell_pid,
+              })
+            }
+          />
+        ) : desktop !== null && listing.kind === "loading" ? null : (
+          <p className="px-4 py-2 text-sm text-muted-foreground">
+            No terminals yet. New starts one {runsOn(computer)}.
+          </p>
+        )}
+        {desktop === null ? null : listing.kind === "loading" ? (
+          <p role="status" className="px-4 py-2 text-sm text-muted-foreground">
+            Loading...
+          </p>
+        ) : listing.kind === "failed" ? (
+          <p
+            role="alert"
+            data-tone="error"
+            className="px-4 py-2 text-sm text-destructive"
+          >
+            Could not list the terminals {runsOn(computer)}: {listing.reason}
+          </p>
+        ) : null}
+        {desktop === null ? null : (
+          <div className="px-2 pt-1">
+            {/* 44 pt: the smallest target a finger hits reliably. */}
+            <button
+              type="button"
+              onClick={refresh}
+              className="min-h-11 rounded-md px-2 text-sm text-muted-foreground hover:text-foreground"
+            >
+              Refresh
+            </button>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/**
+ * The list as one of the drawer's views, so it sits in the drawer's rail
+ * beside the files and source control and opens where they open.
+ */
+export function terminalsPanel(props: Props): HyllaSidebarPanel {
+  return {
+    id: TERMINALS_VIEW,
+    label: "Terminals",
+    icon: ComputerTerminal02Icon,
+    group: "primary",
+    render: () => <TerminalsList {...props} />,
+  };
+}

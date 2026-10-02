@@ -101,7 +101,7 @@ export function UnlockWithSetting(): React.ReactElement {
   const value = state.kind === "ready" ? state.value : null;
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-border/60 bg-card/60 px-3 py-2.5">
-      <span id={titleId} className="text-[12.5px] font-medium">
+      <span id={titleId} className="text-[0.78125rem] font-medium">
         Unlock with
       </span>
       <RadioGroup
@@ -117,21 +117,21 @@ export function UnlockWithSetting(): React.ReactElement {
           <label
             key={m.value}
             htmlFor={`${titleId}-${m.value}`}
-            className="flex min-h-11 cursor-pointer items-center gap-3 rounded-md border border-border/60 px-3 text-[13px] has-[[aria-checked=true]]:border-foreground/60 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
+            className="flex min-h-11 cursor-pointer items-center gap-3 rounded-md border border-border/60 px-3 text-[0.8125rem] has-[[aria-checked=true]]:border-foreground/60 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
           >
             <RadioGroupItem id={`${titleId}-${m.value}`} value={m.value} />
             <span>{m.label}</span>
           </label>
         ))}
       </RadioGroup>
-      <p id={noteId} className="text-[13px] text-muted-foreground">
+      <p id={noteId} className="text-[0.8125rem] text-muted-foreground">
         {UNLOCK_NOTE}
       </p>
       {state.kind === "ready" && state.error ? (
         <p
           role="alert"
           data-tone="error"
-          className="text-[13px] text-destructive"
+          className="text-[0.8125rem] text-destructive"
         >
           {state.error}
         </p>

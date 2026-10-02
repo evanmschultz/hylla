@@ -91,6 +91,8 @@ fn bounds() -> SessionBounds {
         experimental_capabilities: None,
         ready_failures: Vec::new(),
         ready_signals: Vec::new(),
+        diagnostic_failures: Vec::new(),
+        hover_content_format: SessionBounds::default().hover_content_format,
         stderr_tail_bytes: 16 * 1024,
     }
 }
@@ -150,7 +152,17 @@ async fn handshake_params(
         language: "rust".to_owned(),
         server: candidate,
     }];
-    let mut sessions = LspSessions::start(&source, &utf8(base_dir.path()), &detected, &bounds())
+    // No candidate overwrites the hover formats, so the translator's own value
+    // is what a production session sends; the timing bounds stay short.
+    let bounds = SessionBounds {
+        hover_content_format: servers
+            .session_bounds()
+            .expect("seeded bounds translate")
+            .hover_content_format
+            .clone(),
+        ..bounds()
+    };
+    let mut sessions = LspSessions::start(&source, &utf8(base_dir.path()), &detected, &bounds)
         .await
         .expect("start");
     sessions.initialize().await.expect("handshake");
@@ -185,10 +197,11 @@ async fn a_declared_handshake_reaches_the_server() {
     );
 }
 
-/// CONTROL: the same path with nothing declared keeps the wire every release so
-/// far has sent, so the two columns are behaviour-neutral by default.
+/// CONTROL: the same path with nothing declared sends neither declared member
+/// and this process's id, so the two columns are behaviour-neutral by default.
+/// What it does send unasked is the translator's own: the hover formats.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_undeclared_handshake_keeps_the_previous_wire() {
+async fn an_undeclared_handshake_sends_only_the_translators_defaults() {
     let params = handshake_params(None, true, None).await;
 
     assert!(
@@ -207,5 +220,12 @@ async fn an_undeclared_handshake_keeps_the_previous_wire() {
         params.get("processId").and_then(Value::as_u64),
         Some(u64::from(std::process::id())),
         "the default stopped sending this process's id: {params}"
+    );
+    // Declared by the translator, not by a candidate: a server that is told
+    // the client reads markdown keeps a signature apart from its documentation.
+    assert_eq!(
+        params.pointer("/capabilities/textDocument/hover/contentFormat"),
+        Some(&json!(["markdown", "plaintext"])),
+        "the translated bounds stopped declaring the hover formats: {params}"
     );
 }

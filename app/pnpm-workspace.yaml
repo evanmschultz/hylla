@@ -14,6 +14,9 @@ overrides:
   # dependency) resolved 8.10.0. 8.11.2 is the newest 8.x past
   # minimumReleaseAge and inside jsdom's ^8.9.0.
   "undici@^8": 8.11.2
+  # WHY: GHSA-p98j-92pf-mc4p is fixed in 3.4.16; @cosmos.gl/graph resolved
+  # 3.4.14. 3.4.16 is past minimumReleaseAge and inside its ^3 range.
+  "dompurify@^3": 3.4.16
   react-grab: 0.1.48
   react-doctor: 0.8.1
   deslop-js: 0.8.1

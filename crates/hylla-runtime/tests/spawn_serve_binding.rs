@@ -183,7 +183,7 @@ async fn the_agent_server_gets_the_run_root_profile_and_effort() {
     let group = ProfileName::parse(PROMPT_GROUP).expect("well-formed group");
     settings.group_create(&group).await.expect("prompt group");
     settings
-        .prompt_upsert(&group, AGENT_TYPE, "summarize", "task")
+        .prompt_upsert(&[], &group, AGENT_TYPE, "summarize", "task")
         .await
         .expect("persist the prompt body");
     settings

@@ -18,6 +18,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
+import { dropPointToCss } from "@/lib/dropPoint";
 import { LOCAL_KEYS, readLocal, removeLocal } from "@/lib/storageNames";
 import { cn } from "@/lib/utils";
 import { usePreferencesStore } from "@/modules/settings/preferences";
@@ -1253,9 +1254,7 @@ export function ThemesSection() {
           let target: NativeDropTarget | null = null;
           let action: number | null = null;
           try {
-            const scaleFactor = await getCurrentWindow().scaleFactor();
-            if (disposed || eventSequence !== nativeDropEventSequence) return;
-            const position = payload.position.toLogical(scaleFactor);
+            const position = dropPointToCss(payload.position);
             target = nativeDropTargetAt(
               position.x,
               position.y,
@@ -1357,21 +1356,21 @@ export function ThemesSection() {
         <div
           role="status"
           data-tone="warning"
-          className="rounded-md border border-border/70 bg-muted/40 px-2.5 py-1.5 text-[11.5px] text-muted-foreground"
+          className="rounded-md border border-border/70 bg-muted/40 px-2.5 py-1.5 text-[0.71875rem] text-muted-foreground"
         >
           {nativeDropAvailabilityError}
         </div>
       ) : null}
 
       <div className="flex flex-col gap-2" aria-busy={themePendingCount > 0}>
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <Label>Theme</Label>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="h-7 gap-1.5 px-2 text-[11px]"
+              className="h-7 gap-1.5 px-2 text-[0.6875rem]"
               onClick={onCreateTheme}
               disabled={themeControlsDisabled}
             >
@@ -1382,7 +1381,7 @@ export function ThemesSection() {
               type="button"
               variant="outline"
               size="sm"
-              className="h-7 px-2 text-[11px]"
+              className="h-7 px-2 text-[0.6875rem]"
               onClick={onPickThemeFile}
               disabled={themeControlsDisabled}
             >
@@ -1406,7 +1405,7 @@ export function ThemesSection() {
           <div
             role="alert"
             data-tone="error"
-            className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[11.5px] text-destructive"
+            className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[0.71875rem] text-destructive"
           >
             {importError}
           </div>
@@ -1415,7 +1414,7 @@ export function ThemesSection() {
           <div
             role="status"
             data-tone="success"
-            className="rounded-md border border-border/70 bg-muted/40 px-2.5 py-1.5 text-[11.5px] text-muted-foreground"
+            className="rounded-md border border-border/70 bg-muted/40 px-2.5 py-1.5 text-[0.71875rem] text-muted-foreground"
           >
             {themeRepairMessage}
           </div>
@@ -1424,7 +1423,7 @@ export function ThemesSection() {
           <div
             role="alert"
             data-tone="warning"
-            className="flex items-center justify-between gap-3 rounded-md border border-border/70 bg-muted/40 px-2.5 py-1.5 text-[11.5px] text-muted-foreground"
+            className="flex items-center justify-between gap-3 rounded-md border border-border/70 bg-muted/40 px-2.5 py-1.5 text-[0.71875rem] text-muted-foreground"
           >
             <span>
               Custom theme records are quarantined and inactive:{" "}
@@ -1440,7 +1439,7 @@ export function ThemesSection() {
               type="button"
               variant="outline"
               size="sm"
-              className="h-7 shrink-0 px-2 text-[11px]"
+              className="h-7 shrink-0 px-2 text-[0.6875rem]"
               onClick={() => void onRepairCustomThemeIds()}
               disabled={themeControlsDisabled}
             >
@@ -1451,7 +1450,7 @@ export function ThemesSection() {
         <button
           ref={themeDropTargetRef}
           type="button"
-          className="flex min-h-10 w-full items-center justify-center rounded-lg border border-dashed border-border/70 px-3 py-2 text-[11px] text-muted-foreground transition-colors hover:border-border hover:bg-muted/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
+          className="flex min-h-10 w-full items-center justify-center rounded-lg border border-dashed border-border/70 px-3 py-2 text-[0.6875rem] text-muted-foreground transition-colors hover:border-border hover:bg-muted/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
           onClick={onPickThemeFile}
           disabled={themeControlsDisabled}
           onDragOver={(event) => {
@@ -1465,7 +1464,8 @@ export function ThemesSection() {
         >
           Drop a .hylla-theme here or choose a file
         </button>
-        <div className="grid grid-cols-2 gap-2">
+        {/* Two across while a name still reads in each, one once it would not. */}
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,max(11rem,calc((100%_-_0.5rem)/2))),1fr))] gap-2">
           {themes.map((t) => {
             const v =
               t.variants[resolvedMode] ?? t.variants.dark ?? t.variants.light;
@@ -1493,7 +1493,9 @@ export function ThemesSection() {
                     void onSelectTheme(t.id);
                   }}
                   disabled={themeControlsDisabled}
-                  className="flex min-w-0 flex-1 items-center gap-3 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
+                  // The name moves below the swatch once it would not fit
+                  // beside it whole.
+                  className="flex min-w-0 flex-1 flex-wrap items-center gap-3 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
                 >
                   <div
                     className="flex h-10 w-14 shrink-0 items-center justify-center gap-1 rounded-md border border-border/40"
@@ -1512,12 +1514,14 @@ export function ThemesSection() {
                       style={{ background: swatchMuted }}
                     />
                   </div>
-                  <div className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate text-[12.5px] font-medium">
+                  <div className="flex min-w-0 flex-[1_1_5rem] flex-col">
+                    {/* The name wraps rather than end early: it is what the
+                        card is picked by. */}
+                    <span className="text-[0.78125rem] font-medium break-words">
                       {t.name}
                     </span>
                     {t.description ? (
-                      <span className="truncate text-[11px] text-muted-foreground">
+                      <span className="truncate text-[0.6875rem] text-muted-foreground">
                         {t.description}
                       </span>
                     ) : null}
@@ -1556,10 +1560,11 @@ export function ThemesSection() {
       </div>
 
       <div className="flex flex-col gap-2">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex min-w-0 flex-col">
+        {/* The picker moves below its words once both do not fit one line. */}
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <div className="flex min-w-0 flex-[1_1_9rem] flex-col">
             <Label>Editor theme</Label>
-            <span className="text-[11px] text-muted-foreground">
+            <span className="text-[0.6875rem] text-muted-foreground">
               Syntax colors for the code editor. Auto follows the app theme.
             </span>
           </div>
@@ -1567,11 +1572,15 @@ export function ThemesSection() {
             value={editorThemePref}
             onValueChange={(v) => void setEditorTheme(v as EditorThemePref)}
           >
-            <SelectTrigger size="sm" className="h-8 w-44 text-[12px]">
+            <SelectTrigger
+              size="sm"
+              className="h-8 w-44 max-w-full text-[0.75rem]"
+              aria-label="Editor theme"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value={EDITOR_THEME_AUTO} className="text-[12px]">
+              <SelectItem value={EDITOR_THEME_AUTO} className="text-[0.75rem]">
                 Auto (match app theme)
               </SelectItem>
               <SelectSeparator />
@@ -1586,7 +1595,7 @@ export function ThemesSection() {
                     key={id}
                     value={id}
                     disabled={EDITOR_THEME_MODE[id] !== resolvedMode}
-                    className="text-[12px]"
+                    className="text-[0.75rem]"
                   >
                     {EDITOR_THEME_LABELS[id]}
                   </SelectItem>
@@ -1600,15 +1609,15 @@ export function ThemesSection() {
         className="flex flex-col gap-2"
         aria-busy={backgroundPendingCount > 0}
       >
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <Label>Background</Label>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {backgroundKind === "image" && backgroundImageId ? (
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="h-7 px-2 text-[11px] text-muted-foreground hover:text-destructive"
+                className="h-7 px-2 text-[0.6875rem] text-muted-foreground hover:text-destructive"
                 onClick={() => void onRemoveBackground()}
                 disabled={backgroundControlsDisabled}
               >
@@ -1619,7 +1628,7 @@ export function ThemesSection() {
               type="button"
               variant="outline"
               size="sm"
-              className="h-7 px-2 text-[11px]"
+              className="h-7 px-2 text-[0.6875rem]"
               onClick={onPickBgFile}
               disabled={backgroundControlsDisabled}
             >
@@ -1643,7 +1652,7 @@ export function ThemesSection() {
           <div
             role="alert"
             data-tone="error"
-            className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[11.5px] text-destructive"
+            className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[0.71875rem] text-destructive"
           >
             {bgError}
           </div>
@@ -1651,7 +1660,7 @@ export function ThemesSection() {
         <button
           ref={backgroundDropTargetRef}
           type="button"
-          className="flex min-h-10 w-full items-center justify-center rounded-lg border border-dashed border-border/70 px-3 py-2 text-[11px] text-muted-foreground transition-colors hover:border-border hover:bg-muted/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
+          className="flex min-h-10 w-full items-center justify-center rounded-lg border border-dashed border-border/70 px-3 py-2 text-[0.6875rem] text-muted-foreground transition-colors hover:border-border hover:bg-muted/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
           onClick={onPickBgFile}
           disabled={backgroundControlsDisabled}
           onDragOver={(event) => {
@@ -1665,7 +1674,7 @@ export function ThemesSection() {
         >
           <span className="flex flex-col items-center">
             <span>Drop an image here or choose a file</span>
-            <span className="text-[10px] opacity-80">
+            <span className="text-[0.625rem]">
               Stored locally; inactive until selected.
             </span>
           </span>
@@ -1673,10 +1682,10 @@ export function ThemesSection() {
         {backgroundKind === "image" && backgroundImageId ? (
           <div className="flex flex-col gap-3 rounded-lg border border-border/60 p-3">
             <div className="flex items-center justify-between gap-3">
-              <span className="text-[11.5px] text-muted-foreground">
+              <span className="text-[0.71875rem] text-muted-foreground">
                 Opacity
               </span>
-              <span className="tabular-nums text-[11px] text-muted-foreground">
+              <span className="tabular-nums text-[0.6875rem] text-muted-foreground">
                 {backgroundOpacityValueText(backgroundOpacity)}
               </span>
             </div>
@@ -1693,8 +1702,10 @@ export function ThemesSection() {
               disabled={backgroundControlsDisabled}
             />
             <div className="flex items-center justify-between gap-3 pt-1">
-              <span className="text-[11.5px] text-muted-foreground">Blur</span>
-              <span className="tabular-nums text-[11px] text-muted-foreground">
+              <span className="text-[0.71875rem] text-muted-foreground">
+                Blur
+              </span>
+              <span className="tabular-nums text-[0.6875rem] text-muted-foreground">
                 {backgroundBlur}px
               </span>
             </div>
@@ -1749,7 +1760,7 @@ export function ThemesSection() {
 
 function Label({ children }: { children: React.ReactNode }) {
   return (
-    <span className="text-[11px] font-medium tracking-tight text-muted-foreground">
+    <span className="text-[0.6875rem] font-medium tracking-tight text-muted-foreground">
       {children}
     </span>
   );

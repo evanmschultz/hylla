@@ -223,7 +223,7 @@ async fn declare_prompts(settings: &SettingsDb) {
         .expect("register the prompt group");
     for (node_type, body) in [(NODE_TYPE_ONE, BODY_ONE), (NODE_TYPE_TWO, BODY_TWO)] {
         settings
-            .prompt_upsert(&group, node_type, PROMPT_ACTION, body)
+            .prompt_upsert(&[], &group, node_type, PROMPT_ACTION, body)
             .await
             .expect("persist a step body");
     }
@@ -781,7 +781,7 @@ async fn a_step_whose_prompt_key_is_undeclared_refuses_naming_step_and_key() {
     let settings = sandbox.settings().await;
     let group = ProfileName::parse(PROMPT_GROUP).expect("well-formed group name");
     settings
-        .prompt_upsert(&group, UNDECLARED_NODE_TYPE, PROMPT_ACTION, BODY_ONE)
+        .prompt_upsert(&[], &group, UNDECLARED_NODE_TYPE, PROMPT_ACTION, BODY_ONE)
         .await
         .expect("declare the missing body");
     drop(settings);
@@ -816,6 +816,7 @@ async fn a_run_completes_with_no_lagom_anywhere_on_path() {
         .expect("register the prompt group");
     settings
         .prompt_upsert(
+            &[],
             &group,
             NODE_TYPE_ONE,
             PROMPT_ACTION,
@@ -896,6 +897,7 @@ async fn the_host_placeholder_serves_through_the_running_binary_with_nothing_on_
         .expect("register the prompt group");
     settings
         .prompt_upsert(
+            &[],
             &group,
             NODE_TYPE_ONE,
             PROMPT_ACTION,

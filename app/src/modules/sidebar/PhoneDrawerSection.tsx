@@ -1,21 +1,168 @@
-import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
-import { DesktopSessions } from "./DesktopSessions";
+import { cn } from "@/lib/utils";
+import { givenTitle, sessionName } from "@/modules/tabs/lib/sessionName";
+import { mirrorsShell } from "@/modules/tabs/lib/shellTabs";
+import { labelFor } from "@/modules/tabs/lib/tabLabel";
+import type { Tab, TerminalTab } from "@/modules/tabs/lib/useTabs";
+import { runsOn } from "@/modules/terminal/lib/desktopName";
+import type { DesktopSessionInfo } from "./lib/desktopSession";
+import { SessionWord } from "./SessionWord";
 
-type Props = {
-  /** Null where no desktop is paired: there are no desktop sessions to list. */
-  desktop: { device: string; onAttach: (target: RemoteTarget) => void } | null;
+/**
+ * One running terminal, as the phone lists it. Every terminal runs on the
+ * paired computer; the phone only shows it, so there is one row per terminal
+ * whether or not a tab here is showing it yet.
+ */
+export type TerminalRow = {
+  key: string;
+  name: string;
+  /** The computer's number for it, or null before its shell has started. */
+  sessionId: number | null;
+  /** The tab showing it on this phone, or null where none does yet. */
+  tabId: number | null;
+  /** What to open where no tab shows it: the computer's own listing of it. */
+  session: DesktopSessionInfo | null;
+  /**
+   * The folder its shell is in, where this phone knows it. The tab's own title
+   * is that folder, so the row carries it too and the two are matched by eye.
+   */
+  folder: string | null;
 };
 
 /**
- * The drawer's reach beyond panels: the paired desktop's terminals.
- * Graph and Board are registry panels now, so the phone and the desktop read
- * ONE list and cannot drift apart again.
+ * Every terminal once, in the computer's own order. A tab and the listed
+ * terminal it shows are one row. A listed terminal no tab shows is a row that
+ * opens it. A tab whose number the computer now lists for another shell stays
+ * its own row, beside that shell's: they are two terminals.
  */
-export function PhoneDrawerSection({ desktop }: Props) {
-  if (!desktop) return null;
+export function terminalRows(
+  terminals: readonly Tab[],
+  sessions: readonly DesktopSessionInfo[],
+  ptyOf: (leafId: number) => number | null,
+): TerminalRow[] {
+  const rows: TerminalRow[] = [];
+  const shown = new Set<DesktopSessionInfo>();
+  for (const t of terminals) {
+    if (t.kind !== "terminal") continue;
+    if (t.remote !== undefined) {
+      const listed = sessions.find(
+        (s) =>
+          !shown.has(s) &&
+          mirrorsShell(t, { sessionId: s.id, shellPid: s.shell_pid }),
+      );
+      if (listed) shown.add(listed);
+      rows.push({
+        key: `tab-${t.id}`,
+        name:
+          givenTitle(t.customTitle, t.remote.sessionId) ??
+          sessionName(t.remote.sessionId),
+        sessionId: t.remote.sessionId,
+        tabId: t.id,
+        session: null,
+        folder: null,
+      });
+      continue;
+    }
+    const pty = ptyOf(t.activeLeafId);
+    rows.push({
+      key: `tab-${t.id}`,
+      name: ownName(t, pty),
+      sessionId: pty,
+      tabId: t.id,
+      session: null,
+      folder: t.customTitle || !t.cwd ? null : labelFor(t),
+    });
+  }
+  for (const s of sessions) {
+    if (shown.has(s)) continue;
+    rows.push({
+      key: `session-${s.id}-${s.shell_pid}`,
+      name: sessionName(s.id),
+      sessionId: s.id,
+      tabId: null,
+      session: s,
+      folder: null,
+    });
+  }
+  // Stable, so two rows carrying one number keep the order they were found in.
+  return rows.sort(
+    (a, b) =>
+      (a.sessionId ?? Number.POSITIVE_INFINITY) -
+      (b.sessionId ?? Number.POSITIVE_INFINITY),
+  );
+}
+
+/** A terminal this phone started: the reader's name for it, else its number. */
+function ownName(tab: TerminalTab, pty: number | null): string {
+  if (tab.customTitle) return tab.customTitle;
+  return pty === null ? "New terminal" : sessionName(pty);
+}
+
+type Props = {
+  rows: readonly TerminalRow[];
+  activeId: number;
+  /** The computer's own name, or null where it has not said. */
+  computer: string | null;
+  onPick: (tabId: number) => void;
+  onOpen: (session: DesktopSessionInfo) => void;
+};
+
+/**
+ * The rows of the phone's terminal list. Each says which terminal it is, the
+ * computer it runs on, whether it is the one on screen, and who is in it.
+ */
+export function PhoneDrawerSection({
+  rows,
+  activeId,
+  computer,
+  onPick,
+  onOpen,
+}: Props) {
   return (
-    <div className="flex shrink-0 flex-col gap-2 border-t border-border/60 p-2">
-      <DesktopSessions device={desktop.device} onAttach={desktop.onAttach} />
-    </div>
+    <ul data-testid="terminal-rows">
+      {rows.map((row) => {
+        const onScreen = row.tabId !== null && row.tabId === activeId;
+        return (
+          <li key={row.key}>
+            <button
+              type="button"
+              onClick={() => {
+                if (row.tabId !== null) onPick(row.tabId);
+                else if (row.session !== null) onOpen(row.session);
+              }}
+              aria-current={onScreen ? "page" : undefined}
+              className={cn(
+                // 44 pt at the least: the smallest target a finger hits
+                // reliably. It grows with its lines at a big text size.
+                "flex min-h-11 w-full flex-col items-start gap-0.5 px-4 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset",
+                onScreen ? "bg-foreground/[0.07]" : "",
+              )}
+            >
+              <span
+                className={cn(
+                  "min-w-0 break-words text-base",
+                  onScreen
+                    ? "font-medium text-foreground"
+                    : "text-foreground/90",
+                )}
+              >
+                {row.name}
+              </span>
+              <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-sm text-muted-foreground">
+                <span className="min-w-0 break-words">{runsOn(computer)}</span>
+                {row.folder !== null ? (
+                  <span className="min-w-0 break-words">in {row.folder}</span>
+                ) : null}
+                {onScreen ? (
+                  <span data-testid="on-screen" className="text-foreground">
+                    On screen
+                  </span>
+                ) : null}
+                <SessionWord pty={row.sessionId} computer={computer} />
+              </span>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
   );
 }

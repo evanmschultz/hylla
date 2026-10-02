@@ -8,6 +8,7 @@ import {
   clearLinkNotices,
   linkNotices,
   onLinkNotices,
+  onRedialRequest,
 } from "@/lib/remote/linkStatus";
 import type { PhoneLinkError } from "@/lib/remote/nativeLink";
 import type { RpcClient } from "@/lib/remote/rpcClient";
@@ -372,6 +373,19 @@ export function PhoneDesktop({
     };
   }, [desktop.host, desktop.fingerprint, generation, paused, noteFault]);
 
+  // A terminal that says it is not live offers Reconnect: a person's word, as
+  // the band's own button is. Never while locked: a dial does not get a phone
+  // out of its lock, and asking would put "Locked" over what the screen says.
+  // A link the user holds needs no check here: the dial above holds it.
+  React.useEffect(
+    () =>
+      onRedialRequest(() => {
+        if (lockedRef.current) return;
+        dialNow();
+      }),
+    [dialNow],
+  );
+
   // The unlock itself is the user's act: a link the lock held back, or one the
   // native lock closed, dials on it.
   const wasLocked = React.useRef(locked);
@@ -526,6 +540,8 @@ export function PhoneDesktop({
       <div
         role="status"
         aria-label="Encrypted link"
+        data-link-row
+        data-link-tone={tone}
         className="flex shrink-0 items-center justify-center px-3"
       >
         <LinkDot
@@ -546,9 +562,11 @@ export function PhoneDesktop({
         <div
           role="alert"
           data-tone="error"
-          className="flex shrink-0 items-center gap-2 bg-destructive/15 px-3 py-1 text-xs"
+          className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 bg-destructive/15 px-3 py-1.5 text-xs"
         >
-          <span className="flex min-w-0 flex-1 flex-col">
+          {/* Its own full line: beside two buttons a phone squeezes it to a
+              word per line. */}
+          <span className="flex min-w-0 basis-full flex-col">
             <span>{faultTitle(fault) ?? STOPPED_TITLE[state.stopped]}</span>
             {blockedLine ? <span>{blockedLine}</span> : null}
           </span>
@@ -595,12 +613,7 @@ export function PhoneDesktop({
               <p key={line}>{line}</p>
             ))}
           </div>
-          {/* 44 pt: the smallest target a finger hits reliably. */}
-          <Button
-            variant="outline"
-            className="h-11 min-w-11"
-            onClick={clearLinkNotices}
-          >
+          <Button variant="outline" size="touch" onClick={clearLinkNotices}>
             Dismiss
           </Button>
         </div>

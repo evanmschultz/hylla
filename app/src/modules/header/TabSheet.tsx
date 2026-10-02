@@ -43,15 +43,11 @@ export function TabSheet({
           side="bottom"
           showCloseButton={false}
           aria-describedby={undefined}
-          className="max-h-[70%] gap-0 rounded-t-xl pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]"
+          className="max-h-[70%] gap-0"
         >
           <div className="flex h-12 shrink-0 items-center justify-between border-b border-border/60 pr-1 pl-4">
             <SheetTitle className="text-sm">Tabs</SheetTitle>
-            <Button
-              variant="ghost"
-              className="h-11 gap-1.5 px-3"
-              onClick={pick(onNew)}
-            >
+            <Button variant="ghost" size="touch" onClick={pick(onNew)}>
               <HugeiconsIcon icon={Add01Icon} size={16} strokeWidth={1.75} />
               New
             </Button>
@@ -75,8 +71,8 @@ export function TabSheet({
                 </button>
                 <Button
                   variant="ghost"
-                  size="icon"
-                  className="size-11 shrink-0 text-muted-foreground"
+                  size="icon-touch"
+                  className="text-muted-foreground"
                   onClick={() => onClose(t.id)}
                   aria-label={`Close ${labelFor(t)}`}
                 >

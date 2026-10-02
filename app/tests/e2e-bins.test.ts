@@ -1,0 +1,140 @@
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  artifactExecutable,
+  type CargoBinary,
+  DEVSERVER,
+  KANBAN_DEMO,
+  pinCopy,
+  pinnedBinary,
+} from "./e2e-bins";
+
+const dirs: string[] = [];
+function scratch(): string {
+  const dir = mkdtempSync(join(tmpdir(), "hylla-e2e-bins-"));
+  dirs.push(dir);
+  return dir;
+}
+afterEach(() => {
+  for (const dir of dirs.splice(0))
+    rmSync(dir, { recursive: true, force: true });
+});
+
+/** One `compiler-artifact` line shaped as cargo prints it. */
+function artifact(
+  name: string,
+  kind: string,
+  executable: string | null,
+): string {
+  return JSON.stringify({
+    reason: "compiler-artifact",
+    target: { name, kind: [kind] },
+    filenames: executable ? [executable] : [],
+    executable,
+    fresh: true,
+  });
+}
+
+describe("artifactExecutable", () => {
+  it("takes the executable of the named target and kind only", () => {
+    const stdout = [
+      artifact("hylla_fe_api", "lib", null),
+      // A bin of the same name in another kind is not the example.
+      artifact("kanban_demo", "bin", "/t/debug/kanban_demo"),
+      artifact("kanban_demo", "example", "/t/debug/examples/kanban_demo"),
+      JSON.stringify({ reason: "build-finished", success: true }),
+      "",
+    ].join("\n");
+    expect(artifactExecutable(stdout, KANBAN_DEMO)).toBe(
+      "/t/debug/examples/kanban_demo",
+    );
+  });
+
+  it("ignores lines that are not cargo's messages", () => {
+    const stdout = `a build script said hi\n${artifact("devserver", "bin", "/t/debug/devserver")}\n`;
+    expect(artifactExecutable(stdout, DEVSERVER)).toBe("/t/debug/devserver");
+  });
+
+  it("refuses when cargo reported none", () => {
+    expect(() =>
+      artifactExecutable(artifact("other", "bin", "/t/o"), DEVSERVER),
+    ).toThrow(/0 executable\(s\) for bin devserver/);
+  });
+
+  it("refuses to guess between two", () => {
+    const stdout = [
+      artifact("devserver", "bin", "/a/devserver"),
+      artifact("devserver", "bin", "/b/devserver"),
+    ].join("\n");
+    expect(() => artifactExecutable(stdout, DEVSERVER)).toThrow(
+      /2 executable\(s\).*\/a\/devserver, \/b\/devserver/,
+    );
+  });
+});
+
+describe("pinCopy", () => {
+  it("copies an executable that outlives its source", () => {
+    const dir = scratch();
+    const source = join(dir, "built");
+    writeFileSync(source, "#!/bin/sh\necho pinned\n");
+    chmodSync(source, 0o644);
+    const pinned = pinCopy(source, join(dir, "bin"), "devserver");
+    // The race this exists for: cargo removes its own copy mid-run.
+    unlinkSync(source);
+    expect(readFileSync(pinned, "utf8")).toBe("#!/bin/sh\necho pinned\n");
+    expect(statSync(pinned).mode & 0o777).toBe(0o755);
+  });
+});
+
+describe("pinnedBinary", () => {
+  const binary: CargoBinary = { ...DEVSERVER, envVar: "HYLLA_TEST_PINNED" };
+
+  it("returns an executable file's path", () => {
+    const file = join(scratch(), "devserver");
+    writeFileSync(file, "");
+    chmodSync(file, 0o755);
+    expect(pinnedBinary(binary, { HYLLA_TEST_PINNED: file })).toBe(file);
+  });
+
+  it("names the variable when it is unset or empty", () => {
+    expect(() => pinnedBinary(binary, {})).toThrow(
+      /HYLLA_TEST_PINNED is unset/,
+    );
+    expect(() => pinnedBinary(binary, { HYLLA_TEST_PINNED: "" })).toThrow(
+      /HYLLA_TEST_PINNED is unset/,
+    );
+  });
+
+  it("names the variable when the path does not exist", () => {
+    const missing = join(scratch(), "gone");
+    expect(() => pinnedBinary(binary, { HYLLA_TEST_PINNED: missing })).toThrow(
+      /HYLLA_TEST_PINNED=.*gone does not exist/,
+    );
+  });
+
+  it("refuses a directory and a file that is not executable", () => {
+    const dir = scratch();
+    const sub = join(dir, "sub");
+    mkdirSync(sub);
+    expect(() => pinnedBinary(binary, { HYLLA_TEST_PINNED: sub })).toThrow(
+      /is not a regular file/,
+    );
+    const file = join(dir, "plain");
+    writeFileSync(file, "");
+    chmodSync(file, 0o644);
+    expect(() => pinnedBinary(binary, { HYLLA_TEST_PINNED: file })).toThrow(
+      /HYLLA_TEST_PINNED=.*plain is not executable/,
+    );
+  });
+});

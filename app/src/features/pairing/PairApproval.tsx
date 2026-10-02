@@ -119,12 +119,12 @@ function Asking({
 }): JSX.Element {
   return (
     <>
-      <AlertDialogTitle className="text-[15px] font-semibold">
+      <AlertDialogTitle className="text-[0.9375rem] font-semibold">
         {asking.length > 1
           ? `${asking.length} phones are waiting. Allow only yours.`
           : `Allow “${asking[0]?.label || "A phone"}” to use this computer?`}
       </AlertDialogTitle>
-      <AlertDialogDescription className="text-[12px]">
+      <AlertDialogDescription className="text-[0.75rem]">
         {asking.length > 1
           ? "Allow only the one whose code your phone shows."
           : "Allow only if your phone shows:"}
@@ -132,7 +132,7 @@ function Asking({
       {asking.map((request, i) => (
         <div key={request.id} className="flex flex-col gap-3">
           {asking.length > 1 ? (
-            <p className="text-[13px] font-medium">
+            <p className="text-[0.8125rem] font-medium">
               {request.label || "A phone"}
             </p>
           ) : null}
@@ -156,7 +156,7 @@ function Asking({
               Deny
             </Button>
           </div>
-          <details className="text-[11px] text-muted-foreground">
+          <details className="text-[0.6875rem] text-muted-foreground">
             <summary className="cursor-pointer">Phone fingerprint</summary>
             <code className="select-text break-all font-mono">
               {request.fingerprint}
@@ -346,7 +346,7 @@ export function PairApproval({
           ) : (
             <AlertDialogTitle
               role="status"
-              className="text-[15px] font-semibold"
+              className="text-[0.9375rem] font-semibold"
             >
               Allowed “{view.after.label || "A phone"}”.
             </AlertDialogTitle>
@@ -363,7 +363,7 @@ export function PairApproval({
           <p
             role="alert"
             data-tone="error"
-            className="whitespace-pre-line text-[12px] text-destructive"
+            className="whitespace-pre-line text-[0.75rem] text-destructive"
           >
             {problem}
           </p>

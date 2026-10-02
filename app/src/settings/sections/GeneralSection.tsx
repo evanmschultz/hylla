@@ -5,7 +5,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import {
   Tooltip,
@@ -15,30 +14,34 @@ import {
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { UnlockWithSetting } from "@/mobile/UnlockWithSetting";
+import { FONT_SIZES } from "@/modules/settings/fontSettings";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import type { ThemePref } from "@/modules/settings/store";
 import {
   setAgentNotifications,
   setAutostart,
+  setCodeFontFamily,
   setDefaultWorkspaceEnv,
   setExplorerGitDecorations,
+  setFontSize,
   setPhoneTerminalFontSize,
   setRestoreWindowState,
   setShowHidden,
   setTerminalCursorBlink,
   setTerminalFontFamily,
+  setTerminalFontOverride,
   setTerminalFontSize,
   setTerminalFontWeight,
   setTerminalLetterSpacing,
   setTerminalScrollback,
   setTerminalShell,
   setTerminalWebglEnabled,
-  setZoomLevel,
+  setUiFontFamily,
   TERMINAL_FONT_SIZES,
   TERMINAL_FONT_WEIGHTS,
   TERMINAL_SCROLLBACK_PRESETS,
-  terminalBaseFontSize,
+  terminalOwnFontSize,
 } from "@/modules/settings/store";
 import { useTheme } from "@/modules/theme";
 import {
@@ -52,9 +55,11 @@ import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { useEffect, useState } from "react";
 import { SectionHeader } from "../components/SectionHeader";
 import { SettingRow } from "../components/SettingRow";
+import { AttachmentLimitSetting } from "./AttachmentLimitSetting";
 import { NoticesSettings } from "./NoticesSettings";
 import { ReplayRingSetting } from "./ReplayRingSetting";
 import { UpdatesSettings } from "./UpdatesSettings";
+import { ZoomSetting } from "./ZoomSetting";
 
 const APPEARANCE: {
   id: ThemePref;
@@ -70,9 +75,6 @@ const LETTER_SPACINGS = [-4, -3, -2, -1, 0, 1, 2, 3, 4] as const;
 
 type ShellInfo = { name: string; path: string; integrated: boolean };
 const SHELL_AUTO = "auto";
-const ZOOM_MIN = 0.5;
-const ZOOM_MAX = 2.0;
-const ZOOM_STEP = 0.05;
 
 export function GeneralSection() {
   const { mode, setMode } = useTheme();
@@ -98,9 +100,11 @@ export function GeneralSection() {
   const terminalLetterSpacing = usePreferencesStore(
     (s) => s.terminalLetterSpacing,
   );
-  const terminalFontSize = usePreferencesStore(terminalBaseFontSize);
+  const terminalOwnSize = usePreferencesStore(terminalOwnFontSize);
+  const terminalFontOverride = usePreferencesStore(
+    (s) => s.terminalFontOverride,
+  );
   const terminalScrollback = usePreferencesStore((s) => s.terminalScrollback);
-  const zoomLevel = usePreferencesStore((s) => s.zoomLevel);
   const agentNotifications = usePreferencesStore((s) => s.agentNotifications);
 
   useEffect(() => {
@@ -142,7 +146,7 @@ export function GeneralSection() {
     <div className="flex flex-col gap-6">
       <SectionHeader
         title="General"
-        description="Mode, terminal, and startup."
+        description="Mode, fonts, terminal, and startup."
       />
 
       <div className="flex flex-col gap-2">
@@ -161,38 +165,19 @@ export function GeneralSection() {
               )}
             >
               <HugeiconsIcon icon={o.icon} size={18} strokeWidth={1.5} />
-              <span className="text-[11.5px]">{o.label}</span>
+              <span className="text-[0.71875rem]">{o.label}</span>
             </button>
           ))}
         </div>
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-[0.6875rem] text-muted-foreground">
           For theme, background and customization, see the{" "}
           <strong className="font-medium text-foreground">Themes</strong> tab.
         </p>
       </div>
 
-      <div className="flex flex-col gap-2">
-        <Label>Zoom</Label>
-        <div className="flex flex-col gap-3 rounded-lg border border-border/60 p-3">
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-[11.5px] text-muted-foreground">
-              UI zoom level
-            </span>
-            <span className="tabular-nums text-[11px] text-muted-foreground">
-              {Math.round(zoomLevel * 100)}%
-            </span>
-          </div>
-          <Slider
-            value={[zoomLevel]}
-            thumbAriaLabels={["UI zoom level"]}
-            thumbAriaValueTexts={[`${Math.round(zoomLevel * 100)}%`]}
-            min={ZOOM_MIN}
-            max={ZOOM_MAX}
-            step={ZOOM_STEP}
-            onValueChange={(v) => void setZoomLevel(v[0] ?? 1)}
-          />
-        </div>
-      </div>
+      <ZoomSetting phone={phone} />
+
+      <FontSettings />
 
       {phone && (
         <div className="flex flex-col gap-2">
@@ -208,6 +193,7 @@ export function GeneralSection() {
           description="Include dot-prefixed files and folders (.env, .gitignore, .config) in the file explorer and search."
         >
           <Switch
+            aria-label="Show hidden files"
             checked={showHidden}
             onCheckedChange={(v) => void setShowHidden(v)}
           />
@@ -217,6 +203,7 @@ export function GeneralSection() {
           description="Tint changed files and dim gitignored entries in the file explorer."
         >
           <Switch
+            aria-label="Git decorations"
             checked={explorerGitDecorations}
             onCheckedChange={(v) => void setExplorerGitDecorations(v)}
           />
@@ -234,13 +221,16 @@ export function GeneralSection() {
                   <TooltipTrigger asChild>
                     <button
                       type="button"
-                      className="cursor-help text-[11px] text-muted-foreground/70 leading-none"
+                      className="cursor-help text-[0.6875rem] text-muted-foreground/70 leading-none"
                       aria-label="More info about WebGL renderer"
                     >
                       ⓘ
                     </button>
                   </TooltipTrigger>
-                  <TooltipContent side="top" className="max-w-65 text-[11px]">
+                  <TooltipContent
+                    side="top"
+                    className="max-w-65 text-[0.6875rem]"
+                  >
                     xterm's WebGL renderer caches glyphs in a GPU texture atlas.
                     On some macOS setups (especially with Nerd Fonts), the atlas
                     corrupts and terminal text becomes unreadable. Turn this off
@@ -254,6 +244,7 @@ export function GeneralSection() {
           description="Hardware-accelerated rendering. Turn off if text shows corruption or blank tiles."
         >
           <Switch
+            aria-label="Use WebGL renderer"
             checked={terminalWebglEnabled}
             onCheckedChange={(v) => void setTerminalWebglEnabled(v)}
           />
@@ -263,40 +254,10 @@ export function GeneralSection() {
           description="Blink the terminal cursor. Off by default for lower idle CPU, matching VS Code and the macOS terminal."
         >
           <Switch
+            aria-label="Cursor blinking"
             checked={terminalCursorBlink}
             onCheckedChange={(v) => void setTerminalCursorBlink(v)}
           />
-        </SettingRow>
-        <FontFamilyInput
-          value={terminalFontFamily}
-          onCommit={(v) => void setTerminalFontFamily(v)}
-        />
-        <SettingRow
-          title="Font weight"
-          description="Thickness of terminal characters"
-        >
-          <Select
-            value={terminalFontWeight}
-            onValueChange={(v) => void setTerminalFontWeight(v)}
-          >
-            <SelectTrigger
-              value={terminalFontWeight}
-              className="h-8 w-28 text-[12px]"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {TERMINAL_FONT_WEIGHTS.map((w) => (
-                <SelectItem
-                  key={w.value}
-                  value={w.value}
-                  className="text-[12px]"
-                >
-                  {w.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
         </SettingRow>
         <SettingRow
           title="Integrated terminal shell"
@@ -316,16 +277,21 @@ export function GeneralSection() {
           >
             <SelectTrigger
               value={terminalShell || SHELL_AUTO}
-              className="h-8 w-40 text-[12px]"
+              className="h-8 w-40 text-[0.75rem]"
+              aria-label="Integrated terminal shell"
             >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value={SHELL_AUTO} className="text-[12px]">
+              <SelectItem value={SHELL_AUTO} className="text-[0.75rem]">
                 Auto
               </SelectItem>
               {shells.map((s) => (
-                <SelectItem key={s.path} value={s.path} className="text-[12px]">
+                <SelectItem
+                  key={s.path}
+                  value={s.path}
+                  className="text-[0.75rem]"
+                >
                   {s.name}
                 </SelectItem>
               ))}
@@ -343,19 +309,20 @@ export function GeneralSection() {
             >
               <SelectTrigger
                 value={defaultWorkspaceEnv}
-                className="h-8 w-40 text-[12px]"
+                className="h-8 w-40 text-[0.75rem]"
+                aria-label="Workspace environment"
               >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="local" className="text-[12px]">
+                <SelectItem value="local" className="text-[0.75rem]">
                   Windows
                 </SelectItem>
                 {wslDistros.map((d) => (
                   <SelectItem
                     key={d.name}
                     value={`wsl:${d.name}`}
-                    className="text-[12px]"
+                    className="text-[0.75rem]"
                   >
                     WSL: {d.name}
                   </SelectItem>
@@ -366,7 +333,7 @@ export function GeneralSection() {
                   ) && (
                     <SelectItem
                       value={defaultWorkspaceEnv}
-                      className="text-[12px]"
+                      className="text-[0.75rem]"
                     >
                       {defaultWorkspaceEnv.slice("wsl:".length)} (unavailable)
                     </SelectItem>
@@ -376,57 +343,108 @@ export function GeneralSection() {
           </SettingRow>
         )}
         <SettingRow
-          title="Letter spacing"
-          description="Extra horizontal space between characters (px). Use negative values to tighten Nerd Fonts."
-        >
-          <Select
-            value={String(terminalLetterSpacing)}
-            onValueChange={(v) => void setTerminalLetterSpacing(Number(v))}
-          >
-            <SelectTrigger size="sm" className="h-8 w-28 text-[12px]">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {LETTER_SPACINGS.map((v) => (
-                <SelectItem key={v} value={String(v)} className="text-[12px]">
-                  {v > 0 ? `+${v}` : v} px
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </SettingRow>
-        <SettingRow
-          title="Font size"
+          title="Own font for the terminal"
           description={
-            phone
-              ? "Terminal text size on this phone. Your desktop keeps its own."
-              : "Terminal text size."
+            terminalFontOverride
+              ? "On: the terminal uses the four settings below."
+              : "Off: the terminal uses Font size and Code font from Fonts above."
           }
         >
-          <Select
-            value={String(terminalFontSize)}
-            onValueChange={(v) =>
-              void (phone
-                ? setPhoneTerminalFontSize(Number(v))
-                : setTerminalFontSize(Number(v)))
-            }
-          >
-            <SelectTrigger size="sm" className="h-8 w-28 text-[12px]">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {TERMINAL_FONT_SIZES.map((size) => (
-                <SelectItem
-                  key={size}
-                  value={String(size)}
-                  className="text-[12px]"
-                >
-                  {size} px
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <Switch
+            aria-label="Own font for the terminal"
+            data-testid="terminal-font-override"
+            checked={terminalFontOverride}
+            onCheckedChange={(v) => void setTerminalFontOverride(v)}
+          />
         </SettingRow>
+        {terminalFontOverride && (
+          <>
+            <SettingRow
+              title="Terminal font size"
+              description={
+                phone
+                  ? "Terminal text on this phone only."
+                  : "Terminal text only."
+              }
+            >
+              <SizeSelect
+                label="Terminal font size"
+                testId="terminal-font-size"
+                value={terminalOwnSize}
+                sizes={TERMINAL_FONT_SIZES}
+                onChange={(v) =>
+                  void (phone
+                    ? setPhoneTerminalFontSize(v)
+                    : setTerminalFontSize(v))
+                }
+              />
+            </SettingRow>
+            <FontFamilyInput
+              title="Terminal font"
+              description='A font name, such as "CaskaydiaCove Nerd Font Mono". Blank uses the Code font.'
+              placeholder="Code font"
+              testId="terminal-font-family"
+              value={terminalFontFamily}
+              onCommit={(v) => void setTerminalFontFamily(v)}
+            />
+            <SettingRow
+              title="Terminal font weight"
+              description="How thick terminal letters are."
+            >
+              <Select
+                value={terminalFontWeight}
+                onValueChange={(v) => void setTerminalFontWeight(v)}
+              >
+                <SelectTrigger
+                  aria-label="Terminal font weight"
+                  value={terminalFontWeight}
+                  className="h-8 w-28 text-[0.75rem]"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {TERMINAL_FONT_WEIGHTS.map((w) => (
+                    <SelectItem
+                      key={w.value}
+                      value={w.value}
+                      className="text-[0.75rem]"
+                    >
+                      {w.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </SettingRow>
+            <SettingRow
+              title="Terminal letter spacing"
+              description="Extra space between terminal letters, in px. Below 0 tightens Nerd Fonts."
+            >
+              <Select
+                value={String(terminalLetterSpacing)}
+                onValueChange={(v) => void setTerminalLetterSpacing(Number(v))}
+              >
+                <SelectTrigger
+                  aria-label="Terminal letter spacing"
+                  size="sm"
+                  className="h-8 w-28 text-[0.75rem]"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {LETTER_SPACINGS.map((v) => (
+                    <SelectItem
+                      key={v}
+                      value={String(v)}
+                      className="text-[0.75rem]"
+                    >
+                      {v > 0 ? `+${v}` : v} px
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </SettingRow>
+          </>
+        )}
         <SettingRow
           title="Scrollback"
           description="Lines of history kept per terminal. Higher uses more RAM (~3 KB / line)."
@@ -435,7 +453,11 @@ export function GeneralSection() {
             value={String(terminalScrollback)}
             onValueChange={(v) => void setTerminalScrollback(Number(v))}
           >
-            <SelectTrigger size="sm" className="h-8 w-36 text-[12px]">
+            <SelectTrigger
+              size="sm"
+              className="h-8 w-36 text-[0.75rem]"
+              aria-label="Scrollback"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -443,7 +465,7 @@ export function GeneralSection() {
                 <SelectItem
                   key={lines}
                   value={String(lines)}
-                  className="text-[12px]"
+                  className="text-[0.75rem]"
                 >
                   {lines.toLocaleString()} lines
                 </SelectItem>
@@ -454,6 +476,14 @@ export function GeneralSection() {
         {/* Only the desktop reloads a page over running shells. */}
         {!phone && <ReplayRingSetting />}
       </div>
+
+      {/* The desktop holds the files and checks their size. */}
+      {!phone && (
+        <div className="flex flex-col gap-2">
+          <Label>Board</Label>
+          <AttachmentLimitSetting />
+        </div>
+      )}
 
       {/* The desktop sends every notice, so it holds both devices' choices. */}
       {!phone && (
@@ -486,6 +516,7 @@ export function GeneralSection() {
               description="Open Hylla automatically when you sign in."
             >
               <Switch
+                aria-label="Launch at login"
                 checked={autostart}
                 onCheckedChange={(v) => void onToggleAutostart(v)}
               />
@@ -495,6 +526,7 @@ export function GeneralSection() {
               description="Reopen the main window where you left it. Applies on next launch."
             >
               <Switch
+                aria-label="Restore window position and size"
                 checked={restoreWindowState}
                 onCheckedChange={(v) => void setRestoreWindowState(v)}
               />
@@ -511,16 +543,109 @@ export function GeneralSection() {
 
 function Label({ children }: { children: React.ReactNode }) {
   return (
-    <span className="text-[11px] font-medium tracking-tight text-muted-foreground">
+    <span className="text-[0.6875rem] font-medium tracking-tight text-muted-foreground">
       {children}
     </span>
   );
 }
 
+/**
+ * The General fonts: one size and two faces that every area draws with,
+ * unless that area's own override switch is on.
+ */
+function FontSettings() {
+  const fontSize = usePreferencesStore((s) => s.fontSize);
+  const uiFontFamily = usePreferencesStore((s) => s.uiFontFamily);
+  const codeFontFamily = usePreferencesStore((s) => s.codeFontFamily);
+  return (
+    <div className="flex flex-col gap-2">
+      <Label>Fonts</Label>
+      <SettingRow
+        title="Font size"
+        description="Text in the whole app: terminal, editor, board, graph, settings. The terminal uses this exact size; other text keeps its proportion."
+      >
+        <SizeSelect
+          label="Font size"
+          testId="font-size"
+          value={fontSize}
+          sizes={FONT_SIZES}
+          onChange={(v) => void setFontSize(v)}
+        />
+      </SettingRow>
+      <FontFamilyInput
+        title="Interface font"
+        description="Menus, board, graph, settings and dialogs. Blank uses Inter."
+        placeholder="Inter"
+        testId="ui-font-family"
+        value={uiFontFamily}
+        onCommit={(v) => void setUiFontFamily(v)}
+      />
+      <FontFamilyInput
+        title="Code font"
+        description="Terminal, editor and code. Blank uses an installed Nerd Font, else JetBrains Mono."
+        placeholder="Auto-detect"
+        testId="code-font-family"
+        value={codeFontFamily}
+        onCommit={(v) => void setCodeFontFamily(v)}
+      />
+      <p className="text-[0.6875rem] text-muted-foreground">
+        Own font for one area: the switch under Terminal, below, or in the
+        Editor tab.
+      </p>
+    </div>
+  );
+}
+
+function SizeSelect({
+  label,
+  testId,
+  value,
+  sizes,
+  onChange,
+}: {
+  label: string;
+  testId: string;
+  value: number;
+  sizes: readonly number[];
+  onChange: (v: number) => void;
+}) {
+  return (
+    <Select value={String(value)} onValueChange={(v) => onChange(Number(v))}>
+      <SelectTrigger
+        aria-label={label}
+        data-testid={testId}
+        size="sm"
+        className="h-8 w-28 text-[0.75rem]"
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {sizes.map((size) => (
+          <SelectItem
+            key={size}
+            value={String(size)}
+            className="text-[0.75rem]"
+          >
+            {size} px
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
 function FontFamilyInput({
+  title,
+  description,
+  placeholder,
+  testId,
   value,
   onCommit,
 }: {
+  title: string;
+  description: string;
+  placeholder: string;
+  testId: string;
   value: string;
   onCommit: (v: string) => void;
 }) {
@@ -539,20 +664,19 @@ function FontFamilyInput({
   };
 
   return (
-    <SettingRow
-      title="Font family"
-      description='Nerd Font name for icons (e.g. "CaskaydiaCove Nerd Font Mono"). Leave blank to auto-detect.'
-    >
+    <SettingRow title={title} description={description}>
       <input
         type="text"
+        aria-label={title}
+        data-testid={testId}
         value={draft}
-        placeholder="Auto-detect"
+        placeholder={placeholder}
         onChange={(e) => setDraft(e.target.value)}
         onBlur={commit}
         onKeyDown={(e) => {
           if (e.key === "Enter") e.currentTarget.blur();
         }}
-        className="h-8 w-48 rounded-md border border-border bg-background px-2.5 text-[12px] outline-none focus:border-foreground/40"
+        className="h-8 w-48 rounded-md border border-border bg-background px-2.5 text-[0.75rem] outline-none focus:border-foreground/40 focus-visible:ring-2 focus-visible:ring-ring"
       />
     </SettingRow>
   );

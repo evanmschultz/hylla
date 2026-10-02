@@ -1,4 +1,4 @@
-export { Header } from "./Header";
+export { Header, type SpaceSwitcherSlot } from "./Header";
 export {
   SearchInline,
   type SearchInlineHandle,

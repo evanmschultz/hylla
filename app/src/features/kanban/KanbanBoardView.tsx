@@ -1,17 +1,18 @@
 /**
  * The column strip for ONE run plus every board card, rendered from the
  * work-graph board DTO. Columns
- * are the declaration's, in declared order, under their declared names — this
+ * are the declaration's, in declared order, under their declared labels — this
  * component knows none of them. A card whose column is undeclared is refused in
- * a visible `[role="alert"]` naming that column (HYLLA.md §9), never dropped and
- * never given an improvised column.
+ * a visible `[role="alert"]` naming that column by its id, which is what has to
+ * be declared (HYLLA.md §9), never dropped and never given an improvised column.
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import type { KanbanBoard, KanbanCard, KanbanFreeCard } from "@/lib/hylla";
 import type { ReactElement } from "react";
-import { layoutBoard } from "./board";
+import { LinkMark } from "./Attachments";
+import { attachmentCount, layoutBoard } from "./board";
 
 /** Opens a card's detail; the button is handed back so focus can return to it. */
 export type OpenCard = (cardId: string, opener: HTMLButtonElement) => void;
@@ -70,19 +71,35 @@ function BoardCard({
   onOpenCard?: OpenCard;
 }): ReactElement {
   const open = card.questions.filter((q) => q.answers.length === 0).length;
+  const files = attachmentCount(card);
+  const filesText = `${files} linked file${files === 1 ? "" : "s"}`;
   return (
     <button
       type="button"
       data-board-card-id={card.id}
-      aria-label={`Open ${card.title}${open > 0 ? `, ${open} open question${open === 1 ? "" : "s"}` : ""}`}
+      aria-label={`Open ${card.title}${open > 0 ? `, ${open} open question${open === 1 ? "" : "s"}` : ""}${files > 0 ? `, ${filesText}` : ""}`}
       onClick={(e) => onOpenCard?.(card.id, e.currentTarget)}
       className="flex w-full flex-col items-start gap-1 rounded-md border border-primary/40 bg-background px-2 py-1.5 text-left text-sm font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
     >
       <span className="break-words">{card.title}</span>
-      {open > 0 && (
-        <Badge variant="secondary" aria-hidden>
-          {open} open
-        </Badge>
+      {(open > 0 || files > 0) && (
+        <span className="flex flex-wrap gap-1">
+          {open > 0 && (
+            <Badge variant="secondary" aria-hidden>
+              {open} open
+            </Badge>
+          )}
+          {files > 0 && (
+            <Badge
+              variant="outline"
+              aria-hidden
+              data-testid="kanban-card-files"
+            >
+              <LinkMark size={12} />
+              {filesText}
+            </Badge>
+          )}
+        </span>
       )}
     </button>
   );
@@ -133,15 +150,19 @@ export function KanbanBoardView({
       {/* Horizontal scroll-snap column strip: the strip owns the overflow so
           the page body never grows a horizontal scrollbar at any column count. */}
       <div className="flex min-h-0 flex-1 snap-x snap-mandatory gap-3 overflow-x-auto pb-2">
-        {layout.columns.map(({ name, cards, boardCards }) => (
+        {layout.columns.map(({ name, label, cards, boardCards }) => (
           <section
             key={name}
+            // The id is what cards and specs join on; the label is what a
+            // person reads.
             data-column={name}
-            aria-label={name}
+            aria-label={label}
             className="flex w-[78%] shrink-0 snap-start flex-col gap-2 rounded-lg border bg-card/40 p-2 @min-[28rem]:w-[44%] @min-[40rem]:w-56"
           >
             <div className="flex items-center justify-between px-1">
-              <span className="text-sm font-medium">{name}</span>
+              <span data-column-label="" className="text-sm font-medium">
+                {label}
+              </span>
               <Badge variant="outline" data-testid={`kanban-count-${name}`}>
                 {cards.length + boardCards.length}
               </Badge>

@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -35,7 +36,7 @@ export function LspServersGroup() {
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <Label>Language servers</Label>
         <AddCustomServerDialog customServers={customServers} />
       </div>
@@ -114,6 +115,7 @@ function ServerRow({
           </button>
         ) : null}
         <Switch
+          aria-label={`Use ${server.name}`}
           checked={enabled}
           onCheckedChange={(v) =>
             void setLspActivation(server.id, v ? "enabled" : "dismissed")
@@ -183,11 +185,15 @@ function AddCustomServerDialog({
     placeholder: string,
   ) => (
     <div className="flex flex-col gap-1">
-      <Label htmlFor={`${formId}-${label}`} className="text-[11px]">
+      {/* An id holds no spaces: "File extensions" would be two tokens. */}
+      <Label
+        htmlFor={`${formId}-${label.replace(/\s+/g, "-")}`}
+        className="text-[0.6875rem]"
+      >
         {label}
       </Label>
       <Input
-        id={`${formId}-${label}`}
+        id={`${formId}-${label.replace(/\s+/g, "-")}`}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
@@ -199,13 +205,20 @@ function AddCustomServerDialog({
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button variant="outline" size="sm" className="h-6 px-2 text-[11px]">
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-6 px-2 text-[0.6875rem]"
+        >
           Add custom server
         </Button>
       </DialogTrigger>
       <DialogContent className="max-w-sm">
         <DialogHeader>
           <DialogTitle className="text-sm">Custom language server</DialogTitle>
+          <DialogDescription className="text-[0.75rem]">
+            A server on your PATH for file types Hylla does not know.
+          </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-2.5">
           {field("Name", name, setName, "Zig")}

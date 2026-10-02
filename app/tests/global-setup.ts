@@ -1,17 +1,26 @@
 import { execFileSync } from "node:child_process";
+import { rmSync } from "node:fs";
 import path from "node:path";
 
 import type { FullConfig } from "@playwright/test";
+
+import {
+  type CargoBinary,
+  DEVSERVER,
+  KANBAN_DEMO,
+  pinnedBinary,
+} from "./e2e-bins";
+import { workWrites } from "./e2e/work-writes";
 
 /**
  * Per-stream ceiling on the seeder's captured output.
  *
  * Node caps `execFileSync` capture PER STREAM and, on overflow, KILLS the child
- * and hands back only the HEAD — so the final compiler error or panic, the one
- * byte this capture exists to preserve, is exactly what is lost. Measured on the
- * Node in use: the default is 1 MiB, and a 3 MiB child lost its tail with no
- * notice. 8 MiB clears a verbose cargo run while staying a real bound: an
- * unbounded capture lets a looping child exhaust the runner's memory.
+ * and hands back only the HEAD — so the final error or panic, the one byte this
+ * capture exists to preserve, is exactly what is lost. Measured on the Node in
+ * use: the default is 1 MiB, and a 3 MiB child lost its tail with no notice.
+ * 8 MiB clears a verbose seeder run while staying a real bound: an unbounded
+ * capture lets a looping child exhaust the runner's memory.
  * Overflow is ANNOUNCED by {@link runSeeder}; a silent cap is HYLLA.md §1.
  */
 const SEED_CAPTURE_LIMIT_BYTES = 8 * 1024 * 1024;
@@ -26,8 +35,11 @@ const SEED_CAPTURE_LIMIT_BYTES = 8 * 1024 * 1024;
  * spec's mid-test re-seed — so the capture bound and its truncation notice
  * cannot drift apart between them; a per-site copy drops the bound on one side.
  *
+ * Both run the run's pinned binaries, never `cargo run`: a build here would
+ * re-create cargo's own copy of the devserver under every worker spawning it.
+ *
  * @param label - failure-message prefix; the only caller-supplied text.
- * @throws Error from the first step that fails, per {@link runCargo}.
+ * @throws Error from the first step that fails, per {@link runPinned}.
  */
 export function runSeeder(
   label: string,
@@ -35,56 +47,35 @@ export function runSeeder(
   workDb: string,
   cwd: string,
 ): void {
-  runCargo(
-    `${label} (kanban_demo)`,
-    [
-      "run",
-      "-p",
-      "hylla-workflow",
-      "--example",
-      "kanban_demo",
-      "--",
-      settingsDb,
-    ],
-    cwd,
-  );
-  // Same package, features and bin as the webServer entry, so the running
-  // server's binary is reused rather than rebuilt under it.
-  runCargo(
+  runPinned(`${label} (kanban_demo)`, KANBAN_DEMO, [settingsDb], cwd);
+  runPinned(
     `${label} (project)`,
-    [
-      "run",
-      "-p",
-      "hylla-fe-api",
-      "--features",
-      "devserver",
-      "--bin",
-      "devserver",
-      "--",
-      "--project-logged-runs",
-      "--settings-db",
-      settingsDb,
-      "--work-db",
-      workDb,
-    ],
+    DEVSERVER,
+    ["--project-logged-runs", "--settings-db", settingsDb, "--work-db", workDb],
     cwd,
   );
 }
 
 /**
- * Runs one cargo child to completion.
+ * Runs one pinned binary to completion.
  *
  * Captures the child's streams so a FAILURE carries what the child actually
  * said: a discarded stderr is unrecoverable afterwards, and without it a red
- * cannot distinguish a build error from a panic from a timeout. Captured, NEVER
- * printed: a green run stays as quiet as it was.
+ * cannot distinguish a panic from a timeout. Captured, NEVER printed: a green
+ * run stays as quiet as it was.
  *
  * @throws Error naming the exit status and the child's own bytes, plus an
  * explicit truncation notice when — and only when — the bound bit.
  */
-function runCargo(label: string, argv: string[], cwd: string): void {
+function runPinned(
+  label: string,
+  binary: CargoBinary,
+  args: string[],
+  cwd: string,
+): void {
+  const executable = pinnedBinary(binary);
   try {
-    execFileSync("cargo", argv, {
+    execFileSync(executable, args, {
       cwd,
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 300_000,
@@ -102,13 +93,13 @@ function runCargo(label: string, argv: string[], cwd: string): void {
     const said =
       `${failed.stderr?.toString() ?? ""}${failed.stdout?.toString() ?? ""}`.trim();
     // ENOBUFS is the ONLY overflow signal; every other failure keeps the message
-    // byte-identical, so a short cargo error gains no notice it has not earned.
+    // byte-identical, so a short error gains no notice it has not earned.
     const truncated =
       failed.code === "ENOBUFS"
         ? `\n[TRUNCATED: child exceeded the ${SEED_CAPTURE_LIMIT_BYTES}-byte per-stream capture limit and was killed; the TAIL, including any final error, is MISSING]`
         : "";
     throw new Error(
-      `${label} failed (exit ${failed.status ?? "none"}); subprocess said:\n${said}${truncated}`,
+      `${label} failed (exit ${failed.status ?? "none"}, ${executable}); subprocess said:\n${said}${truncated}`,
       { cause },
     );
   }
@@ -128,21 +119,33 @@ function runCargo(label: string, argv: string[], cwd: string): void {
  * Gated on `HYLLA_SETTINGS_DB` and `HYLLA_WORK_DB`: both set = this owns the
  * single authoritative seed of the live devserver's dbs; either unset = the orch
  * pre-seeded out-of-band and the kanban live-update leg self-skips, so seeding
- * here would have no target. `cwd` = workspace root (parent of `app/`) so cargo
- * resolves the crates.
+ * here would have no target. `cwd` = workspace root (parent of `app/`), the same
+ * cwd `cargo run` gave the seeders.
  *
  * This seeds the base corpus for EVERY project, so a discarded stderr fails the
- * whole run with no diagnostic and nothing can recover it — {@link runCargo}
+ * whole run with no diagnostic and nothing can recover it — {@link runPinned}
  * owns that capture and its bound.
+ *
+ * @returns the global teardown: it removes the run's pinned binaries, which are
+ * large and are no evidence of anything once the run is over.
  */
-export default function globalSetup(_config: FullConfig): void {
+export default function globalSetup(_config: FullConfig): () => void {
+  const binDir = process.env.HYLLA_E2E_BIN_DIR;
+  const teardown = () => {
+    if (binDir) rmSync(binDir, { recursive: true, force: true });
+  };
   const settingsDb = process.env.HYLLA_SETTINGS_DB;
   const workDb = process.env.HYLLA_WORK_DB;
-  if (!settingsDb || !workDb) return;
+  if (!settingsDb || !workDb) return teardown;
   runSeeder(
     "kanban seed",
     settingsDb,
     workDb,
     path.resolve(process.cwd(), ".."),
   );
+  // One `hylla serve` opened and closed here, before the workers fork: the
+  // first open of the data dir's settings.db seeds its shipped rows, and
+  // several serves doing that at once collide on the rows' unique key.
+  workWrites([]);
+  return teardown;
 }

@@ -40,7 +40,7 @@ export function ReplayRingSetting() {
         >
           <SelectTrigger
             size="sm"
-            className="h-8 w-36 text-[12px]"
+            className="h-8 w-36 text-[0.75rem]"
             aria-label="Kept for reload"
           >
             <SelectValue />
@@ -50,7 +50,7 @@ export function ReplayRingSetting() {
               <SelectItem
                 key={size}
                 value={String(size)}
-                className="text-[12px]"
+                className="text-[0.75rem]"
               >
                 {formatBytes(size)}
               </SelectItem>
@@ -62,7 +62,7 @@ export function ReplayRingSetting() {
         <p
           role="alert"
           data-tone="error"
-          className="flex flex-col text-[12px] text-destructive"
+          className="flex flex-col text-[0.75rem] text-destructive"
         >
           <span>{refused ? `Not saved. ${refused}` : fault}</span>
           {!refused && (

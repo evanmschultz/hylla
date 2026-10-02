@@ -19,7 +19,24 @@ export function accentFor(space: Pick<SpaceMeta, "color">): string {
   return "var(--primary)";
 }
 
-export function spaceInitial(name: string): string {
-  const ch = name.trim()[0];
-  return ch ? ch.toUpperCase() : "?";
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+// Letters, digits and emoji have a glyph in the system fonts. Punctuation,
+// symbols, private-use and unassigned code points may not, and a missing
+// glyph draws as an empty box.
+const DRAWABLE =
+  /^[\p{L}\p{N}\p{Extended_Pictographic}\p{Regional_Indicator}]/u;
+const NO_GLYPH = /[\p{Cn}\p{Co}\p{Cs}]/u;
+
+/**
+ * The first whole character a person sees in the name (an emoji, a flag, a
+ * CJK ideograph), or null when it may have no glyph and an icon must stand in.
+ */
+export function spaceInitial(name: string): string | null {
+  const first = graphemes.segment(name.trim())[Symbol.iterator]().next()
+    .value?.segment;
+  if (!first || !DRAWABLE.test(first) || NO_GLYPH.test(first)) return null;
+  const upper = first.toLocaleUpperCase();
+  // "ß" upper-cases to "SS": two letters where the name has one.
+  return Array.from(graphemes.segment(upper)).length === 1 ? upper : first;
 }

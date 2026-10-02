@@ -6,12 +6,14 @@ import {
   gridPans,
   MAX_FONT,
   panScrollLeft,
+  pinRow,
   pinScrollTop,
   pinsToCursor,
   READ_MIN_FONT,
   screenGrid,
+  steadyFontSize,
 } from "./gridFit";
-import { barKeyBytes, ctrlChord } from "./keys";
+import { chordAction, ctrlChord, NO_MODS } from "./keys";
 import { viewportBox } from "./viewport";
 
 const CELL = { advance: 0.6, line: 1.25 };
@@ -164,6 +166,29 @@ describe("cursor pinning", () => {
     expect(pinsToCursor(false, false, pin, pin, RH)).toBe(true);
     expect(pinsToCursor(false, true, pin - RH * 3, pin, RH)).toBe(false);
   });
+
+  it("a cursor that jumped many rows keeps a view still at its last pin", () => {
+    const was = pinScrollTop(10, RH, GRID, VIEW);
+    const now = pinScrollTop(50, RH, GRID, VIEW);
+    expect(pinsToCursor(false, true, was, now, RH, was)).toBe(true);
+  });
+
+  it("a pin the browser clamped short is not the reader leaving", () => {
+    const pin = pinScrollTop(50, RH, GRID, VIEW);
+    expect(pinsToCursor(false, true, 0, pin, RH, 0)).toBe(true);
+  });
+
+  it("a reader who scrolled up from the last pin stays where they are", () => {
+    const was = pinScrollTop(50, RH, GRID, VIEW);
+    const now = pinScrollTop(51, RH, GRID, VIEW);
+    expect(pinsToCursor(false, true, was - RH * 3, now, RH, was)).toBe(false);
+  });
+
+  it("a reader who stopped following is not pulled back by the last pin", () => {
+    const was = pinScrollTop(10, RH, GRID, VIEW);
+    const now = pinScrollTop(50, RH, GRID, VIEW);
+    expect(pinsToCursor(false, false, was, now, RH, was)).toBe(false);
+  });
 });
 
 describe("horizontal pan", () => {
@@ -185,6 +210,21 @@ describe("horizontal pan", () => {
 
   it("a cursor left of the pan scrolls back to it", () => {
     expect(panScrollLeft(5, CW, GRID, VIEW, 300)).toBeCloseTo(5 * CW);
+  });
+
+  // One long line pans the view right. Every shorter line after it then shows
+  // only its blank end, with the cursor at the view's left edge: a terminal
+  // that reads as having stopped drawing while its output goes on arriving.
+  it("a view the reader has not panned goes home when the cursor fits there", () => {
+    // Left where a long line put it, the short line's text is all off screen.
+    expect(panScrollLeft(24, CW, GRID, VIEW, 145)).toBe(145);
+    expect(panScrollLeft(24, CW, GRID, VIEW, 145, true)).toBe(0);
+    // A cursor that does not fit at the left edge still gets the least move.
+    expect(panScrollLeft(80, CW, GRID, VIEW, 0, true)).toBeCloseTo(
+      81 * CW - VIEW,
+    );
+    // The reader's own pan is kept while the cursor stays in it.
+    expect(panScrollLeft(20, CW, GRID, VIEW, 100, false)).toBe(100);
   });
 
   it("never scrolls past the grid's edges", () => {
@@ -215,15 +255,78 @@ describe("viewportBox", () => {
   it("a toolbar-sized shrink is not a keyboard", () => {
     expect(viewportBox(874, 800, 0).keyboard).toBe(false);
   });
+
+  /**
+   * Measured on an iPhone 17 Pro in landscape at 155% text: the keyboard is
+   * 164 points of glass, which a page zoomed that far counts as 106 px. Read
+   * as px it was no keyboard: the tab bar stayed up and the terminal got no
+   * rows at all.
+   */
+  it("a landscape keyboard on a zoomed page is still a keyboard", () => {
+    expect(viewportBox(259, 153, 0).keyboard).toBe(false);
+    expect(viewportBox(259, 153, 0, 1.55).keyboard).toBe(true);
+    // The zoom must not make a keyboard of the chrome settling.
+    expect(viewportBox(259, 215, 0, 1.55).keyboard).toBe(false);
+  });
+});
+
+describe("pinRow", () => {
+  // A shell's prompt is the last thing on its screen: the view rests on it.
+  it("is the cursor's row when nothing is drawn under it", () => {
+    expect(pinRow(18, 18, 11)).toBe(18);
+  });
+
+  // Claude Code: the cursor on row 21 of 25, its status lines on 23 and 24.
+  it("goes on to the rows a program draws under its cursor", () => {
+    expect(pinRow(21, 24, 11)).toBe(24);
+  });
+
+  // The line being typed outranks anything under it.
+  it("never takes the cursor's row off the top of the view", () => {
+    expect(pinRow(3, 24, 11)).toBe(13);
+    expect(pinRow(3, 24, 0.4)).toBe(3);
+  });
+});
+
+describe("steadyFontSize", () => {
+  it("keeps the font drawn when the one wanted is a tenth either side", () => {
+    expect(steadyFontSize(14, 13.9)).toBe(14);
+    expect(steadyFontSize(14, 14.1)).toBe(14);
+  });
+
+  it("takes a font that is really different, and the first one", () => {
+    expect(steadyFontSize(14, 13.8)).toBe(13.8);
+    expect(steadyFontSize(11, 14)).toBe(14);
+    expect(steadyFontSize(undefined, 12.3)).toBe(12.3);
+  });
+});
+
+describe("screenGrid at a whole number of cells", () => {
+  // 378 px of 8.4 px cells is 45 of them; in floating point it divides to
+  // 44.99999999999999, and a column lost there is a column of every line.
+  it("counts the last cell a screen holds exactly", () => {
+    expect(
+      screenGrid({ width: 378, height: 500 }, { advance: 0.6, line: 1.25 }, 14)
+        ?.cols,
+    ).toBe(45);
+  });
 });
 
 describe("key mapping", () => {
-  it("bar arrows follow DECCKM and Ctrl", () => {
-    expect(barKeyBytes("up", false, false)).toBe("\x1b[A");
-    expect(barKeyBytes("up", true, false)).toBe("\x1bOA");
-    expect(barKeyBytes("left", true, true)).toBe("\x1b[1;5D");
-    expect(barKeyBytes("esc", false, true)).toBe("\x1b");
-    expect(barKeyBytes("tab", false, false)).toBe("\t");
+  it("arrows follow DECCKM and Ctrl", () => {
+    const at = (applicationCursor: boolean) => ({
+      applicationCursor,
+      altScreen: true,
+      desktopIsMac: false,
+    });
+    const ctrl = { ...NO_MODS, ctrl: true };
+    const data = (a: ReturnType<typeof chordAction>) =>
+      a.kind === "bytes" ? a.data : a.kind;
+    expect(data(chordAction(NO_MODS, "up", at(false)))).toBe("\x1b[A");
+    expect(data(chordAction(NO_MODS, "up", at(true)))).toBe("\x1bOA");
+    expect(data(chordAction(ctrl, "left", at(true)))).toBe("\x1b[1;5D");
+    expect(data(chordAction(ctrl, "esc", at(false)))).toBe("\x1b");
+    expect(data(chordAction(NO_MODS, "tab", at(false)))).toBe("\t");
   });
 
   it("Ctrl chords map letters to C0 and refuse multi-char input", () => {

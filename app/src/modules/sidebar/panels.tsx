@@ -6,13 +6,15 @@ import {
 } from "@/modules/source-control";
 import type { FeatureKind } from "@/modules/tabs";
 import {
+  ComputerTerminal02Icon,
   FolderGitTwoIcon,
   FolderTreeIcon,
   HierarchyCircle01Icon,
   KanbanIcon,
 } from "@hugeicons/core-free-icons";
 import type { ComponentProps, ReactNode, RefObject } from "react";
-import type { SidebarPanel } from "./types";
+import { TerminalsPanel, type TerminalsPanelProps } from "./TerminalsPanel";
+import { type SidebarPanel, TERMINALS_VIEW } from "./types";
 
 /** What a panel needs from the shell. The shell never decides which panels exist. */
 export type SidebarPanelContext = {
@@ -29,6 +31,8 @@ export type SidebarPanelContext = {
   onOpenDiff: ComponentProps<typeof SourceControlPanel>["onOpenDiff"];
   onOpenGitGraph: () => void;
   onNavigateToPath: (path: string) => void;
+  /** The running terminals and the ways to reach or start one. */
+  terminals: TerminalsPanelProps;
   /** The live view, or on the phone a way to open it. The shell owns both. */
   featurePanel: (kind: FeatureKind, label: string) => ReactNode;
 };
@@ -76,6 +80,13 @@ export const SIDEBAR_PANELS: readonly HyllaSidebarPanel[] = [
         onNavigateToPath={ctx.onNavigateToPath}
       />
     ),
+  },
+  {
+    id: TERMINALS_VIEW,
+    label: "Terminals",
+    icon: ComputerTerminal02Icon,
+    group: "primary",
+    render: (ctx) => <TerminalsPanel {...ctx.terminals} />,
   },
   {
     id: "graph",

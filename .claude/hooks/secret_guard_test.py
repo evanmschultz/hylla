@@ -7,7 +7,9 @@ same prefixes with bodies that are fake on purpose (repeated, x-filled, FAKE).
 
 import importlib.util
 import json
+import os
 import random
+import shlex
 import string
 import subprocess
 import sys
@@ -146,10 +148,8 @@ SECRET_DENIED = [(rule, f"curl -s https://api.example.com -d {key!r}") for rule,
 ]
 
 SECRET_ALLOWED = [
-    # Referenced by name: the hook sees `$NAME`, never a value.
+    # Referenced by name into the environment: the hook sees `$NAME`, never a value.
     'ANTHROPIC_AUTH_TOKEN="$OPENROUTER_API_KEY" env -u ANTHROPIC_API_KEY claude -p hi',
-    'curl -H "Authorization: Bearer $OPENROUTER_API_KEY" https://openrouter.ai/api/v1/models',
-    'curl -H "Authorization: Bearer ${OPENROUTER_API_KEY}" https://x.example',
     "GITHUB_TOKEN=$(gh auth token) gh api user",
     "export OPENROUTER_API_KEY",
     # Fake on purpose.
@@ -188,9 +188,6 @@ SECRET_ALLOWED = [
     f"PUBLIC_KEY={NOT_SECRET} ./run.sh",
     f"aws dynamodb query --partition-key {NOT_SECRET}",
     f"curl 'https://x.example/v1?page=2&sort_key={NOT_SECRET}'",
-    "curl https://x.example/v1?api_key=$KEY",
-    "curl -u me:$PASS https://x.example",
-    'curl -u "me:${PASS}" https://x.example',
     "curl -u postgres:postgres http://localhost:5984",
     "docker run -u 1000:1000 alpine id",
     "sudo -u root ls",
@@ -514,6 +511,12 @@ OUTPUT_DENIED = [
     ("prints-stored-secret", "gh auth token > /proc/self//fd/1"),
     ("proc-cmdline", "cat /proc//1/cmdline"),
     ("proc-environ", "cat /proc/1//environ"),
+    # Code on the command line that reads a secret variable prints it where nothing captures.
+    ("prints-stored-secret", "python3 -c 'import os; print(os.environ[\"OPENROUTER_API_KEY\"])'"),
+    ("prints-stored-secret", "python3.12 -c 'import os; print(os.getenv(\"NTFY_TOKEN\"))'"),
+    ("prints-stored-secret", "node -e 'console.log(process.env.ANTHROPIC_API_KEY)'"),
+    ("prints-stored-secret", "perl -e 'print $ENV{GITHUB_TOKEN}'"),
+    ("xtrace-prints-secret", "set -x; K=\"$(python3 -c 'import os; print(os.environ[\"OPENROUTER_API_KEY\"])')\" ./run.sh"),
 ]
 
 OUTPUT_ALLOWED = [
@@ -550,26 +553,24 @@ OUTPUT_ALLOWED = [
     "( " * 5000 + "gh auth token" + " )" * 5000 + " > /tmp/t",
     "gh auth token | " + "( " * 3000 + "wc -c" + " )" * 3000,
     "x=$( " + "( " * 3000 + "gh auth token" + " )" * 3000 + ")",
-    # Curl that neither traces nor runs verbose sends a secret without printing it.
-    'curl -s -H "Authorization: Bearer $(gh auth token)" https://api.github.com',
-    'curl -sS --trace-time -H "Authorization: Bearer $OPENROUTER_API_KEY" https://x.example',
-    'curl -s -H "Authorization: Bearer $OPENROUTER_API_KEY" -o /tmp/v.json https://x.example',
+    # Curl that neither traces nor runs verbose sends a header from stdin without printing it.
+    "printf 'Authorization: Bearer %s' \"$OPENROUTER_API_KEY\" | curl -sS --trace-time -H @- https://x.example",
     # `-v` here is the referer that -e takes.
-    'curl -e -v -H "Authorization: Bearer $OPENROUTER_API_KEY" https://x.example',
+    "printf 'Authorization: Bearer %s' \"$OPENROUTER_API_KEY\" | curl -e -v -H @- https://x.example",
     "curl -v https://x.example",
     'curl -sv -o /dev/null -w "%{http_code}" "https://x.example?page=$PAGE"',
     # No xtrace, xtrace off again, or the secret expanded before it is on.
     "set -x; cargo build",
-    'set -e; ./run.sh "$OPENROUTER_API_KEY"',
-    'set -x; ls; set +x; ./run.sh "$OPENROUTER_API_KEY"',
-    './run.sh "$OPENROUTER_API_KEY"; set -x; ls',
-    "bash -c './run.sh \"$OPENROUTER_API_KEY\"'",
+    'set -e; K="$OPENROUTER_API_KEY" ./run.sh',
+    'set -x; ls; set +x; K="$OPENROUTER_API_KEY" ./run.sh',
+    'K="$OPENROUTER_API_KEY" ./run.sh; set -x; ls',
+    "bash -c 'K=\"$OPENROUTER_API_KEY\" ./run.sh'",
     'set -x; [ -n "${OPENROUTER_API_KEY+x}" ] && echo set',
     'set -- -x "$OPENROUTER_API_KEY"',
-    'set -- -x; ./run.sh "$OPENROUTER_API_KEY"',
+    'set -- -x; K="$OPENROUTER_API_KEY" ./run.sh',
     # POSIX `set -` turns xtrace off; a `set -x` inside a definition runs only when called.
-    'set -x; set -; ./run.sh "$OPENROUTER_API_KEY"',
-    'f() { set -x; }; ./run.sh "$OPENROUTER_API_KEY"',
+    'set -x; set -; K="$OPENROUTER_API_KEY" ./run.sh',
+    'f() { set -x; }; K="$OPENROUTER_API_KEY" ./run.sh',
     "bash -x ./script.sh",
     # A secret read into a reader that takes it on stdin, by process substitution or here-string.
     "docker login ghcr.io -u me --password-stdin < <(gh auth token)",
@@ -588,6 +589,152 @@ OUTPUT_ALLOWED = [
     'wc -c <<< "$(gh auth token)"',
     'rg -c x <<< "$(op read op://v/k/c)"',
     "rg -c x < <(gh auth token)",
+]
+
+# A secret expanded onto a process's command line, where `ps` shows it to every process.
+# Each is also checked to trip no literal-secret rule: the hook sees names, never values.
+ARGV_DENIED = [
+    # The 2026-09-28 shape: the key as a search argument.
+    'rg "$OPENROUTER_API_KEY" fixtures',
+    "rg -F $OPENROUTER_API_KEY crates/",
+    "grep -r ${OPENROUTER_API_KEY} .",
+    'rg "${OPENROUTER_API_KEY:-unset}" .',
+    'rg "${OPENROUTER_API_KEY:0:8}" .',
+    'rg "${OPENROUTER_API_KEY#sk-}" .',
+    'rg "${UNSET_NAME:-$OPENROUTER_API_KEY}" .',
+    'rg "${UNSET_NAME:-${OPENROUTER_API_KEY}}" .',
+    'rg "${PAGE:+$OPENROUTER_API_KEY}" .',
+    "rg x$ANTHROPIC_API_KEY.",
+    'curl -H "Authorization: Bearer $OPENROUTER_API_KEY" https://openrouter.ai/api/v1/models',
+    'curl -H "Authorization: Bearer ${OPENROUTER_API_KEY}" https://x.example',
+    "curl https://x.example/v1?api_key=$KEY",
+    "curl -u me:$PASS https://x.example",
+    'curl -u "me:${PASS}" https://x.example',
+    'curl -sS --trace-time -H "Authorization: Bearer $OPENROUTER_API_KEY" https://x.example',
+    'curl -s -H "Authorization: Bearer $OPENROUTER_API_KEY" -o /tmp/v.json https://x.example',
+    'curl -s localhost:8080/v1/models -H "Authorization: Bearer $OPENROUTER_API_KEY" | jq .',
+    'gh secret set OPENROUTER_API_KEY --body "$OPENROUTER_API_KEY"',
+    'curl -d "token=$NTFY_TOKEN" https://ntfy.example',
+    'tool --secret "$CLIENT_SECRET"',
+    'tool --api-key "$ANY_API_KEY"',
+    'tool "$GITHUB_TOKEN"',
+    # Wrappers are programs: their words are their command line.
+    'env -i HOME=/tmp ANTHROPIC_AUTH_TOKEN="$OPENROUTER_API_KEY" claude -p hi',
+    'env ANTHROPIC_API_KEY="$OPENROUTER_API_KEY" claude -p hi',
+    'sudo -u me OPENROUTER_API_KEY="$OPENROUTER_API_KEY" ./run.sh',
+    'nice -n 10 ./run.sh "$OPENROUTER_API_KEY"',
+    'timeout 5 ./run.sh "$OPENROUTER_API_KEY"',
+    'exec ./run.sh "$OPENROUTER_API_KEY"',
+    'command curl -H "$OPENROUTER_API_KEY" x',
+    'docker run -e OPENROUTER_API_KEY="$OPENROUTER_API_KEY" app',
+    'ssh host "OPENROUTER_API_KEY=$OPENROUTER_API_KEY ./run.sh"',
+    # A program at a path is not the builtin.
+    '/bin/echo "$OPENROUTER_API_KEY"',
+    '/usr/bin/printf %s "$OPENROUTER_API_KEY"',
+    'env printf %s "$OPENROUTER_API_KEY"',
+    # Run as the command itself: argv[0].
+    "$OPENROUTER_API_KEY",
+    # eval re-reads its words: expanded before or after, the value lands in argv.
+    'eval "rg $OPENROUTER_API_KEY x"',
+    "eval 'rg \"$OPENROUTER_API_KEY\" x'",
+    "eval rg '$OPENROUTER_API_KEY' x",
+    'trap "curl -d $NTFY_TOKEN x" EXIT',
+    # A shell's -c string is its argv; the inner shell's command is argv too.
+    'bash -c "rg $OPENROUTER_API_KEY x"',
+    "bash -c 'rg \"$OPENROUTER_API_KEY\" x'",
+    "sh -c 'curl -H \"Authorization: Bearer ${NTFY_TOKEN}\" x'",
+    "bash <<'EOF'\nrg \"$OPENROUTER_API_KEY\" fixtures\nEOF",
+    # Inside a group, a pipeline, a list, a condition, a loop or a function body.
+    'if rg -q "$OPENROUTER_API_KEY" x; then echo leaked; fi',
+    'for f in a b; do rg "$OPENROUTER_API_KEY" "$f"; done',
+    '{ rg "$OPENROUTER_API_KEY" x; } > /dev/null',
+    'ls | rg "$OPENROUTER_API_KEY"',
+    'true && rg -c "$OPENROUTER_API_KEY" x',
+    'f() { curl -H "$OPENROUTER_API_KEY" x; }; f',
+    'time rg "$OPENROUTER_API_KEY" x',
+    # A substitution whose output is a secret, in argv.
+    'curl -s -H "Authorization: Bearer $(gh auth token)" https://api.github.com',
+    'rg "$(printenv OPENROUTER_API_KEY)" x',
+    "rg `printenv OPENROUTER_API_KEY` x",
+    'rg "$(security find-generic-password -s k -w)" x',
+    "rg \"$(python3 -c 'import os; print(os.environ[\"OPENROUTER_API_KEY\"])')\" fixtures",
+    "rg \"$(python3 -c 'import os; print(os.getenv(\"NTFY_TOKEN\"))')\" x",
+    "rg \"$(node -e 'console.log(process.env.OPENROUTER_API_KEY)')\" x",
+    "rg \"$(ruby -e 'puts ENV[\"GITHUB_TOKEN\"]')\" x",
+    'rg "$(echo "$OPENROUTER_API_KEY")" x',
+    # xargs turns what it reads into arguments.
+    'printf %s "$OPENROUTER_API_KEY" | xargs -I{} rg {} fixtures',
+    'echo "$NTFY_TOKEN" | xargs curl -d',
+    "printenv OPENROUTER_API_KEY | xargs rg",
+    "gh auth token | xargs -n1 rg",
+    'xargs rg <<< "$OPENROUTER_API_KEY"',
+    "xargs rg < <(printenv OPENROUTER_API_KEY)",
+    'printf %s "$OPENROUTER_API_KEY" | { xargs rg; }',
+    "python3 -c 'import os; print(os.environ[\"OPENROUTER_API_KEY\"])' | xargs rg",
+    'printf %s "$OPENROUTER_API_KEY" | parallel rg {} x',
+    # Unbalanced quotes: every `$NAME` counts as expanded.
+    "rg \"$OPENROUTER_API_KEY x 'oops",
+    # Inside double quotes a single quote is literal, so the name still expands.
+    "rg \"it is '$OPENROUTER_API_KEY'\" docs",
+    # A quoted assignment is a command name: bash and zsh run it, and "command not found" names it.
+    '"ANTHROPIC_AUTH_TOKEN=$OPENROUTER_API_KEY" claude -p hi',
+    # ANSI-C quoting the lexer cannot balance: the crude split reads every `$NAME` as expanded.
+    "rg $'\\''\"$OPENROUTER_API_KEY\" x",
+    # Echoed substitutions, here-strings passed through, and deno eval all feed a builder or argv.
+    'echo "$(gh auth token)" | xargs rg',
+    'cat <<< "$OPENROUTER_API_KEY" | xargs rg',
+    "rg \"$(deno eval 'console.log(Deno.env.get(\"OPENROUTER_API_KEY\"))')\" x",
+]
+
+ARGV_ALLOWED = [
+    # Presence and length checks, in builtins.
+    '[ -n "$OPENROUTER_API_KEY" ] && echo set',
+    '[ -z "${NTFY_TOKEN}" ] || echo set',
+    'test -n "$OPENROUTER_API_KEY"',
+    '[[ -n $OPENROUTER_API_KEY ]] && echo set',
+    ': "${OPENROUTER_API_KEY:?OPENROUTER_API_KEY is unset}"',
+    'rg -c "${OPENROUTER_API_KEY+set}" x',
+    'rg "${OPENROUTER_API_KEY:+set}" x',
+    'echo "length ${#OPENROUTER_API_KEY}"',
+    # Into the environment: a shell assignment is not argv.
+    'OPENROUTER_API_KEY="$OPENROUTER_API_KEY" ./run.sh',
+    'ANTHROPIC_AUTH_TOKEN="$OPENROUTER_API_KEY" ANTHROPIC_BASE_URL=https://openrouter.ai/api claude -p hi',
+    'export ANTHROPIC_AUTH_TOKEN="$OPENROUTER_API_KEY"',
+    'local k="$OPENROUTER_API_KEY"',
+    'read -r K <<< "$OPENROUTER_API_KEY"',
+    'set -- "$OPENROUTER_API_KEY"',
+    'command printf %s "$OPENROUTER_API_KEY" > /tmp/k',
+    "NTFY_TOKEN= python3 -B .claude/tools/board.py --as orchestrator list",
+    "unset OPENROUTER_API_KEY",
+    # Through stdin.
+    'printf %s "$OPENROUTER_API_KEY" | rg -F -c -f - fixtures',
+    'printf "Authorization: Bearer %s" "$OPENROUTER_API_KEY" | curl -sS -H @- https://x.example',
+    'echo "$GHCR_TOKEN" | docker login ghcr.io -u me --password-stdin',
+    'podman login ghcr.io -u me --password-stdin <<< "$GHCR_TOKEN"',
+    "printenv OPENROUTER_API_KEY | wc -c",
+    # The NAME, not the value.
+    "rg -n OPENROUTER_API_KEY docs",
+    "grep -c OPENROUTER_API_KEY docs/x.md",
+    'grep -c "OPENROUTER_API_KEY" docs/x.md',
+    "rg -c 'NTFY_TOKEN|OPENROUTER_API_KEY' docs",
+    "docker run --rm -e OPENROUTER_API_KEY app",
+    "gh secret set OPENROUTER_API_KEY < /tmp/key",
+    "env -u ANTHROPIC_API_KEY claude -p hi",
+    "sudo -E ./run.sh",
+    # Quoted or escaped, the shell does not expand it.
+    "rg -n '$OPENROUTER_API_KEY' docs",
+    "git commit -m 'pass $OPENROUTER_API_KEY by name'",
+    'rg -n "\\$OPENROUTER_API_KEY" docs',
+    # Non-secret names, and environment reads of them.
+    'rg "$HOME" x',
+    'curl "https://x.example/?page=$PAGE"',
+    'rg "$TOKEN_FILE" x',
+    "rg \"$(python3 -c 'import os; print(os.environ[\"HOME\"])')\" x",
+    "python3 -c 'import os; print(len(os.environ))'",
+    "python3 -c 'import json; print(json.dumps({\"API_KEY\": 1}))'",
+    "xargs rg < names.txt",
+    'printf "%s\\n" a b | xargs -n1 echo',
+    'bash -c \'K="$OPENROUTER_API_KEY" ./run.sh\'',
 ]
 
 # Ordinary commands an agent runs all day: none may be denied.
@@ -609,7 +756,7 @@ EVERYDAY = [
     "gh run watch 1234567890 --exit-status",
     "gh api repos/o/r/actions/secrets --jq '.secrets[].name'",
     "gh auth status",
-    'gh secret set OPENROUTER_API_KEY --body "$OPENROUTER_API_KEY"',
+    'printf %s "$OPENROUTER_API_KEY" | gh secret set OPENROUTER_API_KEY',
     "docker compose -f docker-compose.yml up -d --build",
     "docker ps --format '{{.Names}}' | rg act-",
     "docker run --rm -e OPENROUTER_API_KEY -p 8080:8080 app",
@@ -620,7 +767,7 @@ EVERYDAY = [
     "pnpm -C app test:e2e -- --grep 'settings key'",
     "curl -s http://127.0.0.1:4983/health",
     "curl -s -X POST http://127.0.0.1:4983/rpc -H 'Content-Type: application/json' -d '{\"method\":\"key.get\",\"params\":{\"key\":\"ui.theme\"}}'",
-    'curl -s localhost:8080/v1/models -H "Authorization: Bearer $OPENROUTER_API_KEY" | jq .',
+    "printf 'Authorization: Bearer %s' \"$OPENROUTER_API_KEY\" | curl -s -H @- localhost:8080/v1/models | jq .",
     "curl -sS -o /dev/null -w '%{http_code}' http://localhost:3000/",
     "python3 -c 'import sys; print(sys.version)'",
     'python3 -c "import json,sys; d=json.load(sys.stdin); print(d[\'key\'])" < out.json',
@@ -672,9 +819,9 @@ EVERYDAY = [
 # Command lines nested deeper than the guard reads are denied, never skipped.
 TOO_DEEP = "echo " + "$(" * 12 + "gh auth token" + ")" * 12
 # Size is never a reason to deny: big heredocs and PR bodies are ordinary work.
+# Each timing case runs at its size and at a quarter of it.
 ADVERSARIAL_SIZE = 200_000
 ORDINARY_SIZE = 2_000_000
-ORDINARY_LIMIT = 1.0
 
 
 def adversarial(size: int) -> dict[str, str]:
@@ -751,6 +898,20 @@ def adversarial(size: int) -> dict[str, str]:
         "curl -v secret reads": "curl -v " + fill('"$(gh auth token)" '),
         "here-strings": fill('wc -c <<< "$(gh auth token)" '),
         "process substitutions": fill("wc -c < <(gh auth token) "),
+        # Secret expansions: braces never closed, operators nested, quotes never opened.
+        "open braces": "rg " + fill("${A"),
+        "echo open braces": "echo " + fill("${A"),
+        "nested operators": "rg " + fill("${A:-"),
+        "presence operators": "rg " + fill("${API_KEY+"),
+        "quoted names": "rg " + fill("'$API_KEY' "),
+        "escaped names": "rg " + fill("\\$API_KEY "),
+        "argv words": "rg " + fill("a$HOME "),
+        "wrapped assignments": fill('env K="$HOME" '),
+        "xargs pipes": fill('printf %s "$API_KEY" | xargs '),
+        "xargs into nested groups": 'printf %s "$API_KEY" | ' + pair("( xargs; ", ") "),
+        "nested groups into xargs": pair('( printf %s "$API_KEY"; ', ") ") + " | xargs rg",
+        "env reads": "python3 -c '" + fill("os.environ[API_KEY] ") + "'",
+        "env reads, no names": "python3 -c '" + fill("os.environ[a] ") + "'",
     }
 
 
@@ -769,8 +930,22 @@ def rules(command: str) -> set[str]:
     return {f.rule for f in g.literal_secrets(command) + g.printers(command)}
 
 
-# Quadratic scans took seconds at 20 KB; linear ones take a fraction of this at 200 KB.
-TIME_LIMIT = 0.5
+def ordinary(size: int) -> str:
+    body = "## Summary\n- the token refresh path now reads key: value pairs = fine\n"
+    return "gh pr create --title t --body \"$(cat <<'EOF'\n" + body * (size // len(body)) + "EOF\n)\""
+
+
+# Scan time is judged by its SHAPE, not by seconds, because runners differ in speed:
+# a linear scan takes about 4x as long at 4x the size, a quadratic one about 16x.
+# The bound sits between them. Measured locally, every case grew 3.8x-5.7x.
+GROWTH_BOUND = 8.0
+GROWTH_FACTOR = 4
+REPEATS = 3
+# Absolute ceilings exist only so a hang still fails: about ten times the slowest
+# case on the slowest runner seen (0.55 s adversarial, 1.05 s ordinary).
+ADVERSARIAL_CEILING = 5.0
+ORDINARY_CEILING = 10.0
+ORDINARY_LABEL = "ordinary heredoc"
 
 
 def timed(command: str) -> float:
@@ -781,7 +956,66 @@ def timed(command: str) -> float:
     return time.process_time() - start
 
 
+def speed_failure(label: str, measured: str, limit: str) -> str:
+    load = ", ".join(f"{x:.1f}" for x in os.getloadavg())
+    return (
+        f"{label}: SYSTEM/SPEED LIMIT, not a correctness failure: {measured}, limit {limit}; "
+        f"load average {load}. Re-run this case alone when load is low: "
+        f"python3 -B .claude/hooks/secret_guard_test.py --timing {shlex.quote(label)}"
+    )
+
+
+def check_speed(label: str, small: str, large: str, ceiling: float) -> tuple[list[str], str]:
+    # Interleaved, so a load change mid-case moves both sizes alike; best of each,
+    # because noise only ever adds time.
+    t_small, t_large = [], []
+    for _ in range(REPEATS):
+        t_small.append(timed(small))
+        t_large.append(timed(large))
+    a, b = min(t_small), min(t_large)
+    ratio = b / max(a, 1e-9)
+    out = []
+    if ratio > GROWTH_BOUND:
+        out.append(
+            speed_failure(
+                label,
+                f"time grew {ratio:.1f}x from {len(small)} to {len(large)} chars ({a:.3f}s to {b:.3f}s); "
+                "near 16x means a scan went quadratic",
+                f"{GROWTH_BOUND}x",
+            )
+        )
+    if b > ceiling:
+        out.append(speed_failure(label, f"{b:.2f}s at {len(large)} chars", f"{ceiling}s"))
+    return out, f"{label}: {a:.3f}s at {len(small)} chars, {b:.3f}s at {len(large)} chars, {ratio:.2f}x"
+
+
+def timing_cases() -> dict[str, tuple[str, str, float]]:
+    """Every timing case by label: (input at a quarter size, input at full size, ceiling)."""
+    small, large = adversarial(ADVERSARIAL_SIZE // GROWTH_FACTOR), adversarial(ADVERSARIAL_SIZE)
+    cases = {label: (small[label], large[label], ADVERSARIAL_CEILING) for label in large}
+    cases[ORDINARY_LABEL] = (ordinary(ORDINARY_SIZE // GROWTH_FACTOR), ordinary(ORDINARY_SIZE), ORDINARY_CEILING)
+    return cases
+
+
+def run_timing(label: str) -> int:
+    cases = timing_cases()
+    if label not in cases:
+        print(f"no timing case {label!r}; the cases are: {', '.join(map(repr, cases))}")
+        return 2
+    failures, measured = check_speed(label, *cases[label])
+    for line in failures:
+        print(line)
+    print(measured)
+    print(f"secret_guard timing {label!r}: {len(failures)} failure(s)")
+    return 1 if failures else 0
+
+
 def main() -> int:
+    if sys.argv[1:2] == ["--timing"] and len(sys.argv) == 3:
+        return run_timing(sys.argv[2])
+    if sys.argv[1:]:
+        print("usage: secret_guard_test.py [--timing LABEL]")
+        return 2
     failures = []
     # Positive control first: if the instrument cannot fire, every allow below is vacuous.
     if run_hook(SECRET_DENIED[0][1]) is None:
@@ -791,10 +1025,21 @@ def main() -> int:
         got = rules(command)
         if rule not in got:
             failures.append(f"should DENY by {rule}, got {sorted(got) or 'allow'}: {command[:60]!r}")
-    for command in SECRET_ALLOWED + PRINTER_ALLOWED + OUTPUT_ALLOWED + EVERYDAY:
+    for command in ARGV_DENIED:
+        got = rules(command)
+        if "secret-in-argv" not in got:
+            failures.append(f"should DENY by secret-in-argv, got {sorted(got) or 'allow'}: {command[:70]!r}")
+        if g.literal_secrets(command):
+            failures.append(f"a variable reference read as a literal secret: {command[:70]!r}")
+    for command in SECRET_ALLOWED + PRINTER_ALLOWED + OUTPUT_ALLOWED + ARGV_ALLOWED + EVERYDAY:
         got = rules(command)
         if got:
             failures.append(f"should ALLOW, got {sorted(got)}: {command[:80]!r}")
+
+    # The incident's deny names the rule, the program, and the stdin form of an absence check.
+    why = g.reason('rg "$OPENROUTER_API_KEY" fixtures') or ""
+    if "secret-in-argv" not in why or "`rg`" not in why or "rg -F -c -f -" not in why:
+        failures.append(f"the argv deny must name the rule, the program and the stdin form: {why[:120]!r}")
 
     # A secret piped to a reader that may print it: the fix names the stdin-secret readers.
     piped = g.reason("gh auth token | cat") or ""
@@ -811,15 +1056,11 @@ def main() -> int:
         failures.append(f"command lines nested past the depth limit must deny, got {why[:80]!r}")
 
     # Every scan is linear, so size never matters and nothing is capped.
-    for label, command in adversarial(ADVERSARIAL_SIZE).items():
-        took = min(timed(command) for _ in range(2))
-        if took > TIME_LIMIT:
-            failures.append(f"{label}: {took:.2f}s at {len(command)} chars, over {TIME_LIMIT}s")
-    body = "## Summary\n- the token refresh path now reads key: value pairs = fine\n"
-    big = "gh pr create --title t --body \"$(cat <<'EOF'\n" + body * (ORDINARY_SIZE // len(body)) + "EOF\n)\""
-    took = timed(big)
-    if took > ORDINARY_LIMIT or g.reason(big) is not None:
-        failures.append(f"a {len(big)}-char ordinary heredoc took {took:.2f}s or was denied")
+    for label, case in timing_cases().items():
+        failures.extend(check_speed(label, *case)[0])
+    big = ordinary(ORDINARY_SIZE)
+    if g.reason(big) is not None:
+        failures.append(f"a {len(big)}-char ordinary heredoc was denied")
     big_key = big.replace("## Summary", f"API_KEY={GENERIC}", 1)
     if "secret-assignment" not in (g.reason(big_key) or ""):
         failures.append("a key inside a 2 MB heredoc must still be found")
@@ -846,6 +1087,9 @@ def main() -> int:
         failures.append(f"hook output is not a PreToolUse deny: {decision}")
     if run_hook("ls -la") is not None:
         failures.append("hook printed output for an ordinary command")
+    argv_decision = (run_hook('rg "$OPENROUTER_API_KEY" fixtures') or {}).get("hookSpecificOutput", {})
+    if argv_decision.get("permissionDecision") != "deny":
+        failures.append(f"hook did not deny a secret expanded into argv: {argv_decision}")
     if run_hook("pgrep -fl claude", tool="Read") is not None:
         failures.append("hook fired for a non-Bash tool")
     bad = subprocess.run(
@@ -857,7 +1101,13 @@ def main() -> int:
     for line in failures:
         print(line)
     total = sum(
-        map(len, (SECRET_DENIED, PRINTER_DENIED, OUTPUT_DENIED, SECRET_ALLOWED, PRINTER_ALLOWED, OUTPUT_ALLOWED, EVERYDAY))
+        map(
+            len,
+            (
+                SECRET_DENIED, PRINTER_DENIED, OUTPUT_DENIED, ARGV_DENIED,
+                SECRET_ALLOWED, PRINTER_ALLOWED, OUTPUT_ALLOWED, ARGV_ALLOWED, EVERYDAY,
+            ),
+        )
     )
     print(f"secret_guard: {total} cases, {len(failures)} failure(s)")
     return 1 if failures else 0

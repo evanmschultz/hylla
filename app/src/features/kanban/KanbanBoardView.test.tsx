@@ -89,6 +89,27 @@ describe("KanbanBoardView", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("heads and names each column by its declared label, and one with none by its readable id", () => {
+    const b = board(["triage"]);
+    b.columns = [
+      { name: "waiting_on_human", label: "Waiting on you", position: 0 },
+      { name: "needs_a-second look", label: null, position: 1 },
+      { name: "triage", position: 2 },
+    ];
+    render(<KanbanBoardView board={b} runId="r1" />);
+
+    expect(
+      [...document.querySelectorAll("[data-column-label]")].map(
+        (e) => e.textContent,
+      ),
+    ).toEqual(["Waiting on you", "Needs a second look", "Triage"]);
+    // The id stays the selector and the join key; the words are the name.
+    const waiting = screen.getByRole("region", { name: "Waiting on you" });
+    expect(waiting.getAttribute("data-column")).toBe("waiting_on_human");
+    expect(document.body.textContent).not.toContain("waiting_on_human");
+    expect(screen.getByTestId("kanban-count-triage").textContent).toBe("1");
+  });
+
   it("an undeclared card column renders an alert naming the column, never drops the card", () => {
     render(<KanbanBoardView board={board(["triage", "limbo"])} runId="r1" />);
 
@@ -114,6 +135,7 @@ function freeCard(id: string, column: string): KanbanFreeCard {
     column,
     branch: null,
     body: "",
+    version: `${id}-v1`,
     comments: [],
     questions: [
       {

@@ -70,37 +70,118 @@ def _log(message: str) -> None:
         pass
 
 
-def _segments(command: str) -> list[list[str]]:
-    """Command text -> token lists, one per shell command.
+# shlex's default punctuation plus the newline, so an unquoted newline ends a
+# command the way it does in a shell while a quoted one stays inside its word.
+_PUNCTUATION = "();<>|&\n"
+_SEPARATING = frozenset(";&|()\n")
+# A line that cannot be lexed alone and still reads as a commit. Treating it as
+# one only runs the format check, which denies nothing on a clean tree.
+_RAW_COMMIT = re.compile(r"\bgit\b.*\bcommit\b")
 
-    Newlines separate commands in a shell script, so each line is lexed on its
-    own; a lexer treating them as whitespace would fuse `git status` and a
-    following `git commit` into one segment and miss the commit.
+
+def _lex(text: str, newline_separates: bool) -> list[str]:
+    """Shell words and operators; raises ValueError on unbalanced quoting."""
+    lexer = shlex.shlex(
+        text, posix=True, punctuation_chars=_PUNCTUATION if newline_separates else True
+    )
+    lexer.whitespace_split = True
+    if newline_separates:
+        lexer.whitespace = " \t\r"
+        # shlex ends a comment by discarding the rest of the line, newline
+        # included, and starts one at a `#` in mid-word. Both hide the command
+        # on the next line, so this pass is handed text with its comments
+        # already removed and reads every remaining `#` as the shell does.
+        lexer.commenters = ""
+    return list(lexer)
+
+
+def _strip_comments(text: str) -> str:
+    """Drop each shell comment and keep the newline that ends it.
+
+    A `#` starts a comment only unquoted and at the start of a word. Removing
+    just the comment's own text means a quote character inside it cannot pair
+    with one in a later command, and `ls # x; git commit` stays one command.
     """
+    out: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if ch == "\\" and quote == '"' and i + 1 < len(text):
+                out.append(text[i:i + 2])
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+        elif ch == "\\" and i + 1 < len(text):
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and (i == 0 or text[i - 1] in " \t\r\n;&|()"):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _is_operator(token: str) -> bool:
+    # Adjacent punctuation lexes as one token (`;\n`, `&&\n`), so a run made
+    # only of punctuation that holds a separator is a command boundary.
+    return token in OPERATORS or (
+        set(token) <= set(_PUNCTUATION) and bool(set(token) & _SEPARATING)
+    )
+
+
+def _split(tokens: list[str]) -> list[list[str]]:
     out: list[list[str]] = []
-    for line in command.splitlines():
+    current: list[str] = []
+    for token in tokens:
+        if _is_operator(token):
+            if current:
+                out.append(current)
+            current = []
+            continue
+        current.append(token)
+    if current:
+        out.append(current)
+    return out
+
+
+def _segments(command: str) -> tuple[list[list[str]], list[str]]:
+    """Command text -> (token lists one per shell command, lines no lexer read).
+
+    Two passes, and a commit either one finds counts. The WHOLE text is lexed
+    with newline as a separator, which is how a shell reads it: a quoted
+    multi-line message (`-m "subject<newline>body"`, `"$(cat <<'EOF' ...)"`)
+    stays one word and the `git commit` before it is seen. Each LINE is also
+    lexed alone, because one unbalanced quote anywhere (an apostrophe in a
+    heredoc body) makes the whole text unlexable, and the lines around it must
+    still be read.
+    """
+    # A backslash-newline is a line continuation: the shell deletes both.
+    text = command.replace("\\\n", "")
+    out: list[list[str]] = []
+    whole_lexed = True
+    try:
+        out += _split(_lex(_strip_comments(text), newline_separates=True))
+    except ValueError:
+        whole_lexed = False
+    unread: list[str] = []
+    for line in text.splitlines():
         if not line.strip():
             continue
         try:
-            lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
-            lexer.whitespace_split = True
-            tokens = list(lexer)
+            out += _split(_lex(line, newline_separates=False))
         except ValueError:
-            # Unbalanced quotes. A raw split would turn quoted MENTIONS of a
-            # commit into matches, so skip the line and log rather than guess.
-            _log(f"unlexable segment, not inspected: {line!r}")
-            continue
-        current: list[str] = []
-        for token in tokens:
-            if token in OPERATORS:
-                if current:
-                    out.append(current)
-                current = []
-                continue
-            current.append(token)
-        if current:
-            out.append(current)
-    return out
+            _log(f"unlexable segment: {line!r}")
+            if not whole_lexed:
+                unread.append(line)
+    return out, unread
 
 
 def _segment_is_commit(tokens: list[str]) -> bool:
@@ -128,7 +209,10 @@ def _segment_is_commit(tokens: list[str]) -> bool:
 
 
 def _is_commit(command: str) -> bool:
-    return any(_segment_is_commit(tokens) for tokens in _segments(command))
+    segments, unread = _segments(command)
+    return any(_segment_is_commit(tokens) for tokens in segments) or any(
+        _RAW_COMMIT.search(line) for line in unread
+    )
 
 
 def _rustfmt_diffs(stdout: str) -> list[str]:

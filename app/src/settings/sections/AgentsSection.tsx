@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -35,7 +36,7 @@ import {
   SparklesIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { SectionHeader } from "../components/SectionHeader";
 
 const ICON_OPTIONS: AgentIconId[] = [
@@ -46,6 +47,16 @@ const ICON_OPTIONS: AgentIconId[] = [
   "designer",
   "spark",
 ];
+
+/** What a screen reader calls each icon choice. */
+const ICON_NAMES: Record<AgentIconId, string> = {
+  coder: "Coder",
+  architect: "Architect",
+  reviewer: "Reviewer",
+  security: "Security",
+  designer: "Designer",
+  spark: "Spark",
+};
 
 export function AgentsSection() {
   const customInstructions = usePreferencesStore((s) => s.customInstructions);
@@ -84,7 +95,7 @@ export function AgentsSection() {
           <Button
             size="sm"
             variant="outline"
-            className="h-7 gap-1.5 px-2 text-[11px]"
+            className="h-7 gap-1.5 px-2 text-[0.6875rem]"
             onClick={() =>
               setEditingAgent({
                 id: newAgentId(),
@@ -118,7 +129,7 @@ export function AgentsSection() {
         <div className="flex items-center justify-between">
           <div className="flex flex-col">
             <Label>Snippets</Label>
-            <span className="text-[10.5px] text-muted-foreground">
+            <span className="text-[0.65625rem] text-muted-foreground">
               Reusable instructions you can drop into any prompt with{" "}
               <code className="rounded bg-muted/50 px-1 font-mono">
                 #handle
@@ -129,7 +140,7 @@ export function AgentsSection() {
           <Button
             size="sm"
             variant="outline"
-            className="h-7 gap-1.5 px-2 text-[11px]"
+            className="h-7 gap-1.5 px-2 text-[0.6875rem]"
             onClick={() =>
               setEditingSnippet({
                 id: newSnippetId(),
@@ -146,7 +157,7 @@ export function AgentsSection() {
         </div>
 
         {snippets.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-border/60 bg-card/30 px-4 py-6 text-center text-[11px] text-muted-foreground">
+          <div className="rounded-lg border border-dashed border-border/60 bg-card/30 px-4 py-6 text-center text-[0.6875rem] text-muted-foreground">
             No snippets yet. Create one and insert it with{" "}
             <code className="font-mono">#handle</code> in the AI input.
           </div>
@@ -157,15 +168,15 @@ export function AgentsSection() {
                 key={s.id}
                 className="flex items-center gap-2 rounded-lg border border-border/60 bg-card/60 px-3 py-2"
               >
-                <code className="rounded bg-muted/50 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                <code className="rounded bg-muted/50 px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted-foreground">
                   #{s.handle}
                 </code>
                 <div className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-[12px] font-medium">
+                  <span className="truncate text-[0.75rem] font-medium">
                     {s.name}
                   </span>
                   {s.description ? (
-                    <span className="truncate text-[10.5px] text-muted-foreground">
+                    <span className="truncate text-[0.65625rem] text-muted-foreground">
                       {s.description}
                     </span>
                   ) : null}
@@ -252,15 +263,15 @@ function AgentCard({
           <HugeiconsIcon icon={Icon} size={14} strokeWidth={1.5} />
         </div>
         <div className="flex min-w-0 flex-1 flex-col">
-          <span className="flex items-center gap-1.5 text-[12.5px] font-medium">
+          <span className="flex items-center gap-1.5 text-[0.78125rem] font-medium">
             {agent.name}
             {agent.builtIn ? (
-              <span className="rounded bg-muted/50 px-1 py-0.5 text-[9px] tracking-wide text-muted-foreground uppercase">
+              <span className="rounded bg-muted/50 px-1 py-0.5 text-[0.5625rem] tracking-wide text-muted-foreground uppercase">
                 Built-in
               </span>
             ) : null}
           </span>
-          <span className="line-clamp-2 text-[10.5px] leading-relaxed text-muted-foreground">
+          <span className="line-clamp-2 text-[0.65625rem] leading-relaxed text-muted-foreground">
             {agent.description}
           </span>
         </div>
@@ -270,7 +281,7 @@ function AgentCard({
           size="sm"
           variant={active ? "default" : "outline"}
           onClick={onActivate}
-          className="h-6 gap-1 px-2 text-[10.5px]"
+          className="h-6 gap-1 px-2 text-[0.65625rem]"
         >
           {active ? (
             <>
@@ -327,6 +338,7 @@ function AgentEditorDialog({
 }) {
   const [draft, setDraft] = useState<Agent | null>(agent);
   useEffect(() => setDraft(agent), [agent]);
+  const ids = useId();
   if (!draft) return null;
 
   const isNew = !existing.some((a) => a.id === draft.id);
@@ -337,14 +349,17 @@ function AgentEditorDialog({
     <Dialog open={!!agent} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle className="text-[14px]">
+          <DialogTitle className="text-[0.875rem]">
             {isNew ? "New agent" : "Edit agent"}
           </DialogTitle>
+          <DialogDescription className="text-[0.75rem]">
+            A persona the AI takes on. Pick it from the input bar.
+          </DialogDescription>
         </DialogHeader>
         <div className="-mx-2 max-h-[calc(100vh-14rem)] overflow-y-auto px-2 flex flex-col gap-3">
           <div className="flex gap-2">
-            <div className="flex flex-col gap-1">
-              <Label>Icon</Label>
+            <fieldset className="flex min-w-0 flex-col gap-1">
+              <legend className={cn(LABEL_CLASS, "mb-1")}>Icon</legend>
               <div className="flex flex-wrap gap-1">
                 {ICON_OPTIONS.map((id) => {
                   const Icon = AGENT_ICONS[id] ?? SparklesIcon;
@@ -353,6 +368,8 @@ function AgentEditorDialog({
                     <button
                       key={id}
                       type="button"
+                      aria-label={ICON_NAMES[id]}
+                      aria-pressed={active}
                       onClick={() => setDraft({ ...draft, icon: id })}
                       className={cn(
                         "flex size-7 items-center justify-center rounded-md border transition-colors",
@@ -366,37 +383,40 @@ function AgentEditorDialog({
                   );
                 })}
               </div>
-            </div>
+            </fieldset>
             <div className="flex flex-1 flex-col gap-1">
-              <Label>Name</Label>
+              <Label htmlFor={`${ids}-name`}>Name</Label>
               <Input
+                id={`${ids}-name`}
                 value={draft.name}
                 onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                className="h-8 text-[12px]"
+                className="h-8 text-[0.75rem]"
                 placeholder="e.g. Test Engineer"
               />
             </div>
           </div>
           <div className="flex flex-col gap-1">
-            <Label>Description</Label>
+            <Label htmlFor={`${ids}-description`}>Description</Label>
             <Input
+              id={`${ids}-description`}
               value={draft.description}
               onChange={(e) =>
                 setDraft({ ...draft, description: e.target.value })
               }
               placeholder="One line — shown in the agent picker"
-              className="h-8 text-[12px]"
+              className="h-8 text-[0.75rem]"
             />
           </div>
           <div className="flex flex-col gap-1">
-            <Label>Instructions</Label>
+            <Label htmlFor={`${ids}-instructions`}>Instructions</Label>
             <Textarea
+              id={`${ids}-instructions`}
               value={draft.instructions}
               onChange={(e) =>
                 setDraft({ ...draft, instructions: e.target.value })
               }
               placeholder="Persona & rules. Appended to Hylla's core system prompt."
-              className="min-h-40 resize-y text-[12px] leading-relaxed"
+              className="text-[0.75rem] leading-relaxed"
             />
           </div>
         </div>
@@ -430,6 +450,7 @@ function SnippetEditorDialog({
 }) {
   const [draft, setDraft] = useState<Snippet | null>(snippet);
   useEffect(() => setDraft(snippet), [snippet]);
+  const ids = useId();
   if (!draft) return null;
 
   const handleErr = !draft.handle
@@ -448,21 +469,32 @@ function SnippetEditorDialog({
     <Dialog open={!!snippet} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle className="text-[14px]">
+          <DialogTitle className="text-[0.875rem]">
             {existing.some((s) => s.id === draft.id)
               ? "Edit snippet"
               : "New snippet"}
           </DialogTitle>
+          <DialogDescription className="text-[0.75rem]">
+            Text you drop into any prompt by typing its #handle.
+          </DialogDescription>
         </DialogHeader>
         <div className="-mx-2 max-h-[calc(100vh-14rem)] overflow-y-auto px-2 flex flex-col gap-3">
           <div className="flex gap-2">
             <div className="flex w-32 flex-col gap-1">
-              <Label>Handle</Label>
+              <Label htmlFor={`${ids}-handle`}>Handle</Label>
               <div className="relative">
-                <span className="absolute top-1/2 left-2 -translate-y-1/2 font-mono text-[11.5px] text-muted-foreground">
+                <span
+                  aria-hidden="true"
+                  className="absolute top-1/2 left-2 -translate-y-1/2 font-mono text-[0.71875rem] text-muted-foreground"
+                >
                   #
                 </span>
                 <Input
+                  id={`${ids}-handle`}
+                  aria-invalid={handleErr ? true : undefined}
+                  aria-describedby={
+                    handleErr ? `${ids}-handle-error` : undefined
+                  }
                   value={draft.handle}
                   onChange={(e) =>
                     setDraft({
@@ -471,43 +503,49 @@ function SnippetEditorDialog({
                     })
                   }
                   placeholder="review"
-                  className="h-8 pl-5 font-mono text-[11.5px]"
+                  className="h-8 pl-5 font-mono text-[0.71875rem]"
                 />
               </div>
               {handleErr ? (
-                <span className="text-[10px] text-destructive">
+                <span
+                  id={`${ids}-handle-error`}
+                  className="text-[0.625rem] text-destructive"
+                >
                   {handleErr}
                 </span>
               ) : null}
             </div>
             <div className="flex flex-1 flex-col gap-1">
-              <Label>Name</Label>
+              <Label htmlFor={`${ids}-name`}>Name</Label>
               <Input
+                id={`${ids}-name`}
                 value={draft.name}
                 onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                 placeholder="e.g. Pre-merge review checklist"
-                className="h-8 text-[12px]"
+                className="h-8 text-[0.75rem]"
               />
             </div>
           </div>
           <div className="flex flex-col gap-1">
-            <Label>Description</Label>
+            <Label htmlFor={`${ids}-description`}>Description</Label>
             <Input
+              id={`${ids}-description`}
               value={draft.description}
               onChange={(e) =>
                 setDraft({ ...draft, description: e.target.value })
               }
               placeholder="One line — shown in the # picker"
-              className="h-8 text-[12px]"
+              className="h-8 text-[0.75rem]"
             />
           </div>
           <div className="flex flex-col gap-1">
-            <Label>Content</Label>
+            <Label htmlFor={`${ids}-content`}>Content</Label>
             <Textarea
+              id={`${ids}-content`}
               value={draft.content}
               onChange={(e) => setDraft({ ...draft, content: e.target.value })}
               placeholder="Inserted into the prompt as a <snippet> block when you use #handle."
-              className="min-h-40 resize-y font-mono text-[11.5px] leading-relaxed"
+              className="font-mono text-[0.71875rem] leading-relaxed"
             />
           </div>
         </div>
@@ -527,6 +565,7 @@ function SnippetEditorDialog({
 function CustomInstructionsBlock({ value }: { value: string }) {
   const [draft, setDraft] = useState(value);
   const hadFirstSync = useRef(false);
+  const id = useId();
 
   useEffect(() => {
     if (!hadFirstSync.current) {
@@ -538,9 +577,9 @@ function CustomInstructionsBlock({ value }: { value: string }) {
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center justify-between">
-        <Label>Custom instructions</Label>
+        <Label htmlFor={id}>Custom instructions</Label>
         {/* {savedTick > 0 ? (
-          <span className="text-[10px] text-muted-foreground">Saved</span>
+          <span className="text-[0.625rem] text-muted-foreground">Saved</span>
         ) : null} */}
         {draft && (
           <Button size="xs" onClick={() => void setCustomInstructions(draft)}>
@@ -549,19 +588,35 @@ function CustomInstructionsBlock({ value }: { value: string }) {
         )}
       </div>
       <Textarea
+        id={id}
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
         placeholder="e.g. Always reply in concise bullet points. Prefer pnpm over npm. My machine is an M-series Mac."
-        className="min-h-[100px] resize-y bg-card/60 font-sans text-[12px] leading-relaxed border border-border"
+        className="bg-card/60 font-sans text-[0.75rem] leading-relaxed border border-border"
       />
     </div>
   );
 }
 
-function Label({ children }: { children: React.ReactNode }) {
-  return (
-    <span className="text-[11px] font-medium tracking-tight text-muted-foreground">
+const LABEL_CLASS =
+  "text-[0.6875rem] font-medium tracking-tight text-muted-foreground";
+
+/**
+ * A field's visible name. Given `htmlFor` it is a real `<label>`, so the field
+ * keeps its name once typing hides the placeholder; without it, a caption.
+ */
+function Label({
+  children,
+  htmlFor,
+}: {
+  children: React.ReactNode;
+  htmlFor?: string;
+}) {
+  return htmlFor ? (
+    <label htmlFor={htmlFor} className={LABEL_CLASS}>
       {children}
-    </span>
+    </label>
+  ) : (
+    <span className={LABEL_CLASS}>{children}</span>
   );
 }

@@ -14,7 +14,7 @@ prose by hand. **The agent reasons; Hylla informs.**
 
 > **Status:** in active development toward `v0.1.0`, with a Rust core. There is no published
 > release or registry package yet — build from source (below). You bring your own agent harness
-> and your own embedding endpoint. Anything this README labels **designed** is not a working
+> and your own embedding endpoint. Claude Code is the only harness the MVP supports. Anything this README labels **designed** is not a working
 > control yet. Licensed under Apache-2.0. Expect `0.x` churn.
 
 ## Why Hylla
@@ -455,6 +455,11 @@ broadly than grants (Unicode case-folded), so a denial can cover more than you t
 starting with a hyphen); `hylla lsp list` and `hylla lsp remove LANGUAGE` manage them. Hylla bundles
 none. Editing code needs its grammar and a registered server; config files need only a grammar.
 
+**MVP code languages: Rust, TypeScript/TSX, JavaScript, Python and Go.** Any other code — C,
+C++, C#, Java, Ruby — refuses the whole ingest, naming each file. To ingest the rest of such a
+repo, add them to the call's ignore list (`--ignore '*.java'`). With no code language declared
+at all, every code file refuses; `hylla settings reset unit_language_rules/rust` restores one.
+
 **⚠ The current GDD tools edit your live files.** They support anchored region replacement and
 whole-file create, delete and move, plus graph metadata edits. They are not the copy workspace
 described below. `hylla_gdd_commit` commits through Hylla — declare `gdd.commit_name` and
@@ -499,7 +504,8 @@ the scientific literature.
 CLI: a name, one `argv` list, working directory, config directory, MCP seed, output mode (`json`,
 `jsonl` or `text`), timeout, and API settings. Seed profiles exist for Claude Code and Codex
 (subscription) and omp (API key via OpenRouter); omp and Codex pass `--model={model}`, filled from
-the agent route that uses the profile. Edit or replace them. On upgrade, a seeded row you never
+the agent route that uses the profile. **Claude Code is the only supported harness for MVP; the
+Codex and omp seeds are unproven examples, not support.** Edit or replace them. On upgrade, a seeded row you never
 edited takes the new seed; a row you edited is kept and reported.
 **Store environment-variable names, never secret values** — a declared value is refused. `argv` is
 stored exactly as you write it, so a secret typed into `argv` is stored in plain text.
@@ -578,7 +584,7 @@ work.
   source.
 - **Audit retention**, set by you, default 30 days, "forever" allowed.
 - **Agent launching.** Placeholders you write into `argv` for the run directory, settings and MCP
-  config paths; declared tool inventories; per-harness settings translation; separate editor and
+  config paths; declared tool inventories; separate editor and
   summarizer roles by default; command-based secret sources with a warning when you declare them.
 - **Workflow autonomy.** Declared event subscribers with the causing event recorded, durable
   suspend/resume with a timeout, recipient and expiry action you declare, per-step retry with a
@@ -591,7 +597,7 @@ work.
 
 ## After MVP
 
-Detecting and refusing unchanged re-ingests; per-project include/exclude settings; per-project and
+Settings translation between harnesses, built by you; detecting and refusing unchanged re-ingests; per-project include/exclude settings; per-project and
 per-route credentials; richer retraction grading and a community process for refutation; following
 dependencies and references into further ingests; automatic release detection and fuller version
 ordering; ingesting older versions after newer ones; detecting commits made outside Hylla; document

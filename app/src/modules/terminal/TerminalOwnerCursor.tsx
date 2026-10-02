@@ -7,9 +7,11 @@ import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import {
   heldBy,
   heldByOther,
-  thisDevice,
+  whoHasIt,
 } from "@/modules/sidebar/lib/desktopSession";
 import * as React from "react";
+import { createPortal } from "react-dom";
+import { useTerminalOwnerSlot } from "./lib/keysSlot";
 import {
   DESKTOP_DEVICE,
   DESKTOP_NAME,
@@ -32,14 +34,7 @@ export function refusalText(refusal: unknown): string {
   return `${who === DESKTOP_DEVICE ? DESKTOP_NAME : who} is typing. Try again.`;
 }
 
-/**
- * The holder, never under a name this reader also answers to: the desktop
- * labels connections, not devices, so a phone that reconnected carries the
- * label of the phone reading this.
- */
-export function whoHasIt(device: string): string {
-  return device === thisDevice() ? "Someone else" : device;
-}
+export { whoHasIt };
 
 /**
  * Who has this terminal, drawn over the terminal and nothing else: every other
@@ -51,15 +46,19 @@ export function whoHasIt(device: string): string {
 export function TerminalOwnerCursor({
   pty,
   onTap,
+  inStrip = true,
 }: {
   pty: number | null;
   /**
-   * Runs inside the tap itself, before the desktop answers: iOS raises the
-   * keyboard only for a focus made during the gesture. A refusal is shown on
+   * Runs inside the tap's click, before the desktop answers: iOS raises the
+   * keyboard only for a focus made there (`focusAfresh`). A refusal is shown on
    * the blur, which stays up.
    */
   onTap?: () => void;
+  /** This terminal is the one on screen, so the strip's mark is its own. */
+  inStrip?: boolean;
 }): React.ReactElement | null {
+  const strip = useTerminalOwnerSlot();
   const [state, setState] = React.useState<OwnerState>({ held: "nobody" });
   const [refused, setRefused] = React.useState<string | null>(null);
 
@@ -80,16 +79,40 @@ export function TerminalOwnerCursor({
   if (pty === null || state.held === "nobody") return null;
 
   if (state.held === "me") {
+    const dot = (
+      <span
+        aria-hidden="true"
+        className="size-1.5 shrink-0 rounded-full bg-emerald-500"
+      />
+    );
+    // Beside the terminal's name where a strip offers the place: there it
+    // covers nothing. One strip serves every tab, so only the terminal on
+    // screen speaks in it.
+    if (strip) {
+      return inStrip
+        ? createPortal(
+            <span
+              data-testid="terminal-owner-dot"
+              data-held="me"
+              className="pointer-events-none inline-flex shrink-0 items-center gap-1.5 text-muted-foreground"
+            >
+              {dot}
+              {/* Always the word: a dot alone says nothing to a reader who
+                  does not already know what it stands for. A narrow strip
+                  puts it on a line of its own under the name. */}
+              <span data-testid="terminal-owner-word">Yours</span>
+            </span>,
+            strip,
+          )
+        : null;
+    }
     return (
       <span
         data-testid="terminal-owner-dot"
         data-held="me"
-        className="pointer-events-none absolute right-2 top-2 z-10 inline-flex items-center gap-1.5 rounded-full bg-background/80 px-1.5 py-0.5 text-[10px] text-muted-foreground"
+        className="pointer-events-none absolute right-2 top-2 z-10 inline-flex items-center gap-1.5 rounded-full bg-background/80 px-1.5 py-0.5 text-[0.625rem] text-muted-foreground"
       >
-        <span
-          aria-hidden="true"
-          className="size-1.5 shrink-0 rounded-full bg-emerald-500"
-        />
+        {dot}
         <span>Yours</span>
       </span>
     );
@@ -103,7 +126,8 @@ export function TerminalOwnerCursor({
 
   return (
     // Never focusable: keyboard focus stays in the terminal beneath, where
-    // typing takes control. The pointer handler is that same act by finger.
+    // typing takes control. The click handler is that same act by finger.
+    // biome-ignore lint/a11y/useKeyWithClickEvents: never a tab stop by design; a keyboard takes control by typing into the terminal beneath.
     <div
       data-testid="terminal-owner-blur"
       data-held="them"
@@ -112,10 +136,11 @@ export function TerminalOwnerCursor({
       // A focus change here would leave the keyboard typing into nothing:
       // the terminal underneath keeps it.
       onMouseDown={(e) => e.preventDefault()}
-      onPointerDown={(e) => {
-        e.preventDefault();
+      // The tap is the click, never the press: see `focusAfresh`. A handler
+      // that cancels the press would cancel the click with it.
+      onClick={() => {
         setRefused(null);
-        onTap?.();
+        focusAfresh(onTap);
         takeTerminal(pty).catch((refusal: unknown) =>
           setRefused(refusalText(refusal)),
         );
@@ -142,6 +167,24 @@ export function TerminalOwnerCursor({
 }
 
 /**
+ * Focuses the terminal from inside a click so that the phone's keyboard comes
+ * up with it.
+ *
+ * iOS moves DOM focus for a `focus()` made on the press (`pointerdown`,
+ * `pointerup`) but starts no keyboard for it; only the click that completes a
+ * tap raises one. After a press-time focus the field is already focused, so the
+ * click's own `focus()` changes nothing and raises nothing either, and the tap
+ * reads as ignored until a second one. So whatever holds focus is let go
+ * first: a field focused again raises nothing.
+ */
+export function focusAfresh(focus: (() => void) | undefined): void {
+  if (!focus) return;
+  const held = document.activeElement;
+  if (held instanceof HTMLElement && held !== document.body) held.blur();
+  focus();
+}
+
+/**
  * Whether the question "who holds this terminal?" has a second answer. Enrolment
  * says who MAY connect, so the LIVE list is what this reads.
  */
@@ -159,9 +202,11 @@ export function sharedWithAnotherDevice(live: LiveConnection[]): boolean {
 export function LeafOwnerCursor({
   leafId,
   onTap,
+  inStrip,
 }: {
   leafId: number;
   onTap?: () => void;
+  inStrip?: boolean;
 }): React.ReactElement | null {
   const pty = React.useSyncExternalStore(
     React.useCallback((cb) => subscribePtyId(leafId, cb), [leafId]),
@@ -170,5 +215,5 @@ export function LeafOwnerCursor({
   );
   const { live } = usePhoneLink(tauriPhoneLinkClient);
   if (!sharedWithAnotherDevice(live)) return null;
-  return <TerminalOwnerCursor pty={pty} onTap={onTap} />;
+  return <TerminalOwnerCursor pty={pty} onTap={onTap} inStrip={inStrip} />;
 }

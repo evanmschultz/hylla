@@ -32,7 +32,6 @@ import { CommandPalette, createCommandItems } from "@/modules/command-palette";
 import {
   type EditorPaneHandle,
   NewEditorDialog,
-  useApplyEditorFontSize,
   useEditorFileSync,
 } from "@/modules/editor";
 import { useDraftNotice } from "@/modules/editor/lib/drafts";
@@ -46,14 +45,17 @@ import {
   Header,
   type SearchInlineHandle,
   type SearchTarget,
+  type SpaceSwitcherSlot,
 } from "@/modules/header";
 import { setLspNavigator } from "@/modules/lsp";
 import { NoticesBridge } from "@/modules/notices/NoticesBridge";
 import { loadNoticeBoard, openTappedTerminal } from "@/modules/notices/open";
+import { PhoneNav, terminalsPanel, usePhoneDrawer } from "@/modules/phoneNav";
 import type { PreviewPaneHandle } from "@/modules/preview";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
+import { useApplyFonts } from "@/modules/settings/useApplyFonts";
 import {
   type ShortcutHandlers,
   type ShortcutId,
@@ -64,7 +66,7 @@ import {
   FEATURE_VIEW,
   FeatureLaunchPanel,
   KIND_OF_VIEW,
-  PhoneDrawerSection,
+  PhoneDrawer,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
   SIDEBAR_PANELS,
@@ -94,6 +96,7 @@ import {
   useWindowTitle,
   useWorkspaceCwd,
 } from "@/modules/tabs";
+import { sessionName } from "@/modules/tabs/lib/sessionName";
 import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
 import {
   clearFocusedTerminal,
@@ -107,6 +110,11 @@ import {
   useTerminalFileDrop,
   writeToSession,
 } from "@/modules/terminal";
+import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
+import {
+  ptyIdForLeaf,
+  subscribeAnyPtyId,
+} from "@/modules/terminal/lib/useTerminalSession";
 import { ThemeProvider, useThemeFileEditing } from "@/modules/theme";
 import { adoptFeatureTabs } from "@/modules/workbench/adoptTabs";
 import { KeptView } from "@/modules/workbench/keepAlive";
@@ -159,6 +167,7 @@ import {
   usePhoneLaunchMirror,
 } from "./hooks/useTerminalTargets";
 import { useWorkspaceSwitcher } from "./hooks/useWorkspaceSwitcher";
+import { useTabTrail } from "./tabTrail";
 import {
   type DockedSidebar,
   useBothSidebarsFit,
@@ -180,6 +189,9 @@ function focusedMainView(): string | null {
     null
   );
 }
+
+/** Which shell each pane runs, as the sidebar's terminal list reads it. */
+const TERMINAL_SHELLS = { of: ptyIdForLeaf, subscribe: subscribeAnyPtyId };
 
 /** Only the phone mirrors desktop sessions, so only it can bring one back. */
 const REATTACH_DESKTOP_SESSION: ReattachDesktopSession | undefined =
@@ -258,7 +270,7 @@ export default function App() {
   const [gitHistoryHandle, setGitHistoryHandle] =
     useState<GitHistorySearchHandle | null>(null);
   const { zoomIn, zoomOut, zoomReset } = useZoom();
-  useApplyEditorFontSize();
+  useApplyFonts();
   useTerminalFileDrop();
   const explorerRef = useRef<FileExplorerHandle>(null);
 
@@ -364,10 +376,16 @@ export default function App() {
         leafIds(tab.paneTree).length === 1 &&
         !now.some((t) => t.id !== tab.id && t.spaceId === tab.spaceId);
       if (lastInSpace) openFeatureTab("kanban");
+      // Read before the pane closes, and said by the name the terminal list
+      // gave it: a line naming it by its folder names nothing the reader saw
+      // in that list.
+      const pty = ptyIdForLeaf(leafId);
+      const name =
+        tab.customTitle ?? (pty === null ? tab.title : sessionName(pty));
       closePaneByLeaf(leafId);
       sayLinkNotice(
         `gone-leaf:${leafId}`,
-        `Closed “${tab.customTitle ?? tab.title}”: the desktop no longer has that terminal.`,
+        `Closed “${name}”: the desktop no longer has that terminal.`,
       );
     });
   }, [closePaneByLeaf, openFeatureTab]);
@@ -422,6 +440,7 @@ export default function App() {
   const bothSidebarsFit = useBothSidebarsFit();
   const { drawerOpen, setDrawerOpen, toggleSidebar, closeDrawerAfter } =
     useSidebarDrawer(compact, sidebarGroups.primary.toggle);
+  const phoneDrawer = usePhoneDrawer(drawerOpen, setDrawerOpen);
 
   // The main area's views beside the tab stack (desktop only; the phone keeps
   // the board and graph as tabs, one screen at a time).
@@ -608,7 +627,17 @@ export default function App() {
       isPhoneBuild()
         ? {
             device: thisDevice(),
-            onAttach: closeDrawerAfter(attachDesktopSessionTab),
+            onAttach: closeDrawerAfter((remote: RemoteTarget) => {
+              const tabId = attachDesktopSessionTab(remote);
+              // A shell already open is shown where it is, which may be
+              // another space; a new tab is made in this one.
+              const space = tabsRef.current.find(
+                (t) => t.id === tabId,
+              )?.spaceId;
+              if (space && space !== useSpaces.getState().activeId) {
+                useSpaces.getState().setActive(space);
+              }
+            }),
           }
         : null,
     [closeDrawerAfter, attachDesktopSessionTab],
@@ -644,20 +673,17 @@ export default function App() {
   const isBlockTab = activeTerminalTab?.blocks === true;
   const isEditorTab = activeTab?.kind === "editor";
   const isGitHistoryTab = activeTab?.kind === "git-history";
+  // Back with nothing drawn over the tabs returns to the tab before.
+  const tabTrail = useTabTrail(activeId, setActiveId, (id) =>
+    tabsRef.current.some((t) => t.id === id),
+  );
   // A tapped question push lands on the board; the board opens the question.
-  // On the phone the board is a tab, and closing the question goes back to the
-  // tab the push took the reader from, if it is still there.
+  // On the phone the board is a tab, and closing the question is a step back
+  // to the tab the push took the reader from, if it is still there.
   useOpenBoardOnLinkedQuestion(
     () => openHyllaFeature("kanban"),
     activeTab?.kind === "kanban",
-    compact
-      ? () => {
-          const from = activeId;
-          return () => {
-            if (tabsRef.current.some((t) => t.id === from)) setActiveId(from);
-          };
-        }
-      : undefined,
+    compact ? () => tabTrail.returnHere() : undefined,
   );
 
   useEditorFileSync({ tabs, tabsRef, editorRefs });
@@ -928,9 +954,10 @@ export default function App() {
 
   // A mirrored desktop session carries no cwd until the desktop shell's next
   // OSC 7; naming the session beats reading as a terminal that has no folder.
+  // The same name its tab and the terminal list give it.
   const activeSessionName =
     activeTab?.kind === "terminal" && activeTab.remote !== undefined
-      ? `Desktop session ${activeTab.remote.sessionId}`
+      ? sessionName(activeTab.remote.sessionId)
       : null;
 
   const activeFilePath = (() => {
@@ -1392,8 +1419,11 @@ export default function App() {
     [setActiveId],
   );
 
-  const spaceSwitcher = (
+  const spaceSwitcher = (slot: SpaceSwitcherSlot) => (
     <SpaceSwitcher
+      triggerHidden={slot.triggerHidden}
+      returnFocus={slot.returnFocus}
+      compact={slot.compact}
       open={switcherOpen}
       onOpenChange={setSwitcherOpen}
       tabs={tabs}
@@ -1531,6 +1561,13 @@ export default function App() {
     onOpenDiff: closeDrawerAfter(openGitDiffTab),
     onOpenGitGraph: closeDrawerAfter(openGitGraphFromContext),
     onNavigateToPath: cdInNewTab,
+    terminals: {
+      tabs,
+      activeId,
+      onPick: closeDrawerAfter(jumpToTab),
+      onNew: closeDrawerAfter(openNewTab),
+      shells: TERMINAL_SHELLS,
+    },
     featurePanel: (kind, label) =>
       compact ? (
         <FeatureLaunchPanel
@@ -1669,12 +1706,6 @@ export default function App() {
       ? [primaryDock, secondaryDock]
       : [secondaryDock, primaryDock];
 
-  // The phone gets ONE drawer listing every panel — never a drawer per side.
-  const drawerPanels = [
-    ...sidebarGroups.primary.panels,
-    ...sidebarGroups.secondary.panels,
-  ];
-
   const shell = (
     <ThemeProvider>
       <TooltipProvider>
@@ -1705,6 +1736,7 @@ export default function App() {
               onActivateLocalAgent={onActivateLocalAgent}
               onOpenSettings={() => void openSettingsWindow()}
               spaceSwitcher={spaceSwitcher}
+              onOpenSpaces={() => setSwitcherOpen(true)}
               searchTarget={searchTarget}
               searchRef={searchInlineRef}
               onOverrideLanguage={setOverrideLanguage}
@@ -1712,24 +1744,37 @@ export default function App() {
             />
           )}
 
-          <main className="zoom-content flex min-h-0 flex-1 flex-col">
+          <main className="flex min-h-0 flex-1 flex-col">
             <WorkspaceLayout
               compact={compact}
               drawerOpen={drawerOpen}
               onDrawerOpenChange={setDrawerOpen}
               docked={dockedSidebars}
+              // The phone gets ONE drawer listing every panel, never one per side.
               drawer={
-                <SidebarDock
-                  label="Sidebar"
-                  side="left"
-                  panels={drawerPanels}
-                  ctx={sidebarCtx}
-                  activeView={
-                    sidebarGroups.primary.activeView ??
-                    sidebarGroups.secondary.activeView
+                <PhoneDrawer
+                  primary={sidebarGroups.primary}
+                  secondary={sidebarGroups.secondary}
+                  lead={
+                    isPhoneBuild()
+                      ? [
+                          terminalsPanel({
+                            terminals: tabs.filter(
+                              (t) => t.kind === "terminal",
+                            ),
+                            activeId,
+                            onPick: closeDrawerAfter(jumpToTab),
+                            onNew: closeDrawerAfter(openNewTab),
+                            desktop: desktopSessions,
+                            shells: TERMINAL_SHELLS,
+                          }),
+                        ]
+                      : []
                   }
+                  ctx={sidebarCtx}
+                  pick={phoneDrawer.view}
+                  onPick={phoneDrawer.pick}
                   onSelectView={cycleSidebarView}
-                  footer={<PhoneDrawerSection desktop={desktopSessions} />}
                 />
               }
               workspace={withMainViews(
@@ -1797,6 +1842,17 @@ export default function App() {
               onSave={saveActiveFile}
             />
           )}
+
+          {/* Phone chrome, keyed to the phone build and never to width: a
+              narrow desktop window is still the desktop app. */}
+          {isPhoneBuild() && !zenMode ? (
+            <PhoneNav
+              tabs={tabs}
+              activeId={activeId}
+              openFeature={openHyllaFeature}
+              drawer={phoneDrawer}
+            />
+          ) : null}
 
           <AgentNotificationsBridge
             tabs={tabs}

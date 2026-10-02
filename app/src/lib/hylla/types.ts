@@ -379,6 +379,12 @@ export interface IngestSummary {
    * language was served.
    */
   unserved_languages: UnservedLanguage[];
+  /**
+   * Language servers this ingest queried that declare no ready signal. If one
+   * answered while still loading, edges of its language are missing. Empty
+   * when every queried server declared one.
+   */
+  servers_without_ready_signal: ServerWithoutReadySignal[];
   /** The ignore patterns this call declared. */
   ignore_patterns: string[];
   /** Files those patterns left out; not counted in `files_walked`. */
@@ -433,6 +439,12 @@ export interface SkipListReport {
 export interface UnservedLanguage {
   language: string;
   files: number;
+}
+
+/** One queried server with no ready signal — `hylla_fe_api::ServerWithoutReadySignal`. */
+export interface ServerWithoutReadySignal {
+  language: string;
+  command: string;
 }
 
 /** Bottom-up summary coverage for one artifact — `hylla_fe_api::EnrichmentCoverage`. */
@@ -846,7 +858,10 @@ export interface WorkflowEvent {
 
 /** One declared board column — mirror of `hylla_fe_api::KanbanColumn`. */
 export interface KanbanColumn {
+  /** The id a card's `column` holds. */
   name: string;
+  /** The declared words to show for it; absent or `null` when none are declared. */
+  label?: string | null;
   position: number;
 }
 
@@ -868,6 +883,8 @@ export interface KanbanCard {
   step_key: string;
   /** The column the card's open window records; may be undeclared. */
   column: string;
+  /** Files attached to the card itself, in id order. */
+  attachments?: KanbanAttachment[];
   /** Comments on the card, in id order. */
   comments: KanbanEntry[];
   /** Every question on the card, answered or open, in id order. */
@@ -882,6 +899,65 @@ export interface KanbanEntry {
   id: string;
   author: string;
   body: string;
+  /** Files attached to it, in id order. */
+  attachments?: KanbanAttachment[];
+}
+
+/**
+ * A file on the desktop that a card or its thread points at — mirror of
+ * `hylla_fe_api::KanbanAttachment`. A reference, never a copy: its bytes are
+ * read by `attachment_id` alone, and only while they still hash to `sha256`.
+ * Optional on every holder because a desktop that serves no attachments sends
+ * no field. No desktop path: the phone gets this same record, and the desktop
+ * finds the file by id.
+ */
+export interface KanbanAttachment {
+  attachment_id: string;
+  /** The file's name, its last path segment, for a label. */
+  file_name: string;
+  /** Size in bytes when attached. */
+  size: number;
+  sha256: string;
+  /** e.g. `image/png`. */
+  media_type: string;
+  author: string;
+}
+
+/**
+ * Whether the owner trusts a linked file to be opened. `changed` means they
+ * decided when the file's content was different, so Hylla asks again;
+ * `unknown` means they were never asked.
+ */
+export type FileTrustState = "trusted" | "denied" | "changed" | "unknown";
+
+/**
+ * What Hylla knows about a linked file it is asked to open — mirror of
+ * `hylla_fe_api::work_board::AttachmentTrust`. It rides the refusal of a read
+ * and is what the "trust this file?" prompt shows.
+ */
+export interface AttachmentTrust {
+  attachment_id: string;
+  state: FileTrustState;
+  file_name: string;
+  /** The file's full path on the desktop. */
+  path: string;
+  size: number;
+  media_type: string;
+  sha256: string;
+  /** The name whoever attached it gave. Hylla cannot check it. */
+  attached_by: string;
+  /** What it hangs on: `card`, `comment`, `question`, `answer`, `outcome`. */
+  attached_to: string;
+  /** The card that belongs to; absent when it has no title. */
+  card_title?: string;
+}
+
+/** One stored file decision — mirror of `hylla_fe_api::work_board::FileTrustRow`. */
+export interface FileTrustRow {
+  path: string;
+  decision: "trusted" | "denied";
+  /** Unix seconds. */
+  decided_at: number;
 }
 
 /** One question with the answers that settle it — mirror of
@@ -896,6 +972,8 @@ export interface KanbanQuestion {
   /** Id of the question this one follows up, when it is a follow-up. */
   caused_by: string | null;
   answers: KanbanEntry[];
+  /** Files attached to the question, in id order. */
+  attachments?: KanbanAttachment[];
 }
 
 /** What an accepted answer wrote and how the resumed run ended — mirror of
@@ -907,6 +985,13 @@ export interface CardAnswerOutcome {
   step_key: string | null;
   /** `completed`, `failed`, `cancelled` or `suspended`. */
   run_status: string | null;
+}
+
+/** What a card delete closed — mirror of `hylla_fe_api::CardDeleteOutcome`. */
+export interface CardDeleteOutcome {
+  card_id: string;
+  /** The card and every node of its thread. */
+  nodes_closed: number;
 }
 
 /**
@@ -962,6 +1047,10 @@ export interface KanbanFreeCard {
   /** The branch its work happens on, once linked. */
   branch: string | null;
   body: string;
+  /** Files attached to the card itself, in id order. */
+  attachments?: KanbanAttachment[];
+  /** The card version this read saw; a new one on every change to the card. */
+  version: string;
   comments: KanbanEntry[];
   questions: KanbanQuestion[];
   outcomes: KanbanEntry[];

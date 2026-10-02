@@ -24,6 +24,8 @@ import { fileIconUrl } from "@/modules/explorer/lib/iconResolver";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { findLeafLaunch, isLeaf } from "@/modules/terminal/lib/panes";
 import {
+  ArrowLeft01Icon,
+  ArrowRight01Icon,
   Cancel01Icon,
   Clock01Icon,
   ComputerDesk01Icon,
@@ -74,7 +76,24 @@ type Props = {
   onReorder: (fromId: number, toGapIndex: number) => void;
   onOverrideLanguage?: (id: number, lang: string | null) => void;
   compact?: boolean;
+  /**
+   * New tab sits beside the strip, never in it, so tabs that overflow scroll
+   * under it instead of pushing it out of reach. The phone always pins it.
+   */
+  pinNewTab?: boolean;
+  /** False where the header offers New tab in its More menu instead. */
+  newTab?: boolean;
 };
+
+/**
+ * Where tabs continue past an edge, an arrow sits there (ARROW px) and the
+ * tabs fade out before reaching it (FADE px), so a label never runs into the
+ * arrow and reads as one word with it. The arrow is 24px wide, the smallest
+ * pointer target WCAG 2.5.8 allows.
+ */
+const ARROW = 24;
+const FADE = 12;
+const EDGE = ARROW + FADE;
 
 export function TabBar({
   tabs,
@@ -93,12 +112,17 @@ export function TabBar({
   onReorder,
   onOverrideLanguage,
   compact,
+  pinNewTab = false,
+  newTab = true,
 }: Props) {
-  // `compact` is the narrow-header sizing; the pinned button and leading
-  // marker are phone chrome and never reach a narrow desktop window.
+  // `compact` is the narrow-header sizing; the leading marker is phone chrome
+  // and never reaches a narrow desktop window.
   const phoneStrip = Boolean(compact) && isPhoneBuild();
+  const pinned = phoneStrip || pinNewTab;
   const scrollRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLFieldSetElement>(null);
+  const roomRef = useRef<HTMLDivElement>(null);
+  const stripRef = useRef<HTMLDivElement>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [launchTabId, setLaunchTabId] = useState<number | null>(null);
   const launchTab = tabs.filter(launchable).find((t) => t.id === launchTabId);
@@ -282,13 +306,75 @@ export function TabBar({
     return () => el.removeEventListener("wheel", onWheel);
   }, []);
 
-  // Keep the active tab visible after selection / open.
+  // Which edges have tabs past them, and the widest a tab may be. A tab cut at
+  // a hard edge reads as a different, shorter word; a faded edge reads as
+  // "more this way".
+  const [overflow, setOverflow] = useState({
+    before: false,
+    after: false,
+    cap: 0,
+  });
+  useEffect(() => {
+    const el = scrollRef.current;
+    const list = listRef.current;
+    const room = roomRef.current;
+    if (!el) return;
+    const measure = () => {
+      const before = el.scrollLeft > 1;
+      const after = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+      const cap = room ? tabCap(room, stripRef.current) : 0;
+      setOverflow((o) =>
+        o.before === before && o.after === after && o.cap === cap
+          ? o
+          : { before, after, cap },
+      );
+    };
+    measure();
+    el.addEventListener("scroll", measure, { passive: true });
+    // A tab easing in or to a new width changes what overflows without
+    // resizing any box observed here, so its end is measured too.
+    el.addEventListener("transitionend", measure);
+    el.addEventListener("animationend", measure);
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    if (list) ro.observe(list);
+    if (room) ro.observe(room);
+    return () => {
+      el.removeEventListener("scroll", measure);
+      el.removeEventListener("transitionend", measure);
+      el.removeEventListener("animationend", measure);
+      ro.disconnect();
+    };
+  }, []);
+  const fade = edgeFade(overflow.before, overflow.after);
+  const scrollStrip = (direction: 1 | -1) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollBy({ left: direction * el.clientWidth * 0.8, behavior: "smooth" });
+  };
+
+  // Keep the active tab visible after selection / open, and when the strip
+  // narrows under it: a zoom or a smaller window changes no tab, yet can
+  // leave the active one scrolled out of sight.
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
+  const revealActive = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const active = el.querySelector<HTMLElement>(
+      `[data-tab-id="${activeIdRef.current}"]`,
+    );
+    active?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new active tab is what this reveals
+  useEffect(revealActive, [activeId, revealActive]);
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const active = el.querySelector<HTMLElement>(`[data-tab-id="${activeId}"]`);
-    active?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [activeId]);
+    const ro = new ResizeObserver(revealActive);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [revealActive]);
 
   const newTabMenu = (
     <DropdownMenu>
@@ -307,66 +393,37 @@ export function TabBar({
         className="min-w-44"
         onCloseAutoFocus={(e) => e.preventDefault()}
       >
-        <DropdownMenuItem onSelect={() => onNew()}>
-          <HugeiconsIcon
-            icon={ComputerTerminal02Icon}
-            size={14}
-            strokeWidth={1.75}
-          />
-          <span className="flex-1">Terminal</span>
-          <span className="text-xs text-muted-foreground">
-            {fmtShortcut(MOD_KEY, "T")}
-          </span>
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => onNewBlock()}>
-          <HugeiconsIcon
-            icon={ComputerTerminal02Icon}
-            size={14}
-            strokeWidth={1.75}
-          />
-          <span className="flex-1">Blocks</span>
-          <span className="text-xs text-muted-foreground">
-            {fmtShortcut(MOD_KEY, SHIFT_KEY, "T")}
-          </span>
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => onNewPrivate()}>
-          <HugeiconsIcon icon={IncognitoIcon} size={14} strokeWidth={1.75} />
-          <span className="flex-1">Privacy</span>
-          <span className="text-xs text-muted-foreground">
-            {fmtShortcut(MOD_KEY, "R")}
-          </span>
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => onNewEditor()}>
-          <HugeiconsIcon icon={PencilEdit02Icon} size={14} strokeWidth={1.75} />
-          <span className="flex-1">Editor</span>
-          <span className="text-xs text-muted-foreground">
-            {fmtShortcut(MOD_KEY, "E")}
-          </span>
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => onNewPreview()}>
-          <HugeiconsIcon icon={Globe02Icon} size={14} strokeWidth={1.75} />
-          <span className="flex-1">Preview</span>
-          <span className="text-xs text-muted-foreground">
-            {fmtShortcut(MOD_KEY, "P")}
-          </span>
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => onNewGitGraph()}>
-          <HugeiconsIcon icon={GitBranchIcon} size={14} strokeWidth={1.75} />
-          <span className="flex-1">Git Graph</span>
-        </DropdownMenuItem>
+        <NewTabMenuItems
+          onNew={onNew}
+          onNewBlock={onNewBlock}
+          onNewPrivate={onNewPrivate}
+          onNewPreview={onNewPreview}
+          onNewEditor={onNewEditor}
+          onNewGitGraph={onNewGitGraph}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   );
 
   // A phone-width strip shows about one tab, so a long label would scroll the
   // button out of reach; the phone pins it beside the strip instead.
-  const strip = (
+  const scroller = (
     <div
       ref={scrollRef}
       data-tauri-drag-region
+      data-more-before={overflow.before ? "" : undefined}
+      data-more-after={overflow.after ? "" : undefined}
       className="min-w-0 shrink overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      // Scrolling a tab into view stops it clear of the fades.
+      style={{
+        scrollPaddingInline: EDGE,
+        maskImage: fade,
+        WebkitMaskImage: fade,
+      }}
     >
-      <div className="flex w-max items-center gap-0.5">
+      {/* The end pixel keeps a fractional last tab inside the scroll range
+          under a fractional zoom. */}
+      <div className="flex w-max items-center gap-0.5 pe-px">
         <fieldset
           ref={listRef}
           aria-label="Open tabs"
@@ -470,7 +527,7 @@ export function TabBar({
                       />
                       <div className="flex flex-1 flex-col">
                         <span>Auto Detect</span>
-                        <span className="text-[10px] text-muted-foreground italic">
+                        <span className="text-[0.625rem] text-muted-foreground italic">
                           Mode: {resolveDisplayName(t.title)}
                         </span>
                       </div>
@@ -549,6 +606,9 @@ export function TabBar({
                       ? "px-2!"
                       : "ps-2! pe-1!",
                 )}
+                // Never wider than the strip can be, so the active tab is
+                // always whole and a long label ends in an ellipsis, not a cut.
+                style={{ maxWidth: overflow.cap || undefined }}
               >
                 {languageMenu}
                 <button
@@ -638,7 +698,7 @@ export function TabBar({
                     if (e.button === 1) e.preventDefault();
                   }}
                   className={cn(
-                    "inline-flex h-full min-w-0 flex-none items-center justify-center gap-1.5 rounded-md bg-transparent px-0 py-0 text-xs font-medium whitespace-nowrap text-inherit transition-all hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "inline-flex h-full min-w-0 flex-initial items-center justify-center gap-1.5 rounded-md bg-transparent px-0 py-0 text-xs font-medium whitespace-nowrap text-inherit transition-all hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     compact ? "max-w-48" : "max-w-80",
                   )}
                 >
@@ -662,7 +722,7 @@ export function TabBar({
                       e.stopPropagation();
                       onClose(t.id);
                     }}
-                    className="rounded p-0.5 opacity-0 transition-opacity hover:bg-accent hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-60"
+                    className="shrink-0 rounded p-0.5 opacity-0 transition-opacity hover:bg-accent hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-60"
                   >
                     <HugeiconsIcon
                       icon={Cancel01Icon}
@@ -683,7 +743,7 @@ export function TabBar({
                     onCloseAutoFocus={(e) => e.preventDefault()}
                   >
                     <ContextMenuItem
-                      className="gap-2 rounded-xl px-2.5 py-1.5 text-[13px]"
+                      className="gap-2 rounded-xl px-2.5 py-1.5 text-[0.8125rem]"
                       onSelect={() => setEditingId(t.id)}
                     >
                       <HugeiconsIcon
@@ -695,7 +755,7 @@ export function TabBar({
                     </ContextMenuItem>
                     {onSetLaunch && launchable(t) && (
                       <ContextMenuItem
-                        className="gap-2 rounded-xl px-2.5 py-1.5 text-[13px]"
+                        className="gap-2 rounded-xl px-2.5 py-1.5 text-[0.8125rem]"
                         onSelect={() => setLaunchTabId(t.id)}
                       >
                         <HugeiconsIcon
@@ -710,7 +770,7 @@ export function TabBar({
                       <>
                         <ContextMenuSeparator />
                         <ContextMenuItem
-                          className="gap-2 rounded-xl px-2.5 py-1.5 text-[13px]"
+                          className="gap-2 rounded-xl px-2.5 py-1.5 text-[0.8125rem]"
                           onSelect={() => onClose(t.id)}
                         >
                           <HugeiconsIcon
@@ -739,7 +799,7 @@ export function TabBar({
             );
           })}
         </fieldset>
-        {phoneStrip ? null : newTabMenu}
+        {pinned || !newTab ? null : newTabMenu}
       </div>
       {launchTab && onSetLaunch && (
         <LaunchCommandDialog
@@ -755,13 +815,137 @@ export function TabBar({
     </div>
   );
 
-  return phoneStrip ? (
-    <>
+  // The arrows sit outside the masked scroller, so the fade never hides them.
+  const strip = (
+    <div
+      ref={stripRef}
+      className={cn(
+        "relative flex min-w-0 shrink",
+        // Room for at least part of the active tab, which it scrolls to.
+        pinNewTab && "min-w-12",
+      )}
+    >
+      {scroller}
+      {overflow.before && (
+        <MoreTabsButton side="before" onClick={() => scrollStrip(-1)} />
+      )}
+      {overflow.after && (
+        <MoreTabsButton side="after" onClick={() => scrollStrip(1)} />
+      )}
+    </div>
+  );
+
+  // Takes all the room the header leaves, whatever the tabs need, so the cap
+  // read off it never follows the tabs themselves. Its empty end drags the
+  // window.
+  return (
+    <div
+      ref={roomRef}
+      data-tab-room
+      data-tauri-drag-region
+      className="flex h-full min-w-0 flex-1 items-center gap-2"
+    >
       {strip}
-      {newTabMenu}
+      {pinned && newTab ? newTabMenu : null}
+    </div>
+  );
+}
+
+/** The `gap-2` between the strip and New tab. */
+const ROOM_GAP = 8;
+
+/**
+ * The widest a tab may be: the room less everything else in it. The strip is
+ * as wide as its tabs, so a cap read off the strip could only ever shrink.
+ */
+function tabCap(room: HTMLElement, strip: HTMLElement | null): number {
+  let cap = room.clientWidth;
+  for (const child of Array.from(room.children)) {
+    if (child !== strip) cap -= (child as HTMLElement).offsetWidth + ROOM_GAP;
+  }
+  return Math.max(0, cap);
+}
+
+/** A mask that fades each edge the strip's tabs continue past, or none. */
+export function edgeFade(before: boolean, after: boolean): string | undefined {
+  if (!before && !after) return undefined;
+  const start = before
+    ? `transparent ${ARROW}px, #000 ${EDGE}px`
+    : "#000, #000";
+  const end = after
+    ? `#000 calc(100% - ${EDGE}px), transparent calc(100% - ${ARROW}px)`
+    : "#000, #000";
+  return `linear-gradient(to right, ${start}, ${end})`;
+}
+
+export type NewTabHandlers = {
+  onNew: () => void;
+  onNewBlock: () => void;
+  onNewPrivate: () => void;
+  onNewPreview: () => void;
+  onNewEditor: () => void;
+  onNewGitGraph: () => void;
+};
+
+/** Every kind of new tab, for any menu that offers them. */
+export function NewTabMenuItems({
+  onNew,
+  onNewBlock,
+  onNewPrivate,
+  onNewPreview,
+  onNewEditor,
+  onNewGitGraph,
+}: NewTabHandlers) {
+  return (
+    <>
+      <DropdownMenuItem onSelect={() => onNew()}>
+        <HugeiconsIcon
+          icon={ComputerTerminal02Icon}
+          size={14}
+          strokeWidth={1.75}
+        />
+        <span className="flex-1">Terminal</span>
+        <span className="text-xs text-muted-foreground">
+          {fmtShortcut(MOD_KEY, "T")}
+        </span>
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => onNewBlock()}>
+        <HugeiconsIcon
+          icon={ComputerTerminal02Icon}
+          size={14}
+          strokeWidth={1.75}
+        />
+        <span className="flex-1">Blocks</span>
+        <span className="text-xs text-muted-foreground">
+          {fmtShortcut(MOD_KEY, SHIFT_KEY, "T")}
+        </span>
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => onNewPrivate()}>
+        <HugeiconsIcon icon={IncognitoIcon} size={14} strokeWidth={1.75} />
+        <span className="flex-1">Privacy</span>
+        <span className="text-xs text-muted-foreground">
+          {fmtShortcut(MOD_KEY, "R")}
+        </span>
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => onNewEditor()}>
+        <HugeiconsIcon icon={PencilEdit02Icon} size={14} strokeWidth={1.75} />
+        <span className="flex-1">Editor</span>
+        <span className="text-xs text-muted-foreground">
+          {fmtShortcut(MOD_KEY, "E")}
+        </span>
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => onNewPreview()}>
+        <HugeiconsIcon icon={Globe02Icon} size={14} strokeWidth={1.75} />
+        <span className="flex-1">Preview</span>
+        <span className="text-xs text-muted-foreground">
+          {fmtShortcut(MOD_KEY, "P")}
+        </span>
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => onNewGitGraph()}>
+        <HugeiconsIcon icon={GitBranchIcon} size={14} strokeWidth={1.75} />
+        <span className="flex-1">Git Graph</span>
+      </DropdownMenuItem>
     </>
-  ) : (
-    strip
   );
 }
 
@@ -783,6 +967,41 @@ function unsavedMarker(tab: Tab) {
       />
       <span className="sr-only">Unsaved changes</span>
     </>
+  );
+}
+
+/**
+ * A fade alone can land on a tab's empty end and show nothing, so an arrow
+ * says "more tabs this way" and scrolls there. Keyboard users move with the
+ * arrow keys inside the strip, so it takes no tab stop.
+ */
+function MoreTabsButton({
+  side,
+  onClick,
+}: {
+  side: "before" | "after";
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      tabIndex={-1}
+      data-more-tabs={side}
+      aria-label={side === "before" ? "Earlier tabs" : "More tabs"}
+      title={side === "before" ? "Earlier tabs" : "More tabs"}
+      onClick={onClick}
+      className={cn(
+        "absolute inset-y-0 z-[2] flex items-center justify-center text-muted-foreground hover:text-foreground",
+        side === "before" ? "left-0" : "right-0",
+      )}
+      style={{ width: ARROW }}
+    >
+      <HugeiconsIcon
+        icon={side === "before" ? ArrowLeft01Icon : ArrowRight01Icon}
+        size={12}
+        strokeWidth={2.25}
+      />
+    </button>
   );
 }
 

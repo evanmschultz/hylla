@@ -23,9 +23,17 @@ Three things leak a key through a shell command:
    capture holds: verbose or tracing curl (`-v`, `--trace`) prints the request it
    sends, and xtrace (`set -x`, `bash -x`) prints each command. Either one beside
    a secret variable or a stored-secret read is denied.
+4. A command puts a secret on a process's command line, where any process on
+   the machine can read it (`ps`, `pgrep -fl`): a secret-named variable expanded
+   into a program's words (`rg "$OPENROUTER_API_KEY"`, `env K="$KEY" cmd`,
+   `eval`, `bash -c "... $KEY"`), a stored-secret read or environment-reading
+   code substituted there (`"$(gh auth token)"`), or a secret piped into
+   `xargs`. An assignment before the command (`K="$KEY" cmd`) goes into its
+   environment and is allowed; so are builtins (`[ -n "$KEY" ]`, `printf`,
+   `export`), whose words reach no process, and passing the variable's NAME.
 
 This hook sees the command BEFORE shell expansion, so `$NAME` is never a key to
-it and passing a key by variable reference is allowed. It is a heuristic: it
+it: rule 4 judges where the shell WILL expand it. It is a heuristic: it
 catches the common leak shapes and stays out of the way of ordinary commands.
 
 KNOWN GAPS. Each needs the guard to know what a program does at run time, or to
@@ -37,8 +45,16 @@ read text it never sees; chasing them would deny ordinary commands.
   stdout at the terminal: the guard reads only the output forms of a stdout redirect.
 - `env`, `printenv` with no name, `export -p`, `set` with no arguments, `declare -x`:
   each prints every variable, and forbidding them would forbid inspecting a shell.
-- Interpreters that read the environment (`python3 -c 'print(os.environ[...])'`,
-  `node -e`, `ruby -e`): their code is another language.
+- Interpreters that read the environment are judged only when code given on the
+  command line names a secret variable beside an environment read
+  (`python3 -c 'print(os.environ["API_KEY"])'`); a name built at run time, a
+  script file, or code a program passes to a subprocess is not seen.
+- A secret reaching argv through a variable holding it under a plain name
+  (`K=$API_KEY; rg "$K"`) or a file (`xargs -a key`): the guard judges names,
+  not data flow.
+- Secret names come from the name's shape (`*_API_KEY`, `*_TOKEN`, `*_SECRET`,
+  `*_PASSWORD`, ...). A secret settings.db holds under a name of another shape
+  is not known to the hook.
 - Function bodies: a definition prints nothing, and the call is judged by its
   name, not by the body it runs.
 - Here-docs and here-strings of a secret variable into a reader that is not a
@@ -393,8 +409,6 @@ ARGV_FROM_STDIN = {"xargs"}
 
 PS_ARGV_FIELDS = {"args", "command", "cmd"}
 
-ENV_NAME = re.compile(r"\$(?:\{(?P<b>[A-Z][A-Z0-9_]*)(?P<op>[^}]*)\}|(?P<n>[A-Z][A-Z0-9_]*))")
-
 PS_FIX = (
     "Use `ps -o pid=,ppid=,stat=,etime=,comm= -p <pid>` (or `-ax`, `-U <user>`): "
     "comm is the program name only."
@@ -409,6 +423,19 @@ class TooComplex(Exception):
 
 class Op(str):
     """An operator token. A quoted `';'` is a word, so the kind is kept apart from the text."""
+
+
+class Word(str):
+    """A shell word with its quotes removed; `raw` keeps them, so `'$KEY'` is not an expansion."""
+
+    def __new__(cls, value: str, raw: str):
+        word = super().__new__(cls, value)
+        word.raw = raw
+        return word
+
+
+def raw(word: str) -> str:
+    return getattr(word, "raw", word)
 
 
 def base(token: str) -> str:
@@ -514,11 +541,14 @@ def lex(command: str) -> list[str]:
         if kind == "op":
             tokens.append(Op(m.group()))
         elif kind == "word":
-            tokens.append(unquote(m.group()))
+            tokens.append(Word(unquote(m.group()), m.group()))
         elif kind == "bad":
-            # Unbalanced quotes: fall back to a crude split that never hides a word inside quotes.
+            # Unbalanced quotes: fall back to a crude split that never hides a word inside
+            # quotes. Its raw form drops every quote, so every `$NAME` in it counts as expanded.
             return [
-                Op(m.group()) if m.lastgroup == "op" else m.group().strip("'\"")
+                Op(m.group())
+                if m.lastgroup == "op"
+                else Word(m.group().strip("'\""), m.group().translate(UNQUOTE_CHARS))
                 for m in CRUDE_TOKEN.finditer(command)
             ]
     return tokens
@@ -1170,16 +1200,63 @@ def prints_secret_var(argv: list[str]) -> str | None:
     return None
 
 
-def secret_ref(word: str) -> str | None:
-    """The first secret-named variable this word expands to its value."""
-    for m in ENV_NAME.finditer(word):
-        var = m.group("b") or m.group("n")
-        op = m.group("op") or ""
-        # ${NAME+x}, ${NAME:+set}, ${#NAME} test presence or length, never the value.
-        if op.startswith(("+", ":+")) or not secret_name(var):
+NAME_RUN = re.compile(r"[A-Z][A-Z0-9_]*+")
+EXPAND_START = re.compile(r"[\\'\"$]")
+DOLLAR = re.compile(r"\$")
+# ${NAME+x}, ${NAME:+set} and ${#NAME} test presence or length, never the value.
+PRESENCE_OPS = ("+", ":+")
+
+
+def secret_expansion(text: str, quotes: bool = True) -> str | None:
+    """The first secret-named variable `text` expands to its value.
+
+    With `quotes`, text is read as the shell reads it: single-quoted spans and a
+    backslash-escaped `$` stay literal. Without, every `$NAME` counts, which is
+    the fail-closed reading for text whose quoting is already gone. An operator's
+    words are read too, since `${A:-$KEY}` expands KEY. Each character is read
+    once and the next `}` is found once per position, so the scan is linear.
+    """
+    if "$" not in text:
+        return None
+    starts = EXPAND_START if quotes else DOLLAR
+    double = False
+    close = -1
+    i, n = 0, len(text)
+    while (m := starts.search(text, i)) is not None:
+        j = m.start()
+        c = text[j]
+        if c == "\\":
+            i = j + 2
             continue
-        return var
+        if c == "'":
+            k = -1 if double else text.find("'", j + 1)
+            i = j + 1 if double else (n if k < 0 else k + 1)
+            continue
+        if c == '"':
+            double = not double
+            i = j + 1
+            continue
+        braced = text.startswith("{", j + 1)
+        name = NAME_RUN.match(text, j + 2 if braced else j + 1)
+        if name is None:
+            i = j + 1
+            continue
+        i = name.end()
+        if braced:
+            if close < i:
+                close = text.find("}", i)
+                # Unclosed, the shell refuses the line; read it as an expansion all the same.
+                close = n if close < 0 else close
+            if text.startswith(PRESENCE_OPS, i) and i < close:
+                continue
+        if secret_name(name.group()):
+            return name.group()
     return None
+
+
+def secret_ref(word: str) -> str | None:
+    """The first secret-named variable this unquoted word expands to its value."""
+    return secret_expansion(word, quotes=False)
 
 
 SECRET_READ_FIX = (
@@ -1230,6 +1307,33 @@ def reads_secret(argv: list[str]) -> str | None:
         return f"vault {sub}"
     if name == "doppler" and args[:2] == ["secrets", "get"]:
         return "doppler secrets get"
+    return env_read(name, args)
+
+
+# Interpreters given code on the command line, and the flags that carry it.
+INTERPRETER = re.compile(r"(?:python|pypy)[0-9.]*|node(?:js)?|bun|deno|ruby|perl|php")
+CODE_FLAGS = {"-c", "-e", "-E", "-p", "-r", "--eval", "--print"}
+# How that code reads its environment.
+ENV_ACCESS = re.compile(r"environ|getenv|process\.env|Deno\.env|Bun\.env|\bENV\b|\$ENV\b")
+SECRET_IDENT = re.compile(r"(?<![A-Za-z0-9_$])[A-Z][A-Z0-9_]*+(?![a-z])")
+
+
+def env_read(name: str, args: list[str]) -> str | None:
+    """Code run from the command line that reads a secret-named variable: its output may be the value.
+
+    A name built at run time is not seen; a script file or stdin script is not read.
+    """
+    if INTERPRETER.fullmatch(name) is None:
+        return None
+    code = [a for k, a in enumerate(args) if k and args[k - 1] in CODE_FLAGS or a.startswith(("-c", "-e"))]
+    if name == "deno" and args[:1] == ["eval"]:
+        code = args[1:]
+    for a in code:
+        if ENV_ACCESS.search(a) is None:
+            continue
+        for m in SECRET_IDENT.finditer(a):
+            if secret_name(m.group()):
+                return f"{name} code reading {m.group()} from the environment"
     return None
 
 
@@ -1252,11 +1356,12 @@ UNQUOTE_CHARS = str.maketrans("", "", "'\"\\")
 
 
 def could_find(command: str) -> bool:
-    """Whether any rule could fire: a command name the rules read, or a /proc path.
+    """Whether any rule could fire: a command name the rules read, a /proc path, a
+    secret-named expansion, or code reading the environment.
 
     Quotes and backslashes are dropped first, as the shell drops them, so `p''s` still reads as ps.
     """
-    if "/proc/" in command:
+    if "/proc/" in command or ENV_ACCESS.search(command) or secret_ref(command):
         return True
     return TRIGGER.search(command.replace("\\\n", "").translate(UNQUOTE_CHARS)) is not None
 
@@ -1314,6 +1419,61 @@ XTRACE_FIX = (
 )
 
 
+ARGV_FIX = (
+    "Pass it by environment or stdin, never on a command line: a shell assignment "
+    '`NAME="$KEY" cmd` (not `env NAME=...` or `sudo NAME=...`: those words are argv), '
+    "`docker run -e NAME`, `printf %s \"$KEY\" | cmd --password-stdin`, or "
+    "`printf 'Authorization: Bearer %s' \"$KEY\" | curl -H @- URL`. "
+    "To check a key is absent from files (failing if it is unset, since an empty pattern "
+    "reads as absent): `: \"${KEY:?unset}\" && printf %s \"$KEY\" | rg -F -c -f - PATH`. "
+    'Check presence: `[ -n "${KEY+x}" ]`.'
+)
+
+# Shell builtins and keywords: their words never become a process's command line.
+IN_SHELL = {
+    "[", "[[", "test", "echo", "printf", "print", "export", "local", "declare", "typeset", "readonly",
+    "read", "set", "unset", ":", "true", "false", "cd", "shift", "return", "exit", "let", "for", "case",
+    "select", "source", ".", "pushd", "popd", "wait", "getopts",
+}
+# `command printf` and `builtin echo` still run the builtin.
+BUILTIN_PREFIX = {"command", "builtin"}
+# Readers that turn what they read into another command's arguments.
+ARGV_BUILDERS = {"xargs", "parallel"}
+
+
+def argv_span(words: list[str]) -> tuple[int | None, int | None]:
+    """Where the words a process receives as its command line start, and where they are re-read.
+
+    The first is None for a builtin or a bare assignment. Assignments before the
+    command go into its environment, not its argv. Every word after the first
+    command word is argv, wrappers included: `env K=$V cmd` and `sudo K=$V cmd`
+    put the value on env's and sudo's command lines. A function call is judged
+    like any command, since its name alone cannot say it is not a program.
+
+    The second is where a joining wrapper (`eval`, `ssh`, `watch`) starts the
+    words it reads again as a command line, so quotes there no longer stop an
+    expansion; None when no wrapper joins.
+    """
+    i = 0
+    while i < len(words) and (is_assignment(raw(words[i])) or words[i] in KEYWORDS):
+        i += 1
+    while i < len(words) and words[i] in BUILTIN_PREFIX:
+        i += 1
+        while i < len(words) and words[i].startswith("-"):
+            i += 1
+    if i == len(words) or words[i] in IN_SHELL:
+        return None, None
+    first = i
+    while i < len(words) and (name := base(words[i])) in WRAPPERS:
+        i += 1
+        while i < len(words) and (words[i].startswith("-") or is_assignment(words[i])):
+            i += 2 if words[i] in WRAPPERS[name] else 1
+        i += LEADING_OPERAND.get(name, 0)
+        if name in JOINS:
+            return first, i
+    return first, None
+
+
 def printers(command: str, depth: int = 0, captured: bool = False) -> list[Finding]:
     """`captured` is set for a command substitution's body: its stdout becomes a value."""
     try:
@@ -1330,7 +1490,7 @@ def _printers(command: str, depth: int, captured: bool, xtrace: bool, reads: lis
     """
     found = []
     # Under xtrace any command that expands a variable can print a secret, whatever its name.
-    if not could_find(command) and not (xtrace and "$" in command):
+    if not (xtrace and "$" in command) and not could_find(command):
         return found
     if depth > MAX_DEPTH:
         raise TooComplex(f"it nests command lines more than {MAX_DEPTH} deep")
@@ -1398,7 +1558,103 @@ def _printers(command: str, depth: int, captured: bool, xtrace: bool, reads: lis
                 return "a stored secret"
         return None
 
+    def in_argv(words: list[str]) -> tuple[str, str] | None:
+        """The program and the secret the shell expands onto its command line."""
+        first, rejoined = argv_span(words)
+        if first is None:
+            return None
+        for k in range(first, len(words)):
+            w = words[k]
+            if "$" in w:
+                var = secret_ref(w) if rejoined is not None and k >= rejoined else secret_expansion(raw(w))
+                if var:
+                    return words[first], f"${var}"
+            if secret_bodies and any(n in secret_bodies for n in placeholders(w)):
+                return words[first], "a stored secret"
+        return None
+
+    readers: dict[int, Node | None] = {}
+
+    def stdout_reader(node: Node) -> Node | None:
+        """The pipe reader this node's stdout reaches, its own or an enclosing group's."""
+        chain, target = [], None
+        while node is not None:
+            if id(node) in readers:
+                target = readers[id(node)]
+                break
+            chain.append(node)
+            if node.reader is not None:
+                target = node.reader
+                break
+            if node.to_file or node.to_terminal:
+                break
+            node = node.parent
+        for c in chain:
+            readers[id(c)] = target
+        return target
+
+    builders: dict[int, str | None] = {}
+
+    def builds_argv(node: Node | None) -> str | None:
+        """The argv builder (`xargs`) reading this pipe, anywhere inside a reading group."""
+        if node is None:
+            return None
+        if id(node) not in builders:
+            found_builder, pending = None, [node]
+            while pending and found_builder is None:
+                n = pending.pop()
+                if isinstance(n, Simple):
+                    argv = unwrap(n.words, stdin_argv=True)
+                    if argv and base(argv[0]) in ARGV_BUILDERS:
+                        found_builder = base(argv[0])
+                elif isinstance(n, Group):
+                    pending += n.items
+            builders[id(node)] = found_builder
+        return builders[id(node)]
+
+    def stdout_secret(simple: Simple, argv: list[str]) -> str | None:
+        """What secret this command writes to stdout: echoed, printed by name, read, or passed through."""
+        if not argv:
+            return None
+        if base(argv[0]) in ECHOES and (what := carried(argv[1:])):
+            return what
+        var = prints_secret_var(argv)
+        if var:
+            return f"${var}"
+        if reads_secret(argv):
+            return "a stored secret"
+        return carried(simple.stdin_words)
+
+    argv_found = []
+    # Neither argv rule can fire without an expansion, a secret substitution, or an argv builder.
+    expands = "$" in text or bool(secret_bodies)
+    feeds_builder = any(b in text for b in ARGV_BUILDERS)
     for simple, on in zip(simples, traced):
+        hit = in_argv(simple.words) if expands else None
+        if hit:
+            argv_found.append(
+                Finding(
+                    "secret-in-argv",
+                    f"`{base(hit[0])}` gets the value of {hit[1]} on its command line, "
+                    "which any process on this machine can read (`ps`)",
+                    ARGV_FIX,
+                )
+            )
+        # A here-string into xargs, or a secret written into a pipe xargs reads.
+        builder = None
+        if feeds_builder:
+            builder = builds_argv(simple) if carried(simple.stdin_words) else None
+            if builder is None and stdout_secret(simple, unwrap(simple.words)):
+                builder = builds_argv(stdout_reader(simple))
+        if builder:
+            argv_found.append(
+                Finding(
+                    "secret-in-argv",
+                    f"`{builder}` turns the secret it reads into command-line arguments, "
+                    "which any process on this machine can read (`ps`)",
+                    ARGV_FIX,
+                )
+            )
         what = carried(simple.words) if on else None
         if what:
             found.append(
@@ -1477,7 +1733,8 @@ def _printers(command: str, depth: int, captured: bool, xtrace: bool, reads: lis
                         else f'Check presence instead: `[ -n "${{{var}+x}}" ] && echo set || echo unset`.',
                     )
                 )
-    return found
+    # Printed-value findings lead: their fixes are the narrower ones.
+    return found + argv_found
 
 
 def reason(command: str) -> str | None:

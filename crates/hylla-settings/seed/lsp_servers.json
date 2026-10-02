@@ -1,62 +1,36 @@
 [
   {
-    "language": "c",
-    "candidates": [
-      {
-        "command": "clangd",
-        "args": [],
-        "install_hint": "brew install llvm, then put $(brew --prefix llvm)/bin on PATH (llvm is keg-only, so clangd is not linked)"
-      }
-    ],
-    "root_markers": [
-      "compile_commands.json",
-      "build/compile_commands.json",
-      "compile_flags.txt"
-    ]
-  },
-  {
-    "language": "cpp",
-    "candidates": [
-      {
-        "command": "clangd",
-        "args": [],
-        "install_hint": "brew install llvm, then put $(brew --prefix llvm)/bin on PATH (llvm is keg-only, so clangd is not linked)"
-      }
-    ],
-    "root_markers": [
-      "compile_commands.json",
-      "build/compile_commands.json",
-      "compile_flags.txt"
-    ]
-  },
-  {
-    "language": "csharp",
-    "candidates": [
-      {
-        "command": "csharp-ls",
-        "args": [],
-        "install_hint": "dotnet tool install --global csharp-ls"
-      }
-    ]
-  },
-  {
     "language": "go",
     "candidates": [
       {
         "command": "gopls",
         "args": [],
-        "install_hint": "go install golang.org/x/tools/gopls@latest"
+        "install_hint": "go install golang.org/x/tools/gopls@latest",
+        "ready_signals": [
+          { "method": "window/showMessage", "when": { "message": "Finished loading packages." } }
+        ]
       }
     ],
-    "root_markers": ["go.mod", "go.work"]
-  },
-  {
-    "language": "java",
-    "candidates": [
+    "root_markers": ["go.mod", "go.work"],
+    "previously_shipped": [
       {
-        "command": "jdtls",
-        "args": [],
-        "install_hint": "brew install jdtls (needs a Java 17+ runtime on JAVA_HOME or PATH)"
+        "candidates": [
+          {
+            "command": "gopls",
+            "args": [],
+            "install_hint": "go install golang.org/x/tools/gopls@latest"
+          }
+        ],
+        "root_markers": ["go.mod", "go.work"]
+      },
+      {
+        "candidates": [
+          {
+            "command": "gopls",
+            "args": [],
+            "install_hint": "go install golang.org/x/tools/gopls@latest"
+          }
+        ]
       }
     ]
   },
@@ -82,16 +56,6 @@
         "command": "pyright-langserver",
         "args": ["--stdio"],
         "install_hint": "npm install -g pyright"
-      }
-    ]
-  },
-  {
-    "language": "ruby",
-    "candidates": [
-      {
-        "command": "ruby-lsp",
-        "args": [],
-        "install_hint": "gem install ruby-lsp"
       }
     ]
   },

@@ -150,6 +150,11 @@ pub enum FeError {
     /// call's ignore list; zero nodes published.
     #[error(transparent)]
     Unparseable(hylla_ingest::Unparseable),
+    /// The walk found code in a language the settings do not declare. Caller's
+    /// to fix with the call's ignore list or a declaration; zero nodes
+    /// published.
+    #[error(transparent)]
+    UnsupportedLanguage(hylla_ingest::UnsupportedLanguage),
     /// The walk found kinds the declared type does not cover. Caller's to fix;
     /// zero nodes published.
     #[error(transparent)]
@@ -811,6 +816,11 @@ pub struct IngestSummary {
     /// a viewer who cannot see the gap reads a partial dependency picture as a
     /// complete one.
     pub unserved_languages: Vec<UnservedLanguage>,
+    /// Language servers this ingest queried that declare no ready signal. If
+    /// one answered while still loading, edges of its language are missing —
+    /// and a missing edge is invisible in the rendered graph. Empty means
+    /// every queried server declared a signal.
+    pub servers_without_ready_signal: Vec<ServerWithoutReadySignal>,
     /// The ignore patterns this call declared.
     pub ignore_patterns: Vec<String>,
     /// Files those patterns left out; not counted in `files_walked`.
@@ -831,6 +841,16 @@ pub struct UnservedLanguage {
     pub language: String,
     /// Files of this language the walk yielded.
     pub files: u64,
+}
+
+/// One queried language server that declares no ready signal — the serde
+/// projection of `hylla_ingest::ServerWithoutReadySignal`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ServerWithoutReadySignal {
+    /// Parser language name, lowercase.
+    pub language: String,
+    /// Server executable, as declared.
+    pub command: String,
 }
 
 /// Enrichment (bottom-up summary) coverage for one artifact.
@@ -938,6 +958,11 @@ pub struct KanbanFreeCard {
     pub branch: Option<String>,
     /// Free text.
     pub body: String,
+    /// Files attached to the card itself, in id order.
+    #[serde(default)]
+    pub attachments: Vec<KanbanAttachment>,
+    /// The card version this read saw; a new one on every change to the card.
+    pub version: String,
     /// Comments on the card, in id order.
     pub comments: Vec<KanbanEntry>,
     /// Every question on the card, answered or open, in id order.
@@ -946,11 +971,36 @@ pub struct KanbanFreeCard {
     pub outcomes: Vec<KanbanEntry>,
 }
 
+/// A file on the desktop a card or its thread points at. A reference, never a
+/// copy: its bytes are read by `attachment_id` alone, and only while they still
+/// hash to `sha256`.
+///
+/// It carries no desktop path. The same board read reaches the phone, where a
+/// path means nothing and tells whoever holds it how the desktop's folders are
+/// laid out; the desktop finds the file from the work graph by id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanAttachment {
+    /// Work-graph node id of the attachment.
+    pub attachment_id: String,
+    /// The file's name, its last path segment, for a label.
+    pub file_name: String,
+    /// Size in bytes when attached.
+    pub size: u64,
+    /// Lowercase hex SHA-256 when attached.
+    pub sha256: String,
+    /// Media type, e.g. `image/png`.
+    pub media_type: String,
+    /// Who attached it.
+    pub author: String,
+}
+
 /// One declared board column.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanColumn {
-    /// Column name as declared.
+    /// Column name as declared: the id a card's `column` holds.
     pub name: String,
+    /// The declared words to show for it; `None` when none are declared.
+    pub label: Option<String>,
     /// Declared display position.
     pub position: i64,
 }
@@ -977,6 +1027,9 @@ pub struct KanbanCard {
     pub step_key: String,
     /// The column the card's open window records.
     pub column: String,
+    /// Files attached to the card itself, in id order.
+    #[serde(default)]
+    pub attachments: Vec<KanbanAttachment>,
     /// Comments on the card, in id order.
     pub comments: Vec<KanbanEntry>,
     /// Every question on the card, answered or open, in id order.
@@ -994,6 +1047,9 @@ pub struct KanbanEntry {
     pub author: String,
     /// Its text.
     pub body: String,
+    /// Files attached to it, in id order.
+    #[serde(default)]
+    pub attachments: Vec<KanbanAttachment>,
 }
 
 /// One question on a card with the answers that settle it.
@@ -1011,6 +1067,9 @@ pub struct KanbanQuestion {
     pub caused_by: Option<String>,
     /// Answers, in id order; empty while the question is open.
     pub answers: Vec<KanbanEntry>,
+    /// Files attached to the question, in id order.
+    #[serde(default)]
+    pub attachments: Vec<KanbanAttachment>,
 }
 
 /// The developer's answer to one question on one card.
@@ -1036,6 +1095,30 @@ pub struct CardAnswerOutcome {
     pub step_key: Option<String>,
     /// The resumed run's disposition: `completed`, `failed`, `cancelled` or `suspended`.
     pub run_status: Option<String>,
+}
+
+/// The developer deletes one board card with its thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardDeleteRequest {
+    /// Work-graph node id of the card, as [`KanbanFreeCard::id`].
+    pub card_id: String,
+    /// The card version the person was shown, as [`KanbanFreeCard::version`].
+    /// A card changed since — moved, retitled, archived — is refused.
+    pub card_version: String,
+    /// Every thread node id the person was shown: questions, their answers,
+    /// comments and outcomes. A thread that has changed since is refused, so
+    /// nothing is deleted unseen.
+    pub thread: Vec<String>,
+}
+
+/// What a delete closed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardDeleteOutcome {
+    /// Work-graph node id of the deleted card.
+    pub card_id: String,
+    /// How many nodes closed: the card and every node of its thread.
+    pub nodes_closed: usize,
 }
 
 /// What the developer presents to start one DECLARED workflow at one corpus scope.

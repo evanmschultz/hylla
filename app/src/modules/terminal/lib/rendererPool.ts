@@ -1,6 +1,12 @@
 import { resolveFontFamily } from "@/lib/fonts";
 import { usePreferencesStore } from "@/modules/settings/preferences";
-import { terminalBaseFontSize } from "@/modules/settings/store";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
+import {
+  terminalBaseFontSize,
+  terminalFontFamilyOf,
+  terminalFontWeightOf,
+  terminalLetterSpacingOf,
+} from "@/modules/settings/store";
 import { buildTerminalTheme } from "@/styles/terminalTheme";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { FitAddon } from "@xterm/addon-fit";
@@ -11,6 +17,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { type FontWeight, Terminal } from "@xterm/xterm";
 import { shouldCursorBlink } from "./cursorBlink";
 import { terminalShellRewrite } from "./keymap";
+import { takePhoneKey } from "./phoneTyping";
 import {
   readTerminalClipboard,
   writeTerminalClipboard,
@@ -175,13 +182,11 @@ function bgActive(
 function termOptions() {
   const prefs = usePreferencesStore.getState();
   return {
-    fontFamily: resolveFontFamily(prefs.terminalFontFamily),
-    fontWeight: prefs.terminalFontWeight as FontWeight,
-    letterSpacing: prefs.terminalLetterSpacing,
-    fontSize: Math.max(
-      4,
-      Math.round(terminalBaseFontSize(prefs) * prefs.zoomLevel),
-    ),
+    fontFamily: resolveFontFamily(terminalFontFamilyOf(prefs)),
+    fontWeight: terminalFontWeightOf(prefs) as FontWeight,
+    letterSpacing: terminalLetterSpacingOf(prefs),
+    // Page zoom scales the terminal with the rest of the window.
+    fontSize: terminalBaseFontSize(prefs),
     theme: buildTerminalTheme(),
     cursorBlink: false,
     cursorStyle: "bar" as const,
@@ -259,6 +264,8 @@ function createSlot(): Slot {
     if (leafId === null) return false;
     const bridge = adapter?.resolveLeaf(leafId);
     if (!bridge) return true;
+    // The phone build only: a desktop keyboard keeps xterm's own handling.
+    if (isPhoneBuild() && takePhoneKey(term, event)) return false;
     const rewrite = terminalShellRewrite(event, {
       isMac: IS_MAC,
       altScreen: isAltScreen(slot),
@@ -473,12 +480,16 @@ function bindSlot(slot: Slot, p: AcquireParams): void {
         console.warn("[hylla] snapshot replay failed:", e);
       }
     }
-    if (p.altScreen) {
+    if (p.altScreen && p.ownsSize) {
       // TUI output is incremental cursor-positioned updates that can't be
       // replayed on top of a stale snapshot; the SIGWINCH kick below makes
       // the TUI redraw from scratch instead.
       p.drainRing(() => {});
     } else {
+      // A leaf that does not own its size cannot kick the program into a
+      // redraw, so what arrived while it had no slot is all it will ever get:
+      // dropped, the screen stays as it was when the slot was taken, for as
+      // long as the program has nothing new to say about each cell.
       p.drainRing((bytes) => slot.term.write(bytes));
     }
     try {
@@ -514,7 +525,7 @@ function bindSlot(slot: Slot, p: AcquireParams): void {
 
   applyCursorBlinkOnSlot(slot, adapter?.isLeafFocused(p.leafId) ?? false);
 
-  if (!fast && p.altScreen && !p.shellExited) {
+  if (!fast && p.altScreen && p.ownsSize && !p.shellExited) {
     adapter?.resolveLeaf(p.leafId)?.kickPty(slot.term.cols, slot.term.rows);
   }
 
@@ -525,7 +536,7 @@ function bindSlot(slot: Slot, p: AcquireParams): void {
         slot.term.refresh(0, slot.term.rows - 1);
       } catch {}
     }
-    if (adapter?.isLeafFocused(p.leafId)) slot.term.focus();
+    if (focusesOnShow() && adapter?.isLeafFocused(p.leafId)) slot.term.focus();
   } else {
     scheduleUnhide(slot, stale || hadWebgl);
   }
@@ -545,7 +556,11 @@ function scheduleUnhide(slot: Slot, stale: boolean): void {
         } catch {}
       }
       const leafId = slot.currentLeafId;
-      if (leafId !== null && adapter?.isLeafFocused(leafId)) {
+      if (
+        focusesOnShow() &&
+        leafId !== null &&
+        adapter?.isLeafFocused(leafId)
+      ) {
         slot.term.focus();
       }
     });
@@ -955,6 +970,21 @@ export function applyTheme(): void {
 export function focusSlot(leafId: number): void {
   const slot = slots.find((s) => s.currentLeafId === leafId);
   slot?.term.focus();
+}
+
+/**
+ * Whether a terminal coming on screen takes focus by itself. On the phone,
+ * focus raises the keyboard, which covers half the screen and the tab bar
+ * with it, so a terminal reached by navigation waits for a tap into it, as
+ * iOS's own apps do. On the desktop focus is free and typing starts at once.
+ */
+export function focusesOnShow(): boolean {
+  return !isPhoneBuild();
+}
+
+/** Focuses a terminal that has just come on screen, where that is wanted. */
+export function focusSlotOnShow(leafId: number): void {
+  if (focusesOnShow()) focusSlot(leafId);
 }
 
 export function setSlotFocused(leafId: number, focused: boolean): void {

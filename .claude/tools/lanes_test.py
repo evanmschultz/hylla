@@ -18,11 +18,14 @@ import tempfile
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
+import lanegraph  # noqa: E402
 import lanes  # noqa: E402
 import reap  # noqa: E402
 
 BOX = tempfile.mkdtemp(dir="/private/tmp", prefix="lanes-test-box-")
 atexit.register(shutil.rmtree, BOX, True)
+# Every `new` builds a real graph; its log stays in the box, never the host's shared log.
+lanegraph.LOG = os.path.join(BOX, "graphify-rebuild.log")
 os.environ[reap.CONFINE_VAR] = BOX
 os.environ.pop(reap.REQUIRE_MOUNT_VAR, None)
 os.environ.pop(reap.SESSION_ROOT_VAR, None)
@@ -70,7 +73,8 @@ def make_case(name):
     write(f"{repo}/app/src/main.rs", "fn main() { println!(\"{}\", util::v()); }\n")
     write(f"{repo}/util/Cargo.toml", '[package]\nname = "util"\nversion = "0.0.0"\nedition = "2021"\n')
     write(f"{repo}/util/src/lib.rs", "pub fn v() -> u32 { 1 }\n")
-    write(f"{repo}/.gitignore", "/target\n")
+    # graphify-out as the real repository ignores it: every lane now carries one.
+    write(f"{repo}/.gitignore", "/target\ngraphify-out/\n")
     subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=repo, check=True,
                    capture_output=True)
     git("init", "-q", "-b", "main", cwd=repo)
@@ -296,6 +300,160 @@ def warm_lane_runs_its_own_code():
         fail(f"the lane's build reached back into the seed (seed binary prints {seed_out!r})")
 
 
+BAKER_BUILD = """fn main() {
+    let out = std::env::var("OUT_DIR").unwrap();
+    std::fs::write(format!("{out}/data.txt"), "x").unwrap();
+    std::fs::write(format!("{out}/list"), format!("{out}/data.txt")).unwrap();
+    println!("cargo:LIST={out}/list");
+    println!("cargo:rerun-if-env-changed=BAKER_NEVER_SET");
+}
+"""
+READER_BUILD = """fn main() {
+    let list = std::env::var("DEP_BAKER_LIST").unwrap();
+    let data = std::fs::read_to_string(&list).unwrap();
+    if let Err(e) = std::fs::read_to_string(data.trim()) {
+        panic!("baked path {data}: {e}");
+    }
+}
+"""
+
+
+def make_baked_case(name):
+    """(repo, root): a local `app` whose build script reads a file list a REGISTRY package's build
+    script wrote, holding that package's absolute OUT_DIR: tauri's permission lists, in small.
+
+    `baker` comes from a directory source standing in for crates.io at one fixed path outside the
+    repo, so it is not a local package and no checkout changes its fingerprint.
+    """
+    base = tempfile.mkdtemp(dir=BOX, prefix=name + "-")
+    repo, root, vendor = (os.path.join(base, d) for d in ("main", "scratch", "vendor"))
+    os.makedirs(root)
+    write(f"{vendor}/baker/Cargo.toml", '[package]\nname = "baker"\nversion = "0.1.0"\n'
+          'edition = "2021"\nlinks = "baker"\nbuild = "build.rs"\n')
+    write(f"{vendor}/baker/build.rs", BAKER_BUILD)
+    write(f"{vendor}/baker/src/lib.rs", "")
+    write(f"{vendor}/baker/.cargo-checksum.json", json.dumps({"files": {}, "package": "0" * 64}))
+    write(f"{repo}/.cargo/config.toml", '[source.crates-io]\nreplace-with = "vendored"\n'
+          f'[source.vendored]\ndirectory = "{vendor}"\n')
+    write(f"{repo}/Cargo.toml", '[workspace]\nmembers = ["app"]\nresolver = "2"\n')
+    write(f"{repo}/app/Cargo.toml", '[package]\nname = "app"\nversion = "0.0.0"\nedition = "2021"\n'
+          'build = "build.rs"\n[dependencies]\nbaker = "=0.1.0"\n')
+    write(f"{repo}/app/build.rs", READER_BUILD)
+    write(f"{repo}/app/src/main.rs", "fn main() {}\n")
+    write(f"{repo}/.gitignore", "/target\ngraphify-out/\n")
+    subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=repo, check=True,
+                   capture_output=True)
+    git("init", "-q", "-b", "main", cwd=repo)
+    git("config", "user.email", "t@t", cwd=repo)
+    git("config", "user.name", "t", cwd=repo)
+    git("add", "-A", cwd=repo)
+    git("commit", "-q", "-m", "feat(x): baked", cwd=repo)
+    reap.init_root(root, repo=repo)
+    os.environ[reap.SCRATCH_VAR] = root
+    return repo, root
+
+
+def in_another_process(fn):
+    """Run `fn` in a forked child, so it sees another pid; returns its error text, or None.
+
+    A refresh names its build dir after its pid: two in one process build at ONE path, which is
+    exactly the case where a baked path happens to resolve.
+    """
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r)
+        try:
+            fn()
+        except BaseException as e:  # noqa: BLE001 - the parent asserts on it
+            os.write(w, f"{type(e).__name__}: {e}".encode()[-4000:] or b"failed")
+        os._exit(0)
+    os.close(w)
+    with os.fdopen(r, "rb") as fh:
+        text = fh.read().decode(errors="replace")
+    os.waitpid(pid, 0)
+    return text or None
+
+
+def baked_paths_are_rebuilt_in_every_clone():
+    """A registry package whose build script bakes its OUT_DIR into a file is rebuilt in the
+    refresh's clone and in the lane's: left Fresh, a dependant reads paths of the dir the seed was
+    built in, which the swap renamed away."""
+    repo, root = make_baked_case("baked")
+    saved = lanes.PATH_BAKED
+    lanes.PATH_BAKED = {**saved, "workspace": ["baker"]}
+    try:
+        lanes.refresh(repo, ["workspace"], root)
+        seed = lanes.seed_path(root, "workspace")
+        lists = [os.path.join(d, "list") for d, _, files in os.walk(seed) if "list" in files]
+        baked = [open(p).read() for p in lists]
+        # The premise, on the seed itself: without it nothing below could tell a fix from no bug.
+        if len(baked) != 1 or f"build-workspace-{os.getpid()}" not in baked[0] \
+                or os.path.exists(baked[0]):
+            return fail(f"control: the seed's baked list is not a dead build-dir path: {baked}")
+        err = in_another_process(lambda: lanes.refresh(repo, ["workspace"], root))
+        if err:
+            fail(f"a second refresh, cloned from a seed with baked paths, failed: {err[-600:]}")
+        lane, targets = new(repo, "baked", ["workspace"], root, pnpm=False)
+        p = subprocess.run(["cargo", "build", "--locked", "--offline"], cwd=lane,
+                           env=lanes.cargo_env(targets["workspace"]), capture_output=True, text=True)
+        if p.returncode:
+            fail(f"a lane cloned from a seed with baked paths cannot build: {p.stderr[-600:]}")
+        lanes.PATH_BAKED = {**saved, "workspace": ["no-such-package"]}
+        _, err = attempt(lambda: lanes.clean_baked(lane, targets["workspace"], "workspace"))
+        if not isinstance(err, lanes.LaneError):
+            fail("cleaning a path-baked package the resolve does not hold passed quietly")
+    finally:
+        lanes.PATH_BAKED = saved
+    for s in ("tauri", "mobile"):
+        if "tauri" not in lanes.PATH_BAKED[s]:
+            fail(f"the {s} set no longer cleans tauri, whose permission lists bake its OUT_DIR")
+
+
+def graph_sources(checkout):
+    with open(lanegraph.graph_json(checkout)) as fh:
+        return {n.get("source_file") or "" for n in json.load(fh)["nodes"]}
+
+
+def lane_has_its_own_graph():
+    """`new` builds the lane's own graph of the lane's own branch with real graphify, logs where and
+    when, and names the query line; a build that fails fails `new`."""
+    repo, root = make_case("graph")
+    # Only on the lane's branch: a graph copied from main, or built anywhere else, lacks it.
+    git("checkout", "-q", "-b", "side", cwd=repo)
+    write(f"{repo}/util/src/extra.rs", "pub fn only_on_side() -> u32 { 7 }\n")
+    git("add", "-A", cwd=repo)
+    git("commit", "-q", "-m", "feat(x): side", cwd=repo)
+    git("checkout", "-q", "main", cwd=repo)
+    lanes.refresh(repo, ["workspace"], root)
+    lane, _ = new(repo, "graphed", ["workspace"], root, pnpm=False, base="side")
+    if not os.path.isfile(lanegraph.graph_json(lane)):
+        return fail("a lane was minted with no graphify graph")
+    sources = graph_sources(lane)
+    if not any(s.endswith("util/src/extra.rs") for s in sources):
+        fail(f"the lane's graph lacks its own branch's file: {sorted(sources)}")
+    if os.path.exists(lanegraph.graph_json(repo)):
+        fail("minting a lane wrote a graph into main")
+    with open(lanegraph.LOG) as fh:
+        logged = fh.read()
+    if f"start cwd={os.path.realpath(lane)} " not in logged or "exit=0" not in logged:
+        fail(f"the rebuild log does not name the lane's cwd and exit: {logged[-400:]!r}")
+    lines = lanes.env_lines("graphed", root, repo=repo)
+    if not any(lanegraph.graph_json(lane) in line and "project_path" in line for line in lines):
+        fail(f"the env lines do not name the lane's graph: {lines}")
+
+    # A graphify that fails, and one that exits 0 and writes nothing: both refuse loudly.
+    saved = lanegraph.GRAPHIFY
+    try:
+        for fake, job in (("/usr/bin/false", "graphfail"), ("/usr/bin/true", "graphnone")):
+            lanegraph.GRAPHIFY = fake
+            _, err = attempt(lambda j=job: new(repo, j, ["workspace"], root, pnpm=False))
+            if not isinstance(err, lanes.LaneError) or "WITHOUT a graph" not in str(err):
+                fail(f"a lane whose graph build ran {fake} was minted quietly ({err!r})")
+    finally:
+        lanegraph.GRAPHIFY = saved
+
+
 def stale_seed_refused():
     repo, root = make_case("stale")
     lanes.refresh(repo, ["workspace"], root)
@@ -489,13 +647,145 @@ def sweep_keeps_seeds():
         fail("sweep deleted the warm seeds")
 
 
+HUB_ID = "com.apple.dt.Devices"
+FRONT_ASN = "ASN:0x0-0xd33d33:"
+
+
+class FakeXcode:
+    """simctl, xcode-select, lsappinfo and open for sim_run. The viewer it "opens" is a real
+    `sleep`, so `lanetest.record` can read its identity and `release` has a process to stop."""
+
+    def __init__(self, dev, running=()):
+        self.dev, self.hub, self.calls, self.started = dev, list(running), [], []
+
+    def __call__(self, argv):
+        self.calls.append(list(argv))
+        if argv == ["xcode-select", "-p"]:
+            return (0, self.dev + "\n", "")
+        if argv[:3] == ["xcrun", "simctl", "create"]:
+            return (0, "UDID-SIM\n", "")
+        if argv[:3] in (["xcrun", "simctl", "boot"], ["xcrun", "simctl", "install"]):
+            return (0, "", "")
+        if argv[:3] == ["xcrun", "simctl", "launch"]:
+            return (0, "io.t.app: 4242\n", "")
+        if argv[0] == "open":
+            viewer = subprocess.Popen(["/bin/sleep", "300"])
+            self.started.append(viewer)
+            self.hub.append(viewer.pid)
+            return (0, "", "")
+        if argv == ["lsappinfo", "front"]:
+            return (0, FRONT_ASN + "\n", "")
+        if argv[:2] == ["lsappinfo", "find"]:
+            pids = self.hub if argv[2] == f"bundleid={HUB_ID}" else []
+            return (0, " ".join(f'ASN:0x0-0x{p:x}-"Device_Hub":' for p in pids) + "\n", "")
+        if argv[:2] == ["lsappinfo", "info"]:
+            if argv[-1] == FRONT_ASN:
+                return (0, '"CFBundleIdentifier"="com.mitchellh.ghostty"\n"pid"=46702\n', "")
+            return (0, f'"pid"={int(argv[-1].split("-0x")[1].rstrip(":"), 16)}\n', "")
+        return (1, "", f"unexpected {argv}")
+
+    def opens(self):
+        return [c for c in self.calls if c[0] == "open"]
+
+    def stop(self):
+        for p in self.started:
+            p.kill()
+            p.wait()
+
+
+def fake_xcode_root(name):
+    """(Developer dir whose sibling Applications/ holds a Device Hub bundle, scratch root)."""
+    import plistlib
+    base = tempfile.mkdtemp(dir=BOX, prefix=name + "-")
+    dev = os.path.join(base, "Xcode.app", "Contents", "Developer")
+    hub = os.path.join(base, "Xcode.app", "Contents", "Applications", "DeviceHub.app", "Contents")
+    os.makedirs(dev)
+    os.makedirs(hub)
+    with open(os.path.join(hub, "Info.plist"), "wb") as fh:
+        plistlib.dump({"CFBundleIdentifier": HUB_ID}, fh)
+    root = os.path.join(base, "scratch")
+    os.makedirs(root)
+    reap.init_root(root, repo="/nonexistent-repo")
+    os.environ[reap.SCRATCH_VAR] = root
+    return dev, root
+
+
+def run_sim(job, root, fake, show):
+    return lanes.sim_run(job, "/x/App.app", "io.t.app", "iPhone 17", "rt", 300, root=root,
+                         runner=fake, show=show, watch_s=0, focus_runner=fake,
+                         sleep=lambda s: None)
+
+
+def pid_alive(pid):
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return bool(state.stdout.strip()) and not state.stdout.strip().startswith("Z")
+
+
+def sim_viewer_is_opt_in_reused_and_closed():
+    """Device Hub pile-up: a viewer only on --show, never `-n`, one per host however many runs, and
+    `release` closes the one this lane opened and never one it found running."""
+    import lanetest
+    lanetest.LIBRARY = os.path.join(BOX, "Library")
+    sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
+    # Nothing under BOX is held open; a real host-wide lsof takes minutes under load.
+    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    dev, root = fake_xcode_root("simshow")
+    fake = FakeXcode(dev)
+    try:
+        _, _, _, verdict, viewer = run_sim("headless", root, fake, show=False)
+        if viewer is not None or fake.opens() or any(c[:2] == ["lsappinfo", "find"]
+                                                     for c in fake.calls):
+            fail(f"a sim run without --show touched a viewer: {viewer} {fake.calls}")
+        if lanes.focus.failed(verdict):
+            fail(f"control: the fake front failed the watch: {verdict}")
+
+        _, _, _, _, first = run_sim("shown", root, fake, show=True)
+        _, _, _, _, second = run_sim("shown", root, fake, show=True)
+        opens = fake.opens()
+        if len(opens) != 1:
+            fail(f"two --show runs opened {len(opens)} viewers (the pile-up): {opens}")
+        elif opens[0] != ["open", "-g", "-a", os.path.join(os.path.dirname(dev), "Applications",
+                                                           "DeviceHub.app")]:
+            fail(f"the viewer was not opened with `open -g` and without `-n`: {opens[0]}")
+        if not first or first[1] is not True or not second or second[1] is not False \
+                or second[0] != first[0]:
+            fail(f"the second run did not reuse the first run's viewer: {first} {second}")
+        roles = [r["role"] for r in lanetest.records(lanetest.testdir("shown", root))]
+        if roles.count("viewer") != 1:
+            fail(f"the viewer this lane opened is recorded {roles.count('viewer')} times: {roles}")
+        rep = lanetest.release("shown", root, sim_runner=sims, lsof=unheld)
+        if not first or pid_alive(first[0]):
+            fail(f"release left open the viewer this lane opened: {rep}")
+
+        theirs = subprocess.Popen(["/bin/sleep", "300"])
+        found = FakeXcode(dev, running=[theirs.pid])
+        try:
+            _, _, _, _, got = run_sim("reuser", root, found, show=True)
+            if found.opens() or got != (theirs.pid, False):
+                fail(f"a running viewer was not reused as-is: {got} {found.opens()}")
+            lanetest.release("reuser", root, sim_runner=sims, lsof=unheld)
+            if not pid_alive(theirs.pid):
+                fail("release closed a viewer this lane found running, not one it opened")
+        finally:
+            found.stop()
+            theirs.kill()
+            theirs.wait()
+    finally:
+        fake.stop()
+        for job in ("headless", "shown", "reuser"):
+            with contextlib.suppress(Exception):
+                lanetest.release(job, root, sim_runner=sims, lsof=unheld)
+
+
 def main():
-    for case in (warm_lane_runs_its_own_code, stale_seed_refused, failed_refresh_keeps_seed,
+    for case in (sim_viewer_is_opt_in_reused_and_closed,
+                 warm_lane_runs_its_own_code, stale_seed_refused, failed_refresh_keeps_seed,
                  clone_waits_for_swap, refuses_what_it_did_not_mint,
                  dead_refresh_leftovers_cleared, sweep_keeps_seeds, identities_never_collide,
                  seed_child_symlink_refused, locked_lane_is_recoverable, owner_is_never_guessed,
                  short_disk_refused_before_any_write, lane_env_matches_the_seed,
-                 lane_dirs_carry_cargos_tag):
+                 lane_dirs_carry_cargos_tag, lane_has_its_own_graph,
+                 baked_paths_are_rebuilt_in_every_clone):
         try:
             case()
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip

@@ -42,7 +42,7 @@ project only: `kanban_demo`'s event ids carry no entropy, so two seeders on one
 
 ## The accessibility scan, and why it carries its own control
 
-`a11y.spec.ts` runs over both real windows — `/` and `/graph.html` — at all three
+`a11y.spec.ts` runs over the app window `/` and the dev-only graph route `/graph.html` at all three
 breakpoints, pinned to the seeded fixture scope.
 
 **Every test states its scope, and the scope is the claim.** Two kinds, and the difference
@@ -59,6 +59,33 @@ and left red on violations it did not own. Shrink the claim, not the surface.
 It ships with a **firing control**: a test strips one real button's accessible name, watches
 the same assertion go red naming `button-name`, restores it, and watches it go green. A
 scanner nobody has watched fail might be checking nothing.
+
+`a11y-settings.spec.ts` and `a11y-phone.spec.ts` hold the other surfaces to the whole-page
+claim — every WCAG A/AA rule plus 2.2 target size, in light AND dark:
+
+- **Settings**: every tab, every pairing state, the Allow/Deny prompt, and a Tab walk.
+- **Phone**: pair, refused, connecting, locked, link lost and unreadable, at 375 and 430
+  wide. The spec starts its own `vite --mode mobile`, so the phone build is what is judged.
+- Native answers no devserver route serves (the phone link, the lock) come from typed
+  fixtures in `a11y-ipc.ts`: these judge RENDERING, never native behaviour.
+
+**Axe judges contrast only on screen.** Below the fold it says "incomplete" and passes. So
+`judgePage` (`a11y-scan.ts`) grows the viewport to the whole page first and fails on any
+contrast axe could not judge. A control plants a grey line below the fold and watches the
+verdict miss it unrevealed and catch it revealed. Lone symbol glyphs (ⓘ, ⌘) are the one
+thing axe never judges; they are listed, not passed.
+
+A page taller than one 16,000px pass is judged in overlapping slices. A control pads a tab
+past that height, plants a grey line at its bottom, and watches the first pass miss it and
+the slices catch it. A region nobody can see, such as a closed licence list, is left out.
+
+Hosted CI runs none of this. It runs the jsdom tier through `frontend-unit`, on every push
+and in the pre-push hook:
+
+- `src/a11y-surfaces.test.tsx`: the settings shell, every pairing state, the phone screens.
+- `src/settings/a11y-sections.test.tsx`: every settings section, and each form it opens.
+- Names, roles and ARIA wiring only. It also fails a field named only by its placeholder
+  or title, which axe accepts.
 
 What axe can and cannot see:
 

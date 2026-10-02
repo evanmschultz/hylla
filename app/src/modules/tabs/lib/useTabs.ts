@@ -17,6 +17,8 @@ import {
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
 import { disposeSession } from "@/modules/terminal/lib/useTerminalSession";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { sessionName } from "./sessionName";
+import { tabMirroring } from "./shellTabs";
 
 // Matches the renderer slot pool size — over this we'd evict an active leaf.
 export const MAX_PANES_PER_TAB = 4;
@@ -768,6 +770,13 @@ export function useTabs(initial?: Partial<TerminalTab>) {
   }, []);
 
   const attachDesktopSessionTab = useCallback((remote: RemoteTarget) => {
+    // One shell, one tab: a second mirror of it would be a second row that
+    // opens the same terminal.
+    const open = tabMirroring(tabsRef.current, remote);
+    if (open !== null) {
+      setActiveId(open.id);
+      return open.id;
+    }
     const tabId = nextIdRef.current++;
     const leafId = nextIdRef.current++;
     const nextTabs: Tab[] = [
@@ -776,8 +785,10 @@ export function useTabs(initial?: Partial<TerminalTab>) {
         id: tabId,
         kind: "terminal",
         spaceId: activeSpaceIdRef.current,
-        title: `desktop ${remote.sessionId}`,
-        customTitle: `desktop ${remote.sessionId}`,
+        title: sessionName(remote.sessionId),
+        // Held as the tab's own title too, so the folder the shell reports
+        // later never replaces the name the terminal list shows.
+        customTitle: sessionName(remote.sessionId),
         paneTree: { kind: "leaf", id: leafId },
         activeLeafId: leafId,
         remote,

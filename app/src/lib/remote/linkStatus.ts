@@ -27,6 +27,24 @@ export function onLinkStatus(fn: (status: LinkStatus) => void): () => void {
   };
 }
 
+const redialListeners = new Set<() => void>();
+
+/**
+ * A person asking for the link back, from wherever its absence is shown: a
+ * terminal that says it is not live offers the way out beside the words. The
+ * owner of the link decides what a dial is; nothing here dials.
+ */
+export function requestRedial(): void {
+  for (const fn of [...redialListeners]) fn();
+}
+
+export function onRedialRequest(fn: () => void): () => void {
+  redialListeners.add(fn);
+  return () => {
+    redialListeners.delete(fn);
+  };
+}
+
 /**
  * What the link cost the reader, said where the link is: typing it held past
  * the declared wait, for one. Terminal text would outlive the link in the
@@ -35,7 +53,8 @@ export function onLinkStatus(fn: (status: LinkStatus) => void): () => void {
  *
  * One line per source, so a drop in one terminal never hides a drop in
  * another; a source's later line replaces its earlier one, since both say the
- * same thing about the same place.
+ * same thing about the same place. Two sources with the same words show one
+ * line: the same sentence twice reads as two losses where there was one.
  */
 const notices = new Map<string, string>();
 // One array per change, so a reader subscribed through `useSyncExternalStore`
@@ -44,7 +63,7 @@ let noticeLines: readonly string[] = [];
 const noticeListeners = new Set<() => void>();
 
 function noticesChanged(): void {
-  noticeLines = [...notices.values()];
+  noticeLines = [...new Set(notices.values())];
   for (const fn of [...noticeListeners]) fn();
 }
 

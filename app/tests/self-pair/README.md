@@ -34,7 +34,9 @@ Those are the developer's own phone and app.
    touches the LAN.
 3. **A SIGNED phone build** (`pnpm ios:build:sim:dev:signed`). An unsigned build
    cannot reach the Keychain (OSStatus -34018) and reads as a lock that never
-   opens.
+   opens. The build reads the Apple team from this Mac's signing certificate
+   (`mobile/scripts/apple-team.sh`); set `APPLE_DEVELOPMENT_TEAM` only to pick
+   between two teams.
 4. **The iOS 26.4 runtime.** On iOS 27 the app does not launch at all — see
    *What broke* below.
 5. **`idb`** for taps and typing. `idb ui describe-all` does not see WKWebView
@@ -76,12 +78,10 @@ came back.
 - **The first pair attempt failed with `handshake did not finish within 5s`**
   under a host load average of ~700. The retry was admitted immediately. The
   timeout is carried in the link as `h=`.
-- **`ios:build:sim:dev:signed` exits 1 after a successful, signed build** when
-  `mobile/src-tauri/gen/apple/…/project.pbxproj` already carries
-  `DEVELOPMENT_TEAM` from an earlier interrupted run: the guard restores the
-  snapshot it took at the start, which still contains the id, then fails on
-  finding it. Check for the `.app` bundle and `codesign --verify` rather than
-  the exit status, and get that file restored.
+- **`ios:build:sim:dev:signed` refuses to start** when anything under
+  `mobile/src-tauri/gen/apple/` differs from git HEAD, for example an earlier
+  interrupted run's `DEVELOPMENT_TEAM`. It prints one command per file to
+  discard it; `self-pair.sh` stops rather than pair a previous build.
 
 ## What this tier is not
 

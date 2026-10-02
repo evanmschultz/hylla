@@ -68,7 +68,7 @@ use crate::parser::{FileFacts, FileParser};
 use crate::plan::{PlanGate, PlanRefusal, plan_kinds};
 use crate::report::{
     ContentSplitReport, EmbeddingReceiptSeed, EmbeddingRuleProvenance, EmbeddingRunReportError,
-    IngestReport, UnservedLanguage,
+    IngestReport, ServerWithoutReadySignal, UnservedLanguage,
 };
 use crate::runner::{
     self, BageBuildError, FileBuildOutput, FileOutcome, RunFileError, run_bage_file,
@@ -78,7 +78,7 @@ use crate::source::SourceTree;
 use crate::surfaces::dockerfile::{DockerfileError, DockerfileWalker};
 use crate::surfaces::gh_actions::{GhActionsError, GhActionsWalker, SurfaceWalker};
 use crate::surfaces::lockfile::{LockfileError, LockfileWalker};
-use crate::unparseable::{ArtifactTypeCover, Unparseable};
+use crate::unparseable::{ArtifactTypeCover, Unparseable, UnsupportedLanguage};
 use crate::walker::{self, WalkError, WalkedFile};
 
 mod checkpoint_digest;
@@ -173,6 +173,10 @@ where
     /// declares can make these files parse.
     #[error(transparent)]
     Unparseable(#[from] crate::unparseable::Unparseable),
+    /// The walk found code in a language the settings do not declare. Raised
+    /// before the first write, right after [`Self::Unparseable`].
+    #[error(transparent)]
+    UnsupportedLanguage(#[from] crate::unparseable::UnsupportedLanguage),
     /// The walk found kinds the declared artifact type does not cover. Raised
     /// before the first write.
     #[error(transparent)]
@@ -1519,6 +1523,17 @@ where
         if let Some(refusal) = Unparseable::from_files(&walk.unsupported, &need_reader) {
             return Err(refusal.with_not_read(walk.not_read).into());
         }
+        // Parsable, but in a language the settings do not declare: no unit
+        // rule or server stands behind its graph, and no opt-in reaches it.
+        if let Some(refusal) = UnsupportedLanguage::from_files(
+            walked.iter().filter_map(|file| match file.route {
+                Route::Bage(lang) => Some((lang.name(), &file.path)),
+                Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
+            }),
+            &self.language_servers,
+        ) {
+            return Err(refusal.into());
+        }
         // The text routes are chosen by declaration, not by reading, so their
         // bytes are read and checked here: a file that is not what its route
         // says refuses the ingest before anything is written.
@@ -1855,6 +1870,20 @@ where
                 artifact = %artifact,
                 unserved = ?unserved_languages,
                 "no language server for these languages: their files carry no cross-file edges"
+            );
+        }
+
+        // A server with no declared ready signal is gated by a probe alone, and
+        // a probe passes on a server that is still loading. Its empty answers
+        // then read as code that calls nothing, so the server is NAMED: the
+        // graph alone cannot show which edges rest on that weaker gate.
+        let servers_without_ready_signal = servers_without_ready_signal(&detected);
+        if !servers_without_ready_signal.is_empty() {
+            tracing::warn!(
+                artifact = %artifact,
+                servers = ?servers_without_ready_signal,
+                "language servers queried with no declared ready signal: edges may be missing \
+                 if one answered while loading"
             );
         }
 
@@ -2445,6 +2474,7 @@ where
             blobs_stored,
             reconcile,
             unserved_languages,
+            servers_without_ready_signal,
             implements_gaps,
             declared_body_gaps,
             re_export_gaps,
@@ -2743,11 +2773,11 @@ fn embedding_logical_run_id(artifact: &ArtifactRef, version: Snapshot) -> String
 /// declaration, never a list of names here, so a language declared later is
 /// exempt the day its row ships and nobody has to remember this function.
 ///
-/// An UNDECLARED language is reported: nobody has said whether it has
-/// cross-file edges to lose, and an unanswered question is the caller's to see.
-/// A language declared as REQUIRING a server never reaches here with none —
-/// `detect` refuses that ingest — so what remains is a declaration that made
-/// the server optional.
+/// An UNDECLARED language reaches here only as a document or config format
+/// under an empty declaration — undeclared code always refuses as
+/// [`IngestError::UnsupportedLanguage`] — and is reported: nobody has said
+/// whether it has cross-file edges to lose. A language declared as REQUIRING a
+/// server never reaches here with none — `detect` refuses that ingest.
 fn unserved_languages(
     walked: &[walker::WalkedFile],
     detected: &[DetectedServer],
@@ -2771,6 +2801,20 @@ fn unserved_languages(
     counts
         .into_iter()
         .map(|(language, files)| UnservedLanguage { language, files })
+        .collect()
+}
+
+/// The queried servers whose declaration names no ready signal, in language
+/// order. Read off the DECLARATION, never a list of server names, so a server
+/// declared tomorrow is reported or not by what its own row says.
+fn servers_without_ready_signal(detected: &[DetectedServer]) -> Vec<ServerWithoutReadySignal> {
+    detected
+        .iter()
+        .filter(|d| d.server.ready_signals.is_empty())
+        .map(|d| ServerWithoutReadySignal {
+            language: d.language.clone(),
+            command: d.server.command.clone(),
+        })
         .collect()
 }
 
@@ -2969,6 +3013,7 @@ mod tests {
         blobs: FsBlobStore,
     ) -> IngestPipeline<LibsqlStorage, PdfiumDocLoader, FsBlobStore> {
         IngestPipeline::new(storage, None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
     }
 
     /// Pipeline carrying the shared fixture embedding declaration, for the tests
@@ -3150,6 +3195,7 @@ mod tests {
         .expect("validated runtime");
         let (blobs, blob_dir) = blob_store();
         let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(runtime)
             .with_embedding_units(crate::testing::shipped_embedding_units());
 
@@ -3309,7 +3355,8 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/dirty", "main").unwrap();
         let storage = store().await;
         let (blobs, _bd) = blob_store();
-        let p = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+        let p = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages());
 
         let err = p
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
@@ -3351,7 +3398,8 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/detached", "main").unwrap();
         let storage = store().await;
         let (blobs, _bd) = blob_store();
-        let p = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+        let p = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages());
 
         let err = p
             .ingest_allow_dirty(
@@ -4024,17 +4072,16 @@ mod tests {
         assert_eq!(report.files_walked, 1, "build/readme.md is walked now");
     }
 
-    /// A code language with no language server gets its nodes, gets NO
-    /// cross-file edge, and the report NAMES the language and its file count —
-    /// while `go.mod`, which the router routes to the grammar-free `text`
-    /// fallback, stays out of the report on its own shipped declaration.
+    /// Code ingested with no language server — possible only where its
+    /// declaration says it needs none — gets its nodes and NO cross-file edge.
     ///
     /// The fixture carries a real in-corpus Go import, which the deleted static
     /// resolver bound to a file edge. Both halves matter: the edge count alone
-    /// would pass on an ingest that built nothing, and the report line alone
-    /// would pass beside a resolver still running.
+    /// would pass on an ingest that built nothing. Undeclared code cannot reach
+    /// here — it refuses — so the absence report's naming half is held by
+    /// `the_absence_report_exempts_exactly_the_languages_declared_to_need_no_server`.
     #[tokio::test]
-    async fn unserved_language_gets_no_cross_file_edge_and_the_report_names_it() {
+    async fn serverless_code_gets_no_cross_file_edge() {
         let dir = TempDir::new().expect("tempdir");
         let p = dir.path();
         std::fs::write(p.join("go.mod"), "module example.com/root\n\ngo 1.22\n")
@@ -4052,31 +4099,21 @@ mod tests {
         let storage = embedding_store().await;
         let observer = storage.clone();
         let (blobs, _bd) = blob_store();
-        // The shipped declarations with go's row REMOVED — a state the seed
-        // supports, since re-seeding never rewrites a row a user deleted. Go is
-        // then undeclared: nobody has said whether its missing cross-file edges
-        // matter, so the report says them. `go.mod` has no parse route, so the
-        // call ignores it.
-        let mut requirements =
-            hylla_settings::shipped_language_requirements().expect("shipped seed parses");
-        requirements.remove("go");
+        // Go declared as needing no server: the one way its code ingests with
+        // none. `go.mod` has no parse route, so the call ignores it.
         let pl = embedding_pipeline(storage, blobs)
             .with_language_servers(
-                LanguageServers::default().with_language_requirements(requirements),
+                LanguageServers::default().with_language_requirements([("go".to_owned(), false)]),
             )
             .with_call_ignore(CallIgnore::new(&["go.mod"]).expect("pattern"));
         let report = pl
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
-            .expect("ingest a tree whose language has no server");
+            .expect("ingest a tree whose language declares no server");
 
-        assert_eq!(
-            report.unserved_languages,
-            vec![UnservedLanguage {
-                language: "go".to_string(),
-                files: 2,
-            }],
-            "the unserved language and its file count must be named: {report:?}"
+        assert!(
+            report.unserved_languages.is_empty(),
+            "go declared it needs no server, so it lost nothing: {report:?}"
         );
 
         // The ingest really built the files whose edges are being asserted absent.
@@ -4208,7 +4245,8 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/vectorless-eligible", "main").unwrap();
         let storage = store().await;
         let (blobs, _bd) = blob_store();
-        let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+        let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages());
 
         let error = pl
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
@@ -4250,7 +4288,8 @@ mod tests {
         let dimension = NonZeroU32::new(2).unwrap();
         let storage = vector_store(dimension).await;
         let (blobs, _bd) = blob_store();
-        let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+        let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages());
 
         let report = pl
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
@@ -4530,6 +4569,7 @@ mod tests {
         .expect("validated runtime");
         let (declared_blobs, _db) = blob_store();
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, declared_blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(runtime)
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
@@ -4574,6 +4614,7 @@ mod tests {
 
         let (blobs, _bd) = blob_store();
         let error = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .ingest(&root, artifact, Snapshot::committed(2).unwrap())
             .await
             .expect_err("a re-ingest over an open edit session must be rejected");
@@ -4601,6 +4642,61 @@ mod tests {
                 args.iter().map(|a| (*a).to_owned()).collect(),
             )],
         )])
+        .with_language_requirements(shipped_requirements())
+    }
+
+    /// The rust server as a fresh install declares it, ready signal included.
+    /// Run without that signal, rust-analyzer passes the readiness probe while
+    /// it is still loading and then answers every call hierarchy empty, so a
+    /// test's edges would depend on how busy the machine is.
+    fn rust_analyzer() -> LanguageServers {
+        let shipped = hylla_settings::shipped_lsp_declarations().expect("shipped seed parses");
+        let rust = shipped
+            .iter()
+            .find(|d| d.language() == "rust")
+            .expect("rust ships a server");
+        LanguageServers::new([(
+            "rust".to_owned(),
+            rust.candidates().iter().map(as_declared).collect(),
+        )])
+        .with_language_requirements(shipped_requirements())
+    }
+
+    /// A settings candidate as the one ingest launches, every member carried.
+    fn as_declared(c: &hylla_settings::LspCandidate) -> crate::lsp::detect::ServerCandidate {
+        crate::lsp::detect::ServerCandidate {
+            command: c.command.clone(),
+            args: c.args.clone(),
+            install_hint: c.install_hint.clone(),
+            initialization_options: c.initialization_options.clone(),
+            send_process_id: c.send_process_id,
+            experimental_capabilities: c.experimental_capabilities.clone(),
+            ready_signals: c
+                .ready_signals
+                .iter()
+                .map(|s| crate::lsp::detect::ReadySignal {
+                    method: s.method.clone(),
+                    when: s.when.clone(),
+                    mode: crate::lsp::detect::ReadyMode::Latest,
+                })
+                .collect(),
+            ready_failures: c
+                .ready_failures
+                .iter()
+                .map(|f| crate::lsp::detect::ReadyFailure {
+                    method: f.method.clone(),
+                    when: f.when.clone(),
+                    message_pointer: f.message_pointer.clone(),
+                    mode: crate::lsp::detect::ReadyMode::Latest,
+                })
+                .collect(),
+        }
+    }
+
+    /// The shipped language declaration, for a test that declares its own
+    /// server candidates.
+    fn shipped_requirements() -> BTreeMap<String, bool> {
+        hylla_settings::shipped_language_requirements().expect("shipped seed parses")
     }
 
     fn session_bounds(initialize_timeout: std::time::Duration) -> crate::SessionBounds {
@@ -4622,6 +4718,8 @@ mod tests {
             experimental_capabilities: None,
             ready_failures: Vec::new(),
             ready_signals: Vec::new(),
+            diagnostic_failures: Vec::new(),
+            hover_content_format: crate::SessionBounds::default().hover_content_format,
             stderr_tail_bytes: 16 * 1024,
         }
     }
@@ -4659,6 +4757,7 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/no-workspace", "main").unwrap();
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
                 server("sleep", &["3600"])
                     .with_session_bounds(session_bounds(std::time::Duration::from_millis(60)))
@@ -4691,6 +4790,7 @@ mod tests {
         let storage = store().await;
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
                 server("sleep", &["3600"])
                     .in_workspace_root(workspace)
@@ -4776,6 +4876,7 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/no-policy", "main").unwrap();
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
                 server("sleep", &["3600"])
                     .in_workspace_root(workspace)
@@ -4807,13 +4908,14 @@ mod tests {
         let (_ws, workspace) = workspace_base();
         let artifact = ArtifactRef::new("github.com/me/reuse", "main").unwrap();
         let pool = crate::LspSessionPool::new();
-        let declared = server("rust-analyzer", &[])
+        let declared = rust_analyzer()
             .in_workspace_root(workspace)
             .with_session_bounds(session_bounds(std::time::Duration::from_secs(30)))
             .with_session_pool_policy(warm(std::time::Duration::from_secs(60)));
         for attempt in 1..=2 {
             let (blobs, _bd) = blob_store();
             let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+                .with_language_servers(crate::testing::serverless_languages())
                 .with_language_servers(declared.clone())
                 .with_session_pool(pool.clone());
             // `commit_main` writes no index, so git reports the tree dirty.
@@ -4853,6 +4955,7 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/no-bounds", "main").unwrap();
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(server("sleep", &["3600"]));
         let error = pl
             .ingest(&root, artifact, Snapshot::committed(1).unwrap())
@@ -4881,6 +4984,7 @@ mod tests {
         let (blobs, _bd) = blob_store();
         let markers = vec!["Cargo.toml".to_owned(), "rust-project.json".to_owned()];
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
                 server("sleep", &["3600"])
                     .with_root_markers([("Rust".to_owned(), markers.clone())])
@@ -4943,8 +5047,9 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/closed-on-error", "main").unwrap();
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
-                server("rust-analyzer", &[])
+                rust_analyzer()
                     .in_workspace_root(workspace)
                     .with_session_bounds(session_bounds(std::time::Duration::from_secs(30)))
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
@@ -4980,11 +5085,14 @@ mod tests {
         impl Shape for Square {\n    fn area(&self) -> f64 {\n        self.side * self.side\n    }\n}\n\n\
         pub fn area_sum(sides: &[f64]) -> f64 {\n    sides.iter().map(|side| side * side).sum()\n}\n";
 
-    /// An import the server can never resolve keeps the readiness probe empty:
-    /// the declared ready deadline fires, the ingest refuses naming the server
-    /// and the probe, and nothing is published.
+    /// The real server, given an import no crate provides and a ready deadline
+    /// shorter than its load, never passes the readiness gate: the declared
+    /// deadline fires, the ingest refuses naming the server and the file, and
+    /// nothing is published. WHICH half of the gate was still waiting depends
+    /// on how far the server got in that time, so this asserts neither; the
+    /// scripted-server tests below pin each half.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_never_resolving_readiness_probe_refuses_by_the_declared_deadline() {
+    async fn a_real_server_not_ready_by_the_declared_deadline_refuses_the_ingest() {
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
         std::fs::create_dir(root.join("src")).expect("src dir");
@@ -5008,37 +5116,482 @@ mod tests {
         bounds.ready_deadline = std::time::Duration::from_millis(1500);
         let started = std::time::Instant::now();
         let error = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
-                server("rust-analyzer", &[])
+                rust_analyzer()
                     .in_workspace_root(workspace)
                     .with_session_bounds(bounds)
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
             )
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
-            .expect_err("the probe never resolves");
+            .expect_err("the server is not ready in time");
         assert!(
             started.elapsed() < std::time::Duration::from_secs(60),
             "a 1.5 s declared ready deadline took {:?}",
             started.elapsed()
         );
-        let IngestError::CallEdges(CallEdgeError::Query {
-            language,
-            command,
-            cause,
-        }) = &error
-        else {
-            panic!("expected a call-edge query refusal, got {error:?}");
+        let IngestError::CallEdges(CallEdgeError::TimedOut(timed)) = &error else {
+            panic!("expected a call-edge time-bound refusal, got {error:?}");
         };
         assert_eq!(
-            (language.as_str(), command.as_str()),
-            ("rust", "rust-analyzer")
+            (
+                timed.language.as_str(),
+                timed.command.as_str(),
+                timed.path.as_str()
+            ),
+            ("rust", "rust-analyzer", "src/lib.rs")
         );
-        for needle in ["not ready", "src/lib.rs", "1.5s"] {
-            assert!(cause.contains(needle), "missing {needle:?} in {cause}");
+        assert_eq!(
+            (timed.bound, timed.after),
+            ("ready_deadline_ms", std::time::Duration::from_millis(1500))
+        );
+        assert!(timed.cause.contains("not ready"), "{}", timed.cause);
+        assert!(
+            matches!(
+                Storage::get_artifact(&storage, &artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "a refused ingest published the artifact"
+        );
+    }
+
+    /// A server whose load takes a declared time and which, like
+    /// rust-analyzer, resolves a declaration to itself and answers every call
+    /// hierarchy EMPTY until that load ends. It reports the end as a status
+    /// notification only when asked to. A script, because how long a real
+    /// server loads depends on the machine and this one's load is an argument.
+    const LOADING_SERVER: &str = r#"
+import json, re, sys, threading, time
+
+load_seconds = int(sys.argv[1]) / 1000
+mute = sys.argv[2] if len(sys.argv) > 2 else None
+out = threading.Lock()
+docs = {}
+loaded = threading.Event()
+reports_status = False
+
+
+def read():
+    length = 0
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        line = line.strip()
+        if not line:
+            break
+        if line.lower().startswith(b"content-length:"):
+            length = int(line.split(b":")[1])
+    return json.loads(sys.stdin.buffer.read(length))
+
+
+def write(msg):
+    body = json.dumps(msg).encode()
+    with out:
+        sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+        sys.stdout.buffer.flush()
+
+
+def status(quiescent):
+    if reports_status:
+        write({"jsonrpc": "2.0", "method": "experimental/serverStatus",
+               "params": {"health": "ok", "quiescent": quiescent}})
+
+
+def load():
+    status(False)
+    time.sleep(load_seconds)
+    loaded.set()
+    status(True)
+
+
+def span(line, start, end):
+    return {"start": {"line": line, "character": start},
+            "end": {"line": line, "character": end}}
+
+
+def declaration(uri, name):
+    for number, line in enumerate(docs[uri].split("\n")):
+        at = line.find("fn " + name + "(")
+        if at >= 0:
+            here = span(number, at + 3, at + 3 + len(name))
+            return {"name": name, "kind": 12, "uri": uri,
+                    "range": here, "selectionRange": here}
+    return None
+
+
+def name_at(uri, position):
+    line = docs[uri].split("\n")[position["line"]]
+    for found in re.finditer(r"\w+", line):
+        if found.start() <= position["character"] <= found.end():
+            return found.group()
+    return None
+
+
+def outgoing(item):
+    if not loaded.is_set() or item["name"] != "caller":
+        return []
+    uri = item["uri"]
+    for number, line in enumerate(docs[uri].split("\n")):
+        at = line.find("callee()")
+        if at >= 0 and "fn " not in line:
+            return [{"to": declaration(uri, "callee"),
+                     "fromRanges": [span(number, at, at + 6)]}]
+    return []
+
+
+def answer(method, params):
+    if method == "initialize":
+        return {"capabilities": {"definitionProvider": True,
+                                 "callHierarchyProvider": True,
+                                 "implementationProvider": True,
+                                 "typeHierarchyProvider": True}}
+    if method == "textDocument/definition":
+        at = params["position"]
+        return [{"uri": params["textDocument"]["uri"],
+                 "range": span(at["line"], at["character"], at["character"])}]
+    if method == "textDocument/prepareCallHierarchy":
+        uri = params["textDocument"]["uri"]
+        found = declaration(uri, name_at(uri, params["position"]) or "")
+        return [found] if found else []
+    if method == "callHierarchy/outgoingCalls":
+        return outgoing(params["item"])
+    return None
+
+
+while True:
+    msg = read()
+    if msg is None:
+        break
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "exit":
+        break
+    if method == "initialize":
+        experimental = (params.get("capabilities") or {}).get("experimental") or {}
+        reports_status = bool(experimental.get("serverStatusNotification"))
+    if method == "initialized":
+        threading.Thread(target=load, daemon=True).start()
+    if method == "textDocument/didOpen":
+        doc = params["textDocument"]
+        docs[doc["uri"]] = doc["text"]
+    if "id" in msg and method != mute:
+        write({"jsonrpc": "2.0", "id": msg["id"], "result": answer(method, params)})
+"#;
+
+    const LOADING_LIB: &str =
+        "pub fn caller() -> i32 {\n    callee()\n}\n\npub fn callee() -> i32 {\n    1\n}\n";
+
+    /// [`LOADING_SERVER`] declared as the rust server, written under `dir`,
+    /// loading for `load`, never answering `mute`, and declaring the status
+    /// notification it reports the end of its load with.
+    fn loading_server(dir: &TempDir, load: std::time::Duration, mute: &str) -> LanguageServers {
+        let status = "experimental/serverStatus";
+        loading_server_declared(dir, load, mute, |candidate| {
+            crate::lsp::detect::ServerCandidate {
+                experimental_capabilities: Some(
+                    serde_json::json!({"serverStatusNotification": true}),
+                ),
+                ready_signals: vec![crate::lsp::detect::ReadySignal {
+                    method: status.to_owned(),
+                    when: serde_json::json!({"quiescent": true}),
+                    mode: crate::lsp::detect::ReadyMode::Latest,
+                }],
+                ..candidate
+            }
+        })
+    }
+
+    /// [`LOADING_SERVER`] declared as the rust server with whatever status
+    /// declaration `declare` adds to its bare candidate.
+    fn loading_server_declared(
+        dir: &TempDir,
+        load: std::time::Duration,
+        mute: &str,
+        declare: impl FnOnce(crate::lsp::detect::ServerCandidate) -> crate::lsp::detect::ServerCandidate,
+    ) -> LanguageServers {
+        let script = dir.path().join("loading_server.py");
+        std::fs::write(&script, LOADING_SERVER).expect("write server script");
+        LanguageServers::new([(
+            "rust".to_owned(),
+            vec![declare(crate::lsp::detect::ServerCandidate::new(
+                "python3",
+                vec![
+                    "-B".to_owned(),
+                    script.to_string_lossy().into_owned(),
+                    load.as_millis().to_string(),
+                    mute.to_owned(),
+                ],
+            ))],
+        )])
+        .with_language_requirements(shipped_requirements())
+    }
+
+    /// The `calls` edges of `artifact` as (caller name, callee name).
+    async fn call_edges(storage: &LibsqlStorage, artifact: &ArtifactRef) -> Vec<(String, String)> {
+        let scope = Scope::Artifact(artifact.clone());
+        let mut names = BTreeMap::new();
+        let mut rows = storage.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        while let Some(node) = rows.next().await {
+            let node = node.expect("node row");
+            names.insert(node.core.id.to_string(), node.core.name.to_string());
         }
+        let mut calls = Vec::new();
+        let mut rows = storage.edges(hylla_model::EdgeQuery {
+            scope: Some(scope),
+            ..Default::default()
+        });
+        while let Some(edge) = rows.next().await {
+            let edge = edge.expect("edge row");
+            if edge.relation_kind.as_deref() == Some("calls") {
+                calls.push((
+                    names[&edge.from.to_string()].clone(),
+                    names[&edge.to.to_string()].clone(),
+                ));
+            }
+        }
+        calls
+    }
+
+    /// A server declared with NO ready signal is gated by the probe alone, so
+    /// one still loading answers "calls nothing" and the graph is published
+    /// without the edge. The report NAMES that server, so the missing edge is
+    /// never mistaken for code that calls nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_with_no_declared_ready_signal_is_named_in_the_report() {
+        let scripts = TempDir::new().expect("tempdir");
+        let artifact = ArtifactRef::new("github.com/me/unsignalled", "main").unwrap();
+        let (storage, outcome) = ingest_with_loading_server(
+            loading_server_declared(
+                &scripts,
+                std::time::Duration::from_secs(3600),
+                "",
+                |candidate| candidate,
+            ),
+            session_bounds(std::time::Duration::from_secs(30)),
+            &artifact,
+        )
+        .await;
+        let report = outcome.expect("the probe passes on a server that is still loading");
+        assert_eq!(
+            report.servers_without_ready_signal,
+            [crate::report::ServerWithoutReadySignal {
+                language: "rust".to_owned(),
+                command: "python3".to_owned(),
+            }]
+        );
+        assert_eq!(
+            call_edges(&storage, &artifact).await,
+            [],
+            "this server answers empty while loading: the gap the report names"
+        );
+    }
+
+    /// Ingests [`LOADING_LIB`] with `servers` under `bounds`; the storage is
+    /// returned so a refusal can be shown to have published nothing.
+    async fn ingest_with_loading_server(
+        servers: LanguageServers,
+        bounds: crate::SessionBounds,
+        artifact: &ArtifactRef,
+    ) -> (
+        LibsqlStorage,
+        Result<IngestReport, IngestError<<PdfiumDocLoader as DocLoader>::Error>>,
+    ) {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        std::fs::write(root.join("lib.rs"), LOADING_LIB).expect("write fixture");
+        let (_ws, workspace) = workspace_base();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        let outcome = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
+            .with_content_embedding(crate::testing::content_embedding_runtime())
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_language_servers(
+                servers
+                    .in_workspace_root(workspace)
+                    .with_session_bounds(bounds)
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+            )
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await;
+        (storage, outcome)
+    }
+
+    /// A server still loading when its session opens is WAITED FOR: the call
+    /// pass does not start until the server reports its load done, so the edge
+    /// is in the graph however long the load took. Asked earlier, this server
+    /// answers "calls nothing" and the ingest would publish without the edge.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_still_loading_is_waited_for_not_read_as_calling_nothing() {
+        let scripts = TempDir::new().expect("tempdir");
+        let artifact = ArtifactRef::new("github.com/me/loading", "main").unwrap();
+        let load = std::time::Duration::from_millis(1500);
+        let (storage, outcome) = ingest_with_loading_server(
+            loading_server(&scripts, load, ""),
+            session_bounds(std::time::Duration::from_secs(30)),
+            &artifact,
+        )
+        .await;
+        let report = outcome.expect("ingest with a server that finishes loading");
+        assert_eq!(
+            report.servers_without_ready_signal,
+            [],
+            "a server that declares its ready signal is not reported"
+        );
+        assert_eq!(
+            call_edges(&storage, &artifact).await,
+            [("caller".to_owned(), "callee".to_owned())],
+            "the call pass ran before the server finished loading"
+        );
+    }
+
+    /// A server that does not finish loading within the declared ready
+    /// deadline REFUSES the ingest: the refusal names the server, the file,
+    /// the declared bound and its value, says the limit is the system's and
+    /// not the code's, and nothing is published.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_slower_than_the_declared_ready_deadline_refuses_the_ingest() {
+        let scripts = TempDir::new().expect("tempdir");
+        let artifact = ArtifactRef::new("github.com/me/too-slow", "main").unwrap();
+        let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+        bounds.ready_deadline = std::time::Duration::from_millis(300);
+        let (storage, outcome) = ingest_with_loading_server(
+            loading_server(&scripts, std::time::Duration::from_secs(3600), ""),
+            bounds,
+            &artifact,
+        )
+        .await;
+        let error = outcome.expect_err("the server never finishes loading");
+
+        let IngestError::CallEdges(CallEdgeError::TimedOut(timed)) = &error else {
+            panic!("expected a call-edge time-bound refusal, got {error:?}");
+        };
+        assert_eq!(
+            (
+                timed.language.as_str(),
+                timed.command.as_str(),
+                timed.path.as_str()
+            ),
+            ("rust", "python3", "lib.rs")
+        );
+        assert_eq!(
+            (timed.bound, timed.after),
+            ("ready_deadline_ms", std::time::Duration::from_millis(300))
+        );
+        let text = error.to_string();
+        for needle in [
+            "`python3`",
+            "lib.rs",
+            "ready_deadline_ms = 300 ms",
+            "not a defect in the ingested code",
+            "experimental/serverStatus did not report",
+        ] {
+            assert!(text.contains(needle), "missing {needle:?} in {text}");
+        }
+        assert!(
+            matches!(
+                Storage::get_artifact(&storage, &artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "a refused ingest published the artifact"
+        );
+    }
+
+    /// A server with NO declared ready signal is gated by the probe alone, and
+    /// one whose probe never resolves REFUSES the ingest by the same declared
+    /// ready deadline a held-back signal does: the refusal names the bound and
+    /// its value, its cause says the probe was the half that never came, and
+    /// nothing is published.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_probe_that_never_resolves_refuses_by_the_declared_ready_deadline() {
+        let scripts = TempDir::new().expect("tempdir");
+        let artifact = ArtifactRef::new("github.com/me/unresolved", "main").unwrap();
+        let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+        bounds.call_timeout = std::time::Duration::from_millis(100);
+        bounds.ready_deadline = std::time::Duration::from_millis(300);
+        let (storage, outcome) = ingest_with_loading_server(
+            loading_server_declared(
+                &scripts,
+                std::time::Duration::ZERO,
+                "textDocument/definition",
+                |candidate| candidate,
+            ),
+            bounds,
+            &artifact,
+        )
+        .await;
+        let error = outcome.expect_err("the server never answers the probe");
+
+        let IngestError::CallEdges(CallEdgeError::TimedOut(timed)) = &error else {
+            panic!("expected a call-edge time-bound refusal, got {error:?}");
+        };
+        assert_eq!(
+            (
+                timed.language.as_str(),
+                timed.command.as_str(),
+                timed.path.as_str(),
+                timed.request.as_str()
+            ),
+            ("rust", "python3", "lib.rs", "the readiness probe")
+        );
+        assert_eq!(
+            (timed.bound, timed.after),
+            ("ready_deadline_ms", std::time::Duration::from_millis(300))
+        );
+        assert!(
+            timed.cause.contains("unresolved after"),
+            "the cause does not name the probe: {}",
+            timed.cause
+        );
+        assert!(
+            matches!(
+                Storage::get_artifact(&storage, &artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "a refused ingest published the artifact"
+        );
+    }
+
+    /// A loaded server that stops answering a call-hierarchy request refuses
+    /// the ingest by the declared query deadline, naming the request and the
+    /// file; the silence is never read as "calls nothing".
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unanswered_call_hierarchy_request_refuses_by_the_declared_query_deadline() {
+        let scripts = TempDir::new().expect("tempdir");
+        let artifact = ArtifactRef::new("github.com/me/silent", "main").unwrap();
+        let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+        bounds.call_timeout = std::time::Duration::from_millis(200);
+        bounds.query_deadline = std::time::Duration::from_millis(300);
+        let (storage, outcome) = ingest_with_loading_server(
+            loading_server(
+                &scripts,
+                std::time::Duration::ZERO,
+                "callHierarchy/outgoingCalls",
+            ),
+            bounds,
+            &artifact,
+        )
+        .await;
+        let error = outcome.expect_err("the server never answers outgoingCalls");
+
+        let IngestError::CallEdges(CallEdgeError::TimedOut(timed)) = &error else {
+            panic!("expected a call-edge time-bound refusal, got {error:?}");
+        };
+        assert_eq!(
+            (timed.path.as_str(), timed.request.as_str()),
+            ("lib.rs", "`callHierarchy/outgoingCalls`")
+        );
+        assert_eq!(
+            (timed.bound, timed.after),
+            ("query_deadline_ms", std::time::Duration::from_millis(300))
+        );
         assert!(
             matches!(
                 Storage::get_artifact(&storage, &artifact).await,
@@ -5074,10 +5627,11 @@ mod tests {
         let mut bounds = session_bounds(std::time::Duration::from_secs(60));
         bounds.ready_deadline = std::time::Duration::from_secs(120);
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
-                server("rust-analyzer", &[])
+                rust_analyzer()
                     .in_workspace_root(workspace)
                     .with_session_bounds(bounds)
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
@@ -5231,10 +5785,11 @@ mod tests {
         // Small enough that the body becomes several pieces, each holding calls.
         let runtime = crate::testing::split_content_embedding_runtime(90);
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(runtime)
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
-                server("rust-analyzer", &[])
+                rust_analyzer()
                     .in_workspace_root(workspace)
                     .with_session_bounds(bounds)
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
@@ -5358,10 +5913,11 @@ mod tests {
         let mut bounds = session_bounds(std::time::Duration::from_secs(60));
         bounds.ready_deadline = std::time::Duration::from_secs(120);
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(90))
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
-                server("rust-analyzer", &[])
+                rust_analyzer()
                     .in_workspace_root(workspace)
                     .with_session_bounds(bounds)
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
@@ -5475,10 +6031,11 @@ mod tests {
         let mut bounds = session_bounds(std::time::Duration::from_secs(60));
         bounds.ready_deadline = std::time::Duration::from_secs(120);
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(90))
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
-                server("rust-analyzer", &[])
+                rust_analyzer()
                     .in_workspace_root(workspace)
                     .with_session_bounds(bounds)
                     .with_session_pool_policy(warm(std::time::Duration::ZERO)),
@@ -5655,8 +6212,10 @@ mod tests {
                 "tsc",
                 vec!["--lsp".to_owned(), "--stdio".to_owned()],
             )],
-        )]);
+        )])
+        .with_language_requirements(shipped_requirements());
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(90))
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
@@ -5784,8 +6343,10 @@ mod tests {
                 "gopls",
                 Vec::new(),
             )],
-        )]);
+        )])
+        .with_language_requirements(shipped_requirements());
         let report = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(4096))
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
@@ -5860,8 +6421,10 @@ mod tests {
                 "gopls",
                 Vec::new(),
             )],
-        )]);
+        )])
+        .with_language_requirements(shipped_requirements());
         let report = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(4096))
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
@@ -5955,8 +6518,10 @@ mod tests {
                 "gopls",
                 Vec::new(),
             )],
-        )]);
+        )])
+        .with_language_requirements(shipped_requirements());
         let err = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_language_servers(crate::testing::serverless_languages())
             .with_content_embedding(crate::testing::split_content_embedding_runtime(4096))
             .with_embedding_units(units)
             .with_language_servers(
@@ -6060,6 +6625,143 @@ mod tests {
         assert_untouched(&observer, &artifact).await;
     }
 
+    /// The shipped language declaration with Rust needing no server, so the
+    /// MVP-language half of a repo can ingest here with no server installed.
+    fn shipped_languages_serverless_rust() -> LanguageServers {
+        let mut requirements =
+            hylla_settings::shipped_language_requirements().expect("shipped seed parses");
+        requirements.insert("rust".to_owned(), false);
+        LanguageServers::default().with_language_requirements(requirements)
+    }
+
+    const C_FAMILY_REPO: &[(&str, &str)] = &[
+        ("lib.rs", "pub fn f() -> u32 {\n    1\n}\n"),
+        ("README.md", "# Mixed\n\nNative code.\n"),
+        ("native/add.c", "int add(int a, int b) { return a + b; }\n"),
+        ("native/add.h", "int add(int a, int b);\n"),
+        ("native/vec.cpp", "struct Vec { int x; };\n"),
+        ("App.cs", "class App { }\n"),
+        ("src/Main.java", "class Main { void run() {} }\n"),
+        ("lib/tool.rb", "def tool\n  1\nend\n"),
+    ];
+
+    /// C, C++, C#, Java and Ruby are outside the shipped declaration, so an
+    /// ingest holding them refuses whole before any write, naming each
+    /// language and file.
+    #[tokio::test]
+    async fn non_mvp_code_refuses_the_whole_ingest_before_any_write() {
+        let repo = repo_with(C_FAMILY_REPO);
+        let artifact = ArtifactRef::new("github.com/me/c-family", "main").unwrap();
+        let storage = embedding_store().await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let err = embedding_pipeline(storage, blobs)
+            .with_language_servers(shipped_languages_serverless_rust())
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect_err("C-family code is undeclared");
+        let IngestError::UnsupportedLanguage(refusal) = &err else {
+            panic!("expected UnsupportedLanguage, got {err:?}");
+        };
+        let named: Vec<(&str, Vec<&str>)> = refusal
+            .languages
+            .iter()
+            .map(|l| {
+                (
+                    l.language.as_str(),
+                    l.files.iter().map(|f| f.as_str()).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("c", vec!["native/add.c", "native/add.h"]),
+                ("cpp", vec!["native/vec.cpp"]),
+                ("csharp", vec!["App.cs"]),
+                ("java", vec!["src/Main.java"]),
+                ("ruby", vec!["lib/tool.rb"]),
+            ]
+        );
+        assert_eq!(
+            refusal.supported,
+            ["go", "javascript", "python", "tsx", "typescript"],
+            "rust is declared serverless here, so it is not in the server-backed set"
+        );
+        assert_untouched(&observer, &artifact).await;
+        assert!(node_paths(&observer, &artifact).await.is_empty());
+    }
+
+    /// The same repo with the non-MVP files ignored is MVP-language code and
+    /// ingests: the refusal is about those files and nothing else.
+    #[tokio::test]
+    async fn the_mvp_language_half_of_the_same_repo_ingests() {
+        let repo = repo_with(C_FAMILY_REPO);
+        let artifact = ArtifactRef::new("github.com/me/c-family-ignored", "main").unwrap();
+        let storage = embedding_store().await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        embedding_pipeline(storage, blobs)
+            .with_language_servers(shipped_languages_serverless_rust())
+            .with_call_ignore(
+                CallIgnore::new(&["*.c", "*.h", "*.cpp", "*.cs", "*.java", "*.rb"])
+                    .expect("patterns"),
+            )
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect("Rust and Markdown are declared");
+        let paths = node_paths(&observer, &artifact).await;
+        assert_eq!(
+            paths,
+            BTreeSet::from(["README.md".to_owned(), "lib.rs".to_owned()])
+        );
+    }
+
+    /// With no language declared at all, nothing says which code is
+    /// supported, so the code refuses before any write and the refusal says
+    /// how to restore the shipped declarations.
+    #[tokio::test]
+    async fn an_empty_language_declaration_refuses_code_before_any_write() {
+        let repo = repo_with(&[
+            ("lib.rs", "pub fn f() -> u32 {\n    1\n}\n"),
+            ("README.md", "# Doc\n\nProse.\n"),
+        ]);
+        let artifact = ArtifactRef::new("github.com/me/no-languages", "main").unwrap();
+        let storage = embedding_store().await;
+        let observer = storage.clone();
+        let (blobs, _bd) = blob_store();
+        let err = embedding_pipeline(storage, blobs)
+            .with_language_servers(LanguageServers::default())
+            .ingest(
+                &utf8_root(&repo),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect_err("no code language is declared");
+        let IngestError::UnsupportedLanguage(refusal) = &err else {
+            panic!("expected UnsupportedLanguage, got {err:?}");
+        };
+        assert_eq!(refusal.languages.len(), 1, "{refusal:?}");
+        assert_eq!(refusal.languages[0].language, "rust");
+        assert!(refusal.supported.is_empty(), "{refusal:?}");
+        assert!(
+            err.to_string()
+                .contains("No code languages are declared in settings.db"),
+            "{err}"
+        );
+        assert_untouched(&observer, &artifact).await;
+        assert!(node_paths(&observer, &artifact).await.is_empty());
+    }
+
     #[tokio::test]
     async fn a_per_call_ignore_makes_the_same_ingest_pass() {
         let repo = repo_with(&[("lib.rs", "fn f() {}\n"), ("solver.jl", "f(x) = x\n")]);
@@ -6138,7 +6840,8 @@ mod tests {
                 "hylla-absent-rust-analyzer",
                 Vec::new(),
             )],
-        )]);
+        )])
+        .with_language_requirements(shipped_requirements());
         let pl = embedding_pipeline(storage, blobs)
             .with_language_servers(absent)
             .with_plan_gate(gate.clone());

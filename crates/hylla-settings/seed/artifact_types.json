@@ -4,9 +4,9 @@
       "name": "code",
       "description": "A code repository: its languages, plus the config, docs and build files beside them.",
       "covers": [
-        "go", "typescript", "tsx", "javascript", "python", "rust", "java", "c", "cpp",
-        "csharp", "ruby", "json", "html", "css", "yaml", "toml", "xml", "makefile", "bash",
-        "markdown", "dockerfile", "github-actions", "lockfile", "dotenv", "jsonl"
+        "go", "typescript", "tsx", "javascript", "python", "rust", "json", "html", "css",
+        "yaml", "toml", "xml", "makefile", "bash", "markdown", "dockerfile",
+        "github-actions", "lockfile", "dotenv", "jsonl"
       ],
       "splitter": "lines",
       "split_max_chars": 4000,

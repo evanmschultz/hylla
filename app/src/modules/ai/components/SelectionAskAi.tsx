@@ -57,7 +57,7 @@ export function SelectionAskAi({
       >
         <span>Ask Hylla</span>
         <KbdGroup>
-          <Kbd className="h-4 min-w-4 px-1 text-[10px]">
+          <Kbd className="h-4 min-w-4 px-1 text-[0.625rem]">
             {fmtShortcut(MOD_KEY, "L")}
           </Kbd>
         </KbdGroup>

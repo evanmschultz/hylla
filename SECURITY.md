@@ -31,7 +31,7 @@ Pre-1.0: only the latest release receives security fixes.
 
 - Bugs in upstream dependencies (bage, libsql, rmcp, pdfium, tauri, rquickjs) — report those
   upstream; tell us too if Hylla's usage makes them exploitable.
-- Vulnerabilities in the external agent harnesses themselves (Claude Code, Codex, omp).
+- Vulnerabilities in the external agent harnesses themselves (Claude Code, or any other you declare).
 - Issues requiring an already-compromised machine or user account.
 
 ## What we do to keep things safe
@@ -65,6 +65,8 @@ Pre-1.0: only the latest release receives security fixes.
   DENYLIST** (`crates/hylla-harness/src/adapters/claude.rs:38,88`;
   `adapters/omp.rs:60`), which is deliberate and serves CONTEXT MINIMALITY — keeping tools out of an
   agent's context window — **not** authority (DL-197).
+  **Claude Code is the only harness MVP supports; the omp adapter is unproven code, named here
+  only for its limit.**
   **The context-minimality benefit is CLAUDE-ONLY.** `adapters/omp.rs:52-58`: omp offers no per-tool
   disable, so its denied tools **STAY ADVERTISED** to the model and fail closed at the approval gate.
   On omp the denylist removes nothing from context, and a removal declaration is unenforceable there

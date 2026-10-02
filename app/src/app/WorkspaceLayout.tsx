@@ -188,7 +188,7 @@ export function WorkspaceLayout({
             side="left"
             showCloseButton={false}
             aria-describedby={undefined}
-            className="w-[85%] max-w-sm gap-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]"
+            className="w-[85%] max-w-sm gap-0 pt-[var(--safe-top)] pb-[var(--safe-bottom)] pl-[var(--safe-left)]"
           >
             <SheetTitle className="sr-only">Sidebar</SheetTitle>
             <div className="min-h-0 flex-1">{drawer}</div>

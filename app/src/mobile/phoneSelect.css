@@ -1,0 +1,106 @@
+/*
+ * On a phone the only way to take text out of the app is the system's own
+ * long-press selection and its Copy menu, and `globals.css` turns selection
+ * off for the whole page. That suits a desktop window, where a drag across
+ * chrome should move things and a mouse can reach a Copy button. Here what a
+ * person reads is selectable unless it is a control. Loaded by the phone entry
+ * only, after `globals.css`, whose `body` rule this one replaces.
+ *
+ * Both spellings: WebKit still reads only the prefixed one.
+ */
+body {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/*
+ * Desktop chrome carries `select-none` on whole regions (the settings root is
+ * one), which their text inherits. Where content starts again inside such a
+ * region, so does selection.
+ */
+main,
+article,
+section,
+p,
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
+li,
+dt,
+dd,
+blockquote,
+pre,
+td,
+th,
+[role="tabpanel"],
+[role="dialog"],
+[role="alertdialog"],
+[role="alert"],
+[role="status"] {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/*
+ * A long-press on a control is a press, never a selection: selecting a
+ * button's label puts handles over the thing being pressed. After the rules
+ * above, and reaching inside, so a paragraph in a button stays part of it.
+ * The callout is the link-and-image preview sheet, which a control has no use
+ * for either.
+ */
+button,
+button *,
+label,
+label *,
+summary,
+summary *,
+select,
+nav,
+nav *,
+canvas,
+[role="button"],
+[role="button"] *,
+[role="tab"],
+[role="tab"] *,
+[role="tablist"],
+[role="menu"],
+[role="menu"] *,
+[role="menuitem"],
+[role="option"],
+[role="option"] *,
+[role="switch"],
+[role="checkbox"],
+[role="radio"],
+[role="slider"],
+[role="separator"],
+[draggable="true"],
+[draggable="true"] * {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/*
+ * A terminal draws its own selection from the grid (`TerminalKeyBar`); the
+ * system's would select the row elements behind it instead.
+ */
+.xterm,
+.xterm * {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* A field inside any of the above is still a field. */
+input,
+textarea,
+[contenteditable="true"],
+.cm-editor,
+.cm-editor *,
+.select-text,
+.select-text * {
+  -webkit-user-select: text;
+  user-select: text;
+}

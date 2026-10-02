@@ -147,6 +147,7 @@ impl IntoResponse for FeError {
             | FeError::UnresolvableContentEmbedding(_)
             | FeError::LanguageServerMissing(_)
             | FeError::Unparseable(_)
+            | FeError::UnsupportedLanguage(_)
             | FeError::TypeDoesNotCover(_)
             | FeError::TypeSplitMismatch(_)
             | FeError::TextRoute(_)
@@ -197,6 +198,10 @@ impl FeError {
             }
             FeError::Unparseable(refusal) => {
                 body["unparseable"] = serde_json::to_value(refusal).expect("refusal serializes");
+            }
+            FeError::UnsupportedLanguage(refusal) => {
+                body["unsupported_language"] =
+                    serde_json::to_value(refusal).expect("refusal serializes");
             }
             FeError::TypeDoesNotCover(refusal) => {
                 body["type_does_not_cover"] =
@@ -352,6 +357,7 @@ fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
         }
         IngestError::LanguageServerMissing(missing) => FeError::LanguageServerMissing(missing),
         IngestError::Unparseable(refusal) => FeError::Unparseable(refusal),
+        IngestError::UnsupportedLanguage(refusal) => FeError::UnsupportedLanguage(refusal),
         IngestError::TypeDoesNotCover(refusal) => FeError::TypeDoesNotCover(refusal),
         IngestError::TypeSplitMismatch(refusal) => FeError::TypeSplitMismatch(refusal),
         IngestError::TextRoute(refusal) => FeError::TextRoute(refusal),
@@ -393,6 +399,14 @@ fn ingest_summary(report: hylla_ingest::IngestReport) -> IngestSummary {
             .map(|u| crate::dto::UnservedLanguage {
                 language: u.language,
                 files: u.files,
+            })
+            .collect(),
+        servers_without_ready_signal: report
+            .servers_without_ready_signal
+            .into_iter()
+            .map(|s| crate::dto::ServerWithoutReadySignal {
+                language: s.language,
+                command: s.command,
             })
             .collect(),
         ignore_patterns: report.ignore_patterns,
@@ -842,6 +856,8 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> hylla_ingest::Se
             .map(|s| hylla_ingest::ReadySignal {
                 method: s.method.clone(),
                 when: s.when.clone(),
+                // A declaration carries no mode, so each is read as a state.
+                mode: hylla_ingest::ReadyMode::Latest,
             })
             .collect(),
         ready_failures: ready_failures
@@ -850,6 +866,7 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> hylla_ingest::Se
                 method: f.method.clone(),
                 when: f.when.clone(),
                 message_pointer: f.message_pointer.clone(),
+                mode: hylla_ingest::ReadyMode::Latest,
             })
             .collect(),
     }
@@ -894,7 +911,11 @@ fn session_bounds(declared: &hylla_settings::LspSessionBounds) -> hylla_ingest::
         experimental_capabilities: None,
         ready_failures: Vec::new(),
         ready_signals: Vec::new(),
-        // No declared bound yet: bage's own default tail.
+        // Nothing declares these yet and no candidate overwrites them, so what
+        // is set here IS what a session sends: no diagnostic stops one, and
+        // bage's own default hover formats and stderr tail.
+        diagnostic_failures: Vec::new(),
+        hover_content_format: hylla_ingest::SessionBounds::default().hover_content_format,
         stderr_tail_bytes: hylla_ingest::SessionBounds::default().stderr_tail_bytes,
     }
 }
@@ -1820,7 +1841,7 @@ mod tests {
         LiveFeApi::new(storage)
             .with_content_embedding(Ok(hylla_ingest::testing::content_embedding_runtime()))
             .with_language_server_source(Arc::new(FixedServers::new(
-                hylla_ingest::LanguageServers::default(),
+                hylla_ingest::testing::serverless_languages(),
             )))
             .with_prompt_profile_gate(any_declaration())
     }
@@ -3468,7 +3489,7 @@ mod tests {
             .await
             .expect("write the skip-list row");
         embedding_api(storage).with_language_server_source(Arc::new(SettingsSkipList {
-            fixed: FixedServers::new(hylla_ingest::LanguageServers::default()),
+            fixed: FixedServers::new(hylla_ingest::testing::serverless_languages()),
             settings,
         }))
     }
@@ -3575,13 +3596,16 @@ mod tests {
     }
 
     fn absent_rust_server() -> Arc<dyn LanguageServerSource> {
-        Arc::new(FixedServers::new(hylla_ingest::LanguageServers::new([(
-            "rust".to_owned(),
-            vec![hylla_ingest::ServerCandidate {
-                install_hint: Some(INSTALL_HINT.to_owned()),
-                ..hylla_ingest::ServerCandidate::new(ABSENT_SERVER, vec![])
-            }],
-        )])))
+        Arc::new(FixedServers::new(
+            hylla_ingest::LanguageServers::new([(
+                "rust".to_owned(),
+                vec![hylla_ingest::ServerCandidate {
+                    install_hint: Some(INSTALL_HINT.to_owned()),
+                    ..hylla_ingest::ServerCandidate::new(ABSENT_SERVER, vec![])
+                }],
+            )])
+            .with_language_requirements(hylla_ingest::testing::serverless_requirements()),
+        ))
     }
 
     /// The desktop and devserver ingest refuses code whose declared server
@@ -3791,7 +3815,11 @@ mod tests {
     #[tokio::test]
     async fn ingest_start_surfaces_the_typed_missing_embedding_declaration() {
         let storage = store().await;
-        let api = LiveFeApi::new(storage.clone()).with_prompt_profile_gate(any_declaration());
+        let api = LiveFeApi::new(storage.clone())
+            .with_language_server_source(Arc::new(FixedServers::new(
+                hylla_ingest::testing::serverless_languages(),
+            )))
+            .with_prompt_profile_gate(any_declaration());
 
         let dir = TempDir::new().expect("tempdir");
         std::fs::write(
@@ -3866,7 +3894,7 @@ mod tests {
             .required_coordinates()
         {
             settings
-                .prompt_upsert(&full, &node_type, &action, "body")
+                .prompt_upsert(&[], &full, &node_type, &action, "body")
                 .await
                 .expect("seed body");
         }
@@ -4167,7 +4195,7 @@ mod tests {
         let api = LiveFeApi::new(Arc::clone(&storage))
             .with_content_embedding(Ok(hylla_ingest::testing::content_embedding_runtime()))
             .with_language_server_source(Arc::new(
-                FixedServers::new(hylla_ingest::LanguageServers::default())
+                FixedServers::new(hylla_ingest::testing::serverless_languages())
                     .with_containers(declared),
             ))
             .with_prompt_profile_gate(any_declaration());
@@ -5086,6 +5114,7 @@ mod tests {
             storage.clone(),
             Some(hylla_ingest::testing::content_embedding_runtime()),
         )
+        .with_language_servers(hylla_ingest::testing::serverless_languages())
         .with_embedding_units(hylla_ingest::testing::shipped_embedding_units())
         .ingest(&repo, artifact.clone(), snapshot)
         .await
@@ -5833,6 +5862,7 @@ mod tests {
                 "windows_closed",
                 "embedded",
                 "unserved_languages",
+                "servers_without_ready_signal",
                 "ignore_patterns",
                 "files_ignored_by_call",
                 "not_read",
@@ -5857,5 +5887,25 @@ mod tests {
         let v = serde_json::to_value(ingest_summary(report)).expect("to_value");
         assert_eq!(v["unserved_languages"][0]["language"], "ruby");
         assert_eq!(v["unserved_languages"][0]["files"], 2);
+    }
+
+    /// A server queried without a ready signal reaches the FE wire by language
+    /// and command. A projection that drops it leaves the viewer showing a
+    /// graph whose missing edges nothing explains.
+    #[test]
+    fn ingest_summary_names_every_server_without_a_ready_signal() {
+        let report = hylla_ingest::IngestReport {
+            files_walked: 1,
+            servers_without_ready_signal: vec![hylla_ingest::ServerWithoutReadySignal {
+                language: "python".to_owned(),
+                command: "pyright-langserver".to_owned(),
+            }],
+            ..Default::default()
+        };
+        let v = serde_json::to_value(ingest_summary(report)).expect("to_value");
+        assert_eq!(
+            v["servers_without_ready_signal"],
+            serde_json::json!([{"language": "python", "command": "pyright-langserver"}])
+        );
     }
 }

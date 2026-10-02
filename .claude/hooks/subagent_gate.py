@@ -1995,8 +1995,11 @@ def main() -> int:
             # A vanished process cwd must not preempt identity resolution — the
             # handler can only fail closed for a caller it can identify.
             cwd = ""
+        # Bytes, decoded strictly here: the text layer's error handler follows the
+        # locale (surrogateescape under C/POSIX), so a text read lets an
+        # undecodable byte through on some hosts and not on others.
         try:
-            raw = sys.stdin.read()
+            raw = sys.stdin.buffer.read().decode("utf-8")
         except UnicodeDecodeError as exc:
             return deny(_unidentified(f"stdin did not decode as UTF-8: {exc}"))
         if not raw.strip():

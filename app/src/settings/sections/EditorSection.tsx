@@ -28,6 +28,7 @@ import {
   setEditorAutoSaveDelay,
   setEditorAutoSaveMode,
   setEditorCustomFormatCommand,
+  setEditorFontOverride,
   setEditorFontSize,
   setEditorFormatOnSave,
   setEditorFormatter,
@@ -51,6 +52,7 @@ function msToSeconds(ms: number): string {
 
 export function EditorSection() {
   const editorFontSize = usePreferencesStore((s) => s.editorFontSize);
+  const editorFontOverride = usePreferencesStore((s) => s.editorFontOverride);
   const vimMode = usePreferencesStore((s) => s.vimMode);
   const editorWordWrap = usePreferencesStore((s) => s.editorWordWrap);
   const editorFormatOnSave = usePreferencesStore((s) => s.editorFormatOnSave);
@@ -71,27 +73,52 @@ export function EditorSection() {
 
       <div className="flex flex-col gap-2">
         <Label>Appearance</Label>
-        <SettingRow title="Font size" description="Code editor text size.">
-          <Select
-            value={String(editorFontSize)}
-            onValueChange={(v) => void setEditorFontSize(Number(v))}
-          >
-            <SelectTrigger size="sm" className="h-8 w-28 text-[12px]">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {EDITOR_FONT_SIZES.map((size) => (
-                <SelectItem
-                  key={size}
-                  value={String(size)}
-                  className="text-[12px]"
-                >
-                  {size} px
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+        <SettingRow
+          title="Own font size for the editor"
+          description={
+            editorFontOverride
+              ? "On: the editor uses the size below."
+              : "Off: the editor follows Font size in General."
+          }
+        >
+          <Switch
+            aria-label="Own font size for the editor"
+            data-testid="editor-font-override"
+            checked={editorFontOverride}
+            onCheckedChange={(v) => void setEditorFontOverride(v)}
+          />
         </SettingRow>
+        {editorFontOverride && (
+          <SettingRow
+            title="Editor font size"
+            description="Code editor text only."
+          >
+            <Select
+              value={String(editorFontSize)}
+              onValueChange={(v) => void setEditorFontSize(Number(v))}
+            >
+              <SelectTrigger
+                aria-label="Editor font size"
+                data-testid="editor-font-size"
+                size="sm"
+                className="h-8 w-28 text-[0.75rem]"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {EDITOR_FONT_SIZES.map((size) => (
+                  <SelectItem
+                    key={size}
+                    value={String(size)}
+                    className="text-[0.75rem]"
+                  >
+                    {size} px
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </SettingRow>
+        )}
       </div>
 
       <div className="flex flex-col gap-2">
@@ -101,6 +128,7 @@ export function EditorSection() {
           description="Enable Vim keybindings in the code editor."
         >
           <Switch
+            aria-label="Vim mode"
             checked={vimMode}
             onCheckedChange={(v) => void setVimMode(v)}
           />
@@ -110,6 +138,7 @@ export function EditorSection() {
           description="Wrap long lines instead of scrolling horizontally."
         >
           <Switch
+            aria-label="Word wrap"
             checked={editorWordWrap}
             onCheckedChange={(v) => void setEditorWordWrap(v)}
           />
@@ -124,6 +153,7 @@ export function EditorSection() {
           description="Format the file when it saves. Not when saving after a delay."
         >
           <Switch
+            aria-label="Format on save"
             checked={editorFormatOnSave}
             onCheckedChange={(v) => void setEditorFormatOnSave(v)}
           />
@@ -135,6 +165,7 @@ export function EditorSection() {
               description="Language server formats the buffer before writing; external tools run on the saved file from your PATH."
             >
               <FormatterSelect
+                label="Formatter"
                 value={editorFormatter}
                 onChange={(v) => void setEditorFormatter(v)}
               />
@@ -175,14 +206,14 @@ export function AutoSaveSettings() {
         >
           <SelectTrigger
             size="sm"
-            className="h-8 w-48 text-[12px]"
+            className="h-8 w-48 text-[0.75rem]"
             aria-label="Auto save"
           >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
             {AUTO_SAVE_MODES.map((m) => (
-              <SelectItem key={m} value={m} className="text-[12px]">
+              <SelectItem key={m} value={m} className="text-[0.75rem]">
                 {AUTO_SAVE_LABELS[m]}
               </SelectItem>
             ))}
@@ -206,15 +237,18 @@ const FORMATTER_OPTIONS: EditorFormatter[] = [
 ];
 
 function FormatterSelect({
+  label,
   value,
   onChange,
 }: {
+  /** What a screen reader calls the select; the row around it is not a label. */
+  label: string;
   value: EditorFormatter;
   onChange: (v: EditorFormatter) => void;
 }) {
   return (
     <Select value={value} onValueChange={(v) => onChange(v as EditorFormatter)}>
-      <SelectTrigger className="h-8 w-40 text-[12px]">
+      <SelectTrigger className="h-8 w-40 text-[0.75rem]" aria-label={label}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -242,6 +276,7 @@ function CustomFormatCommandInput() {
       description="Runs on the saved file; {file} is replaced with the quoted path (appended when omitted)."
     >
       <Input
+        aria-label="Custom format command"
         value={draft}
         placeholder="mytool --fix {file}"
         onChange={(e) => setDraft(e.target.value)}
@@ -251,7 +286,7 @@ function CustomFormatCommandInput() {
         onKeyDown={(e) => {
           if (e.key === "Enter") e.currentTarget.blur();
         }}
-        className="h-8 w-64 font-mono text-[12px] md:text-[12px]"
+        className="h-8 w-64 font-mono text-[0.75rem] md:text-[0.75rem]"
       />
     </SettingRow>
   );
@@ -274,7 +309,7 @@ function FormatterOverrides() {
         <button
           type="button"
           disabled={unused.length === 0}
-          className="h-8 rounded-md border border-border px-3 text-[12px] text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+          className="h-8 rounded-md border border-border px-3 text-[0.75rem] text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
           onClick={() => {
             const first = unused[0];
             if (first) update({ ...byLang, [first.ext]: "lsp" });
@@ -298,7 +333,10 @@ function FormatterOverrides() {
               update(next);
             }}
           >
-            <SelectTrigger className="h-7 w-44 text-[12px]">
+            <SelectTrigger
+              className="h-7 w-44 text-[0.75rem]"
+              aria-label="Override language"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -312,6 +350,7 @@ function FormatterOverrides() {
             </SelectContent>
           </Select>
           <FormatterSelect
+            label={`Formatter for ${EXPOSED_LANGUAGES.find((l) => l.ext === lang)?.name ?? lang}`}
             value={formatter}
             onChange={(v) => update({ ...byLang, [lang]: v })}
           />
@@ -335,7 +374,7 @@ function FormatterOverrides() {
 
 function Label({ children }: { children: React.ReactNode }) {
   return (
-    <span className="text-[11px] font-medium tracking-tight text-muted-foreground">
+    <span className="text-[0.6875rem] font-medium tracking-tight text-muted-foreground">
       {children}
     </span>
   );
@@ -385,9 +424,9 @@ function AutoSaveDelayInput({
               e.currentTarget.blur();
             }
           }}
-          className="h-8 w-20 rounded-md border border-border bg-background px-2.5 text-right text-[12px] md:text-[12px] tabular-nums outline-none focus:border-foreground/40 focus-visible:ring-0 focus-visible:border-foreground/40 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+          className="h-8 w-20 rounded-md border border-border bg-background px-2.5 text-right text-[0.75rem] md:text-[0.75rem] tabular-nums outline-none focus:border-foreground/40 focus-visible:ring-0 focus-visible:border-foreground/40 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
         />
-        <span className="text-[11px] text-muted-foreground">sec</span>
+        <span className="text-[0.6875rem] text-muted-foreground">sec</span>
       </div>
     </SettingRow>
   );

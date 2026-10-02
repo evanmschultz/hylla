@@ -30,11 +30,13 @@
 mod artifact_profile;
 mod artifact_root;
 mod artifact_type;
+mod attachment_limits;
 mod composite;
 mod enrich_claim;
 mod enrich_kinds;
 mod error;
 mod event_log;
+mod file_trust;
 mod gate;
 mod granularity;
 mod harness;
@@ -73,6 +75,7 @@ pub use artifact_profile::{ARTIFACT_PROMPT_PROFILE_KEY_PREFIX, artifact_prompt_p
 pub use artifact_type::{
     ArtifactType, ArtifactTypeError, ArtifactTypeSeed, shipped_artifact_types,
 };
+pub use attachment_limits::{ATTACHMENT_LIMITS_KEY, AttachmentLimits, shipped_attachment_limits};
 pub use composite::{COMPOSITE_SEED_SET, CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
     ClaimCaller, ENRICHMENT_CLAIM_POLICY_KEY, EnrichmentClaim, EnrichmentClaimPolicy,
@@ -84,6 +87,7 @@ pub use enrich_kinds::{
 pub(crate) use error::SealDriverError;
 pub use error::{BackendError, SettingsError};
 pub use event_log::EventRow;
+pub use file_trust::{FileDecision, FileTrust};
 pub use gate::{GateOpen, GateRow, GateStatus, ReplayBinding};
 pub use granularity::{GranularityError, NodeTypeGranularity};
 pub use harness::{
@@ -97,7 +101,8 @@ pub use lagom_assets::{
     shipped_lagom_policies, shipped_names,
 };
 pub use lsp::{
-    InvalidLspDeclaration, LspCandidate, LspDeclaration, LspReadyFailure, LspReadySignal, LspServer,
+    InvalidLspDeclaration, LspCandidate, LspDeclaration, LspReadyFailure, LspReadySignal,
+    LspServer, shipped_lsp_declarations,
 };
 pub use lsp_session::{
     LSP_SESSION_BOUNDS_KEY, LSP_SESSION_POOL_KEY, LspSessionBounds, LspSessionPoolPolicy,
@@ -107,16 +112,18 @@ pub use migrate::SCHEMA_VERSION;
 pub use node_type::{NODE_TYPE_KEY_PREFIX, node_type_key};
 pub use notices::{DeviceNotices, NOTICES_KEY, NoticeKind, Notices, shipped_notices};
 pub use phone_link::{
-    InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkError, PhoneLinkTuning, TailscaleLookup,
-    is_unspecified_host, shipped_full_app_commands, shipped_phone_link, shipped_suggested_port,
-    shipped_tailscale_lookup,
+    FullAppFollow, InvalidPhoneLink, PHONE_LINK_KEY, PhoneLink, PhoneLinkError, PhoneLinkTuning,
+    TailscaleLookup, full_app_missing, is_unspecified_host, shipped_full_app_commands,
+    shipped_phone_link, shipped_suggested_port, shipped_tailscale_lookup,
 };
 pub use phone_link_addresses::{
     AddressOrder, AddressPreference, PHONE_LINK_ADDRESS_ORDER_KEY, shipped_address_order,
 };
 pub use profile_name::{DEFAULT_PROFILE, ProfileName, ProfileNameError};
 pub use prompt::PromptTemplate;
-pub use prompt_group::{GroupDeleteError, PromptGroup, PromptGroupError, ReferencingTemplate};
+pub use prompt_group::{
+    GroupCreateError, GroupDeleteError, PromptGroup, PromptGroupError, ReferencingTemplate,
+};
 pub use prompt_profile::{
     BodyOverlap, Description, DescriptionError, ProfileClash, PromptProfile, PromptProfileError,
 };
@@ -326,7 +333,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 44);
+        assert_eq!(v, 47);
 
         for table in [
             "settings",
@@ -356,6 +363,7 @@ mod tests {
             "prompt_group_types",
             "artifact_type_default_prompt",
             "trust_requests",
+            "file_trust",
         ] {
             let mut rows = db
                 .conn()

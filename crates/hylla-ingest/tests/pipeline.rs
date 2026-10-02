@@ -39,6 +39,7 @@ fn embedding_pipeline(
     blobs: FsBlobStore,
 ) -> IngestPipeline<LibsqlStorage, PdfiumDocLoader, FsBlobStore> {
     IngestPipeline::new(storage, None, blobs)
+        .with_language_servers(testing::serverless_languages())
         .with_content_embedding(testing::content_embedding_runtime())
         .with_embedding_units(testing::shipped_embedding_units())
 }
@@ -262,7 +263,8 @@ async fn display_name_is_preserved_through_a_reingest() {
 async fn non_committed_snapshot_is_rejected_through_the_pipeline_before_any_write() {
     let storage = store().await;
     let (blobs, _blob_dir) = blob_store();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_language_servers(testing::serverless_languages());
 
     let repo = fixture_repo();
     let root = utf8_root(&repo);
@@ -301,7 +303,8 @@ async fn non_committed_snapshot_is_rejected_through_the_pipeline_before_any_writ
 async fn negative_multiple_of_scale_is_rejected_through_the_pipeline() {
     let storage = store().await;
     let (blobs, _blob_dir) = blob_store();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_language_servers(testing::serverless_languages());
 
     let repo = fixture_repo();
     let root = utf8_root(&repo);
@@ -411,7 +414,8 @@ async fn non_committed_ingest_rejects_above_reconcile() {
 async fn polluted_meta_latest_version_is_typed_reject() {
     let storage = store().await;
     let (blobs, _blob_dir) = blob_store();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_language_servers(testing::serverless_languages());
 
     let repo = fixture_repo();
     let root = utf8_root(&repo);

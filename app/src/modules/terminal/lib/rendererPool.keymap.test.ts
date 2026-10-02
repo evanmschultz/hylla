@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 type KeyHandler = (e: KeyboardEvent) => boolean;
 
@@ -29,6 +29,10 @@ vi.mock("@xterm/xterm", () => ({
       this.rows = r;
     }
     write() {}
+    inputs: string[] = [];
+    input(d: string) {
+      this.inputs.push(d);
+    }
     focus() {}
     refresh() {}
     hasSelection() {
@@ -56,7 +60,12 @@ vi.mock("./terminalClipboard", () => ({
 }));
 vi.mock("@/lib/fonts", () => ({ resolveFontFamily: (f: string) => f }));
 vi.mock("@/styles/terminalTheme", () => ({ buildTerminalTheme: () => ({}) }));
-vi.mock("@/modules/settings/store", () => ({ terminalBaseFontSize: () => 14 }));
+vi.mock("@/modules/settings/store", () => ({
+  terminalBaseFontSize: () => 14,
+  terminalFontFamilyOf: () => "",
+  terminalFontWeightOf: () => "normal",
+  terminalLetterSpacingOf: () => 0,
+}));
 vi.mock("@/modules/settings/preferences", () => {
   const prefs = {
     terminalFontFamily: "",
@@ -113,6 +122,7 @@ function bind(leafId: number) {
   const term = slot.term as unknown as {
     buffer: { active: { type: string } };
     keyHandler: KeyHandler;
+    inputs: string[];
   };
   return term;
 }
@@ -139,5 +149,31 @@ describe("the pool's key handler reads the slot's screen", () => {
     term.buffer.active.type = "alternate";
     expect(term.keyHandler(optRight())).toBe(true);
     expect(written).toEqual([]);
+  });
+});
+
+const space = () =>
+  new KeyboardEvent("keydown", { key: " ", code: "Space", cancelable: true });
+
+// Wiring only; phoneTyping.test.ts drives a real xterm through the taps.
+describe("the pool's key handler and the phone's typing", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("the phone build types a space from its keydown and cancels it", () => {
+    vi.stubEnv("MODE", "mobile");
+    const term = bind(3);
+    const e = space();
+    expect(term.keyHandler(e)).toBe(false);
+    expect(e.defaultPrevented).toBe(true);
+    expect(term.inputs).toEqual([" "]);
+  });
+
+  it("the desktop leaves the space to xterm, as before", () => {
+    vi.stubEnv("MODE", "production");
+    const term = bind(4);
+    const e = space();
+    expect(term.keyHandler(e)).toBe(true);
+    expect(e.defaultPrevented).toBe(false);
+    expect(term.inputs).toEqual([]);
   });
 });

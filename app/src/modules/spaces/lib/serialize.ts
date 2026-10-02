@@ -1,4 +1,6 @@
 import { VIEW_NAME } from "@/lib/viewNames";
+import { givenTitle, sessionName } from "@/modules/tabs/lib/sessionName";
+import { tabMirroring } from "@/modules/tabs/lib/shellTabs";
 import type {
   EditorTab,
   FeatureKind,
@@ -119,15 +121,16 @@ function serializeTab(tab: Tab, ptyOf: PtyOf): SerializedTab | null {
     case "terminal":
       // A mirrored session saved as a pane tree would restore as a local shell.
       if (tab.remote) {
+        // Only a name the reader typed is saved. The terminal's own name is
+        // made again from its number, in whatever words this build uses.
+        const given = givenTitle(tab.customTitle, tab.remote.sessionId);
         return {
           kind: "desktop-session",
           sessionId: tab.remote.sessionId,
           ...(tab.remote.shellPid !== undefined && {
             shellPid: tab.remote.shellPid,
           }),
-          ...(tab.customTitle !== undefined && {
-            customTitle: tab.customTitle,
-          }),
+          ...(given !== undefined && { customTitle: given }),
         };
       }
       return {
@@ -225,7 +228,8 @@ function hydrateTab(
       );
       if (!remote) return null;
       const leafId = allocId();
-      const title = s.customTitle ?? `desktop ${s.sessionId}`;
+      const title =
+        givenTitle(s.customTitle, s.sessionId) ?? sessionName(s.sessionId);
       // Cold: the attach runs on activation, and a session the desktop has
       // since closed reports its failure inside the tab.
       return {
@@ -319,18 +323,35 @@ export function freshTerminalTab(
   };
 }
 
+/**
+ * `restored` is every tab already brought back for other spaces. One desktop
+ * shell is one terminal whichever space it was saved in: opening it looks
+ * across all of them, so restoring it must too.
+ */
 export function hydrateTabs(
   serialized: SerializedTab[],
   spaceId: string,
   allocId: () => number,
   reattach?: ReattachDesktopSession,
+  restored: readonly Tab[] = [],
 ): Tab[] {
   if (!Array.isArray(serialized)) return [];
   const out: Tab[] = [];
   for (const s of serialized) {
     try {
       const tab = hydrateTab(s, spaceId, allocId, reattach);
-      if (tab) out.push(tab);
+      if (!tab) continue;
+      // A saved list can hold one desktop shell several times; it comes back
+      // as one tab, since each copy would open the same terminal.
+      if (
+        tab.kind === "terminal" &&
+        tab.remote !== undefined &&
+        (tabMirroring(out, tab.remote) !== null ||
+          tabMirroring(restored, tab.remote) !== null)
+      ) {
+        continue;
+      }
+      out.push(tab);
     } catch {
       // Skip corrupted entries rather than failing the whole restore.
     }

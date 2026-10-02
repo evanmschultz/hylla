@@ -1,5 +1,6 @@
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
+import { openCommandPalette } from "./palette";
 import {
   installTauriShellBridge,
   KANBAN_ROUTES,
@@ -89,7 +90,7 @@ test.describe("the kanban opens inside the app", () => {
     await expect(page.locator("#root")).not.toBeEmpty();
     await expect(page.locator(SURFACE)).toHaveCount(0);
 
-    await page.getByRole("button", { name: "Command palette" }).click();
+    await openCommandPalette(page);
     const paletteInput = page.getByPlaceholder("Type a command");
     await expect(paletteInput).toBeVisible();
     await paletteInput.fill("kanban");

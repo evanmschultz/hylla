@@ -682,9 +682,8 @@ async fn builder_code_ambiguous_name_similarity_tie_mints_fresh_ids_for_both_nev
 /// `crates/hylla-model/src/artifact.rs`, copied byte-for-byte into the
 /// fixture dir) must never raise `BuildError::DuplicateNodeId` and must mint
 /// a DISTINCT primary id for every declaration — including the
-/// same-name-different-kind trio a from-scratch build hit live (`struct
-/// ArtifactRef`, `impl ArtifactRef`, `impl fmt::Display for ArtifactRef` all
-/// share the bare name `ArtifactRef`) and the `mod tests` block's repeated
+/// struct, inherent impl and trait impl of one type (`struct ArtifactRef` and
+/// `impl ArtifactRef` share the name `ArtifactRef`) and the `mod tests` block's repeated
 /// `#[test]` attributes (byte-for-byte identical siblings).
 #[tokio::test]
 async fn builder_code_real_multi_decl_file_mints_unique_ids_for_every_declaration() {
@@ -714,24 +713,28 @@ async fn builder_code_real_multi_decl_file_mints_unique_ids_for_every_declaratio
         "every node minted for this file must resolve a distinct primary id"
     );
 
-    // The same-name-different-kind trio must have resolved three DISTINCT
-    // ids, never colliding on the bare name `ArtifactRef`.
-    let artifact_ref_named: Vec<_> = out
-        .nodes
-        .iter()
-        .filter(|n| n.core.name.as_str().starts_with("ArtifactRef"))
-        .collect();
-    assert!(
-        artifact_ref_named.len() >= 3,
-        "expected the struct + both impl blocks to all resolve names starting with ArtifactRef"
-    );
-    let artifact_ref_ids: std::collections::HashSet<_> = artifact_ref_named
-        .iter()
-        .map(|n| n.core.id.clone())
-        .collect();
+    // The struct and its inherent impl share the name `ArtifactRef`; the
+    // trait impl is named `<ArtifactRef as fmt::Display>`. All three resolve
+    // DISTINCT ids.
+    let named = |kind: &str, name: &str| {
+        out.nodes
+            .iter()
+            .find(|n| n.core.kind.as_str() == kind && n.core.name.as_str() == name)
+            .unwrap_or_else(|| panic!("{kind} {name:?} present"))
+            .core
+            .id
+            .clone()
+    };
+    let trio: std::collections::HashSet<_> = [
+        named("code.struct_item", "ArtifactRef"),
+        named("code.impl_item", "ArtifactRef"),
+        named("code.impl_item", "<ArtifactRef as fmt::Display>"),
+    ]
+    .into_iter()
+    .collect();
     assert_eq!(
-        artifact_ref_ids.len(),
-        artifact_ref_named.len(),
+        trio.len(),
+        3,
         "struct ArtifactRef / impl ArtifactRef / impl Display for ArtifactRef must not collide"
     );
 
@@ -1108,6 +1111,269 @@ async fn builder_code_tier2_forward_only_reingest_closes_windows_and_mints_fresh
         .await
         .expect("tier-2 node still resolves at HEAD after re-ingest");
     assert_eq!(head.core.kind.as_str(), "code.ResourceRelease");
+}
+
+/// Writes `content` to `name` inside `dir`, for fixtures whose language is not
+/// Rust.
+fn write_named(dir: &TempDir, name: &str, content: &str) -> Utf8PathBuf {
+    let path = Utf8PathBuf::from_path_buf(dir.path().join(name)).expect("utf8 path");
+    std::fs::write(&path, content).expect("write fixture");
+    path
+}
+
+/// Builds `path` at `version` against `storage`, applies it, and returns the
+/// decl nodes (`code.*` kinds with a locator) the build minted.
+async fn build_and_apply(
+    storage: &LibsqlStorage,
+    artifact: &ArtifactRef,
+    version: i64,
+    path: &Utf8PathBuf,
+) -> Vec<Node> {
+    let parsed = FileParser::new().parse_file(path).unwrap();
+    let reader = StoreReader(storage);
+    let out = CodeBuilder::new(&reader)
+        .build_file(artifact, Snapshot::new(version), &parsed)
+        .await
+        .unwrap_or_else(|e| panic!("build v{version}: {e}"));
+    let decls: Vec<Node> = out
+        .nodes
+        .iter()
+        .filter(|n| n.core.kind.as_str().starts_with("code.") && !is_tier2(n))
+        .filter(|n| n.core.kind.as_str() != "code.interstitial")
+        .cloned()
+        .collect();
+    storage
+        .apply(ChangeSet {
+            scope: Scope::Artifact(artifact.clone()),
+            evict_file_paths: Vec::new(),
+            nodes: out.nodes,
+            edges: out.edges,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("apply v{version}: {e}"));
+    decls
+}
+
+fn id_of(decls: &[Node], kind: &str, name: &str) -> NodeId {
+    decls
+        .iter()
+        .find(|n| n.core.kind.as_str() == kind && n.core.name.as_str() == name)
+        .unwrap_or_else(|| panic!("{kind} {name} present in {decls:#?}"))
+        .core
+        .id
+        .clone()
+}
+
+fn assert_distinct_ids(decls: &[Node]) {
+    let ids: std::collections::HashSet<_> = decls.iter().map(|n| &n.core.id).collect();
+    assert_eq!(
+        ids.len(),
+        decls.len(),
+        "every decl has its own id: {decls:#?}"
+    );
+}
+
+/// An unchanged block keeps the slug it was recorded under, and that slug is
+/// not the one its CURRENT name would mint first. A new sibling whose name
+/// dedupes onto that held slug must step past it rather than collide: v1 has
+/// `struct foo` (slug `foo`) and `int foo()` (slug `foo-2`); v2 drops the
+/// struct, keeps the function byte for byte, and adds `enum foo`.
+#[tokio::test]
+async fn builder_code_new_block_never_takes_a_slug_an_unchanged_sibling_holds() {
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/held-slug", "main").unwrap();
+    let dir = TempDir::new().unwrap();
+
+    let v1 = write_named(
+        &dir,
+        "x.c",
+        "struct foo {\n  int a;\n};\n\nint foo(void) {\n  return 1;\n}\n",
+    );
+    let decls_v1 = build_and_apply(&storage, &artifact, 1, &v1).await;
+    let fn_id_v1 = id_of(&decls_v1, "code.function_definition", "foo");
+
+    let v2 = write_named(
+        &dir,
+        "x.c",
+        "int foo(void) {\n  return 1;\n}\n\nenum foo {\n  FOO_A\n};\n",
+    );
+    let decls_v2 = build_and_apply(&storage, &artifact, 2, &v2).await;
+    assert_distinct_ids(&decls_v2);
+    assert_eq!(
+        id_of(&decls_v2, "code.function_definition", "foo"),
+        fn_id_v1,
+        "the unchanged function keeps its recorded id"
+    );
+    assert_ne!(id_of(&decls_v2, "code.enum_specifier", "foo"), fn_id_v1);
+}
+
+/// The same hazard reached through a rename: a renamed block keeps its OLD
+/// slug, and once its bytes settle that slug is held by content. A new block
+/// named like the old name must not take it. This is also the shape of an
+/// upgrade whose parser names a block differently from the one that recorded
+/// it.
+#[tokio::test]
+async fn builder_code_new_block_named_like_a_renamed_siblings_old_name_gets_its_own_id() {
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/held-rename", "main").unwrap();
+    let dir = TempDir::new().unwrap();
+
+    let v1 = write_fixture(&dir, "fn foo() -> i32 {\n    1\n}\n");
+    let foo_id = id_of(
+        &build_and_apply(&storage, &artifact, 1, &v1).await,
+        "code.function_item",
+        "foo",
+    );
+
+    let v2 = write_fixture(&dir, "fn bar() -> i32 {\n    1\n}\n");
+    let decls_v2 = build_and_apply(&storage, &artifact, 2, &v2).await;
+    assert_eq!(id_of(&decls_v2, "code.function_item", "bar"), foo_id);
+
+    let v3 = write_fixture(&dir, "fn bar() -> i32 {\n    1\n}\n\nstruct foo;\n");
+    let decls_v3 = build_and_apply(&storage, &artifact, 3, &v3).await;
+    assert_distinct_ids(&decls_v3);
+    assert_eq!(
+        id_of(&decls_v3, "code.function_item", "bar"),
+        foo_id,
+        "the unchanged renamed block keeps the id it holds"
+    );
+    assert_ne!(id_of(&decls_v3, "code.struct_item", "foo"), foo_id);
+}
+
+/// A rename claim and a fresh block of ANOTHER kind reaching for the same slug
+/// in one ingest: the claim holds it, the fresh block steps past it.
+#[tokio::test]
+async fn builder_code_fresh_block_steps_past_a_slug_a_rename_claims_in_the_same_ingest() {
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/claimed-slug", "main").unwrap();
+    let dir = TempDir::new().unwrap();
+
+    let v1 = write_fixture(&dir, "fn foo() -> i32 {\n    1\n}\n");
+    let foo_id = id_of(
+        &build_and_apply(&storage, &artifact, 1, &v1).await,
+        "code.function_item",
+        "foo",
+    );
+
+    let v2 = write_fixture(&dir, "struct foo;\n\nfn bar() -> i32 {\n    2\n}\n");
+    let decls_v2 = build_and_apply(&storage, &artifact, 2, &v2).await;
+    assert_distinct_ids(&decls_v2);
+    assert_eq!(id_of(&decls_v2, "code.function_item", "bar"), foo_id);
+    assert_ne!(id_of(&decls_v2, "code.struct_item", "foo"), foo_id);
+}
+
+/// A name holding `/` or `%` never splits its id: below its parent, every decl
+/// id is exactly ONE segment, and that segment unescapes to the node's name
+/// (plus any dedup suffix). Real names from C++ and TypeScript.
+#[tokio::test]
+async fn builder_code_a_slash_inside_a_name_stays_inside_one_id_segment() {
+    let artifact = ArtifactRef::new("github.com/me/slash-names", "main").unwrap();
+    let dir = TempDir::new().unwrap();
+    let cpp = write_named(
+        &dir,
+        "frac.cpp",
+        "struct Frac {\n  int n;\n  Frac operator/(Frac b) const { return b; }\n  \
+         Frac &operator/=(Frac b) { return *this; }\n  int operator%(int m) const { return n % m; }\n};\n\n\
+         template <int N> struct Box { int v = N; };\n\ntemplate <> struct Box<4 / 2> { int v = 7; };\n",
+    );
+    let ts = write_named(
+        &dir,
+        "shapes.ts",
+        "export class Box {\n  ['a/b'](): number {\n    return 1;\n  }\n  '/'(): number {\n    return 2;\n  }\n  \
+         '//'(): number {\n    return 3;\n  }\n  'x%2Fy'(): number {\n    return 4;\n  }\n}\n\n\
+         declare module \"pkg/sub\" {\n  export function helper(): void;\n}\n",
+    );
+
+    let mut named_with_slash = 0;
+    for path in [&cpp, &ts] {
+        let storage = store().await;
+        let parsed = FileParser::new().parse_file(path).unwrap();
+        let out = CodeBuilder::new(&StoreReader(&storage))
+            .build_file(&artifact, Snapshot::new(1), &parsed)
+            .await
+            .unwrap_or_else(|e| panic!("{path}: {e}"));
+        let names: std::collections::HashMap<&NodeId, &str> = out
+            .nodes
+            .iter()
+            .map(|n| (&n.core.id, n.core.name.as_str()))
+            .collect();
+        for edge in out.edges.iter().filter(|e| e.label() == "contains") {
+            let name = names[&edge.to];
+            if edge.to.as_str().contains("#interstitial") {
+                continue;
+            }
+            let below = edge
+                .to
+                .as_str()
+                .strip_prefix(&format!("{}/", edge.from))
+                .unwrap_or_else(|| panic!("{} is not below {}", edge.to, edge.from));
+            assert!(
+                !below.contains('/'),
+                "{name:?} split its id into several segments: {below:?}"
+            );
+            let decoded = hylla_model::unescape_name_segment(below)
+                .unwrap_or_else(|| panic!("{below:?} is not a well-formed escaped segment"));
+            assert_eq!(
+                hylla_model::escape_name_segment(&decoded),
+                below,
+                "escaping is reversible"
+            );
+            assert!(
+                decoded == name || decoded.starts_with(&format!("{name}-")),
+                "segment {below:?} decodes to {decoded:?}, not the name {name:?}"
+            );
+            named_with_slash += usize::from(name.contains('/'));
+        }
+    }
+    assert!(
+        named_with_slash >= 5,
+        "the fixture must actually put names holding '/' through the builder: {named_with_slash}"
+    );
+}
+
+/// bage names an inherent impl by its type and a trait impl `<Type as Trait>`,
+/// so one type's inherent impl and two trait impls, each holding a method `m`,
+/// resolve to distinct ids, and a trait impl's id segment reads back as its
+/// name verbatim.
+#[tokio::test]
+async fn builder_code_inherent_and_trait_impls_of_one_type_get_distinct_ids() {
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/impl-names", "main").unwrap();
+    let dir = TempDir::new().unwrap();
+    let path = write_fixture(
+        &dir,
+        "struct S;\n\nimpl S {\n    fn m(&self) {}\n}\n\nimpl Foo for S {\n    fn m(&self) {}\n}\n\n\
+         impl Bar for S {\n    fn m(&self) {}\n}\n",
+    );
+    let decls = build_and_apply(&storage, &artifact, 1, &path).await;
+    assert_distinct_ids(&decls);
+
+    let inherent = id_of(&decls, "code.impl_item", "S");
+    let foo = id_of(&decls, "code.impl_item", "<S as Foo>");
+    let bar = id_of(&decls, "code.impl_item", "<S as Bar>");
+    assert_ne!(inherent, foo);
+    assert_ne!(foo, bar);
+    assert_ne!(id_of(&decls, "code.struct_item", "S"), inherent);
+
+    let segment = foo.as_str().rsplit('/').next().unwrap();
+    assert_eq!(segment, "<S as Foo>");
+    assert_eq!(
+        hylla_model::unescape_name_segment(segment).as_deref(),
+        Some("<S as Foo>")
+    );
+
+    let methods: Vec<&NodeId> = decls
+        .iter()
+        .filter(|n| n.core.kind.as_str() == "code.function_item" && n.core.name.as_str() == "m")
+        .map(|n| &n.core.id)
+        .collect();
+    assert_eq!(methods.len(), 3, "one `m` per impl: {decls:#?}");
+    assert!(
+        methods
+            .iter()
+            .any(|id| id.as_str().ends_with("/<S as Foo>/m")),
+        "Foo's `m` sits under its impl's segment: {methods:?}"
+    );
 }
 
 /// S2b acceptance (5): a file with NO tier-2 sites (only a plain decl) mints

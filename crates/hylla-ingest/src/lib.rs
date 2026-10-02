@@ -73,7 +73,7 @@ pub use git::{
 };
 pub use ignore_list::{CallIgnore, CallIgnoreError};
 pub use lsp::detect::{
-    DetectedServer, LanguageServerMissing, LanguageServers, ReadyFailure, ReadySignal,
+    DetectedServer, LanguageServerMissing, LanguageServers, ReadyFailure, ReadyMode, ReadySignal,
     ServerCandidate, UnrunnableServer,
 };
 pub use lsp::pool::{LspSessionPool, SessionKey, SessionLease, SessionPoolPolicy};
@@ -91,8 +91,9 @@ pub use refutation::{
 };
 pub use report::{
     ContentSplitReport, DeclaredBodyGap, DeclaredBodyGapReason, ImplementsGap, ImplementsGapReason,
-    IngestReport, PlainTextReport, ReExportGap, ReExportGapReason, STRUCTURAL_ONLY_WARNING,
-    SkipReason, SkippedFile, StructuralOnlyReport, UnservedLanguage,
+    IngestReport, NO_READY_SIGNAL_WARNING, PlainTextReport, ReExportGap, ReExportGapReason,
+    STRUCTURAL_ONLY_WARNING, ServerWithoutReadySignal, SkipReason, SkippedFile,
+    StructuralOnlyReport, UnservedLanguage,
 };
 pub use retraction::{
     RetractionError, RetractionEvent, RetractionKind, RetractionSource, normalize_doi,
@@ -114,7 +115,7 @@ pub use surfaces::lockfile::{
 pub use unparseable::{
     ArtifactTypeCover, PLAIN_TEXT_OPT_IN, PlainTextNeedsSplitSize, TextRouteRefusal,
     TypeDoesNotCover, TypeSplitMismatch, UncoveredKind, Unparseable, UnparseableFormat,
-    UnparseableReason,
+    UnparseableReason, UnsupportedLanguage, UnsupportedLanguageFiles,
 };
 pub use walker::{
     Walk, WalkError, WalkedFile, walk, walk_declared, walk_source, walk_source_declared,

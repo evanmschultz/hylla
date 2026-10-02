@@ -228,6 +228,53 @@ rep = dv.container_sweep(runner=seq, containers=[CONTAINERS[1]],
 check("a volume is reaped in the same pass as the container that held it",
       len(rep["deleted"]) == 2, str(rep["deleted"]))
 
+# ------------------------------------------------------------ idb companions
+
+GONE = "0B1C2D3E-0000-4000-8000-00000000DEAD"
+PS = ("  501 /opt/homebrew/bin/idb_companion --udid " + GONE + " --grpc-domain-sock /tmp/a --only simulator\n"
+      "  502 /opt/homebrew/bin/idb_companion --udid AAAA1111-0000-4000-8000-000000000001 --only simulator\n"
+      "  503 /opt/homebrew/bin/idb_companion --udid=BBBB2222-0000-4000-8000-000000000002\n"
+      "  504 /opt/homebrew/bin/idb_companion --notify 1\n"
+      "  505 /usr/bin/python3 /x/not_idb_companion.py --udid " + GONE + "\n"
+      "  506 /bin/zsh -c idb_companion --udid " + GONE + "\n")
+COMP_DEVICES = [dev("iPhone 17 Pro", "AAAA1111-0000-4000-8000-000000000001", "Booted"),
+                dev("cas-sim-phone-ui-111", "BBBB2222-0000-4000-8000-000000000002", "Booted")]
+found = dv.list_companions(Fake({("ps", "-Ao"): (0, PS, "")}))
+check("only processes whose program IS idb_companion are listed",
+      [c["pid"] for c in found] == [501, 502, 503, 504], str(found))
+check("both `--udid X` and `--udid=X` are read",
+      found[0]["udid"] == GONE and found[2]["udid"].startswith("BBBB2222"), str(found))
+
+killed = []
+rep = dv.companion_sweep(companions=found, devices=COMP_DEVICES, kill=killed.append)
+check("a companion whose simulator is gone is stopped", killed == [501], str(killed))
+check("a companion of the developer's own simulator is kept",
+      any("502" in label for label, _ in rep["kept"]), str(rep["kept"]))
+check("a companion of a live lane simulator is kept",
+      any("503" in label for label, _ in rep["kept"]), str(rep["kept"]))
+check("a companion naming no simulator is kept",
+      any("504" in label and why.endswith(dv.NOT_OURS) for label, why in rep["kept"]),
+      str(rep["kept"]))
+
+killed = []
+rep = dv.companion_sweep(dry_run=True, companions=found, devices=COMP_DEVICES, kill=killed.append)
+check("--dry-run stops no companion and still reports it",
+      killed == [] and len(rep["deleted"]) == 1, f"{killed} {rep['deleted']}")
+
+_, err = attempt(lambda: dv.companion_sweep(
+    runner=Fake({("ps", "-Ao"): (0, PS, ""), ("xcrun", "simctl"): (1, "", "simctl broke")})))
+check("an unusable device listing raises: with no list, every companion would look orphaned",
+      isinstance(err, dv.DeviceError), repr(err))
+
+
+def refuse(pid):
+    raise dv.DeviceError(f"kill {pid}: not permitted")
+
+
+rep = dv.companion_sweep(companions=found, devices=COMP_DEVICES, kill=refuse)
+check("a companion that cannot be stopped is reported as failed, not as stopped",
+      len(rep["failed"]) == 1 and not rep["deleted"], str(rep))
+
 for name, ok, detail in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}" + ("" if ok else f"\n        {detail}"))
 print("RESULT:", "PASS" if all(ok for _, ok, _ in checks) else "FAIL")
