@@ -15859,3 +15859,199 @@ time!"
 
 Broken if: a docs-only change runs a test tier; a front-end-only change runs cargo tests; a change
 the map does not cover is pushed without the full gate; a skipped tier is not named.
+
+## DL-441 · A LANGUAGE SERVER THAT HANGS IS STOPPED BY A LIMIT THE USER DECLARES (dev-ruled 2026-10-02, board c70d4b56)
+
+Completes DL-416 and DL-433 for the case they did not cover: a server that never says it loaded,
+never says it failed, and never answers. The developer chose DECLARED.
+
+1. Hylla compiles in no time limit. Each language server's definition carries a limit the user
+   declares, editable, per server, and it may be set to "no limit".
+2. When the declared limit passes, the ingest refuses loudly and shows what the server last said.
+   Nothing is written.
+3. While Hylla waits, it shows that it is waiting and what the server last said.
+
+Broken if: a hung server makes an ingest wait in silence; a limit is compiled in; the refusal does
+not show the server's last message.
+
+## DL-442 · CODEX AND OMP ARE HIDDEN UNTIL THE HARNESS TRANSLATION WORK REPLACES THEM (dev-ruled 2026-10-02, board ecb23f59)
+
+Follows DL-417 (MVP is Claude Code only). The developer chose HIDE.
+
+1. Hylla stops shipping the Codex and omp profiles and deny sets. A fresh install lists Claude Code
+   only.
+2. The adapter code for both stays in the tree, unused, until the post-MVP translation work decides
+   what replaces it. Nothing claims either works.
+
+Broken if: a fresh install offers Codex or omp; a document or screen says either is supported.
+
+## DL-443 · ONE DOCSTRING SCORE; OVERSIZED OUTSIDE DOCUMENTATION IS TRIMMED TO A DECLARED SIZE AND REPORTED (dev-ruled 2026-10-02, board cfc1b59d)
+
+Settles two points DL-421 and DL-423 left open.
+
+1. A code unit's docstring gets ONE score: accuracy, a number from 0 to 1. Completeness is not
+   scored.
+2. When the outside documentation a unit's summary would receive is larger than a size the user
+   declares (per ingest, with a default the user can edit), Hylla trims it in a declared order and
+   says what it dropped in the report. Nothing is trimmed in silence.
+
+Under discussion, not ruled: letting a cheap fast model summarise oversized documentation first,
+and keeping summaries of dependency documentation, for only what the artifact uses, tied to the
+dependency's version so the work is not repeated. The second would change DL-423, which says
+outside documentation is context only and is not stored.
+
+Broken if: a second docstring score is stored; documentation is dropped without the report saying
+so; the size is compiled in.
+
+## DL-444 · THE PHONE KEYBOARD NEVER RESIZES THE TERMINAL; THE VIEW FOLLOWS THE CURSOR AND THE PERSON DRAGS (dev-ruled 2026-10-02, chat and board 7745730e)
+
+Closes the point DL-430 left open. The developer leaned to dragging twice and gave the test: "It
+needs to work intuitively for a user and be fast and seamless", lighter in code, no jumpy redraw.
+
+1. Raising or lowering the phone keyboard does not change the terminal's size for any program. A
+   full-screen program keeps its rows; the desktop's view of that terminal is not changed by the
+   phone's keyboard.
+2. With the keyboard up, the phone's view keeps the line being typed above the keyboard, and a
+   one-finger drag moves through what is hidden and then through history.
+3. Page Up and Page Down on the Keys sheet remain as a second way to scroll, never the only way.
+
+Broken if: opening the phone keyboard makes a program redraw at a new size; the desktop view
+shrinks while the phone types; a drag does not reach the hidden rows; scrolling needs the Keys
+sheet.
+
+## DL-445 · THE MOVE TO STOCK SQLITE IS ONE MIGRATION, RUN ONCE BY HAND AND PROVEN; NO MIGRATION CODE LANDS; BEFORE MVP ONLY THE DEVELOPER'S DATA NEEDS CARRYING (dev-ruled 2026-10-02, chat)
+
+Adds to DL-363. The developer: "This is just a one time migration." "We want to purge libsql fully
+and once this is done, we won't need to migrate again."
+
+1. The developer's data is carried from libsql to stock SQLite ONCE, by the orchestrator, by hand:
+   Hylla is quit; every database file is copied aside first; the migration runs; the copy and the
+   result are compared with SQL (every table row for row, every vector byte for byte, the search
+   index by query); only then does the new build start on the data.
+2. Before that, the same migration is proven on a COPY of his real data, never first on the real
+   files.
+3. The migrator that is already built into the storage layer is used as it stands, once: it lands
+   with the swap, carries the developer's data on the first start of the new build, and is removed
+   with its tests and fixtures in the very next lane. Nothing is rebuilt as a separate tool; the
+   developer chose the faster path ("finish and do it built in and then clean up"). After the
+   removal, nothing in the tree names libsql except the decisions log and the guards that prove the
+   engine is stock SQLite.
+4. Before MVP nobody but the developer has data. A schema change ships with a one-time step for his
+   data, backed up and verified the same way. Upgrade machinery for other people's older installs
+   is not built before MVP; the schema steps that exist are collapsed into one baseline at MVP.
+
+Broken if: the real data is migrated without a copy made first; the result is not compared with
+the copy; migration code for libsql is still on main once the lane after the swap has landed; a
+pre-MVP lane builds an upgrade path for installs that do not exist.
+
+## DL-446 · THE JAVASCRIPT BUNDLE HAS NO SIZE LIMIT (dev-ruled 2026-10-02, chat)
+
+The developer, on a governing line about the fork's JS size-limit values: "we got rid of the size
+limit." No earlier entry recorded that; this one does. It retires the JS size-limit goals that
+DL-111 kept as regression tripwires.
+
+1. The front-end bundle has no size limit and no size check.
+2. The `size-limit` script, its packages and its configuration file are removed from `app/`.
+3. Binary size stays a report that never fails a gate (DL-401); that is a different thing and is
+   unchanged.
+
+Broken if: a document presents a JS size goal as a rule; a gate or script measures the bundle
+against a limit.
+
+## DL-447 · THE HANDOFF FILE IS RETIRED; STATE LIVES IN GIT, THE CODE GRAPH AND THE BOARD (dev-ruled 2026-10-02, chat)
+
+Supersedes the "current state = `docs/HANDOFF.md`" clause of DL-203. The developer: "We were
+supposed to have the handoff file removed and deprecated, kept for Git, but never any Git going
+forward."
+
+1. `docs/HANDOFF.md` is deleted. It stays in git history and is never recreated.
+2. No prose file holds state. What landed is git; what exists and what calls what is the code
+   graph and the bytes; what is running, owed, or waiting on the developer is the board.
+3. The order of work is the board, not a queue file.
+4. The open questions the file held were moved to the board before it was deleted.
+
+Broken if: a handoff, queue or status file is created; a governing document tells a reader to get
+state from a prose file.
+
+## DL-448 · A COMMAND THAT GOES SILENT IS REPORTED TO THE PERSON, NEVER STOPPED BY HYLLA (dev-ruled 2026-10-02, board 1723b372)
+
+Part of the answer to a macOS permission prompt freezing an agent with nobody at the Mac. The
+developer chose NOTIFY.
+
+1. When a command an agent runs prints nothing for longer than a time the user declares, Hylla
+   tells the person, on the phone too, that it may be waiting on the Mac, and offers a control to
+   stop it.
+2. Hylla does not stop the command by itself. Silence is not proof of a prompt: a long build, a
+   slow test and a server meant to keep running are silent too.
+3. The time is a declared setting, never compiled.
+
+Broken if: Hylla cancels a silent command on its own; the time limit cannot be changed; no notice
+reaches the phone.
+
+## DL-449 · THE VISION FILE IS NOT PROTECTED AND IS REWRITTEN LEAN; DOCUMENTS POINT BY HEADING, NEVER BY LINE RANGE (dev-ruled 2026-10-02, chat)
+
+Answers the ruling DL-205 item 3 left owed (what the protected line range of
+`docs/PLATFORM_VISION.md` covers). The range had drifted across three different rulings and kept
+stale text frozen.
+
+1. No part of `docs/PLATFORM_VISION.md` is protected. It is a summary of intent; this log wins
+   wherever the two differ.
+2. The file is rewritten to today's rulings, as terse as possible: fragments, jargon, each line
+   citing its decision. The developer: "Make it lean as hell... Jargon, contextually deep wording
+   only!"
+3. A governing document points at another by a heading or a searchable phrase, never by a line
+   range. The developer: "It should be more like a header or something that makes it clear where
+   things are for RG grepping."
+
+Broken if: a governing document cites a line range as a pointer; the vision file states something
+a later decision overrode; an intent from the old vision file is dropped without a record.
+
+## DL-450 · NO WORKING AGENT AND NO ORCHESTRATOR GETS SYSTEM-WIDE ACCESS; A SEPARATE, USER-SUPERVISED SYSTEM AGENT HOLDS IT (dev-ruled 2026-10-02, board 7fd03a82)
+
+Answers the question whether Hylla should offer Full Disk Access so macOS stops prompting. The
+developer: "Letting all agents get system access is effing STUPID. even letting orchs get it is
+effing STUPID. It should be a separate process with really hard and strict rules and it needs the
+users permission and oversight!!"
+
+1. Wide system access is never given to the agents that do the work, nor to orchestrators. They
+   stay limited to their directory and to what their level and kind allow, as the user declares.
+2. One separate SYSTEM AGENT may hold wider access. It is its own process, with its own rewritten
+   system prompt and a very small tool set; lagom lets it do little beyond talking to orchestrators.
+3. It acts only with the user's permission: it gets the context for a request from the
+   orchestrator of the asking level through the board, tells the user, and the user says yes or no.
+4. It has its own board and its own database. Every action, conversation and reason is recorded
+   there, searchable by SQL and by embedding, as an audit log.
+5. Users are told what it is for, in plain words.
+
+Open, to be designed with the developer: whether it runs fresh for each request with no memory, or
+as a running process the user can close and restart to wipe; how a standing allowance is expressed;
+and how macOS attributes a permission to it and not to Hylla itself.
+
+Broken if: a working agent or an orchestrator can read outside what it was declared; the system
+agent acts without the user's yes; an action of the system agent leaves no record.
+
+## DL-451 · ONE EXCEPTION TO THE 72-HOUR RULE: `yoke-derive` 0.8.4, TO LEAVE A YANKED VERSION (dev-ruled 2026-10-02, board 6b47789e)
+
+The developer: "make an exception for this one only and this time only. bump to 0.8.4 now."
+
+1. `yoke-derive` moves from 0.8.3, which its authors yanked, to 0.8.4 in `mobile/src-tauri`, two
+   days after 0.8.4 was published.
+2. This is a single exception. It sets no rule for yanked versions; the next one is asked again.
+
+Broken if: this entry is cited to move any other dependency inside 72 hours.
+
+## DL-452 · BOARD CARDS: NEWEST FIRST, DRAGGABLE, COLOURED BY KIND, WITH ATTENTION MARKS (dev-ruled 2026-10-02, chat)
+
+Adds to DL-434.
+
+1. Cards in a column, the waiting column included, are ordered by when they arrived, newest at the
+   top. The person can still drag a card to another place, and that place is kept.
+2. A card can carry a colour, chosen in its metadata when it is created. The choices come from the
+   theme; the user can configure the set of options in settings.
+3. Kinds of card (question, note, command, attention and the others) are colour coded so they can
+   be told apart at a glance.
+4. Anything on the board that needs the person shows the usual marks an app uses for that: a dot or
+   a count, on the card, the column and the way into the board.
+
+Broken if: a column orders by anything but arrival unless the person dragged; a card colour is a
+hand-written value outside the theme; a card waiting on the person carries no mark.

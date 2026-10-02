@@ -365,6 +365,7 @@ describe("ios-build-sim-signed.sh with the team read from the keychain", () => {
     linkStubTool(stub.bin, "codesign");
     const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${stub.bin}:${process.env.PATH}`, SEEN: seen };
     delete env.APPLE_DEVELOPMENT_TEAM;
+    delete env.CARGO_PROFILE_RELEASE_DEBUG;
     const run = spawnSync("bash", [join(root, "mobile/scripts/ios-build-sim-signed.sh"), ...args], {
       encoding: "utf8",
       env,
@@ -376,24 +377,30 @@ describe("ios-build-sim-signed.sh with the team read from the keychain", () => {
       run,
       team: read(seen, "team"),
       args: read(seen, "args"),
+      releaseDebug: read(seen, "release-debug"),
       codesign: read(stub.dir, "codesign-calls"),
     };
   }
 
   it("hands a simulator build the keychain's team, and prints it nowhere", () => {
-    const { run, team, codesign } = runDerived("Hylla Dev");
+    const { run, team, codesign, releaseDebug } = runDerived("Hylla Dev");
     expect(team).toBe(KEYCHAIN_TEAM);
     expect(run.stdout + run.stderr).not.toContain(KEYCHAIN_TEAM);
     expect(codesign).toBe("--verify --strict src-tauri/gen/apple/build/arm64-sim/Hylla Dev.app\n");
     expect(run.stdout).toContain("signed src-tauri/gen/apple/build/arm64-sim/Hylla Dev.app");
     expect(run.status).toBe(0);
+    // A simulator build is a debug build already, so it needs no profile override.
+    expect(releaseDebug).toBe("unset");
   });
 
   it("runs a device build signed, with the caller's args and no simulator target", () => {
-    const { run, team, args, root } = runDerived("--device", "--config", "src-tauri/tauri.dev.conf.json");
+    const { run, team, args, root, releaseDebug } = runDerived("--device", "--config", "src-tauri/tauri.dev.conf.json");
     expect(run.stderr).not.toContain("not starting");
     expect(run.status).toBe(0);
     expect(team).toBe(KEYCHAIN_TEAM);
+    // Without debug info in the release profile the Swift runtime's C exports
+    // stay local on Xcode 27 and the device build fails at link.
+    expect(releaseDebug).toBe("line-tables-only");
     expect(args).toBe("ios build --config src-tauri/tauri.dev.conf.json");
     expect(run.stdout).not.toContain("clearing");
     expect(run.stdout + run.stderr).not.toContain(KEYCHAIN_TEAM);

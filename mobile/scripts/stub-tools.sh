@@ -16,7 +16,7 @@
 # FAKE_DEVICES names and reports an install by name. `tauri` runs inside a
 # fixture repo that a test commits and then compares against, so it takes its
 # orders from the environment and writes its record outside the repo:
-#   SEEN         a dir to record the args and the team it was handed, and the
+#   SEEN         a dir to record the args, team and debug setting it was handed, and the
 #                signal to leave a simulator app behind as a real build does
 #   TAURI_STAGES non-empty: also stage everything, as a concurrent actor might
 
@@ -50,6 +50,7 @@ case ${0##*/} in
     if [ -n "${SEEN:-}" ]; then
       printf '%s' "$*" >"$SEEN/args"
       printf '%s' "$APPLE_DEVELOPMENT_TEAM" >"$SEEN/team"
+      printf '%s' "${CARGO_PROFILE_RELEASE_DEBUG-unset}" >"$SEEN/release-debug"
       mkdir -p "src-tauri/gen/apple/build/arm64-sim/Hylla Dev.app"
     fi
     # Where tauri writes the id: the tracked project file.
