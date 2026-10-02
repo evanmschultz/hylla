@@ -15625,3 +15625,21 @@ developer leans to dragging and asked for research on whether scrollback survive
 
 Broken if: "Yours" appears on the phone; a key is labelled "Alt" on the phone; landscape with the
 keyboard up shows the strip over the typed line.
+
+## DL-431 · AT MOST TWO RUST WORKFLOWS AT ONCE, AIM FOR TWO; UP TO THREE FRONT-END-ONLY ONES, WHICH RUN NO CARGO TESTS (dev-ruled 2026-10-02, chat)
+
+Supersedes the 2026-10-01 order "one lane at a time".
+
+1. At most two workflows that change Rust run at once. Two is also the target: do not idle at one
+   when a second is ready.
+2. Up to three front-end-only workflows may run at once beside them.
+3. A front-end-only lane runs no cargo test, clippy or nextest step to close, because no Rust
+   changed. A check confirms that no Rust file changed in the lane before its closing tests run;
+   if one did, the lane is a Rust lane and takes the Rust gate.
+4. A front-end-only lane still proves itself against the real thing: a real Rust backend and
+   server, the real app, and a simulator, seen.
+
+The developer's reason: cargo bogs the machine down, and it buys nothing when no Rust changed.
+
+Broken if: three Rust workflows run together; a front-end-only lane runs the cargo test tier; a
+lane that changed Rust closes on the front-end tests alone; a front-end lane closes on fakes.
