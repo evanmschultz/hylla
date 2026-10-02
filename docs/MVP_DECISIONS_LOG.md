@@ -15824,9 +15824,38 @@ agent appears on the board as a second agent without the user declaring it.
    and every other item on a card carries its own small record for audit: who sent it, when, to
    whom, and its receipt.
 
+6. If the only proof that an agent saw a mention is a call the agent makes, that call exists and
+   is small: it takes the card and the comment's id and nothing more, so acknowledging costs
+   almost nothing. The documentation and the contributing guide describe this mechanism, say it is
+   open to a better one, and say it will change if MCP or channels come to do it for us.
+7. Two times are recorded where both exist: handed to the agent's connection, and acknowledged by
+   the agent. The card shows the state plainly and without clutter, including "sent, not yet
+   received", a failed delivery and an unapproved channel. Items sent but never received can be
+   filtered for. When no receipt arrives within a declared time, the orchestrator of that level and
+   the person are notified.
+
 How the channel is switched on is a property of the harness and may change; it lives in the
 declared agent definition and the documentation, never in compiled code.
 
 Broken if: a sent `@` mention waits for the agent to poll; Hylla writes a message into an
 interactive terminal's input; a headless workflow agent cannot receive a mention; the documented
 launch line no longer matches the harness.
+
+## DL-440 · A GATE TESTS ONLY WHAT CHANGED; THE CONTAINER PRE-PUSH HOOK IS RETIRED (dev-ruled 2026-10-02, chat)
+
+Tightens DL-431 item 3 and DL-436 item 2. The developer: "we need to ONLY test the things actually
+changed by a workflow or lane or whatever. we NEED to stop wasting time and resources running
+things that didn't get changed!!!" and "we are done with pre-push gh act. it has been killing our
+time!"
+
+1. Every gate, for a lane and for a push, runs only the tiers that the changed files can affect. A
+   declared map from paths to tiers decides it; a path the map does not know runs everything, so
+   an unknown change is never under-tested.
+2. A tier is skipped only by that map, and the gate names every tier it skipped and why.
+3. The container run in the local pre-push hook (`gh act`) is retired. Hosted CI is the second
+   check after the local gate.
+4. A tier that exercises changed code through another layer still runs: a storage change runs the
+   browser tier, because that tier's server sits on storage.
+
+Broken if: a docs-only change runs a test tier; a front-end-only change runs cargo tests; a change
+the map does not cover is pushed without the full gate; a skipped tier is not named.
