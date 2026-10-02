@@ -543,7 +543,11 @@ describe("TerminalKeyBar", () => {
       "Show keyboard",
     ]);
     expect(screen.queryByRole("dialog")).toBeNull();
-    for (const b of standing) expect(b.className).toMatch(/\bh-11\b/);
+    // Both at the one touch size, by the shared button's own variants.
+    expect(standing.map((b) => b.getAttribute("data-size"))).toEqual([
+      "touch",
+      "icon-touch",
+    ]);
   });
 
   it("borrows the status strip's slot, so it costs the terminal no row", async () => {

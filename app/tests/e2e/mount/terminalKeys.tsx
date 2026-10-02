@@ -27,7 +27,7 @@ function Keys() {
     <>
       <Button
         variant="outline"
-        className="h-11 min-w-11"
+        size="touch"
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => setOpen(true)}

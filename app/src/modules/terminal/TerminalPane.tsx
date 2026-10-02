@@ -79,6 +79,15 @@ export const TerminalPane = memo(
       const term = () => getLiveSlotForLeaf(leafId)?.term;
       return trackTouchScroll(el, {
         scroller: mirrored ? () => scrollRef.current : undefined,
+        reach: () => {
+          const grid = term();
+          const view = scrollRef.current;
+          if (!grid || !view) return Number.POSITIVE_INFINITY;
+          return Math.max(
+            0,
+            grid.rows * drawnRowHeight(grid) - view.clientHeight,
+          );
+        },
         term,
         rowHeight: () => drawnRowHeight(term()),
       });

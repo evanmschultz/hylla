@@ -10,6 +10,7 @@ import {
   KANBAN_DEMO,
   pinnedBinary,
 } from "./e2e-bins";
+import { workWrites } from "./e2e/work-writes";
 
 /**
  * Per-stream ceiling on the seeder's captured output.
@@ -142,5 +143,9 @@ export default function globalSetup(_config: FullConfig): () => void {
     workDb,
     path.resolve(process.cwd(), ".."),
   );
+  // One `hylla serve` opened and closed here, before the workers fork: the
+  // first open of the data dir's settings.db seeds its shipped rows, and
+  // several serves doing that at once collide on the rows' unique key.
+  workWrites([]);
   return teardown;
 }

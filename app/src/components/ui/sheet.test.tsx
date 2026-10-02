@@ -54,7 +54,7 @@ describe("sheet on the phone build", () => {
     panel("right");
     const close = screen.getByRole("button", { name: "Close" });
     expect(close.className).toContain("top-[calc(var(--safe-top)+1rem)]");
-    expect(close.className).toMatch(/\bsize-11\b/);
+    expect(close.getAttribute("data-size")).toBe("icon-touch");
     expect(screen.getByRole("dialog").className).toContain(
       "data-[side=right]:pt-[var(--safe-top)]",
     );
@@ -119,7 +119,7 @@ describe("sheet on the desktop build", () => {
   it("keeps its compact close and takes no swipe", () => {
     const onOpenChange = panel("right");
     const close = screen.getByRole("button", { name: "Close" });
-    expect(close.className).not.toMatch(/\bsize-11\b/);
+    expect(close.getAttribute("data-size")).toBe("icon-sm");
     swipe(4, 140);
     expect(onOpenChange).not.toHaveBeenCalled();
   });

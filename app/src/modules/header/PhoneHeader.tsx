@@ -118,8 +118,8 @@ export function PhoneHeader({
 
       <Button
         variant="ghost"
-        size="icon"
-        className="size-11 shrink-0 rounded-md text-muted-foreground"
+        size="icon-touch"
+        className="rounded-md text-muted-foreground"
         onClick={() => setMore(true)}
         aria-label="More"
         title="More"
@@ -132,7 +132,7 @@ export function PhoneHeader({
           side="bottom"
           showCloseButton={false}
           aria-describedby={undefined}
-          className="gap-0 rounded-t-xl pr-[var(--safe-right)] pb-[var(--safe-bottom)] pl-[var(--safe-left)]"
+          className="gap-0"
         >
           <SheetTitle className="flex h-12 shrink-0 items-center border-b border-border/60 px-4 text-sm">
             More

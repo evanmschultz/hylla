@@ -159,6 +159,89 @@ export async function expectInsideScroller(
   ).toEqual([]);
 }
 
+/** How far inside `containerId`'s edges a box sits, per side, in CSS px. */
+export interface Insets {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/**
+ * How far `testId`'s box sits inside `containerId`'s BORDER box, and the
+ * padding the container declares on each side. Read from the page's own
+ * layout, so a padding class that resolves to nothing reads as nothing.
+ */
+export async function insetsWithin(
+  page: Page,
+  testId: string,
+  containerId: string,
+): Promise<{ gap: Insets; padding: Insets }> {
+  return page.evaluate(
+    ([id, outerId]) => {
+      const find = (name: string): Element => {
+        const el = document.querySelector(`[data-testid="${name}"]`);
+        if (el === null) throw new Error(`no element with test id "${name}"`);
+        return el;
+      };
+      const inner = find(id).getBoundingClientRect();
+      const outerEl = find(outerId);
+      const outer = outerEl.getBoundingClientRect();
+      if (inner.width === 0 || inner.height === 0)
+        throw new Error(`"${id}" is not laid out`);
+      const cs = getComputedStyle(outerEl);
+      const px = (v: string) => Number.parseFloat(v) || 0;
+      // Measured from inside the border: the border is the edge the eye sees.
+      const border = {
+        left: px(cs.borderLeftWidth),
+        top: px(cs.borderTopWidth),
+        right: px(cs.borderRightWidth),
+        bottom: px(cs.borderBottomWidth),
+      };
+      return {
+        gap: {
+          left: inner.left - outer.left - border.left,
+          top: inner.top - outer.top - border.top,
+          right: outer.right - inner.right - border.right,
+          bottom: outer.bottom - inner.bottom - border.bottom,
+        },
+        padding: {
+          left: px(cs.paddingLeft),
+          top: px(cs.paddingTop),
+          right: px(cs.paddingRight),
+          bottom: px(cs.paddingBottom),
+        },
+      };
+    },
+    [testId, containerId],
+  );
+}
+
+/**
+ * Fails unless `testId` lies inside `containerId`'s CONTENT box on each of
+ * `sides`: no nearer an edge than the padding the container declares there,
+ * and that padding is at least `least` px. A button drawn edge to edge in a
+ * strip fails both ways: the strip declares no padding, and the gap is zero.
+ */
+export async function expectInsidePadding(
+  page: Page,
+  testId: string,
+  containerId: string,
+  sides: readonly (keyof Insets)[],
+  least: number,
+): Promise<void> {
+  const { gap, padding } = await insetsWithin(page, testId, containerId);
+  // Half a pixel: a zoomed page lays boxes out on fractions.
+  const SLACK = 0.5;
+  const wrong = sides
+    .filter((s) => padding[s] < least || gap[s] < padding[s] - SLACK)
+    .map((s) => `${s}: gap ${gap[s]}px, declared padding ${padding[s]}px`);
+  expect(
+    wrong,
+    `${testId} reaches into ${containerId}'s padding, or it declares under ${least}px`,
+  ).toEqual([]);
+}
+
 /** Fails when the two boxes share any area. Touching edges do not overlap. */
 export async function expectNoOverlap(
   page: Page,

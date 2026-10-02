@@ -621,10 +621,10 @@ export function PhoneLinkSettingsForm({
           )}
           <Button
             variant="outline"
-            size="sm"
+            size="touch"
             aria-disabled={switching || undefined}
             onClick={() => void allowMissing()}
-            className="min-h-11 aria-disabled:cursor-progress aria-disabled:opacity-50"
+            className="aria-disabled:cursor-progress aria-disabled:opacity-50"
           >
             {missing.length === 1 ? "Allow it" : "Allow them"}
           </Button>

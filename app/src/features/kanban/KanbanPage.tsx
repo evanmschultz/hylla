@@ -44,7 +44,11 @@ import {
 } from "react";
 import { isBoardCard, type RunStatus, type RunSummary } from "./board";
 import { KanbanBoardView } from "./KanbanBoardView";
-import { type DetailCard, KanbanCardDetail } from "./KanbanCardDetail";
+import {
+  type DetailCard,
+  KanbanCardDetail,
+  lostThread,
+} from "./KanbanCardDetail";
 import { useKanbanBoard } from "./useKanbanBoard";
 import { useWorkflowEvents } from "./useWorkflowEvents";
 
@@ -168,12 +172,31 @@ export default function KanbanPage({
   const boardAtTap = useRef<{ seq: number; board: KanbanBoard | null } | null>(
     null,
   );
-  const openCard: DetailCard | null =
+  const read: DetailCard | null =
     openCardId === null || board === null
       ? null
       : (board.cards.find((c) => c.id === openCardId) ??
         board.free_cards.find((c) => c.id === openCardId) ??
         null);
+  // A card the person has open never closes because the board changed under
+  // it: archived or deleted by someone else, it leaves the board and stays on
+  // screen as it last was, with what was typed into it. Only the person
+  // closes it.
+  const [lastOpen, setLastOpen] = useState<DetailCard | null>(null);
+  // A read that holds the card with less of its thread was taken while the
+  // card was being deleted (`lostThread`). Shown, it would take the answer
+  // box and its text off the screen, and be the card kept once it is gone.
+  const onBoard =
+    read !== null && lastOpen?.id === read.id && lostThread(lastOpen, read)
+      ? lastOpen
+      : read;
+  // Kept in step while rendering, so no frame shows the card missing.
+  if (openCardId === null) {
+    if (lastOpen !== null) setLastOpen(null);
+  } else if (onBoard !== null && onBoard !== lastOpen) setLastOpen(onBoard);
+  const kept = lastOpen?.id === openCardId ? lastOpen : null;
+  const openCard = onBoard ?? kept;
+  const openCardGone = board !== null && onBoard === null && kept !== null;
   const boardCards = board?.free_cards.length ?? 0;
   const waiting = (board?.free_cards ?? [])
     .map((card) => ({
@@ -425,78 +448,85 @@ export default function KanbanPage({
         </p>
       )}
 
-      {/* Board cards need no run, so the strip shows whenever either exists. */}
-      {board !== null && (selectedRun !== null || boardCards > 0) && (
-        <div
-          className="flex min-h-0 flex-1 flex-col gap-3"
-          data-testid="kanban-board"
-        >
-          <KanbanBoardView
-            board={board}
-            runId={selectedRun?.runId ?? null}
-            onOpenCard={(cardId, button) => {
-              opener.current = button;
-              // The notice reports the last thing done; opening a card moves on.
-              setNotice(null);
-              setFocusQuestionId(null);
-              setOpenCardId(cardId);
-            }}
-          />
-          <KanbanCardDetail
-            card={openCard}
-            columns={board.columns}
-            client={seam}
-            focusQuestionId={focusQuestionId}
-            onClose={() => {
-              setOpenCardId(null);
-              setFocusQuestionId(null);
-              // A tap brought the reader here from another screen; closing
-              // what it opened is going back, as a back swipe says.
-              if (focusQuestionId !== null) leaveLinkedQuestion();
-            }}
-            onAnswered={refresh}
-            onDeleted={(title) => {
-              closedOnDelete.current = true;
-              setNotice(`Deleted “${title}”.`);
-              setOpenCardId(null);
-              setFocusQuestionId(null);
-              refresh();
-            }}
-            onStale={refresh}
-            reads={reads}
-            misses={misses}
-            boardError={boardError}
-            onCloseAutoFocus={(e) => {
-              if (closedOnDelete.current) {
-                closedOnDelete.current = false;
-                e.preventDefault();
-                noticeRef.current?.focus();
-                return;
-              }
-              // No Radix Trigger opened it, so return focus to the card itself.
-              if (opener.current?.isConnected) {
-                e.preventDefault();
-                opener.current.focus();
-              }
-            }}
-          />
-
-          {selectedRun !== null && runCards === 0 && (
-            <p className="text-muted-foreground" data-testid="kanban-guidance">
-              This run has no cards yet — the board fills as its steps are
-              projected into the work graph.
-            </p>
-          )}
-
-          <footer
-            className="text-xs text-muted-foreground"
-            data-testid="kanban-footer"
+      {/* Board cards need no run, so the strip shows whenever either exists.
+          An open card keeps it mounted too: the last card on the board,
+          archived by someone else, must not take its own panel with it. */}
+      {board !== null &&
+        (selectedRun !== null || boardCards > 0 || openCard !== null) && (
+          <div
+            className="flex min-h-0 flex-1 flex-col gap-3"
+            data-testid="kanban-board"
           >
-            events: {events.length} · runs: {sortedRuns.length} · cards:{" "}
-            {runCards} · board cards: {boardCards}
-          </footer>
-        </div>
-      )}
+            <KanbanBoardView
+              board={board}
+              runId={selectedRun?.runId ?? null}
+              onOpenCard={(cardId, button) => {
+                opener.current = button;
+                // The notice reports the last thing done; opening a card moves on.
+                setNotice(null);
+                setFocusQuestionId(null);
+                setOpenCardId(cardId);
+              }}
+            />
+            <KanbanCardDetail
+              card={openCard}
+              gone={openCardGone}
+              columns={board.columns}
+              client={seam}
+              focusQuestionId={focusQuestionId}
+              onClose={() => {
+                setOpenCardId(null);
+                setFocusQuestionId(null);
+                // A tap brought the reader here from another screen; closing
+                // what it opened is going back, as a back swipe says.
+                if (focusQuestionId !== null) leaveLinkedQuestion();
+              }}
+              onAnswered={refresh}
+              onDeleted={(title) => {
+                closedOnDelete.current = true;
+                setNotice(`Deleted “${title}”.`);
+                setOpenCardId(null);
+                setFocusQuestionId(null);
+                refresh();
+              }}
+              onStale={refresh}
+              reads={reads}
+              misses={misses}
+              boardError={boardError}
+              onCloseAutoFocus={(e) => {
+                if (closedOnDelete.current) {
+                  closedOnDelete.current = false;
+                  e.preventDefault();
+                  noticeRef.current?.focus();
+                  return;
+                }
+                // No Radix Trigger opened it, so return focus to the card itself.
+                if (opener.current?.isConnected) {
+                  e.preventDefault();
+                  opener.current.focus();
+                }
+              }}
+            />
+
+            {selectedRun !== null && runCards === 0 && (
+              <p
+                className="text-muted-foreground"
+                data-testid="kanban-guidance"
+              >
+                This run has no cards yet — the board fills as its steps are
+                projected into the work graph.
+              </p>
+            )}
+
+            <footer
+              className="text-xs text-muted-foreground"
+              data-testid="kanban-footer"
+            >
+              events: {events.length} · runs: {sortedRuns.length} · cards:{" "}
+              {runCards} · board cards: {boardCards}
+            </footer>
+          </div>
+        )}
     </div>
   );
 }

@@ -52,7 +52,23 @@ export const KANBAN_DEMO: CargoBinary = {
   buildArgs: ["build", "-p", "hylla-workflow", "--example", "kanban_demo"],
 };
 
-export const PINNED_BINARIES: readonly CargoBinary[] = [DEVSERVER, KANBAN_DEMO];
+/**
+ * The product's own CLI: a spec that needs the board changed by someone other
+ * than the page under test does it the way an orchestrator does, through
+ * `hylla serve`.
+ */
+export const HYLLA_CLI: CargoBinary = {
+  envVar: "HYLLA_E2E_HYLLA_BIN",
+  name: "hylla",
+  kind: "bin",
+  buildArgs: ["build", "-p", "hylla-cli", "--bin", "hylla"],
+};
+
+export const PINNED_BINARIES: readonly CargoBinary[] = [
+  DEVSERVER,
+  KANBAN_DEMO,
+  HYLLA_CLI,
+];
 
 /**
  * Cargo's JSON messages for a build of every dependency run to about a

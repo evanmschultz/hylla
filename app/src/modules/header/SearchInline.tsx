@@ -219,8 +219,8 @@ export const SearchInline = forwardRef<SearchInlineHandle, Props>(
           <div className="absolute inset-0 flex items-center justify-end animate-in fade-in-0 duration-150">
             <Button
               variant="ghost"
-              size="icon"
-              className={`${touch ? "size-11" : "size-7"} shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground`}
+              size={touch ? "icon-touch" : "icon"}
+              className={`${touch ? "" : "size-7"} rounded-md text-muted-foreground hover:bg-accent hover:text-foreground`}
               onClick={focus}
               title={tooltipTitle}
             >

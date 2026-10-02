@@ -46,8 +46,7 @@ describe("the zoom card in General", () => {
     render(<GeneralSection />);
     for (const name of ZOOM_BUTTONS) {
       const button = screen.getByRole("button", { name });
-      expect(button.classList.contains("h-11"), name).toBe(true);
-      expect(button.classList.contains("min-w-11"), name).toBe(true);
+      expect(button.getAttribute("data-size"), name).toBe("touch");
     }
     const slider = screen
       .getByRole("slider", { name: "Zoom" })
@@ -62,7 +61,7 @@ describe("the zoom card in General", () => {
     for (const name of ZOOM_BUTTONS) {
       const button = screen.getByRole("button", { name });
       expect(button.classList.contains("h-8"), name).toBe(true);
-      expect(button.classList.contains("h-11"), name).toBe(false);
+      expect(button.getAttribute("data-size"), name).toBe("sm");
     }
     expect(screen.getByText("Sizes every window.")).toBeTruthy();
   });
