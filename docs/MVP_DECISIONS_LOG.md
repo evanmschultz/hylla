@@ -15805,3 +15805,24 @@ their level and below!!!"
 Broken if: an orchestrator reads or writes a card above its level or in a sibling's; two live
 agents hold one name; a past comment shows a name its author did not have then; an inner workflow
 agent appears on the board as a second agent without the user declaring it.
+
+## DL-439 · AN @ MENTION REACHES ITS AGENT AT ONCE THROUGH THE MCP CHANNEL; HYLLA NEVER TYPES INTO AN INTERACTIVE TERMINAL (dev-ruled 2026-10-02, chat)
+
+1. An `@` mention is delivered the moment it is sent: when the person presses Send, or when an
+   agent's MCP call declares the send. It goes to the named agent through the MCP channel, so the
+   agent is told at once and does not have to poll.
+2. Hylla does not inject text into an interactive terminal to deliver a message. An orchestrator is
+   expected to run in an interactive shell; if one is launched by a program, the person goes to
+   that terminal and approves the channel there. The documentation says so.
+3. Headless agents, which is what most Hylla workflow agents are, need the channel approved with
+   no person present. A way to do that is owed; the documentation states exactly how an agent must
+   be launched for its channel to work, for the interactive and the headless case.
+4. A scheduled daily read of the harness maker's documentation on channels runs and reports any
+   change, so Hylla's launch definitions and documentation stay current.
+
+How the channel is switched on is a property of the harness and may change; it lives in the
+declared agent definition and the documentation, never in compiled code.
+
+Broken if: a sent `@` mention waits for the agent to poll; Hylla writes a message into an
+interactive terminal's input; a headless workflow agent cannot receive a mention; the documented
+launch line no longer matches the harness.
