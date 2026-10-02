@@ -231,6 +231,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "readiness-bound-lock.ts": claimant(1, ["renderer:\\s*ready"]),
   "run-workflow.spec.ts": "not-readiness",
   "search.spec.ts": "not-readiness",
+  "select-option.ts": "not-readiness",
   "settings-about.spec.ts": "not-readiness",
   "settings-algo-models.spec.ts": "not-readiness",
   "settings-attachment-limit.spec.ts": "not-readiness",
