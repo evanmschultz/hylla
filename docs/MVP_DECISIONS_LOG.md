@@ -16130,3 +16130,18 @@ simulator.
 Broken if: an area changes and lands with its real tests not run; a release ships with any real
 test unrun; the real tier runs on every push regardless of what changed.
 
+## DL-458 · PHONE KEYBOARD UP: THE TERMINAL SLIDES UP AND KEEPS ITS BOTTOM LINES; SUPERSEDES DL-444 ITEM 2 (dev-ruled 2026-10-02, board ad22dab5)
+
+DL-444 items 1 and 3 stand. Item 2 said the view follows the line being typed; that is replaced.
+
+1. When the phone keyboard rises, the terminal's picture slides up by the keyboard's height. The
+   lines that were at the bottom of the screen stay the bottom lines, now just above the keyboard.
+2. Nothing is resized and no program redraws.
+3. The rows pushed off the top are reached by a one-finger drag, then history.
+
+WHY: in a full-screen program the cursor is often not on the last line, so following the cursor can
+leave the newest output behind the keyboard.
+
+Broken if: raising the keyboard hides the lines that were at the bottom; the view jumps to the
+cursor; a program redraws at a new size.
+
