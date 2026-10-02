@@ -16029,3 +16029,13 @@ and how macOS attributes a permission to it and not to Hylla itself.
 
 Broken if: a working agent or an orchestrator can read outside what it was declared; the system
 agent acts without the user's yes; an action of the system agent leaves no record.
+
+## DL-451 · ONE EXCEPTION TO THE 72-HOUR RULE: `yoke-derive` 0.8.4, TO LEAVE A YANKED VERSION (dev-ruled 2026-10-02, board 6b47789e)
+
+The developer: "make an exception for this one only and this time only. bump to 0.8.4 now."
+
+1. `yoke-derive` moves from 0.8.3, which its authors yanked, to 0.8.4 in `mobile/src-tauri`, two
+   days after 0.8.4 was published.
+2. This is a single exception. It sets no rule for yanked versions; the next one is asked again.
+
+Broken if: this entry is cited to move any other dependency inside 72 hours.
