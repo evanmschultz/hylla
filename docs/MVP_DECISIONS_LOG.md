@@ -16065,8 +16065,12 @@ Answers board question Q26 (60d19c04).
 2. "Super easy and clear": one tap opens it, and its label says what it does.
 3. The live terminal stays raw: one key press, one character, nothing rewritten.
 
-Not ruled here, still asked on the board: whether autocorrect and capitals are on in Compose, and
-whether whole dictated text may also go straight into the live terminal.
+4. In Compose the phone keyboard behaves as it does in any writing app: autocorrect, automatic
+   capitals, spell check, dictation and third-party keyboards all work. That is the default. A
+   setting turns autocorrect and capitals off for a person who writes commands there. The
+   developer, typing in Compose: "auto correct doesnt work. auto capitals dont work and so on."
+
+Dictated text going straight into the live terminal is not built; Compose covers it.
 
 Broken if: Compose can be reached only through the Keys sheet; the live terminal changes a typed
-command.
+command; Compose ships with autocorrect or capitals off by default.
