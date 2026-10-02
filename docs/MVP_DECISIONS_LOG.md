@@ -16159,3 +16159,19 @@ outside of that trusted enclosing folder right? ... we want the vs code model!"
 Broken if: a file inside a trusted folder raises a trust prompt anywhere; the explorer or the
 editor keeps its own separate trust rule.
 
+## DL-460 · A CARD OPENS INSIDE THE BOARD VIEW, NEVER AS A PANEL ON TOP (dev-ruled 2026-10-02, board 39d8a79f)
+
+The developer asked why opening a card launches a separate panel: "the new component thing makes the
+screen jump where just naving in the board would have kept everything the same size and been faster
+and lighter on the system!" He answered A to the proposal.
+
+1. Opening a card shows it in the board's own area, same size, with a back control to the board. No
+   overlay panel, no jump. The phone does the same, full width.
+2. The card's existing content is reused in that view, not rewritten.
+3. Back returns to the same column and scroll position.
+4. Files from a card open in the app's normal viewer (DL-456).
+5. Built in the board lane, with DL-434 and DL-452.
+
+Broken if: a card opens as an overlay, sheet or dialog on desktop or phone; opening or closing a card
+changes the board's size or scroll position.
+
