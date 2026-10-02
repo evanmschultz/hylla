@@ -15583,3 +15583,25 @@ Still open: whether Hylla's own file explorer and editor ask (board Q20).
 Broken if: a file under a trusted folder asks again; a file outside every trusted folder opens with
 no prompt; an agent's attach or ingest from an untrusted folder fails without a question reaching
 the person; an agent can grant trust.
+
+## DL-429 · EVERY TERMINAL IS THE DESKTOP'S; THE PHONE, THE DESKTOP AND MCP ALL LIST, OPEN, CREATE AND KILL THEM (dev-ruled 2026-10-02, board cb7def84)
+
+The developer, on the repeated "Desktop 1" rows on the phone: "They are all owned by the desktop. We
+can just make new ones from the phone."
+
+1. A terminal never belongs to the phone. Every terminal session runs on the desktop and is owned by
+   it. The phone holds no "opened here" or "phone-owned" record of one.
+2. The phone shows ONE list: the terminals running for the project (its directory). No split
+   between "on this phone" and "on the desktop".
+3. Creating a terminal from the phone creates a terminal in the desktop app, visible there, synced
+   like one started on the desktop.
+4. A terminal can be closed from the phone, and closing it kills the whole session and its process.
+5. The desktop, the phone and MCP can each list every session and kill one.
+6. The desktop gets the same way to open, move through and create terminals that the phone has;
+   its sidebar is brought in line with the phone's.
+7. A persistent session a Hylla workflow starts for an agent is killed and deleted when the agent is
+   done. None is left behind.
+
+Broken if: one session shows as two rows; a terminal made on the phone is missing on the desktop;
+a closed terminal leaves its process running; a finished workflow agent leaves a session; the
+desktop cannot list or kill a session the phone can.
