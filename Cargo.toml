@@ -81,8 +81,8 @@ rmcp = { version = "=2.1.0", features = ["server", "transport-io"] }
 reqwest = { version = "=0.13.4", default-features = false, features = ["json", "rustls", "http2"] }
 # cli
 clap = { version = "=4.6.7", features = ["derive"] }
-# platform data dirs (persistence lane; verified 6.0.0 / crates.io 2026-07-12)
-dirs = "=6.0.0"
+# platform data dirs; the version Tauri 2.12 uses, so the app builds one copy
+dirs = "=7.0.0"
 # harness runner (lane; verified crates.io 2026-07-12)
 tokio-util = "=0.7.18"
 url = { version = "=2.5.8", features = ["serde"] }
