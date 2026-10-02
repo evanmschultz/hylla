@@ -384,6 +384,191 @@ describe("a card open while somebody else changes the board", () => {
     expect(box.value).toBe(TYPED);
   }, 15_000);
 
+  /**
+   * A card closed and opened again has no earlier card to hold against a
+   * half-read one, so the card kept once it is gone holds no question. The
+   * typed text is on the device all the same, and is what gets shown.
+   */
+  it("shows the stored text when the card was reopened onto a read without its thread, then left the board", async () => {
+    const { panel, change, client } = await openAndType();
+    const read = client.kanbanBoard as ReturnType<typeof vi.fn>;
+    fireEvent.keyDown(panel, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Release name" })).toBe(null),
+    );
+
+    change((c) => ({ ...c, questions: [], comments: [], outcomes: [] }));
+    // The board says so once the half-read card is the one on it.
+    fireEvent.click(
+      await screen.findByRole(
+        "button",
+        { name: "Open Release name" },
+        NEXT_READ,
+      ),
+    );
+    const reopened = await screen.findByRole("dialog", {
+      name: "Release name",
+    });
+    expect(reopened.textContent).toContain("Questions (0)");
+    // No question holds the text, and it is on the card all the same.
+    expect(
+      (
+        within(reopened).getByLabelText(
+          "Your unsent text",
+        ) as HTMLTextAreaElement
+      ).value,
+    ).toBe(TYPED);
+    const readsBefore = read.mock.calls.length;
+
+    change(() => null);
+    const ask = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    // The card went straight from half-read to gone: no whole read between.
+    expect(read.mock.calls.length).toBeGreaterThan(readsBefore);
+    expect(kept.getItem(`hylla:field-draft:${answerDraftKey(CARD, Q)}`)).toBe(
+      TYPED,
+    );
+    expect(ask.textContent).not.toContain("You had typed nothing into it.");
+    expect(ask.textContent).toContain(
+      "What you typed was not sent. It is kept here to copy.",
+    );
+    const keptBox = within(ask).getByLabelText(
+      "Your unsent text",
+    ) as HTMLTextAreaElement;
+    expect(keptBox.value).toBe(TYPED);
+    // Read-only, never disabled: a disabled box cannot be selected on iOS.
+    expect(keptBox.readOnly).toBe(true);
+    expect(keptBox.disabled).toBe(false);
+    expect(
+      within(ask).getByRole("button", { name: "Copy my text" }),
+    ).toBeTruthy();
+
+    // The card behind the question holds the same text once it is answered.
+    fireEvent.click(within(ask).getByRole("button", { name: "Keep it open" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBe(null));
+    const behind = within(reopened).getByLabelText(
+      "Your unsent text",
+    ) as HTMLTextAreaElement;
+    expect(behind.value).toBe(TYPED);
+    expect(behind.readOnly).toBe(true);
+    expect(behind.disabled).toBe(false);
+    expect(
+      within(reopened).getByRole("button", { name: "Copy my text" }),
+    ).toBeTruthy();
+  }, 15_000);
+
+  /**
+   * The other side of the same sentence: the reader is told they typed
+   * nothing only when nothing worth copying is kept, and is never shown an
+   * empty box to copy from.
+   */
+  it("says nothing was typed when the text was cleared before the card left the board", async () => {
+    const { box, change } = await openAndType();
+    fireEvent.change(box, { target: { value: "" } });
+    expect(kept.length).toBe(0);
+    change(() => null);
+    const ask = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    expect(ask.textContent).toContain("You had typed nothing into it.");
+    expect(ask.textContent).not.toContain("What you typed was not sent.");
+    expect(within(ask).queryAllByRole("textbox")).toEqual([]);
+    expect(within(ask).queryByRole("button", { name: "Copy my text" })).toBe(
+      null,
+    );
+  }, 15_000);
+
+  it("says nothing was typed when only spaces are kept, and offers no blank box to copy", async () => {
+    const { box, change } = await openAndType();
+    fireEvent.change(box, { target: { value: "   " } });
+    // Spaces are kept on the device like any text; they are not text to copy.
+    expect(kept.getItem(`hylla:field-draft:${answerDraftKey(CARD, Q)}`)).toBe(
+      "   ",
+    );
+    change(() => null);
+    const ask = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    expect(ask.textContent).toContain("You had typed nothing into it.");
+    expect(ask.textContent).not.toContain("What you typed was not sent.");
+    expect(within(ask).queryAllByRole("textbox")).toEqual([]);
+  }, 15_000);
+
+  it("offers no blank box on a card reopened without its thread, when only spaces are kept", async () => {
+    const { panel, box, change } = await openAndType();
+    fireEvent.change(box, { target: { value: "   " } });
+    fireEvent.keyDown(panel, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Release name" })).toBe(null),
+    );
+    change((c) => ({ ...c, questions: [], comments: [], outcomes: [] }));
+    fireEvent.click(
+      await screen.findByRole(
+        "button",
+        { name: "Open Release name" },
+        NEXT_READ,
+      ),
+    );
+    const reopened = await screen.findByRole("dialog", {
+      name: "Release name",
+    });
+    expect(reopened.textContent).toContain("Questions (0)");
+    expect(reopened.textContent).not.toContain("Text you did not send");
+    expect(within(reopened).queryByLabelText("Your unsent text")).toBe(null);
+  }, 15_000);
+
+  /**
+   * The store holds every card's text on this device. A card whose id only
+   * starts like this one's is another card, and its text is not this card's.
+   */
+  it("never shows text typed on another card, even one whose id starts the same", async () => {
+    kept.setItem(
+      `hylla:field-draft:${answerDraftKey(`${CARD}0`, Q)}`,
+      "typed on card k10",
+    );
+    kept.setItem(
+      `hylla:field-draft:${answerDraftKey("hylla.work@main/card/other", Q)}`,
+      "typed on another card",
+    );
+    const { panel, box, change } = await openAndType();
+    fireEvent.change(box, { target: { value: "" } });
+    expect(panel.textContent).not.toContain("Text you did not send");
+    change(() => null);
+    const ask = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    expect(ask.textContent).toContain("You had typed nothing into it.");
+    expect(within(ask).queryAllByRole("textbox")).toEqual([]);
+    // The other cards' text is untouched, for the cards it was typed on.
+    expect(kept.length).toBe(2);
+  }, 15_000);
+
+  it("does not take a field kept under a question for the answer typed to it", async () => {
+    kept.setItem(
+      `hylla:field-draft:${answerDraftKey(CARD, Q)}:note`,
+      "kept one name deeper",
+    );
+    const { box, change } = await openAndType();
+    fireEvent.change(box, { target: { value: "" } });
+    change(() => null);
+    const ask = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    expect(ask.textContent).toContain("You had typed nothing into it.");
+    expect(within(ask).queryAllByRole("textbox")).toEqual([]);
+  }, 15_000);
+
   /** The card kept open after it left the board, the question about it answered. */
   async function keptOpen() {
     const opened = await openAndType();

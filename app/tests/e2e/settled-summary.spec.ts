@@ -217,6 +217,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "mount/settingsSheet.tsx": "not-readiness",
   "mount/terminalKeys.tsx": "not-readiness",
   "mount/terminalOwner.tsx": "not-readiness",
+  "palette-focus.spec.ts": "not-readiness",
   "palette.ts": "not-readiness",
   "phone-keyboard-typing.spec.ts": "not-readiness",
   "phone-nav.spec.ts": "not-readiness",

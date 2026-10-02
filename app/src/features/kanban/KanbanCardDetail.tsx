@@ -54,7 +54,11 @@ import {
   type KanbanFreeCard,
   type KanbanQuestion,
 } from "@/lib/hylla";
-import { fieldDraftKey, readFieldDraft, useFieldDraft } from "@/lib/fieldDraft";
+import {
+  fieldDraftKey,
+  readFieldDraftsUnder,
+  useFieldDraft,
+} from "@/lib/fieldDraft";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { usePreferredSize } from "@/modules/workbench/usePreferredSize";
@@ -210,9 +214,12 @@ export function chosenBoxHeight(
   return chosen === null ? null : clampSize(chosen, ANSWER_MIN_PX, cap);
 }
 
+/** The surface every kept answer is named under, then its card and question. */
+const ANSWER_SURFACE = "board-answer";
+
 /** One open question's answer, kept until it is sent (`fieldDraft.ts`). */
 export function answerDraftKey(cardId: string, questionId: string): string {
-  return fieldDraftKey("board-answer", cardId, questionId);
+  return fieldDraftKey(ANSWER_SURFACE, cardId, questionId);
 }
 
 function setRef<T>(ref: Ref<T> | undefined, value: T | null): void {
@@ -1208,33 +1215,89 @@ function DeleteCard({
   );
 }
 
-/** A question's headline beside the text typed for it and never sent. */
+/**
+ * Text typed for a question and never sent. `headline` is the question's, or
+ * `null` when the card no longer holds the question the text was typed for.
+ */
 interface Unsent {
   questionId: string;
-  headline: string;
+  headline: string | null;
   text: string;
 }
 
 /**
- * Every question's unsent text on a card: what was typed for an open
- * question, and what was left stranded on one someone else closed.
+ * Every unsent text kept for a card: what was typed for an open question,
+ * what was left stranded on one someone else closed, and what was typed for
+ * a question the card no longer holds. Read from the device's store, not
+ * from the card's questions: a card read while it was being deleted holds no
+ * questions, and the text typed for them is kept all the same.
  */
 export function unsentOn(card: DetailCard): Unsent[] {
-  return card.questions
-    .map((q) => ({
-      question: q,
-      text: readFieldDraft(answerDraftKey(card.id, q.id)),
-    }))
-    .filter(
-      ({ question, text }) =>
-        text.trim() !== "" &&
-        (question.answers.length === 0 || strandedOn(question, text)),
+  const stored = new Map(
+    readFieldDraftsUnder(fieldDraftKey(ANSWER_SURFACE, card.id))
+      .filter((d) => d.ids.length === 1 && d.text.trim() !== "")
+      .map((d) => [d.ids[0], d.text]),
+  );
+  const asked: Unsent[] = [];
+  for (const question of card.questions) {
+    const text = stored.get(question.id);
+    stored.delete(question.id);
+    if (
+      text !== undefined &&
+      (question.answers.length === 0 || strandedOn(question, text))
     )
-    .map(({ question, text }) => ({
-      questionId: question.id,
-      headline: questionText(question).headline,
+      asked.push({
+        questionId: question.id,
+        headline: questionText(question).headline,
+        text,
+      });
+  }
+  return [
+    ...asked,
+    ...[...stored].map(([questionId, text]) => ({
+      questionId,
+      headline: null,
       text,
-    }));
+    })),
+  ];
+}
+
+/** Unsent text whose question the card no longer holds, so no box shows it. */
+export function unsentWithoutQuestion(card: DetailCard): Unsent[] {
+  return unsentOn(card).filter((u) => u.headline === null);
+}
+
+/**
+ * Unsent text, each in a box that is read-only and never disabled, so it can
+ * be selected and copied by hand where the clipboard refuses.
+ */
+function UnsentList({ unsent }: { unsent: Unsent[] }): ReactElement {
+  const orphans = unsent.filter((u) => u.headline === null);
+  return (
+    <ul className="flex flex-col gap-3">
+      {unsent.map((u) => (
+        <li key={u.questionId} className="flex flex-col gap-1.5">
+          <p className="text-sm break-words">
+            {u.headline ?? "Its question is no longer shown."}
+          </p>
+          <Textarea
+            readOnly
+            value={u.text}
+            aria-label={
+              u.headline !== null
+                ? `Your unsent answer to: ${u.headline}`
+                : orphans.length === 1
+                  ? "Your unsent text"
+                  : `Your unsent text, ${orphans.indexOf(u) + 1} of ${orphans.length}`
+            }
+          />
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <CopyText text={u.text} />
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 /**
@@ -1279,23 +1342,7 @@ function CardGone({
               : "What you typed was not sent. It is kept here to copy."}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        {unsent.length > 0 && (
-          <ul className="flex flex-col gap-3">
-            {unsent.map((u) => (
-              <li key={u.questionId} className="flex flex-col gap-1.5">
-                <p className="text-sm break-words">{u.headline}</p>
-                <Textarea
-                  readOnly
-                  value={u.text}
-                  aria-label={`Your unsent answer to: ${u.headline}`}
-                />
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <CopyText text={u.text} />
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
+        {unsent.length > 0 && <UnsentList unsent={unsent} />}
         <AlertDialogFooter className="gap-4 sm:gap-2">
           <AlertDialogCancel
             data-gone-keep
@@ -1432,6 +1479,7 @@ export function KanbanCardDetail({
   };
 
   const cardFiles = card?.attachments ?? [];
+  const orphaned = card === null ? [] : unsentWithoutQuestion(card);
 
   // This reader's own delete takes the card off the board too, a moment
   // before the panel closes on it; that is not someone else's doing.
@@ -1665,6 +1713,12 @@ export function KanbanCardDetail({
                   </ul>
                 )}
               </Section>
+              {/* No question above holds this text, so no box there shows it. */}
+              {orphaned.length > 0 && (
+                <Section title="Text you did not send">
+                  <UnsentList unsent={orphaned} />
+                </Section>
+              )}
               {/* A board card's empty thread is noise; a step's says it has none. */}
               <Entries
                 title="Comments"

@@ -108,11 +108,14 @@ export function FileTrustFacts({
     // in view, so the pinned facts must be children of the part that scrolls.
     <div data-testid="file-trust-facts" className="contents">
       {/* Which file, and where it is, are what the answer is about: with the
-          reasons open they stay in view while the reasons scroll under them. */}
+          reasons open they stay in view while the reasons scroll under them.
+          The padding keeps what scrolls under them off their last line. It is
+          there held or not, and the list below gives it back: whether to hold
+          them is decided from their height, so holding must not change it. */}
       <dl
         data-testid="file-trust-pinned"
         data-pinned={pinned ? "" : undefined}
-        className="flex flex-col gap-2 bg-popover data-[pinned]:sticky data-[pinned]:top-0 data-[pinned]:z-10 data-[pinned]:pb-2"
+        className="flex flex-col gap-2 bg-popover pb-2 data-[pinned]:sticky data-[pinned]:top-0 data-[pinned]:z-10"
       >
         <Fact label="File">{trust.file_name}</Fact>
         <Fact label="Where it is">
@@ -124,7 +127,7 @@ export function FileTrustFacts({
           </code>
         </Fact>
       </dl>
-      <dl className="flex flex-col gap-2">
+      <dl className="-mt-2 flex flex-col gap-2">
         <Fact label="Size and type">
           {`${sizeLabel} · ${TYPE_WORD[kind]} (${trust.media_type})`}
         </Fact>

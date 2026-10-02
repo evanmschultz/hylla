@@ -37,6 +37,34 @@ export function readFieldDraft(key: string): string {
 }
 
 /**
+ * Every text kept for a field under `key`, each with the ids that follow
+ * `key` in its name. The store is asked, not whoever lists the fields: a
+ * list can lose a field whose text is still kept. Empty when the store
+ * cannot be read.
+ */
+export function readFieldDraftsUnder(
+  key: string,
+): { ids: string[]; text: string }[] {
+  const under = `${PREFIX}${key}:`;
+  const found: { ids: string[]; text: string }[] = [];
+  try {
+    const store = storage();
+    if (store === null) return found;
+    for (let i = 0; i < store.length; i++) {
+      const name = store.key(i);
+      if (name === null || !name.startsWith(under)) continue;
+      found.push({
+        ids: name.slice(under.length).split(":").map(decodeURIComponent),
+        text: store.getItem(name) ?? "",
+      });
+    }
+  } catch {
+    return [];
+  }
+  return found;
+}
+
+/**
  * Keeps `text`; an empty field keeps nothing. Throws what the store throws,
  * so a caller can say the text is not being kept rather than lose it quietly.
  */
