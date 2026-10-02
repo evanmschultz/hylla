@@ -15726,3 +15726,25 @@ often the real tier runs.
 
 Broken if: a new test mocks a Hylla module that could be run for real; a skipped test counts as a
 pass; a real tier exists that no gate runs.
+
+## DL-436 · UNTIL MVP: SPEED FIRST. TEST FIXES RIDE WITH THE LANE THAT TOUCHES THE CODE; THE PUSH SKIPS THE LOCAL CONTAINER HOOK; THE BOARD GOES THROUGH THE MCP ONLY (dev-ruled 2026-10-02, chat)
+
+The developer: "movement is most important now as we need to race to MVP... once MVP is there we
+can have better more methodical practices."
+
+1. Test fixes under DL-435 are not one separate wave. Each lane fixes the tests of the code it
+   touches, where the agents have the context. Answers board Q23 question 2: old tests are
+   converted when their code is next touched.
+2. A push goes out after the local gate prints `GATE_RESULT: PASS`, with `git push --no-verify`,
+   the hook's own documented skip. The local pre-push hook's container run is skipped; hosted CI
+   is the second check and is watched. Whether this becomes the standing rule for the maintainer's
+   machine is to be discussed.
+3. The orchestrator uses the board ONLY through the MCP. The gap that forces a helper script (the
+   orchestrator's connection cannot comment, attach or record an outcome) is fixed first, as soon
+   as the running Rust lanes land and the apps are updated. Any other workaround of this kind is
+   reported to the developer.
+4. No new Rust or front-end lane starts until the running bage and SQLite lanes have landed and
+   stable is updated; then the next wave starts clean.
+
+Broken if: a "fix all tests" wave blocks feature work; a push goes out on a red or unrun local
+gate; the orchestrator writes to the board through a script once the MCP can do it.
