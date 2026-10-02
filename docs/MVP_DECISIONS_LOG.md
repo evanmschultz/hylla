@@ -15987,3 +15987,21 @@ developer chose NOTIFY.
 
 Broken if: Hylla cancels a silent command on its own; the time limit cannot be changed; no notice
 reaches the phone.
+
+## DL-449 · THE VISION FILE IS NOT PROTECTED AND IS REWRITTEN LEAN; DOCUMENTS POINT BY HEADING, NEVER BY LINE RANGE (dev-ruled 2026-10-02, chat)
+
+Answers the ruling DL-205 item 3 left owed (what the protected line range of
+`docs/PLATFORM_VISION.md` covers). The range had drifted across three different rulings and kept
+stale text frozen.
+
+1. No part of `docs/PLATFORM_VISION.md` is protected. It is a summary of intent; this log wins
+   wherever the two differ.
+2. The file is rewritten to today's rulings, as terse as possible: fragments, jargon, each line
+   citing its decision. The developer: "Make it lean as hell... Jargon, contextually deep wording
+   only!"
+3. A governing document points at another by a heading or a searchable phrase, never by a line
+   range. The developer: "It should be more like a header or something that makes it clear where
+   things are for RG grepping."
+
+Broken if: a governing document cites a line range as a pointer; the vision file states something
+a later decision overrode; an intent from the old vision file is dropped without a record.
