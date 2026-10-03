@@ -3977,7 +3977,7 @@ mod tests {
 
     /// A serve bound by an authority tuple and pinned to no card.
     async fn authority_bound(work: WorkGraph) -> HyllaServer {
-        let storage = hylla_storage_libsql::LibsqlStorage::open_in_memory()
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
             .await
             .expect("storage");
         let binding = crate::AuthorityBinding {
