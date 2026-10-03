@@ -271,6 +271,19 @@ impl DataDirs {
             provenance: PathProvenance::UnderRoot,
         }
     }
+
+    /// Where the desktop terminal keeps the init files it injects into every
+    /// shell it starts (`shell-integration/` beneath [`DataDirs::root`]).
+    ///
+    /// Under the root, never the home directory: two apps on two roots (an
+    /// installed one and a lane's test build) each run their own build's
+    /// files, and neither overwrites the other's.
+    pub fn shell_integration(&self) -> ResolvedPath {
+        ResolvedPath {
+            path: self.root.path.join("shell-integration"),
+            provenance: PathProvenance::UnderRoot,
+        }
+    }
 }
 
 /// Resolve all Hylla data paths from a config cascade plus an optional
@@ -829,6 +842,31 @@ mod tests {
                 PathProvenance::UnderRoot
             )
         );
+    }
+
+    /// A test app runs on a fixture root under a fixture or the real HOME; its
+    /// shells must run its own init files, never another app's, so the files
+    /// live under the root and never under the home directory.
+    #[test]
+    fn shell_integration_is_under_the_data_root_never_the_home_dir() {
+        let fixture = "/fixture/lane/data";
+        let cascade = cascade_from(&[
+            (DATA_DIR_VAR, fixture),
+            ("HYLLA_STORAGE__DB_PATH", "/elsewhere/corpus.sqlite3"),
+        ]);
+        let dir = resolve_data_dirs(&cascade, None)
+            .expect("ok")
+            .shell_integration();
+        assert_eq!(
+            (dir.path.as_str(), dir.provenance),
+            (
+                "/fixture/lane/data/shell-integration",
+                PathProvenance::UnderRoot
+            )
+        );
+        if let Some(home) = dirs::home_dir() {
+            assert!(!dir.path.as_std_path().starts_with(&home), "{}", dir.path);
+        }
     }
 
     /// The step-cache root lands under the resolved root and is NOT moved by a

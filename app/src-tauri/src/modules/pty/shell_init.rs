@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use portable_pty::CommandBuilder;
 
@@ -24,8 +25,43 @@ const FISH_REINSTALL_PROMPT: &str =
 const BLOCKS_ENV: &str = "HYLLA_BLOCKS";
 /// The user's own ZDOTDIR, kept while ours stands in for it.
 const USER_ZDOTDIR_ENV: &str = "HYLLA_USER_ZDOTDIR";
-/// Shell integration scripts live under `~/.cache/<this>/shell-integration`.
+/// Inside a WSL distro, whose home this app's data root cannot reach, the
+/// scripts live under `~/.cache/<this>/shell-integration`.
+#[cfg(any(windows, test))]
 const CACHE_DIR: &str = "hylla";
+/// The first line of the injected `.zshenv`. A ZDOTDIR whose `.zshenv` opens
+/// with it is some Hylla's integration dir, never the user's own.
+#[cfg(unix)]
+const ZSHENV_HEADER: &str = "# hylla-shell-integration (zshenv)\n";
+
+/// This app's integration dir, beneath the data root it holds.
+static INTEGRATION_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Called once at startup with `DataDirs::shell_integration`, so an app on a
+/// fixture or lane root never writes, or runs, another app's init files.
+pub(crate) fn install(dir: &Path) {
+    if INTEGRATION_DIR.set(dir.to_path_buf()).is_err() {
+        log::error!("shell integration: installed twice; the first is kept");
+    }
+}
+
+/// The installed dir, created. Never a home-dir fallback: that is the
+/// installed app's dir, and a test app would overwrite it.
+fn integration_root() -> Result<PathBuf, String> {
+    let dir = INTEGRATION_DIR
+        .get()
+        .ok_or("the data directory's shell-integration dir was never installed")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    Ok(dir.clone())
+}
+
+/// True when `dir` is a Hylla integration dir, this app's or any other's.
+/// Recorded as the user's ZDOTDIR, its `.zshenv` would source itself until
+/// the shell runs out of file descriptors.
+#[cfg(unix)]
+fn is_integration_dir(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join(".zshenv")).is_ok_and(|s| s.starts_with(ZSHENV_HEADER))
+}
 /// Written into fish's conf.d, which every fish session sources.
 const FISH_CONF_FILE: &str = "hylla.fish";
 /// Legacy: the conf.d file an older build installed, and the first line that
@@ -349,22 +385,27 @@ mod unix {
         let (shell, shell_path) = Shell::resolve(shell_override);
         let mut cmd = CommandBuilder::new(&shell_path);
         super::apply_common(&mut cmd, cwd, blocks);
-        apply_shell_init(&mut cmd, &shell, &shell_path);
+        let root = super::integration_root();
+        apply_shell_init(
+            &mut cmd,
+            &shell,
+            &shell_path,
+            root.as_deref().map_err(String::as_str),
+        );
         Ok(cmd)
     }
 
-    fn apply_shell_init(cmd: &mut CommandBuilder, shell: &Shell, shell_path: &str) {
+    fn apply_shell_init(
+        cmd: &mut CommandBuilder,
+        shell: &Shell,
+        shell_path: &str,
+        root: Result<&Path, &str>,
+    ) {
         match shell {
             Shell::Zsh => {
-                match prepare_zdotdir() {
+                match root.map_err(str::to_owned).and_then(prepare_zdotdir) {
                     Ok(zdotdir) => {
-                        // A shell nested inside one of ours already has our
-                        // ZDOTDIR; keeping it as the user's would loop.
-                        if let Ok(user_zd) = std::env::var("ZDOTDIR") {
-                            if Path::new(&user_zd) != zdotdir.as_path() {
-                                cmd.env(super::USER_ZDOTDIR_ENV, user_zd);
-                            }
-                        }
+                        keep_user_zdotdir(cmd, &zdotdir);
                         cmd.env("ZDOTDIR", &zdotdir);
                     }
                     Err(e) => {
@@ -376,7 +417,7 @@ mod unix {
                 cmd.arg("-l");
             }
             Shell::Bash => {
-                match prepare_bash_rcfile() {
+                match root.map_err(str::to_owned).and_then(prepare_bash_rcfile) {
                     Ok(rc) => {
                         cmd.arg("--rcfile");
                         cmd.arg(rc);
@@ -390,7 +431,9 @@ mod unix {
                 cmd.arg("-i");
             }
             Shell::Fish => {
-                if let Err(e) = prepare_fish_conf_d() {
+                // The shell's own HOME: the conf.d this fish will read.
+                let home = cmd.get_env("HOME").map(PathBuf::from);
+                if let Err(e) = prepare_fish_conf_d(home.or_else(dirs::home_dir)) {
                     log::warn!("fish shell integration disabled: {e}");
                 }
                 // fish 4.0+ writes its own OSC 133 A/B; ours would double it.
@@ -411,18 +454,27 @@ mod unix {
         }
     }
 
-    fn integration_root() -> Result<PathBuf, String> {
-        let home = dirs::home_dir().ok_or_else(|| "could not resolve home dir".to_string())?;
-        let root = home
-            .join(".cache")
-            .join(super::CACHE_DIR)
-            .join("shell-integration");
-        fs::create_dir_all(&root).map_err(|e| format!("create {}: {e}", root.display()))?;
-        Ok(root)
+    /// Records an inherited ZDOTDIR as the user's, for our scripts to source.
+    /// A shell started inside any Hylla terminal (this app's, or the installed
+    /// app's when this is a test build on its own root) inherits that Hylla's
+    /// integration dir, which is never the user's: the user's own, if any, is
+    /// the one that Hylla already recorded.
+    fn keep_user_zdotdir(cmd: &mut CommandBuilder, ours: &Path) {
+        if let Some(user_zd) = cmd.get_env("ZDOTDIR").map(PathBuf::from) {
+            if user_zd != ours && !super::is_integration_dir(&user_zd) {
+                cmd.env(super::USER_ZDOTDIR_ENV, user_zd);
+            }
+        }
+        if cmd
+            .get_env(super::USER_ZDOTDIR_ENV)
+            .is_some_and(|d| super::is_integration_dir(Path::new(d)))
+        {
+            cmd.env_remove(super::USER_ZDOTDIR_ENV);
+        }
     }
 
-    fn prepare_zdotdir() -> Result<PathBuf, String> {
-        let dir = integration_root()?.join("zsh");
+    fn prepare_zdotdir(root: &Path) -> Result<PathBuf, String> {
+        let dir = root.join("zsh");
         fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         write_if_changed(&dir.join(".zshenv"), ZSHENV)?;
         write_if_changed(&dir.join(".zprofile"), ZPROFILE)?;
@@ -431,16 +483,16 @@ mod unix {
         Ok(dir)
     }
 
-    fn prepare_bash_rcfile() -> Result<PathBuf, String> {
-        let dir = integration_root()?.join("bash");
+    fn prepare_bash_rcfile(root: &Path) -> Result<PathBuf, String> {
+        let dir = root.join("bash");
         fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         let rc = dir.join("bashrc");
         write_if_changed(&rc, BASHRC)?;
         Ok(rc)
     }
 
-    fn prepare_fish_conf_d() -> Result<(), String> {
-        let home = dirs::home_dir().ok_or_else(|| "could not resolve home dir".to_string())?;
+    fn prepare_fish_conf_d(home: Option<PathBuf>) -> Result<(), String> {
+        let home = home.ok_or_else(|| "could not resolve home dir".to_string())?;
         let dir = home.join(".config").join("fish").join("conf.d");
         fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         write_if_changed(&dir.join(super::FISH_CONF_FILE), FISH_INIT)?;
@@ -506,10 +558,178 @@ mod unix {
             assert_eq!(fallback, detected);
         }
 
+        /// A fixture data root and a fixture HOME: every injected file lands
+        /// under the root, and nothing names the home directory.
+        #[test]
+        fn integration_lives_under_the_installed_dir_never_home() {
+            let root = tempfile::tempdir().unwrap();
+            let home = tempfile::tempdir().unwrap();
+            let real_home = dirs::home_dir();
+
+            let mut zsh = CommandBuilder::new("/bin/zsh");
+            zsh.env("HOME", home.path());
+            zsh.env_remove("ZDOTDIR");
+            apply_shell_init(&mut zsh, &Shell::Zsh, "/bin/zsh", Ok(root.path()));
+            let zdotdir = PathBuf::from(zsh.get_env("ZDOTDIR").expect("a ZDOTDIR"));
+            assert_eq!(zdotdir, root.path().join("zsh"));
+            assert!(zdotdir.join(".zshenv").is_file());
+
+            let mut bash = CommandBuilder::new("/bin/bash");
+            apply_shell_init(&mut bash, &Shell::Bash, "/bin/bash", Ok(root.path()));
+            let argv: Vec<PathBuf> = bash.get_argv().iter().map(PathBuf::from).collect();
+            let rc = &argv[argv
+                .iter()
+                .position(|a| a == Path::new("--rcfile"))
+                .unwrap()
+                + 1];
+            assert_eq!(rc, &root.path().join("bash").join("bashrc"));
+
+            for path in [&zdotdir, rc] {
+                if let Some(real) = &real_home {
+                    assert!(!path.starts_with(real), "{}", path.display());
+                }
+            }
+        }
+
+        /// No installed dir: the shell starts bare, never on a home-dir guess.
+        #[test]
+        fn no_installed_dir_starts_zsh_bare() {
+            let mut zsh = CommandBuilder::new("/bin/zsh");
+            zsh.env("ZDOTDIR", "/the/users/own");
+            apply_shell_init(&mut zsh, &Shell::Zsh, "/bin/zsh", Err("not installed"));
+            assert_eq!(
+                zsh.get_env("ZDOTDIR").map(PathBuf::from),
+                Some(PathBuf::from("/the/users/own"))
+            );
+            assert_eq!(zsh.get_env(super::super::USER_ZDOTDIR_ENV), None);
+        }
+
+        /// A lane app started from a terminal of the installed app inherits
+        /// that app's ZDOTDIR. It is a Hylla integration dir, not the user's.
+        #[test]
+        fn another_hyllas_integration_dir_is_never_the_users() {
+            let ours = tempfile::tempdir().unwrap();
+            let theirs = tempfile::tempdir().unwrap();
+            let theirs = prepare_zdotdir(theirs.path()).unwrap();
+            let user = tempfile::tempdir().unwrap();
+            std::fs::write(user.path().join(".zshenv"), "export FROM_USER=1\n").unwrap();
+            let user_var = super::super::USER_ZDOTDIR_ENV;
+            let run = |zdotdir: &Path, user_zdotdir: Option<&Path>| {
+                let mut cmd = CommandBuilder::new("/bin/zsh");
+                cmd.env("ZDOTDIR", zdotdir);
+                match user_zdotdir {
+                    Some(dir) => cmd.env(user_var, dir),
+                    None => cmd.env_remove(user_var),
+                }
+                apply_shell_init(&mut cmd, &Shell::Zsh, "/bin/zsh", Ok(ours.path()));
+                cmd.get_env(user_var).map(PathBuf::from)
+            };
+
+            assert_eq!(run(&theirs, None), None);
+            assert_eq!(run(&theirs, Some(user.path())), Some(user.path().into()));
+            assert_eq!(run(&theirs, Some(&theirs)), None);
+            // Control: the user's own ZDOTDIR is still kept.
+            assert_eq!(run(user.path(), None), Some(user.path().into()));
+        }
+
+        /// A real login zsh, started as a lane app starts it from inside the
+        /// installed app's terminal: it sources the user's `.zshenv` once and
+        /// never recurses into another Hylla's init files.
+        #[test]
+        fn a_zsh_under_another_hyllas_terminal_sources_the_users_files_once() {
+            use portable_pty::{native_pty_system, PtySize};
+            use std::io::Read;
+            use std::time::{Duration, Instant};
+
+            let Some(zsh) = ["/bin/zsh", "/usr/bin/zsh"]
+                .into_iter()
+                .find(|p| Path::new(p).is_file())
+            else {
+                eprintln!(
+                    "SKIP a_zsh_under_another_hyllas_terminal_sources_the_users_files_once: no zsh"
+                );
+                return;
+            };
+            let root = tempfile::tempdir().unwrap();
+            let theirs = tempfile::tempdir().unwrap();
+            let theirs = prepare_zdotdir(theirs.path()).unwrap();
+            let home = tempfile::tempdir().unwrap();
+            let log = home.path().join("sourced");
+            std::fs::write(
+                home.path().join(".zshenv"),
+                format!("print -r -- zshenv >> '{}'\n", log.display()),
+            )
+            .unwrap();
+
+            let mut cmd = CommandBuilder::new(zsh);
+            cmd.env("HOME", home.path());
+            cmd.env("ZDOTDIR", &theirs);
+            cmd.env_remove(super::super::USER_ZDOTDIR_ENV);
+            cmd.cwd(home.path());
+            apply_shell_init(&mut cmd, &Shell::Zsh, zsh, Ok(root.path()));
+            cmd.arg("-c");
+            cmd.arg("exit 0");
+
+            let pair = native_pty_system()
+                .openpty(PtySize {
+                    rows: 24,
+                    cols: 200,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .unwrap();
+            let mut reader = pair.master.try_clone_reader().unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            // Drained while the shell runs, so a flood of errors cannot block it.
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = reader.read(&mut buf) {
+                    if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            });
+            let mut child = pair.slave.spawn_command(cmd).unwrap();
+            drop(pair.slave);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while child.try_wait().unwrap().is_none() {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    panic!("zsh never finished");
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let mut out = Vec::new();
+            while let Ok(chunk) = rx.recv_timeout(Duration::from_millis(500)) {
+                out.extend(chunk);
+            }
+            let out = String::from_utf8_lossy(&out);
+
+            assert!(!out.contains("too many open files"), "{out}");
+            assert!(!out.contains("recursion"), "{out}");
+            assert_eq!(
+                std::fs::read_to_string(&log).unwrap_or_default(),
+                "zshenv\n",
+                "{out}"
+            );
+        }
+
+        #[test]
+        fn the_injected_zshenv_carries_the_header_the_check_reads() {
+            assert!(ZSHENV.starts_with(super::super::ZSHENV_HEADER));
+        }
+
         #[test]
         fn builds_unix_fish_launch_with_post_config_rewrap() {
+            let home = tempfile::tempdir().unwrap();
             let mut cmd = CommandBuilder::new("/usr/bin/fish");
-            apply_shell_init(&mut cmd, &Shell::Fish, "/usr/bin/fish");
+            cmd.env("HOME", home.path());
+            apply_shell_init(&mut cmd, &Shell::Fish, "/usr/bin/fish", Err("unused"));
+            assert!(home
+                .path()
+                .join(".config/fish/conf.d")
+                .join(super::super::FISH_CONF_FILE)
+                .is_file());
             let argv: Vec<_> = cmd
                 .get_argv()
                 .iter()
@@ -838,18 +1058,8 @@ mod windows {
         Ok(())
     }
 
-    fn integration_root() -> Result<PathBuf, String> {
-        let home = dirs::home_dir().ok_or_else(|| "could not resolve home dir".to_string())?;
-        let root = home
-            .join(".cache")
-            .join(super::CACHE_DIR)
-            .join("shell-integration");
-        fs::create_dir_all(&root).map_err(|e| format!("create {}: {e}", root.display()))?;
-        Ok(root)
-    }
-
     fn prepare_ps_profile() -> Result<PathBuf, String> {
-        let dir = integration_root()?.join("powershell");
+        let dir = super::integration_root()?.join("powershell");
         fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         let file = dir.join("profile.ps1");
         write_if_changed(&file, PROFILE_PS1)?;
@@ -857,7 +1067,7 @@ mod windows {
     }
 
     fn prepare_bash_rcfile() -> Result<PathBuf, String> {
-        let dir = integration_root()?.join("bash");
+        let dir = super::integration_root()?.join("bash");
         fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         let rc = dir.join("bashrc");
         write_if_changed(&rc, &normalize_script(super::bashrc_script()))?;
