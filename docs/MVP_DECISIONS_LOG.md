@@ -16203,3 +16203,18 @@ Closes the naming point DL-430 left open (board Q18).
 Broken if: a terminal shows only a counter; two terminals with one folder and command look the same;
 a custom name is lost or not shown on the other device.
 
+## DL-463 · RUST ITSELF KEEPS THE 72-HOUR WAIT; A NIGHTLY CHECK KEEPS EVERYTHING CURRENT AND BUMPS WHAT IS DUE (dev-ruled 2026-10-02, board 86ba2e2e)
+
+The developer: "we want to make sure nothing is ever behind". Answer: "A", and "I have gh pro".
+
+1. The Rust toolchain follows the same rule as every dependency: the newest stable older than 72
+   hours. No exception for Rust.
+2. A check runs every night. It finds anything behind the newest allowed version: Rust, crates,
+   front-end packages, CI actions, Node and pnpm. Rust and anything else whose bump needs no ruling
+   is bumped the night it becomes due, as an ordinary commit the gate tests. Anything else is
+   reported on the board.
+3. The GitHub account is on GitHub Pro.
+
+Broken if: a stable Rust release older than 72 hours is not in the tree within a day; anything
+behind its newest allowed version goes unreported for a night.
+
