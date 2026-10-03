@@ -1138,6 +1138,7 @@ mod tests {
             // Enumerated in /etc/shells and integration-free, so the spawn
             // writes nothing under the home directory.
             "shell": "/bin/sh",
+            "replayRingBytes": 65_536,
             "onData": format!("__CHANNEL__:{ON_DATA}"),
             "onExit": format!("__CHANNEL__:{ON_EXIT}"),
         }) else {
@@ -1479,6 +1480,127 @@ mod tests {
             ),
             "write {write:?}\nresize {resize:?}\nclose {close:?}\nscreen {:?}",
             String::from_utf8_lossy(&screen),
+        );
+        crate::modules::pty::pty_close(tauri::Manager::state(&app), pty).expect("the owner closes");
+    }
+
+    /// `remote_pty_reattach` for `pty`, its output to `ON_DATA`.
+    fn reattach_call(id: u32, pty: u32) -> PhoneFrame {
+        with_args(
+            id,
+            "remote_pty_reattach",
+            serde_json::json!({
+                "id": pty,
+                "onData": format!("__CHANNEL__:{ON_DATA}"),
+                "onExit": format!("__CHANNEL__:{ON_EXIT}"),
+            }),
+        )
+    }
+
+    /// Whether `sub`'s viewer comes to show `needle` at least once.
+    async fn shown(
+        sub: &mut crate::modules::pty::fanout::Subscriber,
+        screen: &mut Vec<u8>,
+        needle: &[u8],
+    ) -> bool {
+        use crate::modules::pty::fanout::Delivery;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while occurrences(screen, needle) < 1 {
+            match tokio::time::timeout_at(deadline, sub.recv()).await {
+                Ok(Some(Delivery::Output(chunk))) => screen.extend_from_slice(&chunk),
+                Ok(Some(Delivery::Resync(replay))) => *screen = replay.bytes,
+                Ok(None) | Err(_) => return false,
+            }
+        }
+        true
+    }
+
+    /// A phone's own terminal outlives its link. The output channel dies with
+    /// the old socket, so the new link takes it back, with what the shell
+    /// printed while the link was away. Nobody else may take it: not another
+    /// phone, and no phone a desktop terminal, which it reaches only by
+    /// attaching.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_phone_takes_its_own_terminals_output_back_on_a_new_link_and_no_one_elses() {
+        const DESKTOP_PTY: u32 = 9102;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let desktop = crate::modules::pty::test_support::spawn(
+            DESKTOP_PTY,
+            portable_pty::CommandBuilder::new("/bin/cat"),
+            tauri::ipc::Channel::new(|_| Ok(())),
+        );
+        let server = testing::serve(
+            &declaration(Some(&format!("{PTY_COMMANDS},remote_pty_reattach"))),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut first = phone(&server).await;
+        let (key, pinned) = (first.key.clone(), first.desktop());
+        let pty = open_pty(&mut first, 1).await;
+        let attach = crate::modules::pty::remote_attach(pty).expect("the opened pty is shared");
+        let mut screen = attach.replay.bytes;
+        let mut sub = attach.subscriber;
+
+        drop(first);
+        // Long enough for the serve loop to see the close and drop its queue.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        // Printed while no link carries it; the arithmetic tells the output
+        // from the echo of the command.
+        crate::modules::pty::test_support::desktop_write(pty, b"echo away-$((6*7))\r")
+            .expect("the shell takes input");
+        let ran_away = shown(&mut sub, &mut screen, b"away-42").await;
+
+        let mut again = Phone::try_resume(server.addr(), &pinned, key, PATH)
+            .await
+            .expect("the same phone comes back");
+        let mut stranger = phone(&server).await;
+        send(&mut stranger, reattach_call(1, pty)).await;
+        let foreign = answer_to(&mut stranger, 1).await;
+        send(&mut again, reattach_call(1, DESKTOP_PTY)).await;
+        let desktop_pty = answer_to(&mut again, 1).await;
+
+        let mut got = Received::default();
+        send(&mut again, reattach_call(2, pty)).await;
+        receive_until(&mut again, &mut got, |g| g.answered(2).is_some()).await;
+        send(&mut again, write_to(3, pty, "echo back-$((6*7))\r")).await;
+        receive_until(&mut again, &mut got, |g| {
+            g.answered(3).is_some() && occurrences(&g.output, b"back-42") >= 1
+        })
+        .await;
+        let replayed = match got.answered(2) {
+            Some(DesktopFrame::OkJson { value, .. }) => value.get("replayed").cloned(),
+            _ => None,
+        };
+
+        assert_eq!(
+            (
+                ran_away,
+                refused_with(foreign.as_ref(), &["remote_pty_reattach", "another phone"]),
+                refused_with(
+                    desktop_pty.as_ref(),
+                    &["remote_pty_reattach", "belongs to the desktop"]
+                ),
+                replayed,
+                occurrences(&got.output, b"away-42") >= 1,
+                occurrences(&got.output, b"back-42") >= 1,
+                desktop.alive(),
+            ),
+            (
+                true,
+                true,
+                true,
+                Some(serde_json::json!("full")),
+                true,
+                true,
+                true,
+            ),
+            "reattach {:?}\nforeign {foreign:?}\ndesktop {desktop_pty:?}\nphone {:?}\nstray {:?}",
+            got.answered(2),
+            String::from_utf8_lossy(&got.output),
+            got.stray,
         );
         crate::modules::pty::pty_close(tauri::Manager::state(&app), pty).expect("the owner closes");
     }

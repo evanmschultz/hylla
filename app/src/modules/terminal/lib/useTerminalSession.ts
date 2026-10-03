@@ -1,6 +1,7 @@
 import { ensureMonoFontsLoaded } from "@/lib/fonts";
 import type { ConnectionError } from "@/lib/remote/connection";
 import type { CloseInfo } from "@/lib/remote/frames";
+import { onLinkStatus } from "@/lib/remote/linkStatus";
 import { isPtyGone } from "@/lib/remote/ptyGone";
 import { isLinkFailure } from "@/mobile/ipc/routes";
 import { usePreferencesStore } from "@/modules/settings/preferences";
@@ -39,6 +40,7 @@ import {
   type Reattached,
   type ReattachReply,
   type Replayed,
+  reattachOwnPty,
   reattachPty,
 } from "./pty-bridge";
 import { attachRemote, type RemoteTarget } from "./remote-bridge";
@@ -278,24 +280,69 @@ function terminalGone(leafId: number, s: Session): void {
 }
 
 /**
- * Asks the desktop whether it still has each terminal this window opened
- * itself, by an empty write that types nothing. A mirrored leaf is the
- * desktop's own and is checked against its listing instead.
+ * Takes every terminal this window opened itself back onto the link that is
+ * up now. The dropped link ended their output channels, so each shell kept
+ * taking typing while its output reached nobody. The replay redraws the
+ * screen with what the shell printed meanwhile; the desktop answers "gone"
+ * for a terminal it no longer has. A mirrored leaf is the desktop's own, and
+ * its connection attaches again by itself.
  */
-export function probeOwnTerminals(): void {
+function reattachOwnTerminals(): void {
   for (const [leafId, s] of sessions) {
     const pty = s.pty;
     if (!pty || s.remote || s.shellExited || s.disposed) continue;
-    pty.write("").catch((e: unknown) => {
-      if (s.disposed || s.pty !== pty) return;
-      if (isPtyGone(e)) terminalGone(leafId, s);
-      // Nothing was typed, so a failed ask has nothing to un-type: the link
-      // dot says a link failure, and anything else is for the log.
-      else if (!isLinkFailure(e))
-        console.error("[hylla] could not ask after terminal", pty.id, e);
-    });
+    const gate = replayGate(leafId, s);
+    reattachOwnPty(pty.id, {
+      ...ownHandlers(leafId, s),
+      onData: gate.onData,
+    }).then(
+      (got) => {
+        if (s.disposed || s.pty !== pty) return;
+        s.pty = got.session;
+        // The screen already holds what the replay redraws; drawn over it,
+        // every line would show twice.
+        if (got.replayBytes > 0) resetForReplay(leafId, s);
+        gate.open(got);
+        const why = goneWords(got);
+        if (why !== null)
+          gate.whenReplayed(() => {
+            if (!s.disposed) sayGone(leafId, s, why);
+          });
+      },
+      (e: unknown) => {
+        if (s.disposed || s.pty !== pty) return;
+        if (isPtyGone(e)) {
+          terminalGone(leafId, s);
+          return;
+        }
+        // The link went again; the next one takes the output back.
+        if (isLinkFailure(e)) return;
+        const why = String(e)
+          .replace(/[\x00-\x1f\x7f]/g, " ")
+          .slice(0, 300);
+        deliverPtyBytes(
+          leafId,
+          textEncoder.encode(
+            `\r\n\x1b[31m[hylla] This terminal's output did not come back after the link returned: ${why}\x1b[0m\r\n`,
+          ),
+        );
+      },
+    );
   }
 }
+
+// Only a link that dropped and came back owes the reattach: the first link is
+// the one every terminal was opened on.
+let linkWasLost = false;
+onLinkStatus((status) => {
+  if (status === "lost") {
+    linkWasLost = true;
+    return;
+  }
+  if (status !== "live" || !linkWasLost) return;
+  linkWasLost = false;
+  reattachOwnTerminals();
+});
 
 export function writeToSession(leafId: number, data: string): boolean {
   const s = sessions.get(leafId);
@@ -1074,23 +1121,9 @@ function runRestoreLaunch(leafId: number, s: Session, pty: PtySession): void {
   writePty(leafId, s, pty, `${cmd}\r`);
 }
 
-async function openPtyForSession(
-  leafId: number,
-  s: Session,
-  cwd: string | undefined,
-): Promise<PtySession> {
-  if (s.remote) {
-    return attachRemote(s.remote, {
-      onData: (bytes) => deliverPtyBytes(leafId, bytes),
-      onSize: (cols, rows) => applyRemoteSize(leafId, s, cols, rows),
-      onReplayBegin: () => {
-        resetForReplay(leafId, s);
-        sayScreen(leafId, s);
-      },
-      onClose: (info, error) => endRemoteSession(leafId, s, info, error),
-    });
-  }
-  const handlers: PtyHandlers = {
+/** Where a shell this window opened itself delivers its output and its exit. */
+function ownHandlers(leafId: number, s: Session): PtyHandlers {
+  return {
     onData: (bytes) => deliverPtyBytes(leafId, bytes),
     onExit: (code) => {
       releaseOwnerWatch(s);
@@ -1117,6 +1150,25 @@ async function openPtyForSession(
       else s.pendingExit = code;
     },
   };
+}
+
+async function openPtyForSession(
+  leafId: number,
+  s: Session,
+  cwd: string | undefined,
+): Promise<PtySession> {
+  if (s.remote) {
+    return attachRemote(s.remote, {
+      onData: (bytes) => deliverPtyBytes(leafId, bytes),
+      onSize: (cols, rows) => applyRemoteSize(leafId, s, cols, rows),
+      onReplayBegin: () => {
+        resetForReplay(leafId, s);
+        sayScreen(leafId, s);
+      },
+      onClose: (info, error) => endRemoteSession(leafId, s, info, error),
+    });
+  }
+  const handlers = ownHandlers(leafId, s);
   const live = restoredPty.get(leafId);
   if (live !== undefined) {
     // Once: a respawn after this shell exits must start a new one.

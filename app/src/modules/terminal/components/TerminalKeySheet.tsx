@@ -31,62 +31,108 @@ type KeyDef = {
   repeats?: boolean;
 };
 
+type ModDef = { mod: keyof ChordMods; label: string; name: string };
+
 /**
- * The delete key as the phone's own keyboard draws it. The code font's ⌫ is
- * a third the size of the letters beside it, too small to find at a glance.
+ * The modifiers by the names printed on the desktop's own keys, in the order
+ * a Mac's menus list them. A Mac has no Alt key, and only a Mac has Command.
  */
-function BackspaceGlyph() {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 24 24"
-      width={22}
-      height={22}
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.6}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M8.5 5h10a2.5 2.5 0 0 1 2.5 2.5v9a2.5 2.5 0 0 1-2.5 2.5h-10L2.5 12z" />
-      <path d="M11.5 9.5l5 5M16.5 9.5l-5 5" />
-    </svg>
-  );
+export function modifierNames(desktopIsMac: boolean): ModDef[] {
+  return desktopIsMac
+    ? [
+        { mod: "ctrl", label: "Control", name: "Control" },
+        { mod: "alt", label: "Option", name: "Option" },
+        { mod: "shift", label: "Shift", name: "Shift" },
+        { mod: "cmd", label: "Command", name: "Command" },
+      ]
+    : [
+        { mod: "ctrl", label: "Ctrl", name: "Control" },
+        { mod: "alt", label: "Alt", name: "Alt" },
+        { mod: "shift", label: "Shift", name: "Shift" },
+      ];
 }
 
-const MODS: { mod: keyof ChordMods; label: string; name: string }[] = [
-  { mod: "ctrl", label: "Ctrl", name: "Control" },
-  { mod: "alt", label: "Alt", name: "Alt" },
-  { mod: "shift", label: "Shift", name: "Shift" },
-  { mod: "cmd", label: "Cmd", name: "Command" },
-];
-
 /**
- * The keys a phone keyboard lacks first, then the letters shells and agents
- * take a modifier with. Any other letter goes through "Use with next typed
- * key" and the phone's own keyboard.
+ * The keys a phone keyboard lacks, by what they are for. Return, Delete and
+ * the space bar are on the phone's own keyboard; a chord with one is the
+ * modifier held here and the key typed there.
  */
-const KEYS: KeyDef[] = [
-  { name: "Escape", label: "Esc", key: "esc" },
-  { name: "Tab", label: "Tab", key: "tab" },
-  { name: "Shift Tab", label: "⇧Tab", key: "tab", mods: { shift: true } },
-  { name: "Left", label: "←", key: "left", repeats: true },
-  { name: "Down", label: "↓", key: "down", repeats: true },
-  { name: "Up", label: "↑", key: "up", repeats: true },
-  { name: "Right", label: "→", key: "right", repeats: true },
-  { name: "Enter", label: "Enter", key: "enter" },
-  { name: "Backspace", label: "⌫", key: "backspace", repeats: true },
-  { name: "Space", label: "Space", key: "space" },
-  ...["c", "d", "z", "l", "r", "a", "e", "u", "w", "k"].map((c) => ({
-    name: c.toUpperCase(),
-    label: c.toUpperCase(),
-    key: c,
-  })),
-];
+function keyGroups(desktopIsMac: boolean): { title: string; keys: KeyDef[] }[] {
+  const control = desktopIsMac ? "⌃" : "Ctrl ";
+  return [
+    {
+      title: "Key",
+      keys: [
+        { name: "Escape", label: "Esc", key: "esc" },
+        { name: "Tab", label: "Tab", key: "tab" },
+        { name: "Shift Tab", label: "⇧Tab", key: "tab", mods: { shift: true } },
+        { name: "Left", label: "←", key: "left", repeats: true },
+        { name: "Down", label: "↓", key: "down", repeats: true },
+        { name: "Up", label: "↑", key: "up", repeats: true },
+        { name: "Right", label: "→", key: "right", repeats: true },
+        {
+          name: "Forward Delete",
+          label: "Del ⌦",
+          key: "delete",
+          repeats: true,
+        },
+        // The letters shells and agents take a modifier with. Any other goes
+        // through "Type the key" and the phone's own keyboard. No heading of
+        // their own, which would cost the row that keeps Control+C on screen
+        // at the largest text.
+        ...["c", "d", "z", "l", "r", "a", "e", "u", "w", "k"].map((c) => ({
+          name: c.toUpperCase(),
+          label: c.toUpperCase(),
+          key: c,
+        })),
+      ],
+    },
+    {
+      title: "Move",
+      keys: [
+        { name: "Home", label: "Home", key: "home" },
+        { name: "End", label: "End", key: "end" },
+        { name: "Page Up", label: "Page Up", key: "pageup", repeats: true },
+        {
+          name: "Page Down",
+          label: "Page Down",
+          key: "pagedown",
+          repeats: true,
+        },
+        {
+          name: "Control Home",
+          label: `${control}Home`,
+          key: "home",
+          mods: { ctrl: true },
+        },
+        {
+          name: "Control End",
+          label: `${control}End`,
+          key: "end",
+          mods: { ctrl: true },
+        },
+      ],
+    },
+    {
+      title: "Function",
+      keys: Array.from({ length: 12 }, (_, i) => ({
+        name: `F${i + 1}`,
+        label: `F${i + 1}`,
+        key: `f${i + 1}`,
+      })),
+    },
+  ];
+}
 
-/** "Ctrl + C", in the order a keyboard is read. */
-export function chordLabel(mods: ChordMods, key: string | null): string {
-  const parts = MODS.filter((m) => mods[m.mod]).map((m) => m.label);
+/** "Control + C", in the order a keyboard is read. */
+export function chordLabel(
+  mods: ChordMods,
+  key: string | null,
+  desktopIsMac: boolean,
+): string {
+  const parts = modifierNames(desktopIsMac)
+    .filter((m) => mods[m.mod])
+    .map((m) => m.label);
   if (key !== null) parts.push(key);
   return parts.join(" + ");
 }
@@ -180,7 +226,7 @@ function KeyButton({
         send.current();
       }}
     >
-      {def.key === "backspace" ? <BackspaceGlyph /> : def.label}
+      {def.label}
     </Button>
   );
 }
@@ -190,11 +236,16 @@ type Props = {
   onOpenChange: (open: boolean) => void;
   /** Read at each send: the program on screen decides how a key is encoded. */
   context: () => ChordContext;
-  /** Cmd exists only on a Mac's keyboard. */
+  /** Command is offered only when the desktop says it is a Mac. */
   desktopIsMac: boolean;
+  /**
+   * Keys named as a Mac names them. True unless the desktop says it is not a
+   * Mac: an older desktop cannot answer, and Hylla's desktop is a Mac first.
+   */
+  macKeyNames: boolean;
   onAction: (action: Exclude<ChordAction, { kind: "none" }>) => void;
-  /** Ctrl or Alt held for the next key typed on the soft keyboard. */
-  onArm: (mods: { ctrl: boolean; alt: boolean }) => void;
+  /** Modifiers held for the next key typed on the soft keyboard. */
+  onArm: (mods: { ctrl: boolean; alt: boolean; shift: boolean }) => void;
   onPaste: () => void;
   onCompose: () => void;
   onRedraw: () => void;
@@ -207,14 +258,15 @@ type Props = {
  * the row took two rows of every terminal for keys used now and then.
  *
  * One set of keys serves both uses. With nothing held, a key is sent the
- * moment it is tapped. With Ctrl, Alt, Shift or Cmd held, a key is picked and
- * the combination goes on Send, so it can be read before it is sent.
+ * moment it is tapped. With a modifier held, a key is picked and the
+ * combination goes on Send, so it can be read before it is sent.
  */
 export function TerminalKeySheet({
   open,
   onOpenChange,
   context,
   desktopIsMac,
+  macKeyNames,
   onAction,
   onArm,
   onPaste,
@@ -242,15 +294,20 @@ export function TerminalKeySheet({
     return () => ro.disconnect();
   }, [open, content]);
 
-  const holding = MODS.some((m) => mods[m.mod]);
-  const def = KEYS.find((k) => k.name === picked) ?? null;
+  const modDefs = modifierNames(macKeyNames).filter(
+    (m) => m.mod !== "cmd" || desktopIsMac,
+  );
+  const groups = keyGroups(macKeyNames);
+  const keys = groups.flatMap((g) => g.keys);
+  const holding = modDefs.some((m) => mods[m.mod]);
+  const def = keys.find((k) => k.name === picked) ?? null;
   const chordMods = def ? { ...mods, ...def.mods } : mods;
   const action = def ? chordAction(chordMods, def.key, context()) : null;
   const blocked = action?.kind === "none" ? action.why : null;
   const canSend = holding && action !== null && action.kind !== "none";
-  // The soft keyboard types through xterm, which knows Ctrl and Alt only.
-  const canArm = holding && def === null && !mods.shift && !mods.cmd;
-  const chord = chordLabel(mods, def?.label ?? null);
+  // A Command chord is the Mac's own, never a typed key's.
+  const canArm = holding && def === null && !mods.cmd;
+  const chord = chordLabel(mods, def?.label ?? null, macKeyNames);
 
   const close = () => onOpenChange(false);
   const reset = () => {
@@ -297,24 +354,22 @@ export function TerminalKeySheet({
             </SheetClose>
             <div data-keys-hold className="basis-full">
               <Group title="Hold">
-                {MODS.filter((m) => m.mod !== "cmd" || desktopIsMac).map(
-                  (m) => (
-                    <Button
-                      key={m.mod}
-                      variant={mods[m.mod] ? "default" : "outline"}
-                      size="touch"
-                      className="font-mono"
-                      data-testid={`terminal-key-${m.name}`}
-                      aria-label={m.name}
-                      aria-pressed={mods[m.mod]}
-                      onClick={() =>
-                        setMods((now) => ({ ...now, [m.mod]: !now[m.mod] }))
-                      }
-                    >
-                      {m.label}
-                    </Button>
-                  ),
-                )}
+                {modDefs.map((m) => (
+                  <Button
+                    key={m.mod}
+                    variant={mods[m.mod] ? "default" : "outline"}
+                    size="touch"
+                    className="font-mono"
+                    data-testid={`terminal-key-${m.name}`}
+                    aria-label={m.name}
+                    aria-pressed={mods[m.mod]}
+                    onClick={() =>
+                      setMods((now) => ({ ...now, [m.mod]: !now[m.mod] }))
+                    }
+                  >
+                    {m.label}
+                  </Button>
+                ))}
               </Group>
             </div>
           </div>
@@ -328,20 +383,22 @@ export function TerminalKeySheet({
             data-testid="terminal-keys-scroller"
             className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain"
           >
-            <Group title="Key">
-              {KEYS.map((k) => (
-                <KeyButton
-                  key={k.name}
-                  def={k}
-                  picking={holding}
-                  picked={holding && picked === k.name}
-                  onSend={() => sendNow(k)}
-                  onPick={() =>
-                    setPicked((now) => (now === k.name ? null : k.name))
-                  }
-                />
-              ))}
-            </Group>
+            {groups.map((g) => (
+              <Group key={g.title} title={g.title}>
+                {g.keys.map((k) => (
+                  <KeyButton
+                    key={k.name}
+                    def={k}
+                    picking={holding}
+                    picked={holding && picked === k.name}
+                    onSend={() => sendNow(k)}
+                    onPick={() =>
+                      setPicked((now) => (now === k.name ? null : k.name))
+                    }
+                  />
+                ))}
+              </Group>
+            ))}
 
             <Group title="More">
               <Button
@@ -424,7 +481,7 @@ export function TerminalKeySheet({
                 disabled={!canArm}
                 title="Hold these for the next key typed on the keyboard"
                 onClick={() => {
-                  onArm({ ctrl: mods.ctrl, alt: mods.alt });
+                  onArm({ ctrl: mods.ctrl, alt: mods.alt, shift: mods.shift });
                   reset();
                   close();
                 }}

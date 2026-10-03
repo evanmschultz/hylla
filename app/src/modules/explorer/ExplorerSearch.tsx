@@ -25,7 +25,7 @@ import {
   useState,
 } from "react";
 import { copyToClipboard, revealInFinder } from "./lib/contextActions";
-import { fileIconUrl } from "./lib/iconResolver";
+import { fileIconUrl, useIconMode } from "./lib/iconResolver";
 import { COMPACT_CONTENT, COMPACT_ITEM } from "./lib/menuItemClass";
 
 type SearchHit = {
@@ -43,6 +43,12 @@ type SearchResult = {
 };
 
 const MIN_QUERY_LEN = 2;
+
+/**
+ * A line the search says to the reader. It is read, not glanced at, so it is
+ * the explorer's body size, a tree row's, never a caption's.
+ */
+const SAYS = "px-3 py-2 text-[0.8125rem] text-muted-foreground";
 const DEBOUNCE_MS = 300;
 
 type Props = {
@@ -53,6 +59,8 @@ type Props = {
   onActiveChange?: (active: boolean) => void;
   onRevealInTerminal?: (path: string) => void;
   onAttachToAgent?: (path: string) => void;
+  /** A finger uses it: the box, its clear control and each hit are touch size. */
+  touch?: boolean;
 };
 
 export type ExplorerSearchHandle = {
@@ -70,10 +78,12 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
       onActiveChange,
       onRevealInTerminal,
       onAttachToAgent,
+      touch = false,
     }: Props,
     ref,
   ) {
     const showHidden = usePreferencesStore((s) => s.showHidden);
+    const iconMode = useIconMode();
     const [query, setQuery] = useState("");
     const [results, setResults] = useState<SearchHit[]>([]);
     const [selectedIndex, setSelectedIndex] = useState(0);
@@ -215,14 +225,31 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                   }
                 }
               }}
+              // A placeholder is a hint that goes once typing starts, not a
+              // name a screen reader can rely on.
+              aria-label="Search files"
               placeholder="Search files…"
-              className="h-7 pr-7 pl-6.5 text-xs"
+              // The search matches case; a phone keyboard would capitalise or
+              // correct a file name typed here and then find nothing.
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              className={cn(
+                "pl-6.5 text-xs",
+                // The clear control sits inside the box's right end.
+                touch ? "h-(--touch-target) pr-(--touch-target)" : "h-7 pr-7",
+              )}
             />
             {query ? (
               <button
                 type="button"
                 onClick={() => setQuery("")}
-                className="absolute top-1/2 right-3.5 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+                className={cn(
+                  "absolute top-1/2 -translate-y-1/2 rounded text-muted-foreground hover:bg-accent hover:text-foreground",
+                  touch
+                    ? "right-2 flex size-(--touch-target) items-center justify-center"
+                    : "right-3.5 p-0.5",
+                )}
                 aria-label="Clear search"
               >
                 <HugeiconsIcon icon={Cancel01Icon} size={11} strokeWidth={2} />
@@ -232,19 +259,25 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
         ) : null}
 
         {active ? (
-          <ScrollArea className="min-h-0 flex-1">
+          // Radix wraps the hits in a `display: table` box that grows to the
+          // widest hit; a block box holds them to the panel, so a long path
+          // ends in an ellipsis instead of running off the edge.
+          <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!">
             <div className="py-1" ref={scrollRef}>
-              {searching && results.length === 0 ? (
-                <div className="px-3 py-2 text-[0.6875rem] text-muted-foreground">
-                  Searching…
+              {query.trim().length < MIN_QUERY_LEN ? (
+                // Too short to search; "No matches" would claim a search ran.
+                <div className={SAYS}>
+                  Type {MIN_QUERY_LEN} or more letters to search.
                 </div>
+              ) : searching && results.length === 0 ? (
+                <div className={SAYS}>Searching…</div>
               ) : results.length === 0 ? (
-                <div className="px-3 py-2 text-[0.6875rem] text-muted-foreground">
-                  No matches
-                </div>
+                <div className={SAYS}>No matches</div>
               ) : (
                 results.map((hit, index) => {
-                  const url = hit.is_dir ? null : fileIconUrl(hit.name);
+                  const url = hit.is_dir
+                    ? null
+                    : fileIconUrl(hit.name, iconMode);
                   const isSelected = index === selectedIndex;
                   return (
                     <ContextMenu key={hit.path}>
@@ -259,7 +292,10 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                             }
                           }}
                           className={cn(
-                            "flex w-full items-center gap-1.5 px-2 py-1 text-left text-xs transition-colors",
+                            // Body size, as a tree row's name: the name searched
+                            // for is never smaller than the path beside it.
+                            "flex w-full items-center gap-1.5 px-2 py-1 text-left text-[0.8125rem] transition-colors",
+                            touch && "min-h-(--touch-target)",
                             isSelected
                               ? "bg-accent text-foreground"
                               : "hover:bg-accent/50 text-foreground/80",
@@ -280,8 +316,12 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                               className="shrink-0 text-muted-foreground"
                             />
                           )}
-                          <span className="truncate">{hit.name}</span>
-                          <span className="ml-auto truncate text-[0.625rem] text-muted-foreground">
+                          {/* The name is what was searched for: the path
+                              gives way first. */}
+                          <span className="max-w-[75%] shrink-0 truncate">
+                            {hit.name}
+                          </span>
+                          <span className="ml-auto min-w-0 truncate text-[0.8125rem] text-muted-foreground">
                             {hit.rel}
                           </span>
                         </button>
@@ -333,13 +373,13 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                 })
               )}
               {truncated && results.length > 0 ? (
-                <div className="px-3 py-1.5 text-[0.625rem] text-muted-foreground">
+                <div className={SAYS}>
                   Showing partial results — refine your query.
                 </div>
               ) : null}
               {skippedProtected.length > 0 ? (
                 <div
-                  className="px-3 py-1.5 text-[0.625rem] text-muted-foreground"
+                  className={SAYS}
                   title={skippedProtected.join("\n")}
                   data-testid="explorer-search-skipped-protected"
                 >

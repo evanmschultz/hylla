@@ -86,8 +86,8 @@ pub(crate) struct OpenRequest {
     pub workspace: Option<WorkspaceEnv>,
     pub blocks: Option<bool>,
     pub shell: Option<String>,
-    /// Bytes kept for a reloaded page. `None` for a phone's own terminal,
-    /// which no desktop page ever reattaches.
+    /// Bytes kept for whoever binds the terminal next: a reloaded desktop
+    /// page, or the phone that opened it, back on a new link.
     pub replay_ring_bytes: Option<usize>,
     pub on_data: Channel<Response>,
     pub on_exit: Channel<i32>,
@@ -869,8 +869,37 @@ fn reattach(
             "pty_reattach: pty {id} belongs to a phone; the desktop reaches it only by attaching"
         ));
     }
+    bind("pty_reattach", &session, id, on_data, on_exit)
+}
+
+/// `phone`'s own session `id`, bound to channels on the phone's current link.
+/// The old link's channels died with its socket, so the shell's output went
+/// nowhere until now; the replay carries what it printed meanwhile. Refused
+/// for a desktop session and for another phone's, as every other phone
+/// command on a terminal is.
+pub(crate) fn remote_reattach(
+    state: &PtyState,
+    id: u32,
+    phone: PhoneKey,
+    on_data: Channel<Response>,
+    on_exit: Channel<i32>,
+) -> Result<Reattached, String> {
+    const CMD: &str = "remote_pty_reattach";
+    let session = remote_owned(&state.sessions, CMD, id, phone)?;
+    bind(CMD, &session, id, on_data, on_exit)
+}
+
+/// Sends the replay down `on_data` as one message, then binds both channels,
+/// all under the sink's lock, so nothing is lost or repeated between.
+fn bind(
+    cmd: &str,
+    session: &Session,
+    id: u32,
+    on_data: Channel<Response>,
+    on_exit: Channel<i32>,
+) -> Result<Reattached, String> {
     let (cols, rows) =
-        size_of(&session).ok_or_else(|| format!("pty_reattach: pty {id} size unreadable"))?;
+        size_of(session).ok_or_else(|| format!("{cmd}: pty {id} size unreadable"))?;
     let mut sink = session::lock_sink(&session.sink);
     let (replayed, replay_bytes) = match sink.reload.as_ref().map(|r| r.snapshot()) {
         None => (Replayed::None, 0),
@@ -884,7 +913,7 @@ fn reattach(
             if len > 0 {
                 on_data
                     .send(Response::new(replay.bytes))
-                    .map_err(|e| format!("pty_reattach: replay to pty {id} failed: {e}"))?;
+                    .map_err(|e| format!("{cmd}: replay to pty {id} failed: {e}"))?;
             }
             (replayed, len)
         }
@@ -899,7 +928,7 @@ fn reattach(
             session::Gone::Exit(code) => (Some(code), None),
             session::Gone::Lost(words) => (None, Some(words)),
         };
-        log::info!("pty reattached id={id} as ended: exit {exited:?}, lost {lost:?}");
+        log::info!("{cmd}: pty {id} reattached as ended: exit {exited:?}, lost {lost:?}");
         return Ok(Reattached {
             cols,
             rows,
@@ -910,7 +939,7 @@ fn reattach(
         });
     }
     sink.bind(on_data, on_exit);
-    log::info!("pty reattached id={id} replayed={replayed:?} bytes={replay_bytes}");
+    log::info!("{cmd}: pty {id} reattached, replayed={replayed:?} bytes={replay_bytes}");
     Ok(Reattached {
         cols,
         rows,
@@ -922,8 +951,9 @@ fn reattach(
 }
 
 /// Quitting keeps every desktop terminal the daemon holds running for the
-/// next launch, and ends the rest: a phone's own terminal, which nothing can
-/// reattach, and any shell this process holds itself. Returns how many ended.
+/// next launch, and ends the rest: a phone's own terminal, which no phone can
+/// reattach after a restart, and any shell this process holds itself. Returns
+/// how many ended.
 pub fn quit_sessions() -> usize {
     quit(&LIVE)
 }

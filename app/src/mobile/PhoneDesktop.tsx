@@ -376,11 +376,19 @@ export function PhoneDesktop({
   // A terminal that says it is not live offers Reconnect: a person's word, as
   // the band's own button is. Never while locked: a dial does not get a phone
   // out of its lock, and asking would put "Locked" over what the screen says.
-  // A link the user holds needs no check here: the dial above holds it.
+  // On a link the user holds it lifts the hold, as Resume does: the person
+  // asking to reconnect is the one who held it.
+  const pausedRef = React.useRef(paused);
+  pausedRef.current = paused;
   React.useEffect(
     () =>
       onRedialRequest(() => {
         if (lockedRef.current) return;
+        if (pausedRef.current) {
+          failures.current = 0;
+          setPaused(false);
+          return;
+        }
         dialNow();
       }),
     [dialNow],
@@ -556,6 +564,7 @@ export function PhoneDesktop({
             ...(reason ? [`The link said: ${reason}`] : []),
           ]}
           actions={actions}
+          touch
         />
       </div>
       {state.kind === "lost" ? (
@@ -570,11 +579,11 @@ export function PhoneDesktop({
             <span>{faultTitle(fault) ?? STOPPED_TITLE[state.stopped]}</span>
             {blockedLine ? <span>{blockedLine}</span> : null}
           </span>
-          <Button size="xs" onClick={dialNow}>
+          <Button size="touch" onClick={dialNow}>
             Try again
           </Button>
           {!mounted && onForget ? (
-            <Button size="xs" variant="outline" onClick={onForget}>
+            <Button size="touch" variant="outline" onClick={onForget}>
               Pair with a different desktop
             </Button>
           ) : null}
@@ -594,7 +603,7 @@ export function PhoneDesktop({
             ))}
           </div>
           {offerReconnect ? (
-            <Button size="xs" onClick={dialNow}>
+            <Button size="touch" onClick={dialNow}>
               Reconnect
             </Button>
           ) : null}

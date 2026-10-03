@@ -47,6 +47,15 @@ html {
 }
 
 /*
+ * A switch is drawn smaller than a finger, so the part a finger presses is
+ * grown to the touch size around it, the drawing unchanged. Measured from the
+ * switch's own inner box, so it is the touch size whatever the switch's size.
+ */
+[data-slot="switch"]::after {
+  inset-block: calc((100% - var(--touch-target)) / 2);
+}
+
+/*
  * A drag that reaches the end of a pane keeps going into the page behind it,
  * and the rubber-band drags the fixed shell with it. Chaining off keeps a
  * gesture inside whatever it started in.

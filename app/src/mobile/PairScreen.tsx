@@ -2,6 +2,8 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { thisDevice } from "@/modules/sidebar/lib/desktopSession";
+import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
   checkPermissions,
   Format,
@@ -57,6 +59,7 @@ export function PairScreen({
   const [label, setLabel] = React.useState(thisDevice);
   const [waiting, setWaiting] = React.useState(false);
   const [scanProblem, setScanProblem] = React.useState<ScanProblem>(null);
+  const [moreOpen, setMoreOpen] = React.useState(false);
   const trimmed = code.trim();
   const name = label.trim() || thisDevice();
 
@@ -126,7 +129,7 @@ export function PairScreen({
             </p>
           </>
         )}
-        <Button size="lg" variant="outline" onClick={onCancel}>
+        <Button size="touch" variant="outline" onClick={onCancel}>
           Cancel
         </Button>
       </main>
@@ -138,7 +141,7 @@ export function PairScreen({
       <h1 className="text-2xl font-semibold">Pair with your computer</h1>
       <p className="text-base">On the computer: Settings, then Pairing.</p>
 
-      <Button type="button" size="lg" onClick={() => void scanAndPair()}>
+      <Button type="button" size="touch" onClick={() => void scanAndPair()}>
         Scan QR code
       </Button>
 
@@ -148,6 +151,7 @@ export function PairScreen({
             <span>Camera blocked. Allow it in Settings.</span>
             <Button
               variant="outline"
+              size="touch"
               onClick={() => void scanner.openSettings()}
             >
               Open Settings
@@ -168,8 +172,26 @@ export function PairScreen({
         </Alert>
       ) : null}
 
-      <details className="text-base">
-        <summary className="cursor-pointer py-2">More</summary>
+      <details
+        className="text-base"
+        onToggle={(e) => setMoreOpen(e.currentTarget.open)}
+      >
+        {/* A flex summary drops the browser's own marker, so it draws one:
+            without it More reads as a label, not something that opens. */}
+        <summary className="flex min-h-(--touch-target) cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
+          <span
+            data-disclosure-marker
+            aria-hidden="true"
+            className={`flex transition-transform motion-reduce:transition-none${
+              moreOpen ? " rotate-90" : ""
+            }`}
+          >
+            {/* Drawn in the text colour: iOS shows a ▶ character as a colour
+                emoji tile. */}
+            <HugeiconsIcon icon={ArrowRight01Icon} size={16} strokeWidth={2} />
+          </span>
+          More
+        </summary>
         <div className="flex flex-col gap-5 pt-2">
           {/* Prefilled, so it is a thing to change rather than a thing to do. */}
           <div className="flex flex-col gap-2">
@@ -180,6 +202,7 @@ export function PairScreen({
               id="device-name"
               value={label}
               onChange={(e) => setLabel(e.target.value)}
+              className="h-(--touch-target)"
               autoComplete="off"
               enterKeyHint="done"
             />
@@ -212,6 +235,7 @@ export function PairScreen({
               spellCheck={false}
               enterKeyHint="go"
               placeholder="From Copy link on the computer"
+              className="h-(--touch-target)"
               // The link carries a one-time secret. The platform's secure
               // field hides it from a shoulder, a screenshot AND accessibility
               // tools; dots drawn over a plain field still read it out whole.
@@ -219,7 +243,7 @@ export function PairScreen({
             />
             <Button
               type="submit"
-              size="lg"
+              size="touch"
               variant="outline"
               disabled={!trimmed}
               aria-describedby={trimmed ? undefined : "pair-wait"}

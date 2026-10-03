@@ -28,6 +28,7 @@ import {
   setPhoneTerminalFontSize,
   setRestoreWindowState,
   setShowHidden,
+  setTerminalComposeAutocorrect,
   setTerminalCursorBlink,
   setTerminalFontFamily,
   setTerminalFontOverride,
@@ -106,6 +107,9 @@ export function GeneralSection() {
   );
   const terminalScrollback = usePreferencesStore((s) => s.terminalScrollback);
   const agentNotifications = usePreferencesStore((s) => s.agentNotifications);
+  const terminalComposeAutocorrect = usePreferencesStore(
+    (s) => s.terminalComposeAutocorrect,
+  );
 
   useEffect(() => {
     if (phone) return;
@@ -473,6 +477,20 @@ export function GeneralSection() {
             </SelectContent>
           </Select>
         </SettingRow>
+        {/* Compose lives on the phone's terminal bar only. */}
+        {phone && (
+          <SettingRow
+            title="Autocorrect in Compose"
+            description="Fixes spelling and capitals as you write. Turn off to write commands exactly as typed."
+          >
+            <Switch
+              aria-label="Autocorrect in Compose"
+              data-testid="terminal-compose-autocorrect"
+              checked={terminalComposeAutocorrect}
+              onCheckedChange={(v) => void setTerminalComposeAutocorrect(v)}
+            />
+          </SettingRow>
+        )}
         {/* Only the desktop reloads a page over running shells. */}
         {!phone && <ReplayRingSetting />}
       </div>

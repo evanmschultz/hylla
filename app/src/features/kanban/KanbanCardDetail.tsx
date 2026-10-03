@@ -61,6 +61,7 @@ import {
   useFieldDraft,
 } from "@/lib/fieldDraft";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
+import { useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { usePreferredSize } from "@/modules/workbench/usePreferredSize";
 import {
@@ -510,6 +511,29 @@ function AnswerForm({
     void submit();
   };
 
+  // The phone's keyboard has no chord to send with, so Send rides on the bar
+  // above it, where it stays in reach however the box grows.
+  const declareKeys = useKeyboardKeys(
+    closed
+      ? []
+      : [
+          {
+            id: "send",
+            label: "Send",
+            title: "Send your answer",
+            disabled: !sendable,
+            run: () => void submit(),
+          },
+        ],
+  );
+  const attachForm = useCallback(
+    (el: HTMLFormElement | null) => {
+      form.current = el;
+      declareKeys(el);
+    },
+    [declareKeys],
+  );
+
   // Plain Enter keeps its newline; the modifier chord is the keyboard submit.
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
@@ -525,7 +549,7 @@ function AnswerForm({
   // covers the very lines being read.
   return (
     <form
-      ref={form}
+      ref={attachForm}
       onSubmit={onSubmit}
       data-testid="kanban-answer-form"
       className="flex flex-col gap-1.5 border-t pt-2"

@@ -201,6 +201,12 @@ export type Preferences = {
    */
   phoneTerminalFontSize: number;
   terminalScrollback: number;
+  /**
+   * Compose is where a person writes prose, so the phone keyboard fixes
+   * spelling and capitals there unless they write commands in it instead.
+   * The live terminal's own input stays raw either way.
+   */
+  terminalComposeAutocorrect: boolean;
   /** Bytes each terminal keeps for a reload to bring back. */
   terminalReplayRingBytes: number;
   /** A stored ring size no terminal can open with; never written, only shown. */
@@ -303,6 +309,7 @@ const KEY_TERMINAL_LETTER_SPACING = "terminalLetterSpacing";
 const KEY_TERMINAL_FONT_SIZE = "terminalFontSize";
 const KEY_PHONE_TERMINAL_FONT_SIZE = "phoneTerminalFontSize";
 const KEY_TERMINAL_SCROLLBACK = "terminalScrollback";
+const KEY_TERMINAL_COMPOSE_AUTOCORRECT = "terminalComposeAutocorrect";
 const KEY_LAST_WSL_DISTRO = "lastWslDistro";
 const KEY_ZOOM_LEVEL = "zoomLevel";
 const KEY_AGENT_NOTIFICATIONS = "agentNotifications";
@@ -401,6 +408,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   terminalFontSize: TERMINAL_FONT_SIZE_DEFAULT,
   phoneTerminalFontSize: PHONE_TERMINAL_FONT_SIZE_DEFAULT,
   terminalScrollback: TERMINAL_SCROLLBACK_DEFAULT,
+  terminalComposeAutocorrect: true,
   terminalReplayRingBytes: REPLAY_RING_DEFAULT,
   terminalReplayRingFault: null,
   lastWslDistro: null,
@@ -593,6 +601,9 @@ export async function loadPreferences(): Promise<Preferences> {
       get<number>(KEY_TERMINAL_SCROLLBACK) ??
         DEFAULT_PREFERENCES.terminalScrollback,
     ),
+    terminalComposeAutocorrect:
+      get<boolean>(KEY_TERMINAL_COMPOSE_AUTOCORRECT) ??
+      DEFAULT_PREFERENCES.terminalComposeAutocorrect,
     lastWslDistro:
       get<string | null>(KEY_LAST_WSL_DISTRO) ??
       DEFAULT_PREFERENCES.lastWslDistro,
@@ -993,6 +1004,12 @@ export async function setTerminalScrollback(value: number): Promise<void> {
   await writePref(KEY_TERMINAL_SCROLLBACK, clampScrollback(value));
 }
 
+export async function setTerminalComposeAutocorrect(
+  value: boolean,
+): Promise<void> {
+  await writePref(KEY_TERMINAL_COMPOSE_AUTOCORRECT, value);
+}
+
 /** Refuses, and stores nothing, for a size no terminal can open with. */
 export async function setTerminalReplayRingBytes(value: number): Promise<void> {
   await writePref(REPLAY_RING_KEY, checkReplayRing(value));
@@ -1153,6 +1170,7 @@ export async function onPreferencesChange(
     [KEY_TERMINAL_FONT_SIZE]: "terminalFontSize",
     [KEY_PHONE_TERMINAL_FONT_SIZE]: "phoneTerminalFontSize",
     [KEY_TERMINAL_SCROLLBACK]: "terminalScrollback",
+    [KEY_TERMINAL_COMPOSE_AUTOCORRECT]: "terminalComposeAutocorrect",
     [REPLAY_RING_KEY]: "terminalReplayRingBytes",
     [KEY_LAST_WSL_DISTRO]: "lastWslDistro",
     [KEY_ZOOM_LEVEL]: "zoomLevel",

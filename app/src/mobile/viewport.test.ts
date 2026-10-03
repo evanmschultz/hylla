@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { trackVisualViewport } from "./viewport";
+import { setKeyboardBarHeight, trackVisualViewport } from "./viewport";
 
 type Listener = () => void;
 
@@ -220,6 +220,50 @@ describe("trackVisualViewport", () => {
     runFrames();
     expect(root.style.getPropertyValue("--vv-bottom")).toBe("354px");
     stop();
+  });
+
+  // To the screen, the bar on top of the keyboard is more keyboard.
+  it("the keyboard bar is laid out as part of the keyboard, at once", () => {
+    const fake = install(874);
+    const root = document.createElement("div");
+    const stop = trackVisualViewport(root);
+    try {
+      fake.vv.height = 520;
+      fake.fire("resize");
+      runFrames();
+      setKeyboardBarHeight(52);
+      // No frame waited for: the bar is drawn in the frame it appears.
+      expect([
+        root.style.getPropertyValue("--vv-height"),
+        root.style.getPropertyValue("--vv-bottom"),
+        root.dataset.keyboard,
+      ]).toEqual(["468px", "406px", "open"]);
+      setKeyboardBarHeight(0);
+      expect(root.style.getPropertyValue("--vv-height")).toBe("520px");
+    } finally {
+      setKeyboardBarHeight(0);
+      stop();
+    }
+  });
+
+  it("a field is brought up above the keyboard bar, not under it", () => {
+    const fake = install(874);
+    const root = document.createElement("div");
+    const stop = trackVisualViewport(root);
+    const p = pane(480);
+    try {
+      setKeyboardBarHeight(52);
+      p.field.focus();
+      fake.vv.height = 520;
+      fake.fire("resize");
+      runFrames();
+      runFrames();
+      expect(p.field.getBoundingClientRect().bottom).toBeLessThanOrEqual(468);
+    } finally {
+      setKeyboardBarHeight(0);
+      stop();
+      p.remove();
+    }
   });
 
   it("unsubscribes both listeners", () => {

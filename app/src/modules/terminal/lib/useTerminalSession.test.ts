@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { ConnectionError } from "@/lib/remote/connection";
+import { setLinkStatus } from "@/lib/remote/linkStatus";
 import { FORKED_APP_NAME } from "@/lib/storageNames";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -1449,22 +1450,102 @@ describe("useTerminalSession writes that fail", () => {
     const shown = await shownIn(leafId);
     expect(shown.split("Not sent").length).toBe(2);
   });
+});
 
-  it("asks the desktop whether each of its own terminals is still there, and never a mirrored one", async () => {
-    const { mod, leafId } = await mountRefusing((body) =>
-      body.length === 0 ? GONE : "unexpected",
+// The phone's own terminal is bound to channels on one link. A dropped link
+// ends them, so typing still reaches the shell while its output reaches
+// nobody, until the new link takes the output back.
+describe("useTerminalSession own terminal across a dropped link", () => {
+  /** `gone` in `src-tauri/src/modules/pty/mod.rs`, as the phone link carries it. */
+  const GONE =
+    "pty-gone: remote_pty_reattach: terminal 41 is gone; the desktop no longer has it";
+
+  type Sent = { onmessage: (m: ArrayBuffer) => void };
+  const send = (channel: unknown, text: string) =>
+    (channel as Sent).onmessage(bytes(text).buffer as ArrayBuffer);
+  const reattaches = () =>
+    calls.filter((c) => c.cmd === "remote_pty_reattach").map((c) => c.args.id);
+
+  afterEach(() => {
+    setLinkStatus("connecting");
+  });
+
+  /** An own leaf whose `remote_pty_reattach` answers `answer(onData)`. */
+  async function mountOwn(answer: (onData: unknown) => unknown) {
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "pty_open") return 41;
+      if (cmd === "remote_pty_reattach")
+        return answer((args as { onData: unknown }).onData);
+      return null;
+    });
+    const m = await mount();
+    await waitFor(() => expect(m.mod.leafIdForPty(41)).toBe(m.leafId));
+    return m;
+  }
+
+  const relink = () => {
+    setLinkStatus("live");
+    setLinkStatus("lost");
+    setLinkStatus("live");
+  };
+
+  it("takes its output back on the new link, the screen redrawn from the replay", async () => {
+    let channel: unknown = null;
+    const { leafId } = await mountOwn((onData) => {
+      channel = onData;
+      send(onData, "SCREEN-AGAIN");
+      return {
+        cols: 80,
+        rows: 24,
+        replayed: "full",
+        replayBytes: 12,
+        exited: null,
+        lost: null,
+      };
+    });
+    const term = termOf(leafId);
+    term.flush();
+    term.events = [];
+
+    relink();
+    await waitFor(() => expect(reattaches()).toContain(41));
+    await waitFor(() => {
+      term.flush();
+      expect(term.events).toContain("write:SCREEN-AGAIN");
+    });
+    send(channel, "LIVE-AFTER");
+    term.flush();
+
+    const shown = term.events;
+    // The phone's screen already holds what the replay redraws; drawing it
+    // over that would show every line twice.
+    expect(shown.indexOf("reset")).toBeGreaterThan(-1);
+    expect(shown.indexOf("reset")).toBeLessThan(
+      shown.indexOf("write:SCREEN-AGAIN"),
     );
+    expect(shown.indexOf("write:SCREEN-AGAIN")).toBeLessThan(
+      shown.indexOf("write:LIVE-AFTER"),
+    );
+  });
+
+  it("says a terminal the desktop no longer has, and never takes back a mirrored one", async () => {
+    const { mod, leafId } = await mountOwn(() => {
+      throw GONE;
+    });
     const { conn } = await mountRemote();
     const gone: number[] = [];
     const off = mod.subscribePtyGone((leaf) => gone.push(leaf));
     try {
-      mod.probeOwnTerminals();
+      relink();
       await waitFor(() => expect(gone).toEqual([leafId]));
-      expect(
-        calls
-          .filter((c) => c.cmd === "pty_write")
-          .map((c) => (c.args as unknown as Uint8Array).length),
-      ).toEqual([0]);
+      const term = termOf(leafId);
+      term.flush();
+      expect(term.events.join("")).toContain(
+        "The desktop no longer has this terminal.",
+      );
+      expect(reattaches()).toEqual([41]);
       expect(conn.sendInput).not.toHaveBeenCalled();
     } finally {
       off();

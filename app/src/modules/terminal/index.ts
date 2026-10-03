@@ -18,7 +18,6 @@ export {
   leafHasForegroundProcess,
   leafIdForPty,
   navigateFocusedBlocks,
-  probeOwnTerminals,
   ptyIdForLeaf,
   respawnSession,
   subscribePtyGone,

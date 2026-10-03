@@ -318,7 +318,10 @@ describe("the phone's terminal list", () => {
 
     // Refresh asks again, and the answer replaces the error.
     computer.sessions = [session(2, 200), session(3, 300)];
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    const refresh = screen.getByRole("button", { name: "Refresh" });
+    // 44 pt at any zoom: `min-h-11` is 44 CSS px, under 44 pt on a zoomed-out phone.
+    expect(refresh.className.split(/\s+/)).toContain("min-h-(--touch-target)");
+    fireEvent.click(refresh);
     await waitFor(() => expect(allLines()).toHaveLength(2));
     expect(screen.queryByRole("alert")).toBeNull();
   });

@@ -10,6 +10,7 @@ const ROW = 20;
 const world = vi.hoisted(() => ({
   phone: false,
   scrolled: [] as number[],
+  fits: [] as { active: boolean; view: HTMLElement | null; kind?: string }[],
 }));
 
 vi.mock("@/modules/theme", () => ({
@@ -30,7 +31,15 @@ vi.mock("./TerminalOwnerCursor", () => ({
 }));
 vi.mock("./lib/mirrorFit", () => ({
   ROW_CUT_VAR: "--mirror-row-cut",
-  useMirrorFit: () => {},
+  HELD_GRID_HEIGHT: "max(100%, var(--phone-rest-height, 0px))",
+  useMirrorFit: (
+    _leaf: number,
+    active: boolean,
+    ref: { current: HTMLElement | null },
+    kind?: string,
+  ) => {
+    world.fits.push({ active, view: ref.current, kind });
+  },
   drawnRowHeight: () => 20,
 }));
 vi.mock("./lib/rendererPool", () => ({
@@ -84,6 +93,52 @@ afterEach(() => {
   cleanup();
   world.phone = false;
   world.scrolled.length = 0;
+  world.fits.length = 0;
+});
+
+/**
+ * DL-458 on the phone's own terminal. Its grid was drawn straight into the
+ * pane, which nothing scrolled: with the keyboard up the grid ran on under the
+ * keys, and the prompt with it. Measured on a simulator: the pane 346 px tall,
+ * the grid 500, its last rows cut off at the key bar.
+ */
+describe("TerminalPane on the phone, keyboard up", () => {
+  it("the phone's own terminal draws its grid in a view that slides", async () => {
+    world.phone = true;
+    const root = await pane();
+    const view = root.querySelector<HTMLElement>("[data-phone-scroll]");
+    expect(view).not.toBeNull();
+    const box = view?.firstElementChild as HTMLElement | null;
+    // The grid's box keeps the height the view has with nothing over it, so
+    // the keyboard resizes no program; the view slides over it instead.
+    expect(box?.style.height).toBe("max(100%, var(--phone-rest-height, 0px))");
+    // Rendered once with the view mounted, the slide is bound to it.
+    const last = world.fits[world.fits.length - 1];
+    expect(last).toMatchObject({ active: true, kind: "own" });
+  });
+
+  it("a mirrored terminal's grid box is held the same way", async () => {
+    world.phone = true;
+    const root = await pane({
+      sessionId: 7,
+      connection: { state: "attached", on: () => () => {} },
+    } as unknown as RemoteTarget);
+    const view = root.querySelector<HTMLElement>("[data-phone-scroll]");
+    expect(view?.hasAttribute("data-mirror-scroll")).toBe(true);
+    const box = view?.firstElementChild as HTMLElement | null;
+    expect(box?.style.height).toBe("max(100%, var(--phone-rest-height, 0px))");
+    expect(world.fits[world.fits.length - 1]).toMatchObject({
+      active: true,
+      kind: "mirror",
+    });
+  });
+
+  // A desktop window keeps its fit to its box: its keyboard covers nothing.
+  it("the desktop's own terminal has no sliding view", async () => {
+    const root = await pane();
+    expect(root.querySelector("[data-phone-scroll]")).toBeNull();
+    expect(world.fits.every((f) => !f.active)).toBe(true);
+  });
 });
 
 /**
@@ -146,6 +201,8 @@ describe("TerminalPane touch scrolling", () => {
     world.phone = true;
     const root = await pane();
     const surface = grid(root);
+    // The view at its top, as a browser holds it: the drag is the history's.
+    Object.defineProperty(surface, "scrollTop", { get: () => 0, set() {} });
 
     dragDown(surface);
 
