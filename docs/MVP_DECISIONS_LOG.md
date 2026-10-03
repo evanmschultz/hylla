@@ -16351,3 +16351,27 @@ down"; "the md is the db for this prototype".
 Open, owed to the developer: hover, click and double-click per operation; how an option's effects
 are written in the md; whether the prototype is reachable from his phone.
 
+## DL-469 · BLOCKED-BY IS A WAIT, NOT A DEPENDENCY OR AN ORDER AMONG SIBLINGS; GRAPHS DO NOTHING ON HOVER (dev-ruled 2026-10-02, chat)
+
+Refines DL-467 item 1 and replaces DL-468 item 3's hover behaviour. The developer: "block by DOESN'T
+mean 'dep'... it means, can't happen until x is done and could theoretically be shifted"; "let's
+remove hover as a thing in our graph... only do it on intention!"
+
+1. BLOCKED BY means "this cannot happen until X is done". It is a wait, not a dependency: it is not
+   the up/down axis, and its ends need not be siblings, parent and child, or on the same board. It
+   may cross boards and lanes (a lane on one git branch waits until an item on another is built or
+   fixed), and it may wait on capacity (until a named group of items finishes, so the machine is
+   free enough). Most waits could be shifted, by a person or by code. The real reliance, where one
+   thing literally needs another, is what DEPENDS ON (renaming owed) and code dependency edges carry;
+   a blocked-by edge may sit beside one but never stands in for it.
+2. In a graph view a blocked-by edge is drawn in its own style and never decides a node's level or
+   column.
+3. NOTHING HAPPENS ON HOVER in any Hylla graph view: no info box, no highlight, no relayout. Every
+   action is on intention. A first click on a node shows its info box and lights its whole chain,
+   dimming the rest; a second click on the same node pins it (the box fixed to the top, the graph
+   filtered to that chain). Work that takes visible time shows a small loading mark at the pointer
+   until it is done; a delay is never added on purpose.
+
+Broken if: a blocked-by edge sets a level or column; a view reacts to the pointer merely passing over
+a node; a deliberate delay is coded into a graph interaction.
+
