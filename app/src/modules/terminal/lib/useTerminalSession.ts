@@ -140,6 +140,8 @@ type Session = {
   replyMute: number;
   // The replay went to the dormant ring, so the next bind parses it.
   replayInRing: boolean;
+  // The last replay was the desktop's newest part only: older output is there.
+  replayCut: boolean;
   // The write failure last said in the pane, until a write lands again: one
   // line per fault, never one per keystroke.
   writeFault: string | null;
@@ -480,6 +482,36 @@ export function subscribePtyId(leafId: number, cb: () => void): () => void {
   };
 }
 
+const replayCutListeners = new Map<number, Set<() => void>>();
+
+/**
+ * Whether the desktop sent `leafId` only the newest part of its terminal, so
+ * the top of this phone's history is not the top of the terminal's.
+ */
+export function leafReplayCut(leafId: number): boolean {
+  return sessions.get(leafId)?.replayCut ?? false;
+}
+
+export function subscribeReplayCut(leafId: number, cb: () => void): () => void {
+  let set = replayCutListeners.get(leafId);
+  if (!set) {
+    set = new Set();
+    replayCutListeners.set(leafId, set);
+  }
+  set.add(cb);
+  return () => {
+    const live = replayCutListeners.get(leafId);
+    live?.delete(cb);
+    if (live && live.size === 0) replayCutListeners.delete(leafId);
+  };
+}
+
+function setReplayCut(leafId: number, s: Session, cut: boolean): void {
+  if (s.replayCut === cut) return;
+  s.replayCut = cut;
+  for (const cb of replayCutListeners.get(leafId) ?? []) cb();
+}
+
 function leafBusy(s: Session): boolean {
   return s.commandRunning || (s.pty !== null && isAgentActivePty(s.pty.id));
 }
@@ -679,6 +711,7 @@ function ensureSession(
     ownerWatch: null,
     replyMute: 0,
     replayInRing: false,
+    replayCut: false,
     writeFault: null,
   };
   sessions.set(leafId, session);
@@ -1083,8 +1116,9 @@ async function openPtyForSession(
     return attachRemote(s.remote, {
       onData: (bytes) => deliverPtyBytes(leafId, bytes),
       onSize: (cols, rows) => applyRemoteSize(leafId, s, cols, rows),
-      onReplayBegin: () => {
+      onReplayBegin: (truncated) => {
         resetForReplay(leafId, s);
+        setReplayCut(leafId, s, truncated);
         sayScreen(leafId, s);
       },
       onClose: (info, error) => endRemoteSession(leafId, s, info, error),

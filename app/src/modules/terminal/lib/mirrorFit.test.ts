@@ -19,6 +19,11 @@ const pool = vi.hoisted(() => {
     cols: 80,
     rows: 24,
     options: { fontSize: 14 } as { fontSize: number },
+    // Rows back through the history; 0 is the newest.
+    scrolledBack: 0,
+    scrollToBottom() {
+      this.scrolledBack = 0;
+    },
     buffer: {
       active: { cursorX: 0, cursorY: 0 },
       onBufferChange: () => ({ dispose: () => {} }),
@@ -111,6 +116,7 @@ afterEach(() => {
   pool.term.cols = 80;
   pool.term.rows = 24;
   pool.term.buffer.active.cursorY = 0;
+  pool.term.scrolledBack = 0;
   // The whole object: a case may have put a cell that follows the font here.
   pool.term._core._renderService.dimensions.css = {
     cell: { width: 8.4, height: 17.5 },
@@ -794,6 +800,58 @@ describe("useMirrorFit opens on the latest output", () => {
       await frame();
       expect(el.scrollTop).toBe(pin);
       off();
+    });
+
+    /**
+     * Seen on a simulator with the keyboard up: dragged back into the history,
+     * then typing and Enter put the grid back on its newest rows but left the
+     * view where the drag had taken it, the typed line and its output some
+     * eight rows down behind the keyboard.
+     */
+    describe("typing after a drag back into the history", () => {
+      async function draggedBack(leaf: number) {
+        const view = await pinnedView(leaf);
+        fireEvent.touchStart(view.el, finger(100));
+        fireEvent.touchMove(view.el, finger(300));
+        await frame();
+        await rest(view.el, 300);
+        fireEvent.touchEnd(view.el, { touches: [] });
+        await frame();
+        pool.term.scrolledBack = 40;
+        expect(view.el.scrollTop).toBe(view.pin - 200);
+        return view;
+      }
+
+      it("a key typed in the grid brings the view back to the line", async () => {
+        const { el, pin, off } = await draggedBack(26);
+        fireEvent.keyDown(el.appendChild(document.createElement("textarea")), {
+          key: "Enter",
+        });
+        await frame();
+        expect(el.scrollTop).toBe(pin);
+        expect(pool.term.scrolledBack).toBe(0);
+        off();
+      });
+
+      it("a key sent from the keys bar brings the view back to the line", async () => {
+        const { noteTypedInto } = await import("./mirrorFit");
+        const { el, pin, off } = await draggedBack(27);
+        noteTypedInto(27);
+        await frame();
+        expect(el.scrollTop).toBe(pin);
+        expect(pool.term.scrolledBack).toBe(0);
+        off();
+      });
+
+      it("another terminal's keys leave this view where the reader put it", async () => {
+        const { noteTypedInto } = await import("./mirrorFit");
+        const { el, pin, off } = await draggedBack(28);
+        noteTypedInto(99);
+        await frame();
+        expect(el.scrollTop).toBe(pin - 200);
+        expect(pool.term.scrolledBack).toBe(40);
+        off();
+      });
     });
   });
 

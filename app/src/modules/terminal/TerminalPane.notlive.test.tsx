@@ -38,6 +38,8 @@ vi.mock("./lib/rendererPool", () => ({
   getLiveSlotForLeaf: () => null,
 }));
 vi.mock("./lib/useTerminalSession", () => ({
+  leafReplayCut: () => false,
+  subscribeReplayCut: () => () => {},
   focusLeafInput: () => {},
   submitToLeaf: () => {},
   useTerminalSession: () => ({

@@ -111,6 +111,29 @@ export const ROW_CUT_VAR = "--mirror-row-cut";
 
 type FontPrefs = Parameters<typeof terminalBaseFontSize>[0];
 
+const typedListeners = new Map<number, Set<() => void>>();
+
+/**
+ * Says this phone typed into `leafId` from outside its grid, as the keys bar
+ * and its paste do. Keys typed in the grid itself are seen there.
+ */
+export function noteTypedInto(leafId: number): void {
+  for (const fn of typedListeners.get(leafId) ?? []) fn();
+}
+
+function onTypedInto(leafId: number, fn: () => void): () => void {
+  let set = typedListeners.get(leafId);
+  if (!set) {
+    set = new Set();
+    typedListeners.set(leafId, set);
+  }
+  set.add(fn);
+  return () => {
+    set.delete(fn);
+    if (set.size === 0) typedListeners.delete(leafId);
+  };
+}
+
 /**
  * Every reader setting that changes how many cells this screen holds, after
  * the override rule, so a General change reaches the terminal here too. The
@@ -142,6 +165,8 @@ export function useMirrorFit(
   leafId: number,
   active: boolean,
   scrollRef: RefObject<HTMLDivElement | null>,
+  /** Where the finger lands, when that is wider than the view: its cover too. */
+  surfaceRef?: RefObject<HTMLElement | null>,
 ): void {
   const pinchRef = useRef(1);
   // The keyboard takes HEIGHT only, so the font is sized off the height the
@@ -180,16 +205,32 @@ export function useMirrorFit(
       dragging = false;
       schedule();
     };
+    // A drag that starts on the cover over the grid moves the view too.
+    const fingerOn = surfaceRef?.current ?? view;
     view.addEventListener("wheel", onReader, { passive: true });
-    view.addEventListener("touchmove", onDrag, { passive: true });
-    view.addEventListener("touchend", onLift, { passive: true });
-    view.addEventListener("touchcancel", onLift, { passive: true });
+    fingerOn.addEventListener("touchmove", onDrag, { passive: true });
+    fingerOn.addEventListener("touchend", onLift, { passive: true });
+    fingerOn.addEventListener("touchcancel", onLift, { passive: true });
     // A flick keeps the view moving after the finger lifts, with no touch to
     // say so. Carried down past the prompt it would rest on the empty rows
     // under it: every move is looked at, and one that reaches the prompt
     // again is held there.
     const onScroll = () => schedule();
     view.addEventListener("scroll", onScroll, { passive: true });
+    // Typing is looking at the line typed. A reader who dragged back through
+    // the history and then types is brought to that line, above the keyboard:
+    // the grid back to its newest rows, and the view following the cursor.
+    const onTyped = () => {
+      if (dragging) return;
+      readerMoved = false;
+      following = true;
+      getLiveSlotForLeaf(leafId)?.term.scrollToBottom();
+      schedule();
+    };
+    const typedOpts = { capture: true, passive: true } as const;
+    view.addEventListener("keydown", onTyped, typedOpts);
+    view.addEventListener("input", onTyped, typedOpts);
+    const untyped = onTypedInto(leafId, onTyped);
     // Where the view actually landed the last time it was pinned, clamped or not.
     let pinnedAt: number | null = null;
     // The same sideways: where the pan last put the view, and whether the
@@ -435,12 +476,15 @@ export function useMirrorFit(
       for (const s of subs) s.dispose();
       observer.disconnect();
       view.removeEventListener("wheel", onReader);
-      view.removeEventListener("touchmove", onDrag);
-      view.removeEventListener("touchend", onLift);
-      view.removeEventListener("touchcancel", onLift);
+      fingerOn.removeEventListener("touchmove", onDrag);
+      fingerOn.removeEventListener("touchend", onLift);
+      fingerOn.removeEventListener("touchcancel", onLift);
       view.removeEventListener("scroll", onScroll);
+      view.removeEventListener("keydown", onTyped, typedOpts);
+      view.removeEventListener("input", onTyped, typedOpts);
+      untyped();
       unprefs();
       unpinch();
     };
-  }, [leafId, active, scrollRef]);
+  }, [leafId, active, scrollRef, surfaceRef]);
 }
