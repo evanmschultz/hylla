@@ -221,15 +221,19 @@ function Section({
 /** Text shown only when asked for; native, so keyboard and screen readers get it free. */
 function More({
   summary,
+  of,
   children,
 }: {
   summary: string;
+  /** Heard after the summary where several share its words, so each names what it opens. */
+  of?: string;
   children: ReactNode;
 }): ReactElement {
   return (
     <details className="group rounded-md">
       <summary className="cursor-pointer rounded-sm text-sm text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring">
-        {summary}
+        <span>{summary}</span>
+        {of !== undefined && <span className="sr-only">: {of}</span>}
       </summary>
       <div className="mt-1 whitespace-pre-wrap">{children}</div>
     </details>
@@ -897,7 +901,11 @@ function QuestionItem({
           )}
         </p>
       )}
-      {detail !== null && <More summary="Show full question">{detail}</More>}
+      {detail !== null && (
+        <More summary="Show full question" of={headline}>
+          {detail}
+        </More>
+      )}
       <AttachmentList attachments={question.attachments} />
       {!open && (
         <ul aria-label="Answer" className="flex flex-col gap-1">

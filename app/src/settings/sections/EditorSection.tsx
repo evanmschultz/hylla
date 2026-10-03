@@ -19,6 +19,7 @@ import {
   isAutoSaveMode,
 } from "@/modules/settings/autoSaveMode";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import {
   AUTO_SAVE_DELAY_MAX,
   AUTO_SAVE_DELAY_MIN,
@@ -189,15 +190,32 @@ const AUTO_SAVE_LABELS: Record<AutoSaveMode, string> = {
   onWindowChange: "On window leave",
 };
 
+/** How a person saves by hand: the phone has no Ctrl key, only its Save button. */
+type SaveWords = { without: string; only: string; leave: string };
+
+function saveWords(saveKey: string): SaveWords {
+  return isPhoneBuild()
+    ? {
+        without: "tapping Save",
+        only: "tap Save",
+        leave: "tap or move out of the editor",
+      }
+    : {
+        without: saveKey,
+        only: `press ${saveKey}`,
+        leave: "click or move out of the editor",
+      };
+}
+
 /** What each mode does, under the control: the label only names it. */
-function autoSaveHelp(mode: AutoSaveMode, saveKey: string): string {
+function autoSaveHelp(mode: AutoSaveMode, words: SaveWords): string {
   switch (mode) {
     case "off":
-      return `Saves only when you press ${saveKey}.`;
+      return `Saves only when you ${words.only}.`;
     case "afterDelay":
       return "Saves a moment after you stop typing.";
     case "onFocusChange":
-      return "Saves when you click or move out of the editor.";
+      return `Saves when you ${words.leave}.`;
     case "onWindowChange":
       return "Saves when you switch to another window or app.";
   }
@@ -206,13 +224,15 @@ function autoSaveHelp(mode: AutoSaveMode, saveKey: string): string {
 export function AutoSaveSettings() {
   const mode = usePreferencesStore((s) => s.editorAutoSaveMode);
   const delay = usePreferencesStore((s) => s.editorAutoSaveDelay);
-  const saveKey = fmtShortcut(...useShortcutLabel("editor.save").split(" "));
+  const words = saveWords(
+    fmtShortcut(...useShortcutLabel("editor.save").split(" ")),
+  );
   const helpId = useId();
   return (
     <>
       <SettingRow
         title="Auto save"
-        description={`When to save without ${saveKey}.`}
+        description={`When to save without ${words.without}.`}
       >
         <div className="flex w-48 max-w-full flex-col gap-1">
           <Select
@@ -241,7 +261,7 @@ export function AutoSaveSettings() {
             id={helpId}
             className="text-[0.65625rem] leading-relaxed text-muted-foreground"
           >
-            {autoSaveHelp(mode, saveKey)}
+            {autoSaveHelp(mode, words)}
           </p>
         </div>
       </SettingRow>
