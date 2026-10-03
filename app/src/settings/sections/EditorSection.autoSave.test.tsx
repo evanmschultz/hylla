@@ -21,7 +21,15 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 let written: [string, unknown][] = [];
 
@@ -115,6 +123,26 @@ describe("auto save settings", () => {
     showMode("off");
     render(<AutoSaveSettings />);
     expect(screen.getByText(/When to save without .+S\./)).toBeTruthy();
+  });
+
+  // The phone has no Ctrl key; its save is the Save button.
+  it("on the phone, names the Save button and no key", () => {
+    vi.stubEnv("MODE", "mobile");
+    try {
+      const shown: string[] = [];
+      for (const mode of AUTO_SAVE_MODES) {
+        showMode(mode);
+        const { container } = render(<AutoSaveSettings />);
+        shown.push(container.textContent ?? "");
+        cleanup();
+      }
+      const all = shown.join("\n");
+      expect(all).not.toMatch(/Ctrl|⌘|Cmd|press|click/i);
+      expect(shown[0]).toContain("When to save without tapping Save.");
+      expect(shown[0]).toContain("Saves only when you tap Save.");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("shows the wait time only for afterDelay, in seconds", () => {

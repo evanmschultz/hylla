@@ -1450,6 +1450,33 @@ describe("useTerminalSession writes that fail", () => {
     const shown = await shownIn(leafId);
     expect(shown.split("Not sent").length).toBe(2);
   });
+
+  it("a write the desktop took before the link paused never says Not sent", async () => {
+    const { RemoteError } = await import("@/lib/remote/rpcClient");
+    const { leafId } = await mountRefusing(
+      () => new RemoteError("disconnected", "the desktop paused the link"),
+    );
+    pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("ls\r");
+    const shown = await shownIn(leafId);
+    expect(shown).not.toContain("Not sent");
+    expect(shown).not.toContain("[hylla]");
+  });
+
+  it("a write that never left the phone still says Not sent", async () => {
+    const { RemoteError } = await import("@/lib/remote/rpcClient");
+    const { leafId } = await mountRefusing(
+      () =>
+        new RemoteError(
+          "disconnected",
+          "the desktop paused the link: cannot run `pty_write`",
+          undefined,
+          true,
+        ),
+    );
+    pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("ls\r");
+    const shown = await shownIn(leafId);
+    expect(shown.split("Not sent").length).toBe(2);
+  });
 });
 
 // The phone's own terminal is bound to channels on one link. A dropped link

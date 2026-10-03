@@ -22,7 +22,15 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { type JSX, lazy, Suspense, useEffect, useId, useState } from "react";
+import {
+  type JSX,
+  lazy,
+  type ReactNode,
+  Suspense,
+  useEffect,
+  useId,
+  useState,
+} from "react";
 import { ShippedDefaultsNotice } from "./components/ShippedDefaultsNotice";
 import { AboutSection } from "./sections/AboutSection";
 import { AgentsSection } from "./sections/AgentsSection";
@@ -142,11 +150,14 @@ type SettingsAppProps = {
   /** Hosted inside the main window (compact sheet): no window chrome, no window events. */
   embedded?: boolean;
   initialTab?: SettingsTab;
+  /** The host's own control at the header's end, in the tabs' row so it never covers one. */
+  headerEnd?: ReactNode;
 };
 
 export function SettingsApp({
   embedded = false,
   initialTab,
+  headerEnd,
 }: SettingsAppProps) {
   const [active, setActive] = useState<SettingsTab>(
     () => initialTab ?? readInitialTab(),
@@ -218,7 +229,7 @@ export function SettingsApp({
         orientation="horizontal"
         className="flex h-full min-h-0 flex-col gap-0 overflow-hidden bg-background text-foreground select-none"
       >
-        <header className="flex h-12 shrink-0 items-center border-b border-border/60 bg-card/60 pr-14 pl-3">
+        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border/60 bg-card/60 px-3">
           <div className="flex min-w-0 flex-1 flex-col items-center">
             <TabsList className="h-8 max-w-full justify-start overflow-x-auto bg-muted/40 px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {VISIBLE_TABS.map((t) => (
@@ -236,6 +247,7 @@ export function SettingsApp({
               ))}
             </TabsList>
           </div>
+          {headerEnd}
         </header>
         <main className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-[max(1.75rem,var(--safe-bottom))]">
           <ShippedDefaultsNotice />

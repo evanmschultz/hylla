@@ -709,7 +709,7 @@ describe("KanbanCardDetail on a board card", () => {
       name: "Which name should the release use?",
     });
     const more = within(first).getByText("Show full question");
-    expect(more.tagName).toBe("SUMMARY");
+    expect(more.closest("summary")).not.toBe(null);
     expect(more.closest("details")?.open).toBe(false);
     expect(within(first).getByText("Fjord or Lagom.")).toBeTruthy();
     // A titled question keeps its title as the headline and its body on request.
@@ -719,6 +719,21 @@ describe("KanbanCardDetail on a board card", () => {
     expect(
       within(follow).getByText("The window title has room for it."),
     ).toBeTruthy();
+  });
+
+  // A summary is named by its words; two named alike leave a screen reader's
+  // list of controls unable to say which question each one opens.
+  it("names each Show full question after its own question", () => {
+    renderPanel(vi.fn(), boardCard());
+    const names = screen
+      .getAllByText("Show full question")
+      .map((el) =>
+        (el.closest("summary")?.textContent ?? "").replace(/\s+/g, " ").trim(),
+      );
+    expect(names).toEqual([
+      "Show full question: Which name should the release use?",
+      "Show full question: Show it in the title bar?",
+    ]);
   });
 
   it("links a follow-up to its original question and moves focus there", () => {

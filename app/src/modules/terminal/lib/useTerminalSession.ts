@@ -3,7 +3,7 @@ import type { ConnectionError } from "@/lib/remote/connection";
 import type { CloseInfo } from "@/lib/remote/frames";
 import { onLinkStatus } from "@/lib/remote/linkStatus";
 import { isPtyGone } from "@/lib/remote/ptyGone";
-import { isLinkFailure } from "@/mobile/ipc/routes";
+import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
   terminalBaseFontSize,
@@ -254,6 +254,10 @@ function writeFailed(
     return;
   }
   const link = isLinkFailure(e);
+  // The link dropped under a write already sent: the shell may have run it,
+  // and the reattach replay shows what it printed. "Not sent" would be a
+  // guess, and a wrong one gets the command typed twice.
+  if (link && !neverSent(e)) return;
   const fault = link
     ? LINK_AWAY_WORDS
     : `Typing did not reach this shell: ${String(e)
