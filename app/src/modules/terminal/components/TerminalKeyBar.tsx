@@ -2,7 +2,8 @@ import { Button } from "@/components/ui/button";
 import { KeyboardDownGlyph } from "@/components/ui/keyboard-down-glyph";
 import { Textarea } from "@/components/ui/textarea";
 import { appliedZoom } from "@/lib/useZoom";
-import { useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
+import { raisesKeyboard } from "@/mobile/keyboardKeys";
+import { useKeyboardKeys, useStandingKeys } from "@/mobile/KeyboardKeysBar";
 import {
   restingLayoutHeight,
   type ViewportBox,
@@ -124,7 +125,11 @@ function KeyboardKey({ leafId, up }: { leafId: number; up: boolean }) {
       data-testid="terminal-keyboard-toggle"
       onMouseDown={keepFocus}
       onClick={() => {
-        if (up) hideSoftKeyboard(field());
+        // The one bar above the keyboard, so it hides it for any field on
+        // this screen; only the terminal's own is a choice that lasts.
+        const active = document.activeElement;
+        if (up && raisesKeyboard(active)) active.blur();
+        else if (up) hideSoftKeyboard(field());
         else showSoftKeyboard(field(), () => focusSlot(leafId));
       }}
     >
@@ -175,6 +180,8 @@ export function TerminalKeyBar({ leafId }: Props) {
   const composeId = useId();
   // The terminal's keys stand above the keyboard; a second bar would bury them.
   const ownKeys = useKeyboardKeys("own");
+  // Its keyboard key hides the keyboard for any field on this screen.
+  const standing = useStandingKeys();
   const padRef = useRef<HTMLDivElement>(null);
   // Whether closing the sheet should hand the keyboard back.
   const keyboardWasUp = useRef(false);
@@ -295,6 +302,7 @@ export function TerminalKeyBar({ leafId }: Props) {
 
   const buttons = (
     <div
+      ref={standing}
       role="toolbar"
       aria-label="Terminal keys"
       className="flex shrink-0 items-center gap-1"

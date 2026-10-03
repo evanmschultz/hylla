@@ -12,11 +12,13 @@ import {
 import { createPortal } from "react-dom";
 import {
   declareKeyboardKeys,
+  declareStandingKeys,
   type KeyboardBarKeys,
   keyboardKeysChanged,
   keyboardKeysVersion,
   keysFor,
   raisesKeyboard,
+  standingKeysFor,
   subscribeKeyboardKeys,
 } from "./keyboardKeys";
 import { setKeyboardBarHeight } from "./viewport";
@@ -42,6 +44,19 @@ export function useKeyboardKeys(
   return useCallback((el: HTMLElement | null) => {
     release.current?.();
     release.current = el ? declareKeyboardKeys(el, () => latest.current) : null;
+  }, []);
+}
+
+/**
+ * Declares the element the returned ref is given as a bar of the screen's own
+ * that stands above the keyboard with a key to hide it, as the terminal's
+ * strip does. A field on the same screen then gets no second bar under it.
+ */
+export function useStandingKeys(): (el: HTMLElement | null) => void {
+  const release = useRef<(() => void) | null>(null);
+  return useCallback((el: HTMLElement | null) => {
+    release.current?.();
+    release.current = el ? declareStandingKeys(el) : null;
   }, []);
 }
 
@@ -192,6 +207,9 @@ export function KeyboardBar(): ReactElement | null {
   if (field === null || !field.isConnected) return null;
   const keys = keysFor(field);
   if (keys === "own") return null;
+  // A bar holding only the hide key, under one that already has it, is two
+  // bars for one key.
+  if (keys.length === 0 && standingKeysFor(field)) return null;
   // Keyed by field: a panel opened over the screen hides what was already on
   // the page from a screen reader, and a bar drawn afresh is not among it.
   return createPortal(

@@ -9,7 +9,11 @@ import {
 } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { KeyboardBar, useKeyboardKeys } from "./KeyboardKeysBar";
+import {
+  KeyboardBar,
+  useKeyboardKeys,
+  useStandingKeys,
+} from "./KeyboardKeysBar";
 import type { KeyboardBarKeys } from "./keyboardKeys";
 import { MobileShell } from "./MobileShell";
 
@@ -253,6 +257,73 @@ describe("the bar above the keyboard", () => {
     expect(
       screen.getAllByRole("toolbar", { name: "Keyboard keys" }),
     ).toHaveLength(1);
+  });
+
+  /**
+   * The terminal's strip stands above the keyboard with its own key to hide
+   * it. Seen on a simulator with the header's search focused over a terminal:
+   * a second bar holding only that key stacked under the strip.
+   */
+  describe("beside a bar that already stands above the keyboard", () => {
+    function Strip() {
+      const stand = useStandingKeys();
+      return (
+        <div ref={stand} role="toolbar" aria-label="Terminal keys">
+          <button type="button">Hide the terminal's keyboard</button>
+        </div>
+      );
+    }
+
+    it("draws no second bar for a field on the same screen", () => {
+      function Page({ strip }: { strip: boolean }) {
+        return (
+          <>
+            <KeyboardBar />
+            <input aria-label="Search" />
+            {strip ? <Strip /> : null}
+          </>
+        );
+      }
+      const { rerender } = render(<Page strip />);
+      act(() => screen.getByRole("textbox", { name: "Search" }).focus());
+      expect(bar()).toBeNull();
+      expect(document.documentElement.dataset.keyboardBar).toBeUndefined();
+
+      // With the strip gone, the field still gets a key to hide the keyboard.
+      rerender(<Page strip={false} />);
+      expect(bar()).not.toBeNull();
+    });
+
+    it("still draws one for a field in a panel over that screen", () => {
+      render(
+        <>
+          <KeyboardBar />
+          <Strip />
+          <Sheet open>
+            <SheetContent aria-describedby={undefined}>
+              <SheetTitle>Card</SheetTitle>
+              <textarea aria-label="Answer" />
+            </SheetContent>
+          </Sheet>
+        </>,
+      );
+      act(() => screen.getByRole("textbox", { name: "Answer" }).focus());
+      expect(bar()).not.toBeNull();
+    });
+
+    it("still draws a screen's own keys", () => {
+      render(
+        <>
+          <KeyboardBar />
+          <Strip />
+          <Screen keys={[{ id: "undo", label: "Undo", run: () => {} }]}>
+            <textarea aria-label="File" />
+          </Screen>
+        </>,
+      );
+      act(() => screen.getByRole("textbox", { name: "File" }).focus());
+      expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+    });
   });
 
   it("a key pressed for a field in an open panel leaves the panel open", async () => {

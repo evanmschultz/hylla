@@ -326,8 +326,12 @@ function CollapsedSegments({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="min-w-44">
             {segments.map((s) => (
+              // The name is the row's own text, wrapping where it is long: a
+              // box that clipped it made VoiceOver read each row as reaching
+              // far below the menu.
               <DropdownMenuItem
                 key={s.fullPath}
+                className="wrap-anywhere"
                 onSelect={() => onCd(s.fullPath)}
               >
                 <HugeiconsIcon
@@ -335,7 +339,7 @@ function CollapsedSegments({
                   className="size-3.5 text-muted-foreground"
                   strokeWidth={1.75}
                 />
-                <span className="truncate">{s.isHome ? "Home" : s.label}</span>
+                {s.isHome ? "Home" : s.label}
               </DropdownMenuItem>
             ))}
           </DropdownMenuContent>

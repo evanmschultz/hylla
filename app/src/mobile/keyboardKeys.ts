@@ -54,6 +54,35 @@ export function declareKeyboardKeys(el: Element, keys: Source): () => void {
   };
 }
 
+/** Bars a screen keeps above the keyboard, each with its own key to hide it. */
+const standing = new Set<Element>();
+
+/** Declares `el` as such a bar while it is on screen. Returns the release. */
+export function declareStandingKeys(el: Element): () => void {
+  standing.add(el);
+  keyboardKeysChanged();
+  return () => {
+    if (!standing.delete(el)) return;
+    keyboardKeysChanged();
+  };
+}
+
+/** A panel or dialog drawn over the screen, which covers its bars. */
+const OVERLAY = '[role="dialog"], [role="alertdialog"]';
+
+/**
+ * Whether a bar the screen keeps already stands above the keyboard for
+ * `field`: one is on screen, and neither it nor the field is in a panel over
+ * the other.
+ */
+export function standingKeysFor(field: Element): boolean {
+  const over = field.closest(OVERLAY);
+  for (const el of standing) {
+    if (el.isConnected && el.closest(OVERLAY) === over) return true;
+  }
+  return false;
+}
+
 /**
  * The keys a field gets beside the one that hides the keyboard: those of the
  * nearest screen that declared any, else none.

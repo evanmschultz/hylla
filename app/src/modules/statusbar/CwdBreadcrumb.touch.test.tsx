@@ -88,6 +88,44 @@ describe("the breadcrumb's folders", () => {
     expect(rows).toEqual(["/", "w", "deep"]);
   });
 
+  /**
+   * Measured with VoiceOver's frames on a simulator: rows whose name sat in a
+   * box that clips (`truncate`) were each reported 538 pt tall, running far
+   * under the menu; the folder menu's rows, whose name is the row's own text,
+   * were reported 44. A long name wraps inside its row instead.
+   */
+  it("on the phone, each path-menu row holds its name as its own text", () => {
+    vi.stubEnv("MODE", "mobile");
+    render(
+      <CwdBreadcrumb
+        cwd="/w/a-folder-name-far-too-long-for-the-menu/nested"
+        home="/home/e"
+        onCd={() => {}}
+      />,
+    );
+    fireEvent.pointerDown(screen.getByRole("button", { name: PATH_MENU }), {
+      button: 0,
+      ctrlKey: false,
+    });
+    const rows = screen.getAllByRole("menuitem");
+    expect(rows.map((el) => el.textContent)).toEqual([
+      "/",
+      "w",
+      "a-folder-name-far-too-long-for-the-menu",
+    ]);
+    const clips =
+      /^(?:truncate|overflow-(?:[xy]-)?(?:hidden|clip|auto|scroll)|text-ellipsis)$/;
+    for (const row of rows) {
+      const boxes = [...row.querySelectorAll("*")].filter((el) =>
+        (el.getAttribute("class") ?? "")
+          .split(/\s+/)
+          .some((c) => clips.test(c)),
+      );
+      expect(boxes, row.textContent ?? "").toEqual([]);
+      expect(row.className.split(/\s+/)).toContain("wrap-anywhere");
+    }
+  });
+
   it("on the phone, a long folder name ends in an ellipsis, not a cut", () => {
     vi.stubEnv("MODE", "mobile");
     cwdMode();

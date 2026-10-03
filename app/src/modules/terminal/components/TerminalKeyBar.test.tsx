@@ -236,6 +236,30 @@ describe("key bar with the soft keyboard up", { timeout: 60_000 }, () => {
   });
 
   /**
+   * The strip is the one bar above the keyboard, so its key hides the
+   * keyboard for the header's search too. Putting that away is no choice
+   * about the terminal's own keyboard, which a tap on the grid still raises.
+   */
+  it("hides another field's keyboard and leaves the terminal's own alone", async () => {
+    const soft = await import("../lib/softKeyboard");
+    soft.showSoftKeyboard(null, () => {});
+    keyboardUp(true);
+    const leafId = await liveLeaf();
+    const search = document.createElement("input");
+    search.setAttribute("aria-label", "Search");
+    document.body.append(search);
+    hosts.push(search);
+    await barFor(leafId);
+    act(() => search.focus());
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide keyboard" }));
+
+    expect(document.activeElement).not.toBe(search);
+    expect(soft.softKeyboardHidden()).toBe(false);
+    expect(inputOf(leafId).hasAttribute("inputmode")).toBe(false);
+  });
+
+  /**
    * A leaf's renderer binds only after its fonts load, which is after the key
    * row for it has mounted: a new tab, or a desktop session the phone attaches.
    * The keyboard the reader put away must stay away on that leaf's input too,
