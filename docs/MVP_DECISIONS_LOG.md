@@ -16259,3 +16259,28 @@ Broken if: a project's  changes a global setting or another project; anything is
 without the person seeing it; a secret value is written to the folder; a machine-local file sits in
 a project's .
 
+## DL-466 · EVERY HYLLA DATABASE EXCEPT SETTINGS IS A GRAPH; BOARD ITEMS ARE EMBEDDED BY DEFAULT AND LINK BY DEPENDS-ON AND BLOCKED-BY (dev-ruled 2026-10-02, chat)
+
+The developer: "Hylla is meant to be a graph with everything, obviously excluding settings DB, but
+all DBs are supposed to be graphs, and they connect to other DBs through their edges and can be
+navigated"; "I have decided vector embeddings for board items by default, can be shut off".
+
+1. Every Hylla database except settings.db is a graph: the corpus, every board, every audit store.
+   Their nodes connect across databases by edges, and a person or agent can navigate those edges.
+2. Every board item carries vector embeddings by default, so the board can be searched by meaning.
+   The person can turn it off; setup tells them it is on.
+3. A board item links by typed edges. BLOCKED BY names another board item. DEPENDS ON names another
+   board item, a file, or a node in a code or document graph.
+4. A board belongs to a project and links to that project's artifact or artifacts. It can also link
+   to other ingested databases in Hylla as resources.
+5. Planning items point at the files they plan to create or change, as evidence of intent; done items
+   point at what was actually made. The audit store compares what was done with what was planned.
+   Until the code graph and GDD are dogfooded, these links go to files; afterwards to graph nodes.
+6. The board has its own graph view, navigable like the corpus graph.
+7. The aim: from a decision on the board, the chain of dependent items, files and nodes it touches,
+   and the total work, can be seen at once.
+
+Broken if: a non-settings database cannot be traversed as a graph; a board item has no embedding
+while embeddings are on; a dependency can only be written as text, not as an edge; the board has no
+graph view.
+
