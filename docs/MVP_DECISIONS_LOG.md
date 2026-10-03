@@ -16218,3 +16218,20 @@ The developer: "we want to make sure nothing is ever behind". Answer: "A", and "
 Broken if: a stable Rust release older than 72 hours is not in the tree within a day; anything
 behind its newest allowed version goes unreported for a night.
 
+## DL-464 · CARD TEXT IS MARKDOWN: SHOWN RENDERED, SWITCHABLE TO RAW, WRITTEN AS MARKDOWN (dev-ruled 2026-10-02, chat)
+
+The developer: "cards were displayed as Md, and agents filled them with Md. we want that. It makes
+reading easier. The user inputs raw Md, and then their comments when submitted display in the apps
+as Md, or they can switch them to raw. They can switch any as raw if they like!" (Tillsyn did this.)
+
+1. Every piece of card text (body, question, answer, comment, outcome, note) is shown rendered as
+   Markdown on desktop and phone.
+2. Any one of them can be switched to its raw text, and back.
+3. The person types raw Markdown; it shows rendered once submitted.
+4. Agents write card text in Markdown.
+5. The renderer is the app's existing Markdown renderer, not a new one; untrusted text renders
+   safely (no script, no remote fetch).
+
+Broken if: card text shows Markdown syntax as plain text with no rendered view; an item cannot be
+switched to raw; a second Markdown renderer appears.
+
