@@ -16309,3 +16309,45 @@ in tillsyn".
 Broken if: a blocked-by edge points outside the board; a depends-on edge points at a board item; the
 audit store runs judgement of its own; reaching code from a board item takes more than one step.
 
+## DL-468 · ONE WAY OF SEEING EVERY GRAPH: LAYOUTS, CHAIN HIGHLIGHT, PIN, AND LEFT-IS-UP NAVIGATION; GDD IS MVP (dev-ruled 2026-10-02, chat)
+
+The developer: "GDD is fucking mvp!!! there is NO if about that!!!!"; "left goes up, right goes
+down"; "the md is the db for this prototype".
+
+1. GDD IS MVP, with no condition. It is close and mostly proven by agents, not yet by the developer:
+   he accepts it only after seeing real artifacts ingested and a real GDD run on a trivial artifact,
+   in Hylla, himself. That runs in parallel with other work once the graph-view lessons land and the
+   board and projects work right.
+2. Every graph (board, code, docs, whole databases, corpora across databases) is seen one way, for
+   people and agents alike. A graph has more than one LAYOUT: a knowledge-graph layout and a FLOW
+   layout (a flow chart mixed with a knowledge graph, read from an entry point down), with room for
+   more. Flow is for code and artifacts too, not only the board. Users choose the layout per board;
+   Hylla ships built-in options and downloadable templates. On a planning board, flow reads as a
+   decision tree.
+3. HOVER shows the node's info box over the graph and lights its WHOLE chain up and down, dimming
+   everything not connected. Without a pin it behaves like a normal graph view with info boxes. A
+   PIN control fixes the info box to the top and filters the view to that node's chain; picking
+   another node in the chain pins it instead and recomputes. Chain highlighting is common graph-tool
+   practice; Hylla never claims it as its own.
+4. LEFT IS UP, RIGHT IS DOWN. Left/right move to what is IMMEDIATELY up or down; where there are
+   several, a list opens that arrows, scrolling or clicks move through, and Enter or a click makes the
+   choice the new focus.
+   - Code: right goes down the dependency chain (what a block relies on, its children included) to
+     level 0, which relies on nothing inside the artifact; left goes up through dependents toward the
+     artifact root.
+   - Board and plans: the overarching idea or goal is UP, and its execution goes DOWN. For a plan the
+     "foundation" is the idea at the top; for code the foundation is level 0 at the bottom. Hylla does
+     not decide how plans work; it uses this language.
+   - The wording of this reversal in docs and product is the developer's to write or approve before
+     release (board card, pre-release questions).
+5. Over the MCP an agent can walk a whole chain, in several calls where needed; each call says when
+   it was cut and how to continue.
+6. The planning prototype: PLANNING.md IS its database. A Python server and COPIES of Hylla's own
+   front-end graph code, theme and components (same libraries, no Rust, no SQLite) show it as a
+   graph; the developer's answers are written into the md; it is iterated with him until the plan is
+   right, and its lessons then shape the real board and graph view. It is not part of Hylla. No code
+   data set in it for now.
+
+Open, owed to the developer: hover, click and double-click per operation; how an option's effects
+are written in the md; whether the prototype is reachable from his phone.
+
