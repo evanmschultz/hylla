@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 
+import { SidebarRail } from "@/modules/sidebar/SidebarRail";
+import type { SidebarRailItem } from "@/modules/sidebar/types";
+import { FolderGitTwoIcon, FolderTreeIcon } from "@hugeicons/core-free-icons";
 import {
   act,
   cleanup,
@@ -7,10 +10,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { FolderGitTwoIcon, FolderTreeIcon } from "@hugeicons/core-free-icons";
 import { afterEach, describe, expect, it } from "vitest";
-import { SidebarRail } from "@/modules/sidebar/SidebarRail";
-import type { SidebarRailItem } from "@/modules/sidebar/types";
 import { LockScreen } from "./LockScreen";
 import { PairScreen } from "./PairScreen";
 
@@ -74,6 +74,54 @@ describe("the pair screen", () => {
       .filter(([, el]) => !touchSized(el))
       .map(([k]) => k);
     expect(small).toEqual([]);
+  });
+
+  it("marks More as a disclosure, turned once it is open", () => {
+    render(
+      <PairScreen
+        onPair={async () => {}}
+        onCancel={() => {}}
+        error={null}
+        scanner={scanner}
+      />,
+    );
+    const summary = screen.getByText("More").closest("summary") as HTMLElement;
+    const marker = summary.querySelector("[data-disclosure-marker]");
+    expect(marker?.textContent).toBe("▶");
+    expect(marker?.getAttribute("aria-hidden")).toBe("true");
+    const turned = () =>
+      (marker?.getAttribute("class") ?? "").split(/\s+/).includes("rotate-90");
+    expect(turned()).toBe(false);
+    const details = summary.closest("details") as HTMLDetailsElement;
+    act(() => {
+      details.open = true;
+      details.dispatchEvent(new Event("toggle"));
+    });
+    expect(turned()).toBe(true);
+    expect(touchSized(summary)).toBe(true);
+  });
+
+  it("sizes Open Settings for a finger when the camera is blocked", async () => {
+    render(
+      <PairScreen
+        onPair={async () => {}}
+        onCancel={() => {}}
+        error={null}
+        scanner={{
+          scan: async () => {
+            throw new Error("camera denied");
+          },
+          blocked: async () => true,
+          openSettings: async () => {},
+        }}
+      />,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Scan QR code" }));
+    });
+    expect(
+      touchSized(screen.getByRole("button", { name: "Open Settings" })),
+    ).toBe(true);
   });
 
   it("sizes Cancel for a finger while it waits", async () => {

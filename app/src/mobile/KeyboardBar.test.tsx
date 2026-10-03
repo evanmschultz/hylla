@@ -10,8 +10,8 @@ import {
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { KeyboardBar, useKeyboardKeys } from "./KeyboardKeysBar";
-import { MobileShell } from "./MobileShell";
 import type { KeyboardBarKeys } from "./keyboardKeys";
+import { MobileShell } from "./MobileShell";
 
 afterEach(() => {
   cleanup();
@@ -45,6 +45,78 @@ function press(el: HTMLElement): void {
   fireEvent.mouseDown(el);
   fireEvent.click(el);
 }
+
+/**
+ * The browser's ResizeObserver as the spec has it: a callback only when the
+ * box each target is observed by changes. `content-box` is the default, and
+ * padding is outside it. jsdom ships none, so this is the boundary.
+ */
+class SpecResizeObserver {
+  static all: SpecResizeObserver[] = [];
+  readonly boxes = new Map<Element, string>();
+  constructor(private readonly callback: ResizeObserverCallback) {
+    SpecResizeObserver.all.push(this);
+  }
+  observe(el: Element, options?: ResizeObserverOptions): void {
+    this.boxes.set(el, options?.box ?? "content-box");
+  }
+  unobserve(el: Element): void {
+    this.boxes.delete(el);
+  }
+  disconnect(): void {
+    this.boxes.clear();
+  }
+  /** `el` changed only the boxes named. */
+  static changed(el: Element, boxes: string[]): void {
+    for (const o of SpecResizeObserver.all) {
+      const box = o.boxes.get(el);
+      if (box !== undefined && boxes.includes(box)) {
+        o.callback([], o as unknown as ResizeObserver);
+      }
+    }
+  }
+}
+
+describe("the bar's room on screen", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    SpecResizeObserver.all = [];
+    delete document.documentElement.dataset.keyboard;
+  });
+
+  // The bar pads below itself for the home indicator until the keyboard is
+  // up, then drops that padding. Only its padding changes, so a bar watched by
+  // its content box keeps the taller height, and the screen ends a home
+  // indicator's height above the bar, leaving an empty band between them.
+  it("follows its padding dropping as the keyboard comes up", () => {
+    vi.stubGlobal("ResizeObserver", SpecResizeObserver);
+    let height = 90;
+    const rect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(() => ({ height }) as DOMRect);
+    try {
+      document.documentElement.dataset.keyboard = "closed";
+      render(
+        <>
+          <KeyboardBar />
+          <textarea aria-label="File" />
+        </>,
+      );
+      act(() => screen.getByRole("textbox", { name: "File" }).focus());
+      const root = document.documentElement.style;
+      expect(root.getPropertyValue("--keyboard-bar-height")).toBe("90px");
+
+      document.documentElement.dataset.keyboard = "open";
+      height = 56;
+      act(() =>
+        SpecResizeObserver.changed(bar() as HTMLElement, ["border-box"]),
+      );
+      expect(root.getPropertyValue("--keyboard-bar-height")).toBe("56px");
+    } finally {
+      rect.mockRestore();
+    }
+  });
+});
 
 describe("the bar above the keyboard", () => {
   it("shows while a text field has focus, and its hide key lets the field go", async () => {

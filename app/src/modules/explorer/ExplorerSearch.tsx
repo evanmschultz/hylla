@@ -225,6 +225,9 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                   }
                 }
               }}
+              // A placeholder is a hint that goes once typing starts, not a
+              // name a screen reader can rely on.
+              aria-label="Search files"
               placeholder="Search files…"
               // The search matches case; a phone keyboard would capitalise or
               // correct a file name typed here and then find nothing.
@@ -316,7 +319,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                           <span className="max-w-[75%] shrink-0 truncate">
                             {hit.name}
                           </span>
-                          <span className="ml-auto min-w-0 truncate text-[0.625rem] text-muted-foreground">
+                          <span className="ml-auto min-w-0 truncate text-[0.8125rem] text-muted-foreground">
                             {hit.rel}
                           </span>
                         </button>

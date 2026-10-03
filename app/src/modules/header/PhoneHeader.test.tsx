@@ -136,3 +136,23 @@ describe("the phone header is not the desktop header", () => {
     expect(screen.queryByRole("button", { name: "More" })).toBeNull();
   });
 });
+
+/** Reads the one size that keeps 44 pt on the glass at every page zoom. */
+const touchSized = (el: Element) =>
+  (el.getAttribute("class") ?? "")
+    .split(/\s+/)
+    .some((c) => /^(?:min-)?(?:h|size)-\(--touch-target\)$/.test(c));
+
+describe("the notification bell", () => {
+  it("is a finger's size in the phone header", () => {
+    render(<Header {...props()} touch />);
+    const bell = screen.getByRole("button", { name: "Agent notifications" });
+    expect(touchSized(bell)).toBe(true);
+  });
+
+  it("keeps the desktop's size where a pointer uses it", () => {
+    render(<Header {...props()} />);
+    const bell = screen.getByRole("button", { name: "Agent notifications" });
+    expect(touchSized(bell)).toBe(false);
+  });
+});

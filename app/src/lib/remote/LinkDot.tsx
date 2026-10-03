@@ -28,12 +28,15 @@ export function LinkDot({
   label,
   detail,
   actions = [],
+  touch = false,
 }: {
   tone: LinkTone;
   /** What the dot means, read out and shown beside it. */
   label: string;
   detail: string[];
   actions?: LinkAction[];
+  /** A finger, not a pointer, taps it: the dot and its actions take 44 pt. */
+  touch?: boolean;
 }): React.ReactElement {
   const [open, setOpen] = React.useState(false);
   const [place, setPlace] = React.useState<"below" | "above">("below");
@@ -90,7 +93,9 @@ export function LinkDot({
         aria-expanded={open}
         title={label}
         onClick={toggle}
-        className="inline-flex max-w-full items-center gap-1.5 rounded-full px-1.5 py-0.5 text-[0.625rem] text-muted-foreground hover:bg-muted/60"
+        className={`inline-flex max-w-full items-center gap-1.5 rounded-full px-1.5 text-[0.625rem] text-muted-foreground hover:bg-muted/60 ${
+          touch ? "min-h-(--touch-target)" : "py-0.5"
+        }`}
       >
         <span
           data-testid="link-dot"
@@ -128,9 +133,11 @@ export function LinkDot({
                     close(true);
                     action.onClick();
                   }}
-                  className={`rounded border px-2 py-0.5 hover:bg-muted ${
-                    action.destructive ? "text-destructive" : ""
-                  }`}
+                  className={`rounded border px-2 hover:bg-muted ${
+                    touch
+                      ? "min-h-(--touch-target) min-w-(--touch-target)"
+                      : "py-0.5"
+                  } ${action.destructive ? "text-destructive" : ""}`}
                 >
                   {action.label}
                 </button>

@@ -57,6 +57,7 @@ export function PairScreen({
   const [label, setLabel] = React.useState(thisDevice);
   const [waiting, setWaiting] = React.useState(false);
   const [scanProblem, setScanProblem] = React.useState<ScanProblem>(null);
+  const [moreOpen, setMoreOpen] = React.useState(false);
   const trimmed = code.trim();
   const name = label.trim() || thisDevice();
 
@@ -148,6 +149,7 @@ export function PairScreen({
             <span>Camera blocked. Allow it in Settings.</span>
             <Button
               variant="outline"
+              size="touch"
               onClick={() => void scanner.openSettings()}
             >
               Open Settings
@@ -168,8 +170,22 @@ export function PairScreen({
         </Alert>
       ) : null}
 
-      <details className="text-base">
-        <summary className="flex min-h-(--touch-target) cursor-pointer items-center">
+      <details
+        className="text-base"
+        onToggle={(e) => setMoreOpen(e.currentTarget.open)}
+      >
+        {/* A flex summary drops the browser's own marker, so it draws one:
+            without it More reads as a label, not something that opens. */}
+        <summary className="flex min-h-(--touch-target) cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
+          <span
+            data-disclosure-marker
+            aria-hidden="true"
+            className={`text-xs transition-transform motion-reduce:transition-none${
+              moreOpen ? " rotate-90" : ""
+            }`}
+          >
+            ▶
+          </span>
           More
         </summary>
         <div className="flex flex-col gap-5 pt-2">

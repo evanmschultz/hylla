@@ -117,7 +117,10 @@ function Bar({
       typeof ResizeObserver === "undefined"
         ? null
         : new ResizeObserver(measure);
-    observer?.observe(el);
+    // The border box: the bar's padding for the home indicator drops as the
+    // keyboard comes up, and its content box, the default, does not change,
+    // so it would keep the taller height and the screen end short of it.
+    observer?.observe(el, { box: "border-box" });
     return () => {
       observer?.disconnect();
       delete root.dataset[KEYBOARD_BAR_FLAG];

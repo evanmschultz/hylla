@@ -556,6 +556,7 @@ export function PhoneDesktop({
             ...(reason ? [`The link said: ${reason}`] : []),
           ]}
           actions={actions}
+          touch
         />
       </div>
       {state.kind === "lost" ? (
@@ -570,11 +571,11 @@ export function PhoneDesktop({
             <span>{faultTitle(fault) ?? STOPPED_TITLE[state.stopped]}</span>
             {blockedLine ? <span>{blockedLine}</span> : null}
           </span>
-          <Button size="xs" onClick={dialNow}>
+          <Button size="touch" onClick={dialNow}>
             Try again
           </Button>
           {!mounted && onForget ? (
-            <Button size="xs" variant="outline" onClick={onForget}>
+            <Button size="touch" variant="outline" onClick={onForget}>
               Pair with a different desktop
             </Button>
           ) : null}
@@ -594,7 +595,7 @@ export function PhoneDesktop({
             ))}
           </div>
           {offerReconnect ? (
-            <Button size="xs" onClick={dialNow}>
+            <Button size="touch" onClick={dialNow}>
               Reconnect
             </Button>
           ) : null}

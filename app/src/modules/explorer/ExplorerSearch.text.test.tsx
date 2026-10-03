@@ -15,7 +15,12 @@ vi.mock("@tauri-apps/api/core", () => ({
     if (cmd !== "fs_search") throw new Error(`unexpected command ${cmd}`);
     return {
       hits: [
-        { path: "/w/main.ts", rel: "main.ts", name: "main.ts", is_dir: false },
+        {
+          path: "/w/src/main.ts",
+          rel: "src/main.ts",
+          name: "main.ts",
+          is_dir: false,
+        },
       ],
       truncated: true,
       skipped_protected: ["/w/Library"],
@@ -104,5 +109,27 @@ describe("what the file search says reads as body text", () => {
     });
     expect(remOf(skipped)).toBeGreaterThanOrEqual(BODY_REM);
     expect(remOf(partial)).toBeGreaterThanOrEqual(BODY_REM);
+  });
+
+  it("gives a hit's path at body size, muted as the rest of what it says", async () => {
+    show();
+    fireEvent.change(screen.getByRole("textbox", { name: "Search files" }), {
+      target: { value: "ma" },
+    });
+    const path = await waitFor(() => screen.getByText("src/main.ts"));
+    expect({
+      rem: remOf(path),
+      muted: (path.getAttribute("class") ?? "")
+        .split(/\s+/)
+        .includes("text-muted-foreground"),
+    }).toEqual({ rem: BODY_REM, muted: true });
+  });
+});
+
+describe("the file search field", () => {
+  it("has a name of its own, not only a placeholder", () => {
+    show();
+    const field = screen.getByPlaceholderText("Search files…");
+    expect(screen.getByRole("textbox", { name: "Search files" })).toBe(field);
   });
 });
