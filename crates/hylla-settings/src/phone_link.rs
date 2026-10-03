@@ -10,6 +10,7 @@ use std::net::SocketAddr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::db::Query;
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::seed::{SeedRow, canonical_hash, record_shipped, seed_record, seed_set};
 use crate::util;
@@ -383,9 +384,9 @@ impl SettingsDb {
             vec![SeedRow {
                 key: PHONE_LINK_KEY.to_owned(),
                 params: vec![
-                    libsql::Value::Text(PHONE_LINK_KEY.to_owned()),
-                    libsql::Value::Text(value),
-                    libsql::Value::Text(now.clone()),
+                    crate::db::Value::Text(PHONE_LINK_KEY.to_owned()),
+                    crate::db::Value::Text(value),
+                    crate::db::Value::Text(now.clone()),
                 ],
             }],
             &now,
@@ -437,9 +438,13 @@ impl SettingsDb {
         let held = commands_hash(&link.commands)?;
         if held == commands_hash(&shipped_full_app_commands()?)? {
             let now = util::now_rfc3339()?;
-            let tx = begin_migration_tx(self.conn()).await?;
-            record_shipped(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY, &held, &now).await?;
-            commit_migration_tx(tx).await?;
+            self.conn()
+                .with_conn(move |conn| {
+                    let tx = begin_migration_tx(conn)?;
+                    record_shipped(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY, &held, &now)?;
+                    commit_migration_tx(tx)
+                })
+                .await?;
         }
         Ok(())
     }
@@ -459,65 +464,64 @@ impl SettingsDb {
             .map(|list| commands_hash(list))
             .collect::<Result<Vec<_>, _>>()?;
         let now = util::now_rfc3339()?;
-        let tx = begin_migration_tx(self.conn()).await?;
-        let stored = {
-            let mut rows = tx
-                .query(
-                    "SELECT value FROM settings WHERE key = ?1",
-                    [PHONE_LINK_KEY],
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_migration_tx(conn)?;
+                let stored = tx
+                    .query(
+                        "SELECT value FROM settings WHERE key = ?1",
+                        [PHONE_LINK_KEY],
+                    )
+                    .seal()?
+                    .next()
+                    .map(|row| row.get::<String>(0).seal())
+                    .transpose()?;
+                // A row that does not parse is left to the read path, which names it.
+                let link = stored.and_then(|text| serde_json::from_str::<PhoneLink>(&text).ok());
+                let Some(mut link) = link.filter(|l| !l.commands.is_empty()) else {
+                    tx.rollback().seal()?;
+                    return Ok(FullAppFollow::NotChosen);
+                };
+                let held = commands_hash(&link.commands)?;
+                if held == shipped {
+                    record_shipped(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY, &shipped, &now)?;
+                    commit_migration_tx(tx)?;
+                    return Ok(FullAppFollow::Current);
+                }
+                let recorded = seed_record(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY)?;
+                // A record is what this install last held as the whole app, so it
+                // alone decides. The earlier lists stand in only where no release
+                // recorded one: a list cut down by hand can equal an earlier list.
+                let unedited = match recorded.flatten() {
+                    Some(recorded) => recorded == held,
+                    None => previous.contains(&held),
+                };
+                // No save writes a name twice, so a row that has one was written
+                // around the save and is its owner's.
+                let names: BTreeSet<&str> = link.commands.iter().map(String::as_str).collect();
+                let unedited = unedited && names.len() == link.commands.len();
+                if !unedited {
+                    tx.rollback().seal()?;
+                    return Ok(FullAppFollow::EditedKept {
+                        missing: full_app_missing(&link.commands)?,
+                    });
+                }
+                let added = full_app_missing(&link.commands)?;
+                link.commands = full;
+                tx.execute(
+                    "UPDATE settings SET value = ?1, updated_at = ?2 WHERE key = ?3",
+                    [
+                        crate::db::Value::Text(serde_json::to_string(&link)?),
+                        crate::db::Value::Text(now.clone()),
+                        crate::db::Value::Text(PHONE_LINK_KEY.to_owned()),
+                    ],
                 )
-                .await
                 .seal()?;
-            match rows.next().await.seal()? {
-                Some(row) => Some(row.get::<String>(0).seal()?),
-                None => None,
-            }
-        };
-        // A row that does not parse is left to the read path, which names it.
-        let link = stored.and_then(|text| serde_json::from_str::<PhoneLink>(&text).ok());
-        let Some(mut link) = link.filter(|l| !l.commands.is_empty()) else {
-            tx.rollback().await.seal()?;
-            return Ok(FullAppFollow::NotChosen);
-        };
-        let held = commands_hash(&link.commands)?;
-        if held == shipped {
-            record_shipped(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY, &shipped, &now).await?;
-            commit_migration_tx(tx).await?;
-            return Ok(FullAppFollow::Current);
-        }
-        let recorded = seed_record(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY).await?;
-        // A record is what this install last held as the whole app, so it
-        // alone decides. The earlier lists stand in only where no release
-        // recorded one: a list cut down by hand can equal an earlier list.
-        let unedited = match recorded.flatten() {
-            Some(recorded) => recorded == held,
-            None => previous.contains(&held),
-        };
-        // No save writes a name twice, so a row that has one was written
-        // around the save and is its owner's.
-        let names: BTreeSet<&str> = link.commands.iter().map(String::as_str).collect();
-        let unedited = unedited && names.len() == link.commands.len();
-        if !unedited {
-            tx.rollback().await.seal()?;
-            return Ok(FullAppFollow::EditedKept {
-                missing: full_app_missing(&link.commands)?,
-            });
-        }
-        let added = full_app_missing(&link.commands)?;
-        link.commands = full;
-        tx.execute(
-            "UPDATE settings SET value = ?1, updated_at = ?2 WHERE key = ?3",
-            [
-                libsql::Value::Text(serde_json::to_string(&link)?),
-                libsql::Value::Text(now.clone()),
-                libsql::Value::Text(PHONE_LINK_KEY.to_owned()),
-            ],
-        )
-        .await
-        .seal()?;
-        record_shipped(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY, &shipped, &now).await?;
-        commit_migration_tx(tx).await?;
-        Ok(FullAppFollow::Updated { added })
+                record_shipped(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY, &shipped, &now)?;
+                commit_migration_tx(tx)?;
+                Ok(FullAppFollow::Updated { added })
+            })
+            .await
     }
 }
 
@@ -732,7 +736,7 @@ mod tests {
     }
 
     /// The stored text and its stamp, exactly as on disk.
-    async fn raw_row(conn: &libsql::Connection) -> (String, String) {
+    async fn raw_row(conn: &crate::db::Connection) -> (String, String) {
         let mut rows = conn
             .query(
                 "SELECT value, updated_at FROM settings WHERE key = ?1",
@@ -740,7 +744,7 @@ mod tests {
             )
             .await
             .expect("query");
-        let row = rows.next().await.expect("step").expect("a row");
+        let row = rows.next().expect("a row");
         (
             row.get::<String>(0).expect("value"),
             row.get::<String>(1).expect("updated_at"),
@@ -758,12 +762,9 @@ mod tests {
             }
             let (_dir, path) = pre_step_file(&row).await;
             // Read around `SettingsDb::open`, which would migrate first.
-            let unmigrated = libsql::Builder::new_local(path.as_std_path())
-                .build()
+            let unmigrated = crate::db::Connection::open(path.as_std_path())
                 .await
-                .expect("raw open")
-                .connect()
-                .expect("connect");
+                .expect("raw open");
             let stamped = raw_row(&unmigrated).await;
             let db = SettingsDb::open(&path).await.expect("reopen migrates");
 
@@ -1004,14 +1005,17 @@ mod tests {
             ..on("100.64.0.1:4960")
         };
         db.phone_link_set(&whole).await.expect("save");
-        let tx = begin_migration_tx(db.conn()).await.expect("tx");
-        assert_eq!(
-            seed_record(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY)
-                .await
-                .expect("record"),
-            Some(Some(commands_hash(&full).expect("hash")))
-        );
-        commit_migration_tx(tx).await.expect("commit");
+        let recorded = db
+            .conn()
+            .with_conn(|conn| {
+                let tx = begin_migration_tx(conn)?;
+                let recorded = seed_record(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY)?;
+                commit_migration_tx(tx)?;
+                Ok::<_, SettingsError>(recorded)
+            })
+            .await
+            .expect("record");
+        assert_eq!(recorded, Some(Some(commands_hash(&full).expect("hash"))));
         assert_eq!(
             db.phone_link_follow_full_app().await.expect("follow"),
             FullAppFollow::Current

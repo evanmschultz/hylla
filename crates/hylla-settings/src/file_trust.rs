@@ -18,9 +18,9 @@
 //! implies the other.
 
 use camino::{Utf8Path, Utf8PathBuf};
-use libsql::Value;
 use time::OffsetDateTime;
 
+use crate::db::{Row, Value};
 use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
 use crate::trust::normalize_abs_gated;
 use crate::{SealDriverError, SettingsDb, SettingsError, TrustDecision, util};
@@ -91,7 +91,7 @@ fn checked_sha256(sha256: &str) -> Result<&str, SettingsError> {
     }
 }
 
-fn row_to_decision(row: &libsql::Row) -> Result<FileDecision, SettingsError> {
+fn row_to_decision(row: &Row) -> Result<FileDecision, SettingsError> {
     let path: String = row.get(0).seal()?;
     let decision: String = row.get(2).seal()?;
     let decided_at: String = row.get(3).seal()?;
@@ -128,7 +128,7 @@ impl SettingsDb {
             )
             .await
             .seal()?;
-        let Some(row) = rows.next().await.seal()? else {
+        let Some(row) = rows.next() else {
             return Ok(FileTrust::Unknown);
         };
         let stored = row_to_decision(&row)?;

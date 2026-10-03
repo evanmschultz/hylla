@@ -15,9 +15,9 @@
 //! (`hylla-settings` cannot see `hylla-workflow`): `on_expiry` and `answer` are
 //! opaque JSON gated by `CHECK(json_valid)`.
 
-use libsql::{Row, Value};
 use serde_json::Value as Json;
 
+use crate::db::{Row, Value};
 use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
@@ -174,7 +174,7 @@ impl SettingsDb {
             )
             .await
             .seal()?;
-        match rows.next().await.seal()? {
+        match rows.next() {
             Some(row) => Ok(Some(row_to_gate(&row)?)),
             None => Ok(None),
         }
@@ -303,7 +303,7 @@ impl SettingsDb {
             )
             .await
             .seal()?;
-        match rows.next().await.seal()? {
+        match rows.next() {
             Some(row) => Ok(Some(ReplayBinding {
                 hook_seed: seed_from_sql(row.get(0).seal()?),
                 definition_hash: row.get(1).seal()?,

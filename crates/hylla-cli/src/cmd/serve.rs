@@ -213,7 +213,7 @@ fn requested_identity(args: &ServeArgs) -> Option<ShadowSessionIdentity> {
 /// whole ready feed would answer empty, which a caller cannot tell from finished work. Names the
 /// pin and the artifact's latest ingest. An artifact holding no node at all is left to serve.
 async fn refuse_a_pin_that_sees_nothing(
-    storage: &hylla_storage_libsql::LibsqlStorage,
+    storage: &hylla_storage_sqlite::SqliteStorage,
     binding: &AuthorityBinding,
 ) -> anyhow::Result<()> {
     use hylla_model::{NodeQuery, Scope, SnapshotPredicate};
@@ -841,7 +841,7 @@ mod tests {
     }
 
     /// WFAUTH-1: real serve construction carries the exact full identity pair
-    /// into the lifetime-bound server scope. The real in-memory libsql corpus,
+    /// into the lifetime-bound server scope. The real in-memory SQLite corpus,
     /// on-disk settings.db, and startup recovery all run.
     #[tokio::test]
     async fn full_authority_binds_the_exact_shadow_session_identity() {
@@ -1013,7 +1013,7 @@ mod tests {
         );
     }
 
-    /// The tables `LibsqlStorage::ensure_schema` leaves on a VECTOR-LESS store:
+    /// The tables `SqliteStorage::ensure_schema` leaves on a VECTOR-LESS store:
     /// its DDL tables plus the FTS5 virtual table. `node_embeddings` is
     /// deliberately absent — an unconfigured width creates no vector table — so
     /// it appearing here is a difference [`assert_rowless_whole_schema`]
@@ -1038,13 +1038,6 @@ mod tests {
     /// FTS5 growing a new one, or a corpus table that merely shares a vtab's
     /// name prefix — stays in the inventory and reddens the set equality, which
     /// is the direction that keeps a whole namespace from going unchecked.
-    ///
-    /// Neither of those two is the cause likeliest to fire first. A
-    /// vector-configured corpus mints `node_embeddings_vec_idx_shadow`
-    /// (`crates/hylla-storage-libsql/src/vector.rs:1096`), and
-    /// `node_embeddings` is a PLAIN table, so that name carries zero vtab
-    /// prefix, survives this filter untouched, and reaches the equality as an
-    /// unexpected EXTRA alongside `node_embeddings` itself.
     const VTAB_SHADOW_SUFFIXES: [&str; 5] = ["config", "content", "data", "docsize", "idx"];
 
     /// The residue's OWN table inventory, read out of `sqlite_master`.
@@ -1057,21 +1050,21 @@ mod tests {
     /// suffix half bounds the filter to the names FTS5 is known to mint, so a
     /// table sharing a vtab's prefix under some other suffix reaches the
     /// equality instead of being discarded by prefix alone.
-    async fn residue_tables(conn: &libsql::Connection) -> Vec<String> {
+    fn residue_tables(conn: &rusqlite::Connection) -> Vec<String> {
         let mut declared: Vec<String> = Vec::new();
         let mut vtabs: Vec<String> = Vec::new();
-        let mut rows = conn
-            .query(
+        let rows: Vec<(String, Option<String>)> = conn
+            .prepare(
                 r"SELECT name, sql FROM sqlite_master
                   WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\'
                   ORDER BY name",
-                (),
             )
-            .await
-            .expect("read the residue table inventory");
-        while let Some(row) = rows.next().await.expect("next sqlite_master row") {
-            let name = row.get::<String>(0).expect("table name");
-            let ddl = row.get::<Option<String>>(1).expect("table ddl");
+            .expect("prepare the residue table inventory")
+            .query_map((), |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("read the residue table inventory")
+            .collect::<Result<_, _>>()
+            .expect("next sqlite_master row");
+        for (name, ddl) in rows {
             if ddl.is_some_and(|ddl| {
                 ddl.trim_start()
                     .to_ascii_uppercase()
@@ -1105,38 +1098,28 @@ mod tests {
     /// DDL rather than inferred from column metadata: a plain table may also
     /// declare a column with an empty type, so the metadata shape does not
     /// separate the two.
-    async fn is_virtual_table(conn: &libsql::Connection, table: &str) -> bool {
-        let mut rows = conn
-            .query(
-                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                libsql::params![table],
-            )
-            .await
-            .unwrap_or_else(|err| panic!("read {table} ddl: {err}"));
-        let row = rows
-            .next()
-            .await
-            .expect("next sqlite_master row")
-            .unwrap_or_else(|| panic!("{table} left sqlite_master mid-probe"));
-        row.get::<Option<String>>(0)
-            .expect("table ddl")
-            .is_some_and(|ddl| {
-                ddl.trim_start()
-                    .to_ascii_uppercase()
-                    .starts_with("CREATE VIRTUAL TABLE")
-            })
+    fn is_virtual_table(conn: &rusqlite::Connection, table: &str) -> bool {
+        conn.query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .unwrap_or_else(|err| panic!("read {table} ddl: {err}"))
+        .is_some_and(|ddl| {
+            ddl.trim_start()
+                .to_ascii_uppercase()
+                .starts_with("CREATE VIRTUAL TABLE")
+        })
     }
 
     /// The column the residue probe names on `table`: the first one declared
     /// that is neither a rowid alias nor nullable.
     ///
-    /// A rowid alias rides in an index over the table by construction, so an
-    /// index whose b-tree is empty by design still answers a probe naming it —
-    /// the shape the name-a-real-column convention at
-    /// `crates/hylla-storage-libsql/src/vector.rs:1093-1104` exists to escape.
-    /// `external_facts` declares `rowid INTEGER PRIMARY KEY` first and
-    /// `idx_external_facts_doi` carries that rowid, so picking by POSITION
-    /// lands on the aliased column exactly where the convention matters.
+    /// A rowid alias rides in every index over the table by construction, so a
+    /// probe naming it can be answered from an index, and this proof is about
+    /// the rows the table itself holds. `external_facts` declares
+    /// `rowid INTEGER PRIMARY KEY` first and `idx_external_facts_doi` carries
+    /// that rowid, so picking by POSITION lands on the aliased column.
     ///
     /// Selection ranges over whatever `PRAGMA table_info` reports for whichever
     /// tables the inventory returned, so a table joining the residue later is
@@ -1145,15 +1128,6 @@ mod tests {
     /// constant, to position, or to the rowid would reinstate the hazard while
     /// reading as repaired.
     ///
-    /// WHAT THIS BUYS ON LIBSQL TODAY, MEASURED on `external_facts` carrying
-    /// one row rather than argued: `EXPLAIN QUERY PLAN` returns
-    /// `SCAN external_facts USING COVERING INDEX idx_external_facts_doi` for
-    /// the rowid form AND for the `doi` form, in both planner states, and the
-    /// row is found under each. So the selection is a CONFORMANCE repair
-    /// against the cited convention and future-proofing across a libsql bump —
-    /// the plan itself is unmoved, and a reader re-deriving it here will
-    /// measure agreement between the two forms.
-    ///
     /// UNCOVERED BY THIS CHOICE. A virtual table declares its columns without
     /// constraint metadata — `table_info` reports `notnull` 0 for each
     /// `nodes_fts` column — so the nullability half is unmeasurable there and
@@ -1161,17 +1135,20 @@ mod tests {
     /// also deliberately conservative: a composite key whose leading column is
     /// `INTEGER` is skipped rather than named, which costs a candidate column
     /// and adds nothing to the probe.
-    async fn probe_column(conn: &libsql::Connection, table: &str) -> ProbeColumn {
-        let virtual_table = is_virtual_table(conn, table).await;
-        let mut columns = conn
-            .query(&format!(r#"PRAGMA table_info("{table}")"#), ())
-            .await
-            .unwrap_or_else(|err| panic!("read {table} columns: {err}"));
-        while let Some(row) = columns.next().await.expect("next table_info row") {
-            let name: String = row.get(1).expect("column name");
-            let declared: String = row.get(2).expect("column type");
-            let notnull = row.get::<i64>(3).expect("column notnull") != 0;
-            let keyed = row.get::<i64>(5).expect("column pk") != 0;
+    fn probe_column(conn: &rusqlite::Connection, table: &str) -> ProbeColumn {
+        let virtual_table = is_virtual_table(conn, table);
+        // `(name, declared type, notnull, pk)` per declared column.
+        let columns: Vec<(String, String, i64, i64)> = conn
+            .prepare(&format!(r#"PRAGMA table_info("{table}")"#))
+            .unwrap_or_else(|err| panic!("read {table} columns: {err}"))
+            .query_map((), |row| {
+                Ok((row.get(1)?, row.get(2)?, row.get(3)?, row.get(5)?))
+            })
+            .unwrap_or_else(|err| panic!("read {table} columns: {err}"))
+            .collect::<Result<_, _>>()
+            .expect("next table_info row");
+        for (name, declared, notnull, keyed) in columns {
+            let (notnull, keyed) = (notnull != 0, keyed != 0);
             let rowid_alias = matches!(
                 name.to_ascii_lowercase().as_str(),
                 "rowid" | "oid" | "_rowid_"
@@ -1199,9 +1176,8 @@ mod tests {
     /// adapter's DDL later is covered the moment the set equality is updated.
     /// The probe names a column [`probe_column`] SELECTED BY PROPERTY — not a
     /// rowid alias, and declared `NOT NULL` where the table carries constraint
-    /// metadata — per the name-a-real-column convention at
-    /// `crates/hylla-storage-libsql/src/vector.rs:1093-1104`. A named column is
-    /// not a count, so the count ban this file inherits still holds.
+    /// metadata. A named column is not a count, so the count ban this file
+    /// inherits still holds.
     ///
     /// WHAT THE LOOP ENFORCES, over the inventory the residue itself reported
     /// rather than over a list of table names: the selected column is not a
@@ -1216,19 +1192,8 @@ mod tests {
     /// WHAT THE LOOP LEAVES OPEN: nullability on a virtual table, which
     /// declares none, and the plan the engine actually chooses, which this
     /// asserts nothing about.
-    ///
-    /// WHAT THE NAMED COLUMN ESCAPES HERE, MEASURED on libsql over this residue
-    /// rather than argued: as yet, nothing. `EXPLAIN QUERY PLAN` returns an
-    /// IDENTICAL plan for the named-column and the constant-selecting form
-    /// across both planner states, for each of the ten tables — the indexes the
-    /// planner picks here are unqualified, so they cover a named column too.
-    /// Index emptiness therefore equals table emptiness on this fixture, the
-    /// residue's partial indexes stay unusable for an unqualified probe, and
-    /// the hazardous shape is absent by construction. The hazard this shape
-    /// answers is LATENT: it arrives with a vector-configured corpus, and the
-    /// column name is what meets it there.
-    async fn assert_rowless_whole_schema(conn: &libsql::Connection) {
-        let tables = residue_tables(conn).await;
+    fn assert_rowless_whole_schema(conn: &rusqlite::Connection) {
+        let tables = residue_tables(conn);
         assert_eq!(
             tables.iter().map(String::as_str).collect::<Vec<_>>(),
             RESIDUE_TABLES,
@@ -1236,7 +1201,7 @@ mod tests {
         );
         let mut probed_external_facts = false;
         for table in &tables {
-            let column = probe_column(conn, table).await;
+            let column = probe_column(conn, table);
             assert!(
                 !column.rowid_alias,
                 "the residue probe on {table} named the rowid alias {}, which an index over {table} carries by construction",
@@ -1255,17 +1220,15 @@ mod tests {
                     "external_facts leads with its rowid alias and idx_external_facts_doi carries it, so a probe naming the rowid is answerable from that index"
                 );
             }
-            let mut rows = conn
-                .query(
-                    &format!(r#"SELECT "{}" FROM "{table}" LIMIT 1"#, column.name),
-                    (),
-                )
-                .await
-                .unwrap_or_else(|err| panic!("probe {table} for rows: {err}"));
-            assert!(
-                rows.next().await.expect("next probe row").is_none(),
-                "the reject wrote a row into {table}"
-            );
+            let holds_a_row = conn
+                .prepare(&format!(
+                    r#"SELECT "{}" FROM "{table}" LIMIT 1"#,
+                    column.name
+                ))
+                .unwrap_or_else(|err| panic!("probe {table} for rows: {err}"))
+                .exists(())
+                .expect("next probe row");
+            assert!(!holds_a_row, "the reject wrote a row into {table}");
         }
         assert!(
             probed_external_facts,
@@ -1305,18 +1268,12 @@ mod tests {
             corpus.is_file(),
             "the corpus file the opener creates before the reject survives it"
         );
-        let residue = libsql::Builder::new_local(corpus.to_str().unwrap())
-            .build()
-            .await
-            .expect("the residue reopens")
-            .connect()
-            .expect("the residue connects");
-        assert_rowless_whole_schema(&residue).await;
+        let residue = rusqlite::Connection::open(&corpus).expect("the residue reopens");
+        assert_rowless_whole_schema(&residue);
         residue
-            .execute("ANALYZE", ())
-            .await
+            .execute_batch("ANALYZE")
             .expect("ANALYZE the residue");
-        assert_rowless_whole_schema(&residue).await;
+        assert_rowless_whole_schema(&residue);
         assert!(
             !dir.path().join("state").join("settings.db").exists(),
             "the reject still precedes every durable-state step but the corpus open"

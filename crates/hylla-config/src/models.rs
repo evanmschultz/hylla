@@ -2056,7 +2056,7 @@ mod tests {
     /// downgrade to vector-less.
     #[test]
     fn shared_resolver_absence_is_none_and_any_hit_fails_loud_typed() {
-        let unrelated = cascade_of("[storage]\nbackend = \"libsql\"\n");
+        let unrelated = cascade_of("[storage]\nbackend = \"sqlite\"\n");
         assert!(
             resolve_optional_embedding_dim(&unrelated, "embed_content")
                 .expect("absence is not an error")

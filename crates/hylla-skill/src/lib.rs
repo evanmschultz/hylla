@@ -338,18 +338,18 @@ mod tests {
         ArtifactRef, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, NodeIdBuilder, Scope, Snapshot,
         SnapshotWindow,
     };
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use hylla_test_support::fixtures::{make_changeset, make_node};
     use pretty_assertions::assert_eq;
 
     use super::*;
 
-    /// Real, in-process (no Docker) libsql-backed `GraphSource` — this is
-    /// what wires `LibsqlStorage`'s own real `edges` read into
+    /// Real, in-process (no Docker) SQLite-backed `GraphSource` — this is
+    /// what wires `SqliteStorage`'s own real `edges` read into
     /// `build_graph_group`'s port, proving the skill flow against a real
     /// storage backend rather than a hand-rolled fixture graph.
-    impl GraphSource for LibsqlStorage {
-        type Error = hylla_storage_libsql::LibsqlError;
+    impl GraphSource for SqliteStorage {
+        type Error = hylla_storage_sqlite::SqliteError;
 
         async fn outgoing_edges(
             &self,
@@ -390,8 +390,8 @@ mod tests {
         }
     }
 
-    async fn seeded_store() -> (LibsqlStorage, ArtifactRef) {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn seeded_store() -> (SqliteStorage, ArtifactRef) {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
 
@@ -526,10 +526,10 @@ mod tests {
 
     /// Traversal-specific authority proof: a group built AS OF committed band 1
     /// excludes an edge (and its otherwise-reachable endpoint) minted at band 2.
-    /// Real in-process libsql, forward-only per-band changesets — no mock.
+    /// Real in-process SQLite, forward-only per-band changesets — no mock.
     #[tokio::test]
     async fn traversal_at_pin_n_excludes_an_edge_added_at_n_plus_1() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let artifact = ArtifactRef::new("github.com/me/pinned", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
@@ -598,7 +598,7 @@ mod tests {
     /// Whether the storage node read at `at` yields `id` — the reference answer
     /// [`GraphSource::node_exists_at`] must equal.
     async fn storage_has_node(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         scope: &Scope,
         id: &NodeId,
         at: Option<SnapshotPredicate>,
@@ -619,7 +619,7 @@ mod tests {
     /// The storage edge read at `at` — the reference answer
     /// [`GraphSource::outgoing_edges`] must equal.
     async fn storage_edges_from(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         scope: &Scope,
         id: &NodeId,
         at: Option<SnapshotPredicate>,
@@ -645,7 +645,7 @@ mod tests {
     /// legacy raw content is kept at every one of them.
     #[tokio::test]
     async fn graph_source_answers_exactly_what_the_storage_read_yields_at_each_pin() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let artifact = ArtifactRef::new("github.com/me/bands", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
@@ -734,7 +734,7 @@ mod tests {
     /// A real-data check provider (not a behavioral storage mock): it answers
     /// `run_check` by name from a fixed table, so tests can drive the
     /// composition/cap/fail-loud paths deterministically. The real S3a-check
-    /// integration lives in `hylla-mcp` over real libsql.
+    /// integration lives in `hylla-mcp` over real SQLite.
     struct TableChecks {
         /// `check name -> the findings it emits`.
         by_name: std::collections::HashMap<String, Vec<Finding>>,
@@ -1035,7 +1035,7 @@ mod tests {
     }
 
     /// CHARACTERIZATION LOCK on the returned `SkillResult` over one real
-    /// in-process libsql store, at two bounds, before `build_graph_group` moves
+    /// in-process SQLite store, at two bounds, before `build_graph_group` moves
     /// off the `GraphSource` port: nodes and edges in returned order, the
     /// `truncated` flag and its unknown, boundary suggestions, and findings
     /// emptiness.
@@ -1050,7 +1050,7 @@ mod tests {
     /// gate but is not claimed as a falsifier here.
     #[tokio::test]
     async fn skill_group_characterization_locks_nodes_edges_truncation_and_suggestions() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let artifact = ArtifactRef::new("github.com/me/chars", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());

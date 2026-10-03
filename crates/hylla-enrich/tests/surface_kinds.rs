@@ -23,29 +23,29 @@ use hylla_model::{
 };
 use hylla_settings::SettingsDb;
 use hylla_storage::{CasExpectation, Storage, StorageError};
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use tempfile::TempDir;
 
-struct RealStore(Arc<LibsqlStorage>);
+struct RealStore(Arc<SqliteStorage>);
 
 #[async_trait]
 impl EnrichmentStore for RealStore {
     type Error = StorageError;
 
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, Self::Error> {
-        <LibsqlStorage as Storage>::get_node(&self.0, scope, id).await
+        <SqliteStorage as Storage>::get_node(&self.0, scope, id).await
     }
 
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, Self::Error>> {
-        <LibsqlStorage as Storage>::nodes(&self.0, q)
+        <SqliteStorage as Storage>::nodes(&self.0, q)
     }
 
     fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, Self::Error>> {
-        <LibsqlStorage as Storage>::edges(&self.0, q)
+        <SqliteStorage as Storage>::edges(&self.0, q)
     }
 
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, Self::Error> {
-        <LibsqlStorage as Storage>::apply(&self.0, cs).await
+        <SqliteStorage as Storage>::apply(&self.0, cs).await
     }
 }
 
@@ -57,7 +57,7 @@ impl EnrichmentSubmitStore for RealStore {
         expectation: CasExpectation,
         summary_embedding: Vec<f32>,
     ) -> Result<ApplyReport, Self::Error> {
-        <LibsqlStorage as Storage>::apply_enrichment_submit(
+        <SqliteStorage as Storage>::apply_enrichment_submit(
             &self.0,
             changes,
             expectation,
@@ -109,7 +109,7 @@ fn embedder() -> hylla_enrich::SummaryEmbeddingRuntime {
 
 /// The production pipeline over a repo holding code and all three surfaces.
 async fn ingested() -> (RealStore, TempDir) {
-    let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    let storage = SqliteStorage::open_in_memory().await.expect("open");
     storage
         .configure_embedding_dim(hylla_ingest::testing::dimension())
         .expect("declare the vector width before schema");
@@ -167,7 +167,7 @@ async fn policy(db: &SettingsDb) -> DeclaredEligibilityPolicy {
 }
 
 async fn all_nodes(store: &RealStore) -> Vec<Node> {
-    <LibsqlStorage as Storage>::nodes(
+    <SqliteStorage as Storage>::nodes(
         &store.0,
         NodeQuery {
             scope: Some(Scope::Artifact(artifact())),

@@ -4,7 +4,7 @@
 //! Storage retires nodes and edges independently — an `apply` may close a node
 //! window while an incident edge stays open, and a batch may mint an edge onto
 //! an endpoint that never existed — so endpoint existence is READ-SIDE-DEFENDED
-//! (`hylla-storage-libsql/src/apply.rs`, `close_incident_edges`). Every
+//! (`hylla-storage-sqlite/src/apply.rs`, `close_incident_edges`). Every
 //! consumer here that turns an edge into a node id owes that defence.
 //!
 //! A SET, not a point read: `NodeQuery` carries no id filter, so every per-id
@@ -51,7 +51,7 @@ pub(crate) struct NodeLabel {
 /// STORAGE OWNS THE BAND RULE — this holds no predicate of its own, so there is
 /// one definition of "working" rather than a Rust copy that can drift from it. A
 /// COMMITTED `At` pin routes through `push_exclude_working_band`
-/// (`hylla-storage-libsql/src/reads.rs`), which excludes the scaled in-flight
+/// (`hylla-storage-sqlite/src/reads.rs`), which excludes the scaled in-flight
 /// overlay (`version_start >= SCALE` off a boundary) while deliberately KEEPING
 /// legacy band-0 raw committed content (`version_start` below `SCALE`) — a
 /// Rust-side band test cannot express that, because `Snapshot`'s modulo reports
@@ -140,7 +140,7 @@ mod tests {
         ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, Snapshot, SnapshotWindow,
     };
     use hylla_storage::{WorkingOpen, WorkingSetOp};
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
 
     use super::*;
 
@@ -154,7 +154,7 @@ mod tests {
     #[tokio::test]
     async fn a_working_row_is_present_at_a_working_pin_absent_at_a_committed_pin_and_a_legacy_raw_row_is_kept()
      {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
 
         let artifact = ArtifactRef::new("github.com/hylla-io/endpoint-fixture", "main").unwrap();

@@ -20,10 +20,10 @@
 //!
 //! [`NodeLookup`] is a deliberately narrow port (one read method, not the
 //! full `hylla_storage::Storage` surface) so this module has no dependency
-//! on any concrete storage adapter — `hylla-storage-libsql` is only a
-//! dev-dependency of this crate, so real in-process-libsql coverage comes
-//! from a test-local `impl NodeLookup for LibsqlStorage` instead of a
-//! production dependency on either `hylla-storage` or `hylla-storage-libsql`.
+//! on any concrete storage adapter — `hylla-storage-sqlite` is only a
+//! dev-dependency of this crate, so real in-process-SQLite coverage comes
+//! from a test-local `impl NodeLookup for SqliteStorage` instead of a
+//! production dependency on either `hylla-storage` or `hylla-storage-sqlite`.
 
 use hylla_model::{Node, NodeId, Scope};
 
@@ -108,7 +108,7 @@ mod tests {
     /// values the test seeds into it — the same "spy, not a behavioral
     /// mock" carve-out the workspace's no-mocks test policy allows, kept
     /// deliberately tiny (a `HashMap` lookup) so `resolve`'s pure
-    /// decision logic can be unit-tested without spinning up libsql; the
+    /// decision logic can be unit-tested without spinning up SQLite; the
     /// REAL store-backed path is covered by `tests/builder_code.rs`.
     struct SeededReader(Mutex<HashMap<String, Node>>);
 

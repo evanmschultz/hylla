@@ -243,7 +243,7 @@ mod tests {
     use hylla_config::{Cascade, INGEST_DEFAULTS_TOML, Layer, resolve_file_root_kinds};
     use hylla_doc::PdfiumDocLoader;
     use hylla_model::{ArtifactRef, Snapshot};
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
 
@@ -263,10 +263,10 @@ mod tests {
             .value
     }
 
-    /// Keeps the tempdirs alive for the corpus's lifetime — an on-disk libsql
+    /// Keeps the tempdirs alive for the corpus's lifetime — an on-disk SQLite
     /// file whose directory is dropped stops answering.
     struct Corpus {
-        storage: LibsqlStorage,
+        storage: SqliteStorage,
         scope: Scope,
         code_paths: Vec<Utf8PathBuf>,
         doc_path: Utf8PathBuf,
@@ -275,7 +275,7 @@ mod tests {
         _repo: TempDir,
     }
 
-    /// One real `IngestPipeline` run into a real ON-DISK libsql corpus over a
+    /// One real `IngestPipeline` run into a real ON-DISK SQLite corpus over a
     /// tempdir holding `code_roots` Rust files, one markdown file and NO
     /// doc-route file, so `doc.Doc` is a declared kind matching zero rows.
     ///
@@ -284,9 +284,9 @@ mod tests {
     /// the width is configured before the schema and the runtime attached.
     async fn ingest_fixture(code_roots: usize) -> Corpus {
         let db_dir = TempDir::new().expect("db tempdir");
-        let storage = LibsqlStorage::open_local(db_dir.path().join("hylla.db"))
+        let storage = SqliteStorage::open_local(db_dir.path().join("hylla.db"))
             .await
-            .expect("open on-disk libsql");
+            .expect("open on-disk SQLite");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("configure embedding dimension before schema");
@@ -395,9 +395,9 @@ mod tests {
     #[tokio::test]
     async fn located_arm_recovers_the_build_surface_root_the_kind_read_misses() {
         let db_dir = TempDir::new().expect("db tempdir");
-        let storage = LibsqlStorage::open_local(db_dir.path().join("hylla.db"))
+        let storage = SqliteStorage::open_local(db_dir.path().join("hylla.db"))
             .await
-            .expect("open on-disk libsql");
+            .expect("open on-disk SQLite");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("configure embedding dimension before schema");
@@ -469,7 +469,7 @@ mod tests {
     /// The two reads plus the walk an eviction pass over this artifact would
     /// see, every one of them produced by the real pipeline and real walker.
     ///
-    /// The tempdirs stay owned so the on-disk libsql file and the walked tree
+    /// The tempdirs stay owned so the on-disk SQLite file and the walked tree
     /// outlive the reads taken from them.
     struct VanishedFixture {
         inventory: FileRootInventory,
@@ -504,9 +504,9 @@ mod tests {
     /// elements in a determinate order.
     async fn vanished_fixture() -> VanishedFixture {
         let db_dir = TempDir::new().expect("db tempdir");
-        let storage = LibsqlStorage::open_local(db_dir.path().join("hylla.db"))
+        let storage = SqliteStorage::open_local(db_dir.path().join("hylla.db"))
             .await
-            .expect("open on-disk libsql");
+            .expect("open on-disk SQLite");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("configure embedding dimension before schema");

@@ -20,15 +20,13 @@
 //! would destroy declared bodies and orphaning would leave rows keyed on a group
 //! no read resolves; the refusal is the only option that loses nothing.
 
-use libsql::{Row, TransactionBehavior, Value};
 use thiserror::Error;
 use time::OffsetDateTime;
 
-use crate::prompt_profile::{commit, profiles_naming, stored_description};
+use crate::db::{Query, Row, TransactionBehavior, Value};
+use crate::prompt_profile::{profiles_naming, stored_description};
 use crate::prompt_seed::shipped_layer_on;
-use crate::retry::{
-    begin_with_lock_retry, count_returned_with_lock_retry, execute_with_lock_retry,
-};
+use crate::retry::{begin_with_lock_retry, commit_with_lock_retry, count_returned_with_lock_retry};
 use crate::util::{self, Listing, list_drained};
 use crate::{ComponentSeed, Description, ProfileName, SealDriverError, SettingsDb, SettingsError};
 
@@ -192,42 +190,34 @@ impl SettingsDb {
         description: &Description,
     ) -> Result<(), GroupCreateError> {
         let now = util::now_rfc3339()?;
-        let tx = begin_with_lock_retry(self.conn(), TransactionBehavior::Immediate, |_| {
-            std::future::ready(())
-        })
-        .await?;
-        if shipped_layer_on(&tx, shipped)
-            .await?
-            .components
-            .contains(name)
-        {
-            return Err(GroupCreateError::AlreadyExists { name: name.clone() });
-        }
-        // The inserted row is counted from RETURNING, not the connection's
-        // count: the handle is shared, so another task's statement can replace
-        // that count between this step and the read.
-        let mut returned = tx
-            .query(
-                "INSERT INTO prompt_groups (name, description, updated_at)
-                 VALUES (?1, ?2, ?3)
-                 ON CONFLICT(name) DO NOTHING
-                 RETURNING name",
-                [
-                    Value::Text(name.as_str().to_string()),
-                    Value::Text(description.as_str().to_string()),
-                    Value::Text(now),
-                ],
-            )
+        let (shipped, name, description) = (shipped.to_vec(), name.clone(), description.clone());
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                if shipped_layer_on(&tx, &shipped)?.components.contains(&name) {
+                    return Err(GroupCreateError::AlreadyExists { name });
+                }
+                // The inserted row is counted from RETURNING: the rows a
+                // statement returns are its own.
+                let inserted = tx
+                    .query(
+                        "INSERT INTO prompt_groups (name, description, updated_at)
+                         VALUES (?1, ?2, ?3)
+                         ON CONFLICT(name) DO NOTHING
+                         RETURNING name",
+                        [
+                            Value::Text(name.as_str().to_string()),
+                            Value::Text(description.as_str().to_string()),
+                            Value::Text(now),
+                        ],
+                    )
+                    .seal()?
+                    .len();
+                // A refusal drops the transaction open, which rolls it back.
+                created(&name, inserted as u64)?;
+                Ok(commit_with_lock_retry(tx)?)
+            })
             .await
-            .seal()?;
-        let mut inserted = 0;
-        while returned.next().await.seal()?.is_some() {
-            inserted += 1;
-        }
-        // A refusal drops the transaction open, which rolls it back.
-        created(name, inserted)?;
-        commit(tx).await?;
-        Ok(())
     }
 
     /// Sets the description of an existing group.
@@ -281,7 +271,7 @@ impl SettingsDb {
             )
             .await
             .seal()?;
-        match rows.next().await.seal()? {
+        match rows.next() {
             Some(row) => Ok(row_to_group(&row)?),
             None => Err(PromptGroupError::NotFound { name: name.clone() }),
         }
@@ -324,77 +314,68 @@ impl SettingsDb {
     /// [`SettingsError::LockRetryExhausted`] when contention outlasts the
     /// budget; driver failures otherwise.
     pub async fn group_delete(&self, name: &ProfileName) -> Result<bool, GroupDeleteError> {
-        let key = || Value::Text(name.as_str().to_string());
-        let tx = begin_with_lock_retry(self.conn(), TransactionBehavior::Immediate, |_| {
-            std::future::ready(())
-        })
-        .await?;
+        let name = name.clone();
+        self.conn()
+            .with_conn(move |conn| {
+                let key = || Value::Text(name.as_str().to_string());
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
 
-        let mut rows = tx
-            .query("SELECT 1 FROM prompt_groups WHERE name = ?1", [key()])
+                let present = tx
+                    .query("SELECT 1 FROM prompt_groups WHERE name = ?1", [key()])
+                    .seal()?
+                    .next()
+                    .is_some();
+                if !present {
+                    return Ok(false);
+                }
+
+                let profiles = profiles_naming(&tx, &name)?;
+                if !profiles.is_empty() {
+                    return Err(GroupDeleteError::NamedByProfiles { name, profiles });
+                }
+
+                let rows = tx
+                    .query(
+                        "SELECT node_type, action FROM prompt_templates
+                         WHERE prompt_group = ?1 ORDER BY node_type, action",
+                        [key()],
+                    )
+                    .seal()?;
+                let mut templates = Vec::new();
+                for row in rows {
+                    templates.push(ReferencingTemplate {
+                        node_type: row.get(0).seal()?,
+                        action: row.get(1).seal()?,
+                    });
+                }
+                if !templates.is_empty() {
+                    // The handle drops with the transaction open; the driver
+                    // rolls it back, so the refusal mutates nothing.
+                    return Err(PromptGroupError::InUse { name, templates }.into());
+                }
+
+                tx.execute("DELETE FROM prompt_groups WHERE name = ?1", [key()])
+                    .seal()?;
+                // A set created again under this name serves nothing until it
+                // says so.
+                tx.execute(
+                    "DELETE FROM prompt_group_types WHERE prompt_group = ?1",
+                    [key()],
+                )
+                .seal()?;
+                tx.execute(
+                    "DELETE FROM artifact_type_default_prompt WHERE prompt_group = ?1",
+                    [key()],
+                )
+                .seal()?;
+                // COMMIT upgrades to EXCLUSIVE under `journal_mode=delete` and a
+                // concurrent reader refuses it, so it acquires through the
+                // shared budget rather than surfacing contention as a server
+                // fault.
+                commit_with_lock_retry(tx)?;
+                Ok(true)
+            })
             .await
-            .seal()?;
-        let present = rows.next().await.seal()?.is_some();
-        drop(rows); // Undrained cursor => `database is locked` on the next write.
-        if !present {
-            return Ok(false);
-        }
-
-        let profiles = profiles_naming(&tx, name).await?;
-        if !profiles.is_empty() {
-            return Err(GroupDeleteError::NamedByProfiles {
-                name: name.clone(),
-                profiles,
-            });
-        }
-
-        let mut rows = tx
-            .query(
-                "SELECT node_type, action FROM prompt_templates
-                 WHERE prompt_group = ?1 ORDER BY node_type, action",
-                [key()],
-            )
-            .await
-            .seal()?;
-        let mut templates = Vec::new();
-        while let Some(row) = rows.next().await.seal()? {
-            templates.push(ReferencingTemplate {
-                node_type: row.get(0).seal()?,
-                action: row.get(1).seal()?,
-            });
-        }
-        drop(rows);
-        if !templates.is_empty() {
-            // The handle drops with the transaction open; the driver rolls it
-            // back, so the refusal mutates nothing.
-            return Err(PromptGroupError::InUse {
-                name: name.clone(),
-                templates,
-            }
-            .into());
-        }
-
-        tx.execute("DELETE FROM prompt_groups WHERE name = ?1", [key()])
-            .await
-            .seal()?;
-        // A set created again under this name serves nothing until it says so.
-        tx.execute(
-            "DELETE FROM prompt_group_types WHERE prompt_group = ?1",
-            [key()],
-        )
-        .await
-        .seal()?;
-        tx.execute(
-            "DELETE FROM artifact_type_default_prompt WHERE prompt_group = ?1",
-            [key()],
-        )
-        .await
-        .seal()?;
-        // COMMIT upgrades to EXCLUSIVE under `journal_mode=delete` and a
-        // concurrent reader refuses it, so it acquires through the shared budget
-        // rather than surfacing contention as a server fault.
-        execute_with_lock_retry(|| tx.execute("COMMIT", ()), |_| std::future::ready(())).await?;
-        Ok(true)
     }
 }
 
@@ -579,11 +560,9 @@ mod tests {
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
         {
-            let raw = libsql::Builder::new_local(path.as_std_path())
-                .build()
+            let conn = crate::db::Connection::open(path.as_std_path())
                 .await
-                .expect("build");
-            let conn = raw.connect().expect("connect");
+                .expect("open");
             conn.execute_batch(
                 "CREATE TABLE settings (key TEXT PRIMARY KEY NOT NULL, \
                  value TEXT NOT NULL, updated_at TEXT NOT NULL); \

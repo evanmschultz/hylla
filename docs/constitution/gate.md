@@ -204,7 +204,7 @@ and why startup REFUSES without `models.embed_content`. Hylla ships no default e
 rule), so the devserver cannot start undeclared and no compiled fallback may be added to make it.
 
 **⚠ HOSTED CI AND THIS GATE OVERLAP BUT NEITHER CONTAINS THE OTHER, SO A GREEN CI CONFIRMS ONLY WHAT IT RUNS.** Re-derived
-from `.github/workflows/{ci,coverage,security}.yml` and `xtask/src/ci_job.rs`. **Every hosted job keeps only
+from `.github/workflows/{ci,coverage,security,dependency-guard}.yml` and `xtask/src/ci_job.rs`. **Every hosted job but `dependency-guard` keeps only
 runner setup plus ONE call to `cargo xtask ci-job <job>`**; the checks live in that entry point, and
 `ci-job lint` fails on drift between the YAML and the entry points (`xtask/src/workflow_drift.rs`).
 `ci.yml` runs `changes` (the PR path-filter selector, `ci-job select`; filters live in `ci_job.rs`
@@ -213,6 +213,13 @@ only), `lint`, `test`, `frontend-static` and `frontend-unit` (Linux) and `tauri-
 `coverage` nightly and on dispatch, blocking where it runs.
 **What each job runs is `steps()` in `xtask/src/ci_job.rs` — read it there, never from a list here.**
 What the code cannot say for itself:
+- `lint` runs cargo-shear and cargo-deny bans over all three Cargo graphs: an unused or a
+  duplicated dependency fails it (DL-401 item 2). `cargo xtask ci` runs the same pair as
+  `unused-deps` and `duplicate-deps`. cargo-shear is pinned `=1.14.0` (DL-418) and installed with
+  `cargo install --locked`.
+- **A recorded WHY for a cargo-shear finding is cargo-shear's own metadata, never a comment:**
+  the name in `[package.metadata.cargo-shear] ignored` (a file pattern in `ignored-paths`), and its
+  reason in the same table's `reasons`, keyed by that name. A missing reason fails the gate.
 - `tauri-suites`: a PR skips it only when EVERY changed path is on `TAURI_UNAFFECTED`; a push to
   `main` always runs it.
 - `frontend-static`: its binaries run from `app/node_modules/.bin`, **never through a `pnpm` script,
@@ -225,6 +232,10 @@ What the code cannot say for itself:
 - `deps-security`: each scanner runs independently. No step of the §2.1 recipe runs it, so an open
   advisory is caught by hosted CI: on a pull request, and AFTER a push to `main`. The answer is the
   dependency bump, never demoting the tier.
+- `dependency-guard` (`dependency-guard.yml`, pull requests only): the one job that does NOT call
+  its entry point, because it must never run code from the branch it judges. Its inline script is
+  held to `xtask/src/dependency_guard.rs` by `ci-job lint` and by tests that run the script.
+  Locally it runs by name only and always passes: a local run stands as the maintainer.
 **The same entry points run locally:** `cargo xtask ci-job <job>` · `all` (every per-push job) ·
 `changed [--base <rev>]` (only the jobs whose path filters match) · `list`. The verdict is the
 `CI_JOB_RESULT` token; missing prerequisites refuse before anything runs, and a macOS job on another

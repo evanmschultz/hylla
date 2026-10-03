@@ -1621,7 +1621,7 @@ pub fn run() {
             registry
         })
         .manage(LaunchDir(Mutex::new(cli_dir)))
-        // Hylla graph backend: one real libsql-backed `FeApi`, built once,
+        // Hylla graph backend: one real SQLite-backed `FeApi`, built once,
         // alongside the shell's own managed states, which it leaves alone.
         .manage(hylla_state)
         .manage(desktop)
@@ -2906,19 +2906,17 @@ mod phone_link_host_tests {
     /// Holds SQLite's EXCLUSIVE lock on `path` for `held`, as another writer
     /// would; readers are refused for the whole span.
     async fn hold_exclusive(path: &camino::Utf8Path, held: Duration) {
-        let conn = libsql::Builder::new_local(path.as_std_path())
-            .build()
-            .await
-            .expect("raw open")
-            .connect()
-            .expect("connect");
+        let conn = rusqlite::Connection::open(path.as_std_path()).expect("raw open");
+        // The driver's own lock wait would park this runtime thread; the loop
+        // below is the wait, and it yields between tries.
+        conn.busy_timeout(Duration::ZERO).expect("no lock wait");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        while let Err(e) = conn.execute_batch("BEGIN EXCLUSIVE").await {
+        while let Err(e) = conn.execute_batch("BEGIN EXCLUSIVE") {
             assert!(tokio::time::Instant::now() < deadline, "no lock: {e}");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         tokio::time::sleep(held).await;
-        conn.execute_batch("COMMIT").await.expect("release");
+        conn.execute_batch("COMMIT").expect("release");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

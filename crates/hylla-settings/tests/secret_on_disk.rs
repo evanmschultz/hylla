@@ -103,18 +103,10 @@ fn overflow_value(sentinel: &str) -> String {
 
 /// Effective `PRAGMA journal_mode`, read on its OWN connection AFTER the grep so
 /// the probe cannot create the very sidecars it would be measuring.
-async fn journal_mode(path: &Utf8PathBuf) -> String {
-    let db = libsql::Builder::new_local(path.as_std_path())
-        .build()
-        .await
-        .expect("probe build");
-    let conn = db.connect().expect("probe connect");
-    let mut rows = conn.query("PRAGMA journal_mode", ()).await.expect("pragma");
-    rows.next()
-        .await
-        .expect("pragma row")
-        .expect("pragma some")
-        .get(0)
+fn journal_mode(path: &Utf8PathBuf) -> String {
+    rusqlite::Connection::open(path.as_std_path())
+        .expect("probe open")
+        .query_row("PRAGMA journal_mode", (), |row| row.get(0))
         .expect("pragma text")
 }
 
@@ -289,7 +281,7 @@ async fn fresh_v10_refuses_env_value_and_leaves_no_byte_on_disk() {
     // bytes into sidecars, and a stale artifact list would turn "not found" into
     // a vacuous pass. Re-audit the scan set before changing this expectation.
     assert_eq!(
-        journal_mode(&path).await,
+        journal_mode(&path),
         "delete",
         "shipped journal mode changed; re-audit ARTIFACTS: {rendered}"
     );

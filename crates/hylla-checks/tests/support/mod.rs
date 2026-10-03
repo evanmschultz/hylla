@@ -1,21 +1,21 @@
 //! Test-only real-backend [`Storage`] adapter for hylla-checks' fast
 //! integration tier.
 //!
-//! `hylla-storage-libsql::LibsqlStorage` does not implement
+//! `hylla-storage-sqlite::SqliteStorage` does not implement
 //! `hylla_storage::Storage` yet — that wiring is Wave 1's search/vector unit
 //! (`U1.9`), landed only once `search`/`vector` exist too. This crate's own
 //! blocked-by list only requires the read/apply surface (`U1.8`), which
-//! already exists as real `async fn`s hitting a real in-process libsql
-//! database (see `hylla_storage_libsql`'s own module doc: "these stay
+//! already exists as real `async fn`s hitting a real in-process SQLite
+//! database (see `hylla_storage_sqlite`'s own module doc: "these stay
 //! inherent methods until every trait method exists... names and signatures
 //! already match the trait methods they will eventually satisfy").
 //!
 //! This wrapper is NOT a behavioral mock of `Storage`: every method
 //! `hylla_checks` actually calls (`ensure_schema`, `apply`, `get_node`,
 //! `nodes`, `nodes_page`, `edges`, `edges_page`, artifact bookkeeping)
-//! forwards straight to `LibsqlStorage`'s real implementation against a real
+//! forwards straight to `SqliteStorage`'s real implementation against a real
 //! embedded database — the orphan rule just requires the delegation to live
-//! in a locally-defined type (`Storage` and `LibsqlStorage` are both foreign
+//! in a locally-defined type (`Storage` and `SqliteStorage` are both foreign
 //! to this crate). The two `Storage` methods no adapter has built yet
 //! (`search`, `dep_drift`) and the `vector()` capability probe are never
 //! called by anything under test here, so they fail loudly / report
@@ -30,26 +30,26 @@ use hylla_model::{
     Scope, SearchHit, SearchQuery,
 };
 use hylla_storage::{ArtifactMeta, Storage, StorageError, VectorIndex};
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use thiserror::Error;
 
 /// The error a stubbed capability this test wrapper does not back returns —
 /// a fail-loud "not built yet" signal, never fabricated data.
 #[derive(Debug, Error)]
-#[error("{0} is not implemented by the fast-tier libsql adapter yet (Wave 1 U1.9)")]
+#[error("{0} is not implemented by the fast-tier SQLite adapter yet (Wave 1 U1.9)")]
 pub struct NotYetImplemented(pub &'static str);
 
-/// Wraps a real, in-process [`LibsqlStorage`] behind the `hylla_storage::Storage`
+/// Wraps a real, in-process [`SqliteStorage`] behind the `hylla_storage::Storage`
 /// trait object hylla-checks' production code depends on.
-pub struct TestStore(LibsqlStorage);
+pub struct TestStore(SqliteStorage);
 
 impl TestStore {
-    /// Opens a fresh in-memory libsql database with schema applied — ready
+    /// Opens a fresh in-memory SQLite database with schema applied — ready
     /// to use immediately, nothing shared across calls.
     pub async fn open() -> Self {
-        let storage = LibsqlStorage::open_in_memory()
+        let storage = SqliteStorage::open_in_memory()
             .await
-            .expect("open in-memory libsql database");
+            .expect("open in-memory SQLite database");
         storage
             .ensure_schema()
             .await
@@ -154,7 +154,7 @@ impl Storage for TestStore {
         &self,
         scope: Option<Scope>,
     ) -> Result<hylla_storage::GraphHead, StorageError> {
-        // Real delegation to the in-process libsql adapter's O(1) aggregate,
+        // Real delegation to the in-process SQLite adapter's O(1) aggregate,
         // never a fabricated marker — this crate exercises the live-head seam.
         self.0.graph_head(scope).await.map_err(Into::into)
     }

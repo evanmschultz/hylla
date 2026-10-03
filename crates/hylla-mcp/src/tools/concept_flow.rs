@@ -795,7 +795,7 @@ impl HyllaServer {
 }
 
 /// The whole concept loop through the tools a workflow drives, over a real
-/// libsql store and a settings store seeded with the SHIPPED rows. The test
+/// SQLite store and a settings store seeded with the SHIPPED rows. The test
 /// embedder returns one vector for every input, so every cross-artifact pair
 /// scores 1.0; what is under test is which pairs exist, the writes, and the
 /// refusals — never the geometry.
@@ -809,7 +809,7 @@ mod tests {
         EnrichmentStatus, Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery, Snapshot,
         SnapshotWindow,
     };
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
 
     use super::super::concepts::{
@@ -894,7 +894,7 @@ mod tests {
     }
 
     /// One summarized file holding one summarized function.
-    async fn seed_file(storage: &LibsqlStorage, a: &ArtifactRef) {
+    async fn seed_file(storage: &SqliteStorage, a: &ArtifactRef) {
         storage
             .apply(ChangeSet {
                 scope: Scope::Artifact(a.clone()),
@@ -940,7 +940,7 @@ mod tests {
     ) -> (HyllaServer, ArtifactRef, ArtifactRef) {
         let code = artifact("github.com/me/code");
         let paper = artifact("github.com/me/paper");
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         seed_file(&storage, &code).await;
         seed_file(&storage, &paper).await;
@@ -1336,7 +1336,7 @@ mod tests {
 
         // A second queued pair, judged by a spawn bound to a third artifact.
         let other = artifact("github.com/me/other");
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         for a in [&code, &paper, &other] {
             seed_file(&storage, a).await;

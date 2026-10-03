@@ -1,4 +1,4 @@
-//! Fast integration tier (in-process libsql, no Docker): the three drift
+//! Fast integration tier (in-process SQLite, no Docker): the three drift
 //! kinds over real fixture manifests, and the cross-surface vulnerability
 //! JOIN spanning dep/CI/Dockerfile findings landed on one real graph.
 
@@ -9,7 +9,7 @@ use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId,
     NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use pretty_assertions::assert_eq;
 
 fn artifact() -> ArtifactRef {
@@ -99,9 +99,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 /// reads all three back JOINed on one graph, grouped by surface.
 #[tokio::test]
 async fn cross_surface_join_spans_deps_ci_and_docker_findings_on_one_graph() {
-    let storage = LibsqlStorage::open_in_memory()
+    let storage = SqliteStorage::open_in_memory()
         .await
-        .expect("open in-memory libsql database");
+        .expect("open in-memory SQLite database");
     storage
         .ensure_schema()
         .await

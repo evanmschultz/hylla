@@ -1175,7 +1175,7 @@ mod tests {
         NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
     };
     use hylla_storage::Storage;
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
     use smol_str::SmolStr;
 
@@ -1192,8 +1192,8 @@ mod tests {
 
     /// Seeds a `doc.Doc` paper root at `committed(1)` with no veracity, binds
     /// `doi` to it, and returns the store.
-    async fn seed(doi: &str) -> LibsqlStorage {
-        let store = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn seed(doi: &str) -> SqliteStorage {
+        let store = SqliteStorage::open_in_memory().await.expect("open");
         store.ensure_schema().await.expect("ensure_schema");
         let scope = Scope::Artifact(artifact());
         let node = Node {
@@ -1249,7 +1249,7 @@ mod tests {
         }
     }
 
-    async fn edges_of(store: &LibsqlStorage) -> Vec<Edge> {
+    async fn edges_of(store: &SqliteStorage) -> Vec<Edge> {
         Storage::edges(
             store,
             EdgeQuery {
@@ -1262,13 +1262,13 @@ mod tests {
         .expect("edges")
     }
 
-    async fn head_paper(store: &LibsqlStorage) -> Node {
+    async fn head_paper(store: &SqliteStorage) -> Node {
         Storage::get_node(store, &Scope::Artifact(artifact()), &paper_id())
             .await
             .expect("head paper")
     }
 
-    async fn nodes_at(store: &LibsqlStorage, pred: Option<SnapshotPredicate>) -> Vec<Node> {
+    async fn nodes_at(store: &SqliteStorage, pred: Option<SnapshotPredicate>) -> Vec<Node> {
         Storage::nodes(
             store,
             NodeQuery {
@@ -1927,7 +1927,7 @@ mod tests {
         RewordedClobber,
     }
 
-    /// A REAL-libsql [`Storage`] decorator that injects a concurrent write into
+    /// A REAL-SQLite [`Storage`] decorator that injects a concurrent write into
     /// the exact TOCTOU window of one paper's veracity CAS. NOT a behavioral mock
     /// (every op runs against the wrapped embedded adapter); it is an observation-
     /// point that races a genuine writer between the pipeline's read and its
@@ -1935,7 +1935,7 @@ mod tests {
     /// the five methods `apply_retractions` uses; every other trait method is
     /// `unimplemented!()` (never reached by the pipeline).
     struct DriftInjector<'a> {
-        inner: &'a LibsqlStorage,
+        inner: &'a SqliteStorage,
         scope: Scope,
         /// Only THIS paper is perturbed — a sibling paper's CAS runs undisturbed
         /// (proves "other DOIs unaffected").
@@ -1954,7 +1954,7 @@ mod tests {
 
     impl<'a> DriftInjector<'a> {
         fn new(
-            inner: &'a LibsqlStorage,
+            inner: &'a SqliteStorage,
             scope: Scope,
             target: NodeId,
             mode: DriftMode,
@@ -2290,7 +2290,7 @@ mod tests {
     #[tokio::test]
     async fn persistent_drift_exhausts_retries_and_reports_without_blocking_siblings() {
         // Seed two bound papers under the target artifact.
-        let store = LibsqlStorage::open_in_memory().await.expect("open");
+        let store = SqliteStorage::open_in_memory().await.expect("open");
         store.ensure_schema().await.expect("schema");
         let scope = Scope::Artifact(artifact());
         let paper_a = NodeIdBuilder::new(&artifact())
@@ -2558,7 +2558,7 @@ mod tests {
     /// `next_committed_snapshot` does — band `latest_version+1`, or band 1 with
     /// no artifact row — so a lifecycle test proves the P4 deadlock is killed by
     /// deriving (never hardcoding) the band each run.
-    async fn derive_band(store: &LibsqlStorage, art: &ArtifactRef) -> Snapshot {
+    async fn derive_band(store: &SqliteStorage, art: &ArtifactRef) -> Snapshot {
         match Storage::get_artifact(store, art).await {
             Ok(m) => Snapshot::committed(m.latest_version.band() + 1).unwrap(),
             Err(StorageError::ArtifactNotFound(_)) => Snapshot::committed(1).unwrap(),
@@ -2570,7 +2570,7 @@ mod tests {
     /// `latest_version = committed(1)`, so [`derive_band`] yields band 2 for the
     /// first run (mirrors a real `ingest repo` that leaves both the paper AND
     /// the meta at band 1).
-    async fn seed_with_meta(doi: &str) -> LibsqlStorage {
+    async fn seed_with_meta(doi: &str) -> SqliteStorage {
         let store = seed(doi).await;
         Storage::upsert_artifact(
             &store,
@@ -2780,24 +2780,24 @@ mod tests {
     /// D1b / AF7(i) race-shape (M1 probe): concurrent band persists on ONE
     /// `(artifact, branch)` converge on the MAX band, NEVER a lost update. `N`
     /// tasks race SHUFFLED committed bands through [`persist_band_advance`] (the
-    /// live retraction/ingest persist leg) against one shared libsql connection;
+    /// live retraction/ingest persist leg) against one shared SQLite connection;
     /// the atomic advance keeps the head monotonic. The old
     /// `get_artifact`-check-then-`upsert_artifact` idiom could not: two writers
     /// read the same head, both wrote forward, and the LOWER band landing last
-    /// regressed the recorded head below `N`. Real libsql, real concurrency.
+    /// regressed the recorded head below `N`. Real SQLite, real concurrency.
     ///
     /// LIMIT (honest): this is a NON-DETERMINISTIC race probe — a mutant that
     /// breaks the atomicity may still pass here on a run where the scheduler
     /// happens not to interleave the writers. The atomicity itself is locked
     /// DETERMINISTICALLY at the storage adapter's single-statement
     /// `INSERT ... ON CONFLICT` band-`CASE`
-    /// (`hylla-storage-libsql` `advance_latest_version_is_atomic_under_concurrent_band_race`,
+    /// (`hylla-storage-sqlite` `advance_latest_version_is_atomic_under_concurrent_band_race`,
     /// artifact.rs); this probe pins the LIVE persist leg wires through to it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_band_advances_never_regress_head() {
         use tokio::task::JoinSet;
 
-        let store = LibsqlStorage::open_in_memory().await.expect("open");
+        let store = SqliteStorage::open_in_memory().await.expect("open");
         store.ensure_schema().await.expect("schema");
         let art = artifact();
 
@@ -2838,7 +2838,7 @@ mod tests {
     /// aborted, and each prior state stays readable `as_of` its own band.
     #[tokio::test]
     async fn heads_at_mixed_bands_all_derive_forward() {
-        let store = LibsqlStorage::open_in_memory().await.expect("open");
+        let store = SqliteStorage::open_in_memory().await.expect("open");
         store.ensure_schema().await.expect("schema");
         let scope = Scope::Artifact(artifact());
         let paper_a = NodeIdBuilder::new(&artifact()).segment("A.pdf").build();
@@ -3142,7 +3142,7 @@ mod tests {
     /// flips both papers' veracity.
     #[tokio::test]
     async fn two_binding_doi_mints_one_notice_two_edges() {
-        let store = LibsqlStorage::open_in_memory().await.expect("open");
+        let store = SqliteStorage::open_in_memory().await.expect("open");
         store.ensure_schema().await.expect("schema");
         let scope = Scope::Artifact(artifact());
         let p1 = NodeIdBuilder::new(&artifact()).segment("one.pdf").build();
@@ -3215,7 +3215,7 @@ mod tests {
 
     /// Reads a scope's HEAD verb edges (helper for the DL-51 edge-presence
     /// probes).
-    async fn verb_edges(store: &LibsqlStorage) -> Vec<String> {
+    async fn verb_edges(store: &SqliteStorage) -> Vec<String> {
         edges_of(store)
             .await
             .into_iter()
@@ -3430,7 +3430,7 @@ mod tests {
         use hylla_model::{HashHex, Locator};
         use hylla_storage::WorkingAdvance;
 
-        let store = LibsqlStorage::open_in_memory().await.expect("open");
+        let store = SqliteStorage::open_in_memory().await.expect("open");
         store.ensure_schema().await.expect("schema");
         let scope = Scope::Artifact(artifact());
         let region = HashHex::parse("ef46db3751d8e999").unwrap();
@@ -3630,7 +3630,7 @@ mod tests {
     /// (a DOI can be both skipped for one root and written for another).
     #[tokio::test]
     async fn mixed_binding_one_root_idempotent_other_writes() {
-        let store = LibsqlStorage::open_in_memory().await.expect("open");
+        let store = SqliteStorage::open_in_memory().await.expect("open");
         store.ensure_schema().await.expect("schema");
         let art = artifact();
         let scope = Scope::Artifact(art.clone());

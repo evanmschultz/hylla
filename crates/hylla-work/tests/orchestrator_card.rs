@@ -1,7 +1,7 @@
 //! An orchestrator card lives on the board without any workflow run: it is
 //! created with a title, moves only between declared columns, is put on a
 //! branch, and its question is answered with no gate involved. Every step is a
-//! versioned write on real libsql, readable back through `history`.
+//! versioned write on real SQLite, readable back through `history`.
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};

@@ -206,7 +206,7 @@ mod tests {
         Snapshot, SnapshotPredicate, SnapshotWindow,
     };
     use hylla_storage::{WorkingEdgeOpen, WorkingOpen, WorkingSetOp};
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -264,8 +264,8 @@ mod tests {
         }
     }
 
-    async fn store() -> LibsqlStorage {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn store() -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
     }
@@ -370,7 +370,7 @@ mod tests {
 
     /// Builds the `a -> b -> c -> d -> e` chain fixture shared by the
     /// bounded-search tests below.
-    async fn chain_of_five(storage: &LibsqlStorage, artifact: &ArtifactRef) -> Vec<Node> {
+    async fn chain_of_five(storage: &SqliteStorage, artifact: &ArtifactRef) -> Vec<Node> {
         let scope = Scope::Artifact(artifact.clone());
         let names = ["a.rs", "b.rs", "c.rs", "d.rs", "e.rs"];
         let nodes: Vec<Node> = names.iter().map(|n| node(artifact, n)).collect();

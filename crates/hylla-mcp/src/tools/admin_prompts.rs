@@ -366,13 +366,13 @@ mod tests {
     use std::sync::Arc;
 
     use hylla_settings::SettingsDb;
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
 
     use super::*;
     use crate::ScopeBinding;
 
     async fn orch_server(settings: SettingsDb) -> HyllaServer {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open storage");
+        let storage = SqliteStorage::open_in_memory().await.expect("open storage");
         storage.ensure_schema().await.expect("ensure_schema");
         HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage)).with_settings(settings)
     }
@@ -607,7 +607,7 @@ mod tests {
             );
         }
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open storage");
+        let storage = SqliteStorage::open_in_memory().await.expect("open storage");
         storage.ensure_schema().await.expect("ensure_schema");
         let unwired = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
         let server_fault: rmcp::ErrorData = unwired

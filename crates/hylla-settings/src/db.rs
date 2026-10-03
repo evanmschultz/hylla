@@ -1,0 +1,378 @@
+//! How this crate reaches SQLite: one connection per handle, one operation at a
+//! time on it, through the seam every Hylla database shares
+//! ([`hylla_sqlite::Conn`]).
+//!
+//! 1. A single statement takes one turn: [`Connection::execute`],
+//!    [`Connection::query`]. The rows of a query leave the turn with it,
+//!    detached, so no cursor outlives the turn.
+//! 2. Anything that must be one transaction is ONE closure handed to
+//!    [`Connection::with_conn`]. The closure cannot await, so a transaction
+//!    cannot span a yield, and two callers of one handle can never have a
+//!    transaction open at once.
+//! 3. Inside a turn a statement runs on the driver's own connection or
+//!    transaction, and [`Query`] reads its rows the same detached way.
+
+use std::collections::VecDeque;
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::types::FromSql;
+
+pub(crate) use hylla_sqlite::Fault as Error;
+pub(crate) use rusqlite::types::Value;
+pub(crate) use rusqlite::{Transaction, TransactionBehavior};
+
+use crate::SettingsError;
+use crate::error::BackendError;
+
+/// One value bound to a statement.
+pub(crate) trait IntoValue {
+    fn into_value(self) -> Value;
+}
+
+impl IntoValue for Value {
+    fn into_value(self) -> Value {
+        self
+    }
+}
+
+impl IntoValue for String {
+    fn into_value(self) -> Value {
+        Value::Text(self)
+    }
+}
+
+impl IntoValue for &String {
+    fn into_value(self) -> Value {
+        Value::Text(self.clone())
+    }
+}
+
+impl IntoValue for &str {
+    fn into_value(self) -> Value {
+        Value::Text(self.to_owned())
+    }
+}
+
+impl IntoValue for i64 {
+    fn into_value(self) -> Value {
+        Value::Integer(self)
+    }
+}
+
+impl IntoValue for i32 {
+    fn into_value(self) -> Value {
+        Value::Integer(i64::from(self))
+    }
+}
+
+impl IntoValue for u32 {
+    fn into_value(self) -> Value {
+        Value::Integer(i64::from(self))
+    }
+}
+
+impl IntoValue for bool {
+    fn into_value(self) -> Value {
+        Value::Integer(i64::from(self))
+    }
+}
+
+impl<T: IntoValue> IntoValue for Option<T> {
+    fn into_value(self) -> Value {
+        self.map_or(Value::Null, IntoValue::into_value)
+    }
+}
+
+/// The values bound to one statement, in `?1..?n` order.
+///
+/// Owned, because a statement that takes its own turn crosses to another
+/// thread and cannot borrow from its caller.
+pub(crate) trait IntoParams {
+    fn into_values(self) -> Vec<Value>;
+}
+
+impl IntoParams for () {
+    fn into_values(self) -> Vec<Value> {
+        Vec::new()
+    }
+}
+
+impl IntoParams for Vec<Value> {
+    fn into_values(self) -> Vec<Value> {
+        self
+    }
+}
+
+impl<T: IntoValue, const N: usize> IntoParams for [T; N] {
+    fn into_values(self) -> Vec<Value> {
+        self.into_iter().map(IntoValue::into_value).collect()
+    }
+}
+
+macro_rules! tuple_params {
+    ($($name:ident),+) => {
+        impl<$($name: IntoValue),+> IntoParams for ($($name,)+) {
+            #[allow(non_snake_case)]
+            fn into_values(self) -> Vec<Value> {
+                let ($($name,)+) = self;
+                vec![$($name.into_value()),+]
+            }
+        }
+    };
+}
+
+tuple_params!(A);
+tuple_params!(A, B);
+tuple_params!(A, B, C);
+tuple_params!(A, B, C, D);
+tuple_params!(A, B, C, D, E);
+tuple_params!(A, B, C, D, E, F);
+tuple_params!(A, B, C, D, E, F, G);
+tuple_params!(A, B, C, D, E, F, G, H);
+
+/// One row, detached from the statement that produced it.
+#[derive(Debug, Clone)]
+pub(crate) struct Row {
+    values: Vec<Value>,
+    /// The statement's column names, for a test that locks a positional read
+    /// against the names the statement really projected.
+    #[cfg(test)]
+    columns: std::sync::Arc<[String]>,
+}
+
+impl Row {
+    /// The name the statement gave column `index`.
+    #[cfg(test)]
+    pub(crate) fn column_name(&self, index: usize) -> Option<&str> {
+        self.columns.get(index).map(String::as_str)
+    }
+
+    /// How many columns the statement projected.
+    #[cfg(test)]
+    pub(crate) fn column_count(&self) -> usize {
+        self.values.len()
+    }
+
+    /// Column `index` as `T`.
+    ///
+    /// # Errors
+    /// The driver's own refusal when the row has no such column or the stored
+    /// value is not a `T`.
+    pub(crate) fn get<T: FromSql>(&self, index: usize) -> rusqlite::Result<T> {
+        let value = self
+            .values
+            .get(index)
+            .ok_or(rusqlite::Error::InvalidColumnIndex(index))?;
+        T::column_result(rusqlite::types::ValueRef::from(value)).map_err(|source| {
+            rusqlite::Error::FromSqlConversionFailure(index, value.data_type(), Box::new(source))
+        })
+    }
+}
+
+/// Every row one statement produced, oldest first.
+#[derive(Debug)]
+pub(crate) struct Rows {
+    fetched: VecDeque<Row>,
+}
+
+impl Iterator for Rows {
+    type Item = Row;
+
+    fn next(&mut self) -> Option<Row> {
+        self.fetched.pop_front()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.fetched.len(), Some(self.fetched.len()))
+    }
+}
+
+impl ExactSizeIterator for Rows {}
+
+/// Reads a statement's rows inside a turn, stepping it to its end.
+///
+/// A statement stepped to its end holds no lock and no cursor afterwards, so
+/// the next statement on the connection can never meet this one's.
+pub(crate) trait Query {
+    /// Runs `sql` and hands back every row it produced.
+    ///
+    /// # Errors
+    /// The driver's refusal of the statement or of any step.
+    fn query(&self, sql: &str, params: impl IntoParams) -> rusqlite::Result<Rows>;
+
+    /// Runs one statement that returns no rows and answers how many rows it
+    /// changed.
+    ///
+    /// # Errors
+    /// The driver's refusal of the statement.
+    fn run(&self, sql: &str, params: impl IntoParams) -> rusqlite::Result<u64>;
+}
+
+impl Query for rusqlite::Connection {
+    fn query(&self, sql: &str, params: impl IntoParams) -> rusqlite::Result<Rows> {
+        let mut statement = self.prepare(sql)?;
+        let columns = statement.column_count();
+        #[cfg(test)]
+        let names: std::sync::Arc<[String]> = statement
+            .column_names()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let mut rows = statement.query(rusqlite::params_from_iter(params.into_values()))?;
+        let mut fetched = VecDeque::new();
+        while let Some(row) = rows.next()? {
+            let values = (0..columns)
+                .map(|index| row.get::<_, Value>(index))
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            fetched.push_back(Row {
+                values,
+                #[cfg(test)]
+                columns: std::sync::Arc::clone(&names),
+            });
+        }
+        Ok(Rows { fetched })
+    }
+
+    fn run(&self, sql: &str, params: impl IntoParams) -> rusqlite::Result<u64> {
+        let changed = self.execute(sql, rusqlite::params_from_iter(params.into_values()))?;
+        Ok(changed as u64)
+    }
+}
+
+/// A failure carried out of a turn. Private, so the seam's fault type never
+/// becomes part of a public error's contract through a `From`.
+struct Turn<E>(E);
+
+impl<E: From<SettingsError>> From<Error> for Turn<E> {
+    fn from(fault: Error) -> Self {
+        Self(E::from(SettingsError::Backend(BackendError::new(fault))))
+    }
+}
+
+/// One handle's connection. Clones share the connection and its turn order.
+#[derive(Clone)]
+pub(crate) struct Connection {
+    seam: hylla_sqlite::Conn,
+}
+
+impl Connection {
+    /// Opens (creating if absent) the database file at `path`.
+    ///
+    /// # Errors
+    /// The driver's refusal of the open.
+    pub(crate) async fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
+        let path = path.as_ref().to_path_buf();
+        let seam = hylla_sqlite::Conn::open(move || rusqlite::Connection::open(path)).await?;
+        Ok(Self { seam })
+    }
+
+    /// Opens a database that lives only as long as this handle and its clones.
+    ///
+    /// # Errors
+    /// The driver's refusal of the open.
+    pub(crate) async fn open_in_memory() -> Result<Self, Error> {
+        let seam = hylla_sqlite::Conn::open(rusqlite::Connection::open_in_memory).await?;
+        Ok(Self { seam })
+    }
+
+    /// Runs `operation` on the connection once every earlier caller is done.
+    ///
+    /// A transaction must begin and end inside `operation`.
+    ///
+    /// `E` is the caller's own error, so an operation can refuse with its
+    /// domain's variants and still be one turn.
+    ///
+    /// # Errors
+    /// Whatever `operation` returns, or [`SettingsError::Backend`] when the
+    /// seam refuses: a transaction left open (rolled back, nothing stored), or
+    /// a runtime that shut down before the turn came.
+    pub(crate) async fn with_conn<T, E, F>(&self, operation: F) -> Result<T, E>
+    where
+        F: FnOnce(&rusqlite::Connection) -> Result<T, E> + Send + 'static,
+        T: Send + 'static,
+        E: From<SettingsError> + Send + 'static,
+    {
+        self.seam
+            .with_conn(move |conn| operation(conn).map_err(Turn))
+            .await
+            .map_err(|Turn(error)| error)
+    }
+
+    /// Runs one statement that returns no rows, on its own turn, and answers
+    /// how many rows it changed.
+    ///
+    /// # Errors
+    /// The driver's refusal of the statement.
+    pub(crate) async fn execute(&self, sql: &str, params: impl IntoParams) -> Result<u64, Error> {
+        let sql = sql.to_owned();
+        let params = params.into_values();
+        self.seam
+            .with_conn(move |conn| Ok(conn.run(&sql, params)?))
+            .await
+    }
+
+    /// Runs one statement on its own turn and hands back every row it produced.
+    ///
+    /// # Errors
+    /// The driver's refusal of the statement or of any step.
+    pub(crate) async fn query(&self, sql: &str, params: impl IntoParams) -> Result<Rows, Error> {
+        let sql = sql.to_owned();
+        let params = params.into_values();
+        self.seam
+            .with_conn(move |conn| Ok(Query::query(&*conn, &sql, params)?))
+            .await
+    }
+
+    /// Sets how long SQLite itself waits on a rival's lock before refusing.
+    ///
+    /// # Errors
+    /// The driver's refusal of the wait.
+    pub(crate) async fn busy_timeout(&self, wait: Duration) -> Result<(), Error> {
+        self.seam
+            .with_conn(move |conn| Ok(conn.busy_timeout(wait)?))
+            .await
+    }
+}
+
+/// What this crate's tests arrange a store with. The `raw_` statements stand in
+/// for a rival process holding a lock or a transaction open across awaits: they
+/// run on the connection and take no turn, so nothing ends the transaction they
+/// leave open.
+#[cfg(test)]
+impl Connection {
+    /// Runs every statement in `sql` on one turn.
+    ///
+    /// # Errors
+    /// The driver's refusal of any statement, or [`Error::TransactionLeftOpen`]
+    /// when the batch begins a transaction it does not end.
+    pub(crate) async fn execute_batch(&self, sql: &str) -> Result<(), Error> {
+        let sql = sql.to_owned();
+        self.seam
+            .with_conn(move |conn| Ok(conn.execute_batch(&sql)?))
+            .await
+    }
+
+    /// Runs every statement in `sql`, leaving any transaction it opens open.
+    pub(crate) async fn raw_execute_batch(&self, sql: &str) -> Result<(), Error> {
+        Ok(self.seam.raw().await.execute_batch(sql)?)
+    }
+
+    /// Runs one statement that returns no rows.
+    pub(crate) async fn raw_execute(
+        &self,
+        sql: &str,
+        params: impl IntoParams,
+    ) -> Result<u64, Error> {
+        Ok(self.seam.raw().await.run(sql, params)?)
+    }
+
+    /// Runs one statement and hands back every row it produced.
+    pub(crate) async fn raw_query(
+        &self,
+        sql: &str,
+        params: impl IntoParams,
+    ) -> Result<Rows, Error> {
+        Ok(Query::query(&*self.seam.raw().await, sql, params)?)
+    }
+}

@@ -1,10 +1,9 @@
 //! Search-first projections over the storage capability: search is the FIRST
 //! tool, not an afterthought.
 //!
-//! `hylla-search` is deliberately thin: `hylla-storage-libsql` already bakes
-//! FTS5 keyword ranking and a vector index into the adapter itself — libsql
-//! bundles both unconditionally, so a separate `tantivy` index would
-//! duplicate storage.
+//! `hylla-search` is deliberately thin: `hylla-storage-sqlite` already bakes
+//! FTS5 keyword ranking and vector search into the adapter itself, so a
+//! separate `tantivy` index would duplicate storage.
 //! What this crate owns is the SPEC-mandated behavior the raw
 //! [`hylla_storage::Storage::search`] method does not and should not know
 //! about on its own:

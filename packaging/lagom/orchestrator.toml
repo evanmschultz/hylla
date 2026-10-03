@@ -13,9 +13,10 @@
 #
 # Every tool kept here either carries the full authority triple or touches no corpus.
 # Anything else is dropped: GDD edits, shadows, ingest, summary/concept writes, admin,
-# settings, workflow run/resume, and the pinned card tools (they need a card pin; the
-# board already returns every card). The board writes name their card `card_key`, not
-# `card_id`, so they need no card pin.
+# settings, workflow run/resume, and every card tool that declares the pin arguments
+# `card_id` and `agent_id` (the board already returns every card). Comment and outcome
+# are among them, so this role cannot comment on a card. The board writes kept here name
+# their card `card_key` and declare no `card_id`, so they need no card pin.
 #
 # Agents never reach the board writes: they are orchestrator-only, so a card-pinned
 # serve refuses them for every card, its own included, and `workflow-step.toml` drops

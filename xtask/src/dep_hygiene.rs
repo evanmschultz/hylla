@@ -4,14 +4,15 @@
 //!
 //! Unused: cargo-shear, which reads the source with rust-analyzer's parser and runs on stable.
 //! cargo-udeps needs nightly to run, and cargo-machete matches text and misses unused
-//! `[dev-dependencies]` and deps only tests use. cargo-shear is a new tool awaiting approval
-//! (DL-382), so `unused-deps` is a command no gate runs yet; the reason rule below needs no tool
-//! and is gated now.
+//! `[dev-dependencies]` and deps only tests use. `--deny-warnings` because cargo-shear reports
+//! some findings (a source file no target reaches) as warnings and exits 0 on them, and a
+//! finding that passes is one nobody reads.
 //!
 //! A dependency cargo-shear cannot see — one reached only through a macro expansion or a build
 //! script — goes in that manifest's `[package.metadata.cargo-shear] ignored` (or the workspace
-//! table), and its reason in the same table's `reasons`, keyed by the ignored name. A comment is
-//! not a reason: nothing can check one is there. cargo-shear ignores keys it does not know.
+//! table), and a file it flags that is read as data goes in `ignored-paths`. Each entry's reason
+//! goes in the same table's `reasons`, keyed by the ignored name or pattern. A comment is not a
+//! reason: nothing can check one is there. cargo-shear ignores keys it does not know.
 //!
 //! Duplicates: cargo-deny `multiple-versions = "deny"`, one `deny-bans.toml` per graph beside its
 //! manifest. One shared list would warn on every entry some other graph lacks, and a warning that
@@ -32,10 +33,27 @@ pub const BANS_FILE: &str = "deny-bans.toml";
 /// needs is a reason nobody re-reads.
 const STALE_SKIP_CODES: [&str; 2] = ["unmatched-skip", "unnecessary-skip"];
 
-/// `[bans]` keys a bans file may set. `skip-tree`, `allow`, `deny`, feature bans and the rest are
-/// refused: a `skip-tree` silences a whole subtree with one reason, and anything else is a policy
-/// this check does not reason about.
-const BANS_KEYS: [&str; 2] = ["multiple-versions", "skip"];
+/// `[bans]` keys a bans file may set. `skip-tree`, `allow`, feature bans and the rest are refused:
+/// a `skip-tree` silences a whole subtree with one reason, and anything else is a policy this
+/// check does not reason about. `deny` only ever refuses more, so it is allowed.
+const BANS_KEYS: [&str; 3] = ["multiple-versions", "skip", "deny"];
+
+/// Keys a `deny` entry may set. `wrappers` and the rest are refused: a wrapper list lets the
+/// banned crate back in under the crates it names.
+const DENY_ENTRY_KEYS: [&str; 2] = ["crate", "reason"];
+
+/// Crates every graph's bans file must deny: each one is, links or fronts a second SQLite engine,
+/// and stock SQLite is the only one (DL-363). cargo-deny reads only the list it is handed, so a
+/// ban deleted from a file passes it in silence; this list is what notices.
+const REQUIRED_BANS: [&str; 7] = [
+    "libsql",
+    "libsql-sys",
+    "libsql-ffi",
+    "libsql-rusqlite",
+    "libsql-client",
+    "turso",
+    "turso_core",
+];
 
 /// The directory holding a manifest, as a path relative to the workspace root.
 fn manifest_dir(manifest: &str) -> &str {
@@ -58,7 +76,7 @@ pub fn unused_args() -> Vec<Vec<String>> {
     DENY_MANIFESTS
         .iter()
         .map(|m| {
-            ["shear", "--locked", manifest_dir(m)]
+            ["shear", "--locked", "--deny-warnings", manifest_dir(m)]
                 .map(str::to_owned)
                 .to_vec()
         })
@@ -169,7 +187,80 @@ pub fn bans_file_problems(file: &str, src: &str) -> Result<Vec<String>> {
             out.push(format!("{file}: skip `{spec}` carries no reason"));
         }
     }
+    out.extend(deny_list_problems(file, bans.get("deny")));
     Ok(out)
+}
+
+/// Problems in a bans file's `deny` list: an entry that names no crate, gives no reason, or
+/// carries a key that can let the banned crate back in.
+fn deny_list_problems(file: &str, deny: Option<&toml::Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    let entries = match deny {
+        None => return out,
+        Some(toml::Value::Array(a)) => a,
+        Some(other) => {
+            out.push(format!(
+                "{file}: `[bans] deny` is {}, not a list",
+                other.type_str()
+            ));
+            return out;
+        }
+    };
+    for e in entries {
+        let Some(t) = e.as_table() else {
+            out.push(format!(
+                "{file}: deny entry `{e}` is a bare spec; write {{ crate = \"name\", reason = \
+                 \"...\" }}"
+            ));
+            continue;
+        };
+        let name = t.get("crate").and_then(toml::Value::as_str).unwrap_or("");
+        if name.trim().is_empty() {
+            out.push(format!("{file}: a deny entry names no `crate`"));
+            continue;
+        }
+        for k in t.keys() {
+            if !DENY_ENTRY_KEYS.contains(&k.as_str()) {
+                out.push(format!(
+                    "{file}: deny `{name}` sets `{k}`, which is not one of {DENY_ENTRY_KEYS:?}; it \
+                     can let the banned crate back in"
+                ));
+            }
+        }
+        let reason = t.get("reason").and_then(toml::Value::as_str).unwrap_or("");
+        if reason.trim().is_empty() {
+            out.push(format!("{file}: deny `{name}` carries no reason"));
+        }
+    }
+    out
+}
+
+/// The required bans one bans file does not carry. A name counts only as the bare crate name: a
+/// spec such as `libsql@0.9.30` bans that one version and lets every other in.
+pub fn missing_ban_problems(file: &str, src: &str) -> Result<Vec<String>> {
+    let doc: toml::Table = src.parse().with_context(|| format!("parsing {file}"))?;
+    let banned: Vec<&str> = doc
+        .get("bans")
+        .and_then(toml::Value::as_table)
+        .and_then(|bans| bans.get("deny"))
+        .and_then(toml::Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|e| e.as_table()?.get("crate")?.as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(REQUIRED_BANS
+        .iter()
+        .filter(|name| !banned.contains(name))
+        .map(|name| {
+            format!(
+                "{file}: `[bans] deny` does not ban `{name}`; stock SQLite is the only storage \
+                 engine, so add {{ crate = \"{name}\", reason = \"...\" }}"
+            )
+        })
+        .collect())
 }
 
 /// Every bans file's problems, read from `root`.
@@ -180,6 +271,7 @@ pub fn bans_files_check(root: &Path) -> Result<()> {
         let src = std::fs::read_to_string(root.join(&file))
             .with_context(|| format!("reading {file} (the bans config for {m})"))?;
         problems.extend(bans_file_problems(&file, &src)?);
+        problems.extend(missing_ban_problems(&file, &src)?);
     }
     if problems.is_empty() {
         return Ok(());
@@ -198,7 +290,11 @@ const SHEAR_TABLES: [[&str; 3]; 2] = [
     ["workspace", "metadata", "cargo-shear"],
 ];
 
-/// Problems in one manifest's cargo-shear ignores: an ignored dependency with no reason, or a
+/// The cargo-shear keys that silence a finding: dependency names, and file patterns for a source
+/// file no target reaches. Both need a reason.
+const IGNORE_KEYS: [&str; 2] = ["ignored", "ignored-paths"];
+
+/// Problems in one manifest's cargo-shear ignores: an ignored dependency or path with no reason, or a
 /// reason for a name nothing ignores, which outlives the ignore it once explained.
 pub fn ignore_reason_problems(file: &str, src: &str) -> Result<Vec<String>> {
     let doc: toml::Table = src.parse().with_context(|| format!("parsing {file}"))?;
@@ -210,25 +306,32 @@ pub fn ignore_reason_problems(file: &str, src: &str) -> Result<Vec<String>> {
         }
         let Some(shear) = at else { continue };
         let table = path.join(".");
-        let ignored: Vec<&str> = match shear.get("ignored") {
-            None => Vec::new(),
-            Some(toml::Value::Array(a)) => {
-                let names: Vec<&str> = a.iter().filter_map(toml::Value::as_str).collect();
-                if names.len() != a.len() {
-                    out.push(format!(
-                        "{file}: `[{table}] ignored` holds a non-string entry"
-                    ));
+        let mut ignored: Vec<&str> = Vec::new();
+        let mut malformed = false;
+        for key in IGNORE_KEYS {
+            match shear.get(key) {
+                None => {}
+                Some(toml::Value::Array(a)) => {
+                    let names: Vec<&str> = a.iter().filter_map(toml::Value::as_str).collect();
+                    if names.len() != a.len() {
+                        out.push(format!(
+                            "{file}: `[{table}] {key}` holds a non-string entry"
+                        ));
+                    }
+                    ignored.extend(names);
                 }
-                names
+                Some(other) => {
+                    out.push(format!(
+                        "{file}: `[{table}] {key}` is {}, not a list",
+                        other.type_str()
+                    ));
+                    malformed = true;
+                }
             }
-            Some(other) => {
-                out.push(format!(
-                    "{file}: `[{table}] ignored` is {}, not a list",
-                    other.type_str()
-                ));
-                continue;
-            }
-        };
+        }
+        if malformed {
+            continue;
+        }
         let empty = toml::Table::new();
         let reasons = match shear.get("reasons") {
             None => &empty,
@@ -249,7 +352,7 @@ pub fn ignore_reason_problems(file: &str, src: &str) -> Result<Vec<String>> {
             if why.trim().is_empty() {
                 out.push(format!(
                     "{file}: `{name}` is ignored by cargo-shear with no reason; add \
-                     `reasons.{name} = \"why\"` to `[{table}]`"
+                     `reasons.\"{name}\" = \"why\"` to `[{table}]`"
                 ));
             }
         }
@@ -426,6 +529,138 @@ mod tests {
         assert!(p.iter().any(|m| m.contains("no `[bans]`")), "{p:?}");
     }
 
+    const BAN: &str = "deny = [\n    { crate = \"foo\", reason = \"retired; use bar\" },\n]\n";
+
+    #[test]
+    fn a_ban_with_a_reason_passes() {
+        assert_eq!(problems(&format!("{GOOD}{BAN}")), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_ban_without_a_crate_or_a_reason_is_refused() {
+        let p = problems(&format!("{GOOD}{}", BAN.replace("retired; use bar", " ")));
+        assert!(
+            p.iter().any(|m| m.contains("deny `foo` carries no reason")),
+            "{p:?}"
+        );
+        let p = problems(&format!(
+            "{GOOD}{}",
+            BAN.replace(", reason = \"retired; use bar\"", "")
+        ));
+        assert!(
+            p.iter().any(|m| m.contains("deny `foo` carries no reason")),
+            "{p:?}"
+        );
+        let p = problems(&format!("{GOOD}{}", BAN.replace("crate = \"foo\", ", "")));
+        assert!(p.iter().any(|m| m.contains("names no `crate`")), "{p:?}");
+        let p = problems(&format!("{GOOD}deny = [\"foo\"]\n"));
+        assert!(p.iter().any(|m| m.contains("bare spec")), "{p:?}");
+        let p = problems(&format!("{GOOD}deny = \"foo\"\n"));
+        assert!(p.iter().any(|m| m.contains("not a list")), "{p:?}");
+    }
+
+    /// A wrapper list is an exception to the ban, so a banned crate would pass under it.
+    #[test]
+    fn a_ban_that_names_an_exception_is_refused() {
+        let p = problems(&format!(
+            "{GOOD}{}",
+            BAN.replace(" },", ", wrappers = [\"baz\"] },")
+        ));
+        assert!(
+            p.iter().any(|m| m.contains("deny `foo` sets `wrappers`")),
+            "{p:?}"
+        );
+    }
+
+    fn missing(src: &str) -> Vec<String> {
+        missing_ban_problems("t.toml", src).unwrap()
+    }
+
+    /// `src` with the one line banning `name` removed; panics unless exactly one line goes, so a
+    /// reformatted file cannot turn the tests below into a comparison of a file with itself.
+    fn without_ban(src: &str, name: &str) -> String {
+        let entry = format!("{{ crate = \"{name}\", ");
+        let kept: Vec<&str> = src.lines().filter(|l| !l.contains(&entry)).collect();
+        assert_eq!(
+            kept.len() + 1,
+            src.lines().count(),
+            "expected one line banning `{name}`"
+        );
+        kept.iter().map(|l| format!("{l}\n")).collect()
+    }
+
+    /// Run against the shipped bytes, one ban at a time: the failure this guards is a line
+    /// deleted from a real file, which cargo-deny passes.
+    #[test]
+    fn deleting_any_required_ban_from_a_shipped_file_is_refused() {
+        for path in bans_paths(&root()) {
+            let src = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(missing(&src), Vec::<String>::new(), "{}", path.display());
+            for name in REQUIRED_BANS {
+                let p = missing(&without_ban(&src, name));
+                assert_eq!(p.len(), 1, "{}: {p:?}", path.display());
+                assert!(p[0].contains(&format!("does not ban `{name}`")), "{p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_with_no_deny_list_is_missing_every_required_ban() {
+        let p = missing(GOOD);
+        assert_eq!(p.len(), REQUIRED_BANS.len(), "{p:?}");
+        for name in REQUIRED_BANS {
+            assert!(
+                p.iter()
+                    .any(|m| m.contains(&format!("does not ban `{name}`"))),
+                "{name}: {p:?}"
+            );
+        }
+    }
+
+    /// A version spec bans that version only, so it must not stand in for the ban.
+    #[test]
+    fn a_ban_on_one_version_is_not_the_required_ban() {
+        let all: String = REQUIRED_BANS
+            .iter()
+            .map(|n| format!("    {{ crate = \"{n}\", reason = \"stock SQLite only\" }},\n"))
+            .collect();
+        let full = format!("{GOOD}deny = [\n{all}]\n");
+        assert_eq!(missing(&full), Vec::<String>::new());
+        assert_eq!(problems(&full), Vec::<String>::new());
+        let p = missing(&full.replace("crate = \"libsql\"", "crate = \"libsql@0.9.30\""));
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].contains("does not ban `libsql`"), "{p:?}");
+    }
+
+    /// The command and the lint tier both go through `bans_files_check`, so the refusal has to
+    /// come out of it and not only out of the helper.
+    #[test]
+    fn the_check_fails_when_a_shipped_file_loses_a_ban() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cut_at, name) = (DENY_MANIFESTS.len() - 1, "libsql-ffi");
+        for (i, m) in DENY_MANIFESTS.iter().enumerate() {
+            let file = bans_file(m);
+            let src = std::fs::read_to_string(root().join(&file)).unwrap();
+            let src = if i == cut_at {
+                without_ban(&src, name)
+            } else {
+                src
+            };
+            let to = dir.path().join(&file);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::write(to, src).unwrap();
+        }
+        let err = bans_files_check(dir.path()).unwrap_err().to_string();
+        assert!(err.starts_with("1 bans-file problem(s):"), "{err}");
+        assert!(
+            err.contains(&format!(
+                "{}: `[bans] deny` does not ban `{name}`",
+                bans_file(DENY_MANIFESTS[cut_at])
+            )),
+            "{err}"
+        );
+    }
+
     /// Order matters to cargo-deny: its own options before `check`, and the stale-skip codes
     /// denied, or a list entry nobody needs passes as a warning.
     #[test]
@@ -453,10 +688,39 @@ mod tests {
         assert_eq!(
             u,
             [
-                "shear --locked .",
-                "shear --locked app/src-tauri",
-                "shear --locked mobile/src-tauri"
+                "shear --locked --deny-warnings .",
+                "shear --locked --deny-warnings app/src-tauri",
+                "shear --locked --deny-warnings mobile/src-tauri"
             ]
+        );
+    }
+
+    const IGNORED_PATH: &str = "[package]\nname = \"p\"\n\n[package.metadata.cargo-shear]\n\
+        ignored-paths = [\"tests/fixtures/**/*.rs\"]\n\
+        reasons = { \"tests/fixtures/**/*.rs\" = \"ingest input read as data, never compiled\" }\n";
+
+    /// An ignored path silences a finding exactly as an ignored dependency does.
+    #[test]
+    fn an_ignored_path_needs_a_reason_too() {
+        assert_eq!(ignore_problems(IGNORED_PATH), Vec::<String>::new());
+        let bare = IGNORED_PATH.replace(
+            "reasons = { \"tests/fixtures/**/*.rs\" = \"ingest input read as data, never compiled\" }\n",
+            "",
+        );
+        let p = ignore_problems(&bare);
+        assert!(
+            p.iter()
+                .any(|m| m
+                    .contains("`tests/fixtures/**/*.rs` is ignored by cargo-shear with no reason")),
+            "{p:?}"
+        );
+        let p = ignore_problems(
+            &IGNORED_PATH.replace("[\"tests/fixtures/**/*.rs\"]", "\"tests/fixtures/**/*.rs\""),
+        );
+        assert!(
+            p.iter().any(|m| m
+                .contains("`[package.metadata.cargo-shear] ignored-paths` is string, not a list")),
+            "{p:?}"
         );
     }
 

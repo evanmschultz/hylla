@@ -40,20 +40,19 @@ async fn an_unreferenced_row_with_corrupt_metadata_does_not_fail_the_read() {
         .expect("store the declaration");
     }
     {
-        let conn = libsql::Builder::new_local(&path)
-            .build()
-            .await
+        // Counted from the rows the statement itself returned.
+        let changed: Vec<String> = rusqlite::Connection::open(&path)
             .expect("raw open")
-            .connect()
-            .expect("raw connect");
-        let changed = conn
-            .execute(
-                "UPDATE workflow_composites SET created_at = 'not a time' WHERE name = 'fusion'",
-                (),
+            .prepare(
+                "UPDATE workflow_composites SET created_at = 'not a time' WHERE name = 'fusion' \
+                 RETURNING name",
             )
-            .await
-            .expect("corrupt fusion's metadata");
-        assert_eq!(changed, 1, "the row to corrupt must exist");
+            .expect("prepare the corruption")
+            .query_map((), |row| row.get(0))
+            .expect("corrupt fusion's metadata")
+            .collect::<Result<_, _>>()
+            .expect("corrupted rows");
+        assert_eq!(changed, ["fusion"], "the row to corrupt must exist");
     }
 
     let db = SettingsDb::open(&utf8).await.expect("reopen");

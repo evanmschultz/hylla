@@ -15,7 +15,7 @@ use hylla_model::{
     ArtifactRef, Edge, EdgeQuery, Node, NodeQuery, Scope, Snapshot, SnapshotPredicate,
 };
 use hylla_storage::{IngestCheckpointState, Storage};
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use tempfile::TempDir;
 
 use super::{IngestError, IngestPipeline};
@@ -49,8 +49,8 @@ impl Embedder for ContentDerivedEmbedder {
     }
 }
 
-async fn store(dimension: NonZeroU32) -> LibsqlStorage {
-    let storage = LibsqlStorage::open_in_memory().await.expect("open libsql");
+async fn store(dimension: NonZeroU32) -> SqliteStorage {
+    let storage = SqliteStorage::open_in_memory().await.expect("open SQLite");
     storage
         .configure_embedding_dim(dimension)
         .expect("configure embedding dimension before schema");
@@ -83,7 +83,7 @@ fn utf8_root(dir: &TempDir) -> Utf8PathBuf {
 }
 
 async fn temporal_view(
-    storage: &LibsqlStorage,
+    storage: &SqliteStorage,
     scope: &Scope,
     snapshot: Snapshot,
 ) -> (Vec<Node>, Vec<Edge>) {
@@ -236,7 +236,7 @@ async fn applied_checkpoint_retry_finalizes_without_provider_or_temporal_drift()
     // comes back whether or not the changed-content vector ever landed. Only the
     // SCORE separates the two states. `ContentDerivedEmbedder` emits exactly two
     // directions, and `SearchHit::score` is `1 - vector_distance_cos`
-    // (hylla-storage-libsql `embedding_row_to_hit`), so against this v2 query the
+    // (hylla-storage-sqlite `embedding_row_to_hit`), so against this v2 query the
     // open row scores 1.0 when it holds v2's `[0.9, 0.1]` and 0.18/0.82 = 0.21951
     // when v1's `[0.1, 0.9]` is still open. Both endpoints were measured: 1.0 on
     // the honest path, and 0.21951222 under two separate mutants (content-blind

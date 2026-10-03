@@ -439,13 +439,13 @@ impl HyllaServer {
 mod tests {
     use std::sync::Arc;
 
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
 
     use super::*;
     use crate::ScopeBinding;
 
     async fn server() -> HyllaServer {
-        let storage = LibsqlStorage::open_in_memory().await.expect("storage");
+        let storage = SqliteStorage::open_in_memory().await.expect("storage");
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");

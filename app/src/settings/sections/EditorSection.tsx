@@ -39,7 +39,7 @@ import {
 import { useShortcutLabel } from "@/modules/shortcuts";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { LspServersGroup } from "../components/LspServersGroup";
 import { SectionHeader } from "../components/SectionHeader";
 import { SettingRow } from "../components/SettingRow";
@@ -181,44 +181,69 @@ export function EditorSection() {
   );
 }
 
+/** Short enough to fit the control on a phone (DL-461). */
 const AUTO_SAVE_LABELS: Record<AutoSaveMode, string> = {
   off: "Off",
-  afterDelay: "After a short wait",
-  onFocusChange: "When you leave the editor",
-  onWindowChange: "When you leave the app",
+  afterDelay: "After a delay",
+  onFocusChange: "On editor leave",
+  onWindowChange: "On window leave",
 };
+
+/** What each mode does, under the control: the label only names it. */
+function autoSaveHelp(mode: AutoSaveMode, saveKey: string): string {
+  switch (mode) {
+    case "off":
+      return `Saves only when you press ${saveKey}.`;
+    case "afterDelay":
+      return "Saves a moment after you stop typing.";
+    case "onFocusChange":
+      return "Saves when you click or move out of the editor.";
+    case "onWindowChange":
+      return "Saves when you switch to another window or app.";
+  }
+}
 
 export function AutoSaveSettings() {
   const mode = usePreferencesStore((s) => s.editorAutoSaveMode);
   const delay = usePreferencesStore((s) => s.editorAutoSaveDelay);
   const saveKey = fmtShortcut(...useShortcutLabel("editor.save").split(" "));
+  const helpId = useId();
   return (
     <>
       <SettingRow
         title="Auto save"
         description={`When to save without ${saveKey}.`}
       >
-        <Select
-          value={mode}
-          onValueChange={(v) => {
-            if (isAutoSaveMode(v)) void setEditorAutoSaveMode(v);
-          }}
-        >
-          <SelectTrigger
-            size="sm"
-            className="h-8 w-48 text-[0.75rem]"
-            aria-label="Auto save"
+        <div className="flex w-48 max-w-full flex-col gap-1">
+          <Select
+            value={mode}
+            onValueChange={(v) => {
+              if (isAutoSaveMode(v)) void setEditorAutoSaveMode(v);
+            }}
           >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {AUTO_SAVE_MODES.map((m) => (
-              <SelectItem key={m} value={m} className="text-[0.75rem]">
-                {AUTO_SAVE_LABELS[m]}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+            <SelectTrigger
+              size="sm"
+              className="h-8 w-full text-[0.75rem]"
+              aria-label="Auto save"
+              aria-describedby={helpId}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {AUTO_SAVE_MODES.map((m) => (
+                <SelectItem key={m} value={m} className="text-[0.75rem]">
+                  {AUTO_SAVE_LABELS[m]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p
+            id={helpId}
+            className="text-[0.65625rem] leading-relaxed text-muted-foreground"
+          >
+            {autoSaveHelp(mode, saveKey)}
+          </p>
+        </div>
       </SettingRow>
       {mode === "afterDelay" && (
         <AutoSaveDelayInput

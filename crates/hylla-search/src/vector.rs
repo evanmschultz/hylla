@@ -149,7 +149,7 @@ pub async fn apply_embedding_outcomes(
 mod tests {
     use std::num::NonZeroU32;
 
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
 
     use super::*;
 
@@ -160,7 +160,7 @@ mod tests {
 
     #[tokio::test]
     async fn vector_search_delegates_to_the_real_adapter_capability() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).unwrap())
             .expect("configure_embedding_dim");
@@ -181,7 +181,7 @@ mod tests {
 
     #[tokio::test]
     async fn vector_search_probes_the_real_capability_as_present_once_configured() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).unwrap())
             .expect("configure_embedding_dim");
@@ -189,7 +189,7 @@ mod tests {
         let dyn_storage: &dyn Storage = &storage;
         assert!(
             dyn_storage.vector().is_some(),
-            "the libsql adapter backs a vector index once a width is configured \
+            "the SQLite adapter backs a vector index once a width is configured \
              (capability-activation); `SearchError::VectorUnavailable` exists for \
              an adapter/store that backs none"
         );
@@ -200,7 +200,7 @@ mod tests {
     /// rather than a guessed-width query.
     #[tokio::test]
     async fn vector_search_on_an_unconfigured_store_is_unavailable() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let dyn_storage: &dyn Storage = &storage;
         let embedding = vec![0.0f32; TEST_DIM];
@@ -252,8 +252,8 @@ mod tests {
         id
     }
 
-    async fn vector_store() -> LibsqlStorage {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn vector_store() -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).unwrap())
             .expect("configure_embedding_dim");
@@ -739,30 +739,19 @@ mod tests {
 
     /// `apply_embedding_outcomes` writes through the real adapter capability and the
     /// written HEAD vector is recalled by `vector_search`; a later re-embed
-    /// supersedes it (HEAD-only, WG6), so the recall stays a single hit.
+    /// supersedes it (HEAD-only, WG6), so the recall stays a single hit. The
+    /// approximate mode reaches the adapter as declared and comes back as the
+    /// adapter's typed refusal, never as exact hits under its name.
     #[tokio::test]
     async fn embedding_outcomes_then_search_round_trip_through_the_capability() {
         use hylla_model::{ArtifactRef, NodeIdBuilder};
         use hylla_storage::{EmbeddingFacet, EmbeddingOutcome};
         use hylla_test_support::fixtures::{make_changeset, make_node};
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).unwrap())
             .expect("configure_embedding_dim");
-        let n = |v| NonZeroU32::new(v).expect("> 0");
-        storage
-            .configure_vector_index(hylla_storage_libsql::VectorIndexDeclaration::Approximate(
-                hylla_model::AnnIndexParams::new(
-                    n(200),
-                    n(70),
-                    n(24),
-                    1.2,
-                    hylla_model::NeighborCompression::Float32,
-                )
-                .expect("valid index parameters"),
-            ))
-            .expect("declare the index the approximate leg reads");
         storage.ensure_schema().await.expect("ensure_schema");
         let dyn_storage: &dyn Storage = &storage;
 
@@ -819,7 +808,7 @@ mod tests {
         assert!(hits.iter().any(|h| h.id == id));
         assert!(hits.iter().all(|h| h.approximate == Some(false)));
 
-        let approximate = vector_search(
+        let refused = vector_search(
             dyn_storage,
             &embedding,
             k,
@@ -829,11 +818,16 @@ mod tests {
             },
         )
         .await
-        .expect("declared approximate vector_search");
-        assert!(approximate.iter().any(|h| h.id == id));
+        .expect_err("this store answers exact search only");
+        let SearchError::Storage(hylla_storage::StorageError::Backend(cause)) = &refused else {
+            panic!("the declared mode must reach the adapter: {refused:?}");
+        };
         assert!(
-            approximate.iter().all(|h| h.approximate == Some(true)),
-            "the declared mode must reach the index: {approximate:?}"
+            matches!(
+                cause.downcast_ref::<hylla_storage_sqlite::SqliteError>(),
+                Some(hylla_storage_sqlite::SqliteError::ApproximateSearchUnavailable)
+            ),
+            "{cause:?}"
         );
 
         // Supersede at a later snapshot; recall stays single-hit (HEAD-only).

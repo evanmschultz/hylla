@@ -314,7 +314,7 @@ mod tests {
         let layer = Layer::defaults(
             r#"
             [storage]
-            backend = "libsql"
+            backend = "sqlite"
 
             [thresholds.model-a]
             embed = 0.8
@@ -324,7 +324,7 @@ mod tests {
 
         assert_eq!(
             layer.entries["storage.backend"].value,
-            Value::String("libsql".into())
+            Value::String("sqlite".into())
         );
         assert_eq!(
             layer.entries["thresholds.model-a.embed"].value,
@@ -399,7 +399,7 @@ mod tests {
     #[test]
     fn from_pairs_translates_double_underscore_to_dots_and_lowercases() {
         let pairs = vec![
-            ("HYLLA_STORAGE__BACKEND".to_owned(), "libsql".to_owned()),
+            ("HYLLA_STORAGE__BACKEND".to_owned(), "sqlite".to_owned()),
             (
                 "HYLLA_THRESHOLDS__MODEL_A__EMBED".to_owned(),
                 "0.9".to_owned(),
@@ -410,7 +410,7 @@ mod tests {
 
         assert_eq!(
             layer.entries["storage.backend"].value,
-            Value::String("libsql".into())
+            Value::String("sqlite".into())
         );
         assert_eq!(
             layer.entries["storage.backend"].provenance,
@@ -430,7 +430,7 @@ mod tests {
                 "0.9".to_owned(),
             ),
             ("HYLLA_STORAGE__READ_ONLY".to_owned(), "true".to_owned()),
-            ("HYLLA_STORAGE__BACKEND".to_owned(), "libsql".to_owned()),
+            ("HYLLA_STORAGE__BACKEND".to_owned(), "sqlite".to_owned()),
         ];
         let layer = Layer::from_pairs(pairs.into_iter());
 
@@ -449,7 +449,7 @@ mod tests {
         // a value that isn't a valid bool/int/float still round-trips as a string
         assert_eq!(
             layer.entries["storage.backend"].value,
-            Value::String("libsql".into())
+            Value::String("sqlite".into())
         );
     }
 

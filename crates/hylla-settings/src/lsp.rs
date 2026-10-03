@@ -21,10 +21,10 @@
 //! [`SettingsError::LspNotRegistered`], NEVER a silent built-in fallback — a
 //! compiled fallback would be a declaration the user cannot see or edit.
 
-use libsql::{Row, Value};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::db::{Query, Row, Transaction, Value};
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
 use crate::seed::{
@@ -371,8 +371,8 @@ fn declared_json(decl: &LspDeclaration) -> serde_json::Value {
 /// exists. A row no declaration admits hashes as no shipped body can, so it is
 /// kept as an edit and the read path still refuses it by name; a driver
 /// failure propagates.
-async fn current_declaration_hash(
-    tx: &libsql::Transaction,
+fn current_declaration_hash(
+    tx: &Transaction,
     language: &str,
 ) -> Result<Option<String>, SettingsError> {
     let mut rows = tx
@@ -380,9 +380,8 @@ async fn current_declaration_hash(
             &format!("SELECT {DECLARATION_SELECT} FROM lsp_servers WHERE language = ?1"),
             [Value::Text(language.to_owned())],
         )
-        .await
         .seal()?;
-    let Some(row) = rows.next().await.seal()? else {
+    let Some(row) = rows.next() else {
         return Ok(None);
     };
     match row_to_declaration(&row) {
@@ -496,34 +495,36 @@ impl SettingsDb {
         seed: Vec<ShippedLsp>,
     ) -> Result<ShippedSeedReport, SettingsError> {
         let now = util::now_rfc3339()?;
-        let tx = begin_migration_tx(self.conn()).await?;
-        let mut report = ShippedSeedReport::default();
-        for ShippedLsp {
-            decl,
-            previously_shipped,
-        } in seed
-        {
-            let shipped = canonical_hash(&declared_json(&decl))?;
-            let current = current_declaration_hash(&tx, decl.language()).await?;
-            let verdict = conffile_verdict(
-                &tx,
-                LSP_SEED_SET,
-                decl.language(),
-                &shipped,
-                &previously_shipped,
-                current.as_deref(),
-                &now,
-            )
-            .await?;
-            if matches!(verdict, Conffile::Insert | Conffile::Replace) {
-                tx.execute(DECLARATION_UPSERT, declaration_params(&decl, now.clone())?)
-                    .await
-                    .seal()?;
-            }
-            report.note(decl.language, verdict);
-        }
-        commit_migration_tx(tx).await?;
-        Ok(report)
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_migration_tx(conn)?;
+                let mut report = ShippedSeedReport::default();
+                for ShippedLsp {
+                    decl,
+                    previously_shipped,
+                } in seed
+                {
+                    let shipped = canonical_hash(&declared_json(&decl))?;
+                    let current = current_declaration_hash(&tx, decl.language())?;
+                    let verdict = conffile_verdict(
+                        &tx,
+                        LSP_SEED_SET,
+                        decl.language(),
+                        &shipped,
+                        &previously_shipped,
+                        current.as_deref(),
+                        &now,
+                    )?;
+                    if matches!(verdict, Conffile::Insert | Conffile::Replace) {
+                        tx.run(DECLARATION_UPSERT, declaration_params(&decl, now.clone())?)
+                            .seal()?;
+                    }
+                    report.note(decl.language, verdict);
+                }
+                commit_migration_tx(tx)?;
+                Ok(report)
+            })
+            .await
     }
 
     /// Every shipped language whose stored row is not this release's declaration. A language
@@ -569,13 +570,15 @@ impl SettingsDb {
             })?;
         let hash = canonical_hash(&declared_json(&decl))?;
         let now = util::now_rfc3339()?;
-        let tx = begin_migration_tx(self.conn()).await?;
-        tx.execute(DECLARATION_UPSERT, declaration_params(&decl, now.clone())?)
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_migration_tx(conn)?;
+                tx.run(DECLARATION_UPSERT, declaration_params(&decl, now.clone())?)
+                    .seal()?;
+                record_shipped(&tx, LSP_SEED_SET, &key, &hash, &now)?;
+                commit_migration_tx(tx)
+            })
             .await
-            .seal()?;
-        record_shipped(&tx, LSP_SEED_SET, &key, &hash, &now).await?;
-        commit_migration_tx(tx).await?;
-        Ok(())
     }
 
     /// Fetches the full declaration for `language`.
@@ -594,7 +597,7 @@ impl SettingsDb {
             )
             .await
             .seal()?;
-        match rows.next().await.seal()? {
+        match rows.next() {
             Some(row) => row_to_declaration(&row),
             None => Err(SettingsError::LspNotRegistered { language: key }),
         }
@@ -746,7 +749,7 @@ impl SettingsDb {
             )
             .await
             .seal()?;
-        match rows.next().await.seal()? {
+        match rows.next() {
             Some(row) => row_to_lsp(&row),
             None => Err(SettingsError::LspNotRegistered { language: key }),
         }
@@ -808,7 +811,6 @@ fn row_to_declaration(row: &Row) -> Result<LspDeclaration, SettingsError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::util::PREALLOC_CAP;
 
     const CODE_LANGUAGES: [&str; 6] = ["go", "javascript", "python", "rust", "tsx", "typescript"];
 
@@ -1564,27 +1566,22 @@ mod tests {
         );
     }
 
-    /// NIT LOCK (util `PREALLOC_CAP`): an explicit `limit` of `usize::MAX` must
-    /// not abort the process via a giant `Vec::with_capacity` — only the
-    /// preallocation HINT may be clamped, never the LIMIT or the result set. An
-    /// unclamped hint dies on a capacity overflow before a row is read, which no
-    /// transport can map to a typed error.
+    /// An explicit `limit` of `usize::MAX` must not abort the process by
+    /// reserving that many rows: the page is sized by the rows read, never by
+    /// the limit. A reserve of the limit dies on a capacity overflow before a
+    /// row is read, which no transport can map to a typed error.
     ///
-    /// The seed EXCEEDS `PREALLOC_CAP` BY TWO so a clamp misapplied to the LIMIT
-    /// binding reddens on either side of the `saturating_add`: clamping the probe
-    /// answers `PREALLOC_CAP` rows, clamping `n` first answers `PREALLOC_CAP + 1`,
-    /// and both fall short of the seed. A seed at or one past the cap leaves one
-    /// of those spellings green. Zero-padded languages make the `ORDER BY
-    /// language` sort key equal insertion order, so the vector compare is exact.
-    /// The length assertion fires first, localising a short answer to a count
-    /// rather than a vector diff. This seed decides those clamp sites and nothing
-    /// wider.
+    /// The seed is larger than any page a reader might reserve for, so a bound
+    /// applied to the LIMIT binding instead of to an allocation answers short.
+    /// Zero-padded languages make the `ORDER BY language` sort key equal
+    /// insertion order, so the vector compare is exact. The length assertion
+    /// fires first, localising a short answer to a count rather than a vector
+    /// diff.
     #[tokio::test]
     async fn huge_limit_does_not_abort_and_returns_all_rows() {
+        const SEEDED: usize = 1026;
         let db = SettingsDb::open_in_memory().await.expect("open");
-        let seeded: Vec<String> = (0..PREALLOC_CAP + 2)
-            .map(|i| format!("lang{i:07}"))
-            .collect();
+        let seeded: Vec<String> = (0..SEEDED).map(|i| format!("lang{i:07}")).collect();
         for language in &seeded {
             db.lsp_set(&LspServer {
                 language: language.clone(),

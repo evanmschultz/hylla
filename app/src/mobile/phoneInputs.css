@@ -132,7 +132,7 @@ html[data-keyboard="open"] [data-slot="alert-dialog-content"] {
  * Sideways on a phone the keyboard leaves a strip that a card's fixed header
  * fills on its own, so the answer being typed has nowhere to show. Where the
  * panel is that short with the keyboard up, the header, and the answer box's
- * grip and label, give way to the box and its Send. The title and the status
+ * label, give way to the box and its Send. The title and the status
  * line stay for a screen reader; everything returns with the keyboard.
  */
 [data-card-panel] {
@@ -193,7 +193,6 @@ html[data-keyboard="open"] [data-card-tight] [data-card-head-extra] {
    * names keys a phone has none of; the box still reads it as its description.
    */
   html[data-keyboard="open"] [data-card-panel] [data-card-head-extra],
-  html[data-keyboard="open"] [data-card-panel] form > [data-slot="resize-handle"],
   html[data-keyboard="open"] [data-card-panel] form > [data-slot="label"],
   html[data-keyboard="open"] [data-card-panel] form > :last-child > p {
     display: none;

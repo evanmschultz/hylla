@@ -1,7 +1,6 @@
 //! Shared plumbing every subcommand needs: resolving the layered config
 //! cascade and opening the one storage backend the CLI currently supports
-//! (embedded libsql via `hylla-storage-libsql` — SPEC "embedded backend =
-//! libsql now" ruling).
+//! (embedded SQLite via `hylla-storage-sqlite`).
 //!
 //! Centralized here rather than duplicated per `cmd::*` module because
 //! `serve`, `ingest`, `skill`, and `config show` all need the exact same
@@ -12,7 +11,7 @@
 //! Every fallible step here returns `anyhow::Result` (this whole crate is
 //! the bin edge — nothing outside `hylla-cli` consumes its error types —
 //! per the project's "thiserror for libraries, anyhow at bin edges" rule):
-//! `hylla_config::ConfigError`/`hylla_storage_libsql::LibsqlError` are already
+//! `hylla_config::ConfigError`/`hylla_storage_sqlite::SqliteError` are already
 //! typed at their own crate boundary, and `anyhow::Context` layers a
 //! human-readable "what were we doing" string on top without discarding the
 //! underlying typed error (still reachable via `anyhow::Error::downcast_ref`
@@ -31,7 +30,7 @@ use hylla_config::{
 use hylla_mcp::{CommitIdentity, TrustGate};
 use hylla_settings::{OpenLockBudget, SettingsDb};
 use hylla_storage::Storage;
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 
 /// This `hylla` binary, as the gate every agent it spawns launches: absolute, so the harness's
 /// own cwd and `PATH` cannot pick another.
@@ -125,10 +124,10 @@ pub(crate) fn push_shipped_defaults(cascade: &mut Cascade) -> anyhow::Result<()>
 /// an incoherent policy.
 pub fn resolve_write_contention(
     cascade: &Cascade,
-) -> anyhow::Result<hylla_storage_libsql::WriteContention> {
+) -> anyhow::Result<hylla_storage_sqlite::WriteContention> {
     let declared = resolve_storage_write_contention(cascade)
         .context("resolve the storage.write contention declaration")?;
-    hylla_storage_libsql::WriteContention::from_millis(
+    hylla_storage_sqlite::WriteContention::from_millis(
         declared.busy_timeout_ms.value,
         declared.max_attempts.value,
         declared.base_backoff_ms.value,
@@ -146,15 +145,15 @@ pub fn resolve_write_contention(
 /// The typed `hylla-config` refusal naming the offending key.
 pub fn resolve_vector_index(
     cascade: &Cascade,
-) -> anyhow::Result<hylla_storage_libsql::VectorIndexDeclaration> {
+) -> anyhow::Result<hylla_storage_sqlite::VectorIndexDeclaration> {
     let declared = hylla_config::resolve_vector_search(cascade)
         .context("resolve the search.vector declaration")?;
     Ok(match declared.mode {
         hylla_config::VectorSearchDeclaration::Exact => {
-            hylla_storage_libsql::VectorIndexDeclaration::Exact
+            hylla_storage_sqlite::VectorIndexDeclaration::Exact
         }
         hylla_config::VectorSearchDeclaration::Approximate { index, .. } => {
-            hylla_storage_libsql::VectorIndexDeclaration::Approximate(index)
+            hylla_storage_sqlite::VectorIndexDeclaration::Approximate(index)
         }
     })
 }
@@ -586,16 +585,16 @@ pub async fn resolve_dirs_and_embedding_dim(
     Ok((dirs, cascade, embedding_dim))
 }
 
-/// Opens a [`LibsqlStorage`] against an already-resolved corpus-db path AT an
+/// Opens a [`SqliteStorage`] against an already-resolved corpus-db path AT an
 /// already-resolved vector width, creating the schema if this is a fresh
 /// database. The `:memory:` sentinel ([`PathProvenance::Memory`]) opens the
 /// no-Docker in-process tier; any other value opens (creating if absent) that
 /// on-disk path, first ensuring its parent directory exists.
 ///
 /// DIMENSION-FIRST: `embedding_dim` is configured BEFORE `ensure_schema`
-/// renders the `F32_BLOB(n)` DDL, so the index is built at the operator's width
+/// renders the vector table's DDL, so the table is built at the operator's width
 /// (never a hardcoded constant, DL-88/89) and reopening a corpus at the WRONG
-/// width fails loud (`LibsqlError::VectorDimMismatch`) before `node_embeddings`
+/// width fails loud (`SqliteError::VectorDimMismatch`) before `node_embeddings`
 /// could be rewritten. `None` = honestly vector-less: no `node_embeddings`
 /// table, `Storage::vector` probes `None`. The width arrives ALREADY resolved
 /// (see [`resolve_dirs_and_embedding_dim`]) so this fn creates nothing on a
@@ -609,13 +608,13 @@ pub async fn resolve_dirs_and_embedding_dim(
 pub async fn open_corpus_storage_at_dim(
     corpus: &ResolvedPath,
     embedding_dim: Option<&Resolved<NonZeroU32>>,
-    write_contention: hylla_storage_libsql::WriteContention,
-    vector_index: hylla_storage_libsql::VectorIndexDeclaration,
-) -> anyhow::Result<LibsqlStorage> {
+    write_contention: hylla_storage_sqlite::WriteContention,
+    vector_index: hylla_storage_sqlite::VectorIndexDeclaration,
+) -> anyhow::Result<SqliteStorage> {
     let storage = if corpus.provenance == PathProvenance::Memory {
-        LibsqlStorage::open_in_memory()
+        SqliteStorage::open_in_memory()
             .await
-            .context("open in-memory libsql storage")?
+            .context("open in-memory SQLite storage")?
     } else {
         if let Some(parent) = corpus.path.parent()
             && !parent.as_str().is_empty()
@@ -623,22 +622,23 @@ pub async fn open_corpus_storage_at_dim(
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("create parent directory for db path {}", corpus.path))?;
         }
-        LibsqlStorage::open_local(corpus.path.as_str())
+        SqliteStorage::open_local(corpus.path.as_str())
             .await
-            .with_context(|| format!("open libsql storage at {}", corpus.path))?
+            .with_context(|| format!("open SQLite storage at {}", corpus.path))?
     };
     // Before `ensure_schema`, whose DDL is itself a write a rival process can
     // contend with.
     storage
         .configure_write_contention(write_contention)
+        .await
         .context("configure the declared storage.write contention policy")?;
     storage
         .configure_vector_index(vector_index)
         .context("configure the declared search.vector index")?;
     // Width BEFORE schema: `ensure_vector_schema` (run by `ensure_schema`
-    // below) renders `F32_BLOB(dim)` from the configured width, so configuring
-    // after it would leave the store in the typed configure-after-ensure
-    // footgun state instead of a built index.
+    // below) renders the vector table from the configured width, so
+    // configuring after it would leave the store in the typed
+    // configure-after-ensure footgun state instead of a built table.
     if let Some(dim) = embedding_dim {
         storage
             .configure_embedding_dim(dim.value)
@@ -654,8 +654,8 @@ pub async fn open_corpus_storage_at_dim(
     // rather than risking a future inherent method of the same name on a
     // different backend silently shadowing it — the exact ambiguity that
     // once left this call site's `nodes_fts` table uncreated (see
-    // `hylla_storage_libsql::schema`'s `ensure_schema` doc comment for the
-    // full history). `LibsqlStorage`'s own inherent `ensure_schema` now runs
+    // `hylla_storage_sqlite::schema`'s `ensure_schema` doc comment for the
+    // full history). `SqliteStorage`'s own inherent `ensure_schema` now runs
     // the identical DDL, so this is defense-in-depth rather than the sole
     // fix.
     //
@@ -693,7 +693,7 @@ pub async fn open_corpus_storage_at_dim(
 /// caller can fail loud on its own declaration terms.
 pub async fn open_corpus_with_cascade(
     config_path: Option<&Utf8Path>,
-) -> anyhow::Result<(LibsqlStorage, Cascade, Option<Resolved<NonZeroU32>>)> {
+) -> anyhow::Result<(SqliteStorage, Cascade, Option<Resolved<NonZeroU32>>)> {
     let cascade = build_cascade_with_settings(config_path).await?;
     let dirs = resolve_data_dirs(&cascade, None).context("resolve hylla data directories")?;
     let embedding_dim = resolve_embed_content_dim(&cascade)?;
@@ -715,7 +715,7 @@ pub async fn open_corpus_with_cascade(
 /// dimension-first opener directly so it can also reach `blobs` off the SAME
 /// resolved set. Public signature unchanged, so every existing caller inherits
 /// the dimension-first behavior.
-pub async fn open_storage(config_path: Option<&Utf8Path>) -> anyhow::Result<LibsqlStorage> {
+pub async fn open_storage(config_path: Option<&Utf8Path>) -> anyhow::Result<SqliteStorage> {
     // Cascade + width dropped, not lost: this caller shape resolves nothing
     // further, and re-deriving them later is the divergence hazard above.
     let (storage, _cascade, _embedding_dim) = open_corpus_with_cascade(config_path).await?;
@@ -727,7 +727,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use hylla_config::Provenance;
-    use hylla_storage_libsql::LibsqlError;
+    use hylla_storage_sqlite::SqliteError;
 
     use super::*;
 
@@ -821,7 +821,7 @@ mod tests {
     /// probes.
     fn unrelated_cascade() -> Cascade {
         let mut cascade = Cascade::new();
-        cascade.push(Layer::defaults("[storage]\nbackend = \"libsql\"\n").unwrap());
+        cascade.push(Layer::defaults("[storage]\nbackend = \"sqlite\"\n").unwrap());
         cascade
     }
 
@@ -1102,7 +1102,7 @@ mod tests {
             NonZeroU32::new(8).unwrap()
         );
         assert!(
-            on_disk_schema_declares(&db_path, "F32_BLOB(8)"),
+            on_disk_schema_declares(&db_path, "length(embedding) = 4 * 8)"),
             "the corpus index was built at the declared width"
         );
     }
@@ -1418,8 +1418,8 @@ mod tests {
     }
 
     /// Dimension-FIRST bootstrap at width A: the corpus opens with a live
-    /// vector capability at exactly A, the on-disk schema declares
-    /// `F32_BLOB(A)`, and an empty-index `top_k` at width A succeeds.
+    /// vector capability at exactly A, the on-disk schema checks every stored
+    /// vector for width A, and an empty-index `top_k` at width A succeeds.
     #[tokio::test]
     async fn configured_width_opens_a_real_vector_index_at_that_width() {
         assert_hermetic_env_unset();
@@ -1443,7 +1443,7 @@ mod tests {
             .expect("an empty index answers a width-A query");
         assert!(hits.is_empty(), "a fresh index holds no embeddings");
         assert!(
-            on_disk_schema_declares(&db_path, "F32_BLOB(8)"),
+            on_disk_schema_declares(&db_path, "length(embedding) = 4 * 8)"),
             "the on-disk sqlite_master schema declares the configured width"
         );
     }
@@ -1479,7 +1479,7 @@ mod tests {
         let mut shipped = Cascade::new();
         shipped.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).unwrap());
         let definition = resolve_storage_write_contention(&shipped).unwrap();
-        let expected = hylla_storage_libsql::WriteContention::from_millis(
+        let expected = hylla_storage_sqlite::WriteContention::from_millis(
             definition.busy_timeout_ms.value,
             definition.max_attempts.value,
             definition.base_backoff_ms.value,
@@ -1506,7 +1506,7 @@ mod tests {
         let storage = open_storage(Some(&config)).await.expect("the corpus opens");
         assert_eq!(
             storage.write_contention(),
-            Some(hylla_storage_libsql::WriteContention::from_millis(1234, 3, 7, 70).unwrap())
+            Some(hylla_storage_sqlite::WriteContention::from_millis(1234, 3, 7, 70).unwrap())
         );
     }
 
@@ -1604,7 +1604,7 @@ mod tests {
     }
 
     /// A width-A corpus reopened under width B fails LOUD with the two-hop
-    /// `StorageError::Backend` → `LibsqlError::VectorDimMismatch` chain BEFORE
+    /// `StorageError::Backend` → `SqliteError::VectorDimMismatch` chain BEFORE
     /// `node_embeddings` is rewritten: the on-disk schema still declares A and
     /// a fresh width-A open still succeeds.
     #[tokio::test]
@@ -1628,7 +1628,7 @@ mod tests {
                 .expect("width-A corpus created"),
         );
 
-        // Explicit match, not `expect_err`: the success type `LibsqlStorage` is
+        // Explicit match, not `expect_err`: the success type `SqliteStorage` is
         // deliberately not `Debug` (an open db handle has no meaningful debug
         // rendering), so the failure path is asserted without demanding one.
         let err = match open_storage(Some(&config_b)).await {
@@ -1641,18 +1641,18 @@ mod tests {
         let hylla_storage::StorageError::Backend(source) = storage_err else {
             panic!("expected an opaque Backend wrapper, got {storage_err:?}");
         };
-        let libsql_err = source
-            .downcast_ref::<LibsqlError>()
+        let adapter_err = source
+            .downcast_ref::<SqliteError>()
             .expect("the adapter's typed cause survives the Backend box");
         assert!(
             matches!(
-                libsql_err,
-                LibsqlError::VectorDimMismatch {
+                adapter_err,
+                SqliteError::VectorDimMismatch {
                     existing: 8,
                     configured: 16
                 }
             ),
-            "got {libsql_err:?}"
+            "got {adapter_err:?}"
         );
         // The typed cause names the two widths; the anyhow context names WHICH
         // config layer supplied the rejected one.
@@ -1663,11 +1663,11 @@ mod tests {
         );
 
         assert!(
-            on_disk_schema_declares(&db_path, "F32_BLOB(8)"),
+            on_disk_schema_declares(&db_path, "length(embedding) = 4 * 8)"),
             "node_embeddings was NOT rebuilt at the rejected width"
         );
         assert!(
-            !on_disk_schema_declares(&db_path, "F32_BLOB(16)"),
+            !on_disk_schema_declares(&db_path, "length(embedding) = 4 * 16)"),
             "the rejected width was never rendered"
         );
         let reopened = open_storage(Some(&config_a))
@@ -1692,7 +1692,7 @@ mod tests {
             "[models.embed_content]\nmodel = \"openai/text-embedding-3-small\"\n",
         );
 
-        // Explicit match rather than `expect_err`: `LibsqlStorage` is not
+        // Explicit match rather than `expect_err`: `SqliteStorage` is not
         // `Debug` (see the width-mismatch test).
         let err = match open_storage(Some(&config)).await {
             Err(err) => err,
@@ -1974,7 +1974,7 @@ mod tests {
             .expect("resolves with nothing declared");
         assert_eq!(
             undeclared,
-            hylla_storage_libsql::VectorIndexDeclaration::Exact
+            hylla_storage_sqlite::VectorIndexDeclaration::Exact
         );
 
         let dir = tempfile::tempdir().unwrap();
@@ -1990,7 +1990,7 @@ mod tests {
         let n = |v| NonZeroU32::new(v).unwrap();
         assert_eq!(
             declared,
-            hylla_storage_libsql::VectorIndexDeclaration::Approximate(
+            hylla_storage_sqlite::VectorIndexDeclaration::Approximate(
                 hylla_model::AnnIndexParams::new(
                     n(300),
                     n(90),

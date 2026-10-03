@@ -1,4 +1,4 @@
-//! Fast integration tier (SPEC "fast" = in-process libsql, real bage parse,
+//! Fast integration tier (SPEC "fast" = in-process SQLite, real bage parse,
 //! real fixture repo, no Docker) — the U2.6 acceptance test for
 //! [`hylla_ingest::pipeline::IngestPipeline`]: ingesting a real small
 //! multi-language fixture repo populates the graph with real non-zero
@@ -12,19 +12,19 @@ use hylla_ingest::pipeline::{IngestError, IngestPipeline};
 use hylla_ingest::testing;
 use hylla_model::{ArtifactRef, Snapshot};
 use hylla_storage::{ArtifactMeta, Storage, StorageError, WorkingOpen, WorkingSetOp};
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use hylla_test_support::fixtures::make_located_node;
 use tempfile::TempDir;
 
-async fn store() -> LibsqlStorage {
-    let storage = LibsqlStorage::open_in_memory().await.expect("open");
+async fn store() -> SqliteStorage {
+    let storage = SqliteStorage::open_in_memory().await.expect("open");
     storage.ensure_schema().await.expect("ensure_schema");
     storage
 }
 
 /// Store matching the shared fixture declaration's vector width.
-async fn embedding_store() -> LibsqlStorage {
-    let storage = LibsqlStorage::open_in_memory().await.expect("open");
+async fn embedding_store() -> SqliteStorage {
+    let storage = SqliteStorage::open_in_memory().await.expect("open");
     storage
         .configure_embedding_dim(testing::dimension())
         .expect("configure embedding dimension before schema");
@@ -35,9 +35,9 @@ async fn embedding_store() -> LibsqlStorage {
 /// Pipeline carrying the shared fixture embedding declaration, for the tests
 /// whose subject is downstream of the eligible-content declaration gate.
 fn embedding_pipeline(
-    storage: LibsqlStorage,
+    storage: SqliteStorage,
     blobs: FsBlobStore,
-) -> IngestPipeline<LibsqlStorage, PdfiumDocLoader, FsBlobStore> {
+) -> IngestPipeline<SqliteStorage, PdfiumDocLoader, FsBlobStore> {
     IngestPipeline::new(storage, None, blobs)
         .with_language_servers(testing::serverless_languages())
         .with_content_embedding(testing::content_embedding_runtime())
@@ -478,7 +478,7 @@ async fn polluted_meta_latest_version_is_typed_reject() {
 async fn reingest_refuses_and_the_open_edit_session_survives_on_disk() {
     let db_dir = TempDir::new().expect("tempdir");
     let db_path = db_dir.path().join("hylla.db");
-    let storage = LibsqlStorage::open_local(&db_path).await.expect("open");
+    let storage = SqliteStorage::open_local(&db_path).await.expect("open");
     storage
         .configure_embedding_dim(testing::dimension())
         .expect("configure embedding dimension before schema");
@@ -528,7 +528,7 @@ async fn reingest_refuses_and_the_open_edit_session_survives_on_disk() {
     // Read the rows back from a fresh connection to the same file: the session
     // is still on disk, unswept.
     drop(storage);
-    let reopened = LibsqlStorage::open_local(&db_path)
+    let reopened = SqliteStorage::open_local(&db_path)
         .await
         .expect("reopen the same file");
     let after = Storage::working_band_state(&reopened, &artifact)

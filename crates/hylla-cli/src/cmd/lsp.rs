@@ -151,7 +151,7 @@ pub enum LspReport {
 pub async fn run(config_path: Option<&Utf8Path>, args: LspArgs) -> anyhow::Result<LspReport> {
     let dirs = common::resolve_dirs(config_path)?;
     let settings = &dirs.settings_db;
-    // First run on a fresh data root: create the parent so libsql cannot surface
+    // First run on a fresh data root: create the parent so SQLite cannot surface
     // a contextless "connect 14". The in-memory sentinel has no parent.
     if settings.provenance != hylla_config::PathProvenance::Memory
         && let Some(parent) = settings.path.parent()

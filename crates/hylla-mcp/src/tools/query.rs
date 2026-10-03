@@ -581,7 +581,7 @@ mod tests {
         Scope, Snapshot, SnapshotWindow,
     };
     use hylla_storage::{EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite};
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
     use serde_json::json;
 
@@ -634,14 +634,14 @@ mod tests {
     /// `code.Class` helper; `run` calls `parse_tokens`; `meaning` shares no text
     /// but carries the embedding the test embedder returns for every query.
     struct Fixture {
-        storage: LibsqlStorage,
+        storage: SqliteStorage,
         parser: Node,
         caller: Node,
         helper: Node,
     }
 
     async fn fixture() -> Fixture {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
             .expect("dim");

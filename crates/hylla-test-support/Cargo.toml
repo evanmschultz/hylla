@@ -12,25 +12,23 @@ authors.workspace = true
 hylla-model = { path = "../hylla-model" }
 hylla-storage = { path = "../hylla-storage" }
 futures = { workspace = true }
-# The data-directory comparison reads both sides with the storage driver, hashes
-# rows, and runs as a binary on a real copy.
-libsql = { workspace = true }
+# The data-directory comparison reads both sides with this driver, hashes rows, and runs as a
+# binary on a real copy.
+rusqlite = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 smol_str = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true }
 
 [dev-dependencies]
 async-trait = { workspace = true }
-# The legacy fixtures are written through the real stores, and their embeddings
-# through the real embedding client.
+tokio = { workspace = true }
+# The legacy fixtures are opened and migrated by the real stores.
 camino = { workspace = true }
 hylla-audit = { path = "../hylla-audit" }
-hylla-llm = { path = "../hylla-llm" }
 hylla-settings = { path = "../hylla-settings" }
-hylla-storage-libsql = { path = "../hylla-storage-libsql" }
+hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 hylla-work = { path = "../hylla-work" }
 # Dev-only: the fixture's own tests assert the emitted declaration PARSES.
 # Substring checks cannot see malformed TOML, and this crate must not depend on

@@ -72,9 +72,9 @@ impl SettingsDb {
             vec![SeedRow {
                 key: LSP_SESSION_BOUNDS_KEY.to_owned(),
                 params: vec![
-                    libsql::Value::Text(LSP_SESSION_BOUNDS_KEY.to_owned()),
-                    libsql::Value::Text(value),
-                    libsql::Value::Text(now.clone()),
+                    crate::db::Value::Text(LSP_SESSION_BOUNDS_KEY.to_owned()),
+                    crate::db::Value::Text(value),
+                    crate::db::Value::Text(now.clone()),
                 ],
             }],
             &now,
@@ -160,9 +160,9 @@ impl SettingsDb {
             vec![SeedRow {
                 key: LSP_SESSION_POOL_KEY.to_owned(),
                 params: vec![
-                    libsql::Value::Text(LSP_SESSION_POOL_KEY.to_owned()),
-                    libsql::Value::Text(value),
-                    libsql::Value::Text(now.clone()),
+                    crate::db::Value::Text(LSP_SESSION_POOL_KEY.to_owned()),
+                    crate::db::Value::Text(value),
+                    crate::db::Value::Text(now.clone()),
                 ],
             }],
             &now,

@@ -1,0 +1,30 @@
+[package]
+name = "hylla-storage-sqlite"
+description = "Embedded storage adapter (SQLite, in-process, no Docker) implementing the hylla-storage trait"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+hylla-model = { path = "../hylla-model" }
+hylla-storage = { path = "../hylla-storage" }
+hylla-sqlite = { path = "../hylla-sqlite" }
+rusqlite = { workspace = true }
+async-trait = { workspace = true }
+futures = { workspace = true }
+tokio = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+hylla-test-support = { path = "../hylla-test-support" }
+# WHY the feature: this crate's unit tests arrange and inspect a store with raw statements.
+hylla-sqlite = { path = "../hylla-sqlite", features = ["raw"] }
+tempfile = { workspace = true }
+pretty_assertions = { workspace = true }
+
+[lints]
+workspace = true

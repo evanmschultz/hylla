@@ -1,5 +1,5 @@
 //! `storage_contract_suite` — the ONE executable proof the `Storage`
-//! adapter (`hylla-storage-libsql`) must pass.
+//! adapter (`hylla-storage-sqlite`) must pass.
 //!
 //! Written once here rather than inline in the adapter crate so the port
 //! abstraction (SPEC: `Storage` trait) is provable by construction: any
@@ -43,7 +43,7 @@ const REGION_HEX: &str = "ef46db3751d8e999";
 ///
 /// `mk_fresh_store` is a factory (not a single instance) because the suite
 /// needs several independent, empty stores — an adapter under test typically
-/// supplies something like `|| async { LibsqlStorage::in_memory().await }`.
+/// supplies something like `|| async { SqliteStorage::in_memory().await }`.
 pub async fn storage_contract_suite<S, F, Fut>(mk_fresh_store: F)
 where
     S: Storage,
@@ -2702,7 +2702,7 @@ fn close_version(version: Snapshot) -> Snapshot {
 /// external-fact weight distinct from `confidence`/`activation` — must survive
 /// `apply` → `get_node` unchanged for BOTH the present-fact cases (`Some(0.0)`,
 /// `Some(0.5)`) AND the no-fact-asserted case (`None`, the truthful legacy
-/// value). Locked in the PORT suite so any adapter (the libsql adapter AND a
+/// value). Locked in the PORT suite so any adapter (the SQLite adapter AND a
 /// future vector-less/Nebula seam) is held to round-tripping the weight, never
 /// silently coercing an unset weight to a fabricated `Some` or dropping a set
 /// one.
@@ -3095,7 +3095,7 @@ where
 /// item-VALID foreign shape instead: the CAS write node's id AND scope both live
 /// under `other` (AF8-coherent → item validation PASSES), but its scope differs
 /// from the `apply_cas` `ChangeSet.scope` (`artifact`). The only rejecter left is
-/// the BACKEND scope-parity gate (libsql `validate_batch`, mirrored by the
+/// the BACKEND scope-parity gate (SQLite `validate_batch`, mirrored by the
 /// double's `check_scope_parity`) — and it must fire BEFORE the CAS gate, so the
 /// reject is the scope class ([`StorageError::Backend`] / `ScopeMismatch`) and
 /// NEVER `CasDrift`, on BOTH backends. The anchor map is well-FORMED (contains the
@@ -3516,7 +3516,7 @@ where
 /// which inherits the trait default) returns
 /// [`StorageError::WorkingAdvanceUnsupported`] and the check asserts exactly
 /// that, then returns — never a silent pass. An adapter that DOES back it (the
-/// embedded libsql adapter) must exhibit the real first-edit + set semantics.
+/// embedded SQLite adapter) must exhibit the real first-edit + set semantics.
 async fn working_advance_single_and_set_through_trait_object<S, F, Fut>(mk: &F)
 where
     S: Storage,
@@ -3893,7 +3893,7 @@ where
 /// upsert lands the identity with NO open row and its veracity DESTROYED (the
 /// runtime-proven counterexample) while `reject_non_advancing_veracity` — which
 /// inspects only the `.find()`-first row — passes it. Locked in the PORT suite so
-/// the libsql adapter AND the self-test double (whose dup guard this makes
+/// the SQLite adapter AND the self-test double (whose dup guard this makes
 /// faithful) both reject it; the seeded open row + its veracity stay intact.
 async fn veracity_write_rejects_duplicate_identity_batch_through_the_port<S, F, Fut>(mk: &F)
 where
@@ -3972,7 +3972,7 @@ where
 /// the edge arm of the up-front dup guard, `write_batch`'s ordered ON CONFLICT
 /// edge upsert lands the edge with NO open row (HEAD edge count 0) yet returns
 /// `Ok` (the runtime-proven `dupattack2` shape). Locked in the PORT suite so the
-/// libsql adapter AND the self-test double (whose edge dup guard this makes
+/// SQLite adapter AND the self-test double (whose edge dup guard this makes
 /// faithful) both reject it.
 async fn veracity_write_rejects_duplicate_edge_identity_batch_through_the_port<S, F, Fut>(mk: &F)
 where
@@ -4141,7 +4141,7 @@ where
 /// v2, then a same-identity write at v1) is a LOUD typed reject with ZERO edge
 /// writes on BOTH backends — the adapter's `close_open_edge_window` guard, now
 /// mirrored. Both surface the opaque [`StorageError::Backend`] wrapper (adapter's
-/// `LibsqlError::Snapshot` and the double's `NotForwardError` both map there).
+/// `SqliteError::Snapshot` and the double's `NotForwardError` both map there).
 async fn edge_forward_only_reject_through_the_port<S, F, Fut>(mk: &F)
 where
     S: Storage,
@@ -4787,7 +4787,7 @@ where
 /// Port invariant (K2 — scope check PRECEDES the working-band guard): a batch that
 /// is BOTH mixed-scope AND working-band must reject with the SCOPE class
 /// ([`StorageError::Backend`], the adapter's `ScopeMismatch` mapping), NEVER
-/// [`StorageError::WorkingBandApply`], on BOTH backends. The libsql adapter runs
+/// [`StorageError::WorkingBandApply`], on BOTH backends. The SQLite adapter runs
 /// `validate_batch` before `reject_working_band` (apply.rs:82-83); a double that
 /// ran its working-band guard first would surface `WorkingBandApply` for the same
 /// input — a divergence that hides the true (scope) fault. Zero writes either way.
@@ -4840,9 +4840,9 @@ where
 
 /// Port invariant (H3 — scope parity): a node declaring a `scope` DIFFERENT from
 /// its `ChangeSet.scope` is a LOUD reject with zero writes on BOTH backends — the
-/// single-scope invariant the libsql adapter's `validate_batch` enforces
+/// single-scope invariant the SQLite adapter's `validate_batch` enforces
 /// (`ScopeMismatch`), mirrored by the self-test double. Neither backend surfaces a
-/// dedicated port variant (the adapter maps `LibsqlError::ScopeMismatch` through
+/// dedicated port variant (the adapter maps `SqliteError::ScopeMismatch` through
 /// its `other => Backend` arm), so the common typed assertion is the opaque
 /// [`StorageError::Backend`] wrapper.
 async fn scope_mismatch_rejected_through_the_port<S, F, Fut>(mk: &F)
@@ -5521,7 +5521,7 @@ where
 /// Port invariant (H4 — empty-key uniform at the port): `reconcile_working_band`
 /// is an ArtifactRef-keyed sweep OUTSIDE any `ChangeSet::validate`
 /// path. The empty-field guard is HOISTED into the trait DEFAULT (was
-/// libsql-local), so BOTH the real adapter AND the port double reject a phantom
+/// SQLite-local), so BOTH the real adapter AND the port double reject a phantom
 /// key with the typed [`StorageError::Validation`] / [`NodeError::InvalidScope`]
 /// BEFORE any row surgery — a phantom ref never rides a sweep as a silent no-op.
 async fn reconcile_working_band_rejects_empty_scope_ref_through_the_port<S, F, Fut>(mk: &F)
@@ -5711,7 +5711,7 @@ where
         );
     // H7: tighten from a bare `is_err()` to the typed variant BOTH backends map a
     // forward-only reject to — the opaque `Backend` wrapper (adapter:
-    // `LibsqlError::Snapshot`; double: `NotForwardError`). Neither surfaces a
+    // `SqliteError::Snapshot`; double: `NotForwardError`). Neither surfaces a
     // dedicated port variant, so `Backend(_)` is the common typed assertion; it
     // still excludes an unrelated `Validation`/`WorkingBandApply`/`CasDrift`.
     assert!(
@@ -5796,7 +5796,7 @@ where
 /// 0`, an in-flight GDD edit) is INVISIBLE to every committed-range/history
 /// comparator (`Before`/`AtOrBefore`/`After`/`AtOrAfter`) yet still VISIBLE to
 /// the EXACT `At(working)` read. Locked HERE, in the port suite, so ANY adapter
-/// (the libsql adapter AND a future Nebula seam) is held to it — uncommitted
+/// (the SQLite adapter AND a future Nebula seam) is held to it — uncommitted
 /// keystrokes must never leak into a release range or a lagom-pinned
 /// snapshot-bound authority read, on any backend.
 ///
@@ -5804,7 +5804,7 @@ where
 /// working `(1,1)` row a GDD first-edit `advance_working` mints
 /// `[1·SCALE+1, ∞)`, closing the committed window at the working snapshot. The
 /// working row arises ONLY via `advance_working` (the ratified model — a
-/// `ChangeSet` `apply` can no longer land a working band; the libsql adapter's
+/// `ChangeSet` `apply` can no longer land a working band; the SQLite adapter's
 /// guard rejects it), so an adapter that does NOT back the working band cannot
 /// host such a row at all: it returns [`StorageError::WorkingAdvanceUnsupported`]
 /// and this read invariant is vacuous for it (asserted then skipped, never a
@@ -5833,7 +5833,7 @@ where
         .expect("apply committed band-1 row");
 
     // The working row arises the ONLY way the ratified model permits: a GDD
-    // first-edit `advance_working` (never a `ChangeSet` apply, which the libsql
+    // first-edit `advance_working` (never a `ChangeSet` apply, which the SQLite
     // guard now rejects). It closes the committed window at working(1,1). An
     // adapter without the working band rejects loud — the invariant is vacuous
     // there, so assert the typed reject and stop (SKIP, never a false pass).
@@ -7663,7 +7663,7 @@ where
 /// Port invariant (DL-63 ruling 3 — error-precedence parity): a `Structural`
 /// `apply_cas` whose batch has `evict_file_paths` non-empty but ZERO nodes/edges
 /// (no content to establish the eviction version) must yield the SAME typed
-/// variant on BOTH backends. The libsql adapter runs `validate_batch` FIRST
+/// variant on BOTH backends. The SQLite adapter runs `validate_batch` FIRST
 /// (`EvictionRequiresVersion`, mapped to `Backend`); the double formerly gated
 /// first and surfaced `CasDrift` (missing gated node). Both now surface `Backend`.
 async fn structural_cas_empty_eviction_variant_parity_through_the_port<S, F, Fut>(mk: &F)
@@ -8012,7 +8012,7 @@ where
 /// Port invariant (F-D1 M1 — band-aware advance + working-band reject, BACKEND
 /// PARITY): the head advance compares committed BANDS, not raw packed values, and
 /// rejects a working-band candidate LOUD on BOTH backends. FAILS on the pre-fix
-/// libsql adapter, whose raw `MAX(latest_version, excluded)` upsert (a) ADVANCED
+/// SQLite adapter, whose raw `MAX(latest_version, excluded)` upsert (a) ADVANCED
 /// a committed head to a raw-larger WORKING-band candidate and (b) advanced a
 /// raw-larger band-0 candidate the band-compare no-ops — both divergences the
 /// port double never had. Locks the two backends to identical behavior.
@@ -8035,7 +8035,7 @@ where
     assert_eq!(head.latest_version, Snapshot::committed(1).expect("c1"));
 
     // A WORKING-band candidate (band 1, off boundary, raw 1_000_007) raw-EXCEEDS
-    // the committed head — the pre-fix libsql upsert advanced to it. It must now
+    // the committed head — the pre-fix SQLite upsert advanced to it. It must now
     // be a typed reject on BOTH backends, ZERO head change.
     let working = Snapshot::new(Snapshot::committed(1).expect("c1").value() + 7);
     let err = store
@@ -8060,7 +8060,7 @@ where
     // NOT working-band residue — `< SCALE`) compare by band, not raw value. On a
     // FRESH artifact seed a raw band-0 head at 5, then advance with a raw-LARGER
     // band-0 candidate 7: both are band 0, so the band-compare no-ops on BOTH
-    // backends. The pre-fix libsql raw `MAX(5, 7)` ADVANCED the head to 7 — the
+    // backends. The pre-fix SQLite raw `MAX(5, 7)` ADVANCED the head to 7 — the
     // exact divergence from the band-aware double this locks out.
     let legacy = ArtifactRef::new("github.com/hylla-io/fd1-m1-band0", "main").expect("ref");
     let seeded = store
@@ -8089,8 +8089,8 @@ where
 /// CAPABILITY-STYLE: the working open row is set up via `advance_working`; an
 /// adapter without the working band (the in-process double) rejects that with
 /// `WorkingAdvanceUnsupported` — asserted, then returns (the double's M3 mirror is
-/// locked by its own self-test). A capable adapter (embedded libsql) exercises the
-/// real `CasDrift`. FAILS on the pre-fix libsql gate for the UNNAMED-sibling case.
+/// locked by its own self-test). A capable adapter (embedded SQLite) exercises the
+/// real `CasDrift`. FAILS on the pre-fix SQLite gate for the UNNAMED-sibling case.
 async fn veracity_write_rejects_working_open_row_through_the_port<S, F, Fut>(mk: &F)
 where
     S: Storage,
@@ -8498,7 +8498,7 @@ where
 /// eviction-loss committed-start/working-end carrier; `sol_d` same-PK upsert
 /// resurrection). A working-band close is minted ONLY by the coordinator's
 /// generated close legs / `advance_working_set`, never a caller payload — this
-/// locks that class as illegal at the port on both the libsql adapter
+/// locks that class as illegal at the port on both the SQLite adapter
 /// (`reject_structural_pre_closed_working_end`) and the InMemory double. Minimal
 /// `sol_b/sol_d` shape: committed `version_start`, working `version_end`.
 async fn structural_cas_rejects_working_band_node_end_through_the_port<S, F, Fut>(mk: &F)

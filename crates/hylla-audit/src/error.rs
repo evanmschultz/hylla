@@ -210,15 +210,15 @@ pub enum AuditError {
 /// this way. The cause stays reachable through
 /// [`std::error::Error::source`], so a failure is no harder to diagnose.
 #[derive(Debug)]
-pub struct BackendError(libsql::Error);
+pub struct BackendError(hylla_sqlite::Fault);
 
 impl BackendError {
-    pub(crate) fn new(source: libsql::Error) -> Self {
-        Self(source)
+    pub(crate) fn new(source: impl Into<hylla_sqlite::Fault>) -> Self {
+        Self(source.into())
     }
 
-    /// SQLite's own `(primary, extended)` result code, when the driver
-    /// reported one.
+    /// SQLite's own `(primary, extended)` result code, when the failure
+    /// carries one.
     ///
     /// Test-only because no production path here branches on a code: the
     /// crate's contention answer is SQLite's own busy wait, not a classifier.
@@ -227,9 +227,12 @@ impl BackendError {
     #[cfg(test)]
     pub(crate) fn code(&self) -> Option<(i32, i32)> {
         match &self.0 {
-            libsql::Error::SqliteFailure(extended, _) if *extended >= 0 => {
-                Some((extended & 0xff, *extended))
-            }
+            // A statement SQLite refuses to compile arrives as its own driver
+            // variant, which the driver's code accessors skip.
+            hylla_sqlite::Fault::Driver(
+                rusqlite::Error::SqliteFailure(code, _)
+                | rusqlite::Error::SqlInputError { error: code, .. },
+            ) if code.extended_code >= 0 => Some((code.extended_code & 0xff, code.extended_code)),
             _ => None,
         }
     }
@@ -250,14 +253,22 @@ impl std::error::Error for BackendError {
 /// Seals a driver result at the `?` that would otherwise widen
 /// [`AuditError`]'s contract to the driver's error type.
 ///
-/// Spelled at every site rather than left to a `From<libsql::Error>` blanket:
-/// that blanket is itself the leak, since an impl naming the driver's type is
-/// public however private the field it feeds.
+/// Spelled at every site rather than left to a `From` blanket over the
+/// driver's error: that blanket is itself the leak, since an impl naming the
+/// driver's type is public however private the field it feeds.
 pub(crate) trait SealDriverError<T> {
     fn seal(self) -> Result<T, AuditError>;
 }
 
-impl<T> SealDriverError<T> for Result<T, libsql::Error> {
+/// A statement run inside a turn, on the driver's own connection.
+impl<T> SealDriverError<T> for Result<T, rusqlite::Error> {
+    fn seal(self) -> Result<T, AuditError> {
+        self.map_err(|source| AuditError::Backend(BackendError::new(source)))
+    }
+}
+
+/// The seam's own refusal: the open, or a turn it could not run.
+impl<T> SealDriverError<T> for Result<T, hylla_sqlite::Fault> {
     fn seal(self) -> Result<T, AuditError> {
         self.map_err(|source| AuditError::Backend(BackendError::new(source)))
     }
@@ -273,8 +284,8 @@ impl<T> SealDriverError<T> for Result<T, libsql::Error> {
 ///
 /// [`seal`]: SealDriverError::seal
 #[cfg(test)]
-impl From<libsql::Error> for AuditError {
-    fn from(source: libsql::Error) -> Self {
+impl From<rusqlite::Error> for AuditError {
+    fn from(source: rusqlite::Error) -> Self {
         Self::Backend(BackendError::new(source))
     }
 }

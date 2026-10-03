@@ -1,4 +1,4 @@
-//! Fast integration tier (in-process libsql, no Docker): the §6.12 tier-2
+//! Fast integration tier (in-process SQLite, no Docker): the §6.12 tier-2
 //! pairing checks over a REAL applied graph whose tier-2 nodes are built to the
 //! byte-for-byte `code.<Family>` contract `hylla-ingest`'s S2b builder emits
 //! (`code.ResourceAcquisition`/`code.ResourceRelease`/`code.Defer`/... contained
@@ -8,7 +8,7 @@
 //! per its crate boundary must not) depend on `hylla-ingest`. The true
 //! parse->ingest->classify E2E lives in `hylla-enrich`'s `real_ingest_regression`
 //! (unit EA1), which already dev-deps `hylla-ingest`. This suite locks the CHECK
-//! logic over the same graph SHAPE, applied into real libsql.
+//! logic over the same graph SHAPE, applied into real SQLite.
 
 mod support;
 

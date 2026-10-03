@@ -63,7 +63,7 @@ pub struct RouterState {
     /// `updated_at` with `now()` regardless, so any real value is correct.
     harness_ts_donor: Arc<HarnessProfile>,
     /// Serializes writers per backing store. The corpus and `settings.db` each
-    /// hold ONE `libsql::Connection`, and one connection forbids concurrent
+    /// hold ONE connection, and one connection forbids concurrent
     /// `BEGIN IMMEDIATE`: two writers racing on it surface an intermittent 500
     /// "cannot start a transaction within a transaction". ONE lock PER store,
     /// because the two conns are independent and an ingest holds the corpus for
@@ -2249,13 +2249,13 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use hylla_storage::{ArtifactMeta, Storage};
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
 
     use crate::LiveFeApi;
 
     async fn empty_work() -> WorkGraph {
         WorkGraph::from_storage(Arc::new(
-            LibsqlStorage::open_in_memory().await.expect("work"),
+            SqliteStorage::open_in_memory().await.expect("work"),
         ))
         .await
         .expect("work schema")
@@ -2308,7 +2308,7 @@ mod tests {
             .await
             .expect("attach");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            LibsqlStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory().await.expect("corpus"),
         )));
         let app = router(RouterState::new(api, settings, work).await.expect("state"));
         let get = |id: &str| {
@@ -2407,7 +2407,7 @@ mod tests {
             .expect("seed");
         assert!(settings.attachment_limits().await.expect("read").is_none());
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            LibsqlStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory().await.expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings, empty_work().await)
@@ -2446,7 +2446,7 @@ mod tests {
             .await
             .expect("seed");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            LibsqlStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory().await.expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings.clone(), empty_work().await)
@@ -2533,7 +2533,7 @@ mod tests {
             .await
             .expect("col");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            LibsqlStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory().await.expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings, empty_work().await)
@@ -2593,7 +2593,7 @@ mod tests {
         .await
         .expect("child");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            LibsqlStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory().await.expect("corpus"),
         )));
         let remark = work
             .create(
@@ -2653,7 +2653,7 @@ mod tests {
             .await
             .expect("seed");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            LibsqlStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory().await.expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings, empty_work().await)
@@ -2734,7 +2734,7 @@ mod tests {
             .await
             .expect("seed");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            LibsqlStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory().await.expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings.clone(), empty_work().await)
@@ -2813,7 +2813,7 @@ mod tests {
             .await
             .expect("seed");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            LibsqlStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory().await.expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings, empty_work().await)
@@ -2850,7 +2850,7 @@ mod tests {
             .await
             .expect("seed");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            LibsqlStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory().await.expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings, empty_work().await)
@@ -2990,7 +2990,7 @@ mod tests {
     /// non-empty, so an empty `[]` from an unwired route cannot pass.
     #[tokio::test]
     async fn router_serves_list_artifacts_in_process() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("corpus");
+        let storage = SqliteStorage::open_in_memory().await.expect("corpus");
         Storage::ensure_schema(&storage).await.expect("schema");
         let artifact = ArtifactRef::new("hylla-fixture/router", "main").expect("artifact");
         storage
@@ -3041,7 +3041,7 @@ mod tests {
     #[tokio::test]
     async fn router_state_refuses_an_unseeded_settings_db() {
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            LibsqlStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory().await.expect("corpus"),
         )));
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         assert!(matches!(
@@ -3270,7 +3270,7 @@ mod tests {
 
         let state = RouterState {
             api: Arc::new(LiveFeApi::new(Arc::new(
-                LibsqlStorage::open_in_memory().await.expect("corpus"),
+                SqliteStorage::open_in_memory().await.expect("corpus"),
             ))),
             settings: Arc::new(db),
             harness_ts_donor: Arc::new(donor),
@@ -3355,7 +3355,7 @@ mod tests {
 
         let state = RouterState {
             api: Arc::new(LiveFeApi::new(Arc::new(
-                LibsqlStorage::open_in_memory().await.expect("corpus"),
+                SqliteStorage::open_in_memory().await.expect("corpus"),
             ))),
             settings: Arc::new(db),
             harness_ts_donor: Arc::new(donor),
@@ -3517,7 +3517,7 @@ mod tests {
             .await
             .expect("seed");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            LibsqlStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory().await.expect("corpus"),
         )));
         let state = RouterState::new(api, settings, empty_work().await)
             .await
@@ -3819,7 +3819,7 @@ mod tests {
             .await
             .expect("seed");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            LibsqlStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory().await.expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings, empty_work().await)
@@ -3888,7 +3888,7 @@ mod tests {
             .await
             .expect("edit");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            LibsqlStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory().await.expect("corpus"),
         )));
         let app = router(
             RouterState::new(api, settings, empty_work().await)
@@ -4268,7 +4268,7 @@ mod tests {
         let release = Arc::new(tokio::sync::Notify::new());
         let api: Arc<dyn FeApi> = Arc::new(
             LiveFeApi::new(Arc::new(
-                LibsqlStorage::open_in_memory().await.expect("corpus"),
+                SqliteStorage::open_in_memory().await.expect("corpus"),
             ))
             .with_prompt_profile_gate(Arc::new(ParkedGate {
                 entered: Arc::clone(&entered),
@@ -4327,7 +4327,7 @@ mod tests {
         let db = SettingsDb::open_in_memory().await.expect("open settings");
         db.seed_default_harness_profiles().await.expect("seed");
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
-            LibsqlStorage::open_in_memory().await.expect("corpus"),
+            SqliteStorage::open_in_memory().await.expect("corpus"),
         )));
         RouterState::new(api, db, empty_work().await)
             .await

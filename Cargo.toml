@@ -42,8 +42,12 @@ sha2 = "=0.11.0"
 xxhash-rust = { version = "=0.8.18", features = ["xxh64", "xxh3"] }
 camino = { version = "=1.2.4", features = ["serde1"] }
 smol_str = { version = "=0.3.6", features = ["serde"] }
-# storage (embedded, in-process, no Docker) — libsql is the sole backend (dev ruling 2026-07-12)
-libsql = { version = "=0.9.30", default-features = false, features = ["core"] }
+# storage (embedded, in-process, no Docker)
+# WHY these pins: stock SQLite is the only storage engine before MVP (DL-363). `bundled` compiles
+# SQLite into the binary so every platform, the phone included, runs one known version; `functions`
+# registers the vector-distance function. The versions match the pair already proven on iOS in
+# mobile/src-tauri.
+rusqlite = { version = "=0.40.2", features = ["bundled", "functions"] }
 # parsing + region-anchored edit (library-first Rust crate) — see docs/dep-digests/bage.md
 bage = { git = "https://github.com/hylla-io/bage", tag = "v0.14.0" }
 # graph algorithms (enrichment dep-leveling / SCC collapse, analytics)
@@ -76,8 +80,8 @@ rmcp = { version = "=2.1.0", features = ["server", "transport-io"] }
 reqwest = { version = "=0.13.4", default-features = false, features = ["json", "rustls", "http2"] }
 # cli
 clap = { version = "=4.6.7", features = ["derive"] }
-# platform data dirs (persistence lane; verified 6.0.0 / crates.io 2026-07-12)
-dirs = "=6.0.0"
+# platform data dirs; the version Tauri 2.12 uses, so the app builds one copy
+dirs = "=7.0.0"
 # harness runner (lane; verified crates.io 2026-07-12)
 tokio-util = "=0.7.18"
 url = { version = "=2.5.8", features = ["serde"] }
@@ -105,7 +109,7 @@ uninlined_format_args = "warn"
 opt-level = 0
 debug = "line-tables-only"
 
-# Dependencies get ZERO debuginfo (tauri/libsql are the disk bulk).
+# Dependencies get ZERO debuginfo (they are the disk bulk).
 [profile.dev.package."*"]
 debug = false
 

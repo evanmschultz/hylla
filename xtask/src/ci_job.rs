@@ -2,7 +2,8 @@
 //!
 //! The workflow YAML keeps only runner setup and calls these entry points, so a contributor runs
 //! byte-for-byte what GitHub runs before spending runner minutes on it. `workflow_drift` fails the
-//! lint job if a workflow job stops calling its entry point or runs checks of its own.
+//! lint job if a workflow job stops calling its entry point or runs checks of its own. The one
+//! job that cannot call its entry point says so in its registration ([`Hosted::InlineScript`]).
 //!
 //! Path filters live here and nowhere else. The pre-push hook evaluates them against the local
 //! change set; the workflow's `changes` job evaluates them against the PR by calling
@@ -18,14 +19,15 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 use crate::{
-    COVERAGE_FLOOR, act, action_pins, advisory_ignores, case_guard, dep_hygiene, env_guard,
-    exact_pins, fmt_gate, foundation, licences, prepush, test_doubles_guard, tree_leaks,
+    COVERAGE_FLOOR, act, action_pins, advisory_ignores, case_guard, dep_hygiene, dependency_guard,
+    env_guard, exact_pins, fmt_gate, foundation, licences, prepush, test_doubles_guard, tree_leaks,
     workflow_drift,
 };
 
 pub const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
 pub const COVERAGE_WORKFLOW: &str = ".github/workflows/coverage.yml";
 pub const SECURITY_WORKFLOW: &str = ".github/workflows/security.yml";
+pub const DEPENDENCY_GUARD_WORKFLOW: &str = ".github/workflows/dependency-guard.yml";
 /// The one workflow that publishes rather than checks: it owes no `ci-job` entry point, and it is
 /// the only one whose token may hold a write scope.
 pub const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
@@ -105,12 +107,27 @@ pub struct Tool {
     pub hint: &'static str,
 }
 
+/// How the hosted job reaches the checks its entry point runs.
+#[derive(Clone, Copy)]
+pub enum Hosted {
+    /// Runner setup, then one `cargo xtask ci-job <name>` step.
+    EntryPoint,
+    /// One inline script and nothing else. For a job that judges a pull request and so must never
+    /// run code from it: calling the entry point takes a checkout and a build of that branch. The
+    /// function returns what is wrong with the script, which is how `workflow_drift` holds it to
+    /// the rule the entry point runs.
+    InlineScript(fn(&str) -> Vec<String>),
+}
+
 pub struct Job {
     pub name: &'static str,
     pub workflow: &'static str,
     pub host: Host,
+    pub hosted: Hosted,
     /// Part of `all` and `changed`. Nightly coverage is run by name only: an instrumented build is
-    /// a third artifact tree nobody should pay for on every push.
+    /// a third artifact tree nobody should pay for on every push. The dependency guard is too: it
+    /// judges a pull request, a local run stands as the maintainer and cannot go red, and act has
+    /// no pull request to ask the API about.
     pub per_push: bool,
     pub filter: Filter,
     pub tools: &'static [Tool],
@@ -143,6 +160,15 @@ const CARGO_DENY: Tool = Tool {
     probe: Probe::Runs("cargo", &["deny", "--version"]),
     hint: "install cargo-deny 0.20.2 (the version the workflows pin): \
            cargo install --locked cargo-deny@0.20.2",
+};
+
+/// Reports, not Runs: a different cargo-shear version can find different things, so a local run
+/// with one judges something other than CI does.
+const CARGO_SHEAR: Tool = Tool {
+    what: "cargo-shear",
+    probe: Probe::Reports("cargo", &["shear", "--version"], "Version: 1.14.0"),
+    hint: "install cargo-shear 1.14.0 (the version .github/workflows/ci.yml pins): \
+           cargo install --locked cargo-shear --version =1.14.0",
 };
 
 /// What cannot reach the Tauri suites. Each entry is prose or process state that no build
@@ -181,6 +207,7 @@ pub const JOBS: &[Job] = &[
         name: "lint",
         workflow: CI_WORKFLOW,
         host: Host::Any,
+        hosted: Hosted::EntryPoint,
         per_push: true,
         filter: Filter::Always,
         tools: &[
@@ -194,6 +221,7 @@ pub const JOBS: &[Job] = &[
             },
             CLIPPY,
             CARGO_DENY,
+            CARGO_SHEAR,
             Tool {
                 what: "python3",
                 probe: Probe::OnPath(&["python3"]),
@@ -211,6 +239,7 @@ pub const JOBS: &[Job] = &[
         name: "frontend-static",
         workflow: CI_WORKFLOW,
         host: Host::Any,
+        hosted: Hosted::EntryPoint,
         per_push: true,
         filter: Filter::Always,
         tools: &[
@@ -240,6 +269,7 @@ pub const JOBS: &[Job] = &[
         name: "frontend-unit",
         workflow: CI_WORKFLOW,
         host: Host::Any,
+        hosted: Hosted::EntryPoint,
         per_push: true,
         filter: Filter::Always,
         tools: &[
@@ -266,6 +296,7 @@ pub const JOBS: &[Job] = &[
         name: "deps-security",
         workflow: SECURITY_WORKFLOW,
         host: Host::Any,
+        hosted: Hosted::EntryPoint,
         per_push: true,
         filter: Filter::Always,
         tools: &[
@@ -283,6 +314,7 @@ pub const JOBS: &[Job] = &[
         name: "test",
         workflow: CI_WORKFLOW,
         host: Host::Any,
+        hosted: Hosted::EntryPoint,
         per_push: true,
         filter: Filter::Always,
         tools: &[
@@ -316,6 +348,7 @@ pub const JOBS: &[Job] = &[
         name: "tauri-suites",
         workflow: CI_WORKFLOW,
         host: Host::MacOs,
+        hosted: Hosted::EntryPoint,
         per_push: true,
         filter: Filter::SkipOnlyIf(TAURI_UNAFFECTED),
         tools: &[CLIPPY, NEXTEST],
@@ -324,6 +357,7 @@ pub const JOBS: &[Job] = &[
         name: "coverage",
         workflow: COVERAGE_WORKFLOW,
         host: Host::Any,
+        hosted: Hosted::EntryPoint,
         per_push: false,
         filter: Filter::Always,
         tools: &[
@@ -334,6 +368,15 @@ pub const JOBS: &[Job] = &[
                 hint: "cargo install --locked cargo-llvm-cov",
             },
         ],
+    },
+    Job {
+        name: dependency_guard::JOB,
+        workflow: DEPENDENCY_GUARD_WORKFLOW,
+        host: Host::Any,
+        hosted: Hosted::InlineScript(dependency_guard::script_problems),
+        per_push: false,
+        filter: Filter::Always,
+        tools: &[],
     },
 ];
 
@@ -500,15 +543,18 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                 // change, and the FE half of the rule is unguarded anywhere else.
                 task("exact-pins", exact_pins::check),
             ];
-            // Duplicate dependencies and silenced unused ones (DL-401), every graph. Independent:
-            // each reads the manifests alone, so a red one must not hide the others or the build
-            // checks after it. cargo-shear itself is absent until approved (DL-382).
+            // Unused and duplicate dependencies (DL-401), every graph. Independent: each reads
+            // manifests and source alone, so a red one must not hide the others or the build
+            // checks after it.
             out.push(independent(task("bans files", bans_files)));
             out.push(independent(task(
                 "unused-dep ignore reasons",
                 dep_hygiene::ignore_reasons_check,
             )));
-            for args in dep_hygiene::duplicate_args() {
+            for args in dep_hygiene::unused_args()
+                .into_iter()
+                .chain(dep_hygiene::duplicate_args())
+            {
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 out.push(independent(cmd(root, "cargo", &args)));
             }
@@ -698,6 +744,7 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                 task("tree leaks", tree_leaks::check),
             ]
         }
+        dependency_guard::JOB => vec![task("dependency guard", dependency_guard::check)],
         other => unreachable!("job {other} is registered without steps"),
     }
 }
@@ -1710,12 +1757,10 @@ mod tests {
         }
     }
 
-    /// DL-401: a dropped graph is a set of duplicated crates no gate sees. The checks read
-    /// manifests only, so they run before the build steps and do not stop them. cargo-shear is
-    /// a new tool awaiting approval (DL-382): until then no lint step or required tool names it,
-    /// and this test is the line to flip when it is approved.
+    /// DL-401: a dropped graph is a set of unused or duplicated crates no gate sees. The checks
+    /// read manifests and source only, so they run before the build steps and do not stop them.
     #[test]
-    fn lint_checks_duplicate_deps_and_ignore_reasons_in_every_graph() {
+    fn lint_checks_unused_and_duplicate_deps_and_ignore_reasons_in_every_graph() {
         let s = steps(job("lint").unwrap(), &root());
         let l: Vec<&str> = s.iter().map(|x| x.label.as_str()).collect();
         let fmt = l.iter().position(|x| x.starts_with("cargo fmt")).unwrap();
@@ -1724,19 +1769,47 @@ mod tests {
                 "cargo deny --manifest-path {m} --config {} check bans",
                 dep_hygiene::bans_file(m)
             );
-            let at = l.iter().position(|x| x.starts_with(&deny));
-            assert!(at.is_some_and(|i| i < fmt), "{deny}: {l:?}");
-            assert!(s[at.unwrap()].independent, "{deny}");
+            let dir = m.strip_suffix("Cargo.toml").unwrap().trim_end_matches('/');
+            let dir = if dir.is_empty() { "." } else { dir };
+            let shear = format!("cargo shear --locked --deny-warnings {dir}");
+            // The deny label goes on with its stale-skip codes; the shear label is whole.
+            for (want, exact) in [(deny, false), (shear, true)] {
+                let at = l.iter().position(|x| {
+                    if exact {
+                        *x == want
+                    } else {
+                        x.starts_with(&want)
+                    }
+                });
+                assert!(at.is_some_and(|i| i < fmt), "{want}: {l:?}");
+                assert!(s[at.unwrap()].independent, "{want}");
+            }
         }
         for label in ["bans files", "unused-dep ignore reasons"] {
             let at = l.iter().position(|x| *x == label);
             assert!(at.is_some_and(|i| i < fmt), "{label}: {l:?}");
             assert!(s[at.unwrap()].independent, "{label}");
         }
-        assert!(!l.iter().any(|x| x.contains("shear")), "{l:?}");
         let tools: Vec<&str> = job("lint").unwrap().tools.iter().map(|t| t.what).collect();
         assert!(tools.contains(&"cargo-deny"), "{tools:?}");
-        assert!(!tools.contains(&"cargo-shear"), "{tools:?}");
+        assert!(tools.contains(&"cargo-shear"), "{tools:?}");
+    }
+
+    /// The local probe and the hosted install name one version, so a local run judges what CI
+    /// judges.
+    #[test]
+    fn the_cargo_shear_pin_matches_the_hosted_install() {
+        let Probe::Reports(_, _, want) = CARGO_SHEAR.probe else {
+            panic!("cargo-shear's probe must read the version");
+        };
+        let version = want.strip_prefix("Version: ").unwrap();
+        let yaml = std::fs::read_to_string(root().join(CI_WORKFLOW)).unwrap();
+        let install = format!("cargo install --locked cargo-shear --version ={version}");
+        assert!(
+            yaml.contains(&install),
+            "{CI_WORKFLOW} does not run `{install}`"
+        );
+        assert!(CARGO_SHEAR.hint.contains(&install), "{}", CARGO_SHEAR.hint);
     }
 
     /// osv-scanner judges vulnerabilities; cargo-deny judges yanked crates, licences and sources.
@@ -2055,6 +2128,26 @@ mod tests {
     fn nightly_coverage_is_not_per_push() {
         assert!(!per_push_jobs().iter().any(|j| j.name == "coverage"));
         assert!(job("coverage").is_some());
+    }
+
+    /// It judges a pull request, and locally there is none: whoever runs it stands as the
+    /// maintainer and it cannot go red. In act it would ask the API about a pull request that
+    /// does not exist.
+    #[test]
+    fn the_dependency_guard_runs_by_name_only_and_never_in_act() {
+        let j = job("dependency-guard").expect("the dependency guard has an entry point");
+        assert_eq!(j.workflow, DEPENDENCY_GUARD_WORKFLOW);
+        assert!(!per_push_jobs().iter().any(|k| k.name == j.name));
+        assert!(!act::linux_jobs().iter().any(|k| k.name == j.name));
+        let s = steps(j, &root());
+        assert_eq!(s.len(), 1);
+        let Action::Task(f) = s[0].action else {
+            panic!("the dependency guard step is not a task");
+        };
+        assert!(std::ptr::fn_addr_eq(
+            f,
+            dependency_guard::check as fn(&Path) -> Result<()>
+        ));
     }
 
     #[test]

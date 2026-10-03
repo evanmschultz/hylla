@@ -8,7 +8,7 @@
 //! shipped loader binds a native library this workspace does not vendor.
 //!
 //! So the ONE doubled seam is `hylla_doc::DocLoader`. Everything else is
-//! production: real on-disk libsql, the real walker/router/runner, the real
+//! production: real on-disk SQLite, the real walker/router/runner, the real
 //! `DocLoadBuilder`, the real `FsBlobStore`, the real apply path. No clause
 //! here asserts anything about PDF extraction, which is the only thing the
 //! double replaces.
@@ -21,7 +21,7 @@ use hylla_doc::{DocLoader, LoadedDoc, LoadedPage};
 use hylla_ingest::{FileRootInventory, IngestPipeline, KindRoots, file_root_inventory};
 use hylla_model::{ArtifactRef, NodeQuery, Scope, Snapshot};
 use hylla_storage::BlobStore;
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
 
@@ -201,7 +201,7 @@ async fn double_stores_layer0_in_the_real_store_and_yields_a_page_with_text() {
 }
 
 /// THE ORACLE. One real `IngestPipeline` run over a tempdir holding one Rust
-/// file and one `paper.pdf`, into a real ON-DISK libsql corpus, compared as ONE
+/// file and one `paper.pdf`, into a real ON-DISK SQLite corpus, compared as ONE
 /// literal pair: the whole kind-read inventory, and the number of `doc.Page`
 /// rows open at HEAD.
 ///
@@ -211,9 +211,9 @@ async fn double_stores_layer0_in_the_real_store_and_yields_a_page_with_text() {
 #[tokio::test]
 async fn locator_less_doc_doc_root_reaches_the_kind_read_from_a_real_pipeline_ingest() {
     let db_dir = TempDir::new().expect("db tempdir");
-    let storage = LibsqlStorage::open_local(db_dir.path().join("hylla.db"))
+    let storage = SqliteStorage::open_local(db_dir.path().join("hylla.db"))
         .await
-        .expect("open on-disk libsql");
+        .expect("open on-disk SQLite");
     // `open_local` yields a vector-LESS adapter, and an ingest carrying
     // eligible content is rejected before any write without a declaration.
     storage
