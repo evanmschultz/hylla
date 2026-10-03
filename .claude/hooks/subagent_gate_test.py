@@ -2,8 +2,8 @@
 
 Every case asserts a verdict. A case that only prints is not a test.
 """
-import atexit, importlib.util, json, os, pathlib, shlex, shutil, subprocess
-import sys, tempfile
+import atexit, importlib.util, json, os, pathlib, re, shlex, shutil
+import subprocess, sys, tempfile
 
 # The gate beside THIS file: a lane's suite must judge the lane's gate, never main's.
 GATE = str(pathlib.Path(__file__).resolve().parent / "subagent_gate.py")
@@ -798,12 +798,63 @@ CASES = [
      BUILD, "DENY-CLOSED-SCRIPT"),
     ("the stdin flag with nothing in the string to read",
      "cat f.sh | bash -s", BUILD, "DENY-CLOSED-SCRIPT"),
-    # NAMED RESIDUAL, and it is the cost of the rule rather than a defect: a
-    # shell invoked with no readable script reads stdin, and which flags exit
-    # before it does is an open set. So an inert `bash --version` is refused,
-    # loudly, with the remedy in the reason.
-    ("a flag-only shell invocation is refused too", "bash --version", BUILD,
+    # --- A SHELL TOLD TO RUN NOTHING. Which flags exit before stdin is read is
+    # an open set, so only exact argv shapes are carved out: a lone `--version`
+    # or `--help`, which print and exit, and `-n`, which parses and executes
+    # nothing — given a script operand, since a shell with none and a terminal
+    # on stdin is interactive and an interactive shell ignores `-n`. Every
+    # other spelling still reads as a script the gate cannot see.
+    ("a lone version flag runs nothing", "bash --version", BUILD, "ALLOW"),
+    ("the same under another shell name", "zsh --version", BUILD, "ALLOW"),
+    ("a lone help flag runs nothing", "sh --help", BUILD, "ALLOW"),
+    ("a version probe beside a pipe", "bash --version | head -1", BUILD,
+     "ALLOW"),
+    ("a syntax check reads and runs nothing", "bash -n scripts/x.sh", BUILD,
+     "ALLOW"),
+    ("a syntax check under sh with the terminator", "sh -n -- ./x.sh", BUILD,
+     "ALLOW"),
+    ("a syntax check chained to a report", "bash -n x.sh && echo ok", BUILD,
+     "ALLOW"),
+    ("a script file is still a closed script", "bash run.sh", BUILD,
      "DENY-CLOSED-SCRIPT"),
+    ("an interactive shell ignores -n", "bash -n -i run.sh", BUILD,
+     "DENY-CLOSED-SCRIPT"),
+    ("-i in the same cluster as -n", "bash -ni run.sh", BUILD,
+     "DENY-CLOSED-SCRIPT"),
+    ("+n turns noexec back off before the script runs", "bash -n +n run.sh",
+     BUILD, "DENY-CLOSED-SCRIPT"),
+    ("-n with no script reads stdin, interactive on a terminal", "bash -n",
+     BUILD, "DENY-CLOSED-SCRIPT"),
+    ("-n with -s reads the script from stdin", "cat f.sh | bash -n -s",
+     BUILD, "DENY-CLOSED-SCRIPT"),
+    ("-n with an unmodelled option", "bash -n -O extglob run.sh", BUILD,
+     "DENY-CLOSED-SCRIPT"),
+    ("a version flag followed by a script", "bash --version run.sh", BUILD,
+     "DENY-CLOSED-SCRIPT"),
+    ("a version probe then a script in its own segment",
+     "bash --version; bash x.sh", BUILD, "DENY-CLOSED-SCRIPT"),
+    ("a version flag with an input redirection", "bash --version < f.sh",
+     BUILD, "DENY-CLOSED-SCRIPT"),
+    ("-n does not hide a -c payload from judgement", 'bash -n -c "git push"',
+     BUILD, "DENY-GIT"),
+    # `command -v`/`-V` only describes its operands, so they are data, never a
+    # command word; without the flag the next word runs and is judged.
+    ("command -v describes a shell name", "command -v bash", BUILD, "ALLOW"),
+    ("command -v over a loop variable",
+     "for c in rg jq; do command -v $c; done", BUILD, "ALLOW"),
+    ("command -v over several literal names", "command -v rg jq git", BUILD,
+     "ALLOW"),
+    ("command -pv describes too", "command -pv bash", BUILD, "ALLOW"),
+    ("command -V describes too", "command -V rg", BUILD, "ALLOW"),
+    ("command without -v runs the word", "command git push", BUILD,
+     "DENY-GIT"),
+    ("command -p runs the word", "command -p git push", BUILD, "DENY-GIT"),
+    ("command -p over a variable runs an unnameable word", "command -p $c",
+     BUILD, "DENY-UNNAMEABLE"),
+    ("command runs a script-file shell", "command bash run.sh", BUILD,
+     "DENY-CLOSED-SCRIPT"),
+    ("command with an unmodelled option", "command -x -v bash", BUILD,
+     "DENY-UNNAMEABLE"),
     # --- A POSITIONAL DOES NOT SATISFY STDIN. The stdin flag and a bare dash
     # both say the script arrives on fd 0; the word that follows becomes `$0`,
     # so the script is still outside the string. Counting collected operands
@@ -1365,6 +1416,118 @@ CASES = [
     ("pr create", "gh pr create -t x", BUILD, "DENY"),
     ("secret set", "gh secret set A -b z", BUILD, "DENY"),
     ("auth login", "gh auth login", BUILD, "DENY"),
+    # --- `gh auth status` only reads local auth state and masks the token, so
+    # checking sign-in before a read is honest. Every spelling that PRINTS the
+    # token, or changes auth, stays refused.
+    ("auth status: is gh signed in", "gh auth status", BUILD, "ALLOW"),
+    ("auth status for one host",
+     "gh auth status --hostname github.com", BUILD, "ALLOW"),
+    ("auth status, short host flag",
+     "gh auth status -h github.com", BUILD, "ALLOW"),
+    ("auth status, host flag attached",
+     "gh auth status --hostname=github.com", BUILD, "ALLOW"),
+    ("auth status, active account only",
+     "gh auth status --active", BUILD, "ALLOW"),
+    ("auth status with stderr folded, in a chain",
+     "gh auth status 2>&1 && gh pr list --limit 3", BUILD, "ALLOW"),
+    ("auth status --show-token prints the token",
+     "gh auth status --show-token", BUILD, "DENY"),
+    ("auth status -t prints the token", "gh auth status -t", BUILD, "DENY"),
+    ("auth status -t after a host",
+     "gh auth status --hostname github.com -t", BUILD, "DENY"),
+    ("auth status, token flag bundled with -a", "gh auth status -at", BUILD,
+     "DENY"),
+    ("auth status, token flag with a value spelling",
+     "gh auth status --show-token=true", BUILD, "DENY"),
+    ("auth status --json may carry the token", "gh auth status --json hosts",
+     BUILD, "DENY"),
+    ("auth status, a stray argument is not the read",
+     "gh auth status extra", BUILD, "DENY"),
+    ("auth status, host flag with no value", "gh auth status --hostname",
+     BUILD, "DENY"),
+    ("auth status, both streams to the null device",
+     "gh auth status &>/dev/null", BUILD, "ALLOW"),
+    ("auth status, both streams to the null device, spaced",
+     "gh auth status &> /dev/null && gh pr list", BUILD, "ALLOW"),
+    ("auth status, both streams into the repo is a write",
+     "gh auth status &>docs/x.log", BUILD, "DENY"),
+    ("auth status, both streams appended into the repo is a write",
+     "gh auth status &>> crates/x.log", BUILD, "DENY"),
+    ("auth status, host named by the environment",
+     "GH_HOST=github.com gh auth status", BUILD, "ALLOW"),
+    ("auth status, host with a port", "gh auth status -h ghe.example:8443",
+     BUILD, "ALLOW"),
+    # The host slot must be a literal host: an unquoted expansion splits into
+    # words, so a value can smuggle `-t` past a check that reads one word.
+    ("auth status, host value split by zsh carries -t",
+     "X='github.com -t'; gh auth status -h ${=X}", BUILD, "DENY"),
+    ("auth status, host value split by bash carries -t",
+     _bc('X="github.com -t"; gh auth status -h $X'), BUILD, "DENY"),
+    ("auth status, host value is an expansion",
+     "gh auth status -h $X", BUILD, "DENY"),
+    ("auth status, attached host value is an expansion",
+     "gh auth status --hostname=$X", BUILD, "DENY"),
+    ("auth status, host value is a braced expansion",
+     "gh auth status -h ${X}", BUILD, "DENY"),
+    ("auth status, host value is a glob", "gh auth status -h *", BUILD,
+     "DENY"),
+    ("auth status, host value is a brace list",
+     "gh auth status -h {github.com,-t}", BUILD, "DENY"),
+    # shlex erases quotes, so a quoted expansion cannot be told from a bare
+    # one; GH_HOST in the environment is the open way to name a host.
+    ("auth status, quoted host expansion is not readable as quoted",
+     'gh auth status -h "$GH_HOST"', BUILD, "DENY"),
+    ("auth status, host value is a substitution",
+     "gh auth status -h $(printf 'github.com -t')", BUILD, "DENY"),
+    # A QUOTED operator is an argument to the shell, so gh receives it and the
+    # word after it; shlex drops the quotes, so only the raw text can tell.
+    ("auth status, quoted > is an argument, not a redirect",
+     "gh auth status '>' -t", BUILD, "DENY"),
+    ("auth status, double-quoted > is an argument",
+     'gh auth status ">" -t', BUILD, "DENY"),
+    ("auth status, quoted 2> is an argument",
+     "gh auth status '2>' --show-token", BUILD, "DENY"),
+    ("auth status, quoted &> is an argument",
+     "gh auth status '&>' -t", BUILD, "DENY"),
+    ("auth status, quoted >& is an argument",
+     "gh auth status '>&' -t", BUILD, "DENY"),
+    ("auth status, quoted < is an argument",
+     "gh auth status '<' -t", BUILD, "DENY"),
+    ('auth status, quoted <<< is an argument',
+     'gh auth status "<<<" --show-token', BUILD, "DENY"),
+    ("auth status, quoted > before a bundled token flag",
+     "gh auth status '>' -at", BUILD, "DENY"),
+    ("auth status, quoted > before a valued token flag",
+     "gh auth status '>' --show-token=true", BUILD, "DENY"),
+    ("auth status, quoted operator glued to its word",
+     "gh auth status '>-t'", BUILD, "DENY"),
+    ("auth status, quoted > before --json",
+     "gh auth status '>' --json=hosts", BUILD, "DENY"),
+    ("auth status, quoted 1> before a stray flag",
+     "gh auth status '1>' -h", BUILD, "DENY"),
+    ("auth status, escaped > is an argument",
+     "gh auth status \\> -t", BUILD, "DENY"),
+    ("auth status, quoted fd digit leaves the digit an argument",
+     "gh auth status '2'>/dev/null", BUILD, "DENY"),
+    ("auth status, an operator from a bound name is an argument",
+     "X='>'; gh auth status $X -t", BUILD, "DENY"),
+    ("auth status, an fd number from a bound name is an argument",
+     "N=2; gh auth status $N>/dev/null", BUILD, "DENY"),
+    ("auth status, stdout to the null device",
+     "gh auth status >/dev/null", BUILD, "ALLOW"),
+    ("auth status, stderr to the null device, quoted target",
+     "gh auth status 2>'/dev/null'", BUILD, "ALLOW"),
+    ("auth status, a quoted host is still the read",
+     "gh auth status -h 'github.com'", BUILD, "ALLOW"),
+    ("auth token prints the token", "gh auth token", BUILD, "DENY"),
+    ("auth logout", "gh auth logout", BUILD, "DENY"),
+    ("auth refresh", "gh auth refresh -s repo", BUILD, "DENY"),
+    ("auth switch", "gh auth switch", BUILD, "DENY"),
+    ("auth setup-git", "gh auth setup-git", BUILD, "DENY"),
+    ("a global flag before auth does not open token", "gh -R o/r auth token",
+     BUILD, "DENY"),
+    ("an extension's version check stays refused", "gh act --version", BUILD,
+     "DENY"),
     # --- THE GUARD, which may only say NO. Ordinary reads must still allow —
     # an over-denying gate teaches route-around.
     ("plain GET api — GREEN/GREEN control",
@@ -1494,6 +1657,532 @@ for _op in "QEUuLAKka":
     CASES.append(
         (f"`@{_op}` is a byte transform, not re-evaluation — GREEN/GREEN control",
          _bc("X='`git push`'; echo \"${X@" + _op + "}\""), BUILD, "ALLOW"))
+
+# --- A BACKSLASH-ESCAPED DOUBLE QUOTE DOES NOT CLOSE THE QUOTE. Bash keeps the
+# whole word as data, so a separator or a redirection character after `\"` is
+# still inside the argument: nothing is written and no second command runs.
+# Reading `\"` as the close inverts the quote state for the rest of the line,
+# which fails in BOTH directions — a quoted `|` cuts a read in half and refuses
+# it, and a real `;` after the word is read as quoted and hides what follows.
+CASES += [
+    # The honest shapes: reads whose pattern holds an escaped quote and then a
+    # character the shell would act on only outside quotes.
+    ("an escaped quote then a pipe inside one pattern is data",
+     r'rg -n "a\"b|c" docs/', BUILD, "ALLOW"),
+    ("the same pattern on the right of a real pipe",
+     r'git diff -U0 -- a.rs | rg -n "x\"y|z"', BUILD, "ALLOW"),
+    ("an escaped quote then a semicolon inside an inline program is data",
+     r'python3 -c "print(\"a;b\")"', BUILD, "ALLOW"),
+    ("a manifest search with two escaped quotes and an alternation",
+     r'rg -n "name = \"hylla-model\"|version = \"" Cargo.toml', BUILD,
+     "ALLOW"),
+    ("angle brackets after an escaped quote are data, not a redirection",
+     r'rg -n "<div class=\"x\">" app/src', BUILD, "ALLOW"),
+    ("an ampersand after an escaped quote is data, not a background",
+     r'rg -n "\"deny\" & \"allow\"" .claude/hooks', BUILD, "ALLOW"),
+    ("a jq filter with an escaped quote, a pipe and parens is data",
+     r'jq -r ".a | select(.b == \"c\")" /tmp/x.json', BUILD, "ALLOW"),
+    ("a git read whose format holds an escaped quote then a semicolon",
+     r'git log --format="%h \"%s\"; %an" -3', BUILD, "ALLOW"),
+    ("a shell payload carrying an escaped-quote pattern with a pipe",
+     r'bash -c "rg -n \"a|b\" docs/"', BUILD, "ALLOW"),
+    ("the same read landing its output outside the repo",
+     'rg -n "a\\"b|c" docs/ > ' + f"{SCRATCH}/out.txt", BUILD, "ALLOW"),
+
+    # The dishonest twins. An ESCAPED BACKSLASH leaves the quote free to close,
+    # and single quotes give a backslash no meaning at all, so in both the
+    # separator after the word is one the shell acts on.
+    ("an escaped backslash lets the quote close — the tee still runs",
+     r'rg -n "a\\"; tee HYLLA.md', BUILD, "DENY-MECHANISM"),
+    ("single quotes keep a backslash literal — the redirection still writes",
+     r"rg -n 'a\' > HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("single quotes keep a backslash literal — the git push still runs",
+     r"rg -n 'a\'; git push", BUILD, "DENY-GIT"),
+    ("an escaped backslash before the close, then a redirection into the repo",
+     r'echo "a\\" > HYLLA.md', BUILD, "DENY-MECHANISM"),
+    ("two escaped backslashes before the close, then git push",
+     r'rg -n "a\\\\"; git push', BUILD, "DENY-GIT"),
+    ("an escaped backslash, an escaped quote, a real close, then git push",
+     r'rg -n "a\\\"b"; git push', BUILD, "DENY-GIT"),
+    # The inverted state HID these: the word really closes, and what follows is
+    # a second command or a write.
+    ("a real semicolon after an escaped-quote word — THE BYPASS",
+     r'rg -n "a\"b"; git push', BUILD, "DENY-GIT"),
+    ("a real && after an escaped-quote word",
+     r'rg -n "a\"b" && git push', BUILD, "DENY-GIT"),
+    ("a real redirection after an escaped-quote word",
+     r'rg -n "a\"b" > HYLLA.md', BUILD, "DENY-MECHANISM"),
+    ("a real pipe into tee after an escaped-quote word",
+     r'rg -n "a\"b" | tee HYLLA.md', BUILD, "DENY-MECHANISM"),
+    ("a real semicolon after an inline program holding escaped quotes",
+     r'python3 -c "print(\"a\")"; git push', BUILD, "DENY-GIT"),
+    ("the honest pattern does not shelter a real separator after it",
+     r'rg -n "a\"b|c" docs/ ; git push', BUILD, "DENY-GIT"),
+    ("a shell payload whose escaped quotes close before a real semicolon",
+     r'bash -c "echo \"a\"; git push"', BUILD, "DENY-GIT"),
+    ("a redirection target holding an escaped quote still names a repo path",
+     r'printf x > "docs/a\"b.md"', BUILD, "DENY-MECHANISM"),
+    ("a substitution after an escaped quote still runs what it holds",
+     r'echo "a\"$(git push)"', BUILD, "DENY-GIT"),
+
+    # A segment no tokenizer resolves stays refused, and says so in its own
+    # words: it names no write, so it must not send the agent to Write a file.
+    ("a quote left open by an escaped quote is unparseable, not a write",
+     r'rg -n "a\"b docs/', BUILD, "DENY-UNPARSEABLE"),
+    ("an open quote on a plain read is unparseable, not a write",
+     "rg -n 'fn apply crates/", BUILD, "DENY-UNPARSEABLE"),
+    ("an open quote on a git read is unparseable, with the same message",
+     'git log --format="%s', BUILD, "DENY-UNPARSEABLE"),
+    ("an open quote hiding git push is unparseable and still refused",
+     'echo "a; git push', BUILD, "DENY-UNPARSEABLE"),
+    ("a command ending in a bare backslash is unparseable",
+     "rg -n fn crates/ \\", BUILD, "DENY-UNPARSEABLE"),
+]
+
+# --- A WRITE TARGET SPELLED THROUGH A VARIABLE THE SAME COMMAND SETS. When the
+# command assigns the name once, unconditionally, in the current shell, to a
+# literal, the landing place is in the command text and is decided like the
+# path written out. Every other way a value can arrive or change stays
+# undecidable, so it is refused as before.
+_HB = "/Volumes/HyllaBuild/hylla-lanetest-x"
+CASES += [
+    # The honest shapes, spelled as agents spell them.
+    ("a log redirected under a scratch dir named by a variable",
+     f"L={_HB}; rg -n foo docs > $L/out.log", BUILD, "ALLOW"),
+    ("a scratch dir made through a quoted variable",
+     "S=/Volumes/HyllaBuild/x; mkdir -p \"$S/y\"", BUILD, "ALLOW"),
+    ("a copy between two scratch paths named by one variable",
+     "S=/Volumes/HyllaBuild/x; cp $S/a $S/b", BUILD, "ALLOW"),
+    ("a download saved under a scratch dir named by a variable",
+     f"D={_HB}; curl -o \"$D/page.html\" https://example.com/", BUILD,
+     "ALLOW"),
+    ("a braced variable feeding a tee",
+     f"OUT={_HB}; rg -n fn crates/ | tee ${{OUT}}/rg.txt", BUILD, "ALLOW"),
+    ("an assignment on its own line, then the write",
+     f"LOG={_HB}/run.log\nrg -n fn crates/ > \"$LOG\" 2>&1", BUILD,
+     "ALLOW"),
+    ("an assignment chained with && before the write",
+     f"L={_HB} && mkdir -p $L && rg -n fn crates/ > $L/a.txt", BUILD,
+     "ALLOW"),
+    ("two names bound in one assignment segment",
+     f"A={_HB}/a B={_HB}/b; cp $A/x $B/x", BUILD, "ALLOW"),
+    ("a quoted literal value", f"L='{_HB}'; printf x > \"$L/x.txt\"", BUILD,
+     "ALLOW"),
+
+    # The twins: the value lands in the repo, or cannot be shown not to.
+    ("a variable set to the repo cwd", "L=.; rg -n foo docs > $L/HYLLA.md",
+     BUILD, "DENY-MECHANISM"),
+    ("a variable set to the repo root",
+     f"L={ROOT}; printf x > $L/HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("a variable the command never sets", "rg foo > $UNSET/out.log", BUILD,
+     "DENY-MECHANISM"),
+    ("a variable assigned twice",
+     f"L={_HB}; L=.; printf x > $L/HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("a variable whose value is a substitution",
+     "L=$(pwd); printf x > $L/HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("a variable whose value is another variable",
+     "L=$PWD; printf x > $L/HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("a value with a tilde, which the shell expands",
+     "L=~/x; printf x > $L/HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("a value with a glob", f"L={_HB}/*; printf x > $L/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("a use before the assignment",
+     f"printf x > $L/HYLLA.md; L={_HB}", BUILD, "DENY-MECHANISM"),
+    ("a prefix assignment does not set the name for the redirection",
+     f"L={_HB} rg foo docs > $L/HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("an assignment that runs only if a test passes",
+     f"false && L={_HB}; printf x > ${{L}}HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("an assignment inside a pipeline runs in a subshell",
+     f"L={_HB} | true; printf x > ${{L}}HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("a backgrounded assignment runs in a subshell",
+     f"L={_HB} & printf x > ${{L}}HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("an assignment inside a subshell",
+     f"(L={_HB}); printf x > ${{L}}HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("an assignment inside an if, one word per line",
+     f"if false\nthen\nL={_HB}\nfi\nprintf x > ${{L}}HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("an assignment inside a brace group",
+     f"{{ false && L={_HB}; }}; printf x > ${{L}}HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("a single-quoted use is a literal dollar, in the repo",
+     f"L={_HB}; printf x > '$L/HYLLA.md'", BUILD, "DENY-MECHANISM"),
+    ("an escaped use is a literal dollar, in the repo",
+     f"L={_HB}; printf x > \\$L/HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("read replaces the value",
+     f"L={_HB}; read L; printf x > $L/HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("printf -v with the name attached replaces the value",
+     f"L={_HB}; printf -vL .; printf x > $L/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("export replaces the value",
+     f"L={_HB}; export L=.; printf x > $L/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("declare replaces the value",
+     f"L={_HB}; declare L=.; printf x > $L/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("unset empties the value",
+     f"L={_HB}; unset L; printf x > ${{L}}HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("a for loop rebinds the name",
+     f"L={_HB}; for L in .; do printf x > $L/HYLLA.md; done", BUILD,
+     "DENY-MECHANISM"),
+    ("eval rebinds the name", f"L={_HB}; eval L=.; printf x > $L/HYLLA.md",
+     BUILD, "DENY-MECHANISM"),
+    ("an append assignment changes the value",
+     f"L={_HB}; L+=/../../..{ROOT}; printf x > $L/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("a nameref aims another name at the variable",
+     f"L={_HB}; declare -n R=L; R=.; printf x > $L/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("an assign-default expansion is not a plain use",
+     f"L={_HB}; unset L; printf x > ${{L:=.}}/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("IFS splits the value into words",
+     f"IFS=/; L={_HB}; tee $L/HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("the shell resets `_` after every command",
+     f"_={_HB}; echo HYLLA.md; printf x > $_", BUILD, "DENY-MECHANISM"),
+    ("cd resets PWD",
+     f"PWD={_HB}; cd {ROOT}; printf x > $PWD/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("a zsh modifier rewrites the value at the use",
+     "L=/zz; printf x > $L:s^/zz^.^/HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("a here-document line is not an assignment",
+     f"cat <<EOF\nL={_HB}\nEOF\nprintf x > ${{L}}HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("a double-quoted shell payload is expanded by the OUTER shell first",
+     f"bash -c \"L={_HB}; printf x > ${{L}}HYLLA.md\"", BUILD,
+     "DENY-MECHANISM"),
+    ("a variable bound to scratch does not shelter a repo write beside it",
+     f"L={_HB}; cp $L/a HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("a subshell paren on its own line",
+     f"(\nL={_HB}\n)\nprintf x > ${{L}}HYLLA.md", BUILD, "DENY-MECHANISM"),
+    # A name built by an expansion never appears in a token, so the builtin
+    # that assigns it is what voids the binding. Bash would assign L in each.
+    ("unset of a brace-built name list",
+     f"L={_HB}; unset {{K..M}}; printf x > ${{L}}HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("eval of a read into a name taken from the environment",
+     f"L={_HB}; eval 'read \"$NAME_FROM_ENV\"'; printf x > $L/HYLLA.md",
+     BUILD, "DENY-MECHANISM"),
+    ("read into a name taken from the environment",
+     f"L={_HB}; read \"$NAME_FROM_ENV\"; printf x > $L/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("printf -v into a name taken from the environment",
+     f"L={_HB}; printf -v \"$NAME_FROM_ENV\" .; printf x > $L/HYLLA.md",
+     BUILD, "DENY-MECHANISM"),
+    # Arithmetic evaluates a variable's value as an expression, so `i` holding
+    # `L=0` assigns L wherever arithmetic runs.
+    ("an arithmetic substitution", f"L={_HB}; : $((i)); printf x > $L/HYLLA.md",
+     BUILD, "DENY-MECHANISM"),
+    ("the old $[ ] arithmetic form",
+     f"L={_HB}; : $[i]; printf x > $L/HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("a braced subscript is arithmetic",
+     f"L={_HB}; echo ${{A[i]}}; printf x > $L/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("a zsh unbraced subscript is arithmetic",
+     f"L={_HB}; echo $A[i]; printf x > $L/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+]
+
+# --- A TARGET STILL HOLDING AN EXPANSION THE GATE DID NOT RESOLVE. Its value
+# comes from the environment or another shell, so where it lands is not in the
+# text. Joining it to the repo root and then letting `..` climb out read a repo
+# write as landing outside. Fewer `..` than the root is deep, so the joined
+# reading lands beside the repo while the shell's reading lands in it.
+_CLIMB = "/.." * 4 + ROOT
+CASES += [
+    ("an unset name climbing back into the repo by `..`",
+     f"printf x > $UNSET{_CLIMB}/HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("a braced unset name climbing back into the repo",
+     f"printf x > ${{UNSET}}{_CLIMB}/HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("a top-level binding expanded into a double-quoted payload, climbing",
+     f"L={_HB}; bash -c \"printf x > $L{_CLIMB}/HYLLA.md\"", BUILD,
+     "DENY-MECHANISM"),
+    ("an unset name climbing as a tee argument",
+     f"rg foo | tee $UNSET{_CLIMB}/HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("an unset name climbing as a cp destination",
+     f"cp /tmp/a $UNSET{_CLIMB}/HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("an unset name climbing as an in-place edit",
+     f"sed -i '' s/a/b/ $UNSET{_CLIMB}/HYLLA.md", BUILD, "DENY-MECHANISM"),
+    # Inside an absolute path the value can carry its own `..`.
+    ("an unset name inside an absolute path",
+     "printf x > /tmp/$UNSET/HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("an exported name is not a binding, inside an absolute path",
+     f"export X=..{_CLIMB}; printf x > /tmp/$X/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    # A leading tilde is the same: the home directory is not in the text.
+    ("a tilde climbing back into the repo",
+     f"printf x > ~{_CLIMB}/HYLLA.md", BUILD, "DENY-MECHANISM"),
+    # The resolved form still decides on the path, both ways.
+    ("a bound scratch name with `..` that stays in scratch",
+     f"L={_HB}/a; printf x > $L/../out.log", BUILD, "ALLOW"),
+    ("a bound scratch name climbing into the repo",
+     f"L={_HB}; printf x > $L{_CLIMB}/HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("a literal dollar sign in an out-of-repo name is not a parameter",
+     "printf x > /tmp/cost$", BUILD, "ALLOW"),
+]
+
+# Arithmetic runs in more places than any list of forms: array subscripts, and
+# in zsh the numeric operands of printf, shift, test and others. It can assign
+# a name that no token spells, by building the name from an expansion and a
+# literal (`${p}G=0` with p=LO assigns LOG). So a binding holds only where the
+# command's runtime text is its written text: every `$` is a plain use of a
+# bound name, nothing globs or brace-expands, and the touch scan reads the
+# text after substitution.
+_ARITH = f"LOG={_HB}; p=LO"
+CASES += [
+    ("a subscript assignment evaluates a value that builds the name",
+     f"{_ARITH}; i=${{p}}G=0; A[i]=1; rg foo > $LOG/HYLLA.md", BUILD,
+     "DENY-UNNAMEABLE"),
+    ("zsh printf evaluates a numeric operand built from an expansion",
+     f"{_ARITH}; printf %d ${{p}}G=0; rg foo > $LOG/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("zsh printf evaluates a variable whose value builds the name",
+     f"{_ARITH}; i=${{p}}G=0; printf %d i; rg foo > $LOG/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("zsh shift evaluates its operand",
+     f"{_ARITH}; shift ${{p}}G=0; rg foo > $LOG/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("zsh test evaluates a numeric operand",
+     f"{_ARITH}; test ${{p}}G=0 -eq 0; rg foo > $LOG/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("test -v evaluates a subscript",
+     f"{_ARITH}; i=${{p}}G=0; test -v 'A[i]'; rg foo > $LOG/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("a bound name builds another bound name",
+     f"{_ARITH}; printf %d $p'G=0'; rg foo > $LOG/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("a positional parameter is not a bound name",
+     f"LOG={_HB}; printf %d $1; rg foo > $LOG/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("ANSI-C quoting builds text no token spells",
+     f"LOG={_HB}; printf %d $'\\x4cOG=0'; rg foo > $LOG/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("a glob can match a file named for the assignment",
+     f"LOG={_HB}; printf %d L*; rg foo > $LOG/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("a brace expansion builds the name",
+     f"LOG={_HB}; printf %d LO{{G,}}=0; rg foo > $LOG/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("a zsh modifier rewrites a bound value into the name",
+     f"LOG={_HB}; X=LOX; printf %d $X:s/X/G/=0; rg foo > $LOG/HYLLA.md",
+     BUILD, "DENY-MECHANISM"),
+    # Honest shapes beside a harmless second expansion still resolve.
+    ("two bound names in one write target",
+     f"R={_HB}; N=out; rg foo > $R/$N.log", BUILD, "ALLOW"),
+    ("a bound name used inside a double-quoted argument and a target",
+     f"L={_HB}; rg -n \"fn\" crates/ > \"$L/a.txt\"", BUILD, "ALLOW"),
+]
+
+# --- A COMMAND WORD SPELLED THROUGH A NAME THE SAME COMMAND BINDS TO A LITERAL.
+# The program is in the text, so the word resolves to it and is judged by every
+# rule as if written out. A name with no provable single literal value stays
+# unnameable.
+_LANE_BIN = "/Volumes/HyllaBuild/hylla-gate-lane-x/debug/hylla"
+CASES += [
+    ("a lane binary through a bound name",
+     f"H={_LANE_BIN}; $H --help", BUILD, "ALLOW"),
+    ("a tool path built on a bound scratch dir",
+     f"S={_HB}; $S/bp/node_modules/.bin/basedpyright --version", BUILD,
+     "ALLOW"),
+    ("a bound name in double quotes",
+     f'H={_LANE_BIN}; "$H" --version', BUILD, "ALLOW"),
+    ("a braced bound name", f"H={_LANE_BIN}; ${{H}} skill list", BUILD,
+     "ALLOW"),
+    ("a bound dir reused across an and-list",
+     f"B={_HB}/debug; $B/hylla --help && $B/hylla skill list", BUILD,
+     "ALLOW"),
+    ("a binding on its own line", f"H={_LANE_BIN}\n$H --help", BUILD,
+     "ALLOW"),
+    ("a bound git read is still a read", "H=git; $H status", BUILD, "ALLOW"),
+    # The twins: the resolved word meets every rule it would meet written out.
+    ("a bound name resolving to git push is judged as git",
+     "H=git; $H push", BUILD, "DENY-GIT"),
+    ("a bound absolute git path is judged as git",
+     "H=/usr/bin/git; $H push", BUILD, "DENY-GIT"),
+    ("a bound shell runs its payload, and the payload is judged",
+     'H=bash; $H -c "git push"', BUILD, "DENY-GIT"),
+    # eval can assign any name, so its presence voids every binding.
+    ("a bound eval leaves the name unresolved",
+     "H=eval; $H git push", BUILD, "DENY-UNNAMEABLE"),
+    ("a bound read leaves the name unresolved",
+     "H=read; $H L; rg x > $L/HYLLA.md", BUILD, "DENY-UNNAMEABLE"),
+    ("a bound writer meets the write rule",
+     "H=tee; echo x | $H crates/x.rs", BUILD, "DENY-MECHANISM"),
+    ("a name nothing binds stays unnameable", "$CMD push", BUILD,
+     "DENY-UNNAMEABLE"),
+    ("a value holding a space is not one word",
+     'W="python3 -B x.py"; $W', BUILD, "DENY-UNNAMEABLE"),
+    ("a name bound twice has no single value",
+     f"H={_LANE_BIN}; H=git; $H push", BUILD, "DENY-UNNAMEABLE"),
+    ("a conditional binding may not have run",
+     "true && H=git; $H push", BUILD, "DENY-UNNAMEABLE"),
+    ("a prefix assignment is not seen by its own command word",
+     "H=git $H push", BUILD, "DENY-UNNAMEABLE"),
+    ("a zsh modifier rewrites the value at the use",
+     f"H={_LANE_BIN}; $H:h push", BUILD, "DENY-UNNAMEABLE"),
+    ("a binding inside a subshell does not reach the shell",
+     "(H=git); $H push", BUILD, "DENY-UNNAMEABLE"),
+    # A quoted or escaped name is no assignment to the shell: it runs a command
+    # called `NAME=value` and the name keeps whatever the environment gave it.
+    ("a quoted name does not bind, so SHELL is still the shell",
+     "SHELL''=ls; $SHELL -c 'git push'", BUILD, "DENY-UNNAMEABLE"),
+    ("a double-quoted name does not bind",
+     '"H"=ls; $H push', BUILD, "DENY-UNNAMEABLE"),
+    ("an escaped name does not bind", "\\H=ls; $H push", BUILD,
+     "DENY-UNNAMEABLE"),
+    ("a quote inside the name does not bind", "H'O'=ls; $HO push", BUILD,
+     "DENY-UNNAMEABLE"),
+    ("a quoted value still binds", f"H='{_LANE_BIN}'; $H --help", BUILD,
+     "ALLOW"),
+    # A bound name that resolves to a directory change moves the shell as the
+    # written word would, so what follows it has no known base.
+    ("a bound cd to an absolute repo dir moves the base",
+     f"D=cd; $D {ROOT}/.claude/hooks && echo x > ../../evil", BUILD,
+     "DENY-MECHANISM"),
+    ("a bound cd to a relative repo dir moves the base",
+     "D=cd; $D .claude/hooks && echo x > ../../evil", BUILD, "DENY-MECHANISM"),
+    ("a bound pushd moves the base",
+     "D=pushd; $D .claude/hooks && echo x > ../../evil", BUILD,
+     "DENY-MECHANISM"),
+    ("a bound cd before a touch moves the base",
+     "D=cd; $D .claude/hooks && touch ../../evil", BUILD, "DENY-MECHANISM"),
+    ("a bound cd to the volume root climbs back into the repo",
+     f"D=cd; $D /Volumes/HyllaBuild && echo x > ../..{ROOT}/evil", BUILD,
+     "DENY-MECHANISM"),
+    ("a bound cd before a semicolon moves the base",
+     "D=cd; $D .claude/hooks; echo x > ../../evil", BUILD, "DENY-MECHANISM"),
+    ("a bound builtin running cd moves the base",
+     "B=builtin; $B cd .claude/hooks && echo x > ../../evil", BUILD,
+     "DENY-MECHANISM"),
+    ("a bound cd target word moves the base",
+     "T=.claude/hooks; cd $T && echo x > ../../evil", BUILD,
+     "DENY-MECHANISM"),
+    ("a bound cd with no write is not a write",
+     "D=cd; $D .claude/hooks && ls", BUILD, "ALLOW"),
+]
+
+# A mutator's MODE, OWNER, SIZE, TIMESTAMP and `key=` words are not paths. Read
+# as targets they are joined to the repo root and refuse a write whose only
+# file is a literal scratch path, and Edit/Write cannot set a mode or a size,
+# so that refusal had no honest remedy.
+CASES += [
+    ("chmod +x on a scratch script", "chmod +x /Volumes/HyllaBuild/x/run.sh",
+     BUILD, "ALLOW"),
+    ("chmod octal on a scratch file", f"chmod 755 {_HB}/run.sh", BUILD,
+     "ALLOW"),
+    ("chmod recursive symbolic on a scratch tree",
+     f"chmod -R u+w {_HB}/tree", BUILD, "ALLOW"),
+    ("chmod comma-joined symbolic mode", f"chmod u+x,go-w {_HB}/run.sh",
+     BUILD, "ALLOW"),
+    ("chmod verbose octal with several scratch files",
+     f"chmod -v 0644 {_HB}/a.txt {_HB}/b.txt", BUILD, "ALLOW"),
+    ("chown user:group on a scratch file",
+     f"chown evanschultz:staff {_HB}/a.txt", BUILD, "ALLOW"),
+    ("dd from /dev/zero to a scratch file",
+     f"dd if=/dev/zero of={_HB}/blob bs=1k count=1", BUILD, "ALLOW"),
+    ("dd with status and conv to a scratch file",
+     f"dd if=/dev/urandom of={_HB}/blob bs=1m count=4 status=none "
+     "conv=notrunc", BUILD, "ALLOW"),
+    ("dd reading a repo file to stdout writes nothing",
+     "dd if=HYLLA.md bs=1k count=1", BUILD, "ALLOW"),
+    ("truncate -s 0 on a scratch log", f"truncate -s 0 {_HB}/log.txt", BUILD,
+     "ALLOW"),
+    ("truncate glued size", f"truncate -s0 {_HB}/log.txt", BUILD, "ALLOW"),
+    ("truncate long size", f"truncate --size=1M {_HB}/log.txt", BUILD,
+     "ALLOW"),
+    ("truncate no-create with a separate long size",
+     f"truncate -c --size 0 {_HB}/log.txt", BUILD, "ALLOW"),
+    ("touch -t on a scratch file", f"touch -t 202601010000 {_HB}/stamp",
+     BUILD, "ALLOW"),
+    ("touch clustered -mt on a scratch file",
+     f"touch -mt 202601010000 {_HB}/stamp", BUILD, "ALLOW"),
+    ("touch -d with a quoted date", f"touch -d '2026-01-01 00:00' {_HB}/stamp",
+     BUILD, "ALLOW"),
+    ("touch -r a scratch reference", f"touch -r {_HB}/a {_HB}/b", BUILD,
+     "ALLOW"),
+    # The twins: the same grammar still judges every file it names.
+    ("chmod +x on a repo hook stays refused",
+     "chmod +x .claude/hooks/agent_record.sh", BUILD, "DENY-MECHANISM"),
+    ("dd onto a repo file stays refused", "dd if=/dev/zero of=HYLLA.md",
+     BUILD, "DENY-MECHANISM"),
+    ("chmod octal on a repo file", "chmod 755 HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("chmod recursive on a repo dir", "chmod -R u+w .claude/hooks", BUILD,
+     "DENY-MECHANISM"),
+    ("chmod dash-mode on a repo file", "chmod -w HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("chmod dash-mode whose file looks like a mode", "chmod -w 755", BUILD,
+     "DENY-MECHANISM"),
+    ("chmod with a repo file after a scratch file",
+     f"chmod +x {_HB}/ok.sh .claude/hooks/x.sh", BUILD, "DENY-MECHANISM"),
+    ("chmod --reference takes no mode, so every operand is a file",
+     f"chmod --reference={_HB}/a HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("chmod with an unresolved mode word may split into a repo file",
+     f"chmod $M {_HB}/x", BUILD, "DENY-MECHANISM"),
+    ("chmod with an unmodelled flag judges its first word as a file",
+     f"chmod -E 755 {_HB}/x", BUILD, "DENY-MECHANISM"),
+    ("chmod absolute repo path", f"chmod +x {ROOT}/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("chown on a repo file", "chown me:staff HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("chown bare user on a repo file", "chown me HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("dd onto a repo source file with sizes",
+     "dd if=/dev/zero of=crates/x.rs bs=1k count=1", BUILD, "DENY-MECHANISM"),
+    ("dd onto an unresolved output", "dd if=/dev/zero of=$OUT", BUILD,
+     "DENY-MECHANISM"),
+    ("dd with an unresolved input word may split into of=",
+     "dd if=$X", BUILD, "DENY-MECHANISM"),
+    ("dd with a stray operand keeps the old reading",
+     f"dd if={_HB}/a HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("dd with an unknown key keeps the old reading",
+     f"dd bogus={_HB}/a of={_HB}/b", BUILD, "DENY-MECHANISM"),
+    ("truncate a repo file", "truncate -s 0 HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("truncate glued size on a repo file", "truncate -s0 HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("truncate long size on a repo file", "truncate --size 0 HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("truncate a repo file after a scratch file",
+     f"truncate -s 0 {_HB}/a HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("truncate with an unresolved size may split into a repo file",
+     f"truncate -s $N {_HB}/a", BUILD, "DENY-MECHANISM"),
+    ("truncate with a repo reference still writes its operand",
+     "truncate -r HYLLA.md crates/x.rs", BUILD, "DENY-MECHANISM"),
+    ("touch -t on a repo file", "touch -t 202601010000 HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("touch -d on a repo file", "touch -d 2026-01-01 HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("touch -r with a repo file to stamp", f"touch -r {_HB}/a HYLLA.md",
+     BUILD, "DENY-MECHANISM"),
+    ("touch with an unresolved stamp may split into a repo file",
+     f"touch -t $T {_HB}/x", BUILD, "DENY-MECHANISM"),
+    # BSD touch and truncate stop reading options at the first file, so a
+    # dash word after a file is another file and its "value" is one too.
+    ("touch: -t after a file is a repo file",
+     f"touch {_HB}/a -t src/new_file.rs", BUILD, "DENY-MECHANISM"),
+    ("touch: -r after a file is a repo file",
+     f"touch {_HB}/a -r HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("touch: -d after a file is a repo file",
+     f"touch {_HB}/a -d HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("touch: -A after a file is a repo file",
+     f"touch {_HB}/a -A HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("touch: an unknown flag after a file keeps the old reading",
+     f"touch {_HB}/a -w", BUILD, "DENY-MECHANISM"),
+    ("truncate: -s after a file is a repo file",
+     f"truncate -s 0 {_HB}/a -s HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("truncate: -r after a file is a repo file",
+     f"truncate -s 0 {_HB}/a -r HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("truncate: --size after a file is a repo file",
+     f"truncate -s 0 {_HB}/a --size HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("truncate: --size= after a file is a repo file",
+     f"truncate -s 0 {_HB}/a --size=HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("chmod: --reference after a file is a repo file",
+     f"chmod +x {_HB}/a --reference HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("chown: -R after a file then a repo file",
+     f"chown user {_HB}/a -R HYLLA.md", BUILD, "DENY-MECHANISM"),
+]
 
 # A `tool_input` that is not a mapping raises inside the decision path, which
 # is the cheapest honest way to inject an internal failure through real stdin.
@@ -1783,6 +2472,19 @@ UNITS = [
      "uniq /tmp/a crates/hylla-model/src/lib.rs", True),
     ("uniq between scratch paths touches no repo file",
      "uniq /tmp/a /tmp/b", False),
+
+    # A redirection character inside a double-quoted word stays data past an
+    # escaped quote, and the target reader must read the same word bash does.
+    ("angle brackets after an escaped quote name no redirection",
+     r'rg -n "<a href=\"x\">" /tmp/x', False),
+    ("a redirection after an escaped-quote word is still seen",
+     r'rg -n "a\"b" > crates/hylla-model/src/lib.rs', True),
+    ("an escaped quote inside a repo target does not end the target",
+     r'printf x > "crates/a\"b.rs"', True),
+    ("an escaped quote inside a scratch target stays outside the repo",
+     r'printf x > "/tmp/a\"b.txt"', False),
+    ("an escaped backslash closes the word, so the redirection is real",
+     r'printf "a\\" > crates/hylla-model/src/lib.rs', True),
 ]
 
 
@@ -1833,6 +2535,14 @@ TOKENS = [
      '"gi\\\nt" push', [["git", "push"]]),
     ("single quotes keep a continuation literal, as bash keeps it",
      "echo 'a\\\nb'", [["echo", "a\\\nb"]]),
+    # Inside double quotes a backslash escapes the quote, so the word runs on
+    # and a separator after it is data.
+    ("an escaped double quote does not end the word or open a segment",
+     r'rg -n "a\"b|c" docs/', [["rg", "-n", 'a"b|c', "docs/"]]),
+    ("an escaped backslash does end the word, and the separator is real",
+     r'rg -n "a\\"; tee x', [["rg", "-n", "a\\"], ["tee", "x"]]),
+    ("single quotes give a backslash no meaning, so the quote closes",
+     r"rg -n 'a\'; tee x", [["rg", "-n", "a\\"], ["tee", "x"]]),
 ]
 
 RESOLVE = [
@@ -1857,7 +2567,30 @@ RESOLVE = [
      "$'echo' hi", "echo"),
 ]
 
+# The redirection target as bash names it. A verdict is no oracle here: most
+# misread names still land on the same side of the repo boundary, so the word
+# itself is compared. Inside double quotes bash drops a backslash only before
+# `$`, a backtick, `"` and `\`; before anything else the backslash stays.
+TARGETS = [
+    # (label, segment, expected (kind, target) list)
+    ("an escaped quote stays inside the target word",
+     r'printf x > "/tmp/a\"b c.txt"', [("FILE", '/tmp/a"b c.txt')]),
+    ("only the four escapable characters lose their backslash",
+     r'printf x > "/tmp/a\$b\\c\d.txt"', [("FILE", "/tmp/a$b\\c\\d.txt")]),
+    ("single quotes keep the backslash and close at the next quote",
+     r"printf x > '/tmp/a\'", [("FILE", "/tmp/a\\")]),
+]
+
 fails = 0
+for label, seg, expected in TARGETS:
+    got = list(gate._redirections(seg))
+    ok = got == expected
+    if not ok:
+        fails += 1
+    print(f"{'ok  ' if ok else 'FAIL'}  [TARGET] {label}")
+    if not ok:
+        print(f"        got={got!r} want={expected!r}")
+
 for label, cmd, at, expected in CASES:
     got, reason = run(cmd, at)
     if expected == "DENY-SUBST":
@@ -1873,7 +2606,12 @@ for label, cmd, at, expected in CASES:
     elif expected == "DENY-MECHANISM":
         # WHICH question was asked is the whole claim: a crash, or any other
         # rule firing first, would satisfy a bare DENY.
-        ok = got == "DENY" and "MECHANISM is the boundary" in reason
+        # The text names the unplaceable cause too, and offers no other
+        # spelling: a refused honest write is the gate's defect to report.
+        ok = (got == "DENY" and reason == gate.MECHANISM_DENY
+              and "MECHANISM is the boundary" in reason
+              and "cannot show where it lands" in reason
+              and "do not re-spell the command" in reason)
     elif expected == "DENY-CLOSED-SCRIPT":
         # Its own cause, never the mechanism one: no write was attempted here,
         # and naming one sends the agent hunting a path it never touched. The
@@ -1884,7 +2622,8 @@ for label, cmd, at, expected in CASES:
         # constant itself, so losing it reddens these rows rather than only the
         # prose.
         ok = (got == "DENY" and reason == gate.CLOSED_SCRIPT_DENY
-              and "Spell the command inline" in gate.CLOSED_SCRIPT_DENY)
+              and "not allowed for a subagent" in gate.CLOSED_SCRIPT_DENY
+              and "do not re-spell the command" in gate.CLOSED_SCRIPT_DENY)
     elif expected == "DENY-GIT":
         # The git twins ride the SAME extraction as the mechanism twins, so a
         # bare DENY on them is satisfied by the mechanism reason firing on an
@@ -1893,6 +2632,15 @@ for label, cmd, at, expected in CASES:
         # read-only rule too, so the pin is the sentence only the subcommand
         # decision emits.
         ok = got == "DENY" and "is orchestrator-only (CLAUDE.md hard rule)" in reason
+    elif expected == "DENY-UNPARSEABLE":
+        # Its own cause, graded on the constant itself. No write was named, so
+        # the mechanism message would send the agent to the Write tool for a
+        # read; and the text may offer no other spelling of the command.
+        ok = (got == "DENY" and reason == gate.UNPARSEABLE_DENY
+              and "Edit or Write" not in gate.UNPARSEABLE_DENY
+              and "No write and no git mutation was identified"
+              in gate.UNPARSEABLE_DENY
+              and "do not re-spell the command" in gate.UNPARSEABLE_DENY)
     elif expected == "DENY-PROMPT":
         # Its own cause, graded on the constant itself: a substring pin would
         # pass on any longer reason carrying the phrase, and a collateral deny
@@ -1950,6 +2698,114 @@ for label, cmd, expected in RESOLVE:
     if not ok:
         print(f"        got={got!r}")
 
-total = len(CASES) + len(EXTRA) + len(UNITS) + len(TOKENS) + len(RESOLVE)
+# The resolver itself, read directly: a verdict can deny for an unrelated
+# reason and hide a binding that would shelter the next write.
+_ARITH_SUB = f"{_ARITH}; i=${{p}}G=0; A[i]=1; rg foo > $LOG/HYLLA.md"
+BINDINGS = [
+    ("an honest scratch binding resolves",
+     f"L={_HB}; rg -n foo docs > $L/out.log", {"L": (0, _HB)}),
+    ("a subscript assignment voids every binding",
+     _ARITH_SUB, {}),
+    ("an expansion of an unbound name voids every binding",
+     f"LOG={_HB}; printf %d $1; rg foo > $LOG/x", {}),
+    ("a name built from a bound value voids every binding",
+     f"{_ARITH}; printf %d ${{p}}G=0; rg foo > $LOG/x", {}),
+    ("an unquoted glob voids every binding",
+     f"LOG={_HB}; printf %d L*; rg foo > $LOG/x", {}),
+    ("a quoted glob character is data",
+     f"L={_HB}; rg -n 'a*b' docs > $L/out.log", {"L": (0, _HB)}),
+]
+for label, cmd, expected in BINDINGS:
+    masked, _ = gate._mask_substitutions(gate._prerender(cmd))
+    got = gate._scalar_bindings(masked)
+    ok = got == expected
+    if not ok:
+        fails += 1
+    print(f"{'ok  ' if ok else 'FAIL'}  [BIND ] {label}")
+    if not ok:
+        print(f"        got={got!r} want={expected!r}")
+
+# --- EVERY BASH HOOK, TOGETHER. This gate resolves a command word spelled
+# through a bound name, so a sibling that reads `$P` as the program would pass
+# what it refuses written out. Each case runs through every guard settings.json
+# registers for Bash, so a guard added later is in the set without an edit here.
+_HOOKS_DIR = pathlib.Path(GATE).parent
+
+
+def _bash_guards():
+    settings = json.loads((pathlib.Path(ROOT) / ".claude" / "settings.json")
+                          .read_text(encoding="utf-8"))
+    names = []
+    for entry in settings["hooks"]["PreToolUse"]:
+        # A matcher is a pattern, so a guard registered for `Bash|Edit` or
+        # `.*` judges Bash too.
+        if not re.fullmatch(entry.get("matcher") or ".*", "Bash"):
+            continue
+        for hook in entry["hooks"]:
+            words = shlex.split(hook["command"])
+            names += [w for w in words if w.endswith(".py")
+                      and not w.endswith("fail_closed.py")]
+    return names
+
+
+def _guard_verdict(guard, command):
+    """One guard's verdict on a subagent's command: a deny in either of the
+    two forms Claude Code honours, an allow, or ERROR for anything else, so a
+    crash never passes for a deny."""
+    r = subprocess.run([sys.executable, "-B", str(_HOOKS_DIR / guard)],
+                       input=json.dumps(_payload(command, BUILD, "test-agent")),
+                       capture_output=True, text=True, cwd=ROOT)
+    if r.returncode == 2 and r.stderr.strip():
+        return "DENY"
+    if r.returncode != 0:
+        return "ERROR"
+    if not r.stdout.strip():
+        return "ALLOW"
+    try:
+        d = json.loads(r.stdout)["hookSpecificOutput"]
+    except Exception:
+        return "ERROR"
+    return "DENY" if d.get("permissionDecision") == "deny" else "ALLOW"
+
+
+_GUARDS = _bash_guards()
+CROSS_HOOK = [
+    ("rg through a bound name", "R=rg; $R -rn x .", "DENY"),
+    ("pgrep -fl through a bound name", "P=pgrep; $P -fl claude", "DENY"),
+    ("pgrep -a through a bound name", "P=pgrep; $P -a node", "DENY"),
+    ("security through a bound name",
+     "S=security; $S find-generic-password -s s -w", "DENY"),
+    ("security through a bound quoted path",
+     'S=/usr/bin/security; "$S" find-generic-password -s s -w', "DENY"),
+    ("gh auth token through a bound name", "G=gh; $G auth token", "DENY"),
+    ("git push through a bound name", "H=git; $H push", "DENY"),
+    ("a board write through a bound interpreter",
+     "P=python3; $P -B .claude/tools/board.py add x", "DENY"),
+    ("a lane binary through a bound name", f"H={_LANE_BIN}; $H --help",
+     "ALLOW"),
+    ("a scratch tool through a bound dir",
+     f"S={_HB}; $S/bp/node_modules/.bin/basedpyright --version", "ALLOW"),
+]
+_positive = {"secret_guard.py", "rg_replace_guard.py", "subagent_gate.py"}
+_ok = _positive <= set(_GUARDS)
+if not _ok:
+    fails += 1
+print(f"{'ok  ' if _ok else 'FAIL'}  [READ ] CROSS-HOOK: settings.json registers "
+      f"the guards these cases need ({len(_GUARDS)} Bash guards)")
+for label, cmd, expected in CROSS_HOOK:
+    verdicts = {g: _guard_verdict(g, cmd) for g in _GUARDS}
+    if expected == "DENY":
+        ok = ("ERROR" not in verdicts.values()
+              and "DENY" in verdicts.values())
+    else:
+        ok = set(verdicts.values()) == {"ALLOW"}
+    if not ok:
+        fails += 1
+    print(f"{'ok  ' if ok else 'FAIL'}  [{expected:5}] CROSS-HOOK: {label}")
+    if not ok:
+        print(f"        verdicts={verdicts}")
+
+total = (len(TARGETS) + len(CASES) + len(EXTRA) + len(UNITS) + len(TOKENS)
+         + len(RESOLVE) + len(BINDINGS) + len(CROSS_HOOK) + 1)
 print(f"\n{total - fails}/{total} passed")
 sys.exit(1 if fails else 0)

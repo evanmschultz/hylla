@@ -11,8 +11,12 @@ a deny/ask decision in JSON) and exit 2 with its stderr reason. Anything else
 (another status, a signal, a guard that cannot be started) exits 2 with a reason
 naming the guard, the interpreter and the error.
 
-The guard runs as its own process under this interpreter, exactly as it ran
-before, so its imports, `sys.path` and `__main__` block behave as written.
+The guard runs as its own process, so its imports, `sys.path` and `__main__`
+block behave as written. It runs under this interpreter when that is new enough
+for the guards, and otherwise under a `python3.N` from PATH that is: macOS puts
+its own 3.9 at /usr/bin/python3, and a guard that cannot import there would deny
+every call for a reason the call did not give. With no new-enough interpreter on
+PATH the call is denied, naming the version needed.
 
 This file must itself parse on any Python 3 a PATH lookup can find, since a
 crash here is the failure it exists to prevent: no annotations, no match, no
@@ -25,6 +29,40 @@ import subprocess
 import sys
 
 ALLOW, DENY = 0, 2
+# The oldest Python the guards import under: `tomllib`, and the possessive
+# quantifiers and atomic groups that keep the secret patterns linear, are 3.11.
+GUARD_PYTHON = (3, 11)
+
+
+def _versioned_python(name):
+    """The minor version a `python3.N` file name declares, or None."""
+    prefix = "python3."
+    if name.startswith(prefix) and name[len(prefix):].isdigit():
+        return int(name[len(prefix):])
+    return None
+
+
+def guard_interpreter():
+    """This interpreter if the guards import under it, else the newest `python3.N`
+    (N at or above the floor) in the first PATH directory that holds one."""
+    if sys.version_info[:2] >= GUARD_PYTHON:
+        return sys.executable
+    for directory in os.environ.get("PATH", "").split(os.pathsep):
+        try:
+            names = os.listdir(directory or ".")
+        except OSError:
+            continue
+        best = None
+        for name in names:
+            minor = _versioned_python(name)
+            path = os.path.join(directory, name)
+            if (minor is not None and minor >= GUARD_PYTHON[1]
+                    and (best is None or minor > best[0])
+                    and os.path.isfile(path) and os.access(path, os.X_OK)):
+                best = (minor, path)
+        if best:
+            return best[1]
+    return None
 
 
 def _deny(guard, why):
@@ -47,9 +85,16 @@ def run(argv):
         return _deny("fail_closed", "usage: fail_closed.py <guard.py>, got {0!r}".format(argv[1:]))
     guard = os.path.join(os.path.dirname(os.path.abspath(__file__)), argv[1])
     name = os.path.basename(guard)
+    python = guard_interpreter()
+    if python is None:
+        return _deny(name, (
+            "The guards need Python {0}.{1} or newer, and neither `python3` nor any "
+            "`python3.N` on PATH is. Install one and put it on PATH; the call is "
+            "not allowed until a guard can judge it."
+        ).format(*GUARD_PYTHON))
     try:
         proc = subprocess.Popen(
-            [sys.executable, "-B", guard], stderr=subprocess.PIPE
+            [python, "-B", guard], stderr=subprocess.PIPE
         )
         _, err = proc.communicate()
     except BaseException as exc:  # noqa: BLE001 - every failure to run the guard denies
@@ -63,6 +108,8 @@ def run(argv):
         what = "It was killed by signal {0}.".format(-proc.returncode)
     else:
         what = "It exited {0}: {1}".format(proc.returncode, _last_line(err))
+    if python != sys.executable:
+        what += " It ran under {0}.".format(python)
     return _deny(name, what)
 
 
