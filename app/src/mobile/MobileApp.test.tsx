@@ -785,6 +785,29 @@ class NativeDesktop {
             }
           : { kind: "OK_JSON", id, value: null };
       }
+      case "remote_pty_reattach": {
+        if (this.ownShell === null || call.kind !== "CALL") break;
+        const pty = Number(call.args.id);
+        // `remote_reattach` and `gone` in `src-tauri/src/modules/pty/mod.rs`.
+        return this.goneShells.has(pty)
+          ? {
+              kind: "ERR",
+              id,
+              message: `pty-gone: remote_pty_reattach: terminal ${pty} is gone; the desktop no longer has it`,
+            }
+          : {
+              kind: "OK_JSON",
+              id,
+              value: {
+                cols: 80,
+                rows: 24,
+                replayed: "full",
+                replayBytes: 0,
+                exited: null,
+                lost: null,
+              },
+            };
+      }
     }
     return {
       kind: "ERR",
@@ -1322,9 +1345,13 @@ describe("phone boot", () => {
         ),
       { timeout: 20_000 },
     );
+    // Asked by taking its output back onto the new link, which a gone
+    // terminal refuses by name.
     const asked = socket.calls.filter(
       (c) =>
-        c.cmd === "pty_write" && c.kind === "CALL_RAW" && c.body.length === 0,
+        c.cmd === "remote_pty_reattach" &&
+        c.kind === "CALL" &&
+        c.args.id === 77,
     );
     expect(asked.length).toBeGreaterThanOrEqual(1);
   }, 90_000);

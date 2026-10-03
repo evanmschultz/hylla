@@ -150,8 +150,9 @@ function fontMetrics(p: FontPrefs): string {
  * through a caller's callback: a screen measured and never reported would leave
  * this phone taking control at the other device's size, and a seam a caller can
  * forget to wire is one no test of this hook can hold. It is said again only
- * when the view's box or the reader's font size, face or spacing changes, never
- * on the grid moving, so taking control resizes the terminal once.
+ * when the view's box or the reader's font size, face or spacing changes, and
+ * once more when a screen counted at another font is first drawn at the
+ * reader's; never on the grid moving otherwise.
  *
  * The pinch is a look, not a setting: it lasts while the fingers are down and
  * lets go of the fit on release.
@@ -216,6 +217,11 @@ export function useMirrorFit(
     view.addEventListener("scroll", onScroll, { passive: true });
     // Where the view actually landed the last time it was pinned, clamped or not.
     let pinnedAt: number | null = null;
+    // Where this hook last left the view, after any clamp: a view found
+    // anywhere else was moved by someone else.
+    let placedAt: number | null = null;
+    // The reader's place as scrollTop with nothing over the view, unclamped.
+    let readAt: number | null = null;
     // The same sideways: where the pan last put the view, and whether the
     // reader has since panned it by hand.
     let pannedAt: number | null = null;
@@ -226,6 +232,8 @@ export function useMirrorFit(
     // measuring again on every layout makes the screen chase its own echo, and
     // while this phone has control each echo is another resize of the PTY.
     let measured = "";
+    // That measure was taken with the grid drawn at the reader's font.
+    let measuredAtReader = false;
     // The grid last said to the desktop: what this phone's own terminal is.
     let said: { cols: number; rows: number } | null = null;
     // The view's size once it last held still for `SCREEN_SETTLE_MS`, and the
@@ -290,16 +298,30 @@ export function useMirrorFit(
       const font = terminalBaseFontSize(prefs);
       const tall = screenHeight(term, height, rest);
       const key = `${width}x${tall}@${fontMetrics(prefs)}`;
-      if (tall !== null && shape === settled && key !== measured) {
+      // Font metrics are whole pixels, so a cell measured at another font
+      // does not scale to this one. A screen counted while the grid was drawn
+      // at another size is counted once more when it is drawn at the
+      // reader's, and never again for the same box.
+      const atReader =
+        term.options.fontSize === font && drawnCell(term) !== null;
+      const recount = key === measured && atReader && !measuredAtReader;
+      if (tall !== null && shape === settled && (key !== measured || recount)) {
         const screen = screenGrid(
           { width, height: tall },
           screenRatio(term) ?? ratio,
           font,
         );
         if (screen) {
+          const same =
+            said !== null &&
+            said.cols === screen.cols &&
+            said.rows === screen.rows;
           measured = key;
+          measuredAtReader = atReader;
           said = screen;
-          reportRemoteScreen(leafId, screen.cols, screen.rows);
+          if (!(recount && same)) {
+            reportRemoteScreen(leafId, screen.cols, screen.rows);
+          }
         }
       }
       // The font follows the view at once; only what the desktop is told
@@ -330,7 +352,12 @@ export function useMirrorFit(
         term.options.fontSize,
         Math.round(Math.min(cap, Math.max(FIT_MIN_FONT, scaled)) * 10) / 10,
       );
-      if (term.options.fontSize !== size) term.options.fontSize = size;
+      if (term.options.fontSize !== size) {
+        term.options.fontSize = size;
+        // Drawn at the reader's font for the first time: the recount above
+        // waits for the next frame's cell, so it must have one.
+        if (size === font && !measuredAtReader) schedule();
+      }
       return size;
     };
 
@@ -392,33 +419,38 @@ export function useMirrorFit(
       // following the cursor under the keyboard left a program's last lines,
       // its status and newest output, behind it (DL-458).
       const shown = keyboardOpen() ? Math.max(height, hold) : height;
+      // How far what covers the view slides the picture up.
+      const slide = shown - height;
       const grid = term.rows * rowHeight;
+      const rests = pinRow(
+        term.buffer.active.cursorY,
+        lastContentRow(term),
+        shown / rowHeight,
+      );
       const top = slideScrollTop(
-        pinScrollTop(
-          pinRow(
-            term.buffer.active.cursorY,
-            lastContentRow(term),
-            shown / rowHeight,
-          ),
-          rowHeight,
-          grid,
-          shown,
-        ),
+        pinScrollTop(rests, rowHeight, grid, shown),
         shown,
         height,
         Math.max(grid, shown),
+        (rests + 1) * rowHeight,
       );
       const resized = lastHeight !== height;
-      // A reader's own place slides too: the lines at the bottom of what they
-      // were reading stay at the bottom.
-      if (resized && !following && lastHeight > 0) {
-        view.scrollTop = view.scrollTop + lastHeight - height;
-      }
       lastHeight = height;
+      // Moved by anyone but this hook: the reader, a glide, the browser.
+      const moved =
+        readerMoved ||
+        (!resized &&
+          placedAt !== null &&
+          Math.abs(view.scrollTop - placedAt) > 0.5);
+      if (moved || readAt === null) readAt = view.scrollTop - slide;
+      // Where the reader is, unclamped. With the keyboard down a view cannot
+      // go above its top, and a place clamped there and slid back by the whole
+      // keyboard lands rows away from where the reader left it.
+      const at = readAt + slide;
       const pins = pinsToCursor(
         resized,
         following,
-        view.scrollTop,
+        at,
         top,
         rowHeight,
         pinnedAt,
@@ -433,7 +465,13 @@ export function useMirrorFit(
       if (following) {
         view.scrollTop = top;
         pinnedAt = view.scrollTop;
+        readAt = view.scrollTop - slide;
+      } else if (resized) {
+        // A reader's own place slides too: the lines at the bottom of what
+        // they were reading stay at the bottom.
+        view.scrollTop = at;
       }
+      placedAt = view.scrollTop;
       // A view pinned by its bottom edge rarely holds a whole number of rows,
       // and the part of a row left at the top reads as broken text. While the
       // view follows, that part is clipped; a reader scrolling by hand keeps
