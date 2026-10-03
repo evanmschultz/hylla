@@ -376,11 +376,19 @@ export function PhoneDesktop({
   // A terminal that says it is not live offers Reconnect: a person's word, as
   // the band's own button is. Never while locked: a dial does not get a phone
   // out of its lock, and asking would put "Locked" over what the screen says.
-  // A link the user holds needs no check here: the dial above holds it.
+  // On a link the user holds it lifts the hold, as Resume does: the person
+  // asking to reconnect is the one who held it.
+  const pausedRef = React.useRef(paused);
+  pausedRef.current = paused;
   React.useEffect(
     () =>
       onRedialRequest(() => {
         if (lockedRef.current) return;
+        if (pausedRef.current) {
+          failures.current = 0;
+          setPaused(false);
+          return;
+        }
         dialNow();
       }),
     [dialNow],

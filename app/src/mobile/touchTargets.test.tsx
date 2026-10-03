@@ -87,8 +87,13 @@ describe("the pair screen", () => {
     );
     const summary = screen.getByText("More").closest("summary") as HTMLElement;
     const marker = summary.querySelector("[data-disclosure-marker]");
-    expect(marker?.textContent).toBe("▶");
-    expect(marker?.getAttribute("aria-hidden")).toBe("true");
+    // Drawn, never a character: iOS shows ▶ as a colour emoji tile, which
+    // ignores the text colour and reads as a sticker, not a control.
+    expect({
+      drawn: marker?.querySelector("svg") !== null,
+      glyph: marker?.textContent,
+      hidden: marker?.getAttribute("aria-hidden"),
+    }).toEqual({ drawn: true, glyph: "", hidden: "true" });
     const turned = () =>
       (marker?.getAttribute("class") ?? "").split(/\s+/).includes("rotate-90");
     expect(turned()).toBe(false);

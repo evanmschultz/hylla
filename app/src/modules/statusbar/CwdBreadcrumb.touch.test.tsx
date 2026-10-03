@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CwdBreadcrumb } from "./CwdBreadcrumb";
 
@@ -62,6 +62,42 @@ describe("the breadcrumb's folders", () => {
       .map((el) => el.getAttribute("aria-label") ?? el.textContent);
     expect(controls().length).toBeGreaterThan(2);
     expect(small).toEqual([]);
+  });
+
+  /**
+   * At phone width the strip beside the breadcrumb holds Keys, Compose and
+   * More, which leave it room for two 44 pt controls and their separators.
+   * Every folder above the current one folds into the path menu, so the
+   * current folder is the second control and its name stays on screen.
+   */
+  it("on the phone, the path menu is the only control before the folder", () => {
+    vi.stubEnv("MODE", "mobile");
+    cwdMode();
+    const shown = controls()
+      .filter((el) => !el.closest(".max-md\\:hidden"))
+      .map((el) => el.getAttribute("aria-label") ?? el.textContent);
+    expect(shown).toEqual([PATH_MENU, "nested"]);
+  });
+
+  it("on the phone, the path menu still reaches the top folder", () => {
+    vi.stubEnv("MODE", "mobile");
+    cwdMode();
+    const menu = screen.getByRole("button", { name: PATH_MENU });
+    fireEvent.pointerDown(menu, { button: 0, ctrlKey: false });
+    const rows = screen.getAllByRole("menuitem").map((el) => el.textContent);
+    expect(rows).toEqual(["/", "w", "deep"]);
+  });
+
+  it("on the phone, a long folder name ends in an ellipsis, not a cut", () => {
+    vi.stubEnv("MODE", "mobile");
+    cwdMode();
+    const current = document.querySelector("[aria-current=page]");
+    const name = current?.querySelector("[data-crumb-name]");
+    expect({
+      item: current?.closest("li")?.className.split(/\s+/).includes("min-w-0"),
+      name: name?.className.split(/\s+/).includes("truncate"),
+      text: name?.textContent,
+    }).toEqual({ item: true, name: true, text: "nested" });
   });
 
   it("keeps the desktop's size where a pointer uses it", () => {

@@ -2,6 +2,8 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { thisDevice } from "@/modules/sidebar/lib/desktopSession";
+import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
   checkPermissions,
   Format,
@@ -180,11 +182,13 @@ export function PairScreen({
           <span
             data-disclosure-marker
             aria-hidden="true"
-            className={`text-xs transition-transform motion-reduce:transition-none${
+            className={`flex transition-transform motion-reduce:transition-none${
               moreOpen ? " rotate-90" : ""
             }`}
           >
-            ▶
+            {/* Drawn in the text colour: iOS shows a ▶ character as a colour
+                emoji tile. */}
+            <HugeiconsIcon icon={ArrowRight01Icon} size={16} strokeWidth={2} />
           </span>
           More
         </summary>

@@ -26,14 +26,19 @@ type Props = {
 };
 
 const PILL_BASE =
-  "hylla-pill-in ml-1.5 flex shrink-0 cursor-pointer [&_button]:cursor-pointer items-center gap-1 rounded-full border border-border/50 bg-accent/50 px-2 text-[0.65625rem] font-medium text-muted-foreground transition-colors duration-200 hover:bg-accent hover:text-foreground";
+  "hylla-pill-in ml-1.5 flex shrink-0 cursor-pointer [&_button]:cursor-pointer items-center gap-1 rounded-full border border-border/50 bg-accent/50 px-2 font-medium text-muted-foreground transition-colors duration-200 hover:bg-accent hover:text-foreground";
 
 /**
  * On the phone the pill sits in the status menu under a finger, so it and
- * what it holds take 44 pt; a pointer on the desktop keeps the slim pill.
+ * what it holds take 44 pt and read at body size; a pointer on the desktop
+ * keeps the slim pill the status bar's size.
  */
 function pillClass(): string {
-  return `${PILL_BASE} ${isPhoneBuild() ? "min-h-(--touch-target)" : "h-6"}`;
+  return `${PILL_BASE} ${
+    isPhoneBuild()
+      ? "min-h-(--touch-target) text-[0.8125rem]"
+      : "h-6 text-[0.65625rem]"
+  }`;
 }
 
 /** A control inside a pill: as tall as the pill on the phone. */

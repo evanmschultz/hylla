@@ -292,7 +292,9 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                             }
                           }}
                           className={cn(
-                            "flex w-full items-center gap-1.5 px-2 py-1 text-left text-xs transition-colors",
+                            // Body size, as a tree row's name: the name searched
+                            // for is never smaller than the path beside it.
+                            "flex w-full items-center gap-1.5 px-2 py-1 text-left text-[0.8125rem] transition-colors",
                             touch && "min-h-(--touch-target)",
                             isSelected
                               ? "bg-accent text-foreground"

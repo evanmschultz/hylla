@@ -12,6 +12,17 @@ const touchSized = (el: Element) =>
     .split(/\s+/)
     .some((c) => /^(?:min-)?(?:h|size)-\(--touch-target\)$/.test(c));
 
+/** The rem a Tailwind text class asks for, on the element or above it. */
+function drawnRem(el: Element | null): number | null {
+  for (let at = el; at !== null; at = at.parentElement) {
+    for (const c of (at.getAttribute("class") ?? "").split(/\s+/)) {
+      const m = /^text-\[([\d.]+)rem\]$/.exec(c);
+      if (m) return Number(m[1]);
+    }
+  }
+  return null;
+}
+
 /** The desktop answers whether the server is on its PATH. */
 function serverFound(found: boolean): void {
   mockIPC((cmd) => {
@@ -55,6 +66,16 @@ describe("the language server's offer", () => {
       offer: true,
       dismiss: true,
     });
+  });
+
+  it("reads at body size on the phone, and the status bar's on the desktop", async () => {
+    vi.stubEnv("MODE", "mobile");
+    serverFound(true);
+    const phone = drawnRem((await pill(/enable typescript lsp/i)).offer);
+    cleanup();
+    vi.stubEnv("MODE", "development");
+    const desk = drawnRem((await pill(/enable typescript lsp/i)).offer);
+    expect({ phone, desk }).toEqual({ phone: 0.8125, desk: 0.65625 });
   });
 
   it("keeps the desktop's size where a pointer uses it", async () => {

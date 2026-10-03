@@ -1521,9 +1521,9 @@ describe("a held link says what is true, and what to do about it", () => {
 /**
  * A terminal that says it is not live offers Reconnect (`MirrorNotLive`),
  * which asks this screen to dial. It is a person's word, as the band's own
- * button is, so it dials at once and hands back the declared budget. It never
- * dials a link the user holds or a phone that is locked: neither is a state a
- * dial gets out of, and a dial there would be refused or would undo the hold.
+ * button is, so it dials at once and hands back the declared budget. On a link
+ * the user holds it lifts the hold, as Resume does. It never dials a phone that
+ * is locked: a dial does not get a phone out of its lock.
  */
 describe("a terminal's Reconnect", () => {
   // The spec above leaves a slow dial in flight, and the one IPC handler
@@ -1556,7 +1556,9 @@ describe("a terminal's Reconnect", () => {
     await live();
   });
 
-  it("dials nothing while the user holds the link", async () => {
+  // The tap is the person lifting their own hold: a Reconnect that did
+  // nothing while the dot said Paused left them no way to tell why.
+  it("resumes a link the user holds, and dials it", async () => {
     boot();
     const spent = await givenUp();
     tapDot();
@@ -1564,9 +1566,9 @@ describe("a terminal's Reconnect", () => {
     await waitFor(() => expect(dot()).toContain("Paused"));
 
     act(() => requestRedial());
-    await sleep(POLICY.maxMs * 4);
-    expect(desktop.dials).toBe(spent);
-    expect(dot()).toContain("Paused");
+    await waitFor(() => expect(desktop.dials).toBe(spent + 1));
+    await live();
+    expect(dot()).not.toContain("Paused");
   });
 
   it("dials nothing while the phone is locked", async () => {

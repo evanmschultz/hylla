@@ -126,6 +126,33 @@ describe("what the file search says reads as body text", () => {
   });
 });
 
+/** The size a span is drawn at: its own class, else the nearest one above. */
+function drawnRem(el: Element | null): number | null {
+  for (let at = el; at !== null; at = at.parentElement) {
+    const rem = remOf(at);
+    if (rem !== null) return rem;
+  }
+  return null;
+}
+
+describe("a search hit", () => {
+  it("names the file at least as large as its path, and first", async () => {
+    show();
+    fireEvent.change(screen.getByRole("textbox", { name: "Search files" }), {
+      target: { value: "ma" },
+    });
+    const path = await waitFor(() => screen.getByText("src/main.ts"));
+    const name = screen.getByText("main.ts");
+    const pathRem = drawnRem(path) ?? 0;
+    expect({
+      nameAtLeastPath: (drawnRem(name) ?? 0) >= pathRem,
+      nameFirst: Boolean(
+        name.compareDocumentPosition(path) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    }).toEqual({ nameAtLeastPath: true, nameFirst: true });
+  });
+});
+
 describe("the file search field", () => {
   it("has a name of its own, not only a placeholder", () => {
     show();

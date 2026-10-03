@@ -93,8 +93,10 @@ export function LinkDot({
         aria-expanded={open}
         title={label}
         onClick={toggle}
-        className={`inline-flex max-w-full items-center gap-1.5 rounded-full px-1.5 text-[0.625rem] text-muted-foreground hover:bg-muted/60 ${
-          touch ? "min-h-(--touch-target)" : "py-0.5"
+        className={`inline-flex max-w-full items-center gap-1.5 rounded-full px-1.5 text-muted-foreground hover:bg-muted/60 ${
+          touch
+            ? "min-h-(--touch-target) text-[0.8125rem]"
+            : "py-0.5 text-[0.625rem]"
         }`}
       >
         <span
@@ -112,9 +114,11 @@ export function LinkDot({
           tabIndex={-1}
           aria-label={`${label} detail`}
           data-place={place}
-          className={`absolute right-0 z-50 flex w-56 flex-col gap-1 rounded-md border bg-popover p-2 text-[0.6875rem] shadow-md ${
-            place === "above" ? "bottom-full mb-1" : "top-full mt-1"
-          }`}
+          // A phone reads the panel at body size, held further off than a
+          // desktop's status bar; a sentence it is owed is not fine print.
+          className={`absolute right-0 z-50 flex w-56 flex-col gap-1 rounded-md border bg-popover p-2 shadow-md ${
+            touch ? "text-[0.8125rem]" : "text-[0.6875rem]"
+          } ${place === "above" ? "bottom-full mb-1" : "top-full mt-1"}`}
         >
           {/* Wraps rather than truncates: a line here is a sentence the user is
               owed in full, and an ellipsis would hide its end. */}
