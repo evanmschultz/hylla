@@ -16235,3 +16235,27 @@ as Md, or they can switch them to raw. They can switch any as raw if they like!"
 Broken if: card text shows Markdown syntax as plain text with no rendered view; an item cannot be
 switched to raw; a second Markdown renderer appears.
 
+## DL-465 · A PROJECT MAY CARRY A TRACKED .hylla/ FOLDER OF DECLARATIONS THAT AFFECT ONLY THAT PROJECT (dev-ruled 2026-10-02, board 3b7f7c2e)
+
+Restores the sharing intent of DL-301 that DL-361 and DL-390 removed without naming it, and amends
+DL-390's "no  config files" for this one purpose. The developer: "It is supposed to be
+able to read ... things like workflows defs and so on at a .hylla/ dir in the repo so projects can
+share those", and, answering A: "the .hylla doesn't change system stuff or anything for any other
+project!!! It is strictly for contributing to a project and thus ONLY affects that project!"
+
+1. settings.db stays the one runtime truth. Nothing is read from a file behind the person's back.
+2. A project may carry a git-tracked  folder of DECLARATIONS only: workflows, agent
+   definitions, prompt groups, taxonomies, lagom policies. Never machine settings, never secret values.
+3. What it declares applies to THAT PROJECT ONLY. It never changes system settings, global defaults
+   or any other project.
+4. The format is JSON, the shape built-in definitions already ship in. No TOML.
+5. Opening the project imports the folder into that project's scope in settings.db, shows what would
+   change, and asks before applying; it is read only inside a trusted folder (DL-459). Export from the
+   app writes the project's declarations back to the folder.
+6. Machine-local files do not live in . The developer: they "should be moved to a more
+   logical place ... Best practices place."
+
+Broken if: a project's  changes a global setting or another project; anything is applied
+without the person seeing it; a secret value is written to the folder; a machine-local file sits in
+a project's .
+
