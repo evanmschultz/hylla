@@ -1837,6 +1837,44 @@ with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
     check("lease: once its owner is gone the idle dir is swept",
           not os.path.lexists(leased), str(rep))
 
+# EVIDENCE. Agents are told to keep evidence in `<root>/hylla-evidence-*`; it shares the sweep's
+# `hylla-` prefix, so only an explicit exemption stops a zero-window sweep from deleting it.
+with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
+        tempfile.TemporaryDirectory() as outside:
+    repo = fresh_repo(outside)
+    ev_dir = os.path.join(root, "hylla-evidence-x")
+    ev_upper = os.path.join(root, "HYLLA-EVIDENCE-up")
+    ev_file = os.path.join(root, "hylla-evidence-y.log")
+    lane = os.path.join(root, "hylla-gate-lane-x")
+    other = os.path.join(root, "hylla-agent-x")
+    mk(ev_dir, ev_upper, lane, other)
+    with open(ev_file, "w") as fh:
+        fh.write("evidence\n")
+    for path in (ev_dir, ev_upper, ev_file, lane, other):
+        age(path, 48)
+    rep = reap.sweep(root=root, repo=repo, uid=UID, now=NOW, registry=os.path.join(outside, "l.json"),
+                     env={reap.IDLE_VAR: "0"}, lsof=lambda: NOTHING_HELD)
+    kept = dict(rep["kept"])
+    deleted = [d[0] for d in rep["deleted"]]
+    check("evidence: an idle hylla-evidence-* dir survives a zero-window sweep, kept with the reason",
+          os.path.isdir(ev_dir) and "evidence" in kept.get(ev_dir, "") and ev_dir not in deleted,
+          str(rep))
+    check("evidence: the prefix is matched case-folded, as APFS opens it",
+          os.path.isdir(ev_upper) and "evidence" in kept.get(ev_upper, ""), str(rep))
+    check("evidence: a hylla-evidence-* file is kept with the reason, not left unknown",
+          os.path.isfile(ev_file) and "evidence" in kept.get(ev_file, ""), str(rep))
+    check("evidence: control: an idle unowned hylla-gate-lane-x is still removed",
+          not os.path.lexists(lane) and lane in deleted, str(rep))
+    check("evidence: control: another idle hylla-* dir is still removed",
+          not os.path.lexists(other), str(rep))
+    check("evidence: protected_refusal names it, so every deleting path refuses it",
+          "evidence" in (reap.protected_refusal(ev_dir) or "")
+          and "evidence" in (reap.protected_refusal(ev_file) or "")
+          and reap.protected_refusal(lane) is None)
+    _, err = attempt(lambda: reap.lease("hylla-evidence-z", root=root, owner=os.getpid()))
+    check("evidence: a lease cannot mint an evidence name", isinstance(err, reap.ReapError)
+          and not os.path.lexists(os.path.join(root, "hylla-evidence-z")), repr(err))
+
 # CARGO PIN: the app's per-host include is written from the declared root, and only inside it.
 pin_checkout = tempfile.mkdtemp(dir=BOX, prefix="pin-checkout-")
 written = reap.write_cargo_pin(pin_checkout)

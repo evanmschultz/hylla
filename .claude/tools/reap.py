@@ -54,6 +54,7 @@ every keep with its reason:
                                            `lanetest.release`: recorded processes stopped by exact
                                            pid + identity, `cas-sim-<job>-*` simulators deleted
     hylla-seeds                            NEVER: lanes.py's warm seeds, idle by design
+    hylla-evidence-* (dir or file)         NEVER, on every deleting path: agent evidence
     hylla-* / cas-* / bage-gate-* dirs under the scratch root, and
     <session root>/claude-<uid>/<project>/<session-uuid>/ other than the current session
                                            when idle
@@ -165,6 +166,10 @@ LANE_BUILD_SUFFIXES = ("", TAURI, "-mobile", "-rel", "-doclint", "-docwarn")
 # Runs the developer's Hylla Dev app. lsof sees that only while the app runs; cleaning it between
 # runs deletes the app he launches. Read ONLY through `protected_refusal`.
 NEVER_CLEAN = frozenset({"hylla-gate-lane-dev-phone-tauri"})
+# Where agents are told to keep evidence: dirs and files of this prefix are kept by every deleting
+# path, however idle, because evidence must outlive the job that wrote it. It shares the sweep's
+# `hylla-` prefix, so without this the general arm deletes it. Read ONLY through `protected_refusal`.
+EVIDENCE_PREFIX = "hylla-evidence-"
 # `lanes.py`'s warm seeds. Kept by the sweep: a seed is idle BY DESIGN between lane creations, and
 # an idle-timer delete would turn the next lane cold. `lanes.py seed refresh` owns its contents.
 SEEDS_DIR = "hylla-seeds"
@@ -518,14 +523,18 @@ def _matches(name):
 
 
 def protected_refusal(path):
-    """Why no deleting path may touch `path`, or None. THE one reader of NEVER_CLEAN.
+    """Why no deleting path may touch `path`, or None. THE one reader of NEVER_CLEAN and
+    EVIDENCE_PREFIX.
 
     Asked on the name as given AND as resolved, case-folded: APFS opens `DEV-PHONE` as `dev-phone`,
     and a trailing slash would otherwise leave an empty basename.
     """
-    names = {os.path.basename(os.path.normpath(path)), os.path.basename(os.path.realpath(path))}
-    if {n.casefold() for n in names} & {n.casefold() for n in NEVER_CLEAN}:
+    names = {os.path.basename(os.path.normpath(path)).casefold(),
+             os.path.basename(os.path.realpath(path)).casefold()}
+    if names & {n.casefold() for n in NEVER_CLEAN}:
         return "runs the developer's Hylla Dev app: never cleaned or deleted"
+    if any(n.startswith(EVIDENCE_PREFIX.casefold()) for n in names):
+        return f"agent evidence ({EVIDENCE_PREFIX}*): never cleaned or deleted"
     return None
 
 
@@ -1305,7 +1314,9 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
     for name in names:
         path = os.path.join(root_real, name)
         m = _MUT_COPY.fullmatch(name)
-        if name in STANDING:
+        if name.casefold().startswith(EVIDENCE_PREFIX.casefold()):
+            keep(path, protected_refusal(path))
+        elif name in STANDING:
             if trim_standing:
                 _trim_standing(path, held, report, dry_run, du, declared)
             else:
