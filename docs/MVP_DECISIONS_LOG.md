@@ -16284,3 +16284,28 @@ Broken if: a non-settings database cannot be traversed as a graph; a board item 
 while embeddings are on; a dependency can only be written as text, not as an edge; the board has no
 graph view.
 
+## DL-467 · BLOCKED-BY LINKS BOARD ITEMS ONLY; DEPENDS-ON LINKS ONLY TO REAL THINGS OUTSIDE THE BOARD; AUDIT IS A STRUCTURED LOG (dev-ruled 2026-10-02, chat)
+
+Corrects DL-466 items 3, 5 and 6 as the orchestrator recorded them. The developer: "if it could mean
+another board item, then we would have two types of edges doing the same thing. we made that mistake
+in tillsyn".
+
+1. BLOCKED BY links a board item ONLY to other board items. It is the kanban order: this must be
+   done before that can run (the SQLite conversion blocked much later work).
+2. DEPENDS ON never links to a board item. It links to real, existing things: for code, a node in a
+   graph (ideally a function or block, also one from a library), a file, or a resource: an ingested
+   database, a set of papers to review, research. Its name may change to make the difference plain;
+   naming options are owed to the developer.
+3. The two edges never overlap in meaning.
+4. AUDIT IS A RECORD, NOT AN AGENT: a trail, like logs but more structured and easier to search,
+   holding what ran, which tools, model and harness. People and their agents read it in their own
+   Hylla workflows to see what went well and what went wrong and to suggest improvements. Hylla
+   builds no auditing agent into it. (Replaces DL-466 item 5's 'the audit store compares done with
+   planned'.)
+5. The board's graph view connects board items to the real nodes they depend on in other graphs, and
+   moving from a board item into the real code, on desktop, phone and over the MCP, takes one step.
+   Seeing the whole and how it connects is the point.
+
+Broken if: a blocked-by edge points outside the board; a depends-on edge points at a board item; the
+audit store runs judgement of its own; reaching code from a board item takes more than one step.
+
