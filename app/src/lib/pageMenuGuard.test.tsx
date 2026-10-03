@@ -240,6 +240,72 @@ describe("page menu guard: text fields keep Cut/Copy/Paste", () => {
   });
 });
 
+describe("page menu guard: selected readable text keeps Copy", () => {
+  // jsdom lays nothing out, so the selection's one line box is given here:
+  // 100 x 20 px at the top left of the page.
+  const lineBox = { left: 0, top: 0, right: 100, bottom: 20 };
+  let rects: PropertyDescriptor | undefined;
+  beforeEach(() => {
+    rects = Object.getOwnPropertyDescriptor(Range.prototype, "getClientRects");
+    Object.defineProperty(Range.prototype, "getClientRects", {
+      configurable: true,
+      value: () => [lineBox],
+    });
+  });
+  afterEach(() => {
+    if (rects) Object.defineProperty(Range.prototype, "getClientRects", rects);
+    else
+      delete (Range.prototype as { getClientRects?: unknown }).getClientRects;
+    document.getSelection()?.removeAllRanges();
+  });
+
+  function selectAll(el: Element) {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = document.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+  }
+
+  const clickAt = (el: Element, x: number, y: number) =>
+    fireEvent.contextMenu(el, { clientX: x, clientY: y });
+
+  function renderReadable() {
+    return render(
+      <div>
+        <div data-readable="">
+          <p data-testid="body">A card's body.</p>
+          <p data-testid="other">More text.</p>
+        </div>
+        <p data-testid="outside">Board chrome.</p>
+      </div>,
+    );
+  }
+
+  it("a right-click on the selected text opens the native menu", () => {
+    renderReadable();
+    selectAll(screen.getByTestId("body"));
+    expect(clickAt(screen.getByTestId("body"), 50, 10)).toBe(true);
+  });
+
+  it("a right-click beside the selection is still suppressed", () => {
+    renderReadable();
+    selectAll(screen.getByTestId("body"));
+    expect(clickAt(screen.getByTestId("other"), 50, 40)).toBe(false);
+  });
+
+  it("a right-click on readable text with nothing selected is suppressed", () => {
+    renderReadable();
+    expect(clickAt(screen.getByTestId("body"), 50, 10)).toBe(false);
+  });
+
+  it("selected text outside a readable region is suppressed", () => {
+    renderReadable();
+    selectAll(screen.getByTestId("outside"));
+    expect(clickAt(screen.getByTestId("outside"), 50, 10)).toBe(false);
+  });
+});
+
 describe("page menu guard: component menus still open", () => {
   it("the tab menu opens from the tab's label", async () => {
     renderHeader();

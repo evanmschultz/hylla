@@ -9,6 +9,7 @@ import {
 } from "react";
 import { BlockOverlay } from "./block/BlockOverlay";
 import { BlockWatermark } from "./block/BlockWatermark";
+import { TerminalClipboardMenu } from "./components/TerminalClipboardMenu";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { drawnRowHeight, ROW_CUT_VAR, useMirrorFit } from "./lib/mirrorFit";
 import type { RemoteTarget } from "./lib/remote-bridge";
@@ -214,11 +215,13 @@ export const TerminalPane = memo(
 
     return (
       <div className="relative h-full w-full" style={hideStyle}>
-        <div
-          ref={containerRef}
-          className="h-full w-full"
-          style={touch ? { touchAction: "none" } : undefined}
-        />
+        <TerminalClipboardMenu leafId={leafId}>
+          <div
+            ref={containerRef}
+            className="h-full w-full"
+            style={touch ? { touchAction: "none" } : undefined}
+          />
+        </TerminalClipboardMenu>
         {isPhoneBuild() ? (
           <LinkLiveCover>
             <LeafOwnerCursor

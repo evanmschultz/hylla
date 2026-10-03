@@ -12,6 +12,8 @@ pub mod refusal;
 pub mod settings_cmds;
 pub mod settings_groups;
 pub mod trust;
+#[cfg(all(feature = "wdio", target_os = "macos"))]
+mod wdio_native;
 
 use modules::{agent, fs, git, history, lsp, pty, remote, shell, theme, workspace};
 use std::path::{Path, PathBuf};
@@ -1515,9 +1517,8 @@ pub fn run() {
     // an off-by-default feature so it cannot reach a shipped binary.
     #[cfg(feature = "wdio")]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
-    #[cfg(target_os = "linux")]
-    let builder = builder.plugin(tauri_plugin_clipboard_manager::init());
     builder
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_process::init())
         // Skip restoring VISIBLE — frontend calls window.show() after first
         // paint so the user never sees a transparent window-shadow flash on
@@ -1544,6 +1545,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(move |_app| {
+            #[cfg(all(feature = "wdio", target_os = "macos"))]
+            wdio_native::install(_app.handle());
             // Here, not in the seed: the seed runs before the log plugin exists.
             log_kept_edits(&kept_edits);
             // Not a refusal: the hooks live in the agents' own config files, and

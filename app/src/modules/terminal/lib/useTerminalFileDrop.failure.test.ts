@@ -1,0 +1,201 @@
+// @vitest-environment jsdom
+import { cleanup, renderHook } from "@testing-library/react";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+
+// The pool reads the platform once, at import.
+vi.hoisted(() => {
+  Object.defineProperty(window.navigator, "userAgent", {
+    configurable: true,
+    value:
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15",
+  });
+});
+
+vi.mock("@xterm/xterm", () => ({
+  Terminal: class {
+    options: Record<string, unknown>;
+    cols = 80;
+    rows = 24;
+    buffer = { active: { type: "normal", length: 0 } };
+    pasted: string[] = [];
+    constructor(options: Record<string, unknown>) {
+      this.options = { ...options };
+    }
+    open() {}
+    loadAddon() {}
+    attachCustomKeyEventHandler() {}
+    onData() {
+      return { dispose() {} };
+    }
+    clear() {}
+    reset() {}
+    resize() {}
+    write() {}
+    focus() {}
+    refresh() {}
+    paste(text: string) {
+      this.pasted.push(text);
+    }
+    hasSelection() {
+      return false;
+    }
+  },
+}));
+vi.mock("@xterm/addon-fit", () => ({
+  FitAddon: class {
+    fit() {}
+  },
+}));
+vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
+vi.mock("@xterm/addon-serialize", () => ({ SerializeAddon: class {} }));
+vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
+vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class {} }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: async () => {} }));
+
+type DropPayload = {
+  type: "enter" | "over" | "drop" | "leave";
+  paths?: string[];
+  position?: { x: number; y: number };
+};
+
+// Tauri's drag-drop listener, across IPC: the boundary this test stands in for.
+const drag = vi.hoisted(() => ({
+  handler: null as ((e: { payload: DropPayload }) => void) | null,
+  listenError: null as unknown,
+}));
+vi.mock("@tauri-apps/api/webview", () => ({
+  getCurrentWebview: () => ({
+    onDragDropEvent(cb: (e: { payload: DropPayload }) => void) {
+      if (drag.listenError !== null) return Promise.reject(drag.listenError);
+      drag.handler = cb;
+      return Promise.resolve(() => {});
+    },
+  }),
+}));
+
+const { acquireSlot, configureRendererPool } = await import("./rendererPool");
+const { clipboardFailure, dismissClipboardFailure } = await import(
+  "./terminalClipboard"
+);
+const { useTerminalFileDrop } = await import("./useTerminalFileDrop");
+
+beforeAll(() => {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    disconnect() {}
+    unobserve() {}
+  };
+  configureRendererPool({
+    resolveLeaf: () => ({
+      writeToPty() {},
+      resizePty() {},
+      kickPty() {},
+    }),
+    evictLeaf() {},
+    isLeafFocused: () => false,
+    isLeafBlocks: () => false,
+    isLeafVisible: () => true,
+    isLeafBusy: () => false,
+    storeSnapshot() {},
+  });
+});
+
+beforeEach(() => {
+  dismissClipboardFailure();
+  drag.handler = null;
+  drag.listenError = null;
+});
+afterEach(() => {
+  cleanup();
+  document.body.innerHTML = "";
+});
+
+let nextLeaf = 100;
+function bind(leafId: number) {
+  const slot = acquireSlot({
+    leafId,
+    container: document.createElement("div"),
+    snapshot: null,
+    altScreen: false,
+    drainRing: () => {},
+    shellExited: false,
+    searchQuery: null,
+    cols: 80,
+    rows: 24,
+    ownsSize: true,
+    registerOsc: () => [],
+    onSearchReady: () => {},
+  });
+  return slot.term as unknown as { pasted: string[] };
+}
+
+/** A pane for `leafId` filling the window, so every drop point lands on it. */
+function paneOnScreen(leafId: number) {
+  document.body.innerHTML = `<div data-pane-leaf="${leafId}" id="pane"></div>`;
+  const pane = document.getElementById("pane") as HTMLElement;
+  document.elementFromPoint = () => pane;
+}
+
+async function listening() {
+  renderHook(() => useTerminalFileDrop());
+  await new Promise((r) => setTimeout(r, 0));
+}
+
+function drop(paths: string[]) {
+  drag.handler?.({
+    payload: { type: "drop", paths, position: { x: 10, y: 10 } },
+  });
+}
+
+describe("a file dropped on a terminal", () => {
+  it("types the escaped path into the terminal under it", async () => {
+    const leaf = nextLeaf++;
+    const term = bind(leaf);
+    paneOnScreen(leaf);
+    await listening();
+    drop(["/tmp/it's mine.png"]);
+    expect(term.pasted).toEqual(["/tmp/it\\'s\\ mine.png "]);
+    expect(clipboardFailure()).toBeNull();
+  });
+
+  it("shows why when the drop carried no file path", async () => {
+    const leaf = nextLeaf++;
+    const term = bind(leaf);
+    paneOnScreen(leaf);
+    await listening();
+    drop([]);
+    expect(term.pasted).toEqual([]);
+    expect(clipboardFailure()).toMatchObject({ action: "drop" });
+    expect(clipboardFailure()?.reason).toMatch(/no file path/);
+  });
+
+  it("shows why when the pane under the drop has no running terminal", async () => {
+    paneOnScreen(nextLeaf++);
+    await listening();
+    drop(["/tmp/a.png"]);
+    expect(clipboardFailure()).toMatchObject({ action: "drop" });
+    expect(clipboardFailure()?.reason).toMatch(/not open/);
+  });
+
+  it("shows why when Hylla cannot listen for drops", async () => {
+    drag.listenError = "drag-drop permission denied";
+    await listening();
+    expect(clipboardFailure()).toMatchObject({ action: "drop" });
+    expect(clipboardFailure()?.reason).toMatch(/drag-drop permission denied/);
+  });
+
+  it("leaves a drop outside every terminal to whatever is there", async () => {
+    document.elementFromPoint = () => document.body;
+    await listening();
+    drop(["/tmp/a.png"]);
+    expect(clipboardFailure()).toBeNull();
+  });
+});

@@ -326,6 +326,37 @@ body {
   -webkit-user-select: none;
   user-select: none;
 }
+/*
+ * A region marked `data-readable` holds what a person reads and may want to
+ * copy, such as a card's thread: its text selects, its controls do not, so a
+ * drag on a button still presses it. Wrapped in `:where()` so these weigh
+ * nothing: a field or `.select-text` inside still selects, and the phone's
+ * own sheet (`phoneSelect.css`) still decides everything on the phone.
+ */
+:where([data-readable]) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+:where([data-readable])
+  :where(
+    button,
+    button *,
+    label,
+    label *,
+    summary,
+    summary *,
+    select,
+    [role="button"],
+    [role="button"] *,
+    [role="separator"],
+    [role="menuitem"],
+    [draggable="true"],
+    [draggable="true"] *
+  ) {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 input,
 textarea,
 [contenteditable="true"],

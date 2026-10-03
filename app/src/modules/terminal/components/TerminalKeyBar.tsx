@@ -66,6 +66,12 @@ function sendPaste(leafId: number, text: string, enter = false): void {
   writeToSession(leafId, pasteBytes(text, bracketed) + (enter ? "\r" : ""));
 }
 
+/** A failed read is shown by the clipboard module; here it only skips the paste. */
+async function pasteClipboard(leafId: number): Promise<void> {
+  const text = await readTerminalClipboard();
+  if (text !== null) sendPaste(leafId, text);
+}
+
 function useKeyboardBox(): ViewportBox | null {
   const [box, setBox] = useState<ViewportBox | null>(null);
   useEffect(() => {
@@ -224,7 +230,7 @@ export function TerminalKeyBar({ leafId }: Props) {
     if (action.kind === "bytes") {
       writeToSession(leafId, action.data);
     } else if (action.kind === "paste") {
-      void readTerminalClipboard().then((t) => sendPaste(leafId, t));
+      void pasteClipboard(leafId);
     } else {
       const term = getSlotForLeaf(leafId)?.term;
       const text = term?.getSelection() ?? "";
@@ -339,9 +345,7 @@ export function TerminalKeyBar({ leafId }: Props) {
           if (mods.ctrl) tapModifier("ctrl");
           if (mods.alt) tapModifier("alt");
         }}
-        onPaste={() =>
-          void readTerminalClipboard().then((t) => sendPaste(leafId, t))
-        }
+        onPaste={() => void pasteClipboard(leafId)}
         onCompose={openCompose}
         onRedraw={() => writeToSession(leafId, REDRAW)}
         onHeight={setSheetHeight}

@@ -291,8 +291,10 @@ function createSlot(): Slot {
     if (isTerminalPaste(event)) {
       if (event.type === "keydown") {
         const targetLeafId = slot.currentLeafId;
+        // An empty paste is still sent: with an image on the clipboard it is
+        // what tells a program such as Claude Code to fetch the image itself.
         void readTerminalClipboard().then((text) => {
-          if (text && slot.currentLeafId === targetLeafId)
+          if (text !== null && slot.currentLeafId === targetLeafId)
             slot.term.paste(text);
         });
       }
@@ -1110,9 +1112,22 @@ function isTerminalCopy(e: KeyboardEvent): boolean {
   );
 }
 
+/**
+ * The desktop's Cmd+V reads the native clipboard here, so a paste never
+ * depends on WebKit delivering a paste event of its own. The phone keeps
+ * WebKit's paste: its shell has no native clipboard to read instead.
+ */
 function isTerminalPaste(e: KeyboardEvent): boolean {
+  if (IS_MAC) {
+    return (
+      !isPhoneBuild() &&
+      e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      (e.code === "KeyV" || e.key === "v" || e.key === "V")
+    );
+  }
   return (
-    !IS_MAC &&
     e.ctrlKey &&
     e.shiftKey &&
     !e.altKey &&

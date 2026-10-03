@@ -1,6 +1,7 @@
 import type { Tab } from "@/modules/tabs";
 import type { SearchAddon } from "@xterm/addon-search";
 import { useEffect, useMemo, useRef } from "react";
+import { ClipboardAlert } from "./components/ClipboardAlert";
 import { ActiveTerminalKeyBar } from "./components/TerminalKeyBar";
 import { selectLiveTerminals } from "./lib/liveTerminals";
 import { leafIds } from "./lib/panes";
@@ -109,6 +110,7 @@ export function TerminalStack({
             </div>
           );
         })}
+        <ClipboardAlert />
       </div>
       <ActiveTerminalKeyBar
         tabs={terminals}
