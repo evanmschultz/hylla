@@ -10,10 +10,11 @@ import { BACKEND_URL } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 
 /**
- * A long board question read and answered at once, against the LIVE devserver
- * (HYLLA.md §9): the question scrolls under an answer box pinned in view, the
- * box and the panel resize by keyboard and by drag, typing never moves what
- * the reader is looking at, and a short window still shows the question.
+ * A long board question read and answered, against the LIVE devserver
+ * (HYLLA.md §9): the answer box sits under the question in the flow and never
+ * covers it, starts at one line and stops at six, the panel resizes by
+ * keyboard, typing never moves what the reader is looking at, and a short
+ * window still shows the question.
  *
  * Runs in Chromium and in WebKit, the engine the desktop app renders with:
  * WebKit pulls a scroll position back the moment its scroller shortens, where
@@ -29,8 +30,8 @@ const KANBAN_URL = "/kanban.html";
 const HEADLINE = "Which way should long board questions be shown?";
 /** The last line of the seeded question. */
 const LAST_LINE = "B: the answer box stays in reach";
-/** The panel keeps at least this much of the question on screen above the box. */
-const QUESTION_MIN_PX = 96;
+/** The most lines the answer box grows to (`ANSWER_MAX_LINES`). */
+const MAX_LINES = 6;
 
 interface FreeCard {
   id: string;
@@ -92,18 +93,8 @@ async function seenAt(page: Page, body: Locator, fraction: number) {
   );
 }
 
-/** Px of the scroller, from its top, that the answer form does not cover. */
-async function uncoveredPx(body: Locator, form: Locator): Promise<number> {
-  const scroller = await body.boundingBox();
-  const box = await form.boundingBox();
-  if (scroller === null || box === null) throw new Error("not laid out");
-  const off =
-    box.y >= scroller.y + scroller.height || box.y + box.height <= scroller.y;
-  return off ? scroller.height : Math.max(0, box.y - scroller.y);
-}
-
 test.describe("long board question (live devserver)", () => {
-  test("the answer box stays in view while the question scrolls, and resizes", async ({
+  test("the answer box sits under the question and stops at six lines", async ({
     page,
   }, testInfo) => {
     const project = testInfo.project.name;
@@ -130,23 +121,29 @@ test.describe("long board question (live devserver)", () => {
     }));
     expect(scrollHeight).toBeGreaterThan(clientHeight * 1.5);
 
-    // Mid-question: the box is pinned to the bottom of the scroller, whole.
+    // Mid-question: nothing is pinned over the text. The form is in the flow,
+    // below the question, so the whole scroller shows question.
     await body.evaluate((el) => {
       el.scrollTop = (el.scrollHeight - el.clientHeight) / 3;
     });
-    const scroller = await body.boundingBox();
-    const pinned = await form.boundingBox();
-    if (scroller === null || pinned === null) throw new Error("not laid out");
     expect(
-      Math.abs(pinned.y + pinned.height - (scroller.y + scroller.height)),
-      "the form sits on the scroller's bottom edge",
-    ).toBeLessThanOrEqual(2);
-    await expect(box).toBeInViewport({ ratio: 1 });
-    // The question is readable above it, not covered.
-    expect(await seenAt(page, body, 1 / 3)).toEqual({
-      inForm: false,
-      inQuestion: true,
-    });
+      await form.evaluate((el) => getComputedStyle(el).position),
+      "the form is never sticky",
+    ).not.toBe("sticky");
+    for (const at of [0.1, 0.5, 0.95]) {
+      expect(await seenAt(page, body, at), `question at ${at}`).toEqual({
+        inForm: false,
+        inQuestion: true,
+      });
+    }
+    const questionBottom = await question
+      .locator("details[open] > div")
+      .first()
+      .evaluate((el) => el.getBoundingClientRect().bottom);
+    const formTop = (await form.boundingBox())?.y ?? 0;
+    expect(formTop, "the form sits under the question").toBeGreaterThanOrEqual(
+      questionBottom - 1,
+    );
 
     // Typing while reading the END of the question: the text lands and the
     // question does not move. Real key presses, so the box re-measures its
@@ -165,82 +162,33 @@ test.describe("long board question (live devserver)", () => {
       Math.abs(after - before),
       `scrollTop ${before} → ${after} after typing`,
     ).toBeLessThanOrEqual(1);
-    await shot("long-question-sticky");
+    await shot("long-question-typing");
 
     // Untouched, the box is one line and grows with its text, measured from
-    // real layout: six lines are at least 120px of text at the smallest line
-    // height here. It stops at its share of the screen and scrolls inside.
+    // real layout. It stops at six lines and scrolls inside.
     const heightOf = async () => (await box.boundingBox())?.height ?? 0;
     const oneLine = await heightOf();
     expect(oneLine, "one line of text and its padding").toBeLessThanOrEqual(52);
     expect(oneLine).toBeGreaterThanOrEqual(40);
-    for (let i = 0; i < 5; i++) await page.keyboard.type("\nAnother line.");
-    await expect.poll(heightOf).toBeGreaterThan(120);
-    const share = (page.viewportSize()?.height ?? 0) * 0.4;
+    await page.keyboard.type("\nA second line.");
+    await expect.poll(heightOf).toBeGreaterThan(oneLine + 10);
+    const lineStep = (await heightOf()) - oneLine;
     for (let i = 0; i < 20; i++) await page.keyboard.type("\nMore.");
-    await expect.poll(heightOf).toBeGreaterThan(oneLine * 3);
-    expect(await heightOf()).toBeLessThanOrEqual(share + 1);
+    const sixLines = oneLine + (MAX_LINES - 1) * lineStep;
+    await expect.poll(heightOf).toBeCloseTo(sixLines, 0);
     expect(
       await box.evaluate((el) => el.scrollHeight > el.clientHeight + 1),
-      "past its share of the screen the text scrolls inside the box",
+      "past six lines the text scrolls inside the box",
     ).toBe(true);
+    await shot("long-question-six-lines");
     // Text taken away gives the room back, down to one line.
     await page.keyboard.press("ControlOrMeta+A");
     await page.keyboard.type("Short again.");
     await expect.poll(heightOf).toBeCloseTo(oneLine, 0);
-    for (let i = 0; i < 5; i++) await page.keyboard.type("\nAnother line.");
-    await expect.poll(heightOf).toBeGreaterThan(120);
-
-    // The resize handle is reached by keyboard, and shows it has focus.
-    const handle = form.getByRole("separator", { name: "Resize answer box" });
-    await box.focus();
-    await page.keyboard.press("Shift+Tab");
-    await expect(handle).toBeFocused();
-    expect(await handle.evaluate((el) => el.matches(":focus-visible"))).toBe(
-      true,
-    );
-    const ring = await handle.evaluate((el) => getComputedStyle(el).boxShadow);
-    expect(ring, "a visible focus ring").not.toBe("none");
-    await shot("long-question-handle-focus");
-
-    const start = await heightOf();
-    await page.keyboard.press("Shift+ArrowUp");
-    await page.keyboard.press("Shift+ArrowUp");
-    await expect.poll(heightOf).toBeCloseTo(start + 128, 0);
-    await expect(handle).toHaveAttribute(
-      "aria-valuenow",
-      String(Math.round(start + 128)),
-    );
-
-    // And by pointer: dragging the top edge up makes the box taller.
-    const grip = await handle.boundingBox();
-    if (grip === null) throw new Error("handle not laid out");
-    const keyed = await heightOf();
-    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(
-      grip.x + grip.width / 2,
-      grip.y + grip.height / 2 - 40,
-      { steps: 4 },
-    );
-    await page.mouse.up();
-    await expect.poll(heightOf).toBeCloseTo(keyed + 40, -1);
-    await shot("long-question-resized-box");
-
-    // At its largest, the box still leaves the question readable above it.
-    await handle.focus();
-    await page.keyboard.press("End");
-    await body.evaluate((el) => {
-      el.scrollTop = (el.scrollHeight - el.clientHeight) / 3;
-    });
-    expect(await uncoveredPx(body, form)).toBeGreaterThanOrEqual(
-      QUESTION_MIN_PX - 1,
-    );
-    await shot("long-question-largest-box");
-    // And back down to its minimum, whatever it holds.
-    await page.keyboard.press("Home");
-    await expect(handle).toHaveAttribute("aria-valuenow", "48");
-    await expect.poll(heightOf).toBeCloseTo(48, 0);
+    // No grip: the box's size follows its text alone.
+    await expect(
+      form.getByRole("separator", { name: "Resize answer box" }),
+    ).toHaveCount(0);
 
     // The panel's width: a desktop choice, from `sm` up.
     const widthHandle = detail.getByRole("separator", { name: "Resize panel" });
@@ -286,7 +234,7 @@ test.describe("long board question (live devserver)", () => {
       const errors = collectBrowserErrors(page);
       const card = await longCard(page, testInfo);
       await page.setViewportSize({ width: 1280, height });
-      const { body, question, form, box } = await openLongQuestion(page, card);
+      const { body, question, box } = await openLongQuestion(page, card);
       await expect(box).toBeFocused();
 
       // Clickable, not under the box.
@@ -295,24 +243,16 @@ test.describe("long board question (live devserver)", () => {
         question.getByText("10. A line of context", { exact: false }),
       ).toBeAttached();
 
-      // Even with the box at its largest, mid-question the reader sees at
-      // least a few lines of question, and what they see is the question.
-      const handle = form.getByRole("separator", { name: "Resize answer box" });
-      await handle.focus();
-      await page.keyboard.press("End");
+      // Mid-question, what the reader sees is the question, top to bottom.
       await body.evaluate((el) => {
         el.scrollTop = (el.scrollHeight - el.clientHeight) / 3;
       });
-      const shown = await uncoveredPx(body, form);
-      expect(shown, "question px not under the box").toBeGreaterThanOrEqual(
-        QUESTION_MIN_PX - 1,
-      );
-      const scroller = await body.boundingBox();
-      if (scroller === null) throw new Error("scroller not laid out");
-      expect(
-        await seenAt(page, body, shown / 2 / scroller.height),
-        "what shows above the box is question text",
-      ).toEqual({ inForm: false, inQuestion: true });
+      for (const at of [0.1, 0.9]) {
+        expect(
+          await seenAt(page, body, at),
+          `question text at ${at} of the scroller`,
+        ).toEqual({ inForm: false, inQuestion: true });
+      }
       await page.screenshot({
         path: testInfo.outputPath(
           `long-question-${height}px-${testInfo.project.name}.png`,

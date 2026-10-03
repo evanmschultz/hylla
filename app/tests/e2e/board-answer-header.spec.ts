@@ -112,10 +112,16 @@ async function layout(page: Page) {
   });
 }
 
-/** The question's first line wholly on screen, above the box and the keyboard. */
+/**
+ * The question's first line wholly on screen, above the box and the keyboard.
+ * The box sits under the question in the flow, so scrolled up to the top of a
+ * long question it is out of sight below, which is where it belongs.
+ */
 function questionReadable(at: Awaited<ReturnType<typeof layout>>): string {
   const where = JSON.stringify(at);
-  if (at.formBottom > at.keyboardTop + 0.5)
+  const shownBottom = Math.min(at.bodyBottom, at.keyboardTop);
+  const formShown = at.formTop < shownBottom;
+  if (formShown && at.formBottom > at.keyboardTop + 0.5)
     return `the answer box runs under the keyboard: ${where}`;
   if (at.headlineTop < at.bodyTop - 0.5)
     return `the question is cut off above: ${where}`;
@@ -123,7 +129,7 @@ function questionReadable(at: Awaited<ReturnType<typeof layout>>): string {
     return `the question is under the answer box: ${where}`;
   if (!at.headlineOnTop) return `something covers the question: ${where}`;
   // Room to read on: about four lines between the header and the box.
-  if (at.formTop - at.bodyTop < 96)
+  if ((formShown ? at.formTop : shownBottom) - at.bodyTop < 96)
     return `under four lines of question show: ${where}`;
   return "readable";
 }
@@ -181,59 +187,54 @@ test.describe("answering a board question (live devserver)", () => {
       expect(typing.headerPx, "the header takes no room").toBeLessThanOrEqual(
         1,
       );
-      expect(typing.formPinned, "the box stays in view").toBe(true);
+      expect(typing.formPinned, "the box is in the flow").toBe(false);
       expect(typing.closeShown).toBe(false);
       // Out of sight, still read out: the title names the panel.
       await expect(title).toBeAttached();
       await expect(detail).toHaveAccessibleName(card.title);
 
-      // A long question scrolls under the box, and the header stays away.
+      // A long question is read by scrolling it; nothing is pinned over it,
+      // and the header stays away. The box sits under the question, near the
+      // card's end, so the question is read by scrolling back up from it.
       await question.getByText("Show full question").click();
       await box.focus();
       await expect
         .poll(async () => (await layout(page)).scrollable)
-        .toBeGreaterThan(100);
-      await wheel(page, 200);
+        .toBeGreaterThan(1000);
+      // WebKit brings a focused box into view a frame after the focus.
       await expect
         .poll(async () => (await layout(page)).scrollTop)
-        .toBeGreaterThan(100);
-      await shot("3-long-scrolled");
-      const scrolled = await layout(page);
-      expect(scrolled.head).toBe("hidden");
-      expect(scrolled.formPinned).toBe(true);
-      expect(scrolled.formBottom).toBeLessThanOrEqual(
-        scrolled.keyboardTop + 0.5,
-      );
-
-      // The box growing a line moves nothing above it: the line being read
-      // stays where it is, mid-question, and only the box's top edge rises.
-      const mark = detail
-        .getByTestId("kanban-card-body")
-        .locator("details[open] > div")
-        .first();
-      const markTop = () =>
-        mark.evaluate((el) => el.getBoundingClientRect().top);
-      const boxHeight = async () => (await box.boundingBox())?.height ?? 0;
+        .toBeGreaterThan(600);
+      await wheel(page, -800);
+      await expect
+        .poll(async () => {
+          const at = await layout(page);
+          return at.scrollable - at.scrollTop;
+        })
+        .toBeGreaterThan(400);
       const mid = await layout(page);
+      expect(mid.head).toBe("hidden");
+      expect(mid.formPinned).toBe(false);
       expect(
         mid.scrollable - mid.scrollTop,
         "not at the end of the card",
       ).toBeGreaterThan(100);
-      const readAt = await markTop();
+      // Last in each step: a screenshot resizes the window, which the phone
+      // handling answers as a turn by bringing the box back into view.
+      await shot("3-long-scrolled");
+
+      // Typed into, the box grows a line at a time and stays above the
+      // keyboard while it does.
+      const boxHeight = async () => (await box.boundingBox())?.height ?? 0;
       const oneLine = await boxHeight();
-      const tops: number[] = [];
       for (const line of ["\nSecond line.", "\nThird line."]) {
         await page.keyboard.type(line);
-        tops.push(await markTop());
       }
       await expect.poll(boxHeight).toBeGreaterThan(oneLine + 30);
-      tops.push(await markTop());
-      expect(
-        tops.map((top) => Math.abs(top - readAt) <= 1),
-        `the question moved as the box grew: ${readAt} → ${tops.join(", ")}`,
-      ).toEqual([true, true, true]);
+      const grownBox = await box.boundingBox();
+      const boxBottom = (grownBox?.y ?? 0) + (grownBox?.height ?? 0);
       const grown = await layout(page);
-      expect(grown.formBottom).toBeLessThanOrEqual(grown.keyboardTop + 0.5);
+      expect(boxBottom).toBeLessThanOrEqual(grown.keyboardTop + 0.5);
       await shot("3b-box-grown");
       const axeGrown = await new AxeBuilder({ page })
         .include('[data-testid="kanban-card-detail"]')
@@ -246,20 +247,23 @@ test.describe("answering a board question (live devserver)", () => {
 
       // Scrolling back up to re-read keeps the header away: the room is the
       // question's while an answer is typed above the keyboard.
+      // Typing brought the line being typed back into sight, so the reading
+      // starts from where the box is now.
+      const atBox = (await layout(page)).scrollTop;
       await wheel(page, -60);
       await expect
         .poll(async () => (await layout(page)).scrollTop)
-        .toBeLessThan(mid.scrollTop - 30);
-      await wheel(page, -400);
+        .toBeLessThan(atBox - 30);
+      await wheel(page, -(atBox + 400));
       await expect.poll(async () => (await layout(page)).scrollTop).toBe(0);
       // And a pull down at the top.
       await wheel(page, -120);
-      await shot("4-scrolled-up");
       expect((await layout(page)).head).toBe("hidden");
       expect(
         questionReadable(await layout(page)),
         "the question's first lines, not a header, fill the room",
       ).toBe("readable");
+      await shot("4-scrolled-up");
 
       // One line in its place says which card this is and brings it back.
       const bar = detail.getByTestId("kanban-card-head-bar");
@@ -328,9 +332,9 @@ test.describe("answering a board question (live devserver)", () => {
 
   /**
    * Someone else answers the question while an answer is being typed above
-   * the keyboard. The answer is put above the box, and the box loses the room
-   * that pinned it: without care the box, the lines saying what became of the
-   * text and the buttons under them all end up below the keyboard.
+   * the keyboard. The answer is put above the box and pushes it down: without
+   * care the box, the lines saying what became of the text and the buttons
+   * under them all end up below the keyboard.
    *
    * A zoomed phone: an iPhone 17 Pro at 150% lays its page out 268 px wide.
    * The card is this case's own, so the long card is never answered.
@@ -383,7 +387,12 @@ test.describe("answering a board question (live devserver)", () => {
     await showKeyboard(page, Math.round(336 / ZOOM));
     await page.keyboard.type(TYPED);
 
-    /** How far the box's top and the form's bottom lie outside what shows. */
+    /**
+     * How far the box's top and the form's last button lie outside what shows.
+     * The last button, not the form: on this desktop page a shortcut line
+     * wraps under Send, and the phone build, which has no keys to name, never
+     * renders it.
+     */
     const outside = () =>
       page.evaluate(() => {
         const panel = document.querySelector(
@@ -392,7 +401,10 @@ test.describe("answering a board question (live devserver)", () => {
         const body = panel?.querySelector('[data-testid="kanban-card-body"]');
         const form = panel?.querySelector('[data-testid="kanban-answer-form"]');
         const field = form?.querySelector("textarea");
-        if (!body || !form || !field) throw new Error("no answer form");
+        const buttons = form?.querySelectorAll("button");
+        const last = buttons?.[buttons.length - 1];
+        if (!body || !form || !field || !last)
+          throw new Error("no answer form");
         const vv = window.visualViewport;
         const keyboardTop = vv ? vv.offsetTop + vv.height : window.innerHeight;
         const shown = body.getBoundingClientRect();
@@ -400,7 +412,7 @@ test.describe("answering a board question (live devserver)", () => {
           above: Math.max(0, shown.top - field.getBoundingClientRect().top),
           below: Math.max(
             0,
-            form.getBoundingClientRect().bottom -
+            last.getBoundingClientRect().bottom -
               Math.min(shown.bottom, keyboardTop),
           ),
         };
