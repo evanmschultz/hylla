@@ -162,6 +162,15 @@ const CARGO_DENY: Tool = Tool {
            cargo install --locked cargo-deny@0.20.2",
 };
 
+/// Reports, not Runs: a different cargo-shear version can find different things, so a local run
+/// with one judges something other than CI does.
+const CARGO_SHEAR: Tool = Tool {
+    what: "cargo-shear",
+    probe: Probe::Reports("cargo", &["shear", "--version"], "Version: 1.14.0"),
+    hint: "install cargo-shear 1.14.0 (the version .github/workflows/ci.yml pins): \
+           cargo install --locked cargo-shear --version =1.14.0",
+};
+
 /// What cannot reach the Tauri suites. Each entry is prose or process state that no build
 /// compiles and no test reads — `out_of_tree_reads_are_never_on_the_unaffected_list` scans every
 /// crate those suites build for manifest-relative and `include*!` reads and fails if one lands
@@ -212,6 +221,7 @@ pub const JOBS: &[Job] = &[
             },
             CLIPPY,
             CARGO_DENY,
+            CARGO_SHEAR,
             Tool {
                 what: "python3",
                 probe: Probe::OnPath(&["python3"]),
@@ -533,15 +543,18 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                 // change, and the FE half of the rule is unguarded anywhere else.
                 task("exact-pins", exact_pins::check),
             ];
-            // Duplicate dependencies and silenced unused ones (DL-401), every graph. Independent:
-            // each reads the manifests alone, so a red one must not hide the others or the build
-            // checks after it. cargo-shear itself is absent until approved (DL-382).
+            // Unused and duplicate dependencies (DL-401), every graph. Independent: each reads
+            // manifests and source alone, so a red one must not hide the others or the build
+            // checks after it.
             out.push(independent(task("bans files", bans_files)));
             out.push(independent(task(
                 "unused-dep ignore reasons",
                 dep_hygiene::ignore_reasons_check,
             )));
-            for args in dep_hygiene::duplicate_args() {
+            for args in dep_hygiene::unused_args()
+                .into_iter()
+                .chain(dep_hygiene::duplicate_args())
+            {
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 out.push(independent(cmd(root, "cargo", &args)));
             }
@@ -1744,12 +1757,10 @@ mod tests {
         }
     }
 
-    /// DL-401: a dropped graph is a set of duplicated crates no gate sees. The checks read
-    /// manifests only, so they run before the build steps and do not stop them. cargo-shear is
-    /// a new tool awaiting approval (DL-382): until then no lint step or required tool names it,
-    /// and this test is the line to flip when it is approved.
+    /// DL-401: a dropped graph is a set of unused or duplicated crates no gate sees. The checks
+    /// read manifests and source only, so they run before the build steps and do not stop them.
     #[test]
-    fn lint_checks_duplicate_deps_and_ignore_reasons_in_every_graph() {
+    fn lint_checks_unused_and_duplicate_deps_and_ignore_reasons_in_every_graph() {
         let s = steps(job("lint").unwrap(), &root());
         let l: Vec<&str> = s.iter().map(|x| x.label.as_str()).collect();
         let fmt = l.iter().position(|x| x.starts_with("cargo fmt")).unwrap();
@@ -1758,19 +1769,47 @@ mod tests {
                 "cargo deny --manifest-path {m} --config {} check bans",
                 dep_hygiene::bans_file(m)
             );
-            let at = l.iter().position(|x| x.starts_with(&deny));
-            assert!(at.is_some_and(|i| i < fmt), "{deny}: {l:?}");
-            assert!(s[at.unwrap()].independent, "{deny}");
+            let dir = m.strip_suffix("Cargo.toml").unwrap().trim_end_matches('/');
+            let dir = if dir.is_empty() { "." } else { dir };
+            let shear = format!("cargo shear --locked --deny-warnings {dir}");
+            // The deny label goes on with its stale-skip codes; the shear label is whole.
+            for (want, exact) in [(deny, false), (shear, true)] {
+                let at = l.iter().position(|x| {
+                    if exact {
+                        *x == want
+                    } else {
+                        x.starts_with(&want)
+                    }
+                });
+                assert!(at.is_some_and(|i| i < fmt), "{want}: {l:?}");
+                assert!(s[at.unwrap()].independent, "{want}");
+            }
         }
         for label in ["bans files", "unused-dep ignore reasons"] {
             let at = l.iter().position(|x| *x == label);
             assert!(at.is_some_and(|i| i < fmt), "{label}: {l:?}");
             assert!(s[at.unwrap()].independent, "{label}");
         }
-        assert!(!l.iter().any(|x| x.contains("shear")), "{l:?}");
         let tools: Vec<&str> = job("lint").unwrap().tools.iter().map(|t| t.what).collect();
         assert!(tools.contains(&"cargo-deny"), "{tools:?}");
-        assert!(!tools.contains(&"cargo-shear"), "{tools:?}");
+        assert!(tools.contains(&"cargo-shear"), "{tools:?}");
+    }
+
+    /// The local probe and the hosted install name one version, so a local run judges what CI
+    /// judges.
+    #[test]
+    fn the_cargo_shear_pin_matches_the_hosted_install() {
+        let Probe::Reports(_, _, want) = CARGO_SHEAR.probe else {
+            panic!("cargo-shear's probe must read the version");
+        };
+        let version = want.strip_prefix("Version: ").unwrap();
+        let yaml = std::fs::read_to_string(root().join(CI_WORKFLOW)).unwrap();
+        let install = format!("cargo install --locked cargo-shear --version ={version}");
+        assert!(
+            yaml.contains(&install),
+            "{CI_WORKFLOW} does not run `{install}`"
+        );
+        assert!(CARGO_SHEAR.hint.contains(&install), "{}", CARGO_SHEAR.hint);
     }
 
     /// osv-scanner judges vulnerabilities; cargo-deny judges yanked crates, licences and sources.

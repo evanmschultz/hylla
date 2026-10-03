@@ -213,6 +213,13 @@ only), `lint`, `test`, `frontend-static` and `frontend-unit` (Linux) and `tauri-
 `coverage` nightly and on dispatch, blocking where it runs.
 **What each job runs is `steps()` in `xtask/src/ci_job.rs` — read it there, never from a list here.**
 What the code cannot say for itself:
+- `lint` runs cargo-shear and cargo-deny bans over all three Cargo graphs: an unused or a
+  duplicated dependency fails it (DL-401 item 2). `cargo xtask ci` runs the same pair as
+  `unused-deps` and `duplicate-deps`. cargo-shear is pinned `=1.14.0` (DL-418) and installed with
+  `cargo install --locked`.
+- **A recorded WHY for a cargo-shear finding is cargo-shear's own metadata, never a comment:**
+  the name in `[package.metadata.cargo-shear] ignored` (a file pattern in `ignored-paths`), and its
+  reason in the same table's `reasons`, keyed by that name. A missing reason fails the gate.
 - `tauri-suites`: a PR skips it only when EVERY changed path is on `TAURI_UNAFFECTED`; a push to
   `main` always runs it.
 - `frontend-static`: its binaries run from `app/node_modules/.bin`, **never through a `pnpm` script,

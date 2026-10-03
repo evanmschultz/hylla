@@ -239,10 +239,13 @@ pub fn checks(root: &Path) -> Vec<Check> {
             "cargo-deny (duplicate crates, advisories, licences)",
             cargo_sub(root, "deny", "cargo install --locked cargo-deny@0.20.2"),
         ),
-        // Optional: a new tool awaiting approval (DL-382), and no gate runs it yet.
-        opt(
-            "cargo-shear (`cargo xtask unused-deps`; not a gate)",
-            cargo_sub(root, "shear", "cargo install --locked cargo-shear@1.14.0"),
+        req(
+            "cargo-shear (unused dependencies)",
+            cargo_sub(
+                root,
+                "shear",
+                "cargo install --locked cargo-shear --version =1.14.0",
+            ),
         ),
         opt(
             "cargo-bloat (size report's growth by crate)",
