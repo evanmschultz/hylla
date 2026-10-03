@@ -258,6 +258,268 @@ fn one_invalid_item_refuses_the_batch_and_writes_nothing() {
     assert_eq!(cards(&env.data_dir), Vec::<Value>::new(), "zero writes");
 }
 
+/// Declares the largest file a card may attach, which an attach needs before it
+/// can size anything.
+fn declare_attachment_limit(data_dir: &Path) {
+    ok(
+        data_dir,
+        "hylla_settings_attachment_limits_set",
+        json!({"max_bytes": 1024 * 1024}),
+    );
+}
+
+/// A real file a card can attach: beside the data folder, never inside it,
+/// since Hylla refuses to attach its own data.
+fn png(data_dir: &Path, name: &str) -> String {
+    png_in(
+        data_dir
+            .parent()
+            .expect("the sandbox holds the data folder"),
+        name,
+    )
+}
+
+/// A real file written into `dir`.
+fn png_in(dir: &Path, name: &str) -> String {
+    let path = dir.join(name);
+    std::fs::write(&path, b"\x89PNG\r\n\x1a\nbody").expect("write file");
+    path.to_str().expect("utf8 path").to_owned()
+}
+
+/// One batch creates a card and then comments on it, attaches a file to it and
+/// records an outcome on it, each item under its single tool's name; a board
+/// read shows all four.
+#[test]
+fn a_batch_comments_attaches_and_records_an_outcome_on_a_card_it_creates() {
+    let env = env();
+    declare_attachment_limit(&env.data_dir);
+    let file = png(&env.data_dir, "shot.png");
+    let items = json!([
+        {"op": "create", "card_key": "fresh", "column": "backlog", "title": "Fresh",
+         "body": "made in this batch"},
+        {"op": "comment", "card_key": "fresh", "body": "gate is green"},
+        {"op": "attach", "card_key": "fresh", "paths": [file]},
+        {"op": "outcome", "card_key": "fresh", "body": "landed"},
+    ]);
+    let out = ok(
+        &env.data_dir,
+        "hylla_board_batch",
+        json!({"author": ORCH, "items": items}),
+    );
+    let outcomes = out["items"].as_array().expect("items");
+    let tools: Vec<(&str, &str)> = outcomes
+        .iter()
+        .map(|o| {
+            (
+                o["tool"].as_str().expect("tool"),
+                o["status"].as_str().expect("status"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        tools,
+        [
+            ("hylla_card_create", "landed"),
+            ("hylla_card_comment", "landed"),
+            ("hylla_card_attach", "landed"),
+            ("hylla_card_outcome", "landed"),
+        ],
+        "{out}"
+    );
+    assert_eq!(
+        outcomes[1]["result"]["kind"],
+        json!("work.comment"),
+        "{out}"
+    );
+    assert_eq!(outcomes[1]["result"]["card_id"], json!("fresh"), "{out}");
+    assert_eq!(outcomes[1]["result"]["author"], json!(ORCH), "{out}");
+    assert_eq!(
+        outcomes[2]["result"]["attachments"][0]["file_name"],
+        json!("shot.png"),
+        "{out}"
+    );
+    assert_eq!(
+        outcomes[3]["result"]["kind"],
+        json!("work.outcome"),
+        "{out}"
+    );
+
+    let board = cards(&env.data_dir);
+    assert_eq!(board.len(), 1, "{board:?}");
+    let fresh = card(&board, "fresh");
+    assert_eq!(fresh["column"], json!("backlog"), "{fresh}");
+    let comments = fresh["comments"].as_array().expect("comments");
+    assert_eq!(comments.len(), 1, "{fresh}");
+    assert_eq!(comments[0]["body"], json!("gate is green"), "{fresh}");
+    assert_eq!(comments[0]["author"], json!(ORCH), "{fresh}");
+    assert_eq!(comments[0]["node_id"], outcomes[1]["result"]["node_id"]);
+    let attachments = fresh["attachments"].as_array().expect("attachments");
+    assert_eq!(attachments.len(), 1, "{fresh}");
+    assert_eq!(attachments[0]["file_name"], json!("shot.png"), "{fresh}");
+    assert_eq!(attachments[0]["author"], json!(ORCH), "{fresh}");
+    let recorded = fresh["outcomes"].as_array().expect("outcomes");
+    assert_eq!(recorded.len(), 1, "{fresh}");
+    assert_eq!(recorded[0]["body"], json!("landed"), "{fresh}");
+    assert_eq!(recorded[0]["author"], json!(ORCH), "{fresh}");
+}
+
+/// An attach item may name a comment already on the card as its target, as the
+/// single tool may, and a target that is not on the card refuses the batch.
+#[test]
+fn a_batch_attach_targets_a_node_on_the_card_and_nothing_else() {
+    let env = env();
+    declare_attachment_limit(&env.data_dir);
+    let file = png(&env.data_dir, "log.png");
+    for key in ["home", "away"] {
+        ok(
+            &env.data_dir,
+            "hylla_card_create",
+            json!({"card_id": key, "author": ORCH, "column": "backlog", "title": key,
+                   "body": "b"}),
+        );
+    }
+    let comment = ok(
+        &env.data_dir,
+        "hylla_card_comment",
+        json!({"card_key": "home", "author": ORCH, "body": "see the log"}),
+    );
+    let target = comment["node_id"].clone();
+
+    let responses = serve(
+        &env.data_dir,
+        &[],
+        &[
+            (
+                "hylla_board_batch",
+                json!({"author": ORCH, "items": [
+                    {"op": "attach", "card_key": "away", "target_id": target, "paths": [file]},
+                ]}),
+            ),
+            (
+                "hylla_board_batch",
+                json!({"author": ORCH, "items": [
+                    {"op": "attach", "card_key": "home", "target_id": target, "paths": [file]},
+                ]}),
+            ),
+        ],
+    );
+    let error = refused(&responses[0], "attachment-target-invalid");
+    assert_eq!(error["data"]["batch_index"], json!(0), "{error}");
+    assert!(
+        responses[1].get("error").is_none(),
+        "attach to a comment on the card: {}",
+        responses[1]
+    );
+
+    let board = cards(&env.data_dir);
+    let home = card(&board, "home");
+    assert_eq!(home["attachments"], json!(null), "{home}");
+    let on_comment = home["comments"][0]["attachments"]
+        .as_array()
+        .expect("the comment carries the file");
+    assert_eq!(on_comment.len(), 1, "{home}");
+    assert_eq!(on_comment[0]["file_name"], json!("log.png"), "{home}");
+    assert_eq!(card(&board, "away")["attachments"], json!(null));
+}
+
+/// A batch whose LAST item is a bad comment, outcome or attach is refused
+/// whole, naming that item and its single tool's code, and a board read shows
+/// that nothing, the card the batch created included, was written.
+#[test]
+fn a_bad_last_note_or_attach_item_refuses_the_batch_and_writes_nothing() {
+    let env = env();
+    declare_attachment_limit(&env.data_dir);
+    let file = png(&env.data_dir, "fine.png");
+    let missing = env
+        ._dir
+        .path()
+        .join("no-such-file.png")
+        .to_str()
+        .expect("utf8")
+        .to_owned();
+    // A real, readable file the write itself would refuse: the batch must
+    // refuse it before the items ahead of it land.
+    let own_data = png_in(&env.data_dir, "inside-data.png");
+    let lead = |key: &str| {
+        json!([
+            {"op": "create", "card_key": key, "column": "backlog", "title": key, "body": "b"},
+            {"op": "comment", "card_key": key, "body": "first"},
+            {"op": "attach", "card_key": key, "paths": [file]},
+            {"op": "outcome", "card_key": key, "body": "done"},
+        ])
+    };
+    let with_last = |key: &str, last: Value| {
+        let mut items = lead(key);
+        items.as_array_mut().expect("items").push(last);
+        items
+    };
+    let cases = [
+        (
+            with_last(
+                "a",
+                json!({"op": "comment", "card_key": "nowhere", "body": "lost"}),
+            ),
+            "card-not-found",
+            "hylla_card_comment",
+        ),
+        (
+            with_last(
+                "b",
+                json!({"op": "outcome", "card_key": "nowhere", "body": "lost"}),
+            ),
+            "card-not-found",
+            "hylla_card_outcome",
+        ),
+        (
+            with_last(
+                "c",
+                json!({"op": "attach", "card_key": "nowhere", "paths": [file]}),
+            ),
+            "card-not-found",
+            "hylla_card_attach",
+        ),
+        (
+            with_last(
+                "d",
+                json!({"op": "attach", "card_key": "d", "paths": [missing]}),
+            ),
+            "attachment-invalid",
+            "hylla_card_attach",
+        ),
+        (
+            with_last(
+                "g",
+                json!({"op": "attach", "card_key": "g", "paths": [own_data]}),
+            ),
+            "attachment-invalid",
+            "hylla_card_attach",
+        ),
+        (
+            with_last("e", json!({"op": "attach", "card_key": "e", "paths": []})),
+            "body-empty",
+            "hylla_card_attach",
+        ),
+        (
+            with_last("f", json!({"op": "comment", "card_key": "f", "body": "  "})),
+            "body-empty",
+            "hylla_card_comment",
+        ),
+    ];
+    let calls: Vec<(&str, Value)> = cases
+        .iter()
+        .map(|(items, _, _)| ("hylla_board_batch", json!({"author": ORCH, "items": items})))
+        .collect();
+    let responses = serve(&env.data_dir, &[], &calls);
+    for (response, (_, code, tool)) in responses.iter().zip(&cases) {
+        let error = refused(response, code);
+        assert_eq!(error["data"]["batch_index"], json!(4), "{error}");
+        let message = error["message"].as_str().unwrap_or_default();
+        assert!(message.contains("nothing was written"), "{error}");
+        assert!(message.contains(tool), "names `{tool}`: {error}");
+    }
+    assert_eq!(cards(&env.data_dir), Vec::<Value>::new(), "zero writes");
+}
+
 /// A card-pinned serve writes onto its own card through the card batch, is
 /// refused another card or author with nothing written, and never reaches the
 /// board batch.
@@ -303,6 +565,12 @@ fn a_pinned_serve_batches_only_onto_its_own_card() {
                 "hylla_board_batch",
                 json!({"author": ORCH, "items": [{"op": "archive", "card_key": "mine"}]}),
             ),
+            (
+                "hylla_board_batch",
+                json!({"author": "builder", "items": [
+                    {"op": "comment", "card_key": "mine", "body": "own card, wrong batch"},
+                ]}),
+            ),
         ],
     );
     let landed = &responses[0]["result"]["structuredContent"]["items"];
@@ -326,6 +594,7 @@ fn a_pinned_serve_batches_only_onto_its_own_card() {
     let blank = refused(&responses[3], "body-empty");
     assert_eq!(blank["data"]["batch_index"], json!(1), "{blank}");
     refused(&responses[4], "board-write-forbidden");
+    refused(&responses[5], "board-write-forbidden");
 
     let board = cards(&env.data_dir);
     let mine = card(&board, "mine");

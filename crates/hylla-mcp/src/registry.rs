@@ -61,7 +61,9 @@ pub enum AuthorityClass {
     /// WORK-CARD write (`hylla_card_{comment,ask,outcome}`): lands in work.db,
     /// never the corpus. Pins: the card + author pair the serve carries; a call
     /// naming any other card or author is refused, so an agent writes only onto
-    /// its own card and only as itself.
+    /// its own card and only as itself. The orchestrator's serve carries no
+    /// such pair, so a comment or outcome from it names its card and writer and
+    /// is held to the cards the orchestrator reaches.
     Wc,
     /// PRIVILEGED (`hylla_ingest`): mints new snapshots — the full-tier-only
     /// ingest authority, above every scoped read/write class.
@@ -557,8 +559,9 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     // Kanban card surface over work.db. card_id and agent_id are pinned per
     // spawn and checked against the serve's own pin: the read is `O`, the three
-    // writes `Wc`. The board is `Sm`: only the orchestrator's unpinned serve
-    // reads it whole.
+    // writes `Wc`. A comment or outcome also answers the orchestrator's unpinned
+    // serve, for a card it names. The board is `Sm`: only the orchestrator's
+    // unpinned serve reads it whole.
     ToolSpec {
         wire_name: "hylla_card_get",
         summary: "Reads the pinned kanban card with its comments, questions (and answers) and outcomes.",
@@ -569,7 +572,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_comment",
-        summary: "Adds a comment to the pinned kanban card as the pinned agent.",
+        summary: "Adds a comment to a kanban card. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Wc,
@@ -585,7 +588,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_outcome",
-        summary: "Records an outcome on the pinned kanban card as the pinned agent.",
+        summary: "Records an outcome on a kanban card. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Wc,
@@ -665,7 +668,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // batch writes only onto the pinned card as the pinned agent, so it is `Wc`.
     ToolSpec {
         wire_name: "hylla_board_batch",
-        summary: "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask), each with its single tool's arguments and checks. Every item is checked before any is written, so one bad item writes nothing. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed.",
+        summary: "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask, comment, outcome, attach), each with its single tool's arguments and checks. Every item is checked before any is written, so one bad item writes nothing. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -1271,8 +1274,9 @@ mod tests {
         );
     }
 
-    /// Wc INVENTORY LOCK: every work-card write must route the card-pin check
-    /// before it creates a node; a new Wc tool fails this until it is named here.
+    /// Wc INVENTORY LOCK: every work-card write must hold a pinned serve to its
+    /// card before it creates a node; a new Wc tool fails this until it is
+    /// named here.
     #[test]
     fn wc_family_is_exactly_the_card_pinned_write_set() {
         let wc: std::collections::BTreeSet<&str> = REGISTRY

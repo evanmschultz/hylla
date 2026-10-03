@@ -2263,6 +2263,17 @@ impl WorkGraph {
             .collect()
     }
 
+    /// `policy`, also refusing this graph's own data folder, so a probe made
+    /// with it refuses before any write what [`attach`](Self::attach) would
+    /// refuse after the writes before it.
+    #[must_use]
+    pub fn attach_policy(&self, policy: AttachPolicy) -> AttachPolicy {
+        match &self.hylla_data {
+            Some(dir) => policy.refusing_hylla_data(dir),
+            None => policy,
+        }
+    }
+
     /// Records `file` as attached to `target`: a new attachment node holding
     /// the file's path, size, hash and media type, with its `attached_to` edge,
     /// in one guarded write. The file itself is never copied.
@@ -2382,10 +2393,7 @@ impl WorkGraph {
             .ok_or_else(|| WorkError::UnknownAttachment {
                 id: id.as_str().to_owned(),
             })?;
-        let policy = match &self.hylla_data {
-            Some(dir) => policy.clone().refusing_hylla_data(dir),
-            None => policy.clone(),
-        };
+        let policy = self.attach_policy(policy.clone());
         let bytes = tokio::task::spawn_blocking(move || file.read_verified(&policy))
             .await
             .map_err(|e| WorkError::AttachmentGone {
