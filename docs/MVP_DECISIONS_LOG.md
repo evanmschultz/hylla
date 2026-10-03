@@ -16375,3 +16375,18 @@ remove hover as a thing in our graph... only do it on intention!"
 Broken if: a blocked-by edge sets a level or column; a view reacts to the pointer merely passing over
 a node; a deliberate delay is coded into a graph interaction.
 
+## DL-470 · A FLOW LAYOUT RUNS ALONG THE SCREEN'S LONGER SIDE (dev-ruled 2026-10-03, chat)
+
+The developer, watching the prototype at phone width: "the 'flow' view should have flow go along the
+largest axis. desktop (landscape) so left to right, phone portrait so top to bottom."
+
+1. In Hylla's graph views and in the planning prototype, a flow layout runs along the longer side of
+   the view by default: left to right in landscape, top to bottom in portrait. It re-lays itself
+   automatically when the view changes shape (a phone turned, a window resized).
+2. The user can still pan and zoom freely; only the default direction follows the screen.
+3. "Up" keeps its DL-468 meaning in both directions: up is the start of the flow (left in landscape,
+   top in portrait), and the arrow keys follow the flow's direction.
+
+Broken if: a portrait screen shows a left-to-right flow by default; turning the device leaves the
+flow running across the short side.
+
