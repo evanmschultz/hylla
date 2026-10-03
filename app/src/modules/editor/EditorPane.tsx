@@ -1,3 +1,4 @@
+import { useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
 import { endpointIdFromCompatModel } from "@/modules/ai/config";
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import { lspFormatDocument, useLspExtension } from "@/modules/lsp";
@@ -498,6 +499,42 @@ export const EditorPane = memo(
       [path, applyPendingGoto],
     );
 
+    // The editor's own shortcuts are chords a phone's keyboard cannot press.
+    const declareKeys = useKeyboardKeys([
+      {
+        id: "undo",
+        label: "Undo",
+        run: () => {
+          const view = cmRef.current?.view;
+          if (view) undo(view);
+        },
+      },
+      {
+        id: "redo",
+        label: "Redo",
+        run: () => {
+          const view = cmRef.current?.view;
+          if (view) redo(view);
+        },
+      },
+      {
+        id: "save",
+        label: "Save",
+        title: "Save this file",
+        // A key that does nothing when pressed says so before it is pressed.
+        disabled: !dirty,
+        run: () => void performSaveRef.current(),
+      },
+    ]);
+    const autoSaveContainer = focusAutoSave.containerRef;
+    const attachContainer = useCallback(
+      (el: HTMLDivElement | null) => {
+        autoSaveContainer(el);
+        declareKeys(el);
+      },
+      [autoSaveContainer, declareKeys],
+    );
+
     if (doc.status === "loading") {
       return (
         <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
@@ -599,10 +636,7 @@ export const EditorPane = memo(
     }
 
     return (
-      <div
-        className="flex h-full min-h-0 flex-col"
-        ref={focusAutoSave.containerRef}
-      >
+      <div className="flex h-full min-h-0 flex-col" ref={attachContainer}>
         {draft.offer ? (
           <div
             role="alert"

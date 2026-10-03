@@ -53,6 +53,8 @@ type Props = {
   onActiveChange?: (active: boolean) => void;
   onRevealInTerminal?: (path: string) => void;
   onAttachToAgent?: (path: string) => void;
+  /** A finger uses it: the box, its clear control and each hit are touch size. */
+  touch?: boolean;
 };
 
 export type ExplorerSearchHandle = {
@@ -70,6 +72,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
       onActiveChange,
       onRevealInTerminal,
       onAttachToAgent,
+      touch = false,
     }: Props,
     ref,
   ) {
@@ -216,13 +219,22 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                 }
               }}
               placeholder="Search files…"
-              className="h-7 pr-7 pl-6.5 text-xs"
+              className={cn(
+                "pl-6.5 text-xs",
+                // The clear control sits inside the box's right end.
+                touch ? "h-(--touch-target) pr-(--touch-target)" : "h-7 pr-7",
+              )}
             />
             {query ? (
               <button
                 type="button"
                 onClick={() => setQuery("")}
-                className="absolute top-1/2 right-3.5 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+                className={cn(
+                  "absolute top-1/2 -translate-y-1/2 rounded text-muted-foreground hover:bg-accent hover:text-foreground",
+                  touch
+                    ? "right-2 flex size-(--touch-target) items-center justify-center"
+                    : "right-3.5 p-0.5",
+                )}
                 aria-label="Clear search"
               >
                 <HugeiconsIcon icon={Cancel01Icon} size={11} strokeWidth={2} />
@@ -232,9 +244,17 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
         ) : null}
 
         {active ? (
-          <ScrollArea className="min-h-0 flex-1">
+          // Radix wraps the hits in a `display: table` box that grows to the
+          // widest hit; a block box holds them to the panel, so a long path
+          // ends in an ellipsis instead of running off the edge.
+          <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!">
             <div className="py-1" ref={scrollRef}>
-              {searching && results.length === 0 ? (
+              {query.trim().length < MIN_QUERY_LEN ? (
+                // Too short to search; "No matches" would claim a search ran.
+                <div className="px-3 py-2 text-[0.6875rem] text-muted-foreground">
+                  Type {MIN_QUERY_LEN} or more letters to search.
+                </div>
+              ) : searching && results.length === 0 ? (
                 <div className="px-3 py-2 text-[0.6875rem] text-muted-foreground">
                   Searching…
                 </div>
@@ -260,6 +280,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                           }}
                           className={cn(
                             "flex w-full items-center gap-1.5 px-2 py-1 text-left text-xs transition-colors",
+                            touch && "min-h-(--touch-target)",
                             isSelected
                               ? "bg-accent text-foreground"
                               : "hover:bg-accent/50 text-foreground/80",
@@ -280,8 +301,12 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                               className="shrink-0 text-muted-foreground"
                             />
                           )}
-                          <span className="truncate">{hit.name}</span>
-                          <span className="ml-auto truncate text-[0.625rem] text-muted-foreground">
+                          {/* The name is what was searched for: the path
+                              gives way first. */}
+                          <span className="max-w-[75%] shrink-0 truncate">
+                            {hit.name}
+                          </span>
+                          <span className="ml-auto min-w-0 truncate text-[0.625rem] text-muted-foreground">
                             {hit.rel}
                           </span>
                         </button>

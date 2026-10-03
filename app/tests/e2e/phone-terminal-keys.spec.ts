@@ -87,9 +87,7 @@ const COMMON = [
   "Down",
   "Up",
   "Right",
-  "Enter",
-  "Backspace",
-  "Space",
+  "Forward Delete",
   "C",
 ];
 const key = (name: string) => `terminal-key-${name}`;
@@ -197,10 +195,12 @@ for (const zoom of [1, 1.5, 1.55]) {
 
       const send = sheet.getByRole("button", { name: "Send", exact: true });
       await expect(send).toBeDisabled();
-      await sheet.getByRole("button", { name: "Control" }).click();
+      await sheet.getByRole("button", { name: "Control", exact: true }).click();
       const c = sheet.getByRole("button", { name: "C", exact: true });
       await c.click();
-      await expect(sheet.getByTestId("chord-preview")).toHaveText("Ctrl + C");
+      await expect(sheet.getByTestId("chord-preview")).toHaveText(
+        "Control + C",
+      );
       // Picked, not sent: the combination is read first.
       expect(await sent(page)).toEqual([]);
 
@@ -270,8 +270,10 @@ for (const zoom of [1, 1.5, 1.55]) {
       }
       // The last key and the last of "More" are a scroll away, no further.
       const scroller = page.getByTestId("terminal-keys-scroller");
-      await page.getByTestId(key("K")).scrollIntoViewIfNeeded();
-      await expectInsideScroller(page, key("K"), "terminal-keys-scroller");
+      for (const last of ["K", "Control End", "F12"]) {
+        await page.getByTestId(key(last)).scrollIntoViewIfNeeded();
+        await expectInsideScroller(page, key(last), "terminal-keys-scroller");
+      }
       await scroller.evaluate((el) => {
         el.scrollTop = el.scrollHeight;
       });
@@ -287,6 +289,35 @@ for (const zoom of [1, 1.5, 1.55]) {
       await page.screenshot({
         path: info.outputPath(
           `terminal-keys-sideways-${zoom}-${info.project.name}.png`,
+        ),
+      });
+    });
+
+    /**
+     * Upright, the keys the phone lacks past the first rows (Home, End, the
+     * page keys, F1 to F12) are a scroll away and each sends its own bytes.
+     */
+    test("upright, the move and function keys scroll into reach and send", async ({
+      page,
+    }, info) => {
+      oneProjectPerEngine(info);
+      await mount(page, zoom);
+      await page.getByRole("button", { name: "Keys" }).click();
+      const sheet = page.getByRole("dialog", { name: "Keys" });
+      await expect(sheet).toBeVisible();
+      for (const last of ["Home", "Control End", "F12"]) {
+        await page.getByTestId(key(last)).scrollIntoViewIfNeeded();
+        await expectInsideScroller(page, key(last), "terminal-keys-scroller");
+      }
+      await page.getByTestId(key("F12")).click();
+      await page.getByTestId(key("Page Down")).click();
+      expect(await sent(page)).toEqual([
+        { kind: "bytes", data: "\x1b[24~" },
+        { kind: "bytes", data: "\x1b[6~" },
+      ]);
+      await page.screenshot({
+        path: info.outputPath(
+          `terminal-keys-scrolled-${zoom}-${info.project.name}.png`,
         ),
       });
     });
