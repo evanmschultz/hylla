@@ -68,8 +68,10 @@ read text it never sees; chasing them would deny ordinary commands.
   output would need a PostToolUse hook, which is not built.
 
 Every scan is linear in the command's length, so no command is too long to read
-and no value is too long to judge. Command lines nested deeper than the guard
-follows are denied, never skipped.
+and no value is too long to judge. One exception: a command that both assigns a
+name and expands it is read a second time through the subagent gate's binding
+resolver, whose shlex tokenizer is quadratic in a word's length. Command lines
+nested deeper than the guard follows are denied, never skipped.
 
 Every deny reason names the rule and a redacted form (prefix and length) and
 never repeats the matched value, because the reason is returned to the model.
@@ -87,6 +89,10 @@ from bisect import bisect_left
 from collections import Counter
 from dataclasses import dataclass, field
 from functools import lru_cache
+
+# The resolver every Bash hook shares, so a name bound to a program is read as
+# that program here exactly as the subagent gate reads it.
+from subagent_gate import bound_expansion
 
 # Command lines nested inside command lines: `$(...)`, `sh -c`, heredoc scripts.
 # Each level re-reads its text, so an unbounded depth would make the scan quadratic.
@@ -1475,9 +1481,18 @@ def argv_span(words: list[str]) -> tuple[int | None, int | None]:
 
 
 def printers(command: str, depth: int = 0, captured: bool = False) -> list[Finding]:
-    """`captured` is set for a command substitution's body: its stdout becomes a value."""
+    """`captured` is set for a command substitution's body: its stdout becomes a value.
+
+    At the top level the command is read twice: as written, and with every name
+    it binds to a literal substituted, because `P=pgrep; $P -fl x` runs pgrep and
+    the subagent gate allows a command word spelled that way.
+    """
     try:
-        return _printers(command, depth, captured, False, None)
+        found = _printers(command, depth, captured, False, None)
+        expanded = bound_expansion(command) if depth == 0 else None
+        if expanded:
+            found += _printers(expanded, depth, captured, False, None)
+        return found
     except TooComplex as e:
         return [Finding("command-too-complex", f"{e}, past what this guard reads", COMPLEX_FIX)]
 

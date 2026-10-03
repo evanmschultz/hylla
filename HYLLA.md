@@ -376,6 +376,10 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
 - **A fork the orchestrator can recommend on is the orchestrator's to rule**, recorded (DL-337 item
   10). **A fork touching the SCOPE of a ruled requirement is NEVER the orchestrator's to rule**
   (DL-348 item 11); silence is never consent.
+- **NO AGENT WORKS AROUND TOOLING (DL-455).** A refused action is never redone another way: no
+  script written to carry it, no other spelling, no other tool to the same effect. A refusal of
+  honest work is a defect in the tooling: report the exact command and refusal, and the tool is
+  fixed with a test. A refusal that is right changes what the agent does.
 - **A DENIED ATTEMPT OUTSIDE THE ALLOWLIST STILL FAILS THE DISPATCH; a forbidden call that SUCCEEDED
   is an immediate stop and a security finding.**
 
