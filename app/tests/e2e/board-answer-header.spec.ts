@@ -181,13 +181,14 @@ test.describe("answering a board question (live devserver)", () => {
       expect(typing.headerPx, "the header takes no room").toBeLessThanOrEqual(
         1,
       );
-      expect(typing.formPinned, "the box stays in view").toBe(true);
+      expect(typing.formPinned, "the box is in the flow").toBe(false);
       expect(typing.closeShown).toBe(false);
       // Out of sight, still read out: the title names the panel.
       await expect(title).toBeAttached();
       await expect(detail).toHaveAccessibleName(card.title);
 
-      // A long question scrolls under the box, and the header stays away.
+      // A long question is read by scrolling it; nothing is pinned over it,
+      // and the header stays away.
       await question.getByText("Show full question").click();
       await box.focus();
       await expect
@@ -198,42 +199,26 @@ test.describe("answering a board question (live devserver)", () => {
         .poll(async () => (await layout(page)).scrollTop)
         .toBeGreaterThan(100);
       await shot("3-long-scrolled");
-      const scrolled = await layout(page);
-      expect(scrolled.head).toBe("hidden");
-      expect(scrolled.formPinned).toBe(true);
-      expect(scrolled.formBottom).toBeLessThanOrEqual(
-        scrolled.keyboardTop + 0.5,
-      );
-
-      // The box growing a line moves nothing above it: the line being read
-      // stays where it is, mid-question, and only the box's top edge rises.
-      const mark = detail
-        .getByTestId("kanban-card-body")
-        .locator("details[open] > div")
-        .first();
-      const markTop = () =>
-        mark.evaluate((el) => el.getBoundingClientRect().top);
-      const boxHeight = async () => (await box.boundingBox())?.height ?? 0;
       const mid = await layout(page);
+      expect(mid.head).toBe("hidden");
+      expect(mid.formPinned).toBe(false);
       expect(
         mid.scrollable - mid.scrollTop,
         "not at the end of the card",
       ).toBeGreaterThan(100);
-      const readAt = await markTop();
+
+      // Typed into, the box grows a line at a time and stays above the
+      // keyboard while it does.
+      const boxHeight = async () => (await box.boundingBox())?.height ?? 0;
       const oneLine = await boxHeight();
-      const tops: number[] = [];
       for (const line of ["\nSecond line.", "\nThird line."]) {
         await page.keyboard.type(line);
-        tops.push(await markTop());
       }
       await expect.poll(boxHeight).toBeGreaterThan(oneLine + 30);
-      tops.push(await markTop());
-      expect(
-        tops.map((top) => Math.abs(top - readAt) <= 1),
-        `the question moved as the box grew: ${readAt} → ${tops.join(", ")}`,
-      ).toEqual([true, true, true]);
+      const grownBox = await box.boundingBox();
+      const boxBottom = (grownBox?.y ?? 0) + (grownBox?.height ?? 0);
       const grown = await layout(page);
-      expect(grown.formBottom).toBeLessThanOrEqual(grown.keyboardTop + 0.5);
+      expect(boxBottom).toBeLessThanOrEqual(grown.keyboardTop + 0.5);
       await shot("3b-box-grown");
       const axeGrown = await new AxeBuilder({ page })
         .include('[data-testid="kanban-card-detail"]')
@@ -328,9 +313,9 @@ test.describe("answering a board question (live devserver)", () => {
 
   /**
    * Someone else answers the question while an answer is being typed above
-   * the keyboard. The answer is put above the box, and the box loses the room
-   * that pinned it: without care the box, the lines saying what became of the
-   * text and the buttons under them all end up below the keyboard.
+   * the keyboard. The answer is put above the box and pushes it down: without
+   * care the box, the lines saying what became of the text and the buttons
+   * under them all end up below the keyboard.
    *
    * A zoomed phone: an iPhone 17 Pro at 150% lays its page out 268 px wide.
    * The card is this case's own, so the long card is never answered.
