@@ -438,6 +438,22 @@ describe("the phone's file list moves into a folder", () => {
     expect(classes(clear)).toContain("size-(--touch-target)");
   });
 
+  // The search matches case, and iOS capitalises the first letter of a box
+  // that does not say otherwise: "rather" typed on the phone arrived as
+  // "Rather" and found nothing.
+  it("the search box takes a file name as typed: no capital, no correction", async () => {
+    vi.stubEnv("MODE", "mobile");
+    render(<FileExplorer rootPath={ROOT} onOpenFile={() => {}} />);
+    await shows(["docs", "src", "README.md"]);
+    fireEvent.click(screen.getByRole("button", { name: "Search files" }));
+    const box = screen.getByPlaceholderText("Search files…");
+    expect([
+      box.getAttribute("autocapitalize"),
+      box.getAttribute("autocorrect"),
+      box.getAttribute("spellcheck"),
+    ]).toEqual(["off", "off", "false"]);
+  });
+
   it("the desktop's search box keeps its compact size", async () => {
     render(<FileExplorer rootPath={ROOT} onOpenFile={() => {}} />);
     await shows(["docs", "src", "README.md"]);

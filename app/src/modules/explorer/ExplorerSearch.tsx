@@ -219,6 +219,11 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                 }
               }}
               placeholder="Search files…"
+              // The search matches case; a phone keyboard would capitalise or
+              // correct a file name typed here and then find nothing.
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
               className={cn(
                 "pl-6.5 text-xs",
                 // The clear control sits inside the box's right end.
