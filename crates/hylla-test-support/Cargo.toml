@@ -20,10 +20,10 @@ sha2 = { workspace = true }
 smol_str = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true }
 
 [dev-dependencies]
 async-trait = { workspace = true }
+tokio = { workspace = true }
 # The legacy fixtures are opened and migrated by the real stores.
 camino = { workspace = true }
 hylla-audit = { path = "../hylla-audit" }
