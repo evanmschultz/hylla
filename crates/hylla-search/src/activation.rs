@@ -1,7 +1,7 @@
 //! Activation decay — the pure recency/usage curve `hylla-search` applies to
 //! the NON-VERSIONED activation side-table (INV-118's third axis).
 //!
-//! Storage (`hylla-storage-libsql`'s `activation` table) persists only the raw
+//! Storage (`hylla-storage-sqlite`'s `activation` table) persists only the raw
 //! counters (`usage_count`, `last_used_snapshot`); the SEMANTICS — how a usage
 //! signal decays with recency and how strongly repeat-use pulls a node up —
 //! are owned HERE, kept a pure function so the rerank blend (Wt4) and property

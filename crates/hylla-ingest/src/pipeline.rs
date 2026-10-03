@@ -2843,7 +2843,7 @@ mod tests {
         BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, TokenCounter,
     };
     use hylla_model::{ReleaseStamp, VersionScheme};
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
 
@@ -2867,14 +2867,14 @@ mod tests {
         }
     }
 
-    async fn store() -> LibsqlStorage {
-        let s = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn store() -> SqliteStorage {
+        let s = SqliteStorage::open_in_memory().await.expect("open");
         s.ensure_schema().await.expect("ensure_schema");
         s
     }
 
-    async fn vector_store(dimension: NonZeroU32) -> LibsqlStorage {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn vector_store(dimension: NonZeroU32) -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(dimension)
             .expect("configure embedding dimension before schema");
@@ -3009,9 +3009,9 @@ mod tests {
     }
 
     fn pipeline(
-        storage: LibsqlStorage,
+        storage: SqliteStorage,
         blobs: FsBlobStore,
-    ) -> IngestPipeline<LibsqlStorage, PdfiumDocLoader, FsBlobStore> {
+    ) -> IngestPipeline<SqliteStorage, PdfiumDocLoader, FsBlobStore> {
         IngestPipeline::new(storage, None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
     }
@@ -3019,16 +3019,16 @@ mod tests {
     /// Pipeline carrying the shared fixture embedding declaration, for the tests
     /// whose subject is downstream of the eligible-content declaration gate.
     fn embedding_pipeline(
-        storage: LibsqlStorage,
+        storage: SqliteStorage,
         blobs: FsBlobStore,
-    ) -> IngestPipeline<LibsqlStorage, PdfiumDocLoader, FsBlobStore> {
+    ) -> IngestPipeline<SqliteStorage, PdfiumDocLoader, FsBlobStore> {
         pipeline(storage, blobs)
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
     }
 
     /// Store matching the shared fixture declaration's width.
-    async fn embedding_store() -> LibsqlStorage {
+    async fn embedding_store() -> SqliteStorage {
         vector_store(crate::testing::dimension()).await
     }
 
@@ -3324,7 +3324,7 @@ mod tests {
         assert!(matches!(err, IngestError::Cancelled), "got {err:?}");
 
         // Nothing was written: the artifact was never recorded. Go through the
-        // `Storage` trait (not `LibsqlStorage`'s inherent method) so the error
+        // `Storage` trait (not `SqliteStorage`'s inherent method) so the error
         // is the port's `StorageError`.
         let read = Storage::get_artifact(p.storage.as_ref(), &artifact).await;
         assert!(
@@ -3574,7 +3574,7 @@ mod tests {
 
     /// Everything a second ingest could have touched, read back from the store.
     async fn published_state(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         artifact: &ArtifactRef,
     ) -> (
         Snapshot,
@@ -3731,7 +3731,7 @@ mod tests {
 
         // An open edit session: a real located HEAD node advanced once
         // (committed(1) -> working(1,1)) with no promote/abandon.
-        let head_nodes: Vec<Node> = LibsqlStorage::nodes(
+        let head_nodes: Vec<Node> = SqliteStorage::nodes(
             &storage,
             hylla_model::NodeQuery {
                 scope: Some(scope.clone()),
@@ -3823,7 +3823,7 @@ mod tests {
             .await
             .expect("first ingest");
 
-        let target = LibsqlStorage::nodes(
+        let target = SqliteStorage::nodes(
             &storage,
             hylla_model::NodeQuery {
                 scope: Some(scope.clone()),
@@ -4190,13 +4190,13 @@ mod tests {
     }
 
     async fn node_rows(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         scope: &Scope,
         snapshot: Option<hylla_model::SnapshotPredicate>,
     ) -> Vec<Node> {
         use futures::StreamExt;
 
-        LibsqlStorage::nodes(
+        SqliteStorage::nodes(
             storage,
             hylla_model::NodeQuery {
                 scope: Some(scope.clone()),
@@ -4213,7 +4213,7 @@ mod tests {
     /// `version_end IS NULL`, so a closed historical row escapes it entirely and
     /// a nothing-was-published assertion built on it proves only that nothing
     /// stayed open at HEAD.
-    async fn all_committed_rows(storage: &LibsqlStorage, scope: &Scope) -> Vec<Node> {
+    async fn all_committed_rows(storage: &SqliteStorage, scope: &Scope) -> Vec<Node> {
         node_rows(
             storage,
             scope,
@@ -4226,7 +4226,7 @@ mod tests {
 
     /// Rows STAMPED in the working band, not merely open at that snapshot: a
     /// committed row stays open across it and would mask the residue sweep.
-    async fn stranded_working_rows(storage: &LibsqlStorage, scope: &Scope, at: Snapshot) -> usize {
+    async fn stranded_working_rows(storage: &SqliteStorage, scope: &Scope, at: Snapshot) -> usize {
         node_rows(storage, scope, Some(hylla_model::SnapshotPredicate::at(at)))
             .await
             .iter()
@@ -4332,7 +4332,7 @@ mod tests {
 
     /// Every open node of the artifact paired with its label, so a failure
     /// names the node that lost it.
-    async fn open_labels(storage: &LibsqlStorage, artifact: &ArtifactRef) -> Vec<(String, bool)> {
+    async fn open_labels(storage: &SqliteStorage, artifact: &ArtifactRef) -> Vec<(String, bool)> {
         node_rows(storage, &Scope::Artifact(artifact.clone()), None)
             .await
             .iter()
@@ -4578,7 +4578,7 @@ mod tests {
         let committed_before = all_committed_rows(&storage, &scope).await.len();
 
         // An open edit session over the committed band.
-        let target = LibsqlStorage::nodes(
+        let target = SqliteStorage::nodes(
             &storage,
             hylla_model::NodeQuery {
                 scope: Some(scope.clone()),
@@ -5331,7 +5331,7 @@ while True:
     }
 
     /// The `calls` edges of `artifact` as (caller name, callee name).
-    async fn call_edges(storage: &LibsqlStorage, artifact: &ArtifactRef) -> Vec<(String, String)> {
+    async fn call_edges(storage: &SqliteStorage, artifact: &ArtifactRef) -> Vec<(String, String)> {
         let scope = Scope::Artifact(artifact.clone());
         let mut names = BTreeMap::new();
         let mut rows = storage.nodes(NodeQuery {
@@ -5400,7 +5400,7 @@ while True:
         bounds: crate::SessionBounds,
         artifact: &ArtifactRef,
     ) -> (
-        LibsqlStorage,
+        SqliteStorage,
         Result<IngestReport, IngestError<<PdfiumDocLoader as DocLoader>::Error>>,
     ) {
         let dir = TempDir::new().expect("tempdir");
@@ -6547,7 +6547,7 @@ while True:
 
     /// Everything a refused ingest could have written, read back: no node, no
     /// artifact row, no checkpoint.
-    async fn assert_untouched(storage: &LibsqlStorage, artifact: &ArtifactRef) {
+    async fn assert_untouched(storage: &SqliteStorage, artifact: &ArtifactRef) {
         let nodes: Vec<_> = storage
             .nodes(NodeQuery {
                 scope: Some(Scope::Artifact(artifact.clone())),
@@ -6582,7 +6582,7 @@ while True:
         dir
     }
 
-    async fn node_paths(storage: &LibsqlStorage, artifact: &ArtifactRef) -> BTreeSet<String> {
+    async fn node_paths(storage: &SqliteStorage, artifact: &ArtifactRef) -> BTreeSet<String> {
         storage
             .nodes(NodeQuery {
                 scope: Some(Scope::Artifact(artifact.clone())),
@@ -7230,7 +7230,7 @@ while True:
     }
 
     /// Every row the artifact holds after an ingest.
-    async fn artifact_nodes(storage: &LibsqlStorage, artifact: &ArtifactRef) -> Vec<Node> {
+    async fn artifact_nodes(storage: &SqliteStorage, artifact: &ArtifactRef) -> Vec<Node> {
         let mut nodes = Vec::new();
         let mut rows = storage.nodes(NodeQuery {
             scope: Some(Scope::Artifact(artifact.clone())),

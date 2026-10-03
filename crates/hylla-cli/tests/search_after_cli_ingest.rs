@@ -2,7 +2,7 @@
 //! created the way the real `hylla` binary creates one (`hylla ingest`
 //! opening storage via `cmd::common::open_storage`) must be searchable by
 //! `hylla_search` afterward — before the fix, `open_storage` called the
-//! `LibsqlStorage` inherent `ensure_schema` (core tables only, method
+//! `SqliteStorage` inherent `ensure_schema` (core tables only, method
 //! resolution prefers inherent methods over the `Storage` trait method of
 //! the same name), so `nodes_fts` was never created and every CLI-created
 //! database's first search died with `no such table: nodes_fts`.

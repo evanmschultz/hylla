@@ -24,13 +24,15 @@ uuid = { workspace = true }
 hylla-enrich = { version = "=0.0.1", path = "../hylla-enrich" }
 
 [dev-dependencies]
-hylla-storage-libsql = { path = "../hylla-storage-libsql" }
+hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 hylla-test-support = { path = "../hylla-test-support" }
 # The live-provider tier renders the body that actually SHIPS, read from the
 # seeding asset rather than restated here: a restated body round-trips a fixture
 # and reports it as evidence about the shipped one. Dev-dep only; acyclic —
 # hylla-workflow carries no hylla-concept edge.
 hylla-workflow = { path = "../hylla-workflow" }
+# WHY: each test binary that opens the adapter asks the engine linked into it which engine it is.
+rusqlite = { workspace = true }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
 

@@ -26,7 +26,7 @@ hylla-concept = { path = "../hylla-concept" }
 # Their edge labels are read by the shipped community-weight coverage test.
 hylla-checks = { path = "../hylla-checks" }
 hylla-deps = { path = "../hylla-deps" }
-hylla-storage-libsql = { path = "../hylla-storage-libsql" }
+hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 hylla-test-support = { path = "../hylla-test-support" }
 pretty_assertions = { workspace = true }
 

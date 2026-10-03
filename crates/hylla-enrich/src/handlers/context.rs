@@ -11,7 +11,7 @@
 //! surface no enrichment handler touches). Per the hexagonal "smallest
 //! concrete design" rule, a domain crate defines exactly the port it needs;
 //! a storage adapter (or a thin wrapper over `hylla_storage::Storage`)
-//! implements it. `hylla_storage_libsql::LibsqlStorage` satisfies this port's
+//! implements it. `hylla_storage_sqlite::SqliteStorage` satisfies this port's
 //! shape with its inherent `get_node`/`nodes`/`edges`/`apply` methods
 //! (matching signatures — see that crate's module doc), which is how this
 //! unit's fast integration tests exercise a REAL store.
@@ -39,7 +39,7 @@ use crate::policy::{Eligibility, EligibilityError, EligibilityPolicy, Ineligible
 /// the sole atomic write primitive.
 ///
 /// `Error` is an associated type (not a shared enum) so a concrete adapter's
-/// own typed error (e.g. `hylla_storage_libsql::LibsqlError`) flows through
+/// own typed error (e.g. `hylla_storage_sqlite::SqliteError`) flows through
 /// unwrapped rather than this crate inventing a duplicate error hierarchy the
 /// port would otherwise have to know about.
 #[async_trait]
@@ -554,41 +554,41 @@ mod tests {
     use hylla_model::{
         ArtifactRef, ConfidenceTier, Edge, NodeCore, NodeIdBuilder, Snapshot, SnapshotWindow,
     };
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use hylla_test_support::fixtures::test_artifact;
     use pretty_assertions::assert_eq;
 
     use super::*;
     use crate::policy::fixture_policy;
 
-    /// `LibsqlStorage`'s inherent `get_node`/`nodes`/`edges`/`apply` methods
+    /// `SqliteStorage`'s inherent `get_node`/`nodes`/`edges`/`apply` methods
     /// already match this port's shape byte-for-byte (see that crate's
     /// module doc); this impl is `#[cfg(test)]`-only glue exercising a REAL
-    /// libsql-backed store for this crate's fast integration tests, per the
+    /// SQLite-backed store for this crate's fast integration tests, per the
     /// house rule against behavioral mocks.
     #[async_trait]
-    impl EnrichmentStore for LibsqlStorage {
-        type Error = hylla_storage_libsql::LibsqlError;
+    impl EnrichmentStore for SqliteStorage {
+        type Error = hylla_storage_sqlite::SqliteError;
 
         async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, Self::Error> {
-            LibsqlStorage::get_node(self, scope, id).await
+            SqliteStorage::get_node(self, scope, id).await
         }
 
         fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, Self::Error>> {
-            LibsqlStorage::nodes(self, q)
+            SqliteStorage::nodes(self, q)
         }
 
         fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, Self::Error>> {
-            LibsqlStorage::edges(self, q)
+            SqliteStorage::edges(self, q)
         }
 
         async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, Self::Error> {
-            LibsqlStorage::apply(self, cs).await
+            SqliteStorage::apply(self, cs).await
         }
     }
 
-    async fn store() -> LibsqlStorage {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn store() -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
     }
@@ -598,7 +598,7 @@ mod tests {
         let id = NodeIdBuilder::new(&test_artifact())
             .segment("overflow")
             .build();
-        let error: HandlerError<hylla_storage_libsql::LibsqlError> =
+        let error: HandlerError<hylla_storage_sqlite::SqliteError> =
             HandlerError::ReviewPassOverflow { id: id.clone() };
 
         assert!(matches!(error, HandlerError::ReviewPassOverflow { id: ref got } if got == &id));
@@ -607,15 +607,15 @@ mod tests {
 
     /// A thin real-store wrapper which records only the read classes relevant
     /// to the supplied-target seam. It keeps the integration tests backed by
-    /// libsql while proving the handler does not issue a second target query.
+    /// SQLite while proving the handler does not issue a second target query.
     struct ReadRecorder {
-        inner: LibsqlStorage,
+        inner: SqliteStorage,
         node_queries: AtomicUsize,
         edge_queries: AtomicUsize,
     }
 
     impl ReadRecorder {
-        fn new(inner: LibsqlStorage) -> Self {
+        fn new(inner: SqliteStorage) -> Self {
             Self {
                 inner,
                 node_queries: AtomicUsize::new(0),
@@ -626,24 +626,24 @@ mod tests {
 
     #[async_trait]
     impl EnrichmentStore for ReadRecorder {
-        type Error = hylla_storage_libsql::LibsqlError;
+        type Error = hylla_storage_sqlite::SqliteError;
 
         async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, Self::Error> {
-            LibsqlStorage::get_node(&self.inner, scope, id).await
+            SqliteStorage::get_node(&self.inner, scope, id).await
         }
 
         fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, Self::Error>> {
             self.node_queries.fetch_add(1, Ordering::SeqCst);
-            LibsqlStorage::nodes(&self.inner, q)
+            SqliteStorage::nodes(&self.inner, q)
         }
 
         fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, Self::Error>> {
             self.edge_queries.fetch_add(1, Ordering::SeqCst);
-            LibsqlStorage::edges(&self.inner, q)
+            SqliteStorage::edges(&self.inner, q)
         }
 
         async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, Self::Error> {
-            LibsqlStorage::apply(&self.inner, cs).await
+            SqliteStorage::apply(&self.inner, cs).await
         }
     }
 

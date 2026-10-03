@@ -1,0 +1,3819 @@
+//! Cursor-drained + paged reads for the embedded SQLite adapter — the read
+//! side matching [`hylla_storage::Storage`]'s `get_node`/`nodes`/
+//! `nodes_page`/`edges`/`edges_page` shapes (see this crate's module doc for
+//! why these stay inherent methods until every trait method exists).
+//!
+//! Two rules drive every query built here:
+//!
+//! - **Cursor-drained by default, explicit-limit truncation only**
+//!   (SPEC §1.1.22 NO SILENT CAPS): [`SqliteStorage::nodes`]/[`SqliteStorage::edges`]
+//!   stream every matching row with no page-size cap of their own — a
+//!   caller draining the stream to completion sees everything. Only
+//!   `nodes_page`/`edges_page` ever return fewer than all matching rows, and
+//!   they always say so via [`hylla_model::Page::truncated`].
+//! - **Real time-travel**: `snapshot = None` reads HEAD (`version_end IS
+//!   NULL`); `Some(SnapshotPredicate::At(v))` selects whichever row's window
+//!   actually contains `v` — including a closed history row `apply()` left
+//!   behind when it closed a prior window (see `crate::apply`'s module doc) —
+//!   and the four inequality comparators select COMMITTED history by
+//!   `version_start`. Working-band GDD rows (the in-flight edit overlay) are
+//!   excluded from every COMMITTED read: the four inequalities (F2) AND an
+//!   `At(committed)` point-in-time read (DL-69 ruling 3 — the RETRO ghost).
+//!   Only HEAD and a working-pinned `At(working)` read keep the overlay; see
+//!   [`push_snapshot_predicate`].
+
+use std::num::NonZeroU32;
+
+use futures::stream::{BoxStream, try_unfold};
+use hylla_model::{
+    ArtifactRef, ConfidenceTier, ContainsSpan, Cursor, Edge, EdgeFamily, EdgeQuery, Enrichment,
+    Locator, Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery, Page, Scope, Snapshot,
+    SnapshotPredicate, SnapshotWindow, Validate,
+};
+use rusqlite::types::Value;
+use rusqlite::{Connection, Row};
+
+use hylla_storage::{GraphHead, WorkingBandState};
+
+use crate::conn::Conn;
+use crate::cursor::{ResumeKey, ResumeKind};
+use crate::page::build_page;
+use crate::{SqliteError, SqliteStorage, scope_columns};
+
+/// `kind`, `name` and `content` are cast to BLOB because each is raw text that
+/// may legally contain U+0000 — a tier-2 node's `name` is its whole source
+/// expression — and a BLOB is read by length. See
+/// [`crate::text::blob_text`], the only thing permitted to read those positions.
+const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, \
+     CAST(kind AS BLOB) AS kind, CAST(name AS BLOB) AS name, \
+     locator_json, version_start, version_end, enrichment_json, \
+     CAST(content AS BLOB) AS content, veracity, embedding_rejected, external_calls_json, \
+     split_label_json, structural_only";
+
+/// The stored form of a node's external calls: NULL for none, so a node
+/// without any reads the same as every row written before the column.
+///
+/// # Errors
+/// [`SqliteError`] when the calls cannot serialize.
+pub(crate) fn external_calls_json(
+    calls: &[hylla_model::ExternalCall],
+) -> Result<Option<String>, SqliteError> {
+    if calls.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::to_string(calls)?))
+}
+
+/// The stored form of a split label (a node's or an artifact's): NULL for
+/// none, which is what every row written before the column recorded.
+///
+/// # Errors
+/// [`SqliteError`] when the label cannot serialize.
+pub(crate) fn split_label_json(
+    label: Option<&hylla_model::SplitLabel>,
+) -> Result<Option<String>, SqliteError> {
+    label
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(Into::into)
+}
+
+/// The label a `split_label_json` column holds.
+///
+/// # Errors
+/// [`SqliteError`] when the stored JSON is not a label.
+pub(crate) fn split_label_from(
+    json: Option<String>,
+) -> Result<Option<hylla_model::SplitLabel>, SqliteError> {
+    json.map(|json| serde_json::from_str(&json))
+        .transpose()
+        .map_err(Into::into)
+}
+
+/// The flag a `structural_only` column holds. Anything but 0 or 1 is a row no
+/// writer made, so it fails loud rather than reading as either answer.
+///
+/// # Errors
+/// [`SqliteError::CorruptRow`] for any other stored value.
+pub(crate) fn structural_only_from(stored: i64) -> Result<bool, SqliteError> {
+    match stored {
+        0 => Ok(false),
+        1 => Ok(true),
+        other => Err(SqliteError::CorruptRow(format!(
+            "stored structural_only is {other}, not 0 or 1"
+        ))),
+    }
+}
+
+/// The id-only projection `node_ids` reads — named so the guard test can
+/// assert the select list rather than pattern-match a literal.
+const NODE_ID_COLUMN: &str = "node_id";
+
+const EDGE_COLUMNS: &str = "scope_kind, artifact_id, branch, from_id, to_id, edge_family, \
+     relation_kind, algo_provenance, confidence, confidence_tier, version_start, version_end, \
+     veracity, span_ordinal, span_start, span_end";
+
+impl SqliteStorage {
+    /// Reads one node by `id` within `scope`, at HEAD (the currently-open
+    /// window) — mirrors [`hylla_storage::Storage::get_node`], which takes
+    /// no snapshot predicate (time-travel reads go through `nodes`/
+    /// `nodes_page`'s `NodeQuery::snapshot` instead).
+    ///
+    /// # Errors
+    /// [`SqliteError::NodeNotFound`] if no open row matches — never a
+    /// default-constructed `Node` (identity-triple round-trip contract).
+    pub async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, SqliteError> {
+        let sql = format!(
+            "SELECT {NODE_COLUMNS} FROM nodes
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+               AND node_id = ?4 AND version_end IS NULL"
+        );
+        let (scope, id) = (scope.clone(), id.clone());
+        self.conn
+            .with_conn(move |conn| {
+                let (scope_kind, artifact_id, branch) = scope_columns(&scope);
+                let mut stmt = conn.prepare(&sql)?;
+                let mut rows = stmt.query((scope_kind, artifact_id, branch, id.as_str()))?;
+                match rows.next()? {
+                    Some(row) => row_to_node(row),
+                    None => Err(SqliteError::NodeNotFound {
+                        scope: scope.clone(),
+                        id: id.clone(),
+                    }),
+                }
+            })
+            .await
+    }
+
+    /// Backs [`hylla_storage::Storage::max_working_seq_in_band`]: the highest
+    /// WORKING sub-sequence any row of `id` (OPEN or CLOSED) occupies within
+    /// committed `band`, or `None` when no row touches it.
+    ///
+    /// Scans EVERY row of the identity (no `version_end IS NULL` filter — the
+    /// whole point is to see closed history the whole-file legs must mint
+    /// above, V2b-F1) and folds the max working seq over both endpoints. `band`
+    /// membership + the `value % SCALE` seq extraction go through the domain
+    /// [`Snapshot`] comparators rather than embedding `SCALE` in SQL, so the
+    /// scaled-encoding contract stays single-sourced in `hylla-model`. A
+    /// committed endpoint (seq `0`) contributes `0`, so an identity that exists
+    /// only committed in `band` yields `Some(0)` (recreate lands at seq `1`),
+    /// while an absent identity yields `None`.
+    ///
+    /// # Errors
+    /// [`SqliteError::Backend`] on a driver/transport failure.
+    pub async fn max_working_seq_in_band(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        band: i64,
+    ) -> Result<Option<i64>, SqliteError> {
+        let (scope, id) = (scope.clone(), id.clone());
+        self.conn
+            .with_conn(move |conn| {
+                let (scope_kind, artifact_id, branch) = scope_columns(&scope);
+                let mut stmt = conn.prepare(
+                    "SELECT version_start, version_end FROM nodes
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                   AND node_id = ?4",
+                )?;
+                let mut rows = stmt.query((scope_kind, artifact_id, branch, id.as_str()))?;
+
+                let mut max: Option<i64> = None;
+                while let Some(row) = rows.next()? {
+                    let start: i64 = row.get(0)?;
+                    let end: Option<i64> = row.get(1)?;
+                    for v in [Some(start), end].into_iter().flatten() {
+                        if Snapshot::new(v).band() == band {
+                            let seq = Snapshot::new(v).seq();
+                            max = Some(max.map_or(seq, |m| m.max(seq)));
+                        }
+                    }
+                }
+                Ok(max)
+            })
+            .await
+    }
+
+    /// Backs [`hylla_storage::Storage::working_band_state`]: the cheap aggregate
+    /// read the MCP first-write gate consults to tell a crashed session's STRANDED
+    /// working band from a fresh one (crash-recovery SESSION half). `None` when no
+    /// working row exists for `(artifact, branch)`.
+    ///
+    /// A working row is one OFF a committed `SCALE` boundary (`% SCALE != 0`) AND
+    /// at/above band 1 (`>= SCALE`) — the SAME [`is_gdd_working_band`] predicate
+    /// [`SqliteStorage::reconcile_working_band`] deletes on, so legacy raw
+    /// sub-`SCALE` committed content (`Snapshot::new(1..)`) is never mistaken for
+    /// GDD residue. `max_working` folds the MAX over BOTH endpoints of BOTH tables
+    /// (a mid-session delete CLOSES a row at a working `version_end`, consuming that
+    /// seq even though no row starts there — a resume must mint strictly above it),
+    /// and `row_count` counts every row, nodes + edges, carrying a working stamp
+    /// on EITHER endpoint (open edits, closed residue, and delete-only closes). `band`/`max_seq` derive from the packed `max_working`
+    /// through the domain [`Snapshot`] accessors, keeping the scaled-encoding
+    /// contract single-sourced in `hylla-model`.
+    ///
+    /// [`is_gdd_working_band`]: crate::apply::is_gdd_working_band
+    ///
+    /// # Errors
+    /// [`SqliteError::Validation`] (via [`ArtifactRef::validate`]) on an empty-field
+    /// `r` — the phantom-key reject the sibling band methods share — or
+    /// [`SqliteError::Backend`] on a driver/transport failure.
+    pub async fn working_band_state(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Option<WorkingBandState>, SqliteError> {
+        r.validate().map_err(|e| {
+            SqliteError::Validation(hylla_model::ChangeSetError::Node(
+                hylla_model::NodeError::InvalidScope(e),
+            ))
+        })?;
+        let r = r.clone();
+        self.conn
+            .with_conn(move |conn| Self::working_band_state_on(conn, &r))
+            .await
+    }
+
+    /// The aggregate behind [`Self::working_band_state`], taking any
+    /// connection so a write transaction (which derefs to one) runs the SAME
+    /// predicate under its own lock. One definition of "a working row" serves
+    /// the MCP first-write gate, the ingest pre-check and the candidate-apply
+    /// refusal: two copies of this SQL could drift, and ingest would then
+    /// refuse a band the gate calls fresh, or apply past one the pre-check
+    /// refused.
+    ///
+    /// The caller has validated `r`.
+    pub(crate) fn working_band_state_on(
+        conn: &Connection,
+        r: &ArtifactRef,
+    ) -> Result<Option<WorkingBandState>, SqliteError> {
+        let scale = Snapshot::SCALE;
+        let scope = Scope::Artifact(r.clone());
+        let (scope_kind, artifact_id, branch) = scope_columns(&scope);
+
+        // ONE aggregate: `row_count` = stranded working rows (nodes + edges), and
+        // `max_working` = greatest working packed value across BOTH endpoints of
+        // BOTH tables. A NULL `max_working` (empty band) pairs with a `0` count →
+        // `None`. `?1` (SCALE) is reused across every arm (SQLite numbered params).
+        //
+        // `row_count` counts a row that carries a working stamp on EITHER endpoint:
+        // a working `version_start` (an open working edit) OR a working
+        // `version_end` (a mid-session delete/edge-remove CLOSE, whose
+        // `version_start` stays COMMITTED — `% SCALE = 0` — and has NO successor
+        // row). Counting only working starts would classify a delete-only /
+        // edge-remove-only crashed session as FRESH (`row_count = 0` while
+        // `max_working` is populated), silently continuing a dead session's band.
+        // The `OR` dedupes per row (a row opened AND closed in-session counts once).
+        let mut stmt = conn.prepare(
+            "SELECT
+                     (SELECT COUNT(*) FROM nodes
+                       WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                         AND ((version_start >= ?1 AND version_start % ?1 != 0)
+                              OR (version_end IS NOT NULL
+                                   AND version_end >= ?1 AND version_end % ?1 != 0)))
+                   + (SELECT COUNT(*) FROM edges
+                       WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                         AND ((version_start >= ?1 AND version_start % ?1 != 0)
+                              OR (version_end IS NOT NULL
+                                   AND version_end >= ?1 AND version_end % ?1 != 0))) AS row_count,
+                     (SELECT MAX(v) FROM (
+                          SELECT version_start AS v FROM nodes
+                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                             AND version_start >= ?1 AND version_start % ?1 != 0
+                          UNION ALL
+                          SELECT version_end AS v FROM nodes
+                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                             AND version_end IS NOT NULL
+                             AND version_end >= ?1 AND version_end % ?1 != 0
+                          UNION ALL
+                          SELECT version_start AS v FROM edges
+                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                             AND version_start >= ?1 AND version_start % ?1 != 0
+                          UNION ALL
+                          SELECT version_end AS v FROM edges
+                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                             AND version_end IS NOT NULL
+                             AND version_end >= ?1 AND version_end % ?1 != 0
+                     )) AS max_working",
+        )?;
+        let mut rows = stmt.query((scale, scope_kind, artifact_id, branch))?;
+
+        // The aggregate always yields exactly one row; a missing row is a
+        // driver-level failure, surfaced loud rather than defaulted to `None`.
+        let row = rows.next()?.ok_or_else(|| {
+            SqliteError::CorruptRow("working_band_state aggregate returned no row".into())
+        })?;
+        let row_count: i64 = row.get(0)?;
+        let max_working: Option<i64> = row.get(1)?;
+        match (row_count, max_working) {
+            // Empty band: no stranded working rows → a genuinely fresh band.
+            (0, _) => Ok(None),
+            // `row_count` counts rows carrying a working stamp on either endpoint,
+            // and `max_working` unions those SAME stamps — so `n > 0` with a NULL
+            // `max_working` is impossible under a coherent band. Fail LOUD rather
+            // than coerce a stranded band to fresh.
+            (_, None) => Err(SqliteError::CorruptRow(
+                "working_band_state: stranded row_count > 0 but no working stamp".into(),
+            )),
+            (n, Some(v)) => {
+                let s = Snapshot::new(v);
+                // COUNT(*) is always >= 0; cast to the u64 the report field carries.
+                #[allow(clippy::cast_sign_loss)]
+                let row_count = n as u64;
+                Ok(Some(WorkingBandState {
+                    band: s.band(),
+                    max_seq: s.seq(),
+                    row_count,
+                }))
+            }
+        }
+    }
+
+    /// Backs [`hylla_storage::Storage::graph_head`]: the cheap O(1) live-head
+    /// marker for `scope` — open (HEAD) node/edge counts + the greatest open
+    /// `version_start`, via ONE `COUNT`/`MAX` aggregate per table, never a row
+    /// drain (that would defeat a poll marker's whole point).
+    ///
+    /// `version_end IS NULL` restricts to the currently-open window — the SAME
+    /// HEAD predicate `get_node`/`nodes(snapshot=None)` use — so a closed
+    /// history row never inflates a count, and a re-ingest that closes then
+    /// reopens windows advances `max_snapshot`. `max_snapshot` folds the max
+    /// over BOTH tables so an edges-only write (a new relationship between
+    /// existing nodes) still moves the marker. Empty scope → all-zero
+    /// (`COALESCE(MAX, 0)`), never a `NULL`/error.
+    ///
+    /// # Errors
+    /// [`SqliteError::Backend`] on a driver/transport failure.
+    pub async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, SqliteError> {
+        // One operation over both aggregates: a write committing between them
+        // would pair one table's pre-write count with the other's post-write
+        // count.
+        self.conn
+            .with_conn(move |conn| {
+                let (node_count, node_max) = head_count_max(conn, "nodes", scope.as_ref())?;
+                let (edge_count, edge_max) = head_count_max(conn, "edges", scope.as_ref())?;
+                Ok(GraphHead {
+                    node_count,
+                    edge_count,
+                    max_snapshot: node_max.max(edge_max),
+                })
+            })
+            .await
+    }
+
+    /// Backs [`hylla_storage::Storage::high_water`]: one aggregate per table
+    /// over every row in `scope`, closed ones included, since a close with no
+    /// successor is exactly the snapshot an open-window marker cannot see.
+    ///
+    /// # Errors
+    /// [`SqliteError::Backend`] on a driver/transport failure.
+    pub async fn high_water(&self, scope: &Scope) -> Result<Snapshot, SqliteError> {
+        let scope = scope.clone();
+        self.conn
+            .with_conn(move |conn| {
+                let (scope_kind, artifact_id, branch) = scope_columns(&scope);
+                scope_high_water(conn, scope_kind, artifact_id, branch)
+            })
+            .await
+    }
+}
+
+/// Runs the `SELECT COUNT(*), COALESCE(MAX(version_start), 0)` open-window
+/// aggregate for one `table`, optionally scope-filtered. `table` is one of
+/// two hardcoded call-site literals (`"nodes"`/`"edges"`) — never caller
+/// input — so interpolating it is injection-safe; every VALUE is a bound
+/// param, matching this module's zero-string-interpolation posture.
+fn head_count_max(
+    conn: &Connection,
+    table: &str,
+    scope: Option<&Scope>,
+) -> Result<(u64, i64), SqliteError> {
+    let mut clauses = vec!["version_end IS NULL".to_string()];
+    let mut params: Vec<Value> = Vec::new();
+    if let Some(scope) = scope {
+        let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        clauses.push("scope_kind = ?".to_string());
+        params.push(Value::Text(scope_kind.to_string()));
+        clauses.push("artifact_id = ?".to_string());
+        params.push(Value::Text(artifact_id.to_string()));
+        clauses.push("branch = ?".to_string());
+        params.push(Value::Text(branch.to_string()));
+    }
+    let sql = format!(
+        "SELECT COUNT(*), COALESCE(MAX(version_start), 0) FROM {table} WHERE {}",
+        clauses.join(" AND ")
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+    // A `COUNT`/`MAX` aggregate over any (even empty) table always yields
+    // exactly one row — a missing row means a driver-level failure, surfaced
+    // loud rather than defaulted to zero.
+    let row = rows.next()?.ok_or_else(|| {
+        SqliteError::CorruptRow(format!("aggregate over {table} returned no row"))
+    })?;
+    let count: i64 = row.get(0)?;
+    // COUNT(*) is always >= 0; cast to the u64 the count field carries.
+    #[allow(clippy::cast_sign_loss)]
+    let count = count as u64;
+    let max: i64 = row.get(1)?;
+    Ok((count, max))
+}
+
+impl SqliteStorage {
+    /// Streams every node matching `q`, cursor-drained internally — the
+    /// DEFAULT read shape. A caller draining this to completion sees every
+    /// matching row; there is no implicit page-size cap.
+    pub fn nodes(&self, q: NodeQuery) -> BoxStream<'static, Result<Node, SqliteError>> {
+        self.nodes_chunked(q, STREAM_CHUNK_ROWS)
+    }
+
+    /// [`SqliteStorage::nodes`] fetching `chunk_rows` rows per statement.
+    pub(crate) fn nodes_chunked(
+        &self,
+        q: NodeQuery,
+        chunk_rows: NonZeroU32,
+    ) -> BoxStream<'static, Result<Node, SqliteError>> {
+        let read = node_keyset_read(&q, NODE_COLUMNS);
+        Box::pin(row_stream(self.conn.clone(), read, row_to_node, chunk_rows))
+    }
+
+    /// Streams the ID ONLY of every node matching `q` — the same rows and the
+    /// same drain contract as [`SqliteStorage::nodes`], with the payload left
+    /// in the database.
+    ///
+    /// A membership read (present at the pin?) discards `content` and
+    /// `enrichment_json` the moment they arrive, so projecting the id column
+    /// alone keeps a whole-scope drain proportional to the id set. The
+    /// predicates come from the same [`node_predicates`] the row read uses, so
+    /// the two answers cannot drift.
+    pub fn node_ids(&self, q: NodeQuery) -> BoxStream<'static, Result<NodeId, SqliteError>> {
+        let read = node_keyset_read(&q, NODE_ID_COLUMN);
+        Box::pin(row_stream(
+            self.conn.clone(),
+            read,
+            row_to_node_id,
+            STREAM_CHUNK_ROWS,
+        ))
+    }
+
+    /// Reads one bounded page of nodes matching `q`. `limit` is the ONLY
+    /// way fewer-than-all rows come back, and [`Page::truncated`] reports it
+    /// explicitly.
+    ///
+    /// # Errors
+    /// [`SqliteError::CorruptRow`] if `after` was not a cursor this adapter
+    /// produced.
+    pub async fn nodes_page(
+        &self,
+        q: NodeQuery,
+        limit: NonZeroU32,
+        after: Option<Cursor>,
+    ) -> Result<Page<Node>, SqliteError> {
+        let read = node_keyset_read(&q, NODE_COLUMNS);
+        self.keyset_page(read, ResumeKind::Node, row_to_node, limit, after)
+            .await
+    }
+
+    /// One page of `read`: the stream's own statement and keys, so a page walk
+    /// and a stream select the same rows in the same order, and a page resumes
+    /// on every key the stream resumes on. A cursor carrying fewer keys than
+    /// the read would skip the rest of a run of rows sharing them — every
+    /// window of one identity after the first, in a history read.
+    async fn keyset_page<T: Send + 'static>(
+        &self,
+        read: KeysetRead,
+        kind: ResumeKind,
+        decode: fn(&Row<'_>) -> Result<T, SqliteError>,
+        limit: NonZeroU32,
+        after: Option<Cursor>,
+    ) -> Result<Page<T>, SqliteError> {
+        let after = after
+            .as_ref()
+            .map(|cursor| ResumeKey::decode(cursor, kind, &read.keys))
+            .transpose()?;
+        let fetch_limit = i64::from(limit.get()) + 1;
+        let (sql, params) = read.chunk_sql(after.as_ref().map(ResumeKey::values), fetch_limit);
+
+        let items = self
+            .conn
+            .with_conn(move |conn| {
+                let mut stmt = conn.prepare(&sql)?;
+                let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+                let mut items = Vec::new();
+                while let Some(row) = rows.next()? {
+                    let key = chunk_row_key(row, &read.keys, read.keys.len())?;
+                    items.push((decode(row)?, ResumeKey::new(kind, key)?));
+                }
+                Ok(items)
+            })
+            .await?;
+
+        let page = build_page(items, limit, |(_, key)| key.clone());
+        let items = page.items.into_iter().map(|(item, _)| item).collect();
+        Ok(match page.next_cursor {
+            Some(cursor) => Page::truncated(items, cursor),
+            None => Page::complete(items),
+        })
+    }
+
+    /// Streams every edge matching `q` — see [`SqliteStorage::nodes`] for the
+    /// cursor-drained-by-default contract this mirrors.
+    pub fn edges(&self, q: EdgeQuery) -> BoxStream<'static, Result<Edge, SqliteError>> {
+        self.edges_chunked(q, STREAM_CHUNK_ROWS)
+    }
+
+    /// [`SqliteStorage::edges`] fetching `chunk_rows` rows per statement.
+    pub(crate) fn edges_chunked(
+        &self,
+        q: EdgeQuery,
+        chunk_rows: NonZeroU32,
+    ) -> BoxStream<'static, Result<Edge, SqliteError>> {
+        let read = edge_keyset_read(&q);
+        Box::pin(row_stream(self.conn.clone(), read, row_to_edge, chunk_rows))
+    }
+
+    /// Reads one bounded page of edges matching `q` — see
+    /// [`SqliteStorage::nodes_page`] for the explicit-limit/`truncated`
+    /// contract this mirrors.
+    ///
+    /// # Errors
+    /// [`SqliteError::CorruptRow`] if `after` was not a cursor this adapter
+    /// produced.
+    pub async fn edges_page(
+        &self,
+        q: EdgeQuery,
+        limit: NonZeroU32,
+        after: Option<Cursor>,
+    ) -> Result<Page<Edge>, SqliteError> {
+        let read = edge_keyset_read(&q);
+        self.keyset_page(read, ResumeKind::Edge, row_to_edge, limit, after)
+            .await
+    }
+}
+
+/// The greatest snapshot any node or edge row of one scope opened or closed
+/// at, closed history included. Takes a connection so a write transaction
+/// reads it under its own lock, where no other writer can move it.
+///
+/// # Errors
+/// [`SqliteError::Backend`] on a driver/transport failure.
+pub(crate) fn scope_high_water(
+    conn: &Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+) -> Result<Snapshot, SqliteError> {
+    let mut high = 0_i64;
+    for sql in [
+        "SELECT COALESCE(MAX(COALESCE(version_end, version_start)), 0) FROM nodes
+         WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3",
+        "SELECT COALESCE(MAX(COALESCE(version_end, version_start)), 0) FROM edges
+         WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3",
+    ] {
+        let mut stmt = conn.prepare(sql)?;
+        let mut rows = stmt.query((scope_kind, artifact_id, branch))?;
+        let row = rows.next()?.ok_or_else(|| {
+            SqliteError::CorruptRow("high-water aggregate returned no row".to_string())
+        })?;
+        high = high.max(row.get::<_, i64>(0)?);
+    }
+    Ok(Snapshot::new(high))
+}
+
+/// Rows one statement of a stream read fetches.
+///
+/// Bounds the memory one chunk holds while decoded rows wait to be yielded;
+/// it never bounds how many rows the stream yields. A chunk small enough to
+/// keep a statement short and large enough that a whole-scope drain issues
+/// few statements.
+const STREAM_CHUNK_ROWS: NonZeroU32 = NonZeroU32::new(256).expect("nonzero");
+
+/// A stream read, restated once per chunk: the projection, table and filters
+/// never change, and each chunk resumes strictly after the previous chunk's
+/// last `keys`.
+///
+/// `keys` must be unique among the rows the filters select, or a chunk
+/// boundary falling inside a run of equal keys would drop the rest of the
+/// run. They are NOT NULL columns, because a row-value comparison against
+/// NULL is never true and would drop the row just as silently.
+struct KeysetRead {
+    projection: &'static str,
+    table: &'static str,
+    clauses: Vec<String>,
+    params: Vec<Value>,
+    keys: Vec<&'static str>,
+}
+
+impl KeysetRead {
+    /// One chunk's statement. The key columns follow the projection, so a
+    /// decoder reading the projection by position never sees them.
+    fn chunk_sql(&self, after: Option<&[Value]>, limit: i64) -> (String, Vec<Value>) {
+        let mut clauses = self.clauses.clone();
+        let mut params = self.params.clone();
+        let keys = self.keys.join(", ");
+        if let Some(after) = after {
+            let marks = vec!["?"; after.len()].join(", ");
+            clauses.push(format!("({keys}) > ({marks})"));
+            params.extend(after.iter().cloned());
+        }
+        let order = self
+            .keys
+            .iter()
+            .map(|key| format!("{key} ASC"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        params.push(Value::Integer(limit));
+        (
+            format!(
+                "SELECT {}, {keys} FROM {} {} ORDER BY {order} LIMIT ?",
+                self.projection,
+                self.table,
+                where_clause(&clauses)
+            ),
+            params,
+        )
+    }
+}
+
+/// Drains a read as a `Stream` of chunked keyset statements, issuing the
+/// first lazily on first poll (a `fn nodes(&self, ...) -> BoxStream<'_, ...>`
+/// is not `async`, so nothing can be issued before the stream exists).
+///
+/// Chunked rather than one cursor held across the drain, because a cursor is
+/// borrowed from its statement: a stream that must be `'static` and yield
+/// between steps cannot hold one on a driver whose rows borrow the statement.
+/// Each chunk runs to completion and is decoded before the connection is
+/// handed on.
+///
+/// The stream owns its handle rather than borrowing `&self`, which is what
+/// lets it be `'static`.
+///
+/// The connection is taken per CHUNK, never across the drain: a caller that
+/// writes through the same store while holding an undrained stream would
+/// otherwise wait on its own stream forever. A chunk therefore never runs
+/// inside an open transaction, while a write may commit between two chunks —
+/// the same committed-state guarantee a paged read gives between pages.
+fn row_stream<T: Send + 'static>(
+    handle: Conn,
+    read: KeysetRead,
+    decode: fn(&Row<'_>) -> Result<T, SqliteError>,
+    chunk_rows: NonZeroU32,
+) -> impl futures::Stream<Item = Result<T, SqliteError>> {
+    let state = ChunkedStream {
+        handle,
+        read,
+        decode,
+        chunk_rows: i64::from(chunk_rows.get()),
+        after: None,
+        buffered: std::collections::VecDeque::new(),
+        exhausted: false,
+    };
+    try_unfold(state, |mut state| async move {
+        loop {
+            if let Some(item) = state.buffered.pop_front() {
+                return Ok(Some((item, state)));
+            }
+            if state.exhausted {
+                return Ok(None);
+            }
+            state.fetch_chunk().await?;
+        }
+    })
+}
+
+/// [`row_stream`]'s state between polls: the rows decoded but not yet
+/// yielded, and where the next chunk resumes.
+struct ChunkedStream<T> {
+    handle: Conn,
+    read: KeysetRead,
+    decode: fn(&Row<'_>) -> Result<T, SqliteError>,
+    chunk_rows: i64,
+    after: Option<Vec<Value>>,
+    buffered: std::collections::VecDeque<T>,
+    exhausted: bool,
+}
+
+impl<T: Send + 'static> ChunkedStream<T> {
+    async fn fetch_chunk(&mut self) -> Result<(), SqliteError> {
+        let (sql, params) = self.read.chunk_sql(self.after.as_deref(), self.chunk_rows);
+        #[cfg(test)]
+        record_issued_statement(&sql);
+        let decode = self.decode;
+        let keys = self.read.keys.clone();
+        let (chunk, last_key) = self
+            .handle
+            .with_conn(move |conn| {
+                let mut stmt = conn.prepare(&sql)?;
+                let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+                let mut chunk = Vec::new();
+                let mut last_key = None;
+                while let Some(row) = rows.next()? {
+                    chunk.push(decode(row)?);
+                    last_key = Some(chunk_row_key(row, &keys, keys.len())?);
+                }
+                Ok((chunk, last_key))
+            })
+            .await?;
+        // A short chunk is the last one; a full chunk may have been the last
+        // too, and the next, empty, chunk says so.
+        self.exhausted = i64::try_from(chunk.len()).is_ok_and(|fetched| fetched < self.chunk_rows);
+        self.buffered.extend(chunk);
+        if last_key.is_some() {
+            self.after = last_key;
+        }
+        Ok(())
+    }
+}
+
+/// The trailing key columns [`KeysetRead::chunk_sql`] appended to `row`.
+///
+/// # Errors
+/// [`SqliteError::CorruptRow`] for a NULL key: the next chunk's row-value
+/// comparison against it would silently select nothing.
+fn chunk_row_key(
+    row: &Row<'_>,
+    keys: &[&'static str],
+    key_count: usize,
+) -> Result<Vec<Value>, SqliteError> {
+    let columns = row.as_ref().column_count();
+    let first = columns.checked_sub(key_count).ok_or_else(|| {
+        SqliteError::CorruptRow(format!(
+            "a stream chunk row carries {columns} columns, fewer than its {key_count} keys"
+        ))
+    })?;
+    (first..columns)
+        .zip(keys)
+        .map(|(index, key)| match row.get::<_, Value>(index)? {
+            Value::Null => Err(SqliteError::CorruptRow(format!(
+                "stream key column {key} is NULL"
+            ))),
+            value => Ok(value),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Statements [`row_stream`] issued on this thread, oldest first.
+    ///
+    /// Thread-local, not a process global: a `#[tokio::test]` runs a
+    /// `current_thread` runtime, so the stream is polled on the thread that
+    /// armed the slot and a concurrently-running sibling test cannot land a
+    /// statement in it.
+    static ISSUED_STATEMENTS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn record_issued_statement(sql: &str) {
+    ISSUED_STATEMENTS.with(|s| s.borrow_mut().push(sql.to_string()));
+}
+
+/// Drains the recorder, so a caller observes only the statements its own
+/// read issued.
+#[cfg(test)]
+fn take_issued_statements() -> Vec<String> {
+    ISSUED_STATEMENTS.with(|s| std::mem::take(&mut *s.borrow_mut()))
+}
+
+/// Builds the `WHERE` predicate clauses + bound params shared by every
+/// `nodes`/`nodes_page` query, from `q`'s filters.
+fn node_predicates(q: &NodeQuery) -> (Vec<String>, Vec<Value>) {
+    let mut clauses = Vec::new();
+    let mut params = Vec::new();
+
+    if let Some(scope) = &q.scope {
+        let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        clauses.push("scope_kind = ?".to_string());
+        params.push(Value::Text(scope_kind.to_string()));
+        clauses.push("artifact_id = ?".to_string());
+        params.push(Value::Text(artifact_id.to_string()));
+        clauses.push("branch = ?".to_string());
+        params.push(Value::Text(branch.to_string()));
+    }
+
+    if !q.kinds.is_empty() {
+        let placeholders = vec!["?"; q.kinds.len()].join(", ");
+        clauses.push(format!("kind IN ({placeholders})"));
+        for kind in &q.kinds {
+            params.push(Value::Text(kind.to_string()));
+        }
+    }
+
+    // Denormalized `file_path` equality (SPEC §6.7.5:1589) — with `scope`
+    // present this rides `idx_nodes_open_by_file` (scope triple + file_path,
+    // partial on `version_end IS NULL`), the index backing the GDD
+    // intersection re-ingest's "every open node in this file" read.
+    if let Some(file_path) = &q.file_path {
+        clauses.push("file_path = ?".to_string());
+        params.push(Value::Text(file_path.as_str().to_string()));
+    }
+
+    push_snapshot_predicate(&mut clauses, &mut params, q.snapshot, NODE_IDENTITY);
+
+    (clauses, params)
+}
+
+/// Builds the `WHERE` predicate clauses + bound params shared by every
+/// `edges`/`edges_page` query, from `q`'s filters.
+fn edge_predicates(q: &EdgeQuery) -> (Vec<String>, Vec<Value>) {
+    let mut clauses = Vec::new();
+    let mut params = Vec::new();
+
+    if let Some(scope) = &q.scope {
+        let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        clauses.push("scope_kind = ?".to_string());
+        params.push(Value::Text(scope_kind.to_string()));
+        clauses.push("artifact_id = ?".to_string());
+        params.push(Value::Text(artifact_id.to_string()));
+        clauses.push("branch = ?".to_string());
+        params.push(Value::Text(branch.to_string()));
+    }
+
+    // `EdgeQuery.kinds` filters by the edge's semantic LABEL — the
+    // `relation_kind` verb when present, else the `edge_family` token
+    // (mirrors `Edge::label`). The split into two physical columns is
+    // transparent to callers, who still pass `imports`/`contains`/etc.
+    if !q.kinds.is_empty() {
+        let placeholders = vec!["?"; q.kinds.len()].join(", ");
+        clauses.push(format!(
+            "COALESCE(NULLIF(relation_kind, ''), edge_family) IN ({placeholders})"
+        ));
+        for kind in &q.kinds {
+            params.push(Value::Text(kind.to_string()));
+        }
+    }
+
+    if let Some(from) = &q.from {
+        clauses.push("from_id = ?".to_string());
+        params.push(Value::Text(from.as_str().to_string()));
+    }
+    if let Some(to) = &q.to {
+        clauses.push("to_id = ?".to_string());
+        params.push(Value::Text(to.as_str().to_string()));
+    }
+
+    push_snapshot_predicate(&mut clauses, &mut params, q.snapshot, EDGE_IDENTITY);
+
+    (clauses, params)
+}
+
+/// Outer table + temporal-identity columns a D6 committed-successor subquery
+/// correlates on. `table` = the UNALIASED outer table these predicates filter
+/// (`node_predicates`/`edge_predicates` always emit `FROM nodes`/`FROM edges`
+/// with no alias), so a correlated `succ.<col> = <table>.<col>` reference
+/// resolves to the outer row. `identity_cols` = the columns forming a row's
+/// temporal identity — the SAME set as `idx_{nodes,edges}_identity` (which the
+/// planner rides to locate the outer row). The correlated `succ` successor probe
+/// is index-covered by the PK autoindex over identity + `version_start`
+/// (`EXPLAIN QUERY PLAN`: `SEARCH succ USING COVERING INDEX
+/// sqlite_autoindex_{table}_1` on `node_id=? AND version_start` range) — no
+/// full-scope scan either way.
+#[derive(Clone, Copy)]
+struct SnapshotIdentity {
+    table: &'static str,
+    identity_cols: &'static [&'static str],
+}
+
+/// Node temporal identity (scope triple + `node_id`) = `idx_nodes_identity`.
+const NODE_IDENTITY: SnapshotIdentity = SnapshotIdentity {
+    table: "nodes",
+    identity_cols: &["scope_kind", "artifact_id", "branch", "node_id"],
+};
+
+/// Edge temporal identity (scope triple + edge quad) = `idx_edges_identity`.
+const EDGE_IDENTITY: SnapshotIdentity = SnapshotIdentity {
+    table: "edges",
+    identity_cols: &[
+        "scope_kind",
+        "artifact_id",
+        "branch",
+        "from_id",
+        "to_id",
+        "edge_family",
+        "relation_kind",
+    ],
+};
+
+/// D6 committed-successor `EXISTS` probe for the working-end-stamp honor
+/// disjunct of a COMMITTED `At(v)` read. A committed original closed at a
+/// not-yet-promoted WORKING end-stamp is honored ONLY while NO COMMITTED
+/// successor of the SAME identity has already superseded it at-or-before `v`:
+///
+/// - P1 (open working successor, `version_start % SCALE != 0`) is NOT committed
+///   → probe is empty → guard passes → the committed original stays resolvable
+///   mid-session (the locked P1-no-vanish contract).
+/// - P8 (stranded band-(N-k) first-edit-close residue sitting below a LATER
+///   committed truth: a committed row with `version_start % SCALE = 0` AND
+///   `> this.version_start` AND `<= v`) → probe non-empty → guard fails → the
+///   stale residue stops double-resolving, leaving EXACTLY the later truth.
+///
+/// The discriminator compares `succ.version_start > this.version_START` (NOT
+/// `> this.version_end`): the residue's `version_end` is itself a WORKING close
+/// stamp that can sit ABOVE the later committed truth's `version_start` (a
+/// same-band boundary — residue `[committed(1), working(N,1))` vs truth
+/// `[committed(N), ∞)`, where `working(N,1) = N*SCALE+1 > N*SCALE`), so an
+/// end-anchored probe would miss that successor and double-resolve. The
+/// committed successor is defined by starting strictly ABOVE the residue's own
+/// start, not above its working close — the truth's committed `version_start` is
+/// the correct lower bound. A same-identity open working successor (P1,
+/// `% SCALE != 0`) is excluded by the committed `% SCALE = 0` filter, so P1's
+/// mid-session no-vanish is preserved.
+///
+/// Correlates on the full temporal identity via the unaliased outer table (the
+/// outer row rides `idx_{table}_identity`; the correlated `succ` probe rides the
+/// PK autoindex over identity + `version_start`). Emits two `?` placeholders — `SCALE` then
+/// `v` — the caller must bind in that order; zero string interpolation of any
+/// runtime value (`table`/`identity_cols` are compile-time literals).
+fn committed_successor_exists_sql(id: SnapshotIdentity) -> String {
+    let correlate = id
+        .identity_cols
+        .iter()
+        .map(|c| format!("succ.{c} = {}.{c}", id.table))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    format!(
+        "EXISTS (SELECT 1 FROM {table} succ WHERE {correlate} \
+           AND succ.version_start % ? = 0 \
+           AND succ.version_start > {table}.version_start \
+           AND succ.version_start <= ?)",
+        table = id.table
+    )
+}
+
+/// Shared HEAD-vs-typed-[`SnapshotPredicate`] filter (SPEC §3.1.2 typed
+/// temporal predicates). `None` selects the open (HEAD) window (`version_end
+/// IS NULL`); a `Some(pred)` maps each comparator to bound-parameterized SQL:
+///
+/// - [`At(v)`](SnapshotPredicate::At) — POINT-IN-TIME: the row whose half-open
+///   window `[version_start, version_end)` contains `v` (`version_start <= v`
+///   AND (`version_end IS NULL` OR `version_end > v`)), including a closed
+///   history row. This is the `as_of` read. When `v` is itself a COMMITTED
+///   snapshot (`v % SCALE == 0`) it is a release-history question and gains TWO
+///   coherence guards (DL-69 ruling 3 + DL-70 item d):
+///   1. the `version_end` guard honors ONLY committed end-stamps — a WORKING
+///      `version_end` (`>= SCALE`, off a boundary) is a not-yet-promoted
+///      first-edit close, so the committed original stays resolvable at a
+///      committed `as_of` (the P1 vanish: a first-edited identity must still
+///      return its committed truth mid-session; post-promote the close becomes a
+///      committed `(N+1)*SCALE` stamp and hides normally). D6: that
+///      working-end-stamp honor is itself narrowed by a correlated
+///      [`committed_successor_exists_sql`] `NOT EXISTS` — honored ONLY while no
+///      COMMITTED successor of the same identity already supersedes the row
+///      at-or-before `v`, so a STRANDED band-(N-k) first-edit-close residue
+///      below a LATER committed truth (P8) stops double-resolving while P1's
+///      open (non-committed) working successor keeps it resolvable;
+///   2. the working-band overlay is EXCLUDED by `version_start` (see
+///      [`push_exclude_working_band`]) — a fresh `working(1,1)` row's
+///      `[SCALE+1, ∞)` window must NOT surface as a RETRO ghost at a later
+///      committed point.
+///
+///   A WORKING query point (`v % SCALE != 0`) skips BOTH — a working-pinned read
+///   resolves its own in-flight overlay row through the plain half-open window.
+/// - the four INEQUALITIES compare the row's `version_start` (the snapshot it
+///   became current at), so a single identity can yield MULTIPLE historical
+///   rows — `<` → `version_start < v`, `<=` → `version_start <= v`, `>` →
+///   `version_start > v`, `>=` → `version_start >= v`. Each is ADDITIONALLY
+///   restricted to COMMITTED-band rows (`version_start % SCALE = 0`, see
+///   [`push_committed_only`]): a range/history read is a release-lineage
+///   question, and an in-flight GDD working-band row (F2) must NOT leak into
+///   it — nor across a lagom snapshot-bound authority pin.
+///
+/// Every bound is a `Value::Integer` param (never string-interpolated) —
+/// injection-safe, matching the rest of this module. An exhaustive `match` so
+/// a new comparator forces this builder to be revisited (no silent HEAD
+/// fallthrough).
+fn push_snapshot_predicate(
+    clauses: &mut Vec<String>,
+    params: &mut Vec<Value>,
+    pred: Option<SnapshotPredicate>,
+    id: SnapshotIdentity,
+) {
+    match pred {
+        None => clauses.push("version_end IS NULL".to_string()),
+        Some(SnapshotPredicate::At(v)) => {
+            clauses.push("version_start <= ?".to_string());
+            params.push(Value::Integer(v.value()));
+            if v.is_committed() {
+                // COMMITTED as_of (DL-69 r3 + DL-70 item d + D6). The version_end
+                // guard honors ONLY committed end-stamps: a WORKING `version_end`
+                // (`>= SCALE`, off a `SCALE` boundary) is a not-yet-promoted
+                // first-edit close, so it must NOT hide the committed original
+                // from committed time-travel (the P1 vanish — a first-edited
+                // identity closed at `working(N,1)` must still resolve its
+                // committed truth at `At(committed(*))` mid-session; post-promote
+                // that close is re-stamped to `(N+1)*SCALE` and hides normally,
+                // coordinated with W11-1's promote re-stamp). D6 narrows that
+                // honor: a working end-stamp is honored ONLY while no COMMITTED
+                // successor of the SAME identity already supersedes it at-or-before
+                // `v` (correlated `NOT EXISTS`) — P1's open working successor is
+                // NOT committed so the original stays resolvable, but a STRANDED
+                // band-(N-k) first-edit-close residue sitting below a LATER
+                // committed truth (P8) stops double-resolving. Then the RETRO-ghost
+                // guard excludes the in-flight overlay by `version_start`.
+                // The ordinary `version_end > v` arm honors ONLY COMMITTED
+                // end-stamps (`% SCALE = 0`); ALL working end-stamps route through
+                // the successor-guarded disjunct below. Without the `% SCALE = 0`
+                // restriction a working close stamp `version_end = N*SCALE+1 > v`
+                // would resolve here unconditionally (short-circuiting the guard),
+                // double-resolving a stranded residue alongside its committed
+                // successor at a same-band boundary `At(committed(N))`.
+                let successor_exists = committed_successor_exists_sql(id);
+                clauses.push(format!(
+                    "(version_end IS NULL OR (version_end > ? AND version_end % ? = 0) \
+                       OR (version_end >= ? AND version_end % ? <> 0 \
+                            AND NOT {successor_exists}))"
+                ));
+                params.push(Value::Integer(v.value())); // version_end > ?
+                params.push(Value::Integer(Snapshot::SCALE)); // version_end % ? = 0
+                params.push(Value::Integer(Snapshot::SCALE)); // version_end >= ?
+                params.push(Value::Integer(Snapshot::SCALE)); // version_end % ? <> 0
+                params.push(Value::Integer(Snapshot::SCALE)); // succ.version_start % ?
+                params.push(Value::Integer(v.value())); // succ.version_start <= ?
+                push_exclude_working_band(clauses, params);
+            } else {
+                // WORKING query point — a working-pinned read that DOES resolve
+                // its own in-flight overlay row: plain half-open window.
+                clauses.push("(version_end IS NULL OR version_end > ?)".to_string());
+                params.push(Value::Integer(v.value()));
+            }
+        }
+        Some(SnapshotPredicate::Before(v)) => {
+            clauses.push("version_start < ?".to_string());
+            params.push(Value::Integer(v.value()));
+            push_committed_only(clauses, params);
+        }
+        Some(SnapshotPredicate::AtOrBefore(v)) => {
+            clauses.push("version_start <= ?".to_string());
+            params.push(Value::Integer(v.value()));
+            push_committed_only(clauses, params);
+        }
+        Some(SnapshotPredicate::After(v)) => {
+            clauses.push("version_start > ?".to_string());
+            params.push(Value::Integer(v.value()));
+            push_committed_only(clauses, params);
+        }
+        Some(SnapshotPredicate::AtOrAfter(v)) => {
+            clauses.push("version_start >= ?".to_string());
+            params.push(Value::Integer(v.value()));
+            push_committed_only(clauses, params);
+        }
+    }
+}
+
+/// Restricts an inequality (release-range / history) read to COMMITTED-band
+/// rows only — `version_start % SCALE = 0` (F2 falsification fix). Working-band
+/// rows (`version_start % SCALE != 0`) are in-flight GDD edit state; they MUST
+/// stay invisible to `Before`/`AtOrBefore`/`After`/`AtOrAfter` so uncommitted
+/// keystrokes never surface in a release range, a history walk, or a
+/// lagom-pinned snapshot-bound authority read. `Snapshot::SCALE` is a
+/// compile-time constant but passed as a bound `Value::Integer` param to keep
+/// this module's zero-string-interpolation posture uniform.
+fn push_committed_only(clauses: &mut Vec<String>, params: &mut Vec<Value>) {
+    clauses.push("version_start % ? = 0".to_string());
+    params.push(Value::Integer(Snapshot::SCALE));
+}
+
+/// Excludes GDD working-band rows from a COMMITTED `At` point-in-time read
+/// (DL-69 ruling 3). A working-band row is `version_start >= SCALE AND
+/// version_start % SCALE != 0` (the ratified band-≥1 overlay); the complement
+/// `version_start < SCALE OR version_start % SCALE = 0` KEEPS both committed
+/// rows AND legacy band-0 raw committed content (`version_start ∈ 1..SCALE`),
+/// dropping ONLY the in-flight overlay. Distinct from [`push_committed_only`]
+/// (used by the inequality range comparators), which is stricter: a range read
+/// asks a release-lineage question and also excludes legacy raw rows, whereas a
+/// committed point-in-time read is answerable from committed OR legacy-raw
+/// history and must not silently hide the latter. Both `SCALE` bounds are
+/// `Value::Integer` params, matching this module's zero-string-interpolation
+/// posture.
+fn push_exclude_working_band(clauses: &mut Vec<String>, params: &mut Vec<Value>) {
+    clauses.push("(version_start < ? OR version_start % ? = 0)".to_string());
+    params.push(Value::Integer(Snapshot::SCALE));
+    params.push(Value::Integer(Snapshot::SCALE));
+}
+
+/// Renders `clauses` as a `WHERE ...` fragment, or the empty string when
+/// there are no filters at all.
+fn where_clause(clauses: &[String]) -> String {
+    if clauses.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", clauses.join(" AND "))
+    }
+}
+
+/// The stream read over `nodes` for `q`, projecting `projection`.
+///
+/// The row stream and the id stream both come from here with only the
+/// projection differing, so the two can only ever select the same rows.
+///
+/// The keys run in the primary key's order — scope, identity, then
+/// `version_start` — so every chunk, scoped or not, seeks that index to its
+/// resume point. Keyed any other way, an unscoped chunk scans and sorts the
+/// whole table, and a drain costs the square of the table.
+fn node_keyset_read(q: &NodeQuery, projection: &'static str) -> KeysetRead {
+    let (clauses, params) = node_predicates(q);
+    let mut keys = Vec::new();
+    if q.scope.is_none() {
+        keys.extend(["scope_kind", "artifact_id", "branch"]);
+    }
+    keys.push("node_id");
+    if selects_several_windows(q.snapshot) {
+        keys.push("version_start");
+    }
+    KeysetRead {
+        projection,
+        table: "nodes",
+        clauses,
+        params,
+        keys,
+    }
+}
+
+/// The stream read over `edges` for `q`; see [`node_keyset_read`].
+fn edge_keyset_read(q: &EdgeQuery) -> KeysetRead {
+    let (clauses, params) = edge_predicates(q);
+    let mut keys = Vec::new();
+    if q.scope.is_none() {
+        keys.extend(["scope_kind", "artifact_id", "branch"]);
+    }
+    keys.extend(["from_id", "to_id", "edge_family", "relation_kind"]);
+    if selects_several_windows(q.snapshot) {
+        keys.push("version_start");
+    }
+    KeysetRead {
+        projection: EDGE_COLUMNS,
+        table: "edges",
+        clauses,
+        params,
+        keys,
+    }
+}
+
+/// Whether `pred` can select more than one window of one identity, which is
+/// what decides whether `version_start` belongs in a stream's keys.
+///
+/// HEAD and a point-in-time read select at most one window per identity, and
+/// keying them on the identity alone is what keeps a revision committed
+/// between two chunks from yielding one node twice: its successor window
+/// shares the identity the stream already passed. A range read selects every
+/// window it covers, so it needs `version_start` to tell them apart.
+fn selects_several_windows(pred: Option<SnapshotPredicate>) -> bool {
+    match pred {
+        None | Some(SnapshotPredicate::At(_)) => false,
+        Some(
+            SnapshotPredicate::Before(_)
+            | SnapshotPredicate::AtOrBefore(_)
+            | SnapshotPredicate::After(_)
+            | SnapshotPredicate::AtOrAfter(_),
+        ) => true,
+    }
+}
+
+/// Reconstructs a [`Scope`] from the `(scope_kind, artifact_id, branch)`
+/// columns every `nodes`/`edges` row carries — the inverse of
+/// [`crate::scope_columns`].
+///
+/// # Errors
+/// [`SqliteError::CorruptRow`] if `scope_kind` is neither `"artifact"` nor
+/// `"corpus"`, or the stored `artifact_id`/`branch` no longer construct a
+/// valid [`ArtifactRef`] — both would mean the row was written by something
+/// other than [`crate::apply`]'s own writer, which always stores
+/// well-formed columns.
+fn scope_from_columns(
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+) -> Result<Scope, SqliteError> {
+    match scope_kind {
+        "artifact" => {
+            let r = ArtifactRef::new(artifact_id, branch)
+                .map_err(|e| SqliteError::CorruptRow(e.to_string()))?;
+            Ok(Scope::Artifact(r))
+        }
+        "corpus" => Ok(Scope::Corpus),
+        other => Err(SqliteError::CorruptRow(format!(
+            "unknown stored scope_kind: {other:?}"
+        ))),
+    }
+}
+
+/// Reconstructs the [`NodeId`] a stored `node_id`/`from_id`/`to_id` column
+/// value represents.
+///
+/// [`NodeId`] has no public raw-string constructor (deliberately — see its
+/// own module doc: every ID goes through [`NodeIdBuilder`] so producers
+/// can't hand-format an ID inconsistently with the rest of the workspace).
+/// A stored ID string is always exactly what [`NodeIdBuilder`] itself would
+/// produce: `"<artifact_id>@<branch>"`, optionally followed by
+/// `"/<single-segment-rest>"` (`NodeIdBuilder::segment` concatenates its
+/// argument verbatim after one `/`, so the remainder — even if it embeds
+/// further `/`s — round-trips as one `segment()` call). This function
+/// re-derives that exact same prefix+segment split and replays it through
+/// the real builder, so the reconstructed [`NodeId`] is byte-identical to
+/// the one [`crate::apply`] originally wrote, using only the public API.
+pub(crate) fn parse_node_id(raw: &str) -> Result<NodeId, SqliteError> {
+    let at = raw
+        .find('@')
+        .ok_or_else(|| SqliteError::CorruptRow(format!("stored node id missing '@': {raw:?}")))?;
+    let artifact_id = &raw[..at];
+    let after_at = &raw[at + 1..];
+
+    let (branch, rest) = match after_at.find('/') {
+        Some(slash) => (&after_at[..slash], Some(&after_at[slash + 1..])),
+        None => (after_at, None),
+    };
+
+    let artifact = ArtifactRef::new(artifact_id, branch)
+        .map_err(|e| SqliteError::CorruptRow(e.to_string()))?;
+    let builder = NodeIdBuilder::new(&artifact);
+    Ok(match rest {
+        Some(segment) => builder.segment(segment).build(),
+        None => builder.build(),
+    })
+}
+
+/// Maps a stored `edges.confidence_tier` column value back to
+/// [`ConfidenceTier`] — the inverse of `crate::apply::confidence_tier_str`.
+///
+/// # Errors
+/// [`SqliteError::CorruptRow`] on any value other than the three the writer
+/// ever stores (`crate::apply` is this column's only writer).
+fn confidence_tier_from_str(raw: &str) -> Result<ConfidenceTier, SqliteError> {
+    match raw {
+        "EXTRACTED" => Ok(ConfidenceTier::Extracted),
+        "INFERRED" => Ok(ConfidenceTier::Inferred),
+        "AMBIGUOUS" => Ok(ConfidenceTier::Ambiguous),
+        other => Err(SqliteError::CorruptRow(format!(
+            "unknown stored confidence_tier: {other:?}"
+        ))),
+    }
+}
+
+/// Reconstructs a [`Node`] from one row of a `NODE_COLUMNS`-shaped `SELECT`.
+fn row_to_node(row: &Row<'_>) -> Result<Node, SqliteError> {
+    let scope_kind: String = row.get(0)?;
+    let artifact_id: String = row.get(1)?;
+    let branch: String = row.get(2)?;
+    let node_id: String = row.get(3)?;
+    // `kind`/`name` are NOT NULL in the schema, so a NULL here is corruption
+    // rather than an absent value.
+    let kind = crate::text::blob_text(row, 4, "kind")?
+        .ok_or_else(|| SqliteError::CorruptRow("node kind is NULL".to_string()))?;
+    let name = crate::text::blob_text(row, 5, "name")?
+        .ok_or_else(|| SqliteError::CorruptRow("node name is NULL".to_string()))?;
+    let locator_json: Option<String> = row.get(6)?;
+    let version_start: i64 = row.get(7)?;
+    let version_end: Option<i64> = row.get(8)?;
+    let enrichment_json: Option<String> = row.get(9)?;
+    let content = crate::text::blob_text(row, 10, "content")?;
+    // NULL veracity hydrates to `None` (no external fact asserted) — the
+    // truthful legacy value for pre-veracity rows; `f64`→`f32` narrowing is
+    // exact for the `[0.0, 1.0]` weights `apply` validates and writes.
+    let veracity: Option<f64> = row.get(11)?;
+    // Over-cap embed-reject flag (E4C-0): INTEGER 0/1 hydrates to `bool` via
+    // `!= 0`, the round-trip counterpart to `apply_node`'s `i64::from(bool)`
+    // write. NOT NULL DEFAULT 0 in the schema, so a legacy row reads `false`.
+    let embedding_rejected: bool = row.get::<_, i64>(12)? != 0;
+    let external_calls_json: Option<String> = row.get(13)?;
+    let split_label = split_label_from(row.get(14)?)?;
+    let structural_only = structural_only_from(row.get(15)?)?;
+
+    let scope = scope_from_columns(&scope_kind, &artifact_id, &branch)?;
+    let id = parse_node_id(&node_id)?;
+    let locator = locator_json
+        .map(|json| serde_json::from_str::<Locator>(&json))
+        .transpose()?;
+    let enrichment = enrichment_json
+        .map(|json| serde_json::from_str::<Enrichment>(&json))
+        .transpose()?;
+
+    Ok(Node {
+        core: NodeCore {
+            id,
+            scope,
+            kind: kind.into(),
+            name: name.into(),
+            locator,
+            content,
+            #[allow(clippy::cast_possible_truncation)]
+            veracity: veracity.map(|v| v as f32),
+            embedding_rejected,
+            external_calls: external_calls_json
+                .map(|json| serde_json::from_str(&json))
+                .transpose()?
+                .unwrap_or_default(),
+            split_label,
+            structural_only,
+        },
+        version: SnapshotWindow {
+            version_start: Snapshot::new(version_start),
+            version_end: version_end.map(Snapshot::new),
+        },
+        enrichment,
+    })
+}
+
+/// Reconstructs a [`NodeId`] from one row of a `NODE_ID_COLUMN`-shaped
+/// `SELECT` — the id half of [`row_to_node`], parsed by the SAME
+/// [`parse_node_id`] so a corrupt id fails loud identically on both reads.
+fn row_to_node_id(row: &Row<'_>) -> Result<NodeId, SqliteError> {
+    let node_id: String = row.get(0)?;
+    parse_node_id(&node_id)
+}
+
+/// The stored span columns as one [`ContainsSpan`]: all three NULL is no
+/// span; a partial or negative triple is a corrupt row, never a guessed span.
+fn span_from_columns(
+    ordinal: Option<i64>,
+    start: Option<i64>,
+    end: Option<i64>,
+) -> Result<Option<ContainsSpan>, SqliteError> {
+    match (ordinal, start, end) {
+        (None, None, None) => Ok(None),
+        (Some(o), Some(s), Some(e)) => {
+            let corrupt = || {
+                SqliteError::CorruptRow(format!(
+                    "stored edge span out of range: ordinal={o} start={s} end={e}"
+                ))
+            };
+            Ok(Some(ContainsSpan {
+                ordinal: u32::try_from(o).map_err(|_| corrupt())?,
+                start: u64::try_from(s).map_err(|_| corrupt())?,
+                end: u64::try_from(e).map_err(|_| corrupt())?,
+            }))
+        }
+        (o, s, e) => Err(SqliteError::CorruptRow(format!(
+            "stored edge span is partial: ordinal={o:?} start={s:?} end={e:?}"
+        ))),
+    }
+}
+
+/// Reconstructs an [`Edge`] from one row of an `EDGE_COLUMNS`-shaped
+/// `SELECT`.
+fn row_to_edge(row: &Row<'_>) -> Result<Edge, SqliteError> {
+    let scope_kind: String = row.get(0)?;
+    let artifact_id: String = row.get(1)?;
+    let branch: String = row.get(2)?;
+    let from_id: String = row.get(3)?;
+    let to_id: String = row.get(4)?;
+    let edge_family: String = row.get(5)?;
+    let relation_kind: String = row.get(6)?;
+    let algo_provenance: String = row.get(7)?;
+    let confidence: f64 = row.get(8)?;
+    let confidence_tier: String = row.get(9)?;
+    let version_start: i64 = row.get(10)?;
+    let version_end: Option<i64> = row.get(11)?;
+    // NULL veracity → `None`; production never writes `Some` on edges yet
+    // (DL-33 OQ2, EG1-gated), but the column round-trips faithfully regardless.
+    let veracity: Option<f64> = row.get(12)?;
+    let span = span_from_columns(row.get(13)?, row.get(14)?, row.get(15)?)?;
+
+    let scope = scope_from_columns(&scope_kind, &artifact_id, &branch)?;
+    let from = parse_node_id(&from_id)?;
+    let to = parse_node_id(&to_id)?;
+    let edge_family = EdgeFamily::from_token(&edge_family).ok_or_else(|| {
+        SqliteError::CorruptRow(format!("unknown stored edge_family: {edge_family:?}"))
+    })?;
+    // Empty-string sentinel decodes back to `None` (contains /
+    // defines_value_of); any non-empty value is the `depends_on` verb.
+    let relation_kind = (!relation_kind.is_empty()).then(|| relation_kind.into());
+    let confidence_tier = confidence_tier_from_str(&confidence_tier)?;
+
+    let edge = Edge {
+        from,
+        to,
+        edge_family,
+        relation_kind,
+        scope,
+        algo_provenance: algo_provenance.into(),
+        #[allow(clippy::cast_possible_truncation)]
+        confidence: confidence as f32,
+        confidence_tier,
+        #[allow(clippy::cast_possible_truncation)]
+        veracity: veracity.map(|v| v as f32),
+        version: SnapshotWindow {
+            version_start: Snapshot::new(version_start),
+            version_end: version_end.map(Snapshot::new),
+        },
+        span,
+    };
+    // Fail loud: never yield a family/relation_kind combo the model rejects —
+    // a corrupt row (e.g. relation_kind stored on a `contains` edge) surfaces
+    // as CorruptRow, not a silently-invalid Edge handed to callers.
+    edge.validate()
+        .map_err(|e| SqliteError::CorruptRow(format!("invalid stored edge: {e}")))?;
+    Ok(edge)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use futures::StreamExt;
+    use hylla_model::{
+        ApplyReport, ArtifactRef, ChangeSet, ConfidenceTier as Tier, Snapshot, SnapshotPredicate,
+    };
+    use hylla_test_support::fixtures::{make_changeset, make_many_nodes, make_node, test_artifact};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    async fn store() -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+    }
+
+    fn artifact() -> ArtifactRef {
+        test_artifact()
+    }
+
+    async fn apply(storage: &SqliteStorage, cs: ChangeSet) -> ApplyReport {
+        storage.apply(cs).await.expect("apply")
+    }
+
+    fn edge_between(artifact: &ArtifactRef, from: &str, to: &str, version: i64) -> Edge {
+        let from_id = NodeIdBuilder::new(artifact).segment(from).build();
+        let to_id = NodeIdBuilder::new(artifact).segment(to).build();
+        Edge {
+            from: from_id,
+            to: to_id,
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("imports".into()),
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "tree-sitter@0.1.0".into(),
+            confidence: 0.9,
+            confidence_tier: Tier::Extracted,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(Snapshot::new(version)),
+        }
+    }
+
+    /// The id read's statement differs from the row read's in the SELECT LIST
+    /// AND NOWHERE ELSE, on the first chunk and on a resumed one. Stripping the
+    /// exact projection off each and comparing the remainders proves both
+    /// halves at once: nothing but `node_id` and the stream keys is selected
+    /// (the prefix strips, so no other column precedes `FROM`), and the
+    /// predicates plus their bound params are the row read's own — a substring
+    /// hunt for column names could not say either, since `scope_kind = ?`
+    /// carries `kind` in the WHERE clause.
+    #[test]
+    fn the_id_read_projects_only_the_id_column_under_the_row_read_predicates() {
+        let q = NodeQuery {
+            scope: Some(Scope::Artifact(artifact())),
+            kinds: vec!["code.Function".into()],
+            snapshot: Some(SnapshotPredicate::at(Snapshot::new(7))),
+            ..Default::default()
+        };
+        let id_read = node_keyset_read(&q, NODE_ID_COLUMN);
+        let row_read = node_keyset_read(&q, NODE_COLUMNS);
+        let keys = id_read.keys.join(", ");
+        let resumed = [Value::Text("some/node".into())];
+
+        for after in [None, Some(&resumed[..])] {
+            let (id_sql, id_params) = id_read.chunk_sql(after, 5);
+            let (row_sql, row_params) = row_read.chunk_sql(after, 5);
+
+            let id_tail = id_sql
+                .strip_prefix(&format!("SELECT {NODE_ID_COLUMN}, {keys} FROM nodes"))
+                .expect("the id read selects the id column and its keys, nothing else");
+            let row_tail = row_sql
+                .strip_prefix(&format!("SELECT {NODE_COLUMNS}, {keys} FROM nodes"))
+                .expect("the row read selects the full column set");
+            assert_eq!(
+                id_tail, row_tail,
+                "the id read must carry the row read's predicates and ordering verbatim"
+            );
+            assert_eq!(
+                format!("{id_params:?}"),
+                format!("{row_params:?}"),
+                "the id read must bind the row read's params verbatim"
+            );
+        }
+    }
+
+    /// The id-only projection must survive TRAIT DISPATCH, not merely exist as
+    /// an inherent fn. [`hylla_storage::Storage::node_ids`] ships a default that
+    /// hydrates whole rows through `nodes` and throws the payload away, and that
+    /// default answers with the same id set — so every contract assertion, and
+    /// the sibling `node_ids_sql` guard above, stay green if this adapter's
+    /// override is deleted. Only the statement the database was actually asked
+    /// to run distinguishes the two bodies, so the oracle is the recorded
+    /// statement, reached through `&dyn Storage`.
+    #[tokio::test]
+    async fn node_ids_through_the_trait_projects_only_the_id_column() {
+        let storage = store().await;
+        let artifact = artifact();
+        apply(
+            &storage,
+            make_changeset(
+                Scope::Artifact(artifact.clone()),
+                make_many_nodes(&artifact, 3, 1),
+            ),
+        )
+        .await;
+
+        let q = NodeQuery {
+            scope: Some(Scope::Artifact(artifact)),
+            ..Default::default()
+        };
+
+        // Discard everything `apply` and `store` issued: the assertion is about
+        // the read below and nothing else.
+        let _ = take_issued_statements();
+
+        let by_trait: &dyn hylla_storage::Storage = &storage;
+        let ids = by_trait
+            .node_ids(q)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+            .expect("id drain");
+        assert_eq!(ids.len(), 3, "the read must reach real rows");
+
+        let issued = take_issued_statements();
+        assert_eq!(issued.len(), 1, "one read, one statement");
+        let projection = issued[0]
+            .strip_prefix("SELECT ")
+            .and_then(|s| s.split_once(" FROM "))
+            .expect("a SELECT over one table")
+            .0;
+        // Equality, never a substring: `NODE_COLUMNS` CONTAINS `node_id`, so a
+        // containment check would pass on the hydrating default. A scoped HEAD
+        // read keys on `node_id` alone, so that is the whole projection.
+        assert_eq!(
+            projection,
+            format!("{NODE_ID_COLUMN}, node_id"),
+            "trait-dispatched node_ids must project the id column, not {NODE_COLUMNS}"
+        );
+    }
+
+    #[tokio::test]
+    async fn get_node_on_missing_row_returns_typed_not_found() {
+        let storage = store().await;
+        let artifact = artifact();
+        let id = NodeIdBuilder::new(&artifact).segment("nope").build();
+        let err = storage
+            .get_node(&Scope::Artifact(artifact), &id)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SqliteError::NodeNotFound { .. }));
+    }
+
+    #[tokio::test]
+    async fn get_node_round_trips_a_written_node() {
+        let storage = store().await;
+        let artifact = artifact();
+        let node = make_node(&artifact, "thing", 1);
+        apply(
+            &storage,
+            make_changeset(Scope::Artifact(artifact.clone()), vec![node.clone()]),
+        )
+        .await;
+
+        let got = storage
+            .get_node(&node.core.scope, &node.core.id)
+            .await
+            .expect("get_node");
+        assert_eq!(got, node);
+    }
+
+    /// E4C-0 AC(a): `embedding_rejected` round-trips through REAL apply()/read,
+    /// BOTH the `false` default AND a set-`true`. The `true` half is the
+    /// previously-missing `row_to_node` hydration — before it, the column was
+    /// written but reads returned the field's construction default, so a stored
+    /// `true` was invisible (SPEC §1.1.17 queryable-reject flag would silently
+    /// read `false`). Two distinct identities in one store prove the read is
+    /// per-row, not a constant.
+    #[tokio::test]
+    async fn embedding_rejected_round_trips_false_default_and_set_true() {
+        let storage = store().await;
+        let artifact = artifact();
+
+        // Default node: `embedding_rejected` false (make_node leaves it default).
+        let embedded = make_node(&artifact, "embedded", 1);
+        assert!(
+            !embedded.core.embedding_rejected,
+            "fixture default is false (embedded / not-yet-attempted)"
+        );
+
+        // Over-cap-rejected node: flip the flag true.
+        let mut rejected = make_node(&artifact, "rejected", 1);
+        rejected.core.embedding_rejected = true;
+
+        apply(
+            &storage,
+            make_changeset(
+                Scope::Artifact(artifact.clone()),
+                vec![embedded.clone(), rejected.clone()],
+            ),
+        )
+        .await;
+
+        // The false default reads back false.
+        let got_embedded = storage
+            .get_node(&embedded.core.scope, &embedded.core.id)
+            .await
+            .expect("get embedded");
+        assert!(
+            !got_embedded.core.embedding_rejected,
+            "false default hydrates false"
+        );
+        assert_eq!(got_embedded, embedded, "full node round-trips");
+
+        // The set-true reads back TRUE — the reads.rs hydration this unit adds.
+        let got_rejected = storage
+            .get_node(&rejected.core.scope, &rejected.core.id)
+            .await
+            .expect("get rejected");
+        assert!(
+            got_rejected.core.embedding_rejected,
+            "stored true hydrates true (was invisible before row_to_node hydration)"
+        );
+        assert_eq!(got_rejected, rejected, "full node round-trips");
+    }
+
+    /// A node's calls outside the graph round-trip through apply and read,
+    /// and a node with none reads back with none.
+    #[tokio::test]
+    async fn external_calls_round_trip_through_apply_and_read() {
+        let storage = store().await;
+        let artifact = artifact();
+        let plain = make_node(&artifact, "plain", 1);
+        let mut caller = make_node(&artifact, "caller", 1);
+        caller.core.external_calls = vec![
+            hylla_model::ExternalCall {
+                name: "len".into(),
+                detail: String::new(),
+                path: "/toolchain/core/src/str/mod.rs".into(),
+                line: 150,
+                character: 17,
+            },
+            hylla_model::ExternalCall {
+                name: "trim".into(),
+                detail: "pub fn trim(&self) -> &str".into(),
+                path: "/toolchain/core/src/str/mod.rs".into(),
+                line: 2105,
+                character: 11,
+            },
+        ];
+        apply(
+            &storage,
+            make_changeset(
+                Scope::Artifact(artifact.clone()),
+                vec![plain.clone(), caller.clone()],
+            ),
+        )
+        .await;
+        for node in [plain, caller] {
+            let got = storage
+                .get_node(&node.core.scope, &node.core.id)
+                .await
+                .expect("get_node");
+            assert_eq!(got, node);
+        }
+    }
+
+    /// A node's split label (DL-386 item 2) round-trips through apply and
+    /// both read paths, and a node with none reads back with none; the
+    /// artifact row carries its own label through upsert, get and list.
+    #[tokio::test]
+    async fn split_labels_round_trip_on_nodes_and_on_the_artifact() {
+        let storage = store().await;
+        let artifact = artifact();
+        let label = hylla_model::SplitLabel {
+            label: "plain-text".into(),
+            splitter_version: 1,
+            size_chars: 800,
+        };
+        let plain = make_node(&artifact, "plain", 1);
+        let mut labelled = make_node(&artifact, "chunk", 1);
+        labelled.core.split_label = Some(label.clone());
+        apply(
+            &storage,
+            make_changeset(
+                Scope::Artifact(artifact.clone()),
+                vec![plain.clone(), labelled.clone()],
+            ),
+        )
+        .await;
+        for node in [&plain, &labelled] {
+            let got = storage
+                .get_node(&node.core.scope, &node.core.id)
+                .await
+                .expect("get_node");
+            assert_eq!(&got, node);
+        }
+        let streamed: Vec<Node> = storage
+            .nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            })
+            .map(|row| row.expect("node row"))
+            .collect()
+            .await;
+        assert!(
+            streamed
+                .iter()
+                .any(|n| n.core.id == labelled.core.id && n.core.split_label == Some(label.clone())),
+            "the stream read drops the label: {streamed:?}"
+        );
+
+        let meta = hylla_storage::ArtifactMeta {
+            display_name: "labelled".into(),
+            latest_version: hylla_model::Snapshot::committed(1).expect("committed"),
+            split_label: Some(label.clone()),
+            structural_only: false,
+        };
+        storage
+            .upsert_artifact(&artifact, &meta)
+            .await
+            .expect("upsert artifact");
+        assert_eq!(storage.get_artifact(&artifact).await.expect("get"), meta);
+        let listed = storage.list_artifacts().await.expect("list");
+        assert!(listed.contains(&(artifact.clone(), meta)), "{listed:?}");
+    }
+
+    /// The structural-only label (DL-320 item 4) round-trips on a node through
+    /// apply and both read paths, and on the artifact through upsert, get and
+    /// list; an unlabelled node beside it reads back unlabelled.
+    #[tokio::test]
+    async fn structural_only_labels_round_trip_on_nodes_and_on_the_artifact() {
+        let storage = store().await;
+        let artifact = artifact();
+        let embedded = make_node(&artifact, "embedded", 1);
+        let mut labelled = make_node(&artifact, "labelled", 1);
+        labelled.core.structural_only = true;
+        apply(
+            &storage,
+            make_changeset(
+                Scope::Artifact(artifact.clone()),
+                vec![embedded.clone(), labelled.clone()],
+            ),
+        )
+        .await;
+        for node in [&embedded, &labelled] {
+            let got = storage
+                .get_node(&node.core.scope, &node.core.id)
+                .await
+                .expect("get_node");
+            assert_eq!(&got, node);
+        }
+        let streamed: Vec<Node> = storage
+            .nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            })
+            .map(|row| row.expect("node row"))
+            .collect()
+            .await;
+        let flags: Vec<(String, bool)> = streamed
+            .iter()
+            .map(|n| (n.core.id.as_str().to_owned(), n.core.structural_only))
+            .collect();
+        assert!(
+            flags.contains(&(labelled.core.id.as_str().to_owned(), true))
+                && flags.contains(&(embedded.core.id.as_str().to_owned(), false)),
+            "the stream read lost a label: {flags:?}"
+        );
+
+        let meta = hylla_storage::ArtifactMeta {
+            display_name: "structural".into(),
+            latest_version: hylla_model::Snapshot::committed(1).expect("committed"),
+            split_label: None,
+            structural_only: true,
+        };
+        storage
+            .upsert_artifact(&artifact, &meta)
+            .await
+            .expect("upsert artifact");
+        assert_eq!(storage.get_artifact(&artifact).await.expect("get"), meta);
+        let listed = storage.list_artifacts().await.expect("list");
+        assert!(listed.contains(&(artifact.clone(), meta)), "{listed:?}");
+    }
+
+    /// A stored flag no writer makes fails loud instead of reading as either
+    /// answer.
+    #[test]
+    fn a_structural_only_value_other_than_zero_or_one_is_corrupt() {
+        assert!(!structural_only_from(0).expect("0"));
+        assert!(structural_only_from(1).expect("1"));
+        assert!(matches!(
+            structural_only_from(2),
+            Err(SqliteError::CorruptRow(_))
+        ));
+    }
+
+    /// The acceptance test this unit exists for: a fixture well over 100
+    /// nodes, drained by the UNLIMITED stream with no `first:100`-shaped cap
+    /// anywhere — every row comes back.
+    #[tokio::test]
+    async fn unlimited_stream_fully_drains_a_fixture_over_one_hundred_nodes() {
+        let storage = store().await;
+        let artifact = artifact();
+        let nodes = make_many_nodes(&artifact, 137, 1);
+        apply(
+            &storage,
+            make_changeset(Scope::Artifact(artifact.clone()), nodes.clone()),
+        )
+        .await;
+
+        let mut seen: Vec<Node> = storage
+            .nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("stream item"))
+            .collect()
+            .await;
+
+        seen.sort_by(|a, b| a.core.id.as_str().cmp(b.core.id.as_str()));
+        let mut expected = nodes;
+        expected.sort_by(|a, b| a.core.id.as_str().cmp(b.core.id.as_str()));
+
+        assert_eq!(seen.len(), 137);
+        assert_eq!(seen, expected);
+    }
+
+    /// The GDD intersection-re-ingest read: a `file_path` filter returns
+    /// EVERY open node whose locator points at that file, and no node from a
+    /// sibling file — the "pull the whole file's nodes to refresh their drift
+    /// hashes" query (SPEC §6.7.5:1623).
+    #[tokio::test]
+    async fn file_path_filter_selects_only_that_files_nodes() {
+        use hylla_model::{HashHex, Locator, NodeCore, NodeIdBuilder};
+
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let with_file = |seg: &str, path: &str| Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&artifact).segment(seg).build(),
+                scope: scope.clone(),
+                kind: "code.Function".into(),
+                name: seg.into(),
+                locator: Some(Locator {
+                    file_path: path.into(),
+                    start_byte: 0,
+                    end_byte: 1,
+                    start_line: 1,
+                    start_col: 0,
+                    end_line: 1,
+                    end_col: 1,
+                    region_hash: HashHex::parse("0000000000000001").unwrap(),
+                    file_raw_hash: HashHex::parse("0000000000000002").unwrap(),
+                    file_norm_hash: HashHex::parse("0000000000000003").unwrap(),
+                }),
+                content: None,
+                veracity: None,
+                embedding_rejected: false,
+                external_calls: Vec::new(),
+                split_label: None,
+                structural_only: false,
+            },
+            version: SnapshotWindow::open(Snapshot::new(1)),
+            enrichment: None,
+        };
+
+        apply(
+            &storage,
+            make_changeset(
+                scope.clone(),
+                vec![
+                    with_file("a.go/x", "a.go"),
+                    with_file("a.go/y", "a.go"),
+                    with_file("b.go/z", "b.go"),
+                ],
+            ),
+        )
+        .await;
+
+        let hits: Vec<Node> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope),
+                file_path: Some("a.go".into()),
+                ..Default::default()
+            })
+            .map(|r| r.expect("stream item"))
+            .collect()
+            .await;
+
+        assert_eq!(hits.len(), 2, "only a.go's two nodes");
+        assert!(
+            hits.iter()
+                .all(|n| n.core.locator.as_ref().unwrap().file_path.as_str() == "a.go")
+        );
+    }
+
+    #[tokio::test]
+    async fn nodes_page_honors_limit_and_reports_truncated() {
+        let storage = store().await;
+        let artifact = artifact();
+        let nodes = make_many_nodes(&artifact, 10, 1);
+        apply(
+            &storage,
+            make_changeset(Scope::Artifact(artifact.clone()), nodes),
+        )
+        .await;
+
+        let q = NodeQuery {
+            scope: Some(Scope::Artifact(artifact)),
+            ..Default::default()
+        };
+        let page = storage
+            .nodes_page(q.clone(), NonZeroU32::new(4).unwrap(), None)
+            .await
+            .expect("page 1");
+        assert_eq!(page.items.len(), 4);
+        assert!(page.truncated);
+        let cursor = page.next_cursor.expect("cursor present");
+
+        let page2 = storage
+            .nodes_page(q.clone(), NonZeroU32::new(4).unwrap(), Some(cursor))
+            .await
+            .expect("page 2");
+        assert_eq!(page2.items.len(), 4);
+        assert!(page2.truncated);
+
+        let page3 = storage
+            .nodes_page(q, NonZeroU32::new(4).unwrap(), page2.next_cursor)
+            .await
+            .expect("page 3");
+        assert_eq!(page3.items.len(), 2);
+        assert!(!page3.truncated);
+        assert_eq!(page3.next_cursor, None);
+    }
+
+    #[tokio::test]
+    async fn as_of_read_sees_a_closed_historical_window() {
+        let storage = store().await;
+        let artifact = artifact();
+        let mut v1 = make_node(&artifact, "thing", 1);
+        v1.core.name = "v1-name".into();
+        apply(
+            &storage,
+            make_changeset(Scope::Artifact(artifact.clone()), vec![v1.clone()]),
+        )
+        .await;
+
+        let mut v2 = make_node(&artifact, "thing", 2);
+        v2.core.name = "v2-name".into();
+        apply(
+            &storage,
+            make_changeset(Scope::Artifact(artifact.clone()), vec![v2.clone()]),
+        )
+        .await;
+
+        // HEAD (snapshot = None) sees the v2 row.
+        let head = storage
+            .get_node(&v2.core.scope, &v2.core.id)
+            .await
+            .expect("head read");
+        assert_eq!(head.core.name.as_str(), "v2-name");
+
+        // at(1) (the as_of sugar) must resolve to the CLOSED v1 row, not HEAD.
+        let mut historical: Vec<Node> = storage
+            .nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                snapshot: Some(SnapshotPredicate::at(Snapshot::new(1))),
+                ..Default::default()
+            })
+            .map(|r| r.expect("stream item"))
+            .collect()
+            .await;
+        assert_eq!(historical.len(), 1);
+        let row = historical.remove(0);
+        assert_eq!(row.core.name.as_str(), "v1-name");
+        assert_eq!(row.version.version_start, Snapshot::new(1));
+        assert_eq!(row.version.version_end, Some(Snapshot::new(2)));
+    }
+
+    /// Each of the five typed comparators returns the correct node set across a
+    /// three-snapshot lineage (rows `[1,2)`, `[2,3)`, `[3,∞)`): `At` =
+    /// point-in-time containment, the four inequalities select history by
+    /// `version_start`. Out-of-range predicates return the empty set, never
+    /// panic (fail-quiet-empty is correct here — an empty result is a valid
+    /// answer, distinct from the typed errors the MCP resolver raises).
+    #[tokio::test]
+    async fn typed_comparators_select_the_right_history_sets() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        // COMMITTED bands 1/2/3 (version_start = N*SCALE) — the range/history
+        // comparators are committed-only (F2), so the lineage MUST be built on
+        // band boundaries, not raw unscaled snapshots.
+        for band in 1..=3 {
+            let vs = Snapshot::committed(band).unwrap().value();
+            let mut n = make_node(&artifact, "thing", vs);
+            n.core.name = format!("v{band}-name").into();
+            apply(&storage, make_changeset(scope.clone(), vec![n])).await;
+        }
+
+        // version_start values present: 1·SCALE, 2·SCALE, 3·SCALE.
+        let names = |pred: Option<SnapshotPredicate>| {
+            let storage = &storage;
+            let scope = scope.clone();
+            async move {
+                let mut got: Vec<String> = storage
+                    .nodes(NodeQuery {
+                        scope: Some(scope),
+                        snapshot: pred,
+                        ..Default::default()
+                    })
+                    .map(|r| r.expect("item").core.name.to_string())
+                    .collect()
+                    .await;
+                got.sort();
+                got
+            }
+        };
+
+        let s = Snapshot::committed(2).unwrap();
+        // At(2·SCALE): the row whose window contains it = [2·SCALE,3·SCALE) → v2.
+        assert_eq!(names(Some(SnapshotPredicate::At(s))).await, vec!["v2-name"]);
+        // Before(2·SCALE): version_start < 2·SCALE → v1.
+        assert_eq!(
+            names(Some(SnapshotPredicate::Before(s))).await,
+            vec!["v1-name"]
+        );
+        // AtOrBefore(2·SCALE): version_start <= 2·SCALE → v1, v2.
+        assert_eq!(
+            names(Some(SnapshotPredicate::AtOrBefore(s))).await,
+            vec!["v1-name", "v2-name"]
+        );
+        // After(2·SCALE): version_start > 2·SCALE → v3.
+        assert_eq!(
+            names(Some(SnapshotPredicate::After(s))).await,
+            vec!["v3-name"]
+        );
+        // AtOrAfter(2·SCALE): version_start >= 2·SCALE → v2, v3.
+        assert_eq!(
+            names(Some(SnapshotPredicate::AtOrAfter(s))).await,
+            vec!["v2-name", "v3-name"]
+        );
+        // None = HEAD (open window) → v3.
+        assert_eq!(names(None).await, vec!["v3-name"]);
+        // Out-of-range: Before(band 1) and After(band 99) are empty, not panics.
+        assert!(
+            names(Some(SnapshotPredicate::Before(
+                Snapshot::committed(1).unwrap()
+            )))
+            .await
+            .is_empty()
+        );
+        assert!(
+            names(Some(SnapshotPredicate::After(
+                Snapshot::committed(99).unwrap()
+            )))
+            .await
+            .is_empty()
+        );
+    }
+
+    /// F2 falsification lock: a WORKING-band row (`version_start % SCALE != 0`,
+    /// an in-flight GDD edit) is INVISIBLE to every committed-range/history
+    /// comparator (`Before`/`AtOrBefore`/`After`/`AtOrAfter`) yet still VISIBLE
+    /// to the EXACT `At(working)` read — a GDD session reads its own state, but
+    /// its uncommitted keystrokes never leak into a release range or a
+    /// lagom-pinned snapshot-bound read. One identity, two windows: committed
+    /// band 1 `[1·SCALE, working)` then working `(1,5)` `[1·SCALE+5, ∞)`.
+    #[tokio::test]
+    async fn working_band_row_hidden_from_ranges_but_visible_to_exact_at() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        // Committed band-1 row, then a working-band edit on the SAME identity —
+        // apply closes the committed window at the working snapshot.
+        let committed_snap = Snapshot::committed(1).unwrap();
+        let working_snap = Snapshot::working(1, 5).unwrap();
+        let mut c = make_node(&artifact, "thing", committed_snap.value());
+        c.core.name = "committed-v1".into();
+        apply(&storage, make_changeset(scope.clone(), vec![c])).await;
+        let mut w = make_node(&artifact, "thing", working_snap.value());
+        w.core.name = "wip".into();
+        // `seed_raw` (apply minus the working-band guard): a working row is a GDD
+        // artifact the public `apply` now rejects, but this read-hiding test must
+        // place one directly to prove ranges exclude it.
+        storage
+            .seed_raw(make_changeset(scope.clone(), vec![w]))
+            .await
+            .expect("seed working row");
+
+        let names = |pred: Option<SnapshotPredicate>| {
+            let storage = &storage;
+            let scope = scope.clone();
+            async move {
+                let mut got: Vec<String> = storage
+                    .nodes(NodeQuery {
+                        scope: Some(scope),
+                        snapshot: pred,
+                        ..Default::default()
+                    })
+                    .map(|r| r.expect("item").core.name.to_string())
+                    .collect()
+                    .await;
+                got.sort();
+                got
+            }
+        };
+
+        // The working row's version_start (1·SCALE+5) falls inside every one of
+        // these committed windows, yet it is excluded as working-band — only the
+        // committed row is ever returned.
+        assert_eq!(
+            names(Some(SnapshotPredicate::AtOrAfter(committed_snap))).await,
+            vec!["committed-v1"],
+            "working row excluded from >= committed read"
+        );
+        assert_eq!(
+            names(Some(SnapshotPredicate::After(
+                Snapshot::committed(0).unwrap()
+            )))
+            .await,
+            vec!["committed-v1"],
+            "working row excluded from > committed read"
+        );
+        assert_eq!(
+            names(Some(SnapshotPredicate::Before(
+                Snapshot::committed(2).unwrap()
+            )))
+            .await,
+            vec!["committed-v1"],
+            "working row excluded from < committed read"
+        );
+        assert_eq!(
+            names(Some(SnapshotPredicate::AtOrBefore(
+                Snapshot::committed(2).unwrap()
+            )))
+            .await,
+            vec!["committed-v1"],
+            "working row excluded from <= committed read"
+        );
+
+        // But the EXACT working snapshot resolves the working row itself — GDD
+        // reads its own in-flight state.
+        assert_eq!(
+            names(Some(SnapshotPredicate::At(working_snap))).await,
+            vec!["wip"],
+            "At(working) sees the working row"
+        );
+        // And At(committed) still sees the now-closed committed row.
+        assert_eq!(
+            names(Some(SnapshotPredicate::At(committed_snap))).await,
+            vec!["committed-v1"],
+            "At(committed) sees the closed committed row"
+        );
+    }
+
+    /// DL-69 ruling-3 RETRO discriminator (nodes AND edges): a FRESH identity
+    /// that only ever opened a working-band row (`working(1,1)`, no committed
+    /// history) is a GHOST at a later COMMITTED `as_of` — a committed
+    /// point-in-time read must NOT surface the in-flight overlay, yet HEAD and
+    /// the working-pinned `At(working(1,1))` read still resolve it. Pre-fix,
+    /// `At(committed(2))`'s window `[.. , 2·SCALE]` wrongly contained the
+    /// working row's `[SCALE+1, ∞)` open window and leaked the ghost.
+    #[tokio::test]
+    async fn committed_as_of_excludes_fresh_working_band_ghost_nodes_and_edges() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let w = Snapshot::working(1, 1).unwrap();
+
+        // Fresh working-band node + edge (no committed predecessor). `seed_raw`
+        // (apply minus the working-band guard) places the overlay rows the
+        // public `apply` now rejects, exactly as a live GDD `EdgeOpen`/`Open`
+        // fold would leave them mid-session.
+        let ghost = make_node(&artifact, "ghost", w.value());
+        let mut cs = make_changeset(scope.clone(), vec![ghost]);
+        cs.edges = vec![edge_between(&artifact, "ghost", "other", w.value())];
+        storage.seed_raw(cs).await.expect("seed working overlay");
+
+        // HEAD keeps the overlay (the live GDD Phase-A read).
+        let head_nodes: Vec<Node> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            })
+            .map(|r| r.expect("node"))
+            .collect()
+            .await;
+        assert_eq!(head_nodes.len(), 1, "HEAD keeps the working node");
+        let head_edges: Vec<Edge> = storage
+            .edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            })
+            .map(|r| r.expect("edge"))
+            .collect()
+            .await;
+        assert_eq!(head_edges.len(), 1, "HEAD keeps the working edge");
+
+        // Working-pinned `At(working(1,1))` resolves its own overlay.
+        let pinned_nodes: Vec<Node> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(w)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("node"))
+            .collect()
+            .await;
+        assert_eq!(pinned_nodes.len(), 1, "At(working) sees the working node");
+        let pinned_edges: Vec<Edge> = storage
+            .edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(w)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("edge"))
+            .collect()
+            .await;
+        assert_eq!(pinned_edges.len(), 1, "At(working) sees the working edge");
+
+        // The discriminator: a COMMITTED `as_of` excludes both — the ghost is
+        // gone (nodes AND edges).
+        let committed_nodes: Vec<Node> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(Snapshot::committed(2).unwrap())),
+                ..Default::default()
+            })
+            .map(|r| r.expect("node"))
+            .collect()
+            .await;
+        assert!(
+            committed_nodes.is_empty(),
+            "committed as_of excludes the working node ghost"
+        );
+        let committed_edges: Vec<Edge> = storage
+            .edges(EdgeQuery {
+                scope: Some(scope),
+                snapshot: Some(SnapshotPredicate::At(Snapshot::committed(2).unwrap())),
+                ..Default::default()
+            })
+            .map(|r| r.expect("edge"))
+            .collect()
+            .await;
+        assert!(
+            committed_edges.is_empty(),
+            "committed as_of excludes the working edge ghost"
+        );
+    }
+
+    /// DL-70 item-d P1-vanish discriminator: a committed original FIRST-EDITED
+    /// this session (its committed row closed at a WORKING end-stamp
+    /// `working(1,1)`, an open working successor above it) must STILL resolve its
+    /// committed truth at `At(committed(*))` mid-session — a working end-stamp is
+    /// a not-yet-promoted close and does NOT hide the row from committed
+    /// time-travel. Pre-fix the `version_end > v` guard hid the original at
+    /// `At(committed(2))` (`working(1,1) < 2·SCALE`), so the identity vanished
+    /// from committed truth. HEAD sees the working successor; a working-pinned
+    /// read sees it too; committed points see the committed original.
+    #[tokio::test]
+    async fn committed_at_honors_committed_end_stamps_only_p1_no_vanish() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let c1 = Snapshot::committed(1).unwrap();
+        let w1 = Snapshot::working(1, 1).unwrap();
+
+        // The committed original, CLOSED at the working first-edit stamp (the
+        // exact shape `advance_working`'s first edit leaves): [committed(1),
+        // working(1,1)).
+        let mut committed = make_node(&artifact, "orig", c1.value());
+        committed.core.name = "committed-truth".into();
+        committed.version.version_end = Some(w1);
+        storage
+            .seed_raw(make_changeset(scope.clone(), vec![committed]))
+            .await
+            .expect("seed closed committed original");
+        // The open working successor at working(1,1).
+        let mut working = make_node(&artifact, "orig", w1.value());
+        working.core.name = "working-edit".into();
+        storage
+            .seed_raw(make_changeset(scope.clone(), vec![working]))
+            .await
+            .expect("seed open working successor");
+
+        let names_at = |pred: Option<SnapshotPredicate>| {
+            let storage = &storage;
+            let scope = scope.clone();
+            async move {
+                let mut got: Vec<String> = storage
+                    .nodes(NodeQuery {
+                        scope: Some(scope),
+                        snapshot: pred,
+                        ..Default::default()
+                    })
+                    .map(|r| r.expect("node").core.name.to_string())
+                    .collect::<Vec<_>>()
+                    .await;
+                got.sort();
+                got
+            }
+        };
+
+        // THE discriminator: committed truth resolves at BOTH committed points,
+        // even At(committed(2)) whose value exceeds the working end-stamp.
+        assert_eq!(
+            names_at(Some(SnapshotPredicate::At(c1))).await,
+            vec!["committed-truth"],
+            "committed original resolves at At(committed(1))"
+        );
+        assert_eq!(
+            names_at(Some(SnapshotPredicate::At(Snapshot::committed(2).unwrap()))).await,
+            vec!["committed-truth"],
+            "committed original still resolves at At(committed(2)) — no P1 vanish"
+        );
+        // HEAD + working-pinned reads see the live working successor.
+        assert_eq!(
+            names_at(None).await,
+            vec!["working-edit"],
+            "HEAD sees the open working successor"
+        );
+        assert_eq!(
+            names_at(Some(SnapshotPredicate::At(w1))).await,
+            vec!["working-edit"],
+            "working-pinned At(working(1,1)) resolves the in-flight successor"
+        );
+    }
+
+    /// D6 P8 discriminator: a STRANDED band-1 first-edit-close residue (a
+    /// committed original closed at a WORKING end-stamp that was never promoted)
+    /// must STOP resolving once a LATER committed truth supersedes the identity —
+    /// otherwise `At(committed(3))` double-resolves BOTH the stale residue and the
+    /// later truth. Shape: `orig` = `[committed(1), working(1,1))` stranded residue
+    /// + `[committed(3), None)` later committed truth. Pre-fix the working-end-stamp
+    /// honor disjunct (`version_end % SCALE <> 0`) resurfaced the residue at
+    /// `At(committed(3))`; D6's correlated committed-successor `NOT EXISTS` withdraws
+    /// the honor because `committed(3)` (`% SCALE = 0`, `> working(1,1)`, `<= 3·SCALE`)
+    /// supersedes it → EXACTLY the later truth resolves. Edges carve out identically.
+    #[tokio::test]
+    async fn committed_at_drops_stranded_residue_below_later_committed_truth_p8() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let c1 = Snapshot::committed(1).unwrap();
+        let c3 = Snapshot::committed(3).unwrap();
+        let w1 = Snapshot::working(1, 1).unwrap();
+
+        // NODE: stranded band-1 residue [committed(1), working(1,1)) — a first-edit
+        // close that was never promoted (working end-stamp still on the row).
+        let mut stale = make_node(&artifact, "orig", c1.value());
+        stale.core.name = "stale-residue".into();
+        stale.version.version_end = Some(w1);
+        storage
+            .seed_raw(make_changeset(scope.clone(), vec![stale]))
+            .await
+            .expect("seed stranded residue");
+        // The LATER committed truth [committed(3), None).
+        let mut truth = make_node(&artifact, "orig", c3.value());
+        truth.core.name = "later-truth".into();
+        storage
+            .seed_raw(make_changeset(scope.clone(), vec![truth]))
+            .await
+            .expect("seed later committed truth");
+
+        // EDGE: same shape on the edge stream (both streams carve out).
+        let mut stale_e = edge_between(&artifact, "orig", "dep", c1.value());
+        stale_e.version.version_end = Some(w1);
+        storage
+            .seed_raw({
+                let mut cs = make_changeset(scope.clone(), vec![]);
+                cs.edges = vec![stale_e];
+                cs
+            })
+            .await
+            .expect("seed stranded edge residue");
+        let truth_e = edge_between(&artifact, "orig", "dep", c3.value());
+        storage
+            .seed_raw({
+                let mut cs = make_changeset(scope.clone(), vec![]);
+                cs.edges = vec![truth_e];
+                cs
+            })
+            .await
+            .expect("seed later committed edge truth");
+
+        // THE discriminator: At(committed(3)) returns EXACTLY the later truth —
+        // the stranded residue no longer double-resolves.
+        let node_names: Vec<String> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(c3)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("node").core.name.to_string())
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(
+            node_names,
+            vec!["later-truth"],
+            "At(committed(3)) resolves ONLY the later committed node truth"
+        );
+        let edge_starts: Vec<i64> = storage
+            .edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(c3)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("edge").version.version_start.value())
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(
+            edge_starts,
+            vec![c3.value()],
+            "At(committed(3)) resolves ONLY the later committed edge truth"
+        );
+
+        // Sanity: At(committed(1)) still sees the original at its own point (no
+        // committed successor supersedes it at-or-before committed(1)).
+        let at_c1: Vec<String> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope),
+                snapshot: Some(SnapshotPredicate::At(c1)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("node").core.name.to_string())
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(
+            at_c1,
+            vec!["stale-residue"],
+            "At(committed(1)) still resolves the original at its own point"
+        );
+    }
+
+    /// D6 SAME-BAND BOUNDARY (the finding-6 double-resolve): a stranded residue
+    /// `[committed(1), working(3,1))` whose WORKING close stamp
+    /// (`working(3,1) = 3*SCALE+1`) sits ABOVE the later committed truth's
+    /// `version_start` (`committed(3) = 3*SCALE`). The ordinary `version_end > v`
+    /// arm (now committed-end-only) must NOT resolve the working stamp, and the
+    /// successor probe (now anchored on `version_start`, not `version_end`) must
+    /// still detect the band-3 truth as the successor. `At(committed(3))` resolves
+    /// EXACTLY the truth — never both.
+    #[tokio::test]
+    async fn committed_at_drops_stranded_residue_at_same_band_boundary_d6() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let c1 = Snapshot::committed(1).unwrap();
+        let c3 = Snapshot::committed(3).unwrap();
+        let w31 = Snapshot::working(3, 1).unwrap(); // 3*SCALE+1 > committed(3)
+
+        let mut stale = make_node(&artifact, "orig", c1.value());
+        stale.core.name = "stale-residue".into();
+        stale.version.version_end = Some(w31);
+        storage
+            .seed_raw(make_changeset(scope.clone(), vec![stale]))
+            .await
+            .expect("seed boundary residue");
+        let mut truth = make_node(&artifact, "orig", c3.value());
+        truth.core.name = "later-truth".into();
+        storage
+            .seed_raw(make_changeset(scope.clone(), vec![truth]))
+            .await
+            .expect("seed later truth");
+
+        let mut stale_e = edge_between(&artifact, "orig", "dep", c1.value());
+        stale_e.version.version_end = Some(w31);
+        storage
+            .seed_raw({
+                let mut cs = make_changeset(scope.clone(), vec![]);
+                cs.edges = vec![stale_e];
+                cs
+            })
+            .await
+            .expect("seed boundary edge residue");
+        let truth_e = edge_between(&artifact, "orig", "dep", c3.value());
+        storage
+            .seed_raw({
+                let mut cs = make_changeset(scope.clone(), vec![]);
+                cs.edges = vec![truth_e];
+                cs
+            })
+            .await
+            .expect("seed later edge truth");
+
+        let node_names: Vec<String> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(c3)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("node").core.name.to_string())
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(
+            node_names,
+            vec!["later-truth"],
+            "At(committed(3)) resolves ONLY the truth at the same-band boundary"
+        );
+        let edge_starts: Vec<i64> = storage
+            .edges(EdgeQuery {
+                scope: Some(scope),
+                snapshot: Some(SnapshotPredicate::At(c3)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("edge").version.version_start.value())
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(
+            edge_starts,
+            vec![c3.value()],
+            "At(committed(3)) resolves ONLY the edge truth at the same-band boundary"
+        );
+    }
+
+    #[tokio::test]
+    async fn edges_stream_and_page_round_trip() {
+        let storage = store().await;
+        let artifact = artifact();
+        let a = make_node(&artifact, "a", 1);
+        let b = make_node(&artifact, "b", 1);
+        let c = make_node(&artifact, "c", 1);
+        let e1 = edge_between(&artifact, "a", "b", 1);
+        let e2 = edge_between(&artifact, "a", "c", 1);
+
+        let mut cs = make_changeset(Scope::Artifact(artifact.clone()), vec![a, b, c]);
+        cs.edges = vec![e1.clone(), e2.clone()];
+        apply(&storage, cs).await;
+
+        let mut streamed: Vec<Edge> = storage
+            .edges(EdgeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            })
+            .map(|r| r.expect("stream item"))
+            .collect()
+            .await;
+        streamed.sort_by(|x, y| x.to.as_str().cmp(y.to.as_str()));
+        assert_eq!(streamed.len(), 2);
+        assert_eq!(streamed[0].to, e1.to);
+        assert_eq!(streamed[1].to, e2.to);
+
+        let page = storage
+            .edges_page(
+                EdgeQuery {
+                    scope: Some(Scope::Artifact(artifact)),
+                    ..Default::default()
+                },
+                NonZeroU32::new(1).unwrap(),
+                None,
+            )
+            .await
+            .expect("first edge page");
+        assert_eq!(page.items.len(), 1);
+        assert!(page.truncated);
+    }
+
+    /// A `contains` edge (family `Contains`, `relation_kind` None) and a
+    /// `depends_on` edge (family `DependsOn`, verb `Some`) survive a full
+    /// write→read round-trip with BOTH discriminator columns intact — the
+    /// empty-string relation_kind sentinel decodes back to `None`.
+    #[tokio::test]
+    async fn edge_family_and_relation_kind_round_trip() {
+        let storage = store().await;
+        let artifact = artifact();
+        let a = make_node(&artifact, "a", 1);
+        let b = make_node(&artifact, "b", 1);
+
+        let from = NodeIdBuilder::new(&artifact).segment("a").build();
+        let to = NodeIdBuilder::new(&artifact).segment("b").build();
+        let contains = Edge {
+            from: from.clone(),
+            to: to.clone(),
+            edge_family: EdgeFamily::Contains,
+            relation_kind: None,
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "structural-ingest@v1".into(),
+            confidence: 1.0,
+            confidence_tier: Tier::Extracted,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(Snapshot::new(1)),
+        };
+        // Same (from, to) as `contains` but a distinct family+verb — must
+        // persist as a SEPARATE row (identity now includes both columns).
+        let imports = edge_between(&artifact, "a", "b", 1);
+
+        let mut cs = make_changeset(Scope::Artifact(artifact.clone()), vec![a, b]);
+        cs.edges = vec![contains, imports];
+        apply(&storage, cs).await;
+
+        let mut got: Vec<Edge> = storage
+            .edges(EdgeQuery {
+                scope: Some(Scope::Artifact(artifact)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("stream item"))
+            .collect()
+            .await;
+        got.sort_by_key(|e| e.edge_family.as_str());
+        assert_eq!(got.len(), 2, "both edges coexist under distinct identity");
+        assert_eq!(got[0].edge_family, EdgeFamily::Contains);
+        assert_eq!(got[0].relation_kind, None);
+        assert_eq!(got[1].edge_family, EdgeFamily::DependsOn);
+        assert_eq!(got[1].relation_kind.as_deref(), Some("imports"));
+    }
+
+    /// Wt1 AC5: `Edge.veracity` exists, serializes, and hydrates through real
+    /// SQLite. Production edge paths always write `None` (EG1-gated, DL-33
+    /// OQ2) — proven by the sibling `imports` edge from the production-shaped
+    /// `edge_between` builder reading back `None` — while a test-only
+    /// `Some(0.7)` proves the column round-trips a real value faithfully when
+    /// EG1 later starts writing it.
+    #[tokio::test]
+    async fn edge_veracity_column_round_trips_and_production_edges_read_none() {
+        let storage = store().await;
+        let artifact = artifact();
+        let a = make_node(&artifact, "a", 1);
+        let b = make_node(&artifact, "b", 1);
+
+        // Test-only `Some(0.7)` on a `contains` edge (identity distinct from
+        // the production `imports` edge below).
+        let with_verac = Edge {
+            from: NodeIdBuilder::new(&artifact).segment("a").build(),
+            to: NodeIdBuilder::new(&artifact).segment("b").build(),
+            edge_family: EdgeFamily::Contains,
+            relation_kind: None,
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "structural-ingest@v1".into(),
+            confidence: 1.0,
+            confidence_tier: Tier::Extracted,
+            veracity: Some(0.7),
+            span: None,
+            version: SnapshotWindow::open(Snapshot::new(1)),
+        };
+        with_verac.validate().expect("valid edge");
+        // Production-shaped builder — veracity defaults None.
+        let prod = edge_between(&artifact, "a", "b", 1);
+        assert_eq!(
+            prod.veracity, None,
+            "production edge builder writes no fact"
+        );
+
+        let mut cs = make_changeset(Scope::Artifact(artifact.clone()), vec![a, b]);
+        cs.edges = vec![with_verac, prod];
+        apply(&storage, cs).await;
+
+        let mut got: Vec<Edge> = storage
+            .edges(EdgeQuery {
+                scope: Some(Scope::Artifact(artifact)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("stream item"))
+            .collect()
+            .await;
+        got.sort_by_key(|e| e.edge_family.as_str());
+        assert_eq!(got[0].edge_family, EdgeFamily::Contains);
+        assert_eq!(got[0].veracity, Some(0.7), "Some veracity hydrates exactly");
+        assert_eq!(got[1].edge_family, EdgeFamily::DependsOn);
+        assert_eq!(got[1].veracity, None, "production imports edge reads None");
+    }
+
+    /// Read-path fail-loud: a row whose stored family/relation_kind combo the
+    /// model rejects (here a `contains` edge carrying a verb — impossible via
+    /// `apply`, only reachable through raw corruption) surfaces as
+    /// [`SqliteError::CorruptRow`], never as a silently-invalid `Edge`.
+    #[tokio::test]
+    async fn read_rejects_invalid_family_relation_kind_combo() {
+        let storage = store().await;
+        let artifact = artifact();
+        let a = make_node(&artifact, "a", 1);
+        let b = make_node(&artifact, "b", 1);
+        let contains = Edge {
+            from: NodeIdBuilder::new(&artifact).segment("a").build(),
+            to: NodeIdBuilder::new(&artifact).segment("b").build(),
+            edge_family: EdgeFamily::Contains,
+            relation_kind: None,
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "structural-ingest@v1".into(),
+            confidence: 1.0,
+            confidence_tier: Tier::Extracted,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(Snapshot::new(1)),
+        };
+        let mut cs = make_changeset(Scope::Artifact(artifact.clone()), vec![a, b]);
+        cs.edges = vec![contains];
+        apply(&storage, cs).await;
+
+        // Corrupt the row out-of-band: a verb on a `contains` edge — a combo
+        // `Edge::validate` forbids and `apply` can never produce.
+        storage
+            .conn
+            .execute(
+                "UPDATE edges SET relation_kind = 'imports' WHERE edge_family = 'contains'",
+                (),
+            )
+            .await
+            .expect("raw corrupt update");
+
+        let err = storage
+            .edges(EdgeQuery {
+                scope: Some(Scope::Artifact(artifact)),
+                ..Default::default()
+            })
+            .map(|r| r.expect_err("corrupt combo must reject"))
+            .next()
+            .await
+            .expect("one stream item");
+        assert!(matches!(err, SqliteError::CorruptRow(_)));
+    }
+
+    fn spanned_contains(
+        artifact: &ArtifactRef,
+        to: &str,
+        ordinal: u32,
+        start: u64,
+        end: u64,
+    ) -> Edge {
+        Edge {
+            from: NodeIdBuilder::new(artifact).segment("a").build(),
+            to: NodeIdBuilder::new(artifact).segment(to).build(),
+            edge_family: EdgeFamily::Contains,
+            relation_kind: None,
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "structural-ingest@v1".into(),
+            confidence: 1.0,
+            confidence_tier: Tier::Extracted,
+            veracity: None,
+            span: Some(ContainsSpan {
+                ordinal,
+                start,
+                end,
+            }),
+            version: SnapshotWindow::open(Snapshot::new(1)),
+        }
+    }
+
+    /// A contains edge's (ordinal, start, end) survives real SQLite exactly,
+    /// alongside a spanless sibling that reads back spanless.
+    #[tokio::test]
+    async fn contains_span_round_trips_through_sqlite() {
+        let storage = store().await;
+        let artifact = artifact();
+        let nodes = ["a", "b", "c"]
+            .iter()
+            .map(|s| make_node(&artifact, s, 1))
+            .collect();
+        let spanned = spanned_contains(&artifact, "b", 1, 7, 42);
+        let mut spanless = spanned_contains(&artifact, "c", 0, 0, 0);
+        spanless.span = None;
+        let mut cs = make_changeset(Scope::Artifact(artifact.clone()), nodes);
+        cs.edges = vec![spanned.clone(), spanless.clone()];
+        apply(&storage, cs).await;
+
+        let mut got: Vec<Edge> = storage
+            .edges(EdgeQuery {
+                scope: Some(Scope::Artifact(artifact)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("stream item"))
+            .collect()
+            .await;
+        got.sort_by(|l, r| l.to.as_str().cmp(r.to.as_str()));
+        assert_eq!(got, vec![spanned, spanless]);
+    }
+
+    /// An upgraded table carries no all-or-none CHECK, so the reader itself
+    /// must refuse a partial triple.
+    #[test]
+    fn span_columns_refuse_a_partial_triple() {
+        assert!(matches!(span_from_columns(None, None, None), Ok(None)));
+        for (o, s, e) in [
+            (Some(0), Some(1), None),
+            (Some(0), None, Some(1)),
+            (None, Some(0), Some(1)),
+        ] {
+            assert!(
+                matches!(span_from_columns(o, s, e), Err(SqliteError::CorruptRow(_))),
+                "{o:?} {s:?} {e:?}"
+            );
+        }
+    }
+
+    /// A partial or negative stored span is corruption, never a guessed span.
+    #[tokio::test]
+    async fn read_rejects_partial_or_negative_span() {
+        for corruption in [
+            "UPDATE edges SET span_end = NULL",
+            "UPDATE edges SET span_start = -1",
+            "UPDATE edges SET span_ordinal = 4294967296",
+        ] {
+            let storage = store().await;
+            let artifact = artifact();
+            let mut cs = make_changeset(
+                Scope::Artifact(artifact.clone()),
+                vec![make_node(&artifact, "a", 1), make_node(&artifact, "b", 1)],
+            );
+            cs.edges = vec![spanned_contains(&artifact, "b", 0, 0, 5)];
+            apply(&storage, cs).await;
+            match storage.conn.execute(corruption, ()).await {
+                // The fresh table's all-or-none CHECK refuses a partial write
+                // outright; that is the stronger outcome.
+                Err(e) if corruption.contains("NULL") => {
+                    assert!(e.to_string().contains("CHECK"), "{e}");
+                    continue;
+                }
+                other => {
+                    other.expect("raw corrupt update");
+                }
+            }
+            let err = storage
+                .edges(EdgeQuery {
+                    scope: Some(Scope::Artifact(artifact)),
+                    ..Default::default()
+                })
+                .map(|r| r.expect_err("corrupt span must reject"))
+                .next()
+                .await
+                .expect("one stream item");
+            assert!(
+                matches!(err, SqliteError::CorruptRow(_)),
+                "{corruption}: {err:?}"
+            );
+        }
+    }
+
+    /// Forward-only versioning is keyed on the new
+    /// `(from, to, edge_family, relation_kind)` identity: rewriting the SAME
+    /// depends_on edge at a later version closes the prior window, and an
+    /// `at` (as_of) read still resolves the historical row.
+    #[tokio::test]
+    async fn edge_time_travel_survives_family_split() {
+        let storage = store().await;
+        let artifact = artifact();
+        let a = make_node(&artifact, "a", 1);
+        let b = make_node(&artifact, "b", 1);
+        let mut cs = make_changeset(Scope::Artifact(artifact.clone()), vec![a, b]);
+        cs.edges = vec![edge_between(&artifact, "a", "b", 1)];
+        apply(&storage, cs).await;
+
+        // v2 of the SAME edge identity (confidence bumped) closes v1's window.
+        let mut v2 = edge_between(&artifact, "a", "b", 2);
+        v2.confidence = 0.5;
+        let a2 = make_node(&artifact, "a", 2);
+        let b2 = make_node(&artifact, "b", 2);
+        let mut cs2 = make_changeset(Scope::Artifact(artifact.clone()), vec![a2, b2]);
+        cs2.edges = vec![v2];
+        apply(&storage, cs2).await;
+
+        let head: Vec<Edge> = storage
+            .edges(EdgeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            })
+            .map(|r| r.expect("head"))
+            .collect()
+            .await;
+        assert_eq!(head.len(), 1, "HEAD sees exactly one open row");
+        assert!((head[0].confidence - 0.5).abs() < f32::EPSILON);
+
+        let historical: Vec<Edge> = storage
+            .edges(EdgeQuery {
+                scope: Some(Scope::Artifact(artifact)),
+                snapshot: Some(SnapshotPredicate::at(Snapshot::new(1))),
+                ..Default::default()
+            })
+            .map(|r| r.expect("as_of"))
+            .collect()
+            .await;
+        assert_eq!(historical.len(), 1, "at(1) resolves the closed v1 row");
+        assert!((historical[0].confidence - 0.9).abs() < f32::EPSILON);
+        assert_eq!(historical[0].relation_kind.as_deref(), Some("imports"));
+    }
+
+    /// `graph_head` reports the OPEN node/edge counts + the greatest open
+    /// `version_start` in scope, via the aggregate — the F1 poll marker.
+    #[tokio::test]
+    async fn graph_head_reports_open_counts_and_max_snapshot() {
+        let storage = store().await;
+        let artifact = artifact();
+        let a = make_node(&artifact, "a", 1);
+        let b = make_node(&artifact, "b", 1);
+        let e = edge_between(&artifact, "a", "b", 1);
+        let mut cs = make_changeset(Scope::Artifact(artifact.clone()), vec![a, b]);
+        cs.edges = vec![e];
+        apply(&storage, cs).await;
+
+        let head = storage
+            .graph_head(Some(Scope::Artifact(artifact)))
+            .await
+            .expect("graph_head");
+        assert_eq!(head.node_count, 2);
+        assert_eq!(head.edge_count, 1);
+        assert_eq!(head.max_snapshot, 1);
+    }
+
+    /// The F1 contract: an ingest BETWEEN two `graph_head` calls moves both the
+    /// counts and `max_snapshot`, and with no write in between the marker is
+    /// byte-identical (a stable poll skips the expensive `graph_view`
+    /// refetch).
+    #[tokio::test]
+    async fn graph_head_moves_on_ingest_and_is_stable_without_writes() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        apply(
+            &storage,
+            make_changeset(scope.clone(), vec![make_node(&artifact, "a", 1)]),
+        )
+        .await;
+        let before = storage.graph_head(Some(scope.clone())).await.expect("head");
+        assert_eq!(before.node_count, 1);
+        assert_eq!(before.max_snapshot, 1);
+
+        // A forward ingest of a new identity at snapshot 2.
+        apply(
+            &storage,
+            make_changeset(scope.clone(), vec![make_node(&artifact, "b", 2)]),
+        )
+        .await;
+        let after = storage.graph_head(Some(scope.clone())).await.expect("head");
+        assert_eq!(after.node_count, 2, "count grew");
+        assert_eq!(after.max_snapshot, 2, "max_snapshot advanced");
+        assert_ne!(before, after, "an ingest moves the marker");
+
+        // No write between two polls ⇒ identical marker (stable poll).
+        let steady = storage.graph_head(Some(scope)).await.expect("head");
+        assert_eq!(after, steady, "steady state repeats the same marker");
+    }
+
+    /// A CLOSED history row (a re-ingested identity's prior window) never
+    /// inflates the count — `graph_head` aggregates the OPEN window only,
+    /// distinguishing it from a blunt whole-table scan and locking that a poll
+    /// marker tracks live HEAD, not accumulated history.
+    #[tokio::test]
+    async fn graph_head_counts_only_the_open_window() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        // v1 then v2 of the SAME identity: apply closes v1's window at 2.
+        apply(
+            &storage,
+            make_changeset(scope.clone(), vec![make_node(&artifact, "thing", 1)]),
+        )
+        .await;
+        apply(
+            &storage,
+            make_changeset(scope.clone(), vec![make_node(&artifact, "thing", 2)]),
+        )
+        .await;
+
+        let head = storage.graph_head(Some(scope)).await.expect("head");
+        assert_eq!(head.node_count, 1, "closed v1 row excluded, only open v2");
+        assert_eq!(head.max_snapshot, 2, "open window's version_start");
+    }
+
+    /// An empty scope is an all-zero marker (`COALESCE(MAX, 0)`), never a
+    /// `NULL`/error.
+    #[tokio::test]
+    async fn graph_head_on_empty_scope_is_zero() {
+        let storage = store().await;
+        let head = storage
+            .graph_head(Some(Scope::Artifact(artifact())))
+            .await
+            .expect("head");
+        assert_eq!(head.node_count, 0);
+        assert_eq!(head.edge_count, 0);
+        assert_eq!(head.max_snapshot, 0);
+    }
+
+    #[tokio::test]
+    async fn nodes_page_rejects_a_foreign_cursor() {
+        let storage = store().await;
+        let q = NodeQuery::default();
+        let err = storage
+            .nodes_page(q, NonZeroU32::new(1).unwrap(), Some(Cursor::new("bogus")))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SqliteError::CorruptRow(_)));
+    }
+
+    /// Which read the racing task issues against the half-revised node.
+    #[derive(Clone, Copy)]
+    enum RacingRead {
+        GetNode,
+        Stream,
+    }
+
+    /// Head `version_start`s the read returned for the one revised identity.
+    async fn racing_read(
+        storage: &SqliteStorage,
+        read: RacingRead,
+        scope: &Scope,
+        id: &NodeId,
+    ) -> Result<Vec<i64>, SqliteError> {
+        match read {
+            RacingRead::GetNode => storage
+                .get_node(scope, id)
+                .await
+                .map(|n| vec![n.version.version_start.value()]),
+            RacingRead::Stream => {
+                let q = NodeQuery {
+                    scope: Some(scope.clone()),
+                    ..Default::default()
+                };
+                storage
+                    .nodes(q)
+                    .map(|r| r.map(|n| n.version.version_start.value()))
+                    .collect::<Vec<_>>()
+                    .await
+                    .into_iter()
+                    .collect()
+            }
+        }
+    }
+
+    /// One handle, two tasks. Task A revises a node the way `apply` does —
+    /// close the open window, then insert the successor — and parks between
+    /// the two statements while task B reads. B shares A's connection, so a
+    /// read that did not wait its turn would run inside A's open transaction
+    /// and find no open row. Many rounds, because one lucky schedule proves
+    /// nothing.
+    async fn a_read_never_sees_a_half_revised_node(read: RacingRead) {
+        const ROUNDS: i64 = 40;
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        apply(
+            &storage,
+            make_changeset(scope.clone(), vec![make_node(&artifact, "revised", 1)]),
+        )
+        .await;
+        let id = NodeIdBuilder::new(&artifact).segment("revised").build();
+        let (scope_kind, artifact_id, branch) = scope_columns(&scope);
+        let key = (
+            scope_kind.to_owned(),
+            artifact_id.to_owned(),
+            branch.to_owned(),
+            id.as_str().to_owned(),
+        );
+
+        for round in 0..ROUNDS {
+            let prior = round + 1;
+            let next = round + 2;
+            let (paused_tx, paused_rx) = tokio::sync::oneshot::channel();
+            let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
+
+            let writer = storage.clone();
+            let wkey = key.clone();
+            let task_a = tokio::spawn(async move {
+                writer
+                    .conn
+                    .with_conn(move |conn| {
+                        let tx = conn.transaction_with_behavior(
+                            rusqlite::TransactionBehavior::Immediate,
+                        )?;
+                        let (sk, aid, br, nid) = wkey;
+                        tx.execute(
+                            "UPDATE nodes SET version_end = ?5
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                       AND node_id = ?4 AND version_end IS NULL",
+                            (sk.as_str(), aid.as_str(), br.as_str(), nid.as_str(), next),
+                        )?;
+                        paused_tx.send(()).expect("announce pause");
+                        resume_rx
+                            .recv_timeout(std::time::Duration::from_secs(60))
+                            .expect("resume");
+                        tx.execute(
+                            "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
+                         file_path, locator_json, version_start, version_end, enrichment_json,
+                         enrichment_status, review_due, review_pass, content, veracity,
+                         embedding_rejected)
+                     SELECT scope_kind, artifact_id, branch, node_id, kind, name,
+                         file_path, locator_json, ?5, NULL, enrichment_json,
+                         enrichment_status, review_due, review_pass, content, veracity,
+                         embedding_rejected
+                     FROM nodes
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                       AND node_id = ?4 AND version_end = ?5",
+                            (sk.as_str(), aid.as_str(), br.as_str(), nid.as_str(), next),
+                        )?;
+                        tx.commit()?;
+                        Ok(())
+                    })
+                    .await
+                    .expect("revision");
+            });
+
+            paused_rx.await.expect("writer paused mid-revision");
+            let reader = storage.clone();
+            let (rscope, rid) = (scope.clone(), id.clone());
+            let mut task_b =
+                tokio::spawn(async move { racing_read(&reader, read, &rscope, &rid).await });
+            // Room for a read that jumped its turn to run inside A's open
+            // transaction.
+            let early = tokio::time::timeout(std::time::Duration::from_millis(30), &mut task_b)
+                .await
+                .ok();
+            resume_tx.send(()).expect("resume writer");
+            task_a.await.expect("writer task");
+            let seen = match early {
+                Some(joined) => joined.expect("reader task"),
+                None => task_b.await.expect("reader task"),
+            };
+
+            let seen = seen.unwrap_or_else(|e| {
+                panic!("round {round}: read observed an open transaction: {e}")
+            });
+            assert_eq!(
+                seen.len(),
+                1,
+                "round {round}: exactly one head row, got {seen:?}"
+            );
+            assert!(
+                seen[0] == prior || seen[0] == next,
+                "round {round}: read {seen:?}, committed states are {prior} and {next}"
+            );
+        }
+    }
+
+    /// A gate held across the whole drain would deadlock a caller that writes
+    /// through the same handle before finishing its stream.
+    #[tokio::test]
+    async fn a_write_through_the_handle_completes_while_a_stream_is_undrained() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        apply(
+            &storage,
+            make_changeset(scope.clone(), make_many_nodes(&artifact, 3, 1)),
+        )
+        .await;
+        let mut stream = storage.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        stream.next().await.expect("first row").expect("decode");
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            storage.apply(make_changeset(
+                scope,
+                vec![make_node(&artifact, "written_mid_drain", 2)],
+            )),
+        )
+        .await
+        .expect("a write must not wait on an undrained stream")
+        .expect("apply");
+        let rest = stream.collect::<Vec<_>>().await;
+        assert!(rest.iter().all(Result::is_ok), "drain resumes: {rest:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn get_node_never_sees_another_tasks_open_revision() {
+        a_read_never_sees_a_half_revised_node(RacingRead::GetNode).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nodes_stream_never_sees_another_tasks_open_revision() {
+        a_read_never_sees_a_half_revised_node(RacingRead::Stream).await;
+    }
+
+    fn chunk(rows: u32) -> NonZeroU32 {
+        NonZeroU32::new(rows).expect("nonzero chunk")
+    }
+
+    /// Statements a drain of `rows` at `chunk_rows` issues: every full chunk,
+    /// then the short one that ends it — empty when the rows divide evenly.
+    fn statements_for(rows: usize, chunk_rows: u32) -> usize {
+        rows / chunk_rows as usize + 1
+    }
+
+    async fn drain<T: std::fmt::Debug>(
+        stream: BoxStream<'static, Result<T, SqliteError>>,
+    ) -> Vec<T> {
+        stream
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+            .expect("drain")
+    }
+
+    /// A stream whose chunks are smaller than the fixture yields exactly the
+    /// rows a page walk does, in the same order — at a chunk that does not
+    /// divide the rows, one that does (so the last chunk is empty), and one row
+    /// per chunk. The statement count proves the chunks were real: a single
+    /// statement would give the same rows.
+    #[tokio::test]
+    async fn a_stream_chunked_smaller_than_the_fixture_equals_the_drained_pages() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        const NODES: usize = 23;
+        let edges: Vec<Edge> = (0..11)
+            .map(|i| edge_between(&artifact, &format!("fn_{i}"), &format!("fn_{}", i + 1), 1))
+            .collect();
+        apply(
+            &storage,
+            ChangeSet {
+                edges: edges.clone(),
+                ..make_changeset(scope.clone(), make_many_nodes(&artifact, NODES, 1))
+            },
+        )
+        .await;
+        let node_q = NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        };
+        let edge_q = EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        };
+
+        let mut paged_nodes = Vec::new();
+        let mut after = None;
+        loop {
+            let page = storage
+                .nodes_page(node_q.clone(), chunk(5), after)
+                .await
+                .expect("node page");
+            paged_nodes.extend(page.items);
+            match page.next_cursor {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+        let mut paged_edges = Vec::new();
+        let mut after = None;
+        loop {
+            let page = storage
+                .edges_page(edge_q.clone(), chunk(3), after)
+                .await
+                .expect("edge page");
+            paged_edges.extend(page.items);
+            match page.next_cursor {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+        assert_eq!(paged_nodes.len(), NODES, "the page walk reaches every node");
+        assert_eq!(paged_edges.len(), edges.len(), "and every edge");
+
+        for rows in [1, 4, 23] {
+            let _ = take_issued_statements();
+            let streamed = drain(storage.nodes_chunked(node_q.clone(), chunk(rows))).await;
+            assert_eq!(
+                take_issued_statements().len(),
+                statements_for(NODES, rows),
+                "chunk {rows}"
+            );
+            assert_eq!(streamed, paged_nodes, "nodes at chunk {rows}");
+
+            let _ = take_issued_statements();
+            let streamed = drain(storage.edges_chunked(edge_q.clone(), chunk(rows))).await;
+            assert_eq!(
+                take_issued_statements().len(),
+                statements_for(edges.len(), rows),
+                "chunk {rows}"
+            );
+            assert_eq!(streamed, paged_edges, "edges at chunk {rows}");
+        }
+    }
+
+    /// A range read selects several windows of one identity, all sharing its
+    /// id, so a chunk boundary inside that run must not drop the rest of it.
+    /// One row per chunk puts a boundary between every window.
+    ///
+    /// The unscoped read runs over the same ids in two scopes. The schema keys
+    /// a row by scope AND id, so nothing stops one id living in two scopes, and
+    /// only the scope columns in the stream key keep the second from being
+    /// skipped. The copy is raw SQL because `apply` derives the scope from the
+    /// node and would never write that shape.
+    #[tokio::test]
+    async fn a_chunked_history_stream_yields_every_window_of_every_identity() {
+        let storage = store().await;
+        let first = artifact();
+        let scope = Scope::Artifact(first.clone());
+        for band in 1..=4 {
+            let vs = Snapshot::committed(band).unwrap().value();
+            apply(
+                &storage,
+                make_changeset(scope.clone(), make_many_nodes(&first, 3, vs)),
+            )
+            .await;
+        }
+        storage
+            .conn
+            .execute(
+                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
+                     file_path, locator_json, version_start, version_end, enrichment_json,
+                     enrichment_status, review_due, review_pass, content, veracity,
+                     embedding_rejected, external_calls_json, split_label_json, structural_only)
+                 SELECT scope_kind, artifact_id, 'mirror', node_id, kind, name,
+                     file_path, locator_json, version_start, version_end, enrichment_json,
+                     enrichment_status, review_due, review_pass, content, veracity,
+                     embedding_rejected, external_calls_json, split_label_json, structural_only
+                 FROM nodes",
+                (),
+            )
+            .await
+            .expect("mirror every row into a second scope");
+        let history = |scope: Option<Scope>| NodeQuery {
+            scope,
+            snapshot: Some(SnapshotPredicate::AtOrAfter(
+                Snapshot::committed(1).unwrap(),
+            )),
+            ..Default::default()
+        };
+        let windows = |nodes: Vec<Node>| {
+            nodes
+                .into_iter()
+                .map(|n| {
+                    (
+                        n.core.id.as_str().to_owned(),
+                        n.version.version_start.value(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let scoped = Some(Scope::Artifact(first.clone()));
+        let whole =
+            windows(drain(storage.nodes_chunked(history(scoped.clone()), chunk(10_000))).await);
+        assert_eq!(whole.len(), 3 * 4, "one statement sees every window");
+        let one_by_one = windows(drain(storage.nodes_chunked(history(scoped), chunk(1))).await);
+        assert_eq!(one_by_one, whole, "scoped, one row per chunk");
+
+        let whole = windows(drain(storage.nodes_chunked(history(None), chunk(10_000))).await);
+        assert_eq!(whole.len(), 2 * 3 * 4, "both scopes, every window");
+        let one_by_one = windows(drain(storage.nodes_chunked(history(None), chunk(1))).await);
+        assert_eq!(one_by_one, whole, "unscoped, one row per chunk");
+    }
+
+    /// Walks every page of `q` at `limit` rows a page.
+    async fn node_page_walk(storage: &SqliteStorage, q: &NodeQuery, limit: u32) -> Vec<Node> {
+        let mut out = Vec::new();
+        let mut after = None;
+        loop {
+            let page = storage
+                .nodes_page(q.clone(), chunk(limit), after)
+                .await
+                .expect("node page");
+            out.extend(page.items);
+            match page.next_cursor {
+                Some(next) => after = Some(next),
+                None => return out,
+            }
+        }
+    }
+
+    /// Walks every page of `q` at `limit` rows a page.
+    async fn edge_page_walk(storage: &SqliteStorage, q: &EdgeQuery, limit: u32) -> Vec<Edge> {
+        let mut out = Vec::new();
+        let mut after = None;
+        loop {
+            let page = storage
+                .edges_page(q.clone(), chunk(limit), after)
+                .await
+                .expect("edge page");
+            out.extend(page.items);
+            match page.next_cursor {
+                Some(next) => after = Some(next),
+                None => return out,
+            }
+        }
+    }
+
+    /// Copies every row of `table` into the `mirror` branch of the same
+    /// artifact, so one identity lives in two scopes. Raw SQL because `apply`
+    /// derives the scope from the row and would never write that shape.
+    async fn mirror_into_a_second_scope(storage: &SqliteStorage, table: &str) {
+        let columns = column_list(storage, table).await;
+        let source = columns
+            .iter()
+            .map(|c| {
+                if c == "branch" {
+                    "'mirror'".to_owned()
+                } else {
+                    c.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        storage
+            .conn
+            .execute(
+                &format!(
+                    "INSERT INTO {table} ({}) SELECT {source} FROM {table}",
+                    columns.join(", ")
+                ),
+                (),
+            )
+            .await
+            .expect("mirror every row into a second scope");
+    }
+
+    /// Four revisions of three nodes and two edges in one artifact, then the
+    /// same rows again in a second scope: every identity has four windows in
+    /// each of two scopes.
+    async fn two_scope_history(storage: &SqliteStorage) {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        for band in 1..=4 {
+            let vs = Snapshot::committed(band).unwrap().value();
+            apply(
+                storage,
+                ChangeSet {
+                    edges: vec![
+                        edge_between(&artifact, "fn_0", "fn_1", vs),
+                        edge_between(&artifact, "fn_1", "fn_2", vs),
+                    ],
+                    ..make_changeset(scope.clone(), make_many_nodes(&artifact, 3, vs))
+                },
+            )
+            .await;
+        }
+        mirror_into_a_second_scope(storage, "nodes").await;
+        mirror_into_a_second_scope(storage, "edges").await;
+    }
+
+    fn history_from_band_one() -> Option<SnapshotPredicate> {
+        Some(SnapshotPredicate::AtOrAfter(
+            Snapshot::committed(1).unwrap(),
+        ))
+    }
+
+    fn edge_windows(edges: Vec<Edge>) -> Vec<(String, String, String, i64)> {
+        edges
+            .into_iter()
+            .map(|e| {
+                let Scope::Artifact(artifact) = &e.scope else {
+                    panic!("an artifact edge: {e:?}");
+                };
+                (
+                    artifact.branch.to_string(),
+                    e.from.as_str().to_owned(),
+                    e.to.as_str().to_owned(),
+                    e.version.version_start.value(),
+                )
+            })
+            .collect()
+    }
+
+    /// The edge half of the history stream: a chunk boundary between two
+    /// windows of one edge, or between one edge's two scopes, drops nothing.
+    #[tokio::test]
+    async fn a_chunked_history_edge_stream_yields_every_window_of_every_identity() {
+        let storage = store().await;
+        two_scope_history(&storage).await;
+        let history = |scope: Option<Scope>| EdgeQuery {
+            scope,
+            snapshot: history_from_band_one(),
+            ..Default::default()
+        };
+        let scoped = Some(Scope::Artifact(artifact()));
+        let whole = edge_windows(
+            drain(storage.edges_chunked(history(scoped.clone()), chunk(10_000))).await,
+        );
+        assert_eq!(whole.len(), 2 * 4, "one statement sees every window");
+        let one_by_one =
+            edge_windows(drain(storage.edges_chunked(history(scoped), chunk(1))).await);
+        assert_eq!(one_by_one, whole, "scoped, one row per chunk");
+
+        let whole = edge_windows(drain(storage.edges_chunked(history(None), chunk(10_000))).await);
+        assert_eq!(whole.len(), 2 * 2 * 4, "both scopes, every window");
+        let one_by_one = edge_windows(drain(storage.edges_chunked(history(None), chunk(1))).await);
+        assert_eq!(one_by_one, whole, "unscoped, one row per chunk");
+    }
+
+    /// A page walk of a history read returns every window, scoped and not, at
+    /// one row a page and at a size that splits a run of windows: the pages
+    /// resume on every key the stream does, so they return what it returns.
+    #[tokio::test]
+    async fn a_history_page_walk_returns_every_window_of_every_identity() {
+        let storage = store().await;
+        two_scope_history(&storage).await;
+        for scope in [Some(Scope::Artifact(artifact())), None] {
+            let scopes = if scope.is_some() { 1 } else { 2 };
+            let node_q = NodeQuery {
+                scope: scope.clone(),
+                snapshot: history_from_band_one(),
+                ..Default::default()
+            };
+            let edge_q = EdgeQuery {
+                scope: scope.clone(),
+                snapshot: history_from_band_one(),
+                ..Default::default()
+            };
+            let streamed_nodes = drain(storage.nodes_chunked(node_q.clone(), chunk(10_000))).await;
+            let streamed_edges = drain(storage.edges_chunked(edge_q.clone(), chunk(10_000))).await;
+            assert_eq!(streamed_nodes.len(), scopes * 3 * 4, "{scope:?}");
+            assert_eq!(streamed_edges.len(), scopes * 2 * 4, "{scope:?}");
+            for limit in [1, 3] {
+                assert_eq!(
+                    node_page_walk(&storage, &node_q, limit).await,
+                    streamed_nodes,
+                    "nodes, {scope:?}, {limit} a page"
+                );
+                assert_eq!(
+                    edge_page_walk(&storage, &edge_q, limit).await,
+                    streamed_edges,
+                    "edges, {scope:?}, {limit} a page"
+                );
+            }
+        }
+    }
+
+    /// A HEAD page's cursor names fewer keys than a history read orders by, so
+    /// handing it to one is refused rather than resumed from a position it
+    /// does not state.
+    #[tokio::test]
+    async fn a_cursor_from_a_differently_keyed_read_is_refused() {
+        let storage = store().await;
+        two_scope_history(&storage).await;
+        let scope = Some(Scope::Artifact(artifact()));
+        let head = NodeQuery {
+            scope: scope.clone(),
+            ..Default::default()
+        };
+        let cursor = storage
+            .nodes_page(head, chunk(1), None)
+            .await
+            .expect("head page")
+            .next_cursor
+            .expect("more than one node");
+        for q in [
+            NodeQuery {
+                scope: scope.clone(),
+                snapshot: history_from_band_one(),
+                ..Default::default()
+            },
+            NodeQuery::default(),
+        ] {
+            let refused = storage.nodes_page(q, chunk(1), Some(cursor.clone())).await;
+            assert!(
+                matches!(refused, Err(SqliteError::CorruptRow(_))),
+                "{refused:?}"
+            );
+        }
+        let refused = storage
+            .edges_page(
+                EdgeQuery {
+                    scope,
+                    ..Default::default()
+                },
+                chunk(1),
+                Some(cursor),
+            )
+            .await;
+        assert!(
+            matches!(refused, Err(SqliteError::CorruptRow(_))),
+            "a node cursor on an edge read: {refused:?}"
+        );
+    }
+
+    /// A chunked drain re-issues its statement once per chunk, so each chunk
+    /// must SEEK to its resume key in index order: a chunk that scanned and
+    /// sorted the table would make a drain quadratic — measured before the
+    /// unscoped keys took the primary key's order: 50k rows drained in 1.5 s,
+    /// 200k in 29 s. Every read shape, scoped or not, HEAD or history, nodes
+    /// or edges, is held to it; pages issue the same statement.
+    #[tokio::test]
+    async fn every_stream_chunk_seeks_its_index_without_sorting() {
+        let storage = store().await;
+        let mut reads = Vec::new();
+        for scope in [Some(Scope::Artifact(artifact())), None] {
+            let label = if scope.is_some() {
+                "scoped"
+            } else {
+                "unscoped"
+            };
+            for (window, snapshot) in [("head", None), ("history", history_from_band_one())] {
+                let node_q = NodeQuery {
+                    scope: scope.clone(),
+                    snapshot,
+                    ..Default::default()
+                };
+                let edge_q = EdgeQuery {
+                    scope: scope.clone(),
+                    snapshot,
+                    ..Default::default()
+                };
+                reads.push((
+                    format!("{label} nodes {window}"),
+                    node_keyset_read(&node_q, NODE_COLUMNS),
+                ));
+                reads.push((format!("{label} edges {window}"), edge_keyset_read(&edge_q)));
+            }
+        }
+        assert_eq!(reads.len(), 8);
+        for (name, read) in reads {
+            let after: Vec<Value> = read
+                .keys
+                .iter()
+                .map(|key| {
+                    if *key == "version_start" {
+                        Value::Integer(1)
+                    } else {
+                        Value::Text("k".into())
+                    }
+                })
+                .collect();
+            let (sql, params) = read.chunk_sql(Some(&after), 8);
+            let mut rows = storage
+                .conn
+                .query(
+                    &format!("EXPLAIN QUERY PLAN {sql}"),
+                    rusqlite::params_from_iter(params),
+                )
+                .await
+                .expect("explain");
+            let mut plan = Vec::new();
+            while let Some(row) = rows.next().await.expect("plan row") {
+                plan.push(row.get::<String>(3).expect("plan detail"));
+            }
+            assert!(
+                plan.iter().all(|step| !step.contains("TEMP B-TREE")),
+                "{name}: the chunk sorts instead of walking an index: {plan:?}"
+            );
+            assert!(
+                plan.iter().any(|step| step.starts_with("SEARCH")),
+                "{name}: the chunk scans instead of seeking: {plan:?}"
+            );
+        }
+    }
+
+    /// A HEAD stream yields each identity once even when a revision commits
+    /// between two of its chunks: the successor window shares the identity the
+    /// stream already passed. A revision AHEAD of the stream is read at its
+    /// new window, as any read after the commit would.
+    #[tokio::test]
+    async fn a_head_stream_yields_a_node_revised_between_chunks_once() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        apply(
+            &storage,
+            make_changeset(scope.clone(), make_many_nodes(&artifact, 3, 1)),
+        )
+        .await;
+        let mut stream = storage.nodes_chunked(
+            NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            },
+            chunk(1),
+        );
+        let first = stream.next().await.expect("first row").expect("decode");
+        assert_eq!(first.core.name, "fn_0");
+
+        apply(
+            &storage,
+            make_changeset(
+                scope,
+                vec![
+                    make_node(&artifact, "fn_0", 2),
+                    make_node(&artifact, "fn_2", 2),
+                ],
+            ),
+        )
+        .await;
+        let rest = drain(stream).await;
+        let seen: Vec<(String, i64)> = std::iter::once(first)
+            .chain(rest)
+            .map(|n| (n.core.name.to_string(), n.version.version_start.value()))
+            .collect();
+        assert_eq!(
+            seen,
+            vec![("fn_0".into(), 1), ("fn_1".into(), 1), ("fn_2".into(), 2)]
+        );
+    }
+
+    /// Nodes and edges written straight into the tables, cloned from one real
+    /// row each so every clone decodes: `count` of each, alternating between
+    /// the `main` and `mirror` branches so an unscoped read spans two scopes.
+    async fn corpus_of(storage: &SqliteStorage, count: i64) {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        apply(
+            storage,
+            ChangeSet {
+                edges: vec![edge_between(&artifact, "fn_0", "fn_1", 1)],
+                ..make_changeset(scope, make_many_nodes(&artifact, 2, 1))
+            },
+        )
+        .await;
+        storage
+            .conn
+            .execute_batch(&format!(
+                "CREATE TEMP TABLE n(i INTEGER PRIMARY KEY);
+                 WITH RECURSIVE c(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM c WHERE i < {last})
+                 INSERT INTO n SELECT i FROM c;
+                 CREATE TEMP TABLE seed_node AS SELECT * FROM nodes WHERE node_id LIKE '%/fn_0';
+                 CREATE TEMP TABLE seed_edge AS SELECT * FROM edges;
+                 DELETE FROM nodes; DELETE FROM edges;
+                 UPDATE seed_node SET node_id = replace(node_id, '/fn_0', '/g_');
+                 UPDATE seed_edge SET from_id = replace(from_id, '/fn_0', '/g_'),
+                                      to_id = replace(to_id, '/fn_1', '/h_');",
+                last = count - 1
+            ))
+            .await
+            .expect("scratch tables");
+        let node_columns = column_list(storage, "nodes").await;
+        let edge_columns = column_list(storage, "edges").await;
+        let pick = |columns: &[String], renamed: &[(&str, &str)]| {
+            columns
+                .iter()
+                .map(|c| {
+                    renamed
+                        .iter()
+                        .find(|(name, _)| name == c)
+                        .map_or_else(|| c.clone(), |(_, expr)| (*expr).to_owned())
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let branch = "CASE WHEN n.i % 2 = 0 THEN 'main' ELSE 'mirror' END";
+        let node_id = "node_id || printf('%06d', n.i)";
+        let from_id = "from_id || printf('%06d', n.i)";
+        let to_id = "to_id || printf('%06d', n.i)";
+        storage
+            .conn
+            .execute(
+                &format!(
+                    "INSERT INTO nodes ({}) SELECT {} FROM temp.seed_node, temp.n",
+                    node_columns.join(", "),
+                    pick(&node_columns, &[("branch", branch), ("node_id", node_id)])
+                ),
+                (),
+            )
+            .await
+            .expect("clone nodes");
+        storage
+            .conn
+            .execute(
+                &format!(
+                    "INSERT INTO edges ({}) SELECT {} FROM temp.seed_edge, temp.n",
+                    edge_columns.join(", "),
+                    pick(
+                        &edge_columns,
+                        &[("branch", branch), ("from_id", from_id), ("to_id", to_id)]
+                    )
+                ),
+                (),
+            )
+            .await
+            .expect("clone edges");
+        storage
+            .conn
+            .execute_batch("ANALYZE")
+            .await
+            .expect("analyze");
+    }
+
+    async fn column_list(storage: &SqliteStorage, table: &str) -> Vec<String> {
+        let mut rows = storage
+            .conn
+            .query(
+                &format!("SELECT name FROM pragma_table_info('{table}')"),
+                (),
+            )
+            .await
+            .expect("columns");
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.expect("column") {
+            out.push(row.get::<String>(0).expect("name"));
+        }
+        out
+    }
+
+    /// The measurement behind the unscoped stream's key order: drains an
+    /// unscoped HEAD read of nodes and of edges over a generated corpus and
+    /// prints rows, statements and wall time. Ignored because it measures; the
+    /// plan test is the guard.
+    #[tokio::test]
+    #[ignore = "measurement: run with --run-ignored only"]
+    async fn measure_unscoped_stream_cost_at_corpus_scale() {
+        let rows: i64 = std::env::var("HYLLA_MEASURE_ROWS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(50_000);
+        let storage = store().await;
+        corpus_of(&storage, rows).await;
+        let _ = take_issued_statements();
+        let started = std::time::Instant::now();
+        let nodes = drain(storage.nodes(NodeQuery::default())).await.len();
+        let node_time = started.elapsed();
+        let node_statements = take_issued_statements().len();
+        let started = std::time::Instant::now();
+        let edges = drain(storage.edges(EdgeQuery::default())).await.len();
+        let edge_time = started.elapsed();
+        let edge_statements = take_issued_statements().len();
+        println!(
+            "MEASURED rows={rows} nodes={nodes} statements={node_statements} time={node_time:?} \
+             | edges={edges} statements={edge_statements} time={edge_time:?}"
+        );
+        assert_eq!(nodes as i64, rows);
+        assert_eq!(edges as i64, rows);
+    }
+}

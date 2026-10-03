@@ -1,5 +1,5 @@
 //! A board card can be archived and unarchived without losing anything, and a
-//! card can be created under a parent card. Real libsql, through the public
+//! card can be created under a parent card. Real SQLite, through the public
 //! surface only.
 
 use camino::Utf8PathBuf;

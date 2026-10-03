@@ -63,6 +63,7 @@ mod bench;
 mod case_guard;
 mod ci_job;
 mod dep_hygiene;
+mod dependency_guard;
 mod doc_counts;
 mod doc_foundation;
 mod doctor;

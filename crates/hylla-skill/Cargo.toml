@@ -18,7 +18,7 @@ toml = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-hylla-storage-libsql = { path = "../hylla-storage-libsql" }
+hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 hylla-test-support = { path = "../hylla-test-support" }
 pretty_assertions = { workspace = true }
 

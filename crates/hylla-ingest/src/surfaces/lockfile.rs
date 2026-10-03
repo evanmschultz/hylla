@@ -603,7 +603,7 @@ impl SurfaceWalker for LockfileWalker {
 mod tests {
     use futures::StreamExt;
     use hylla_model::{ChangeSet, EdgeQuery, NodeQuery};
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
 
@@ -988,7 +988,7 @@ mod tests {
     /// E2E (S4 integration): ingesting a `Cargo.lock` fixture through
     /// `walk_surface` folds the `build.Lockfile` node AND the within-corpus
     /// `deps.Package`/`depends_on` graph into ONE `BuildOutput`; a single atomic
-    /// `apply` lands them, both queryable back off real libsql, with the
+    /// `apply` lands them, both queryable back off real SQLite, with the
     /// materialization counts surfaced in the per-lockfile report.
     #[tokio::test]
     async fn walk_surface_materializes_dependency_graph_into_the_same_ingest() {
@@ -1041,7 +1041,7 @@ version = "2.0.0"
         );
 
         // Fold ships in ONE atomic apply.
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
             .apply(ChangeSet {
@@ -1092,7 +1092,7 @@ version = "2.0.0"
     /// version — mirroring this repo's `./Cargo.lock` + `./app/src-tauri/
     /// Cargo.lock` both locking `adler2 2.0.1` — must fold that shared
     /// `deps.Package` identity to ONE node, KEEP the distinct `depends_on`
-    /// edges from BOTH roots, and apply CLEAN through real libsql (no
+    /// edges from BOTH roots, and apply CLEAN through real SQLite (no
     /// `DuplicateBatchIdentity`).
     #[tokio::test]
     async fn two_lockfiles_sharing_a_package_fold_to_one_node_keeping_both_roots() {
@@ -1171,9 +1171,9 @@ version = "2.0.1"
             "root_a->adler2 + root_b->adler2"
         );
 
-        // The whole batch applies CLEAN through real libsql — the reject that
+        // The whole batch applies CLEAN through real SQLite — the reject that
         // broke self-ingest never fires.
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         storage
             .apply(ChangeSet {

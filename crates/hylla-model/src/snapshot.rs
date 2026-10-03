@@ -7,7 +7,7 @@
 //! history rows never physically existed (`docs/archive/RUST_REWRITE_EVALUATION.md`
 //! "versioning honesty"). The locked ruling for this rebuild is REAL
 //! time-travel: window-closing happens inside the atomic `apply()` (owned by
-//! `hylla-storage-libsql`), and `as_of` (`SnapshotPredicate::At`) reads must
+//! `hylla-storage-sqlite`), and `as_of` (`SnapshotPredicate::At`) reads must
 //! see closed rows.
 //! This module supplies the pure, storage-independent shape + the
 //! forward-only comparator the storage adapter and layer share.
@@ -254,7 +254,7 @@ impl SnapshotWindow {
     /// typed reject BEFORE any write, never a silently-persisted invalid window.
     ///
     /// READS deliberately do NOT call this: read-path hydration
-    /// (`hylla-storage-libsql` `reads.rs`) reconstructs windows from persisted
+    /// (`hylla-storage-sqlite` `reads.rs`) reconstructs windows from persisted
     /// rows and must tolerate legacy raw/band-0 shapes (DL-71) — fail-loud
     /// belongs at the write boundary, read tolerance of history is ratified.
     ///

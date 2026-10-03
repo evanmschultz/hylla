@@ -14,7 +14,7 @@ use hylla_doc::PdfiumDocLoader;
 use hylla_ingest::pipeline::IngestPipeline;
 use hylla_ingest::testing;
 use hylla_model::{ArtifactRef, EdgeQuery, NodeQuery, Scope, Snapshot};
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use tempfile::TempDir;
 
 type Files = BTreeMap<&'static str, &'static str>;
@@ -154,7 +154,7 @@ impl Ingested {
 /// Ingests `root` (spelled exactly as given) into a fresh on-disk store.
 async fn ingest(root: &Utf8Path) -> Ingested {
     let work = TempDir::new().expect("store tempdir");
-    let storage = LibsqlStorage::open_local(work.path().join("corpus.db"))
+    let storage = SqliteStorage::open_local(work.path().join("corpus.db"))
         .await
         .expect("open corpus file");
     storage
@@ -164,7 +164,7 @@ async fn ingest(root: &Utf8Path) -> Ingested {
     let blobs = FsBlobStore::new(
         Utf8PathBuf::from_path_buf(work.path().join("blobs")).expect("utf8 blob dir"),
     );
-    let pipeline: IngestPipeline<LibsqlStorage, PdfiumDocLoader, FsBlobStore> =
+    let pipeline: IngestPipeline<SqliteStorage, PdfiumDocLoader, FsBlobStore> =
         IngestPipeline::new(storage.clone(), None, blobs)
             .with_language_servers(testing::serverless_languages())
             .with_content_embedding(testing::content_embedding_runtime())

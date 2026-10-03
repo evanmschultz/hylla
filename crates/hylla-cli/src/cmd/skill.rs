@@ -10,7 +10,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use clap::Args;
 use hylla_model::{ArtifactRef, EdgeQuery, NodeId, Scope, SnapshotPredicate};
 use hylla_skill::{GraphSource, ScopeRegistry, SkillDef, run_skill};
-use hylla_storage_libsql::{LibsqlError, LibsqlStorage};
+use hylla_storage_sqlite::{SqliteError, SqliteStorage};
 use serde::Serialize;
 
 use crate::cmd::common;
@@ -91,17 +91,17 @@ pub struct SkillReport {
 /// SILENT CAPS — this is cursor-draining, not truncation).
 const EDGE_DRAIN_PAGE_SIZE: u32 = 500;
 
-/// Adapts `&LibsqlStorage` to [`GraphSource`] — the same one-line-forwarding
+/// Adapts `&SqliteStorage` to [`GraphSource`] — the same one-line-forwarding
 /// pattern `hylla-mcp`'s own `hylla_skill_run` tool uses, duplicated here
 /// (rather than shared) because `hylla-mcp`'s adapter is private to that
 /// crate and this CLI has no dependency-direction reason to expose it.
-/// Drains `LibsqlStorage::edges_page` in a loop (rather than the `Storage`
+/// Drains `SqliteStorage::edges_page` in a loop (rather than the `Storage`
 /// trait's `edges()` `BoxStream`) so this crate never needs `futures` as a
 /// direct dependency for a single call site.
-struct StorageSource<'a>(&'a LibsqlStorage);
+struct StorageSource<'a>(&'a SqliteStorage);
 
 impl GraphSource for StorageSource<'_> {
-    type Error = LibsqlError;
+    type Error = SqliteError;
 
     async fn outgoing_edges(
         &self,
@@ -457,9 +457,9 @@ mod tests {
     /// ABOVE the overlay's start is what puts the band clause in reach; which
     /// exclusion actually fires is pinned down by the stored-start assertion
     /// below TOGETHER WITH the HEAD positive control in the test.
-    async fn band_fixture(artifact: &ArtifactRef) -> (LibsqlStorage, Node, Node) {
+    async fn band_fixture(artifact: &ArtifactRef) -> (SqliteStorage, Node, Node) {
         let scope = Scope::Artifact(artifact.clone());
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
 
         let legacy = make_node(artifact, "legacy.rs", 1);
@@ -583,7 +583,7 @@ mod tests {
         );
     }
 
-    /// Real, in-process libsql-backed proof: a skill def file on disk, seeded
+    /// Real, in-process SQLite-backed proof: a skill def file on disk, seeded
     /// graph data, and a real bounded-BFS skill run producing group +
     /// suggested_next with no verdict field anywhere in the report type.
     ///
@@ -611,7 +611,7 @@ mod tests {
         )
         .unwrap();
 
-        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
         storage.ensure_schema().await.unwrap();
         storage
             .apply(ChangeSet {

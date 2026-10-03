@@ -22,7 +22,7 @@ use hylla_model::weights::UnitWeight;
 use hylla_model::{
     ArtifactRef, NodeId, Scope, SearchQuery, Snapshot, SnapshotPredicate, VectorSearchMode,
 };
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use serde::{Deserialize, Serialize};
 
 use crate::judgments::Query;
@@ -557,7 +557,7 @@ struct VectorRoute {
 pub(crate) struct IngestedCorpus {
     _scratch: Scratch,
     decl: FusionDecl,
-    storage: LibsqlStorage,
+    storage: SqliteStorage,
     scope: Scope,
     now: Snapshot,
     vector: Option<VectorRoute>,

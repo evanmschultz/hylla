@@ -135,7 +135,7 @@ env[8]{id,what,why_open,action}:
   HK4,"memory-file prune of superseded Go-era handoffs (rollout item 8)","dev-run rm required","dev runs rm"
   HK5,"RESOLVED 2026-07-18: typescript-language-server installed globally by dev","closed","prune row at next ledger sweep"
   HK6,"graph has 2 self-loop edges (doc concept extraction; was 3, incremental 2026-07-13 update)","cosmetic health-check flag","next full graph rebuild — verify gone, then close row"
-  HK7,"workspace load-flake class (BROADENED 2026-07-19): hylla-harness timeout_kills_process_and_all_descendants + concurrency_is_bounded_by_the_semaphore, hylla-cli lagom_compat hylla_serve_tolerates_lagoms_double_initialize_probe (10s serve-spawn), PLUS hylla-ingest xfile_ingest real-bage tests (aliased_reexported_member_path_never_binds_unrelated_top_level_fn, attribute_item_never_binds_a_same_named_import) + hylla-concept handlers_libsql link_corpus/submit tests — ALL hit the 45s×2=90s terminate-after under full-workspace parallel load (esp. when a graphify rebuild runs concurrently), PASS isolated (the two xfile tests = 8.2s/0.03s alone; QA-observed 2026-07-17 ×2 + 2026-07-19 ×3). ROOT CAUSE = CPU oversubscription, NOT hangs/slow tests. HARD LESSON: never run concurrent cargo nextest invocations, and expect timeouts if the post-commit graphify rebuild overlaps the gate.","timing-sensitive under CPU contention; nextest hang guard (45s×2) already in place","if recurrence: raise slow-timeout period (45s->90s) for the real-libsql/bage crates, or nextest test-groups w/ bounded concurrency for hylla-ingest/hylla-concept; run the pre-push gate on a quiet machine w/ no graphify rebuild in flight"
+  HK7,"workspace load-flake class (BROADENED 2026-07-19): hylla-harness timeout_kills_process_and_all_descendants + concurrency_is_bounded_by_the_semaphore, hylla-cli lagom_compat hylla_serve_tolerates_lagoms_double_initialize_probe (10s serve-spawn), PLUS hylla-ingest xfile_ingest real-bage tests (aliased_reexported_member_path_never_binds_unrelated_top_level_fn, attribute_item_never_binds_a_same_named_import) + hylla-concept handlers_sqlite link_corpus/submit tests — ALL hit the 45s×2=90s terminate-after under full-workspace parallel load (esp. when a graphify rebuild runs concurrently), PASS isolated (the two xfile tests = 8.2s/0.03s alone; QA-observed 2026-07-17 ×2 + 2026-07-19 ×3). ROOT CAUSE = CPU oversubscription, NOT hangs/slow tests. HARD LESSON: never run concurrent cargo nextest invocations, and expect timeouts if the post-commit graphify rebuild overlaps the gate.","timing-sensitive under CPU contention; nextest hang guard (45s×2) already in place","if recurrence: raise slow-timeout period (45s->90s) for the real-libsql/bage crates, or nextest test-groups w/ bounded concurrency for hylla-ingest/hylla-concept; run the pre-push gate on a quiet machine w/ no graphify rebuild in flight"
   HK8,"recurring hazard (DL-100): stale target/debug/deps state (nlink 65535) strands hylla test-list children at macOS _dyld_start; signature and remedy live in HYLLA.md §11","not a code-test failure; the old workspace cache remains undeleted","run gates against the standing gate dir; delete/rotate the old cache only with explicit approval"
 ```
 
@@ -219,7 +219,7 @@ read-check-then-apply class (predates D1b; sol S3, byte-verified). Fix = ingest-
 per-(artifact,branch) serialization or apply-embedded forward guard. G6/G9 adjacency unit.
 
 ## AF17 · libsql adapter Clone shares ONE connection — IMMEDIATE txn excludes connections, not clones (routed 2026-07-19, DL-69)
-#[derive(Clone)] LibsqlStorage (lib.rs:393) clones share the connection: BEGIN IMMEDIATE in
+#[derive(Clone)] SqliteStorage (lib.rs:393) clones share the connection: BEGIN IMMEDIATE in
 apply/apply_cas/advance_working_set excludes OTHER connections; concurrent ops on clones of
 the same handle can enter/observe an open fold txn (partial-state reads; rolled back writes).
 Pre-existing adapter-wide posture since F5/DL-5, not caller-reachable in current single-writer
@@ -229,7 +229,7 @@ concurrency lane.
 ## AF18 · edge-owner/surface discriminator column (routed 2026-07-19, DL-79)
 INGEST_OWNED_OUTBOUND_KINDS (apply.rs) + INGEST_OWNED_OUTBOUND_KINDS_MIRROR (self_test.rs)
 are TWO parallel literal kind-allowlists because edges carry no owner column and layering
-forbids storage-libsql→hylla-ingest deps. Durable fix = edges.owner_surface enum
+forbids storage-sqlite→hylla-ingest deps. Durable fix = edges.owner_surface enum
 {StructuralIngest, Concept, Retraction, Deps, Human} — removes both consts, ends the
 kind-classification maintenance invariant, and makes mirror drift structurally impossible
 (round-4 NIT: contains/references pairs have no drift-detecting contract test today).
@@ -296,7 +296,7 @@ promote_working reject with the typed StorageError::WorkingAdvanceUnsupported. C
 that need a working row therefore CAPABILITY-SKIP via a LOUD WorkingAdvanceUnsupported assertion
 (never a silent return) — e.g. leapfrog_reject_precedes_latest_version_column_write asserts the
 double rejects promote_working loud before skipping. Real promote/working-band coverage rides the
-LibsqlStorage port() run (libsql-storage-libsql/tests/contract.rs), which supports the band and
+SqliteStorage port() run (hylla-storage-sqlite/tests/contract.rs), which supports the band and
 executes every promote/column assertion. Building the full working-band model into the double
 (seq/region_hash/promote) is deliberately NOT done (large, and the real adapter is fully asserted)
 — NOT a drift hole.
@@ -405,7 +405,7 @@ defaults to `Ok(None)` (traits.rs) and the shared contract suite (hylla-test-sup
 case exercising it against a band-capable adapter's delete-only close — so a FUTURE band-capable adapter
 (Nebula seam) could regress the delete-only fix silently. Fix = a contract-suite case that opens then
 DELETE-only-closes a working row and asserts `working_band_state` still reports the band (rides the
-LibsqlStorage port() run; InMemoryStorage capability-skips per AF-INMEM-WORKINGBAND). Deferred: the fix is
+SqliteStorage port() run; InMemoryStorage capability-skips per AF-INMEM-WORKINGBAND). Deferred: the fix is
 adapter-locked today and the only band-capable adapter is libsql; add when a second band-capable adapter
 lands. Not a live defect.
 
@@ -443,7 +443,7 @@ Commits `09cab6d` and `b7e4876` replace the routed simultaneous-MISS race with t
 `apply_cas` `InitializeContent` intent. Physical MISS accepts only zero physical history;
 legacy blank healing pins the exact observed open lineage. Both reject unrelated writes,
 edges, evictions, blank/working/preclosed payloads, and stale expected state without writes.
-Two independent `LibsqlStorage::open_local(path)` handles prove simultaneous MISS and
+Two independent `SqliteStorage::open_local(path)` handles prove simultaneous MISS and
 simultaneous blank convergence at both storage and handler boundaries. Exactly one MISS
 caller reports `created=true`; the durable summary matches that actual winner, metadata
 grafts survive blank healing, and both source artifacts retain `expresses` edges. This
@@ -507,7 +507,7 @@ and is routed to E8; E7b/E7c separately own storage-backed refine/concurrency an
 
 ## AF36 · DL-234 override: cleanup-loss window after the candidate-apply commit (Sol r2/r3 re-QA MAJOR, routed 2026-08-23)
 DL-234 rules the working-row cleanup under the explicit override into the CANDIDATE-APPLY transaction,
-which commits at `crates/hylla-storage-libsql/src/ingest_checkpoint.rs:193`. Finalization is a SEPARATE
+which commits at `crates/hylla-storage-sqlite/src/ingest_checkpoint.rs:193`. Finalization is a SEPARATE
 transaction (`:235-239`, `:383-385`) per DL-135's two-transaction protocol. So a failure in pipeline
 validation, report assembly, or finalization (`crates/hylla-ingest/src/pipeline.rs:1275-1295`,
 `:1327-1361`) leaves the cleanup committed AND the candidate unpublished; explicit candidate abandonment
@@ -745,7 +745,7 @@ reason, or a dogfood corpus accumulating orphans large enough to measure.
 
 **Measured, byte-verified.** `crates/hylla-cli/src/cmd/serve.rs` opens the corpus BEFORE the
 missing-declaration reject. On the default on-disk route that opener runs `create_dir_all`,
-`LibsqlStorage::open_local` and the full `ensure_schema` DDL (`crates/hylla-cli/src/cmd/common.rs`
+`SqliteStorage::open_local` and the full `ensure_schema` DDL (`crates/hylla-cli/src/cmd/common.rs`
 around `:376-397`). So `hylla serve` against a config with no `models.embed_content` leaves behind a
 freshly created, fully schema'd, vector-less corpus database that no error, report, or journal names.
 
@@ -923,7 +923,7 @@ change to `DescriptionPolicy` in lagom.
 **Established 2026-08-27 while closing the composition gap.** A test now proves that every persisted
 embedding row carries, per component, the direction the runtime's `Embedder` produced — read back
 through the production `VectorIndex::top_k` surface by querying with basis vectors, since
-`crates/hylla-storage-libsql/src/vector.rs:1508` sets `score = 1.0 - vector_distance_cos(..)`, i.e.
+`crates/hylla-storage-sqlite/src/vector.rs:1508` sets `score = 1.0 - vector_distance_cos(..)`, i.e.
 cosine similarity, and a query of `e_i` therefore returns component `i` of the NORMALIZED stored
 vector.
 

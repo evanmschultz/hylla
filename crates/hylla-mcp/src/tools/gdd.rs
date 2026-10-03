@@ -6325,7 +6325,7 @@ mod tests {
         SnapshotPredicate, SnapshotWindow,
     };
     use hylla_settings::{SettingsDb, TrustKind};
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -6437,7 +6437,7 @@ mod tests {
     }
 
     async fn server_with(node: ModelNode, scope: Scope, binding: ScopeBinding) -> HyllaServer {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -6559,7 +6559,7 @@ mod tests {
         let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
         let n = node(id.clone(), scope.clone(), "main.go", "code.Function");
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -8241,7 +8241,7 @@ mod tests {
             .await
             .unwrap();
         seed_fixture_lsps(&db).await;
-        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
         storage.ensure_schema().await.unwrap();
         let artifact = ArtifactRef::new("github.com/me/A", "main").unwrap();
         let server = HyllaServer::new(bound_binding(&artifact, "sess-a"), Arc::new(storage))
@@ -8318,7 +8318,7 @@ mod tests {
 
         // ---- Instance 1: open a fresh working band via a real mode-2 leg. ----
         let (band, seq_a) = {
-            let storage = LibsqlStorage::open_local(&corpus_path).await.unwrap();
+            let storage = SqliteStorage::open_local(&corpus_path).await.unwrap();
             storage.ensure_schema().await.unwrap();
             let s1 = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
                 .with_trust(temp_trust().await);
@@ -8332,7 +8332,7 @@ mod tests {
         };
 
         // ---- Instance 2: SAME corpus file, EMPTY adopted-band set. ----
-        let storage2 = LibsqlStorage::open_local(&corpus_path).await.unwrap();
+        let storage2 = SqliteStorage::open_local(&corpus_path).await.unwrap();
         let s2 = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage2))
             .with_trust(temp_trust().await)
             .with_commit_identity(commit_identity());
@@ -8438,7 +8438,7 @@ mod tests {
         let repo_path = repo.path().to_str().unwrap().to_string();
         let artifact = ArtifactRef::new("github.com/me/A", "main").unwrap();
 
-        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
         storage.ensure_schema().await.unwrap();
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage.clone()))
             .with_trust(temp_trust().await);
@@ -8503,7 +8503,7 @@ mod tests {
 
         // Instance 1 opens a band, then "crashes".
         {
-            let storage = LibsqlStorage::open_local(&corpus_path).await.unwrap();
+            let storage = SqliteStorage::open_local(&corpus_path).await.unwrap();
             storage.ensure_schema().await.unwrap();
             let s1 = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
                 .with_trust(temp_trust().await);
@@ -8513,7 +8513,7 @@ mod tests {
         }
 
         // Instance 2 refuses the stranded band...
-        let storage2 = LibsqlStorage::open_local(&corpus_path).await.unwrap();
+        let storage2 = SqliteStorage::open_local(&corpus_path).await.unwrap();
         let s2 = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage2))
             .with_trust(temp_trust().await);
         let err = s2
@@ -8561,7 +8561,7 @@ mod tests {
 
         // Instance 1 strands a band on artifact A, then "crashes".
         {
-            let storage = LibsqlStorage::open_local(&corpus_path).await.unwrap();
+            let storage = SqliteStorage::open_local(&corpus_path).await.unwrap();
             storage.ensure_schema().await.unwrap();
             let s1 = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
                 .with_trust(temp_trust().await);
@@ -8570,7 +8570,7 @@ mod tests {
                 .expect("instance 1 strands a band on A");
         }
 
-        let storage2 = LibsqlStorage::open_local(&corpus_path).await.unwrap();
+        let storage2 = SqliteStorage::open_local(&corpus_path).await.unwrap();
         let s2 = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage2))
             .with_trust(temp_trust().await);
 
@@ -8603,7 +8603,7 @@ mod tests {
         let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
         let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
 
-        let concrete = LibsqlStorage::open_in_memory().await.expect("open");
+        let concrete = SqliteStorage::open_in_memory().await.expect("open");
         concrete.ensure_schema().await.expect("schema");
         concrete
             .apply(ChangeSet {
@@ -8684,7 +8684,7 @@ mod tests {
         let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
         let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
 
-        let concrete = LibsqlStorage::open_in_memory().await.expect("open");
+        let concrete = SqliteStorage::open_in_memory().await.expect("open");
         concrete.ensure_schema().await.expect("schema");
         concrete
             .apply(ChangeSet {
@@ -8769,7 +8769,7 @@ mod tests {
         let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
         let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
 
-        let concrete = LibsqlStorage::open_in_memory().await.expect("open");
+        let concrete = SqliteStorage::open_in_memory().await.expect("open");
         concrete.ensure_schema().await.expect("schema");
         concrete
             .apply(ChangeSet {
@@ -8957,7 +8957,7 @@ mod tests {
         );
         assert!(db.trust_requests_pending().await.unwrap().is_empty());
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -9006,7 +9006,7 @@ mod tests {
         let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
         let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
 
-        let concrete = LibsqlStorage::open_in_memory().await.expect("open");
+        let concrete = SqliteStorage::open_in_memory().await.expect("open");
         concrete.ensure_schema().await.expect("schema");
         concrete
             .apply(ChangeSet {
@@ -9103,7 +9103,7 @@ mod tests {
         let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
 
         // Shared storage (ensure_schema on the concrete type BEFORE the dyn coerce).
-        let concrete = LibsqlStorage::open_in_memory().await.expect("open");
+        let concrete = SqliteStorage::open_in_memory().await.expect("open");
         concrete.ensure_schema().await.expect("schema");
         concrete
             .apply(ChangeSet {
@@ -11061,7 +11061,7 @@ mod tests {
     /// A graph-empty server (no seeded node) for the whole-file legs, which
     /// mint / query their own nodes.
     async fn empty_server(binding: ScopeBinding) -> HyllaServer {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         HyllaServer::new(binding, Arc::new(storage)).with_trust(temp_trust().await)
     }
@@ -11498,9 +11498,9 @@ mod tests {
     /// committed-only guard TYPED-REJECTS a working-band mint. Whole-file
     /// create/move legs must route their working-band writes through
     /// `advance_working_set` (the `Open` op), never `apply`, to survive here.
-    async fn server_after_ingest(binding: ScopeBinding) -> (HyllaServer, LibsqlStorage) {
+    async fn server_after_ingest(binding: ScopeBinding) -> (HyllaServer, SqliteStorage) {
         use hylla_storage::ArtifactMeta;
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .upsert_artifact(
@@ -12213,7 +12213,7 @@ mod tests {
 
         // Seed as a committed(1) ingested node + artifact HEAD at committed(1),
         // so head_band == 1 and the delete closes forward at working(1, 1).
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let mut seeded = node(id.clone(), scope.clone(), &path_str, "file.Source");
         seeded.version = SnapshotWindow::open(Snapshot::committed(1).unwrap());
@@ -12522,7 +12522,7 @@ mod tests {
             enrichment: None,
         };
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -12718,7 +12718,7 @@ mod tests {
             .map(|(id, _)| id.clone())
             .expect("func a");
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let seed: Vec<ModelNode> = funcs
             .iter()
@@ -12848,7 +12848,7 @@ mod tests {
             version: SnapshotWindow::open(Snapshot::working(0, 1).unwrap()),
             enrichment: None,
         };
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -13159,7 +13159,7 @@ mod tests {
 
         // Storage seeded so edit_region can RESOLVE the node (a storage read is
         // fine); the trust gate over an empty table refuses before any fs write.
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -13279,7 +13279,7 @@ mod tests {
         .await
         .unwrap();
 
-        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
         storage.ensure_schema().await.unwrap();
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(TrustGate::new(db));
@@ -13334,7 +13334,7 @@ mod tests {
         seed_fixture_lsps(&db).await;
 
         let artifact = artifact();
-        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
         storage.ensure_schema().await.unwrap();
         // The recorded checkout IS the symlink, so the disk path the leg builds
         // is lexically outside the trusted root.
@@ -13384,7 +13384,7 @@ mod tests {
             assert!(db.trust_bind(&canon, art).await.unwrap(), "pre-bind");
         }
         seed_fixture_lsps(&db).await;
-        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
         storage.ensure_schema().await.unwrap();
         HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(TrustGate::new(db))
@@ -13745,7 +13745,7 @@ mod tests {
         db.trust_set(&root, TrustKind::Dir, TrustDecision::Trusted)
             .await
             .unwrap();
-        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
         storage.ensure_schema().await.unwrap();
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(TrustGate::new(db.clone()));
@@ -13825,7 +13825,7 @@ mod tests {
         db.trust_set(&root, TrustKind::Dir, TrustDecision::Trusted)
             .await
             .unwrap();
-        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
         storage.ensure_schema().await.unwrap();
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(TrustGate::new(db.clone()));
@@ -13881,7 +13881,7 @@ mod tests {
         db.trust_set(&root, TrustKind::Dir, TrustDecision::Trusted)
             .await
             .unwrap();
-        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
         storage.ensure_schema().await.unwrap();
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(TrustGate::new(db.clone()));
@@ -13954,7 +13954,7 @@ mod tests {
         db.trust_set(&root, TrustKind::Dir, TrustDecision::Trusted)
             .await
             .unwrap();
-        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
         storage.ensure_schema().await.unwrap();
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(TrustGate::new(db.clone()));
@@ -14014,7 +14014,7 @@ mod tests {
         db.trust_set(&root, TrustKind::Dir, TrustDecision::Trusted)
             .await
             .unwrap();
-        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
         storage.ensure_schema().await.unwrap();
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(TrustGate::new(db.clone()));
@@ -14169,7 +14169,7 @@ mod tests {
         db.trust_set(&canon, TrustKind::Dir, TrustDecision::Trusted)
             .await
             .unwrap();
-        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
         storage.ensure_schema().await.unwrap();
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(TrustGate::new(db.clone()));
@@ -14392,7 +14392,7 @@ mod tests {
                 .unwrap(),
             "pre-bind the root to A"
         );
-        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
         storage.ensure_schema().await.unwrap();
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(TrustGate::new(db.clone()));
@@ -14490,7 +14490,7 @@ mod tests {
     /// canonical system temp root, of which this dir is a subtree).
     async fn mode2_server() -> (HyllaServer, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_trust(temp_trust().await);
@@ -15158,7 +15158,7 @@ mod tests {
     #[tokio::test]
     async fn tools_gdd_every_leg_refuses_untrusted_repo_before_any_write() {
         let dir = tempfile::tempdir().unwrap();
-        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
         storage.ensure_schema().await.unwrap();
         // EMPTY trust store → every path resolves Unknown → refuse.
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
@@ -15326,14 +15326,14 @@ mod tests {
 
     /// A server whose `ScopeBinding` is AUTHORITY-BOUND to `pinned`
     /// (artifact+branch) with optional shadow `identity`, over a fresh in-memory
-    /// libsql + the trusted-temp gate. Mirrors `mode2_server` but adds the D4b
+    /// SQLite store + the trusted-temp gate. Mirrors `mode2_server` but adds the D4b
     /// authority pin the gate enforces.
     async fn bound_server(
         pinned: &ArtifactRef,
         identity: Option<ShadowSessionIdentity>,
     ) -> (HyllaServer, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let binding = ScopeBinding::unrestricted().with_authority(Some(AuthorityBinding {
             artifact: pinned.clone(),
@@ -16064,7 +16064,7 @@ mod tests {
     // paths (pre-mutation release / post-durable settle / disarm no-op /
     // multi-reserve / no-runtime) are the faithful coverage of the cancellation
     // class. A full end-to-end `JoinHandle::abort` of a live `run_*` leg is NOT
-    // added: on the local libsql adapter every in-leg await is sync-in-poll (never
+    // added: on the local SQLite adapter every in-leg await is sync-in-poll (never
     // parks), so `abort()` cannot deterministically land at a chosen hold-point —
     // it either drops the future before the pin is taken (no-op) or after the leg
     // completes (nothing to abort). A deterministic leg-abort test needs a

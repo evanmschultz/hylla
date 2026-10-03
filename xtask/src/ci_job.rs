@@ -2,7 +2,8 @@
 //!
 //! The workflow YAML keeps only runner setup and calls these entry points, so a contributor runs
 //! byte-for-byte what GitHub runs before spending runner minutes on it. `workflow_drift` fails the
-//! lint job if a workflow job stops calling its entry point or runs checks of its own.
+//! lint job if a workflow job stops calling its entry point or runs checks of its own. The one
+//! job that cannot call its entry point says so in its registration ([`Hosted::InlineScript`]).
 //!
 //! Path filters live here and nowhere else. The pre-push hook evaluates them against the local
 //! change set; the workflow's `changes` job evaluates them against the PR by calling
@@ -18,14 +19,15 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 use crate::{
-    COVERAGE_FLOOR, act, action_pins, advisory_ignores, case_guard, dep_hygiene, env_guard,
-    exact_pins, fmt_gate, foundation, licences, prepush, test_doubles_guard, tree_leaks,
+    COVERAGE_FLOOR, act, action_pins, advisory_ignores, case_guard, dep_hygiene, dependency_guard,
+    env_guard, exact_pins, fmt_gate, foundation, licences, prepush, test_doubles_guard, tree_leaks,
     workflow_drift,
 };
 
 pub const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
 pub const COVERAGE_WORKFLOW: &str = ".github/workflows/coverage.yml";
 pub const SECURITY_WORKFLOW: &str = ".github/workflows/security.yml";
+pub const DEPENDENCY_GUARD_WORKFLOW: &str = ".github/workflows/dependency-guard.yml";
 /// The one workflow that publishes rather than checks: it owes no `ci-job` entry point, and it is
 /// the only one whose token may hold a write scope.
 pub const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
@@ -105,12 +107,27 @@ pub struct Tool {
     pub hint: &'static str,
 }
 
+/// How the hosted job reaches the checks its entry point runs.
+#[derive(Clone, Copy)]
+pub enum Hosted {
+    /// Runner setup, then one `cargo xtask ci-job <name>` step.
+    EntryPoint,
+    /// One inline script and nothing else. For a job that judges a pull request and so must never
+    /// run code from it: calling the entry point takes a checkout and a build of that branch. The
+    /// function returns what is wrong with the script, which is how `workflow_drift` holds it to
+    /// the rule the entry point runs.
+    InlineScript(fn(&str) -> Vec<String>),
+}
+
 pub struct Job {
     pub name: &'static str,
     pub workflow: &'static str,
     pub host: Host,
+    pub hosted: Hosted,
     /// Part of `all` and `changed`. Nightly coverage is run by name only: an instrumented build is
-    /// a third artifact tree nobody should pay for on every push.
+    /// a third artifact tree nobody should pay for on every push. The dependency guard is too: it
+    /// judges a pull request, a local run stands as the maintainer and cannot go red, and act has
+    /// no pull request to ask the API about.
     pub per_push: bool,
     pub filter: Filter,
     pub tools: &'static [Tool],
@@ -181,6 +198,7 @@ pub const JOBS: &[Job] = &[
         name: "lint",
         workflow: CI_WORKFLOW,
         host: Host::Any,
+        hosted: Hosted::EntryPoint,
         per_push: true,
         filter: Filter::Always,
         tools: &[
@@ -211,6 +229,7 @@ pub const JOBS: &[Job] = &[
         name: "frontend-static",
         workflow: CI_WORKFLOW,
         host: Host::Any,
+        hosted: Hosted::EntryPoint,
         per_push: true,
         filter: Filter::Always,
         tools: &[
@@ -240,6 +259,7 @@ pub const JOBS: &[Job] = &[
         name: "frontend-unit",
         workflow: CI_WORKFLOW,
         host: Host::Any,
+        hosted: Hosted::EntryPoint,
         per_push: true,
         filter: Filter::Always,
         tools: &[
@@ -266,6 +286,7 @@ pub const JOBS: &[Job] = &[
         name: "deps-security",
         workflow: SECURITY_WORKFLOW,
         host: Host::Any,
+        hosted: Hosted::EntryPoint,
         per_push: true,
         filter: Filter::Always,
         tools: &[
@@ -283,6 +304,7 @@ pub const JOBS: &[Job] = &[
         name: "test",
         workflow: CI_WORKFLOW,
         host: Host::Any,
+        hosted: Hosted::EntryPoint,
         per_push: true,
         filter: Filter::Always,
         tools: &[
@@ -316,6 +338,7 @@ pub const JOBS: &[Job] = &[
         name: "tauri-suites",
         workflow: CI_WORKFLOW,
         host: Host::MacOs,
+        hosted: Hosted::EntryPoint,
         per_push: true,
         filter: Filter::SkipOnlyIf(TAURI_UNAFFECTED),
         tools: &[CLIPPY, NEXTEST],
@@ -324,6 +347,7 @@ pub const JOBS: &[Job] = &[
         name: "coverage",
         workflow: COVERAGE_WORKFLOW,
         host: Host::Any,
+        hosted: Hosted::EntryPoint,
         per_push: false,
         filter: Filter::Always,
         tools: &[
@@ -334,6 +358,15 @@ pub const JOBS: &[Job] = &[
                 hint: "cargo install --locked cargo-llvm-cov",
             },
         ],
+    },
+    Job {
+        name: dependency_guard::JOB,
+        workflow: DEPENDENCY_GUARD_WORKFLOW,
+        host: Host::Any,
+        hosted: Hosted::InlineScript(dependency_guard::script_problems),
+        per_push: false,
+        filter: Filter::Always,
+        tools: &[],
     },
 ];
 
@@ -698,6 +731,7 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                 task("tree leaks", tree_leaks::check),
             ]
         }
+        dependency_guard::JOB => vec![task("dependency guard", dependency_guard::check)],
         other => unreachable!("job {other} is registered without steps"),
     }
 }
@@ -2055,6 +2089,26 @@ mod tests {
     fn nightly_coverage_is_not_per_push() {
         assert!(!per_push_jobs().iter().any(|j| j.name == "coverage"));
         assert!(job("coverage").is_some());
+    }
+
+    /// It judges a pull request, and locally there is none: whoever runs it stands as the
+    /// maintainer and it cannot go red. In act it would ask the API about a pull request that
+    /// does not exist.
+    #[test]
+    fn the_dependency_guard_runs_by_name_only_and_never_in_act() {
+        let j = job("dependency-guard").expect("the dependency guard has an entry point");
+        assert_eq!(j.workflow, DEPENDENCY_GUARD_WORKFLOW);
+        assert!(!per_push_jobs().iter().any(|k| k.name == j.name));
+        assert!(!act::linux_jobs().iter().any(|k| k.name == j.name));
+        let s = steps(j, &root());
+        assert_eq!(s.len(), 1);
+        let Action::Task(f) = s[0].action else {
+            panic!("the dependency guard step is not a task");
+        };
+        assert!(std::ptr::fn_addr_eq(
+            f,
+            dependency_guard::check as fn(&Path) -> Result<()>
+        ));
     }
 
     #[test]

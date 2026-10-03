@@ -1,5 +1,5 @@
 # hylla-work — the WORK graph (runs, cards, comments, questions, answers,
-# outcomes) in its own work.db, through the one Storage trait + libsql adapter.
+# outcomes) in its own work.db, through the one Storage trait + SQLite adapter.
 [package]
 name = "hylla-work"
 description = "Work graph (kanban cards, runs, comments) stored beside the corpus through the hylla-storage port"
@@ -14,7 +14,7 @@ authors.workspace = true
 hylla-config = { path = "../hylla-config" }
 hylla-model = { path = "../hylla-model" }
 hylla-storage = { path = "../hylla-storage" }
-hylla-storage-libsql = { path = "../hylla-storage-libsql" }
+hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 futures = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

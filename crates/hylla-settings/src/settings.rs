@@ -6,10 +6,10 @@
 
 use std::future::Future;
 
-use libsql::{Row, Value};
 use serde_json::Value as Json;
 use time::OffsetDateTime;
 
+use crate::db::{Row, Value};
 #[cfg(test)]
 use crate::retry::{
     LOCK_RETRY_MAX_ATTEMPTS as SETTING_CREATE_LOCK_MAX_ATTEMPTS,
@@ -378,12 +378,12 @@ mod tests {
         let contender = SettingsDb::open(&path).await.expect("open contender");
         holder
             .conn()
-            .execute_batch("BEGIN IMMEDIATE")
+            .raw_execute_batch("BEGIN IMMEDIATE")
             .await
             .expect("hold independent file write lock");
-        let mut inserted = holder
+        let inserted = holder
             .conn()
-            .query(
+            .raw_query(
                 SETTING_CREATE_SQL,
                 [
                     Value::Text("locked".to_owned()),
@@ -393,7 +393,7 @@ mod tests {
             )
             .await
             .expect("insert uncommitted winner");
-        while inserted.next().await.expect("step the winner").is_some() {}
+        assert_eq!(inserted.len(), 1, "the winner's row is written");
 
         let retry_observed = Arc::new(Barrier::new(2));
         let retry_released = Arc::new(Barrier::new(2));
@@ -428,7 +428,7 @@ mod tests {
         retry_observed.wait().await;
         holder
             .conn()
-            .execute_batch("COMMIT")
+            .raw_execute_batch("COMMIT")
             .await
             .expect("commit independent file winner");
         retry_released.wait().await;
@@ -449,30 +449,32 @@ mod tests {
         assert_eq!(stored.value, json!({"owner": "holder"}));
     }
 
+    /// A driver failure carrying `code`, as SQLite's own refusal arrives.
+    fn failure(code: i32) -> crate::db::Error {
+        crate::db::Error::Driver(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(code),
+            None,
+        ))
+    }
+
     #[test]
     fn setting_create_lock_classification_uses_the_non_negative_primary_code() {
         for code in [5, 6, 261, 262, 517, 518] {
             assert!(
-                is_retryable_setting_create_lock(&libsql::Error::SqliteFailure(
-                    code,
-                    "retryable lock".to_owned()
-                )),
+                is_retryable_setting_create_lock(&failure(code)),
                 "SQLite lock-family code {code} must retry"
             );
         }
 
         for code in [0, 4, 7, 19, -1, -250, -251] {
             assert!(
-                !is_retryable_setting_create_lock(&libsql::Error::SqliteFailure(
-                    code,
-                    "not a retryable lock".to_owned()
-                )),
+                !is_retryable_setting_create_lock(&failure(code)),
                 "unrelated or negative code {code} must not retry"
             );
         }
-        assert!(!is_retryable_setting_create_lock(&libsql::Error::Misuse(
-            "not sqlite failure".to_owned()
-        )));
+        assert!(!is_retryable_setting_create_lock(
+            &crate::db::Error::Driver(rusqlite::Error::InvalidQuery)
+        ));
     }
 
     #[tokio::test]
@@ -484,10 +486,7 @@ mod tests {
                 || {
                     execute_count += 1;
                     std::future::ready(if execute_count == 1 {
-                        Err(libsql::Error::SqliteFailure(
-                            code,
-                            "retryable lock".to_owned(),
-                        ))
+                        Err(failure(code))
                     } else {
                         Ok(0)
                     })
@@ -513,10 +512,7 @@ mod tests {
         let error = execute_with_lock_retry(
             || {
                 execute_count += 1;
-                std::future::ready(Err(libsql::Error::SqliteFailure(
-                    19,
-                    "constraint failed".to_owned(),
-                )))
+                std::future::ready(Err(failure(19)))
             },
             |_| {
                 retry_count += 1;
@@ -545,10 +541,7 @@ mod tests {
         let error = execute_with_lock_retry(
             || {
                 execute_count += 1;
-                std::future::ready(Err(libsql::Error::SqliteFailure(
-                    5,
-                    "database is locked".to_owned(),
-                )))
+                std::future::ready(Err(failure(5)))
             },
             |_| {
                 retry_count += 1;

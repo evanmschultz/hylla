@@ -69,12 +69,12 @@ use std::future::Future;
 
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 use focaccia::CaseFold;
-use libsql::{Row, Value};
 use time::OffsetDateTime;
 use unicode_normalization::UnicodeNormalization;
 
+use crate::db::{Query, Row, Value};
 use crate::retry::{
-    count_returned_with_lock_retry, execute_with_lock_retry, query_first_row_with_lock_retry,
+    count_returned_with_lock_retry, execute_with_lock_retry, run_in_turn_with_lock_retry,
 };
 use crate::util::{self, Listing};
 use crate::{SealDriverError, SettingsDb, SettingsError};
@@ -393,28 +393,26 @@ impl SettingsDb {
     ///   `TrustReserveLost { bound: None }` (the caller re-reads the effective
     ///   decision to report `Denied` vs `Unknown`).
     ///
-    /// Atomicity rests on PER-STATEMENT atomicity, NOT an explicit transaction:
-    /// `settings.db` is ONE `Arc`-shared [`libsql::Connection`] (single
-    /// open-transaction slot), so wrapping this in a `BEGIN` would deadlock a
-    /// CONCURRENT acquire on the same connection ("cannot start a transaction
-    /// within a transaction"). Each `UPDATE` is atomic and libsql SERIALIZES
-    /// statements on the connection, so the bind CAS (`artifact_id IS NULL`) and
-    /// the same-artifact bump each apply as a single read-modify-write with no
-    /// lost update.
+    /// ONE OPERATION ON THIS HANDLE, NOT an explicit transaction. The CAS, the
+    /// bump and the classify re-read run on one turn, so no other caller of
+    /// this handle runs a statement between them: taking a turn per statement
+    /// let a co-holder's release land between this acquire's bump and its
+    /// re-read on every attempt in rotation, and the acquire then lost a root
+    /// it was entitled to. Each `UPDATE` is still one atomic statement, so the
+    /// bind CAS (`artifact_id IS NULL`) and the same-artifact bump each apply as
+    /// a single read-modify-write against a rival on ANOTHER connection too.
     ///
-    /// BOUNDED RETRY (sol r-F2 MAJOR fix): the CAS, the bump, and the classify
-    /// re-read are THREE separate statements, so a concurrent same-artifact
-    /// RELEASE can NULL the binding between our bump-miss and the re-read — a
-    /// TRANSIENT window in which the root is still trusted and CLAIMABLE (either
-    /// unbound again, or freshly re-bound to US). Failing that window would be a
-    /// SPURIOUS `TrustReserveLost` on a genuinely trusted root (probe: ~0.45%
-    /// under 2-leg churn, both `bound: None` and the self-rival
-    /// `bound: Some(requested)`). So we RETRY the whole acquire on a
-    /// trusted+claimable classify; only a PERSISTENT rival (trusted, bound to a
-    /// DIFFERENT artifact) or a genuine loss of trust (denied/vanished) is
-    /// fail-loud. [`RESERVE_ACQUIRE_MAX_ATTEMPTS`] caps a pathological-churn
-    /// livelock; exhaustion (astronomically unlikely — each retry independently
-    /// wins with ~99.5% odds) surfaces `bound: None` (never a wrongful bind).
+    /// BOUNDED RETRY: another PROCESS can still write between the three
+    /// statements, so a same-artifact RELEASE there can NULL the binding
+    /// between our bump-miss and the re-read — a TRANSIENT window in which the
+    /// root is still trusted and CLAIMABLE (either unbound again, or freshly
+    /// re-bound to US). Failing that window would be a SPURIOUS
+    /// `TrustReserveLost` on a genuinely trusted root. So we RETRY the whole
+    /// acquire on a trusted+claimable classify; only a PERSISTENT rival
+    /// (trusted, bound to a DIFFERENT artifact) or a genuine loss of trust
+    /// (denied/vanished) is fail-loud. [`RESERVE_ACQUIRE_MAX_ATTEMPTS`] caps a
+    /// pathological-churn livelock; exhaustion surfaces `bound: None` (never a
+    /// wrongful bind).
     ///
     /// # Errors
     /// [`SettingsError::RelativeTrustPath`]/[`SettingsError::TrustPathTooBroad`]
@@ -425,131 +423,27 @@ impl SettingsDb {
         path: impl AsRef<Utf8Path>,
         artifact_id: &str,
     ) -> Result<Acquired, SettingsError> {
-        self.trust_acquire_first_write_with_retry_observer(path, artifact_id, |_| {
-            std::future::ready(())
-        })
-        .await
+        self.trust_acquire_first_write_with_retry_observer(path, artifact_id, |_| ())
+            .await
     }
 
     /// `on_retry` is threaded into ALL THREE executors and across every
     /// iteration: the budget is shared, so an observer wired to only one
     /// statement would report nothing for a contention the other two met.
-    async fn trust_acquire_first_write_with_retry_observer<OnRetry, RetryFuture>(
+    async fn trust_acquire_first_write_with_retry_observer<OnRetry>(
         &self,
         path: impl AsRef<Utf8Path>,
         artifact_id: &str,
-        mut on_retry: OnRetry,
+        on_retry: OnRetry,
     ) -> Result<Acquired, SettingsError>
     where
-        OnRetry: FnMut(u32) -> RetryFuture,
-        RetryFuture: Future<Output = ()>,
+        OnRetry: FnMut(u32) + Send + 'static,
     {
-        let canon = normalize_abs_gated(path.as_ref())?;
-        // The three statements below run through the shared lock retry: a rival
-        // writer on the FILE is contention, and must reach the caller as the
-        // bounded busy budget rather than as a fault or as a rival BINDING.
-        // WHAT IT COSTS: every budget sleeps, so a contended acquire in THIS
-        // LOOP can take up to ~3 s before answering (16 iterations × 3 budgets ×
-        // 63 ms of capped backoff) where a bare statement failed at once. That
-        // ceiling is the price of not losing a write to a lock that clears.
-        //
-        // Bound once and cloned per attempt: the executors re-run their
-        // statement, so the values must outlive a single call.
-        let claim_params = vec![
-            Value::Text(canon.to_string()),
-            Value::Text(artifact_id.to_string()),
-        ];
-        let classify_params = vec![Value::Text(canon.to_string())];
-        for _ in 0..RESERVE_ACQUIRE_MAX_ATTEMPTS {
-            // TOFU bind: claim the still-unbound trusted root (atomic CAS).
-            let bound = count_returned_with_lock_retry(
-                || {
-                    self.conn().query(
-                        "UPDATE trusted_paths SET artifact_id = ?2, reserve_refs = 1
-                         WHERE path = ?1 AND decision = 'trusted' AND artifact_id IS NULL
-                         RETURNING reserve_refs",
-                        claim_params.clone(),
-                    )
-                },
-                &mut on_retry,
-            )
-            .await?;
-            if bound == 1 {
-                return Ok(Acquired { first: true });
-            }
-            // Same-artifact co-holder: bump the in-flight refcount (atomic RMW).
-            let bumped = count_returned_with_lock_retry(
-                || {
-                    self.conn().query(
-                        "UPDATE trusted_paths SET reserve_refs = reserve_refs + 1
-                         WHERE path = ?1 AND decision = 'trusted' AND artifact_id = ?2
-                         RETURNING reserve_refs",
-                        claim_params.clone(),
-                    )
-                },
-                &mut on_retry,
-            )
-            .await?;
-            if bumped == 1 {
-                return Ok(Acquired { first: false });
-            }
-            // Both clauses missed → classify the row's LIVE decision + binding.
-            // `path` is the table's PRIMARY KEY, so a second row cannot exist and
-            // the first-row shape is the whole answer.
-            let classified = query_first_row_with_lock_retry(
-                || {
-                    self.conn().query(
-                        "SELECT decision, artifact_id FROM trusted_paths WHERE path = ?1",
-                        classify_params.clone(),
-                    )
-                },
-                &mut on_retry,
-            )
-            .await?;
-            match classified {
-                Some(row) => {
-                    let decision: String = row.get(0).seal()?;
-                    let artifact: Option<String> = row.get(1).seal()?;
-                    match (decision.as_str(), artifact) {
-                        // TRUSTED, pinned to a DIFFERENT artifact = genuine rival.
-                        ("trusted", Some(other)) if other != artifact_id => {
-                            return Err(SettingsError::TrustReserveLost {
-                                root: canon.to_string(),
-                                bound: Some(other),
-                                requested: artifact_id.to_string(),
-                            });
-                        }
-                        // TRUSTED and CLAIMABLE (unbound, or re-bound to US by a
-                        // racing co-holder): our CAS/bump lost to a transient
-                        // release-nulls-binding window — retry, we can still win.
-                        ("trusted", _) => continue,
-                        // No longer trusted for us (denied / vanished) = real loss.
-                        _ => {
-                            return Err(SettingsError::TrustReserveLost {
-                                root: canon.to_string(),
-                                bound: None,
-                                requested: artifact_id.to_string(),
-                            });
-                        }
-                    }
-                }
-                None => {
-                    return Err(SettingsError::TrustReserveLost {
-                        root: canon.to_string(),
-                        bound: None,
-                        requested: artifact_id.to_string(),
-                    });
-                }
-            }
-        }
-        // Retries exhausted under relentless same-artifact churn: the root stayed
-        // trusted+claimable but every CAS/bump lost. Fail loud (never a wrongful
-        // bind); the caller re-reads the effective decision.
-        Err(SettingsError::TrustReserveLost {
-            root: canon.to_string(),
-            bound: None,
-            requested: artifact_id.to_string(),
-        })
+        let root = normalize_abs_gated(path.as_ref())?.to_string();
+        let requested = artifact_id.to_owned();
+        self.conn()
+            .with_conn(move |conn| acquire_first_write(conn, root, requested, on_retry))
+            .await
     }
 
     /// RELEASES an in-flight first-write reserve after a PRE-durable-mutation
@@ -581,8 +475,8 @@ impl SettingsDb {
         artifact_id: &str,
     ) -> Result<(), SettingsError> {
         let canon = normalize_abs_gated(path.as_ref())?;
-        // Two per-statement-atomic UPDATEs (single shared connection — see
-        // [`Self::trust_acquire_first_write`] on why NOT an explicit txn). The
+        // Two per-statement-atomic UPDATEs, as in
+        // [`Self::trust_acquire_first_write`]. The
         // decrement is a guarded RMW; the conditional unbind re-tests
         // `reserve_refs = 0` at APPLY time, so a concurrent same-artifact bump
         // landing between the two statements (a fresh co-holder) keeps the
@@ -808,6 +702,103 @@ fn nfc(seg: &str) -> String {
     seg.nfc().collect()
 }
 
+/// [`SettingsDb::trust_acquire_first_write`] on the handle's connection, inside
+/// its one turn.
+///
+/// Each statement runs through the shared lock retry: a rival writer on the
+/// FILE is contention, and must reach the caller as the bounded busy budget
+/// rather than as a fault or as a rival BINDING.
+/// WHAT IT COSTS: every budget waits, so a contended acquire in this loop can
+/// take up to ~3 s before answering (16 iterations × 3 budgets × 63 ms of
+/// capped backoff) where a bare statement failed at once. That ceiling is the
+/// price of not losing a write to a lock that clears.
+fn acquire_first_write<OnRetry>(
+    conn: &rusqlite::Connection,
+    root: String,
+    requested: String,
+    mut on_retry: OnRetry,
+) -> Result<Acquired, SettingsError>
+where
+    OnRetry: FnMut(u32),
+{
+    let claim = || [Value::Text(root.clone()), Value::Text(requested.clone())];
+    for _ in 0..RESERVE_ACQUIRE_MAX_ATTEMPTS {
+        // TOFU bind: claim the still-unbound trusted root (atomic CAS).
+        let bound = run_in_turn_with_lock_retry(
+            || {
+                conn.query(
+                    "UPDATE trusted_paths SET artifact_id = ?2, reserve_refs = 1
+                     WHERE path = ?1 AND decision = 'trusted' AND artifact_id IS NULL
+                     RETURNING reserve_refs",
+                    claim(),
+                )
+            },
+            &mut on_retry,
+        )?
+        .len();
+        if bound == 1 {
+            return Ok(Acquired { first: true });
+        }
+        // Same-artifact co-holder: bump the in-flight refcount (atomic RMW).
+        let bumped = run_in_turn_with_lock_retry(
+            || {
+                conn.query(
+                    "UPDATE trusted_paths SET reserve_refs = reserve_refs + 1
+                     WHERE path = ?1 AND decision = 'trusted' AND artifact_id = ?2
+                     RETURNING reserve_refs",
+                    claim(),
+                )
+            },
+            &mut on_retry,
+        )?
+        .len();
+        if bumped == 1 {
+            return Ok(Acquired { first: false });
+        }
+        // Both clauses missed → classify the row's LIVE decision + binding.
+        // `path` is the table's PRIMARY KEY, so a second row cannot exist and
+        // the first row is the whole answer.
+        let classified = run_in_turn_with_lock_retry(
+            || {
+                conn.query(
+                    "SELECT decision, artifact_id FROM trusted_paths WHERE path = ?1",
+                    [Value::Text(root.clone())],
+                )
+            },
+            &mut on_retry,
+        )?
+        .next();
+        let lost = |bound: Option<String>| SettingsError::TrustReserveLost {
+            root: root.clone(),
+            bound,
+            requested: requested.clone(),
+        };
+        let Some(row) = classified else {
+            return Err(lost(None));
+        };
+        let decision: String = row.get(0).seal()?;
+        let artifact: Option<String> = row.get(1).seal()?;
+        match (decision.as_str(), artifact) {
+            // TRUSTED, pinned to a DIFFERENT artifact = genuine rival.
+            ("trusted", Some(other)) if other != requested => return Err(lost(Some(other))),
+            // TRUSTED and CLAIMABLE (unbound, or re-bound to US by a racing
+            // co-holder in another process): our CAS/bump lost to a transient
+            // release-nulls-binding window — retry, we can still win.
+            ("trusted", _) => {}
+            // No longer trusted for us (denied / vanished) = real loss.
+            _ => return Err(lost(None)),
+        }
+    }
+    // Retries exhausted under relentless same-artifact churn from another
+    // process: the root stayed trusted+claimable but every CAS/bump lost. Fail
+    // loud (never a wrongful bind); the caller re-reads the effective decision.
+    Err(SettingsError::TrustReserveLost {
+        root,
+        bound: None,
+        requested,
+    })
+}
+
 /// Component-wise ancestor-or-equal test: `prefix` covers `query` iff every
 /// `prefix` component matches the aligned `query` component under `cmp` (a
 /// longer `query` = descendant). `cmp` owns the NFC + case policy, keeping the
@@ -988,28 +979,33 @@ mod tests {
             .expect("seed the trusted root");
         hold_write_lock_forever(&holder).await;
 
-        let retries = std::cell::Cell::new(0_u32);
+        let retries = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let observed = std::sync::Arc::clone(&retries);
+        let rival = holder.clone();
         let acquired = contender
             .trust_acquire_first_write_with_retry_observer(
                 "/tmp/clearing-acquire",
                 "art",
-                |attempt| {
-                    retries.set(retries.get() + 1);
-                    let holder = &holder;
+                move |attempt| {
+                    observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     // Only the FIRST: a second COMMIT on a connection whose
                     // transaction already closed is not a lock error, so it
                     // would panic in the helper and hide the asserted count.
-                    async move {
-                        if attempt == 1 {
-                            release_write_lock(holder).await;
-                        }
+                    if attempt == 1 {
+                        // The acquire waits on its turn's own thread, so the
+                        // rival is released from it.
+                        tokio::runtime::Handle::current().block_on(release_write_lock(&rival));
                     }
                 },
             )
             .await
             .expect("a lock clearing inside the budget must bind the root");
 
-        assert_eq!(retries.get(), 1, "the CAS must really have met the lock");
+        assert_eq!(
+            retries.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the CAS must really have met the lock"
+        );
         assert!(acquired.first, "the winner takes the TOFU bind");
         assert_eq!(
             holder

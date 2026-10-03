@@ -10,7 +10,7 @@ use hylla_config::{Cascade, ConfigError, Layer, Provenance, ThresholdTable};
 
 const DEFAULTS: &str = r#"
 [storage]
-backend = "libsql"
+backend = "sqlite"
 timeout_ms = 5000
 "#;
 

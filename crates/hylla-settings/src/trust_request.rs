@@ -8,9 +8,9 @@
 //! grants nothing.
 
 use camino::{Utf8Path, Utf8PathBuf};
-use libsql::Value;
 use time::OffsetDateTime;
 
+use crate::db::{Row, Value};
 use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
 use crate::trust::normalize_abs_gated;
 use crate::{SealDriverError, SettingsDb, SettingsError, TrustDecision, TrustKind, util};
@@ -28,7 +28,7 @@ pub struct TrustRequest {
     pub requested_at: OffsetDateTime,
 }
 
-fn row_to_request(row: &libsql::Row) -> Result<TrustRequest, SettingsError> {
+fn row_to_request(row: &Row) -> Result<TrustRequest, SettingsError> {
     let path: String = row.get(0).seal()?;
     let kind: String = row.get(1).seal()?;
     let requested_at: String = row.get(2).seal()?;

@@ -398,7 +398,7 @@ pub struct HyllaServer {
     /// (`SettingsModelToolError::SettingsNotConfigured`), never a silent no-op.
     /// Distinct from the [`TrustGate`]'s settings handle — that one gates GDD
     /// trust; this one is the model-tiering admin surface. Cheap to clone (a
-    /// pooled libsql handle), so it rides the per-connection `Clone`.
+    /// pooled SQLite handle), so it rides the per-connection `Clone`.
     settings: Option<hylla_settings::SettingsDb>,
     /// Base for the copy an ingest roots its language servers at. A server
     /// WRITES into the tree it is rooted at, so it is never rooted at the
@@ -1521,16 +1521,16 @@ async fn serve_session(server: HyllaServer) -> Result<(), ServeStdioError> {
 mod tests {
     use std::sync::Arc;
 
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
 
     use super::*;
 
     /// A real (not mocked) in-memory storage fixture — the fast, no-Docker
-    /// tier `hylla-storage-libsql` is built for (per this crate's own
+    /// tier `hylla-storage-sqlite` is built for (per this crate's own
     /// `docs/DEPENDENCIES.md` ruling), used here only to give `HyllaServer`
     /// a real `Arc<dyn Storage>` to hold.
     async fn test_storage() -> Arc<dyn hylla_storage::Storage> {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         Arc::new(storage)
     }
@@ -3972,7 +3972,7 @@ mod tests {
 ///      offers an OPTIONAL `version_pin` (absent = latest, DL-257), and sets
 ///      `additionalProperties:false` (unknown extra field → rejection).
 ///   2. [`tests_conformance::bound_server_refuses_every_read_class_off_scope_with_zero_graph_data`]
-///      — BEHAVIORAL leg (real in-memory libsql, two branches, secret content
+///      — BEHAVIORAL leg (real in-memory SQLite, two branches, secret content
 ///      on `dev`, server bound to `main`): for EACH swept name the shared
 ///      [`HyllaServer::resolve_authority`] funnel refuses artifact-B /
 ///      branch-`dev` / snapshot-`N+1` with the stable typed tag, and the FULL
@@ -3999,7 +3999,7 @@ mod tests_conformance {
         ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotPredicate,
         SnapshotWindow,
     };
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
     use serde_json::Value;
 
@@ -4075,7 +4075,7 @@ mod tests_conformance {
     /// leak would surface). The store genuinely HOLDS the secret so the
     /// zero-leak result is real, not an empty-store artifact.
     async fn bound_to_main_server() -> (HyllaServer, String) {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let main = main_ref();
         let dev = dev_ref();
@@ -4357,7 +4357,7 @@ mod tests_conformance {
     /// reads its ceiling, and an explicit `@LATEST` past it still refuses.
     #[tokio::test]
     async fn an_absent_pin_is_the_latest_the_caller_may_read() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let main = main_ref();
         let one = Snapshot::committed(1).unwrap();

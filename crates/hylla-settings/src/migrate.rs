@@ -85,10 +85,10 @@
 use std::collections::BTreeSet;
 
 use hylla_config::EnvVarName;
-use libsql::{Connection, Transaction, TransactionBehavior, Value};
 use serde_json::Value as JsonValue;
 
-use crate::{SealDriverError, SettingsError, retry, retry::execute_with_lock_retry, util};
+use crate::db::{Connection, Query, Transaction, TransactionBehavior, Value};
+use crate::{SealDriverError, SettingsError, retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
 pub const SCHEMA_VERSION: i64 = FILE_TRUST_STEP;
@@ -435,7 +435,7 @@ CREATE TABLE IF NOT EXISTS usage_skills (
 /// `timeout_ms > 0` CHECK SURVIVES, `mcp_seed` stays NULLABLE.
 /// SQLite's `DROP COLUMN` rewrites the table, so those survivals are asserted,
 /// not assumed. The column-level `CHECK (json_valid(env))` does NOT block the
-/// drop on this libsql — `dropped_env_column_replays_as_noop` executes this
+/// drop on this engine — `dropped_env_column_replays_as_noop` executes this
 /// exact ALTER, so no manual table rebuild is needed.
 ///
 /// THE DROP DOES NOT ERASE. With `secure_delete=OFF` the sentinel value stays
@@ -569,17 +569,14 @@ const V13_CARRY_SQL: &str = "INSERT INTO prompt_templates_v13 \
 
 /// True iff `table` exists, via `sqlite_master`. Backs the SURVIVOR probe of the
 /// v13 rebuild, which cannot use [`column_exists`] on the vanished source.
-async fn table_exists(tx: &Transaction, table: &str) -> Result<bool, SettingsError> {
+fn table_exists(tx: &Transaction, table: &str) -> Result<bool, SettingsError> {
     let mut rows = tx
         .query(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
             [Value::Text(table.to_string())],
         )
-        .await
         .seal()?;
-    let present = rows.next().await.seal()?.is_some();
-    drop(rows); // Undrained cursor => `database is locked` on the next DDL.
-    Ok(present)
+    Ok(rows.next().is_some())
 }
 
 /// Rebuilds `prompt_templates` onto the `(prompt_group, node_type, action)` key,
@@ -606,23 +603,19 @@ async fn table_exists(tx: &Transaction, table: &str) -> Result<bool, SettingsErr
 ///
 /// # Errors
 /// Driver failures, including BUSY.
-async fn regroup_prompt_templates(tx: &Transaction) -> Result<(), SettingsError> {
-    if table_exists(tx, "prompt_templates").await? {
-        tx.execute_batch(DDL_V13).await.seal()?;
+fn regroup_prompt_templates(tx: &Transaction) -> Result<(), SettingsError> {
+    if table_exists(tx, "prompt_templates")? {
+        tx.execute_batch(DDL_V13).seal()?;
         tx.execute(
             V13_CARRY_SQL,
             [Value::Text(crate::DEFAULT_PROFILE.as_str().to_string())],
         )
-        .await
         .seal()?;
-        tx.execute_batch("DROP TABLE prompt_templates")
-            .await
-            .seal()?;
-    } else if !table_exists(tx, "prompt_templates_v13").await? {
-        tx.execute_batch(DDL_V13).await.seal()?;
+        tx.execute_batch("DROP TABLE prompt_templates").seal()?;
+    } else if !table_exists(tx, "prompt_templates_v13")? {
+        tx.execute_batch(DDL_V13).seal()?;
     }
     tx.execute_batch("ALTER TABLE prompt_templates_v13 RENAME TO prompt_templates")
-        .await
         .seal()?;
     Ok(())
 }
@@ -1505,16 +1498,15 @@ CREATE TABLE IF NOT EXISTS prompt_profiles (
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
 /// TABLE ADD COLUMN` step. `table`/`column` are in-crate constants (never user
 /// input), so the interpolated PRAGMA is injection-free.
-async fn column_exists(
-    conn: &Connection,
+fn column_exists(
+    conn: &rusqlite::Connection,
     table: &str,
     column: &str,
 ) -> Result<bool, SettingsError> {
-    let mut rows = conn
+    let rows = conn
         .query(&format!("PRAGMA table_info({table})"), ())
-        .await
         .seal()?;
-    while let Some(row) = rows.next().await.seal()? {
+    for row in rows {
         // table_info columns: (cid, name, type, notnull, dflt_value, pk).
         let name: String = row.get(1).seal()?;
         if name == column {
@@ -1531,20 +1523,20 @@ async fn column_exists(
 /// nothing inherits it from the file and the migration connection must set it
 /// ITSELF. The READ-BACK is the load-bearing half: with the pragma off, that
 /// same probe finds a dropped 100 KB secret still readable at byte 130059 of
-/// the live `.db` at EVERY scan point, including after close. A future libsql that silently ignored the pragma
-/// would make every downstream byte-erasure claim vacuous — asserting the
-/// read-back turns that into a typed, detectable failure instead.
+/// the live `.db` at EVERY scan point, including after close. An engine that
+/// silently ignored the pragma would make every downstream byte-erasure claim
+/// vacuous — asserting the read-back turns that into a typed, detectable
+/// failure instead.
 ///
 /// # Errors
 /// Driver failures, a missing pragma row, or a read-back other than `1`
 /// ([`SettingsError::SecureDeleteUnavailable`]).
-async fn enable_secure_delete(conn: &Connection) -> Result<(), SettingsError> {
-    conn.execute_batch("PRAGMA secure_delete=ON").await.seal()?;
-    let mut rows = conn.query("PRAGMA secure_delete", ()).await.seal()?;
-    let row =
-        rows.next().await.seal()?.ok_or_else(|| {
-            SettingsError::CorruptRow("PRAGMA secure_delete returned no row".into())
-        })?;
+fn enable_secure_delete(conn: &rusqlite::Connection) -> Result<(), SettingsError> {
+    conn.execute_batch("PRAGMA secure_delete=ON").seal()?;
+    let mut rows = conn.query("PRAGMA secure_delete", ()).seal()?;
+    let row = rows
+        .next()
+        .ok_or_else(|| SettingsError::CorruptRow("PRAGMA secure_delete returned no row".into()))?;
     let observed: i64 = row.get(0).seal()?;
     if observed != 1 {
         return Err(SettingsError::SecureDeleteUnavailable { observed });
@@ -1559,20 +1551,19 @@ async fn enable_secure_delete(conn: &Connection) -> Result<(), SettingsError> {
 /// the read-back distinguishes them. Unenforced, `agent_routes.profile_name` can name
 /// a `harness_profiles` row that does not exist and every write still succeeds,
 /// leaving a declaration the assembly path cannot resolve at spawn time.
-/// Declaring it here rather than trusting the driver default also means a future
-/// libsql defaulting it OFF fails loudly instead of silently admitting dangling
-/// references.
+/// Declaring it here rather than trusting the engine's default also means a
+/// build that defaults it OFF fails loudly instead of silently admitting
+/// dangling references.
 ///
 /// # Errors
 /// Driver failures, a missing pragma row, or a read-back other than `1`
 /// ([`SettingsError::ForeignKeysUnavailable`]).
-async fn enable_foreign_keys(conn: &Connection) -> Result<(), SettingsError> {
-    conn.execute_batch("PRAGMA foreign_keys=ON").await.seal()?;
-    let mut rows = conn.query("PRAGMA foreign_keys", ()).await.seal()?;
-    let row =
-        rows.next().await.seal()?.ok_or_else(|| {
-            SettingsError::CorruptRow("PRAGMA foreign_keys returned no row".into())
-        })?;
+fn enable_foreign_keys(conn: &rusqlite::Connection) -> Result<(), SettingsError> {
+    conn.execute_batch("PRAGMA foreign_keys=ON").seal()?;
+    let mut rows = conn.query("PRAGMA foreign_keys", ()).seal()?;
+    let row = rows
+        .next()
+        .ok_or_else(|| SettingsError::CorruptRow("PRAGMA foreign_keys returned no row".into()))?;
     let observed: i64 = row.get(0).seal()?;
     if observed != 1 {
         return Err(SettingsError::ForeignKeysUnavailable { observed });
@@ -1615,16 +1606,13 @@ async fn enable_foreign_keys(conn: &Connection) -> Result<(), SettingsError> {
 /// # Errors
 /// Driver failures, a non-object/invalid-JSON `env` blob, or timestamp
 /// formatting. A malformed prior marker is NOT an error (above).
-async fn record_dropped_env_names(conn: &Connection) -> Result<(), SettingsError> {
-    if !column_exists(conn, "harness_profiles", "env").await? {
+fn record_dropped_env_names(conn: &rusqlite::Connection) -> Result<(), SettingsError> {
+    if !column_exists(conn, "harness_profiles", "env")? {
         return Ok(());
     }
     let mut names: BTreeSet<String> = BTreeSet::new();
-    let mut rows = conn
-        .query("SELECT env FROM harness_profiles", ())
-        .await
-        .seal()?;
-    while let Some(row) = rows.next().await.seal()? {
+    let rows = conn.query("SELECT env FROM harness_profiles", ()).seal()?;
+    for row in rows {
         let raw: String = row.get(0).seal()?;
         let parsed: JsonValue = serde_json::from_str(&raw).map_err(|_| {
             SettingsError::CorruptRow("harness_profiles.env is not valid JSON".into())
@@ -1642,9 +1630,8 @@ async fn record_dropped_env_names(conn: &Connection) -> Result<(), SettingsError
     let key = Value::Text("migration.v10.env_dropped".to_string());
     let mut prior = conn
         .query("SELECT value FROM settings WHERE key = ?1", [key.clone()])
-        .await
         .seal()?;
-    if let Some(row) = prior.next().await.seal()? {
+    if let Some(row) = prior.next() {
         let raw: String = row.get(0).seal()?;
         // Serde error DISCARDED, never wrapped: its `Display` quotes the
         // offending element and `SettingsError`'s source rendering would carry
@@ -1659,7 +1646,7 @@ async fn record_dropped_env_names(conn: &Connection) -> Result<(), SettingsError
         }));
     }
     // `settings.value` is CHECK(json_valid) — the marker is a JSON array, never
-    // a bare string. Raw upsert: `migrate` holds only a `Connection`, so
+    // a bare string. Raw upsert: `migrate` holds only a connection, so
     // `SettingsDb::setting_set` is out of reach here — but it carries the SAME
     // shared budget, because a rival process locking the file during an open
     // must reach the caller as the typed exhausted budget rather than a fault.
@@ -1669,17 +1656,16 @@ async fn record_dropped_env_names(conn: &Connection) -> Result<(), SettingsError
         Value::Text(serde_json::to_string(&names)?),
         Value::Text(util::now_rfc3339()?),
     ];
-    execute_with_lock_retry(
+    retry::run_in_turn_with_lock_retry(
         || {
-            conn.execute(
+            conn.run(
                 "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
                 params.clone(),
             )
         },
-        |_| std::future::ready(()),
-    )
-    .await?;
+        |_| (),
+    )?;
     Ok(())
 }
 
@@ -1700,14 +1686,11 @@ async fn record_dropped_env_names(conn: &Connection) -> Result<(), SettingsError
 /// Driver failures, a missing pragma row, or `busy != 0`
 /// ([`SettingsError::CorruptRow`]) — BUSY means frames were left unretired, so
 /// it is surfaced, never logged-and-continued.
-async fn checkpoint_truncate(conn: &Connection) -> Result<(), SettingsError> {
+fn checkpoint_truncate(conn: &rusqlite::Connection) -> Result<(), SettingsError> {
     // RETURNS A ROW (busy, log, checkpointed) — `execute` would discard it, and
     // the BUSY signal with it.
-    let mut rows = conn
-        .query("PRAGMA wal_checkpoint(TRUNCATE)", ())
-        .await
-        .seal()?;
-    let row = rows.next().await.seal()?.ok_or_else(|| {
+    let mut rows = conn.query("PRAGMA wal_checkpoint(TRUNCATE)", ()).seal()?;
+    let row = rows.next().ok_or_else(|| {
         SettingsError::CorruptRow("PRAGMA wal_checkpoint(TRUNCATE) returned no row".into())
     })?;
     let busy: i64 = row.get(0).seal()?;
@@ -1740,16 +1723,15 @@ async fn checkpoint_truncate(conn: &Connection) -> Result<(), SettingsError> {
 /// Driver failures, or [`SettingsError::StoredApiKeyEnvVarInvalid`] naming the
 /// first offending row. The stored string is never read into the error: it may
 /// BE the secret.
-async fn reject_stored_key_var_names(conn: &Connection) -> Result<(), SettingsError> {
-    let mut rows = conn
+fn reject_stored_key_var_names(conn: &rusqlite::Connection) -> Result<(), SettingsError> {
+    let rows = conn
         .query(
             "SELECT prefix, api_key_env_var FROM harness_profiles \
              WHERE api_key_env_var IS NOT NULL ORDER BY prefix",
             (),
         )
-        .await
         .seal()?;
-    while let Some(row) = rows.next().await.seal()? {
+    for row in rows {
         let (prefix, declared): (String, String) = (row.get(0).seal()?, row.get(1).seal()?);
         let label = SettingsError::api_key_refusal_label(&prefix, &declared);
         if let Err(source) = EnvVarName::parse(&label, declared) {
@@ -1792,43 +1774,23 @@ async fn reject_stored_key_var_names(conn: &Connection) -> Result<(), SettingsEr
 /// # Errors
 /// Driver failures, or [`SettingsError::LockRetryExhausted`] when another
 /// connection holds the write lock for the whole budget.
-pub(crate) async fn begin_migration_tx(conn: &Connection) -> Result<Transaction, SettingsError> {
-    retry::begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| {
-        std::future::ready(())
-    })
-    .await
+pub(crate) fn begin_migration_tx(
+    conn: &rusqlite::Connection,
+) -> Result<Transaction<'_>, SettingsError> {
+    retry::begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())
 }
 
 /// THE ONLY place a migration commits a step, through the SAME shared budget
-/// [`begin_migration_tx`] acquires under.
-///
-/// libsql's `Transaction::commit` CONSUMES the handle and the transaction
-/// inside it, so a refused commit leaves nothing to retry — recovering from
-/// there would mean a second `BEGIN` under a second policy, and two rival
-/// policies over one database are worse than none. Issuing `COMMIT` as a
-/// statement on the transaction's own connection keeps ONE: same cap, same
-/// classifier, same [`SettingsError::LockRetryExhausted`].
-///
-/// RE-RUNNING IS SOUND, without the idempotence argument a replayed write would
-/// owe: SQLite leaves the transaction ACTIVE when `COMMIT` is refused busy, so
-/// an attempt applies all of the step or none of it. An engine that rolled back
-/// instead would leave the next attempt with no transaction to commit, failing
-/// OUTSIDE the busy family — loud, never a silent double-commit. Executed, not
+/// [`begin_migration_tx`] acquires under: [`retry::commit_with_lock_retry`],
+/// which says why re-running a refused `COMMIT` is sound. Executed, not
 /// assumed: `a_step_commit_exhausts_the_shared_budget_under_a_held_reader`
 /// observes every attempt of the budget in the busy family.
-///
-/// RELEASING THE HANDLE AFTERWARDS IS NOT A ROLLBACK and needs no `forget`: the
-/// driver's transaction drop is a no-op once the connection is back in
-/// autocommit, which a successful `COMMIT` restores. On the failing path the
-/// handle drops with the transaction still open and the driver rolls it back —
-/// the same unwind a consumed-and-refused `commit` performs.
 ///
 /// # Errors
 /// Driver failures, or [`SettingsError::LockRetryExhausted`] when another
 /// connection holds a lock refusing the upgrade for the whole budget.
-pub(crate) async fn commit_migration_tx(tx: Transaction) -> Result<(), SettingsError> {
-    execute_with_lock_retry(|| tx.execute("COMMIT", ()), |_| std::future::ready(())).await?;
-    Ok(())
+pub(crate) fn commit_migration_tx(tx: Transaction<'_>) -> Result<(), SettingsError> {
+    retry::commit_with_lock_retry(tx)
 }
 
 /// Rebuilds `harness_profiles` into the v11 shape: `name` PK + ONE `argv`
@@ -1869,37 +1831,30 @@ pub(crate) async fn commit_migration_tx(tx: Transaction) -> Result<(), SettingsE
 /// name ROWS and COLUMNS rather than stored content; the
 /// `args` decode is untyped (`JsonValue`) with the serde error DISCARDED, since
 /// a type-mismatch `Display` quotes stored content verbatim.
-async fn collapse_profiles_to_argv(tx: &Transaction) -> Result<(), SettingsError> {
-    if !column_exists(tx, "harness_profiles", "prefix").await? {
+fn collapse_profiles_to_argv(tx: &Transaction) -> Result<(), SettingsError> {
+    if !column_exists(tx, "harness_profiles", "prefix")? {
         let mut rows = tx
             .query(
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
                 [Value::Text("harness_profiles_v11".to_string())],
             )
-            .await
             .seal()?;
-        let staged = rows.next().await.seal()?.is_some();
-        drop(rows); // Undrained cursor => `database is locked` on the next DDL.
+        let staged = rows.next().is_some();
         if staged {
             tx.execute_batch("ALTER TABLE harness_profiles_v11 RENAME TO harness_profiles")
-                .await
                 .seal()?;
         }
         return Ok(());
     }
-    reject_stored_key_var_names(tx).await?;
-    let mut diverged: Vec<String> = Vec::new();
-    let mut rows = tx
+    reject_stored_key_var_names(tx)?;
+    let diverged: Vec<String> = tx
         .query(
             "SELECT prefix FROM harness_profiles WHERE headless_cmd <> cmd ORDER BY prefix",
             (),
         )
-        .await
-        .seal()?;
-    while let Some(row) = rows.next().await.seal()? {
-        diverged.push(row.get(0).seal()?);
-    }
-    drop(rows);
+        .seal()?
+        .map(|row| row.get(0).seal())
+        .collect::<Result<_, _>>()?;
     if !diverged.is_empty() {
         return Err(SettingsError::CorruptRow(format!(
             "v11 refused: headless_cmd differs from cmd in harness_profiles row(s): [{}] \
@@ -1908,11 +1863,10 @@ async fn collapse_profiles_to_argv(tx: &Transaction) -> Result<(), SettingsError
         )));
     }
     let mut collapsed: Vec<(String, String)> = Vec::new();
-    let mut rows = tx
+    let rows = tx
         .query("SELECT prefix, cmd, args FROM harness_profiles", ())
-        .await
         .seal()?;
-    while let Some(row) = rows.next().await.seal()? {
+    for row in rows {
         let (prefix, cmd, raw): (String, String, String) =
             (row.get(0).seal()?, row.get(1).seal()?, row.get(2).seal()?);
         let Ok(JsonValue::Array(args)) = serde_json::from_str::<JsonValue>(&raw) else {
@@ -1925,16 +1879,17 @@ async fn collapse_profiles_to_argv(tx: &Transaction) -> Result<(), SettingsError
             .collect();
         collapsed.push((prefix, serde_json::to_string(&argv)?));
     }
-    drop(rows);
-    tx.execute_batch(DDL_V11).await.seal()?;
+    tx.execute_batch(DDL_V11).seal()?;
     for (name, argv) in collapsed {
+        // Counted from the rows the update itself returns, never from the
+        // connection's change counter.
         let touched = tx
-            .execute(
-                "UPDATE harness_profiles_v11 SET argv = ?2 WHERE name = ?1",
+            .query(
+                "UPDATE harness_profiles_v11 SET argv = ?2 WHERE name = ?1 RETURNING name",
                 [Value::Text(name.clone()), Value::Text(argv)],
             )
-            .await
-            .seal()?;
+            .seal()?
+            .len();
         if touched != 1 {
             // Fail loud: a miss would ship the `json_array(cmd)` placeholder,
             // silently discarding that row's declared args.
@@ -1947,18 +1902,16 @@ async fn collapse_profiles_to_argv(tx: &Transaction) -> Result<(), SettingsError
         "DROP TABLE harness_profiles; \
          ALTER TABLE harness_profiles_v11 RENAME TO harness_profiles",
     )
-    .await
     .seal()?;
     Ok(())
 }
 
 /// Reads the current `PRAGMA user_version` (0 on a fresh file).
-async fn user_version(conn: &Connection) -> Result<i64, SettingsError> {
-    let mut rows = conn.query("PRAGMA user_version", ()).await.seal()?;
-    let row =
-        rows.next().await.seal()?.ok_or_else(|| {
-            SettingsError::CorruptRow("PRAGMA user_version returned no row".into())
-        })?;
+fn user_version(conn: &rusqlite::Connection) -> Result<i64, SettingsError> {
+    let mut rows = conn.query("PRAGMA user_version", ()).seal()?;
+    let row = rows
+        .next()
+        .ok_or_else(|| SettingsError::CorruptRow("PRAGMA user_version returned no row".into()))?;
     row.get::<i64>(0).seal()
 }
 
@@ -1977,8 +1930,8 @@ fn stamp_sql(version: i64) -> String {
 /// [`apply_step_on`] as one open of a file found at `from` runs it: a test that
 /// steps a file one version at a time stands for one open per version.
 #[cfg(test)]
-async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
-    apply_step_on(tx, from, from == 0).await
+fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
+    apply_step_on(tx, from, from == 0)
 }
 
 /// Applies the ONE step that leaves `from`, inside the step's transaction.
@@ -1988,85 +1941,85 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
 /// Takes the transaction, never the connection: a step running in autocommit
 /// would commit its DDL ahead of the version stamp, and a step opening its own
 /// transaction would be a nested `BEGIN`, which is a driver error.
-async fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), SettingsError> {
+fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), SettingsError> {
     match from {
         0 => {
-            tx.execute_batch(DDL_V1).await.seal()?;
+            tx.execute_batch(DDL_V1).seal()?;
         }
         1 => {
-            tx.execute_batch(DDL_V2).await.seal()?;
+            tx.execute_batch(DDL_V2).seal()?;
         }
         2 => {
-            tx.execute_batch(DDL_V3).await.seal()?;
+            tx.execute_batch(DDL_V3).seal()?;
         }
         3 => {
-            tx.execute_batch(DDL_V4).await.seal()?;
+            tx.execute_batch(DDL_V4).seal()?;
         }
         4 => {
             // Guarded: `ALTER ADD COLUMN` is not self-idempotent, so skip it
             // when an older build already added the column. Fail-loud on any
             // driver error, never a swallow.
-            if !column_exists(tx, "trusted_paths", "artifact_id").await? {
-                tx.execute_batch(DDL_V5).await.seal()?;
+            if !column_exists(tx, "trusted_paths", "artifact_id")? {
+                tx.execute_batch(DDL_V5).seal()?;
             }
         }
         5 => {
             // Two guarded ADD COLUMNs (the reserve refcount). Each probes its OWN
             // column, so a file an older build left with one of the two applied
             // re-runs only the missing half — never a "duplicate column".
-            if !column_exists(tx, "trusted_paths", "reserve_refs").await? {
-                tx.execute_batch(DDL_V6_REFS).await.seal()?;
+            if !column_exists(tx, "trusted_paths", "reserve_refs")? {
+                tx.execute_batch(DDL_V6_REFS).seal()?;
             }
-            if !column_exists(tx, "trusted_paths", "bound_durable").await? {
-                tx.execute_batch(DDL_V6_DURABLE).await.seal()?;
+            if !column_exists(tx, "trusted_paths", "bound_durable")? {
+                tx.execute_batch(DDL_V6_DURABLE).seal()?;
             }
         }
         6 => {
-            tx.execute_batch(DDL_V7).await.seal()?;
+            tx.execute_batch(DDL_V7).seal()?;
         }
         7 => {
             // Guarded for the same reason as the `4` arm: `generation` may
             // already exist on a file an older build left part-applied.
-            if !column_exists(tx, "gdd_sessions", "generation").await? {
-                tx.execute_batch(DDL_V8).await.seal()?;
+            if !column_exists(tx, "gdd_sessions", "generation")? {
+                tx.execute_batch(DDL_V8).seal()?;
             }
         }
         8 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-            tx.execute_batch(DDL_V9).await.seal()?;
+            tx.execute_batch(DDL_V9).seal()?;
         }
         9 => {
             // Harvest env NAMES BEFORE the v10 DROP destroys the column:
             // afterwards there is nothing left to name.
-            record_dropped_env_names(tx).await?;
+            record_dropped_env_names(tx)?;
             // Guarded: `DROP COLUMN` is not self-idempotent (measured replay =
             // `no such column: "env"`), so a file an older non-transactional
             // build left dropped-but-unstamped must re-enter cleanly.
-            if column_exists(tx, "harness_profiles", "env").await? {
-                tx.execute_batch(DDL_V10_DROP_ENV).await.seal()?;
+            if column_exists(tx, "harness_profiles", "env")? {
+                tx.execute_batch(DDL_V10_DROP_ENV).seal()?;
             }
         }
         10 => {
             // NOT a `column_exists` guard — see `collapse_profiles_to_argv`:
             // a multi-step rebuild must probe the SURVIVOR.
-            collapse_profiles_to_argv(tx).await?;
+            collapse_profiles_to_argv(tx)?;
         }
         11 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-            tx.execute_batch(DDL_V12).await.seal()?;
+            tx.execute_batch(DDL_V12).seal()?;
         }
         12 => {
             // NOT a `column_exists` guard — like v11 this is a multi-statement
             // rebuild, so the probe must be the SURVIVOR.
-            regroup_prompt_templates(tx).await?;
+            regroup_prompt_templates(tx)?;
         }
         13 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-            tx.execute_batch(DDL_V14).await.seal()?;
+            tx.execute_batch(DDL_V14).seal()?;
         }
         14 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-            tx.execute_batch(DDL_V15).await.seal()?;
+            tx.execute_batch(DDL_V15).seal()?;
         }
         15 => {
             // TWO guards, both reachable. The TABLE probe: a db that reached
@@ -2076,157 +2029,151 @@ async fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), S
             // with nothing to lose. The COLUMN probe, as on the `4` arm:
             // `ALTER ADD COLUMN` is not self-idempotent, so a file left
             // part-applied must re-enter cleanly.
-            if table_exists(tx, "agent_routes").await?
-                && !column_exists(tx, "agent_routes", "deny_set_ref").await?
+            if table_exists(tx, "agent_routes")?
+                && !column_exists(tx, "agent_routes", "deny_set_ref")?
             {
-                tx.execute_batch(DDL_V16).await.seal()?;
+                tx.execute_batch(DDL_V16).seal()?;
             }
         }
         16 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-            tx.execute_batch(DDL_V17).await.seal()?;
+            tx.execute_batch(DDL_V17).seal()?;
         }
         17 => {
             // CREATE-IF-NOT-EXISTS + INSERT OR IGNORE — self-idempotent.
-            tx.execute_batch(DDL_V18).await.seal()?;
+            tx.execute_batch(DDL_V18).seal()?;
         }
         18 => {
             // TWO guards, as on the `15` arm: a file that reached this step
             // without the log has no event that could lack a cause, and a file
             // left part-applied must re-enter cleanly. The index is
             // self-idempotent but needs the column.
-            if table_exists(tx, "workflow_events").await? {
-                if !column_exists(tx, "workflow_events", "caused_by").await? {
-                    tx.execute_batch(DDL_V19_COLUMN).await.seal()?;
+            if table_exists(tx, "workflow_events")? {
+                if !column_exists(tx, "workflow_events", "caused_by")? {
+                    tx.execute_batch(DDL_V19_COLUMN).seal()?;
                 }
-                tx.execute_batch(DDL_V19_INDEX).await.seal()?;
+                tx.execute_batch(DDL_V19_INDEX).seal()?;
             }
         }
         19 => {
             // Additive CREATE-IF-NOT-EXISTS + INSERT OR IGNORE — self-idempotent.
-            tx.execute_batch(DDL_V20).await.seal()?;
+            tx.execute_batch(DDL_V20).seal()?;
         }
         20 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-            tx.execute_batch(DDL_V21).await.seal()?;
+            tx.execute_batch(DDL_V21).seal()?;
         }
         21 => {
             // TABLE guard as on the `15` arm: a file that reached this step
             // without a registry has no row that could lack a hint. Each column
             // then probes its OWN presence, as on the `5` arm, so a file left
             // with one of the two applied re-runs only the missing half.
-            if table_exists(tx, "lsp_servers").await? {
-                if !column_exists(tx, "lsp_servers", "install_hint").await? {
-                    tx.execute_batch(DDL_V22_INSTALL_HINT).await.seal()?;
+            if table_exists(tx, "lsp_servers")? {
+                if !column_exists(tx, "lsp_servers", "install_hint")? {
+                    tx.execute_batch(DDL_V22_INSTALL_HINT).seal()?;
                 }
-                if !column_exists(tx, "lsp_servers", "fallbacks").await? {
-                    tx.execute_batch(DDL_V22_FALLBACKS).await.seal()?;
+                if !column_exists(tx, "lsp_servers", "fallbacks")? {
+                    tx.execute_batch(DDL_V22_FALLBACKS).seal()?;
                 }
             }
-            tx.execute_batch(DDL_V22_UNIT_RULES).await.seal()?;
+            tx.execute_batch(DDL_V22_UNIT_RULES).seal()?;
         }
         22 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-            tx.execute_batch(DDL_V23_SEEDED).await.seal()?;
+            tx.execute_batch(DDL_V23_SEEDED).seal()?;
         }
         23 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-            tx.execute_batch(DDL_V24_UNIT_LANGUAGES).await.seal()?;
+            tx.execute_batch(DDL_V24_UNIT_LANGUAGES).seal()?;
         }
         24 => {
             // TABLE guard as on the `21` arm: a file without a registry has no
             // prior default to rewrite. The v22 columns the `WHERE` reads exist
             // wherever the table does, because the `21` arm adds them.
-            if table_exists(tx, "lsp_servers").await? {
+            if table_exists(tx, "lsp_servers")? {
                 tx.execute(DDL_V25_TSC_LSP, [Value::Text(util::now_rfc3339()?)])
-                    .await
                     .seal()?;
             }
         }
         25 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-            tx.execute_batch(DDL_V26_ENRICHMENT_CLAIMS).await.seal()?;
+            tx.execute_batch(DDL_V26_ENRICHMENT_CLAIMS).seal()?;
         }
         26 => {
             // TABLE guard as on the `21` arm, then a per-column probe so a file
             // left with one of the two applied re-runs only the missing half.
-            if table_exists(tx, "unit_language_rules").await? {
-                if !column_exists(tx, "unit_language_rules", "container_kind").await? {
-                    tx.execute_batch(DDL_V27_CONTAINER_KIND).await.seal()?;
+            if table_exists(tx, "unit_language_rules")? {
+                if !column_exists(tx, "unit_language_rules", "container_kind")? {
+                    tx.execute_batch(DDL_V27_CONTAINER_KIND).seal()?;
                 }
-                if !column_exists(tx, "unit_language_rules", "container_scope").await? {
-                    tx.execute_batch(DDL_V27_CONTAINER_SCOPE).await.seal()?;
+                if !column_exists(tx, "unit_language_rules", "container_scope")? {
+                    tx.execute_batch(DDL_V27_CONTAINER_SCOPE).seal()?;
                 }
             }
         }
         27 => {
             // TABLE guard as on the `21` arm: a file without a registry has no
             // row whose layout could be unspecified.
-            if table_exists(tx, "lsp_servers").await? {
+            if table_exists(tx, "lsp_servers")? {
                 let now = util::now_rfc3339()?;
                 tx.execute(DDL_V28_CLANGD_MARKERS, [Value::Text(now.clone())])
-                    .await
                     .seal()?;
                 tx.execute(DDL_V28_GOPLS_MARKERS, [Value::Text(now)])
-                    .await
                     .seal()?;
             }
         }
         28 => {
             // TABLE guard as on the `21` arm, then a per-column probe so a file
             // left with one of the two applied re-runs only the missing half.
-            if table_exists(tx, "lsp_servers").await? {
-                if !column_exists(tx, "lsp_servers", "initialization_options").await? {
-                    tx.execute_batch(DDL_V29_INIT_OPTIONS).await.seal()?;
+            if table_exists(tx, "lsp_servers")? {
+                if !column_exists(tx, "lsp_servers", "initialization_options")? {
+                    tx.execute_batch(DDL_V29_INIT_OPTIONS).seal()?;
                 }
-                if !column_exists(tx, "lsp_servers", "send_process_id").await? {
-                    tx.execute_batch(DDL_V29_SEND_PROCESS_ID).await.seal()?;
+                if !column_exists(tx, "lsp_servers", "send_process_id")? {
+                    tx.execute_batch(DDL_V29_SEND_PROCESS_ID).seal()?;
                 }
             }
         }
         29 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-            tx.execute_batch(DDL_V30_ARTIFACT_ROOTS).await.seal()?;
+            tx.execute_batch(DDL_V30_ARTIFACT_ROOTS).seal()?;
         }
         30 => {
             // TABLE guard as on the `15` arm: a table a file never had carries
             // no row to give a uuid. The ALTER is not self-idempotent, so it
             // probes the column, as on the `4` arm.
             for table in V31_UUID_TABLES {
-                if !table_exists(tx, table).await? {
+                if !table_exists(tx, table)? {
                     continue;
                 }
-                if !column_exists(tx, table, "uuid").await? {
+                if !column_exists(tx, table, "uuid")? {
                     tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN uuid TEXT"))
-                        .await
                         .seal()?;
                 }
-                tx.execute_batch(&v31_uuid_ddl(table)).await.seal()?;
+                tx.execute_batch(&v31_uuid_ddl(table)).seal()?;
             }
         }
         from if from == SEEDED_HASH_STEP - 1 => {
             // Guarded as on the `4` arm: `ALTER ADD COLUMN` is not
             // self-idempotent. The table exists wherever the `22` arm ran.
-            if !column_exists(tx, "shipped_seed_rows", "seeded_hash").await? {
-                tx.execute_batch(DDL_SEEDED_HASH).await.seal()?;
+            if !column_exists(tx, "shipped_seed_rows", "seeded_hash")? {
+                tx.execute_batch(DDL_SEEDED_HASH).seal()?;
             }
         }
         PROMPT_PROFILES_STEP_FROM => {
             // TABLE guard as on the `15` arm, then the column probe as on the
             // `4` arm, so a part-applied file re-enters cleanly.
-            if table_exists(tx, "prompt_groups").await?
-                && !column_exists(tx, "prompt_groups", "description").await?
+            if table_exists(tx, "prompt_groups")?
+                && !column_exists(tx, "prompt_groups", "description")?
             {
-                tx.execute_batch(DDL_PROMPT_GROUP_DESCRIPTION)
-                    .await
-                    .seal()?;
+                tx.execute_batch(DDL_PROMPT_GROUP_DESCRIPTION).seal()?;
             }
-            tx.execute_batch(DDL_PROMPT_PROFILES).await.seal()?;
+            tx.execute_batch(DDL_PROMPT_PROFILES).seal()?;
         }
         from if from == PHONE_LINK_RECHECK_STEP - 1 => {
             // TABLE guard as on the `15` arm: a file without `settings` has no
             // row to complete.
-            if table_exists(tx, "settings").await? {
+            if table_exists(tx, "settings")? {
                 let shipped = crate::shipped_phone_link()?.tuning.settings_recheck_ms;
                 let shipped = i64::try_from(shipped).map_err(|e| {
                     SettingsError::CorruptRow(format!(
@@ -2237,85 +2184,78 @@ async fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), S
                     DDL_PHONE_LINK_RECHECK,
                     [Value::Integer(shipped), Value::Text(util::now_rfc3339()?)],
                 )
-                .await
                 .seal()?;
             }
         }
         from if from == UUID_MINT_TOTAL_STEP - 1 => {
-            tx.execute_batch(DDL_UUID_MINT_TOTAL).await.seal()?;
+            tx.execute_batch(DDL_UUID_MINT_TOTAL).seal()?;
             // Bumped unconditionally: a replay that rewrote nothing costs one
             // schema reload, and a skipped bump would leave other connections
             // minting from the text they already parsed.
-            let mut rows = tx.query("PRAGMA schema_version", ()).await.seal()?;
+            let mut rows = tx.query("PRAGMA schema_version", ()).seal()?;
             let cookie: i64 = rows
                 .next()
-                .await
-                .seal()?
                 .ok_or_else(|| {
                     SettingsError::CorruptRow("PRAGMA schema_version returned no row".into())
                 })?
                 .get(0)
                 .seal()?;
-            drop(rows);
             tx.execute_batch(&format!("PRAGMA schema_version = {}", cookie + 1))
-                .await
                 .seal()?;
         }
         from if from == PROFILE_ENV_NAMES_STEP - 1 => {
             // Guarded as on the `4` arm: `ALTER ADD COLUMN` is not self-idempotent.
-            if table_exists(tx, "harness_profiles").await?
-                && !column_exists(tx, "harness_profiles", "env_names").await?
+            if table_exists(tx, "harness_profiles")?
+                && !column_exists(tx, "harness_profiles", "env_names")?
             {
-                tx.execute_batch(DDL_PROFILE_ENV_NAMES).await.seal()?;
+                tx.execute_batch(DDL_PROFILE_ENV_NAMES).seal()?;
             }
         }
         from if from == ARTIFACT_TYPES_STEP - 1 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-            tx.execute_batch(&artifact_types_ddl()).await.seal()?;
+            tx.execute_batch(&artifact_types_ddl()).seal()?;
         }
         from if from == ROUTE_EFFORT_STEP - 1 => {
             // Guarded as on the `4` arm: `ALTER ADD COLUMN` is not self-idempotent.
-            if table_exists(tx, "agent_routes").await?
-                && !column_exists(tx, "agent_routes", "effort").await?
-            {
-                tx.execute_batch(DDL_ROUTE_EFFORT).await.seal()?;
+            if table_exists(tx, "agent_routes")? && !column_exists(tx, "agent_routes", "effort")? {
+                tx.execute_batch(DDL_ROUTE_EFFORT).seal()?;
             }
         }
         from if from == LAGOM_ASSET_NAMES_STEP - 1 => {
             // TABLE guards as on the `15` arm: a file without a table has no row to rename or
             // delete. Both writes are idempotent, so a replay after a crash re-enters cleanly.
-            if table_exists(tx, "agent_routes").await? {
-                crate::lagom_assets::rename_route_refs(tx).await?;
+            if table_exists(tx, "agent_routes")? {
+                crate::lagom_assets::rename_route_refs(tx)?;
             }
-            if table_exists(tx, "settings").await? {
-                crate::lagom_assets::delete_policy_root_row(tx).await?;
+            if table_exists(tx, "settings")? {
+                crate::lagom_assets::delete_policy_root_row(tx)?;
             }
         }
         from if from == LSP_STATUS_STEP - 1 => {
             // TABLE guard as on the `21` arm, then a per-column probe as on the `5` arm, so a
             // file left with some of the three applied re-runs only the missing ones.
-            if table_exists(tx, "lsp_servers").await? {
+            if table_exists(tx, "lsp_servers")? {
                 for (column, ddl) in [
                     ("experimental_capabilities", DDL_LSP_EXPERIMENTAL),
                     ("ready_signals", DDL_LSP_READY_SIGNALS),
                     ("ready_failures", DDL_LSP_READY_FAILURES),
                 ] {
-                    if !column_exists(tx, "lsp_servers", column).await? {
-                        tx.execute_batch(ddl).await.seal()?;
+                    if !column_exists(tx, "lsp_servers", column)? {
+                        tx.execute_batch(ddl).seal()?;
                     }
                 }
             }
         }
         from if from == TRUST_REQUESTS_STEP - 1 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-            tx.execute_batch(&trust_requests_ddl()).await.seal()?;
+            tx.execute_batch(&trust_requests_ddl()).seal()?;
         }
         from if from == NOTICES_STEP - 1 => {
             // An older file can hold no `notices` row even where its seed record says one was
             // written, and the host seed never writes a recorded key twice, so every question
             // push from it would be refused. A fresh file gets the row from the host seed, as
             // every shipped default does. TABLE guard as on the `15` arm.
-            if !fresh && table_exists(tx, "settings").await? {
+            if !fresh && table_exists(tx, "settings")? {
                 tx.execute(
                     DDL_NOTICES_DEFAULT,
                     [
@@ -2324,7 +2264,6 @@ async fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), S
                         Value::Text(util::now_rfc3339()?),
                     ],
                 )
-                .await
                 .seal()?;
             }
         }
@@ -2332,23 +2271,23 @@ async fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), S
             // Guarded as on the `4` arm: `ALTER ADD COLUMN` is not self-idempotent. The seed
             // rides the same guard, so a file that already has the column keeps the choice
             // stored in it.
-            if table_exists(tx, "workflow_board_columns").await?
-                && !column_exists(tx, "workflow_board_columns", "needs_human").await?
+            if table_exists(tx, "workflow_board_columns")?
+                && !column_exists(tx, "workflow_board_columns", "needs_human")?
             {
-                tx.execute_batch(DDL_NEEDS_HUMAN).await.seal()?;
-                tx.execute_batch(DDL_NEEDS_HUMAN_SEED).await.seal()?;
+                tx.execute_batch(DDL_NEEDS_HUMAN).seal()?;
+                tx.execute_batch(DDL_NEEDS_HUMAN_SEED).seal()?;
             }
         }
         from if from == TYPE_SPLIT_STEP - 1 => {
             // Per-column probe as on the `LSP_STATUS_STEP` arm: `ALTER ADD
             // COLUMN` is not self-idempotent.
-            if table_exists(tx, "artifact_types").await? {
+            if table_exists(tx, "artifact_types")? {
                 for (column, ddl) in [
                     ("splitter", DDL_TYPE_SPLITTER),
                     ("split_max_chars", DDL_TYPE_SPLIT_MAX_CHARS),
                 ] {
-                    if !column_exists(tx, "artifact_types", column).await? {
-                        tx.execute_batch(ddl).await.seal()?;
+                    if !column_exists(tx, "artifact_types", column)? {
+                        tx.execute_batch(ddl).seal()?;
                     }
                 }
             }
@@ -2362,8 +2301,8 @@ async fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), S
                 ("settings", DDL_RETIRE_UNIT_SETTINGS),
                 ("lsp_servers", DDL_RETIRE_LSP_SERVERS),
             ] {
-                if table_exists(tx, table).await? {
-                    tx.execute_batch(ddl).await.seal()?;
+                if table_exists(tx, table)? {
+                    tx.execute_batch(ddl).seal()?;
                 }
             }
         }
@@ -2371,16 +2310,16 @@ async fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), S
             // Guarded as on the `NEEDS_HUMAN_STEP` arm: `ALTER ADD COLUMN` is not
             // self-idempotent, and the seed rides the guard so a replay never
             // rewrites a label the user cleared.
-            if table_exists(tx, "workflow_board_columns").await?
-                && !column_exists(tx, "workflow_board_columns", "label").await?
+            if table_exists(tx, "workflow_board_columns")?
+                && !column_exists(tx, "workflow_board_columns", "label")?
             {
-                tx.execute_batch(DDL_COLUMN_LABEL).await.seal()?;
-                tx.execute_batch(DDL_COLUMN_LABEL_SEED).await.seal()?;
+                tx.execute_batch(DDL_COLUMN_LABEL).seal()?;
+                tx.execute_batch(DDL_COLUMN_LABEL_SEED).seal()?;
             }
         }
         from if from == FILE_TRUST_STEP - 1 => {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
-            tx.execute_batch(&file_trust_ddl()).await.seal()?;
+            tx.execute_batch(&file_trust_ddl()).seal()?;
         }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
@@ -2408,6 +2347,16 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
     migrate_with_stamp(conn, stamp_sql).await
 }
 
+/// [`migrate_on`] as ONE operation on `conn`: the pragmas, the version read and
+/// every pending step run on one turn, so no other caller of the handle can run
+/// a statement between two steps.
+async fn migrate_with_stamp(
+    conn: &Connection,
+    stamp: fn(i64) -> String,
+) -> Result<(), SettingsError> {
+    conn.with_conn(move |conn| migrate_on(conn, stamp)).await
+}
+
 /// THE STEP RUNNER: one transaction per step, carrying that step's DDL and the
 /// `user_version` stamp that records it, so neither can be observed without the
 /// other. `stamp` is the injectable half — production passes [`stamp_sql`].
@@ -2415,26 +2364,22 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
 /// CONTENTION COST IS PER ACQUISITION, and a step has TWO: the write lock at
 /// `BEGIN` through [`begin_migration_tx`], and the EXCLUSIVE upgrade at
 /// `COMMIT` through [`commit_migration_tx`]. One exhausted budget is
-/// [`retry::LOCK_RETRY_MAX_ATTEMPTS`] attempts separated by `retry`'s
-/// `cooperative_lock_backoff`, whose capped doubling sums to
-/// 1+2+4+8+16+16+16 = 63 ms. So a TRANSIENTLY contended open can pay that twice
-/// per step it still has to run — twelve steps from a fresh file, ~24 × 63 ms
-/// worst case. A lock held THROUGHOUT does not multiply: the first acquisition
-/// exhausts and the open fails loud with
+/// [`retry::LOCK_RETRY_MAX_ATTEMPTS`] attempts separated by `retry`'s capped
+/// doubling wait, which sums to 1+2+4+8+16+16+16 = 63 ms. So a TRANSIENTLY
+/// contended open can pay that twice per step it still has to run — twelve
+/// steps from a fresh file, ~24 × 63 ms worst case. A lock held THROUGHOUT does
+/// not multiply: the first acquisition exhausts and the open fails loud with
 /// [`SettingsError::LockRetryExhausted`].
-async fn migrate_with_stamp(
-    conn: &Connection,
-    stamp: fn(i64) -> String,
-) -> Result<(), SettingsError> {
+fn migrate_on(conn: &rusqlite::Connection, stamp: fn(i64) -> String) -> Result<(), SettingsError> {
     // FIRST, ahead of the version read: `secure_delete` is per-connection, so
     // an ALREADY-CURRENT file (which skips every step below) needs it just as
     // much as an upgrading one, and it must be established before ANY page of
     // this connection's lifetime can be freed.
-    enable_secure_delete(conn).await?;
+    enable_secure_delete(conn)?;
     // Same reasoning, same place: per-connection, so an already-current file
     // needs it too, and it must hold before any route write can land.
-    enable_foreign_keys(conn).await?;
-    let current = user_version(conn).await?;
+    enable_foreign_keys(conn)?;
+    let current = user_version(conn)?;
     if current > SCHEMA_VERSION {
         return Err(SettingsError::UnsupportedSchemaVersion {
             found: current,
@@ -2449,17 +2394,17 @@ async fn migrate_with_stamp(
     // checkpoint has to sit between two commits.
     let mut v = current;
     while v < SCHEMA_VERSION {
-        let tx = begin_migration_tx(conn).await?;
-        apply_step_on(&tx, v, current == 0).await?;
-        tx.execute_batch(&stamp(v + 1)).await.seal()?;
-        commit_migration_tx(tx).await?;
+        let tx = begin_migration_tx(conn)?;
+        apply_step_on(&tx, v, current == 0)?;
+        tx.execute_batch(&stamp(v + 1)).seal()?;
+        commit_migration_tx(tx)?;
         if v == 9 {
             // AFTER the commit and outside the v10 DROP guard: a checkpoint
             // retires WAL frames, which it cannot do from inside a transaction.
             // A no-op in the shipped delete mode
             // (`docs/evidence/D2A_V10_DELETE_MODE.txt` M2), forward-safety if a
             // future build enables WAL. See `checkpoint_truncate`.
-            checkpoint_truncate(conn).await?;
+            checkpoint_truncate(conn)?;
         }
         v += 1;
     }
@@ -2488,17 +2433,21 @@ async fn migrate_with_stamp(
 /// the row count cleared (0 = nothing stale). The columns are present because the
 /// caller opened through [`migrate`] (>= v6).
 pub(crate) async fn repair_stale_reserves(conn: &Connection) -> Result<u64, SettingsError> {
+    // Counted from the rows the update itself returns, never from the
+    // connection's change counter.
     let cleared = conn
-        .execute(
+        .query(
             "UPDATE trusted_paths
                 SET reserve_refs = 0,
                     artifact_id = CASE WHEN bound_durable = 0 THEN NULL ELSE artifact_id END
-              WHERE reserve_refs > 0",
+              WHERE reserve_refs > 0
+          RETURNING path",
             (),
         )
         .await
-        .seal()?;
-    Ok(cleared)
+        .seal()?
+        .len();
+    Ok(cleared as u64)
 }
 
 /// A REAL v9 file: every shipped DDL through [`DDL_V9`], stamped 9, carrying one
@@ -2511,10 +2460,7 @@ pub(crate) async fn repair_stale_reserves(conn: &Connection) -> Result<u64, Sett
 /// shape the real producer left on disk, not a hand-built imitation.
 #[cfg(test)]
 pub(crate) async fn seed_v9_file_with_env(path: &camino::Utf8Path) -> Result<(), SettingsError> {
-    let db = libsql::Builder::new_local(path.as_std_path())
-        .build()
-        .await?;
-    let conn = db.connect()?;
+    let conn = Connection::open(path.as_std_path()).await?;
     for ddl in [
         DDL_V1,
         DDL_V2,
@@ -2527,7 +2473,7 @@ pub(crate) async fn seed_v9_file_with_env(path: &camino::Utf8Path) -> Result<(),
         DDL_V8,
         DDL_V9,
     ] {
-        conn.execute_batch(ddl).await.seal()?;
+        conn.execute_batch(ddl).await?;
     }
     conn.execute(
         "INSERT INTO harness_profiles (prefix, cmd, headless_cmd, args, env, cwd, config_dir, \
@@ -2537,15 +2483,70 @@ pub(crate) async fn seed_v9_file_with_env(path: &camino::Utf8Path) -> Result<(),
         (),
     )
     .await?;
-    conn.execute_batch("PRAGMA user_version = 9").await.seal()?;
+    conn.execute_batch("PRAGMA user_version = 9").await?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use libsql::Builder;
-
     use super::*;
+
+    // The helpers below take the names of the production functions they run,
+    // so a test reads as the migration does. Production runs each inside the
+    // migration's own turn; a test asks for one alone, on a turn of its own.
+
+    async fn user_version(conn: &Connection) -> Result<i64, SettingsError> {
+        conn.with_conn(super::user_version).await
+    }
+
+    async fn column_exists(
+        conn: &Connection,
+        table: &str,
+        column: &str,
+    ) -> Result<bool, SettingsError> {
+        let (table, column) = (table.to_owned(), column.to_owned());
+        conn.with_conn(move |conn| super::column_exists(conn, &table, &column))
+            .await
+    }
+
+    async fn enable_secure_delete(conn: &Connection) -> Result<(), SettingsError> {
+        conn.with_conn(super::enable_secure_delete).await
+    }
+
+    async fn enable_foreign_keys(conn: &Connection) -> Result<(), SettingsError> {
+        conn.with_conn(super::enable_foreign_keys).await
+    }
+
+    async fn record_dropped_env_names(conn: &Connection) -> Result<(), SettingsError> {
+        conn.with_conn(super::record_dropped_env_names).await
+    }
+
+    async fn checkpoint_truncate(conn: &Connection) -> Result<(), SettingsError> {
+        conn.with_conn(super::checkpoint_truncate).await
+    }
+
+    /// Runs the ONE step that leaves `from` in its own transaction and commits
+    /// it WITHOUT the version stamp: the state a replay of that step meets.
+    async fn run_step(conn: &Connection, from: i64) -> Result<(), SettingsError> {
+        conn.with_conn(move |conn| {
+            let tx = begin_migration_tx(conn)?;
+            apply_step(&tx, from)?;
+            commit_migration_tx(tx)
+        })
+        .await
+    }
+
+    /// Runs the ONE step that leaves `from`, stamped `from + 1`, in one
+    /// transaction, as [`migrate`] does.
+    async fn advance(conn: &Connection, from: i64) -> Result<(), SettingsError> {
+        conn.with_conn(move |conn| {
+            let tx = begin_migration_tx(conn)?;
+            apply_step(&tx, from)?;
+            tx.execute_batch(&stamp_sql(from + 1)).seal()?;
+            commit_migration_tx(tx)
+        })
+        .await
+    }
 
     /// Upgrade path: a real v4-shaped db (base + trust + events + lsp,
     /// `user_version = 4`) carrying a pre-v5 `trusted_paths` row migrates UP
@@ -2555,8 +2556,7 @@ mod tests {
     /// double-fires).
     #[tokio::test]
     async fn v4_file_migrates_to_v6_row_survives_binding_null() {
-        let db = Builder::new_local(":memory:").build().await.expect("build");
-        let conn = db.connect().expect("connect");
+        let conn = Connection::open_in_memory().await.expect("open");
 
         // Build a v4-shaped db directly (frozen DDL v1..v4 + stamp 4), then seed
         // a pre-v5 trusted_paths row WITHOUT an artifact_id column value.
@@ -2596,7 +2596,7 @@ mod tests {
             )
             .await
             .expect("query");
-        let row = rows.next().await.expect("next").expect("row exists");
+        let row = rows.next().expect("row exists");
         let bound: Option<String> = row.get(0).expect("artifact_id");
         let refs: i64 = row.get(1).expect("reserve_refs");
         let durable: i64 = row.get(2).expect("bound_durable");
@@ -2617,8 +2617,7 @@ mod tests {
     /// the refcount columns.
     #[tokio::test]
     async fn v5_file_migrates_to_v6_bound_row_survives() {
-        let db = Builder::new_local(":memory:").build().await.expect("build");
-        let conn = db.connect().expect("connect");
+        let conn = Connection::open_in_memory().await.expect("open");
 
         // Build a v5-shaped db directly (frozen DDL v1..v5 + stamp 5) and seed a
         // BOUND trusted row (artifact_id set) WITHOUT the v6 refcount columns.
@@ -2652,7 +2651,7 @@ mod tests {
             )
             .await
             .expect("query");
-        let row = rows.next().await.expect("next").expect("row exists");
+        let row = rows.next().expect("row exists");
         let bound: Option<String> = row.get(0).expect("artifact_id");
         let refs: i64 = row.get(1).expect("reserve_refs");
         let durable: i64 = row.get(2).expect("bound_durable");
@@ -2675,8 +2674,7 @@ mod tests {
     /// never double-fires).
     #[tokio::test]
     async fn v7_file_migrates_to_v8_pin_row_gains_generation() {
-        let db = Builder::new_local(":memory:").build().await.expect("build");
-        let conn = db.connect().expect("connect");
+        let conn = Connection::open_in_memory().await.expect("open");
 
         conn.execute_batch(DDL_V1).await.expect("v1");
         conn.execute_batch(DDL_V2).await.expect("v2");
@@ -2716,7 +2714,7 @@ mod tests {
             )
             .await
             .expect("query");
-        let row = rows.next().await.expect("next").expect("row exists");
+        let row = rows.next().expect("row exists");
         let session: Option<String> = row.get(0).expect("session_id");
         let generation: i64 = row.get(1).expect("generation");
         assert_eq!(session.as_deref(), Some("sess-a"), "legacy pin survives");
@@ -2732,8 +2730,7 @@ mod tests {
     /// `migrate` is an idempotent no-op (the CREATE-IF-NOT-EXISTS never double-fails).
     #[tokio::test]
     async fn v8_file_migrates_to_v9_adds_usage_skills_data_intact() {
-        let db = Builder::new_local(":memory:").build().await.expect("build");
-        let conn = db.connect().expect("connect");
+        let conn = Connection::open_in_memory().await.expect("open");
 
         for ddl in [
             DDL_V1,
@@ -2771,17 +2768,14 @@ mod tests {
             )
             .await
             .expect("query master");
-        assert!(
-            t.next().await.expect("row").is_some(),
-            "usage_skills created"
-        );
+        assert!(t.next().is_some(), "usage_skills created");
 
         // Pre-existing data intact across the upgrade.
         let mut r = conn
             .query("SELECT value FROM settings WHERE key = 'probe'", ())
             .await
             .expect("query settings");
-        let row = r.next().await.expect("next").expect("probe row survives");
+        let row = r.next().expect("probe row survives");
         let value: String = row.get(0).expect("value");
         assert_eq!(value, "\"kept\"", "pre-v9 data preserved");
 
@@ -2797,7 +2791,7 @@ mod tests {
             .query("PRAGMA secure_delete", ())
             .await
             .expect("query secure_delete");
-        let row = rows.next().await.expect("next").expect("pragma row");
+        let row = rows.next().expect("pragma row");
         row.get(0).expect("secure_delete value")
     }
 
@@ -2829,8 +2823,7 @@ mod tests {
     /// Builds a real v9-shaped in-memory db (every shipped DDL, stamped 9) —
     /// the exact substrate the v10 step will run against.
     async fn v9_conn() -> Connection {
-        let db = Builder::new_local(":memory:").build().await.expect("build");
-        let conn = db.connect().expect("connect");
+        let conn = Connection::open_in_memory().await.expect("open");
         for ddl in [
             DDL_V1,
             DDL_V2,
@@ -2880,8 +2873,6 @@ mod tests {
             .await
             .expect("query marker");
         rows.next()
-            .await
-            .expect("next")
             .map(|r| r.get::<String>(0).expect("marker value"))
     }
 
@@ -2993,11 +2984,9 @@ mod tests {
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
         {
-            let raw = Builder::new_local(path.as_std_path())
-                .build()
+            let conn = Connection::open(path.as_std_path())
                 .await
                 .expect("build v9 file");
-            let conn = raw.connect().expect("connect");
             for ddl in [
                 DDL_V1,
                 DDL_V2,
@@ -3075,12 +3064,12 @@ mod tests {
     /// Column names of `harness_profiles`, in `PRAGMA table_info` order, paired
     /// with each column's `pk` flag.
     async fn profile_columns(conn: &Connection) -> Vec<(String, i64)> {
-        let mut rows = conn
+        let rows = conn
             .query("PRAGMA table_info(harness_profiles)", ())
             .await
             .expect("table_info");
         let mut out = Vec::new();
-        while let Some(row) = rows.next().await.expect("next") {
+        for row in rows {
             out.push((row.get(1).expect("name"), row.get(5).expect("pk")));
         }
         out
@@ -3157,16 +3146,13 @@ mod tests {
         crate::SettingsDb::open(&path).await.expect("open")
     }
 
-    /// Effective `journal_mode`. A FUNCTION, not an inline read, so the row
-    /// iterator is dropped: a still-live `libsql::Rows` keeps its statement
-    /// open and makes a later checkpoint fail `SQLITE_LOCKED(6) database table
-    /// is locked` — measured while writing this test.
+    /// Effective `journal_mode`.
     async fn journal_mode(conn: &Connection) -> String {
         let mut rows = conn
             .query("PRAGMA journal_mode", ())
             .await
             .expect("journal_mode");
-        let row = rows.next().await.expect("next").expect("pragma row");
+        let row = rows.next().expect("pragma row");
         row.get(0).expect("mode")
     }
 
@@ -3178,7 +3164,7 @@ mod tests {
             .query("PRAGMA wal_checkpoint(TRUNCATE)", ())
             .await
             .expect("checkpoint");
-        let row = rows.next().await.expect("next").expect("pragma row");
+        let row = rows.next().expect("pragma row");
         row.get(0).expect("busy")
     }
 
@@ -3202,7 +3188,7 @@ mod tests {
     /// the EFFECTIVE production journal mode, which is asserted here rather
     /// than assumed (`docs/evidence/D2A_V10_DELETE_MODE.txt` M1:
     /// `journal_mode=delete` through real `SettingsDb::open`;
-    /// nothing in this crate sets it, so a libsql default flip would silently
+    /// nothing in this crate sets it, so an engine default flip would silently
     /// change what the checkpoint means).
     #[tokio::test]
     async fn v10_sequence_completes_in_the_shipped_journal_mode() {
@@ -3239,24 +3225,26 @@ mod tests {
     /// failing to take and not to the helper refusing unconditionally.
     #[tokio::test]
     async fn enable_foreign_keys_refuses_when_the_pragma_cannot_take() {
-        let db = libsql::Builder::new_local(":memory:")
-            .build()
-            .await
-            .expect("build");
-        let conn = db.connect().expect("connect");
+        let conn = Connection::open_in_memory().await.expect("open");
 
         conn.execute_batch("PRAGMA foreign_keys=OFF")
             .await
             .expect("off");
-        conn.execute_batch("BEGIN").await.expect("begin");
-        let err = enable_foreign_keys(&conn)
+        // One turn: the transaction the helper is called inside must begin and
+        // end with it.
+        let err = conn
+            .with_conn(|conn| {
+                conn.execute_batch("BEGIN").expect("begin");
+                let refused = super::enable_foreign_keys(conn);
+                conn.execute_batch("ROLLBACK").expect("rollback");
+                refused
+            })
             .await
             .expect_err("in a transaction the ON is a no-op and must be refused");
         assert!(
             matches!(err, SettingsError::ForeignKeysUnavailable { observed: 0 }),
             "expected ForeignKeysUnavailable{{observed:0}}, got {err:?}"
         );
-        conn.execute_batch("ROLLBACK").await.expect("rollback");
 
         enable_foreign_keys(&conn)
             .await
@@ -3294,11 +3282,7 @@ mod tests {
             )
             .await
             .expect("query profile");
-        let row = rows
-            .next()
-            .await
-            .expect("next")
-            .expect("profile row exists");
+        let row = rows.next().expect("profile row exists");
         ProfileRow {
             name: row.get(0).expect("name"),
             argv: row.get(1).expect("argv"),
@@ -3544,11 +3528,9 @@ mod tests {
         // A v9 FILE, not `v9_conn()`'s `:memory:` — zero bytes reach disk there,
         // which is exactly why no shipped test could grep the artifacts.
         {
-            let raw = Builder::new_local(path.as_std_path())
-                .build()
+            let conn = Connection::open(path.as_std_path())
                 .await
                 .expect("build v9 file");
-            let conn = raw.connect().expect("connect");
             for ddl in [
                 DDL_V1,
                 DDL_V2,
@@ -3609,11 +3591,9 @@ mod tests {
         // sidecars, and a stale artifact list would turn "not found" into a
         // vacuous pass. Re-audit DISK_ARTIFACTS before changing this. Opened
         // AFTER the grep so the probe cannot create what it would measure.
-        let probe = Builder::new_local(path.as_std_path())
-            .build()
+        let probe_conn = Connection::open(path.as_std_path())
             .await
-            .expect("probe build");
-        let probe_conn = probe.connect().expect("probe connect");
+            .expect("probe open");
         assert_eq!(
             journal_mode(&probe_conn).await,
             "delete",
@@ -3626,11 +3606,9 @@ mod tests {
     /// `:memory:`: an in-memory fixture writes zero bytes and cannot exercise
     /// the transaction/rename semantics this step rests on.
     async fn v10_file_conn(dir: &tempfile::TempDir) -> Connection {
-        let db = Builder::new_local(dir.path().join("settings.db"))
-            .build()
+        let conn = Connection::open(dir.path().join("settings.db"))
             .await
             .expect("build v10 file");
-        let conn = db.connect().expect("connect");
         for ddl in [
             DDL_V1,
             DDL_V2,
@@ -3696,8 +3674,6 @@ mod tests {
             .await
             .expect("query key_var");
         rows.next()
-            .await
-            .expect("next")
             .expect("row present")
             .get::<Option<String>>(0)
             .expect("key_var")
@@ -3743,11 +3719,9 @@ mod tests {
         // whatever it opened and cannot tell an uncommitted stamp from a
         // committed one.
         drop(conn);
-        let reopened_db = Builder::new_local(dir.path().join("settings.db"))
-            .build()
+        let reopened = Connection::open(dir.path().join("settings.db"))
             .await
             .expect("reopen v10 file");
-        let reopened = reopened_db.connect().expect("reopen connect");
         assert_eq!(user_version(&reopened).await.expect("uv"), 10, "no stamp");
     }
 
@@ -3796,11 +3770,9 @@ mod tests {
             "row was dropped, blanked or quarantined"
         );
         drop(conn);
-        let reopened_db = Builder::new_local(dir.path().join("settings.db"))
-            .build()
+        let reopened = Connection::open(dir.path().join("settings.db"))
             .await
             .expect("reopen v10 file");
-        let reopened = reopened_db.connect().expect("reopen connect");
         assert_eq!(user_version(&reopened).await.expect("uv"), 10, "no stamp");
     }
 
@@ -3831,8 +3803,6 @@ mod tests {
             .await
             .expect("query v10 key_var");
         rows.next()
-            .await
-            .expect("next")
             .expect("row present")
             .get::<Option<String>>(0)
             .expect("key_var")
@@ -3876,7 +3846,7 @@ mod tests {
             )
             .await
             .expect("query master");
-        rows.next().await.expect("next").is_some()
+        rows.next().is_some()
     }
 
     /// One profile's `argv` by `name` (v11 shape), or `None`.
@@ -3888,10 +3858,7 @@ mod tests {
             )
             .await
             .expect("query argv");
-        rows.next()
-            .await
-            .expect("next")
-            .map(|r| r.get::<String>(0).expect("argv"))
+        rows.next().map(|r| r.get::<String>(0).expect("argv"))
     }
 
     /// The v11 shape plus the v31 `uuid` and `env_names`: what a migrated file
@@ -3963,7 +3930,7 @@ mod tests {
             )
             .await
             .expect("query omp");
-        let row = rows.next().await.expect("next").expect("omp row survives");
+        let row = rows.next().expect("omp row survives");
         let got: (String, String, String) = (
             row.get(0).expect("cmd"),
             row.get(1).expect("headless_cmd"),
@@ -4040,8 +4007,7 @@ mod tests {
     /// nothing else locks it.
     #[tokio::test]
     async fn column_exists_missing_table_returns_false() {
-        let db = Builder::new_local(":memory:").build().await.expect("build");
-        let conn = db.connect().expect("connect");
+        let conn = Connection::open_in_memory().await.expect("open");
         assert!(
             !column_exists(&conn, "no_such_table_d2a", "x")
                 .await
@@ -4058,12 +4024,12 @@ mod tests {
 
     /// Comma-joined column names of `table`, in `PRAGMA table_info` order.
     async fn table_column_list(conn: &Connection, table: &str) -> String {
-        let mut rows = conn
+        let rows = conn
             .query(&format!("PRAGMA table_info({table})"), ())
             .await
             .expect("table_info");
         let mut names = Vec::new();
-        while let Some(row) = rows.next().await.expect("next") {
+        for row in rows {
             names.push(row.get::<String>(1).expect("name"));
         }
         names.join(",")
@@ -4081,10 +4047,7 @@ mod tests {
             )
             .await
             .expect("query template");
-        rows.next()
-            .await
-            .expect("next")
-            .map(|r| r.get::<String>(0).expect("template"))
+        rows.next().map(|r| r.get::<String>(0).expect("template"))
     }
 
     /// Advances a seeded v10 FILE to a real v11 file through the PRODUCTION
@@ -4092,10 +4055,14 @@ mod tests {
     /// install holds — a hand-written v11 schema could diverge from what
     /// `collapse_profiles_to_argv` actually produces.
     async fn advance_to_v11(conn: &Connection) {
-        let tx = begin_migration_tx(conn).await.expect("step transaction");
-        collapse_profiles_to_argv(&tx).await.expect("v11 rebuild");
-        tx.execute_batch(&stamp_sql(11)).await.expect("stamp 11");
-        tx.commit().await.expect("commit v11");
+        conn.with_conn(|conn| {
+            let tx = begin_migration_tx(conn)?;
+            collapse_profiles_to_argv(&tx)?;
+            tx.execute_batch(&stamp_sql(11)).seal()?;
+            commit_migration_tx(tx)
+        })
+        .await
+        .expect("v11 rebuild, stamped and committed");
     }
 
     /// THE ORACLE. A v11 file carrying pre-existing `harness_profiles` and
@@ -4310,10 +4277,7 @@ mod tests {
     /// Advances a real v11 FILE to a real v12 file through the PRODUCTION step,
     /// so the v13 rebuild runs against the bytes a shipped v12 install holds.
     async fn advance_to_v12(conn: &Connection) {
-        let tx = begin_migration_tx(conn).await.expect("step transaction");
-        apply_step(&tx, 11).await.expect("v12 step");
-        tx.execute_batch(&stamp_sql(12)).await.expect("stamp 12");
-        tx.commit().await.expect("commit v12");
+        advance(conn, 11).await.expect("v12 step");
     }
 
     /// `(node_type, action, updated_at)` for every row [`v12_file_conn`] seeds.
@@ -4364,12 +4328,12 @@ mod tests {
     /// `(name, pk_ordinal)` for every column of `table`, in `table_info` order.
     /// `pk` is 0 for a non-key column and 1-based within the primary key.
     async fn table_key_ordinals(conn: &Connection, table: &str) -> Vec<(String, i64)> {
-        let mut rows = conn
+        let rows = conn
             .query(&format!("PRAGMA table_info({table})"), ())
             .await
             .expect("table_info");
         let mut out = Vec::new();
-        while let Some(row) = rows.next().await.expect("next") {
+        for row in rows {
             out.push((
                 row.get::<String>(1).expect("name"),
                 row.get::<i64>(5).expect("pk"),
@@ -4381,12 +4345,12 @@ mod tests {
     /// The column tuple of every UNIQUE index on `table` (a PK-backing index
     /// included), read from `PRAGMA index_list` / `index_info`.
     async fn unique_index_columns(conn: &Connection, table: &str) -> Vec<Vec<String>> {
-        let mut rows = conn
+        let rows = conn
             .query(&format!("PRAGMA index_list({table})"), ())
             .await
             .expect("index_list");
         let mut names = Vec::new();
-        while let Some(row) = rows.next().await.expect("next") {
+        for row in rows {
             // index_list columns: (seq, name, unique, origin, partial).
             if row.get::<i64>(2).expect("unique") == 1 {
                 names.push(row.get::<String>(1).expect("index name"));
@@ -4403,12 +4367,12 @@ mod tests {
 
     /// The column names of one index, in key order.
     async fn rows_of_index(conn: &Connection, index: &str) -> Vec<String> {
-        let mut rows = conn
+        let rows = conn
             .query(&format!("PRAGMA index_info({index})"), ())
             .await
             .expect("index_info");
         let mut cols = Vec::new();
-        while let Some(row) = rows.next().await.expect("next") {
+        for row in rows {
             cols.push(row.get::<String>(2).expect("column name"));
         }
         cols
@@ -4433,10 +4397,7 @@ mod tests {
             )
             .await
             .expect("query grouped template");
-        rows.next()
-            .await
-            .expect("next")
-            .map(|r| r.get::<String>(0).expect("template"))
+        rows.next().map(|r| r.get::<String>(0).expect("template"))
     }
 
     /// Every `prompt_templates` row as RAW column TEXT, in key order. Raw
@@ -4444,7 +4405,7 @@ mod tests {
     /// reader parses `updated_at` into a datetime, and a byte-for-byte carry
     /// claim is about the stored bytes.
     async fn raw_prompt_rows(conn: &Connection) -> Vec<(String, String, String, String, String)> {
-        let mut rows = conn
+        let rows = conn
             .query(
                 "SELECT prompt_group, node_type, action, template, updated_at \
                  FROM prompt_templates ORDER BY prompt_group, node_type, action",
@@ -4453,7 +4414,7 @@ mod tests {
             .await
             .expect("raw prompt rows");
         let mut out = Vec::new();
-        while let Some(row) = rows.next().await.expect("next") {
+        for row in rows {
             out.push((
                 row.get::<String>(0).expect("prompt_group"),
                 row.get::<String>(1).expect("node_type"),
@@ -4632,8 +4593,7 @@ mod tests {
     /// and resumes. Hard-failing would refuse a db with nothing to lose.
     #[tokio::test]
     async fn v12_file_without_the_source_table_materializes_and_resumes() {
-        let db = Builder::new_local(":memory:").build().await.expect("build");
-        let conn = db.connect().expect("connect");
+        let conn = Connection::open_in_memory().await.expect("open");
         conn.execute_batch(
             "CREATE TABLE settings (key TEXT PRIMARY KEY NOT NULL, \
              value TEXT NOT NULL CHECK (json_valid(value)), updated_at TEXT NOT NULL); \
@@ -4727,10 +4687,7 @@ mod tests {
     /// against a hand-built table.
     async fn advance_to_v14(conn: &Connection) {
         for from in [12, 13] {
-            let tx = begin_migration_tx(conn).await.expect("step transaction");
-            apply_step(&tx, from).await.expect("step");
-            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
-            tx.commit().await.expect("commit");
+            advance(conn, from).await.expect("step");
         }
     }
 
@@ -4809,10 +4766,7 @@ mod tests {
     /// Advances a real v14 FILE through the PRODUCTION v15 step, so the v16
     /// step runs against the bytes a shipped v15 install holds.
     async fn advance_to_v15(conn: &Connection) {
-        let tx = begin_migration_tx(conn).await.expect("step transaction");
-        apply_step(&tx, 14).await.expect("v15 step");
-        tx.execute_batch(&stamp_sql(15)).await.expect("stamp 15");
-        tx.commit().await.expect("commit v15");
+        advance(conn, 14).await.expect("v15 step");
     }
 
     /// The `agent_routes` row every v16 fixture carries. A route that predates
@@ -4851,7 +4805,7 @@ mod tests {
             )
             .await
             .expect("query route");
-        rows.next().await.expect("next").map(|r| {
+        rows.next().map(|r| {
             (
                 r.get::<String>(0).expect("model"),
                 r.get::<Option<String>>(1).expect("deny_set_ref"),
@@ -4915,11 +4869,9 @@ mod tests {
     /// A REAL file at the PRE-CHANGE version 18 carrying one event row written
     /// through the FROZEN v3 shape, which has no `caused_by` column.
     async fn v18_file_with_legacy_event(dir: &tempfile::TempDir) -> Connection {
-        let db = Builder::new_local(dir.path().join("settings.db"))
-            .build()
+        let conn = Connection::open(dir.path().join("settings.db"))
             .await
-            .expect("build");
-        let conn = db.connect().expect("connect");
+            .expect("open");
         conn.execute_batch(DDL_V3).await.expect("v3 ddl");
         conn.execute_batch(DDL_V18).await.expect("v18 ddl");
         conn.execute(
@@ -4963,7 +4915,7 @@ mod tests {
             )
             .await
             .expect("query index");
-        assert!(idx.next().await.expect("next").is_some(), "index missing");
+        assert!(idx.next().is_some(), "index missing");
     }
 
     /// The non-idempotent `ALTER ADD COLUMN` re-enters cleanly on replay.
@@ -4972,9 +4924,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let conn = v18_file_with_legacy_event(&dir).await;
         migrate(&conn).await.expect("first migrate");
-        let tx = begin_migration_tx(&conn).await.expect("step transaction");
-        apply_step(&tx, 18).await.expect("replayed v19 step");
-        tx.commit().await.expect("commit");
+        run_step(&conn, 18).await.expect("replayed v19 step");
         assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
     }
 
@@ -5012,11 +4962,7 @@ mod tests {
             [crate::LspCandidate::new("ra-fork", vec!["-v".into()])]
         );
 
-        let tx = begin_migration_tx(db.conn())
-            .await
-            .expect("step transaction");
-        apply_step(&tx, 21).await.expect("replayed v22 step");
-        tx.commit().await.expect("commit");
+        run_step(db.conn(), 21).await.expect("replayed v22 step");
     }
 
     /// THE ORACLE for the v25 step: a row still holding the prior shipped
@@ -5065,11 +5011,7 @@ mod tests {
             "a user-edited row was overwritten"
         );
 
-        let tx = begin_migration_tx(db.conn())
-            .await
-            .expect("step transaction");
-        apply_step(&tx, 24).await.expect("replayed v25 step");
-        tx.commit().await.expect("commit");
+        run_step(db.conn(), 24).await.expect("replayed v25 step");
         assert_eq!(
             db.lsp_declaration("tsx").await.expect("tsx").candidates(),
             edited
@@ -5105,12 +5047,7 @@ mod tests {
 
         // One step, not the whole run: a later step retires the shipped C and
         // C++ rows this one fills.
-        let tx = begin_migration_tx(db.conn())
-            .await
-            .expect("step transaction");
-        apply_step(&tx, 27).await.expect("v28 step");
-        tx.execute_batch(&stamp_sql(28)).await.expect("stamp");
-        tx.commit().await.expect("commit");
+        advance(db.conn(), 27).await.expect("v28 step");
         assert_eq!(user_version(db.conn()).await.expect("uv"), 28);
         assert_eq!(
             db.lsp_declaration("c").await.expect("c").root_markers(),
@@ -5136,11 +5073,7 @@ mod tests {
             "a swapped server was given another server's layout"
         );
 
-        let tx = begin_migration_tx(db.conn())
-            .await
-            .expect("step transaction");
-        apply_step(&tx, 27).await.expect("replayed v28 step");
-        tx.commit().await.expect("commit");
+        run_step(db.conn(), 27).await.expect("replayed v28 step");
         assert_eq!(
             db.lsp_declaration("cpp").await.expect("cpp").root_markers(),
             untouched
@@ -5179,8 +5112,7 @@ mod tests {
         );
         drop(conn);
 
-        let reopened = Builder::new_local(&path).build().await.expect("reopen");
-        let after = reopened.connect().expect("connect reopened");
+        let after = Connection::open(&path).await.expect("reopen");
         assert_eq!(
             user_version(&after).await.expect("uv"),
             11,
@@ -5195,8 +5127,7 @@ mod tests {
             .await
             .expect("control: the same step with the real stamp");
         drop(after);
-        let control = Builder::new_local(&path).build().await.expect("reopen 2");
-        let control = control.connect().expect("connect control");
+        let control = Connection::open(&path).await.expect("reopen 2");
         assert_eq!(
             user_version(&control).await.expect("uv control"),
             SCHEMA_VERSION,
@@ -5218,8 +5149,7 @@ mod tests {
     async fn migration_helper_holds_the_write_lock_from_begin() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("settings.db");
-        let db_a = Builder::new_local(&path).build().await.expect("build a");
-        let conn_a = db_a.connect().expect("connect a");
+        let conn_a = Connection::open(&path).await.expect("open a");
         conn_a
             .execute_batch("CREATE TABLE lock_probe (id INTEGER PRIMARY KEY)")
             .await
@@ -5227,64 +5157,65 @@ mod tests {
 
         // A SECOND connection to the same FILE: a reentry on A's own connection
         // sees no lock, so `:memory:` or a single connection cannot observe this.
-        let db_b = Builder::new_local(&path).build().await.expect("build b");
-        let conn_b = db_b.connect().expect("connect b");
+        let conn_b = rusqlite::Connection::open(&path).expect("open b");
         // Refuse, never spin — a busy timeout would turn the refusal into a hang
         // and the oracle into a wall-clock race.
         conn_b
-            .execute_batch("PRAGMA busy_timeout = 0")
-            .await
+            .busy_timeout(std::time::Duration::ZERO)
             .expect("busy_timeout");
 
-        let tx = begin_migration_tx(&conn_a).await.expect("begin");
-        let refused = conn_b
-            .execute("INSERT INTO lock_probe (id) VALUES (1)", ())
+        // A's transaction lives inside A's turn, so B writes from inside it.
+        let conn_b = conn_a
+            .with_conn(move |conn_a| {
+                let tx = begin_migration_tx(conn_a)?;
+                let refused = conn_b
+                    .execute("INSERT INTO lock_probe (id) VALUES (1)", ())
+                    .expect_err("B must be refused while A holds the write lock");
+                // The TYPED busy/locked family, never a message substring: any
+                // other driver error would mean the write failed for an
+                // unrelated reason.
+                let refused = crate::db::Error::from(refused);
+                assert!(
+                    crate::retry::is_retryable_lock(&refused),
+                    "refusal is outside the busy/locked family: {refused}"
+                );
+                tx.rollback().seal()?;
+                Ok::<_, SettingsError>(conn_b)
+            })
             .await
-            .expect_err("B must be refused while A holds the write lock");
-        // The TYPED busy/locked family, never a message substring: any other
-        // driver error would mean the write failed for an unrelated reason.
-        assert!(
-            crate::retry::is_retryable_lock(&refused),
-            "refusal is outside the busy/locked family: {refused}"
-        );
-        tx.rollback().await.expect("rollback");
+            .expect("A begins and rolls back");
 
         conn_b
             .execute("INSERT INTO lock_probe (id) VALUES (1)", ())
-            .await
             .expect("control write must succeed once A holds no transaction");
     }
 
     /// A v11 file on disk, plus a SECOND connection holding SHARED on it
-    /// through a stepped, undrained read.
+    /// through a read transaction it has not ended.
     ///
     /// SHARED, never a write lock: `BEGIN IMMEDIATE` takes RESERVED, which
     /// coexists with readers, so a refusal on this fixture can only come from
-    /// the COMMIT's EXCLUSIVE upgrade. The reader's connection and database are
-    /// handed back because dropping either finalizes the cursor and releases
-    /// the very lock the fixture exists to hold.
+    /// the COMMIT's EXCLUSIVE upgrade. The reader's connection is handed back
+    /// because dropping it ends the read and releases the very lock the fixture
+    /// exists to hold.
     async fn v11_file_under_a_held_reader(
         dir: &tempfile::TempDir,
-    ) -> (Connection, libsql::Database, Connection, libsql::Rows) {
+    ) -> (Connection, rusqlite::Connection) {
         let conn_a = v10_file_conn(dir).await;
         seed_v10_profile(&conn_a, "claude", "claude", "claude", r#"["-p"]"#).await;
         advance_to_v11(&conn_a).await;
 
-        let db_b = Builder::new_local(dir.path().join("settings.db"))
-            .build()
-            .await
-            .expect("build b");
-        let conn_b = db_b.connect().expect("connect b");
-        let mut reader = conn_b
-            .query("SELECT name FROM sqlite_master", ())
-            .await
-            .expect("open the read");
-        reader
-            .next()
-            .await
-            .expect("step")
-            .expect("sqlite_master carries rows, so the cursor stays open");
-        (conn_a, db_b, conn_b, reader)
+        let reader = rusqlite::Connection::open(dir.path().join("settings.db")).expect("open b");
+        // A deferred transaction takes SHARED at its first read and keeps it
+        // until the transaction ends.
+        reader.execute_batch("BEGIN").expect("open the read");
+        let tables: i64 = reader
+            .query_row("SELECT count(name) FROM sqlite_master", (), |row| {
+                row.get(0)
+            })
+            .expect("read inside the transaction");
+        assert!(tables > 0, "the read touched the file, so SHARED is held");
+        (conn_a, reader)
     }
 
     /// THE ORACLE. A step's COMMIT is a contended acquisition, and it exhausts
@@ -5298,17 +5229,16 @@ mod tests {
     /// EXCLUSIVE upgrade the commit needs is refused while any other connection
     /// holds SHARED.
     ///
-    /// CONTROL: the same fixture with the reader drained INSIDE the budget
-    /// migrates, and a REOPENED connection carries both the step's table and
-    /// the new version — so a fixture whose commit never contended at all
-    /// cannot pass. The drain is ordered by the BUDGET, not by a wall clock:
-    /// `join!` polls the migration first and libsql's local calls are
-    /// synchronous, so the commit has already met the reader and yielded from
-    /// `retry`'s backoff before the draining half is polled once.
+    /// CONTROL: the same fixture with the reader's transaction ended migrates,
+    /// and a REOPENED connection carries both the step's table and the new
+    /// version — so the refusal above is the reader, and a fixture that could
+    /// never have migrated cannot pass. A commit that meets a reader and lands
+    /// once it leaves is `retry`'s own test:
+    /// `a_commit_refused_by_a_reader_lands_once_the_reader_leaves`.
     #[tokio::test]
     async fn a_step_commit_exhausts_the_shared_budget_under_a_held_reader() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let (conn_a, _db_b, _conn_b, _reader) = v11_file_under_a_held_reader(&dir).await;
+        let (conn_a, _reader) = v11_file_under_a_held_reader(&dir).await;
 
         let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), migrate(&conn_a))
             .await
@@ -5331,15 +5261,14 @@ mod tests {
 
         let control = tempfile::tempdir().expect("tempdir control");
         let path = control.path().join("settings.db");
-        let (conn_a, _db_b, _conn_b, mut reader) = v11_file_under_a_held_reader(&control).await;
-        let (migrated, ()) = tokio::join!(migrate(&conn_a), async move {
-            while reader.next().await.expect("drain").is_some() {}
-        });
-        migrated.expect("a reader draining inside the budget must let the step commit");
+        let (conn_a, reader) = v11_file_under_a_held_reader(&control).await;
+        reader.execute_batch("ROLLBACK").expect("end the read");
+        migrate(&conn_a)
+            .await
+            .expect("with the reader gone the step commits");
         drop(conn_a);
 
-        let reopened = Builder::new_local(&path).build().await.expect("reopen");
-        let after = reopened.connect().expect("connect reopened");
+        let after = Connection::open(&path).await.expect("reopen");
         assert_eq!(
             user_version(&after).await.expect("uv"),
             SCHEMA_VERSION,
@@ -5357,15 +5286,16 @@ mod tests {
     /// assertion's own source can never satisfy the property it checks.
     ///
     /// TWO SPELLINGS, because an opener is not only a method call: SQL TEXT
-    /// opens one too, and libsql steps `execute_batch` raw, so a keyword inside
-    /// a DDL const is a real `DEFERRED` transaction no method-name needle sees.
-    /// The keyword scan therefore ranges over the whole production region, and
-    /// its EXCLUSION of the test module is itself asserted — a scan that
-    /// silently stopped matching would pass both halves vacuously.
+    /// opens one too, and `execute_batch` runs its text as written, so a
+    /// keyword inside a DDL const is a real `DEFERRED` transaction no
+    /// method-name needle sees. The keyword scan therefore ranges over the
+    /// whole production region, and its EXCLUSION of the test module is itself
+    /// asserted — a scan that silently stopped matching would pass both halves
+    /// vacuously.
     #[test]
     fn every_transaction_opener_in_this_file_is_inside_the_helper() {
         const SRC: &str = include_str!("migrate.rs");
-        const HELPER: &str = "pub(crate) async fn begin_migration_tx";
+        const HELPER: &str = "pub(crate) fn begin_migration_tx";
 
         let lines: Vec<&str> = SRC.lines().collect();
         let start = lines
@@ -5382,6 +5312,8 @@ mod tests {
         let openers = [
             concat!("transaction_with", "_behavior"),
             concat!(".transaction", "("),
+            concat!("unchecked_", "transaction"),
+            concat!("new_", "unchecked"),
             concat!("begin_with", "_lock_retry"),
         ];
         let mut hits = 0_usize;
@@ -5463,7 +5395,7 @@ mod tests {
                     == concat!(
                         "conn.execute",
                         "_batch(\"BE",
-                        "GIN\").await.expect(\"be",
+                        "GIN\").expect(\"be",
                         "gin\");"
                     )
             })
@@ -5485,7 +5417,7 @@ mod tests {
     /// checked so a caller can refuse a vacuous pass.
     async fn assert_every_row_has_a_unique_uuid(conn: &Connection) -> usize {
         let mut tables = Vec::new();
-        let mut rows = conn
+        let rows = conn
             .query(
                 r"SELECT name FROM sqlite_master
                   WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\'
@@ -5494,10 +5426,9 @@ mod tests {
             )
             .await
             .expect("table inventory");
-        while let Some(row) = rows.next().await.expect("next table") {
+        for row in rows {
             tables.push(row.get::<String>(0).expect("table name"));
         }
-        drop(rows);
         for expected in V31_UUID_TABLES {
             assert!(
                 tables.iter().any(|t| t == expected),
@@ -5510,11 +5441,11 @@ mod tests {
                 column_exists(conn, table, "uuid").await.expect("probe"),
                 "{table} has no uuid column"
             );
-            let mut rows = conn
+            let rows = conn
                 .query(&format!("SELECT uuid FROM {table}"), ())
                 .await
                 .expect("read uuids");
-            while let Some(row) = rows.next().await.expect("next uuid") {
+            for row in rows {
                 let uuid = row
                     .get::<Option<String>>(0)
                     .expect("uuid cell")
@@ -5540,8 +5471,6 @@ mod tests {
             .await
             .expect("read uuid");
         rows.next()
-            .await
-            .expect("next")
             .and_then(|row| row.get::<Option<String>>(0).expect("uuid cell"))
     }
 
@@ -5555,11 +5484,9 @@ mod tests {
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
         seed_v9_file_with_env(&path).await.expect("seed v9 file");
         {
-            let raw = Builder::new_local(path.as_std_path())
-                .build()
+            let conn = Connection::open(path.as_std_path())
                 .await
                 .expect("reopen v9 file");
-            let conn = raw.connect().expect("connect");
             conn.execute_batch(
                 "INSERT INTO settings (key, value, updated_at) VALUES ('legacy.key', '1', 't');
                  INSERT INTO prompt_templates (node_type, action, template, updated_at)
@@ -5603,11 +5530,7 @@ mod tests {
         }
         assert!(assert_every_row_has_a_unique_uuid(db.conn()).await >= legacy.len());
 
-        let tx = begin_migration_tx(db.conn())
-            .await
-            .expect("step transaction");
-        apply_step(&tx, 30).await.expect("replayed v31 step");
-        tx.commit().await.expect("commit");
+        run_step(db.conn(), 30).await.expect("replayed v31 step");
         for ((table, predicate), uuid) in legacy.iter().zip(before) {
             assert_eq!(
                 uuid_where(db.conn(), table, predicate).await,
@@ -5628,16 +5551,9 @@ mod tests {
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
         {
-            let raw = Builder::new_local(path.as_std_path())
-                .build()
-                .await
-                .expect("build");
-            let conn = raw.connect().expect("connect");
+            let conn = Connection::open(path.as_std_path()).await.expect("open");
             for from in 0..PROMPT_PROFILES_STEP_FROM {
-                let tx = begin_migration_tx(&conn).await.expect("tx");
-                apply_step(&tx, from).await.expect("shipped step");
-                tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
-                commit_migration_tx(tx).await.expect("commit");
+                advance(&conn, from).await.expect("shipped step");
             }
             assert_eq!(
                 user_version(&conn).await.expect("uv"),
@@ -5695,11 +5611,9 @@ mod tests {
         );
         assert!(assert_every_row_has_a_unique_uuid(db.conn()).await >= 5);
 
-        let tx = begin_migration_tx(db.conn()).await.expect("tx");
-        apply_step(&tx, PROMPT_PROFILES_STEP_FROM)
+        run_step(db.conn(), PROMPT_PROFILES_STEP_FROM)
             .await
             .expect("replayed prompt-profiles step");
-        tx.commit().await.expect("commit");
         assert_eq!(template_rows(&path).await, before);
         assert_eq!(db.profile_list(None).await.expect("list").items.len(), 1);
     }
@@ -5724,16 +5638,9 @@ mod tests {
             .expect("an object")
             .remove("settings_recheck_ms");
         {
-            let raw = Builder::new_local(path.as_std_path())
-                .build()
-                .await
-                .expect("build");
-            let conn = raw.connect().expect("connect");
+            let conn = Connection::open(path.as_std_path()).await.expect("open");
             for from in 0..PHONE_LINK_RECHECK_STEP - 1 {
-                let tx = begin_migration_tx(&conn).await.expect("tx");
-                apply_step(&tx, from).await.expect("shipped step");
-                tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
-                commit_migration_tx(tx).await.expect("commit");
+                advance(&conn, from).await.expect("shipped step");
             }
             assert_eq!(
                 user_version(&conn).await.expect("uv"),
@@ -5792,11 +5699,7 @@ mod tests {
     /// read from a second connection so nothing the repo caches can stand in
     /// for the bytes.
     async fn template_rows(path: &camino::Utf8Path) -> Vec<Vec<String>> {
-        let raw = Builder::new_local(path.as_std_path())
-            .build()
-            .await
-            .expect("build");
-        let conn = raw.connect().expect("connect");
+        let conn = Connection::open(path.as_std_path()).await.expect("open");
         let mut out = Vec::new();
         for (sql, width) in [
             (
@@ -5815,8 +5718,8 @@ mod tests {
                 5,
             ),
         ] {
-            let mut rows = conn.query(sql, ()).await.expect("read rows");
-            while let Some(row) = rows.next().await.expect("next") {
+            let rows = conn.query(sql, ()).await.expect("read rows");
+            for row in rows {
                 out.push(
                     (0..width)
                         .map(|i| row.get::<String>(i).expect("text cell"))
@@ -5909,15 +5812,14 @@ mod tests {
     const MOST_NEGATIVE_RANDOM: &str = "(-9223372036854775807 - 1)";
 
     /// `expr` evaluated with every `random()` forced to its most negative value.
-    async fn mint_at_the_edge(conn: &Connection, expr: &str) -> Result<String, libsql::Error> {
+    async fn mint_at_the_edge(conn: &Connection, expr: &str) -> Result<String, crate::db::Error> {
         assert!(expr.contains("random()"), "nothing to force in {expr}");
         let sql = format!("SELECT {}", expr.replace("random()", MOST_NEGATIVE_RANDOM));
         let mut rows = conn.query(&sql, ()).await?;
         let row = rows
             .next()
-            .await?
             .expect("a SELECT of one expression yields a row");
-        row.get::<String>(0)
+        Ok(row.get::<String>(0)?)
     }
 
     /// Every uuid mint the file stores, as `(owner, expression)`: each column
@@ -5927,7 +5829,7 @@ mod tests {
         conn: &Connection,
     ) -> (Vec<(String, String)>, Vec<(String, String)>) {
         let mut defaults = Vec::new();
-        let mut rows = conn
+        let rows = conn
             .query(
                 "SELECT m.name, p.dflt_value FROM sqlite_schema m, pragma_table_info(m.name) p
                  WHERE m.type = 'table' AND p.name = 'uuid' AND p.dflt_value IS NOT NULL
@@ -5936,11 +5838,11 @@ mod tests {
             )
             .await
             .expect("uuid defaults");
-        while let Some(row) = rows.next().await.expect("next default") {
+        for row in rows {
             defaults.push((row.get(0).expect("name"), row.get(1).expect("dflt")));
         }
         let mut triggers = Vec::new();
-        let mut rows = conn
+        let rows = conn
             .query(
                 "SELECT name, sql FROM sqlite_schema
                  WHERE type = 'trigger' AND name LIKE '%\\_uuid\\_mint' ESCAPE '\\'
@@ -5949,7 +5851,7 @@ mod tests {
             )
             .await
             .expect("mint triggers");
-        while let Some(row) = rows.next().await.expect("next trigger") {
+        for row in rows {
             let (name, sql): (String, String) =
                 (row.get(0).expect("name"), row.get(1).expect("sql"));
             let expr = sql
@@ -6012,16 +5914,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
-        let raw = Builder::new_local(path.as_std_path())
-            .build()
-            .await
-            .expect("build");
-        let early = raw.connect().expect("connect");
+        let early = Connection::open(path.as_std_path()).await.expect("open");
         for from in 0..UUID_MINT_TOTAL_STEP - 1 {
-            let tx = begin_migration_tx(&early).await.expect("tx");
-            apply_step(&tx, from).await.expect("shipped step");
-            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
-            commit_migration_tx(tx).await.expect("commit");
+            advance(&early, from).await.expect("shipped step");
         }
         let (before, _) = stored_uuid_mints(&early).await;
         assert!(
@@ -6051,23 +5946,67 @@ mod tests {
             .query("PRAGMA integrity_check", ())
             .await
             .expect("check");
-        let verdict: String = rows
-            .next()
-            .await
-            .expect("next")
-            .expect("row")
-            .get(0)
-            .expect("text");
+        let verdict: String = rows.next().expect("row").get(0).expect("text");
         assert_eq!(verdict, "ok");
-        drop(rows);
 
         let schema_before = schema_text(&early).await;
-        let tx = begin_migration_tx(&early).await.expect("tx");
-        apply_step(&tx, UUID_MINT_TOTAL_STEP - 1)
+        run_step(&early, UUID_MINT_TOTAL_STEP - 1)
             .await
             .expect("replayed step");
-        commit_migration_tx(tx).await.expect("commit");
         assert_eq!(schema_text(&early).await, schema_before);
+    }
+
+    /// The uuid-mint step rewrites stored schema text, so it rests on what the
+    /// engine this build links does with `writable_schema`:
+    ///
+    /// 1. the stored text refuses a write while the pragma is off;
+    /// 2. it takes the same write while the pragma is on;
+    /// 3. the ladder leaves the pragma off, so nothing after an open can write
+    ///    there by accident.
+    #[tokio::test]
+    async fn the_schema_text_is_writable_only_while_a_step_declares_it() {
+        const REWRITE: &str = "UPDATE sqlite_schema SET sql = sql WHERE name = 'settings'";
+        // SQLITE_ERROR: the engine refuses to compile the statement.
+        const REFUSED: Option<i32> = Some(1);
+        async fn writable(conn: &Connection) -> i64 {
+            let mut rows = conn
+                .query("PRAGMA writable_schema", ())
+                .await
+                .expect("pragma");
+            rows.next().expect("row").get(0).expect("flag")
+        }
+        fn code<T: std::fmt::Debug>(refusal: Result<T, crate::db::Error>) -> Option<i32> {
+            let error = refusal.expect_err("the engine must refuse");
+            crate::error::SqliteCode::of(&error).map(|code| code.extended)
+        }
+
+        let db = crate::SettingsDb::open_in_memory().await.expect("open");
+        let conn = db.conn();
+        let mut rows = conn
+            .query("SELECT sqlite_version()", ())
+            .await
+            .expect("version");
+        let version: String = rows.next().expect("row").get(0).expect("text");
+        assert_eq!(version, "3.53.2");
+        // Only the replaced engine defines this function.
+        assert_eq!(
+            code(conn.query("SELECT libsql_version()", ()).await),
+            REFUSED
+        );
+
+        assert_eq!(writable(conn).await, 0, "the ladder left the schema open");
+        assert_eq!(code(conn.execute(REWRITE, ()).await), REFUSED);
+
+        conn.execute_batch("PRAGMA writable_schema = ON")
+            .await
+            .expect("declare");
+        assert_eq!(writable(conn).await, 1);
+        assert_eq!(conn.execute(REWRITE, ()).await.expect("rewrite"), 1);
+
+        conn.execute_batch("PRAGMA writable_schema = OFF")
+            .await
+            .expect("withdraw");
+        assert_eq!(code(conn.execute(REWRITE, ()).await), REFUSED);
     }
 
     /// Step numbers ship: a released build left files at the uuid-mint step, so
@@ -6081,16 +6020,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
-        let raw = Builder::new_local(path.as_std_path())
-            .build()
-            .await
-            .expect("build");
-        let early = raw.connect().expect("connect");
+        let early = Connection::open(path.as_std_path()).await.expect("open");
         for from in 0..UUID_MINT_TOTAL_STEP {
-            let tx = begin_migration_tx(&early).await.expect("tx");
-            apply_step(&tx, from).await.expect("shipped step");
-            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
-            commit_migration_tx(tx).await.expect("commit");
+            advance(&early, from).await.expect("shipped step");
         }
         assert_eq!(user_version(&early).await.expect("uv"), 35);
         assert!(
@@ -6146,16 +6078,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
-        let raw = Builder::new_local(path.as_std_path())
-            .build()
-            .await
-            .expect("build");
-        let early = raw.connect().expect("connect");
+        let early = Connection::open(path.as_std_path()).await.expect("open");
         for from in 0..RETIRED_LANGUAGES_STEP - 1 {
-            let tx = begin_migration_tx(&early).await.expect("tx");
-            apply_step(&tx, from).await.expect("shipped step");
-            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
-            commit_migration_tx(tx).await.expect("commit");
+            advance(&early, from).await.expect("shipped step");
         }
         let now = "2026-01-01T00:00:00Z";
         for language in ["c", "cpp", "csharp", "go", "java", "ruby"] {
@@ -6215,7 +6140,7 @@ mod tests {
                 .execute(
                     "INSERT INTO lsp_servers (language, command, args, root_markers, updated_at)
                      VALUES (?1, ?2, '[]', ?3, ?4)",
-                    libsql::params![language, command, markers, now],
+                    (language, command, markers, now),
                 )
                 .await
                 .expect("server row");
@@ -6236,9 +6161,9 @@ mod tests {
         let column = |sql: &'static str| {
             let conn = db.conn();
             async move {
-                let mut rows = conn.query(sql, ()).await.expect("select");
+                let rows = conn.query(sql, ()).await.expect("select");
                 let mut out = Vec::new();
-                while let Some(row) = rows.next().await.expect("row") {
+                for row in rows {
                     out.push(row.get::<String>(0).expect("text"));
                 }
                 out
@@ -6279,16 +6204,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
-        let raw = Builder::new_local(path.as_std_path())
-            .build()
-            .await
-            .expect("build");
-        let early = raw.connect().expect("connect");
+        let early = Connection::open(path.as_std_path()).await.expect("open");
         for from in 0..COLUMN_LABEL_STEP {
-            let tx = begin_migration_tx(&early).await.expect("tx");
-            apply_step(&tx, from).await.expect("shipped step");
-            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
-            commit_migration_tx(tx).await.expect("commit");
+            advance(&early, from).await.expect("shipped step");
         }
         assert!(
             !column_exists(&early, "file_trust", "path")
@@ -6313,14 +6231,7 @@ mod tests {
             .query("SELECT uuid FROM file_trust", ())
             .await
             .expect("select");
-        let uuid: String = rows
-            .next()
-            .await
-            .expect("row")
-            .expect("one row")
-            .get(0)
-            .expect("uuid");
-        drop(rows);
+        let uuid: String = rows.next().expect("one row").get(0).expect("uuid");
         assert_eq!(uuid.len(), 36, "a v4 uuid: {uuid}");
         assert_every_uuid_mint_is_total(db.conn()).await;
     }
@@ -6334,16 +6245,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
-        let raw = Builder::new_local(path.as_std_path())
-            .build()
-            .await
-            .expect("build");
-        let early = raw.connect().expect("connect");
+        let early = Connection::open(path.as_std_path()).await.expect("open");
         for from in 0..LSP_STATUS_STEP {
-            let tx = begin_migration_tx(&early).await.expect("tx");
-            apply_step(&tx, from).await.expect("shipped step");
-            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
-            commit_migration_tx(tx).await.expect("commit");
+            advance(&early, from).await.expect("shipped step");
         }
         assert!(
             !column_exists(&early, "trust_requests", "path")
@@ -6362,14 +6266,7 @@ mod tests {
             .query("SELECT uuid FROM trust_requests", ())
             .await
             .expect("select");
-        let uuid: String = rows
-            .next()
-            .await
-            .expect("row")
-            .expect("one row")
-            .get(0)
-            .expect("uuid");
-        drop(rows);
+        let uuid: String = rows.next().expect("one row").get(0).expect("uuid");
         assert_eq!(uuid.len(), 36, "a v4 uuid: {uuid}");
         assert!(
             db.conn().execute(insert, ()).await.is_err(),
@@ -6387,16 +6284,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
-        let raw = Builder::new_local(path.as_std_path())
-            .build()
-            .await
-            .expect("build");
-        let early = raw.connect().expect("connect");
+        let early = Connection::open(path.as_std_path()).await.expect("open");
         for from in 0..NEEDS_HUMAN_STEP {
-            let tx = begin_migration_tx(&early).await.expect("tx");
-            apply_step(&tx, from).await.expect("shipped step");
-            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
-            commit_migration_tx(tx).await.expect("commit");
+            advance(&early, from).await.expect("shipped step");
         }
         early
             .execute(
@@ -6443,16 +6333,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
-        let raw = Builder::new_local(path.as_std_path())
-            .build()
-            .await
-            .expect("build");
-        let early = raw.connect().expect("connect");
+        let early = Connection::open(path.as_std_path()).await.expect("open");
         for from in 0..ARTIFACT_TYPES_STEP {
-            let tx = begin_migration_tx(&early).await.expect("tx");
-            apply_step(&tx, from).await.expect("shipped step");
-            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
-            commit_migration_tx(tx).await.expect("commit");
+            advance(&early, from).await.expect("shipped step");
         }
         assert_eq!(user_version(&early).await.expect("uv"), 37);
         assert!(
@@ -6508,16 +6391,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
-        let raw = Builder::new_local(path.as_std_path())
-            .build()
-            .await
-            .expect("build");
-        let early = raw.connect().expect("connect");
+        let early = Connection::open(path.as_std_path()).await.expect("open");
         for from in 0..LAGOM_ASSET_NAMES_STEP {
-            let tx = begin_migration_tx(&early).await.expect("tx");
-            apply_step(&tx, from).await.expect("shipped step");
-            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
-            commit_migration_tx(tx).await.expect("commit");
+            advance(&early, from).await.expect("shipped step");
         }
         assert_eq!(user_version(&early).await.expect("uv"), 39);
         assert!(
@@ -6574,16 +6450,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
-        let raw = Builder::new_local(path.as_std_path())
-            .build()
-            .await
-            .expect("build");
-        let early = raw.connect().expect("connect");
+        let early = Connection::open(path.as_std_path()).await.expect("open");
         for from in 0..PROFILE_ENV_NAMES_STEP {
-            let tx = begin_migration_tx(&early).await.expect("tx");
-            apply_step(&tx, from).await.expect("shipped step");
-            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
-            commit_migration_tx(tx).await.expect("commit");
+            advance(&early, from).await.expect("shipped step");
         }
         assert_eq!(user_version(&early).await.expect("uv"), 36);
         assert!(
@@ -6618,7 +6487,7 @@ mod tests {
 
     /// Every schema object's stored SQL, in name order.
     async fn schema_text(conn: &Connection) -> Vec<String> {
-        let mut rows = conn
+        let rows = conn
             .query(
                 "SELECT coalesce(sql, '') FROM sqlite_schema ORDER BY type, name",
                 (),
@@ -6626,7 +6495,7 @@ mod tests {
             .await
             .expect("schema");
         let mut out = Vec::new();
-        while let Some(row) = rows.next().await.expect("next") {
+        for row in rows {
             out.push(row.get(0).expect("text"));
         }
         out

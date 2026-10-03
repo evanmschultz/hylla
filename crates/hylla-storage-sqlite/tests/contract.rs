@@ -1,0 +1,342 @@
+//! Runs `hylla_test_support::storage_contract_suite` against a real,
+//! in-process (no Docker) [`SqliteStorage`] — the executable proof that this
+//! adapter honors the `Storage` port (SPEC: ONE trait, ONE adapter).
+//!
+//! This is an integration test (`tests/`, its own binary) rather than a
+//! `#[cfg(test)]` unit test because the contract suite lives in a separate
+//! crate (`hylla-test-support`, a dev-dependency) and exercises this
+//! adapter purely through its public `Storage` trait impl — the same
+//! surface any real consumer (FE API, MCP tool handlers, `GraphCheck::run`)
+//! would use, not this crate's internal inherent methods.
+
+use std::num::NonZeroU32;
+
+use futures::TryStreamExt;
+use hylla_model::{
+    ArtifactRef, Edge, EdgeFamily, EdgeQuery, Node, NodeIdBuilder, NodeQuery, Scope, Snapshot,
+    SnapshotPredicate,
+};
+use hylla_storage::{DoiBinding, ExternalFact, GraphHead, Storage};
+use hylla_storage_sqlite::SqliteStorage;
+use hylla_test_support::fixtures::{make_changeset, make_node};
+
+/// Every other test in this binary is evidence about stock SQLite only if the
+/// binary's one SQLite engine IS stock SQLite. A second engine linked in
+/// exports the same C symbols, and the linker then decides which one answers.
+#[test]
+fn this_binary_runs_on_stock_sqlite_and_no_other_engine() {
+    let conn = rusqlite::Connection::open_in_memory().expect("open");
+    let version: String = conn
+        .query_row("SELECT sqlite_version()", [], |row| row.get(0))
+        .expect("engine version");
+    assert_eq!(version, "3.53.2");
+    conn.query_row("SELECT libsql_version()", [], |row| row.get::<_, String>(0))
+        .expect_err("stock SQLite defines no fork-only function");
+}
+
+#[tokio::test]
+async fn sqlite_storage_passes_the_full_storage_contract_suite() {
+    hylla_test_support::storage_contract_suite(|| async {
+        SqliteStorage::open_in_memory()
+            .await
+            .expect("open_in_memory for a fresh contract-suite store")
+    })
+    .await;
+}
+
+/// The default suite run above opens vector-LESS stores (no width configured),
+/// so `search_and_vector_recall_smoke`'s `Some(vector)` arm SKIPs — the real
+/// adapter's `Storage::vector()` / `dim()` / `top_k` PORT path never executes in
+/// any test. Re-run the FULL suite over CONFIGURED-dim stores (the width latched
+/// BEFORE each per-test `ensure_schema` renders the vector table's DDL) so that
+/// arm exercises a real, configured-dim `top_k` round-trip THROUGH the port —
+/// keeping the vector contract live in-tree, not dead behind a probe-`None`
+/// skip.
+#[tokio::test]
+async fn sqlite_storage_passes_the_contract_suite_with_a_configured_vector_dim() {
+    hylla_test_support::storage_contract_suite(|| async {
+        let storage = SqliteStorage::open_in_memory()
+            .await
+            .expect("open_in_memory for a configured-dim contract-suite store");
+        storage
+            .configure_embedding_dim(NonZeroU32::new(8).expect("8 is non-zero"))
+            .expect("configure a fixed vector width before ensure_schema");
+        storage
+    })
+    .await;
+}
+
+/// Opens a schema-ready adapter behind the `Storage` port — the exact
+/// `&dyn Storage` shape every real consumer holds, proving the external-fact
+/// OVERRIDE fires through the trait, not just the inherent method.
+async fn port() -> std::sync::Arc<dyn Storage> {
+    let storage = SqliteStorage::open_in_memory().await.expect("open");
+    Storage::ensure_schema(&storage)
+        .await
+        .expect("ensure_schema");
+    std::sync::Arc::new(storage)
+}
+
+/// The adapter OVERRIDES the fail-loud
+/// default — `record_external_facts` persists, `list_external_facts` reads them
+/// back cursor-drained and DOI-isolated, through the `Storage` port.
+#[tokio::test]
+async fn external_facts_round_trip_through_the_storage_port() {
+    let store = port().await;
+    let facts = vec![
+        ExternalFact {
+            doi: "10.1/a".into(),
+            fact_kind: "retracted".into(),
+            source: "retraction-watch".into(),
+            payload_json: r#"{"nature":"Retraction"}"#.into(),
+            retrieved_at: 100,
+        },
+        ExternalFact {
+            doi: "10.2/b".into(),
+            fact_kind: "concern".into(),
+            source: "crossref".into(),
+            payload_json: "{}".into(),
+            retrieved_at: 200,
+        },
+    ];
+    store.record_external_facts(&facts).await.expect("record");
+
+    let a = store.list_external_facts("10.1/a").await.expect("list a");
+    assert_eq!(
+        a,
+        vec![facts[0].clone()],
+        "DOI filter isolates + payload exact"
+    );
+    assert!(
+        store
+            .list_external_facts("10.9/none")
+            .await
+            .expect("absent doi is empty, never Unsupported after override")
+            .is_empty()
+    );
+}
+
+/// DOI binding round-trips through the port.
+#[tokio::test]
+async fn doi_binding_round_trips_through_the_storage_port() {
+    let store = port().await;
+    let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+    let node_id = NodeIdBuilder::new(&artifact).segment("paper").build();
+    store
+        .record_doi_binding("10.1/a", &Scope::Artifact(artifact.clone()), &node_id)
+        .await
+        .expect("bind");
+    let bindings = store.doi_bindings("10.1/a").await.expect("read");
+    assert_eq!(
+        bindings,
+        vec![DoiBinding {
+            doi: "10.1/a".into(),
+            scope: Scope::Artifact(artifact),
+            node_id,
+        }]
+    );
+}
+
+/// A fact append + a `--doi` bind write ZERO
+/// `nodes` rows — the side-store is provenance, never graph content — verified
+/// through the port's own `nodes_page` reader.
+#[tokio::test]
+async fn side_store_writes_leave_the_graph_empty_through_the_port() {
+    let store = port().await;
+    let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+    let node_id = NodeIdBuilder::new(&artifact).segment("p").build();
+    store
+        .record_external_facts(&[ExternalFact {
+            doi: "10.1/a".into(),
+            fact_kind: "retracted".into(),
+            source: "retraction-watch".into(),
+            payload_json: "{}".into(),
+            retrieved_at: 1,
+        }])
+        .await
+        .expect("record fact");
+    store
+        .record_doi_binding("10.1/a", &Scope::Artifact(artifact.clone()), &node_id)
+        .await
+        .expect("bind");
+
+    let page = store
+        .nodes_page(
+            NodeQuery {
+                scope: Some(Scope::Artifact(artifact)),
+                ..Default::default()
+            },
+            NonZeroU32::new(16).unwrap(),
+            None,
+        )
+        .await
+        .expect("read nodes");
+    assert!(
+        page.items.is_empty(),
+        "side-store writes minted no graph nodes"
+    );
+}
+
+/// Cursor-DRAINS every node in `scope` at `pred` through the port, returning
+/// FULL [`Node`] structs (identity + locator + veracity + lineage window +
+/// enrichment) — not a lossy `(id, name)` projection. The stronger observation
+/// surface the temporal-isolation check compares before/after an activation
+/// write, so a regression mutating ANY node field (not just id/name) fails the
+/// byte-identical lock. `nodes` is the cursor-drained DEFAULT reader (no
+/// implicit page cap), so this sees every matching row.
+async fn nodes_at(
+    store: &std::sync::Arc<dyn Storage>,
+    scope: &Scope,
+    pred: Option<SnapshotPredicate>,
+) -> Vec<Node> {
+    let mut out: Vec<Node> = store
+        .nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: pred,
+            ..Default::default()
+        })
+        .try_collect()
+        .await
+        .expect("drain nodes");
+    out.sort_by(|a, b| a.core.id.as_str().cmp(b.core.id.as_str()));
+    out
+}
+
+/// Cursor-DRAINS every edge in `scope` through the port as full [`Edge`]
+/// structs — the second half of the byte-identical observation surface (an
+/// activation write must perturb neither nodes NOR edges).
+async fn edges_all(store: &std::sync::Arc<dyn Storage>, scope: &Scope) -> Vec<Edge> {
+    let mut out: Vec<Edge> = store
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        })
+        .try_collect()
+        .await
+        .expect("drain edges");
+    out.sort_by(|a, b| {
+        (a.from.as_str(), a.to.as_str(), a.label()).cmp(&(
+            b.from.as_str(),
+            b.to.as_str(),
+            b.label(),
+        ))
+    });
+    out
+}
+
+/// INV-118: activation is NON-VERSIONED — writing
+/// activations must NOT perturb a temporal read. A snapshot/`as_of` read
+/// returns byte-identical rows before and after `record_activation`, proving
+/// the side-table never opens a window nor touches the graph.
+#[tokio::test]
+async fn activation_writes_leave_temporal_reads_byte_identical() {
+    use hylla_model::SnapshotWindow;
+
+    let store = port().await;
+    let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+    let scope = Scope::Artifact(artifact.clone());
+    // TWO nodes + a real Contains edge, so the byte-identical lock covers the
+    // edges table (and full Node fields), not just an (id,name) node projection.
+    let parent = make_node(&artifact, "mod_x", 1);
+    let child = make_node(&artifact, "fn_a", 1);
+    let id = child.core.id.clone();
+    let edge = Edge {
+        from: parent.core.id.clone(),
+        to: child.core.id.clone(),
+        edge_family: EdgeFamily::Contains,
+        relation_kind: None,
+        scope: scope.clone(),
+        algo_provenance: "human-curated".into(),
+        confidence: 1.0,
+        confidence_tier: hylla_model::ConfidenceTier::Extracted,
+        veracity: None,
+        span: None,
+        version: SnapshotWindow::open(Snapshot::new(1)),
+    };
+    let mut cs = make_changeset(scope.clone(), vec![parent, child]);
+    cs.edges = vec![edge];
+    store
+        .apply(cs)
+        .await
+        .expect("apply nodes+edge at snapshot 1");
+
+    // Full observation surface: FULL Node structs + FULL Edge structs + the
+    // O(1) GraphHead marker, at both as_of(1) and HEAD.
+    let as_of = Some(SnapshotPredicate::at(Snapshot::new(1)));
+    let before_asof: Vec<Node> = nodes_at(&store, &scope, as_of).await;
+    let before_head: Vec<Node> = nodes_at(&store, &scope, None).await;
+    let before_edges: Vec<Edge> = edges_all(&store, &scope).await;
+    let before_head_marker: GraphHead = store
+        .graph_head(Some(scope.clone()))
+        .await
+        .expect("graph_head");
+    assert!(!before_asof.is_empty(), "node visible at as_of(1)");
+    assert!(
+        !before_edges.is_empty(),
+        "contains edge present before writes"
+    );
+
+    // Reinforce twice (recorded at a snapshot AHEAD of the read) — a busy
+    // usage stream must not leak into history.
+    store
+        .record_activation(std::slice::from_ref(&id), Snapshot::new(1))
+        .await
+        .expect("reinforce");
+    store
+        .record_activation(std::slice::from_ref(&id), Snapshot::new(9))
+        .await
+        .expect("reinforce again");
+
+    assert_eq!(
+        nodes_at(&store, &scope, as_of).await,
+        before_asof,
+        "as_of read byte-identical (full Node structs) after activation writes"
+    );
+    assert_eq!(
+        nodes_at(&store, &scope, None).await,
+        before_head,
+        "HEAD read byte-identical (full Node structs) after activation writes"
+    );
+    assert_eq!(
+        edges_all(&store, &scope).await,
+        before_edges,
+        "edges byte-identical after activation writes (side-table touches no edge)"
+    );
+    assert_eq!(
+        store.graph_head(Some(scope.clone())).await.expect("head"),
+        before_head_marker,
+        "GraphHead (counts + max_snapshot) unmoved by activation writes"
+    );
+
+    // The signal DID land in the side-table (usage_count=2), just not the graph.
+    let map = store
+        .activations(std::slice::from_ref(&id))
+        .await
+        .expect("read activation");
+    assert_eq!(map[&id].usage_count, 2);
+    assert_eq!(map[&id].last_used_snapshot, Snapshot::new(9));
+}
+
+/// INV-118: the `apply()`/`ChangeSet` path carries
+/// NO activation — applying a node leaves the activation side-table empty for
+/// it. Only `record_activation` writes it.
+#[tokio::test]
+async fn apply_writes_no_activation_row() {
+    let store = port().await;
+    let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+    let scope = Scope::Artifact(artifact.clone());
+    let node = make_node(&artifact, "fn_a", 1);
+    let id = node.core.id.clone();
+    store
+        .apply(make_changeset(scope, vec![node]))
+        .await
+        .expect("apply");
+    assert!(
+        store
+            .activations(&[id])
+            .await
+            .expect("read activation")
+            .is_empty(),
+        "apply() must never mint an activation row"
+    );
+}

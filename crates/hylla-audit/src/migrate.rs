@@ -18,7 +18,7 @@
 //! every shipped `DDL_V*` block is FROZEN once released — later reshapes are new
 //! steps, never edits to an old block.
 
-use libsql::{Connection, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior};
 
 use crate::{AuditError, error::SealDriverError};
 
@@ -480,44 +480,31 @@ const V6_UUID_TABLES: &str = "SELECT count(*) FROM (
     UNION ALL SELECT name FROM pragma_table_info('workflow_admissions') WHERE name = 'uuid'
 )";
 
+/// The one integer a statement that always answers one row returns.
+fn integer(conn: &Connection, sql: &str) -> Result<i64, AuditError> {
+    conn.query_row(sql, (), |row| row.get(0)).seal()
+}
+
 /// Reads the current `PRAGMA user_version` (0 on a fresh file).
-async fn user_version(conn: &Connection) -> Result<i64, AuditError> {
-    let mut rows = conn.query("PRAGMA user_version", ()).await.seal()?;
-    let row = rows
-        .next()
-        .await
-        .seal()?
-        .ok_or_else(|| AuditError::CorruptRow("PRAGMA user_version returned no row".into()))?;
-    row.get::<i64>(0).seal()
+fn user_version(conn: &Connection) -> Result<i64, AuditError> {
+    integer(conn, "PRAGMA user_version")
 }
 
 /// Whether [`DDL_V5`] has already landed on this file.
-async fn v5_column_present(conn: &Connection) -> Result<bool, AuditError> {
-    column_present(conn, V5_COLUMN_PRESENT).await
+fn v5_column_present(conn: &Connection) -> Result<bool, AuditError> {
+    column_present(conn, V5_COLUMN_PRESENT)
 }
 
 /// Whether the column a `pragma_table_info` count query names is present.
-async fn column_present(conn: &Connection, query: &str) -> Result<bool, AuditError> {
-    let mut rows = conn.query(query, ()).await.seal()?;
-    let row = rows
-        .next()
-        .await
-        .seal()?
-        .ok_or_else(|| AuditError::CorruptRow("pragma_table_info returned no row".into()))?;
-    Ok(row.get::<i64>(0).seal()? > 0)
+fn column_present(conn: &Connection, query: &str) -> Result<bool, AuditError> {
+    Ok(integer(conn, query)? > 0)
 }
 
 /// Whether [`DDL_V6`] has already landed: `false` when no table carries `uuid`,
 /// `true` when all do. A partial set cannot come from the one-transaction step,
 /// so it is refused rather than guessed at.
-async fn v6_uuid_tables(conn: &Connection) -> Result<bool, AuditError> {
-    let mut rows = conn.query(V6_UUID_TABLES, ()).await.seal()?;
-    let row = rows
-        .next()
-        .await
-        .seal()?
-        .ok_or_else(|| AuditError::CorruptRow("pragma_table_info returned no row".into()))?;
-    let present = row.get::<i64>(0).seal()?;
+fn v6_uuid_tables(conn: &Connection) -> Result<bool, AuditError> {
+    let present = integer(conn, V6_UUID_TABLES)?;
     match usize::try_from(present) {
         Ok(0) => Ok(false),
         Ok(n) if n == V6_TABLES.len() => Ok(true),
@@ -537,17 +524,17 @@ async fn v6_uuid_tables(conn: &Connection) -> Result<bool, AuditError> {
 ///
 /// # Errors
 /// Driver failures, or a `user_version` above [`SCHEMA_VERSION`].
-pub(crate) async fn migrate(conn: &Connection) -> Result<(), AuditError> {
+pub(crate) fn migrate(conn: &mut Connection) -> Result<(), AuditError> {
     // Several processes open one audit.db at once. Each step therefore reads
     // the version, runs, and stamps under ONE write lock: a process that read
     // an old version outside the lock would replay a rebuild over a newer
-    // schema and stamp the file backwards.
+    // schema and stamp the file backwards. A step that fails or refuses drops
+    // its transaction, which rolls it back.
     loop {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await
             .seal()?;
-        let v = user_version(&tx).await?;
+        let v = user_version(&tx)?;
         if v > SCHEMA_VERSION {
             return Err(AuditError::UnsupportedSchemaVersion {
                 found: v,
@@ -555,7 +542,7 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), AuditError> {
             });
         }
         if v == SCHEMA_VERSION {
-            tx.commit().await.seal()?;
+            tx.commit().seal()?;
             return Ok(());
         }
         let step = match v {
@@ -566,15 +553,15 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), AuditError> {
             3 => in_open_tx(DDL_V4)?,
             // ADD COLUMN cannot say IF NOT EXISTS, so the guard replaces the
             // self-idempotence the other additive steps get from their SQL.
-            4 if v5_column_present(&tx).await? => "",
+            4 if v5_column_present(&tx)? => "",
             4 => DDL_V5,
             // A replayed rebuild would re-mint every uuid, so the guard is what
             // keeps an existing row's id stable.
-            5 if v6_uuid_tables(&tx).await? => "",
+            5 if v6_uuid_tables(&tx)? => "",
             5 => in_open_tx(DDL_V6)?,
-            6 if column_present(&tx, V7_COLUMN_PRESENT).await? => "",
+            6 if column_present(&tx, V7_COLUMN_PRESENT)? => "",
             6 => DDL_V7,
-            7 if column_present(&tx, V8_COLUMN_PRESENT).await? => DDL_V8_TABLE,
+            7 if column_present(&tx, V8_COLUMN_PRESENT)? => DDL_V8_TABLE,
             7 => DDL_V8,
             // Unreachable while SCHEMA_VERSION == 8: every gap has a step above.
             other => {
@@ -583,13 +570,12 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), AuditError> {
                 )));
             }
         };
-        tx.execute_batch(step).await.seal()?;
+        tx.execute_batch(step).seal()?;
         // `PRAGMA user_version = ?` rejects a bound parameter; the value is a
         // trusted in-crate step counter, never user input.
         tx.execute_batch(&format!("PRAGMA user_version = {}", v + 1))
-            .await
             .seal()?;
-        tx.commit().await.seal()?;
+        tx.commit().seal()?;
     }
 }
 
@@ -611,57 +597,56 @@ fn in_open_tx(ddl: &'static str) -> Result<&'static str, AuditError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use libsql::Builder;
 
     /// Opens a real file db at `dir/audit.db`, returning a live connection.
-    async fn file_conn(dir: &std::path::Path) -> Connection {
-        let db = Builder::new_local(dir.join("audit.db"))
-            .build()
-            .await
-            .expect("build file db");
-        db.connect().expect("connect")
+    fn file_conn(dir: &std::path::Path) -> Connection {
+        Connection::open(dir.join("audit.db")).expect("open file db")
     }
 
-    async fn scalar_i64(conn: &Connection, sql: &str) -> i64 {
-        let mut rows = conn.query(sql, ()).await.expect("query");
-        let row = rows.next().await.expect("rows").expect("one row");
-        row.get::<i64>(0).expect("i64")
+    fn scalar_i64(conn: &Connection, sql: &str) -> i64 {
+        conn.query_row(sql, (), |row| row.get(0))
+            .expect("one integer row")
+    }
+
+    /// Every row a one-column statement answers, in its order.
+    fn column<T: rusqlite::types::FromSql>(conn: &Connection, sql: &str) -> Vec<T> {
+        conn.prepare(sql)
+            .unwrap_or_else(|e| panic!("{sql}: {e}"))
+            .query_map((), |row| row.get(0))
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows")
     }
 
     /// Seeds a real v3 file (schema + stamp) so the v3 -> v4 step is exercised
     /// against the shape that actually shipped, never a hand-modelled one.
-    async fn seed_v3(conn: &Connection) {
-        conn.execute_batch(DDL_V1).await.expect("v1");
-        conn.execute_batch(DDL_V2).await.expect("v2");
-        conn.execute_batch(DDL_V3).await.expect("v3");
+    fn seed_v3(conn: &Connection) {
+        conn.execute_batch(DDL_V1).expect("v1");
+        conn.execute_batch(DDL_V2).expect("v2");
+        conn.execute_batch(DDL_V3).expect("v3");
         conn.execute_batch("PRAGMA user_version = 3")
-            .await
             .expect("stamp");
     }
 
     /// Seeds a real v4 file (schema + stamp) so the v4 -> v5 step is exercised
     /// against the shape that actually shipped, never a hand-modelled one.
-    async fn seed_v4(conn: &Connection) {
-        seed_v3(conn).await;
-        conn.execute_batch(DDL_V4).await.expect("v4");
+    fn seed_v4(conn: &Connection) {
+        seed_v3(conn);
+        conn.execute_batch(DDL_V4).expect("v4");
         conn.execute_batch("PRAGMA user_version = 4")
-            .await
             .expect("stamp");
     }
 
     /// A fresh file lands on the current schema, and the new lineage table is
     /// real (queryable), not merely stamped.
-    #[tokio::test]
-    async fn fresh_file_opens_at_current_version_with_workflow_admissions() {
+    #[test]
+    fn fresh_file_opens_at_current_version_with_workflow_admissions() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let conn = file_conn(dir.path()).await;
-        migrate(&conn).await.expect("migrate");
+        let mut conn = file_conn(dir.path());
+        migrate(&mut conn).expect("migrate");
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), SCHEMA_VERSION);
         assert_eq!(
-            scalar_i64(&conn, "PRAGMA user_version").await,
-            SCHEMA_VERSION
-        );
-        assert_eq!(
-            scalar_i64(&conn, "SELECT count(*) FROM workflow_admissions").await,
+            scalar_i64(&conn, "SELECT count(*) FROM workflow_admissions"),
             0
         );
     }
@@ -671,11 +656,11 @@ mod tests {
     /// declaration itself is the invariant — read off `table_info`, not
     /// inferred from an INSERT. What admit compares and on which arm:
     /// crates/hylla-runtime/src/admission.rs, `admit`'s docstring.
-    #[tokio::test]
-    async fn v4_scope_columns_exist_and_are_declared_not_null() {
+    #[test]
+    fn v4_scope_columns_exist_and_are_declared_not_null() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let conn = file_conn(dir.path()).await;
-        migrate(&conn).await.expect("migrate");
+        let mut conn = file_conn(dir.path());
+        migrate(&mut conn).expect("migrate");
         for column in ["artifact_id", "branch", "snapshot"] {
             let notnull = scalar_i64(
                 &conn,
@@ -683,19 +668,18 @@ mod tests {
                     "SELECT \"notnull\" FROM pragma_table_info('workflow_admissions') \
                      WHERE name = '{column}'"
                 ),
-            )
-            .await;
+            );
             assert_eq!(notnull, 1, "{column} must be NOT NULL");
         }
     }
 
     /// The DATABASE refuses a scope-less admission — not a Rust-side check that a
     /// raw writer could route around.
-    #[tokio::test]
-    async fn insert_omitting_any_scope_column_is_refused() {
+    #[test]
+    fn insert_omitting_any_scope_column_is_refused() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let conn = file_conn(dir.path()).await;
-        migrate(&conn).await.expect("migrate");
+        let mut conn = file_conn(dir.path());
+        migrate(&mut conn).expect("migrate");
         let full = [
             ("artifact_id", "'art'"),
             ("branch", "'main'"),
@@ -712,11 +696,10 @@ mod tests {
                 names.join(", "),
                 values.join(", ")
             ))
-            .await
             .expect_err("a row missing a scope column is not a scoped capability");
         }
         assert_eq!(
-            scalar_i64(&conn, "SELECT count(*) FROM workflow_admissions").await,
+            scalar_i64(&conn, "SELECT count(*) FROM workflow_admissions"),
             0
         );
     }
@@ -725,54 +708,43 @@ mod tests {
     /// replay that step over the rival's result. The rival holds the write lock
     /// through its v4 step and a scoped row; replaying v4 over it would copy the
     /// row without its scope and fail, or stamp the file backwards.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_migration_waits_for_a_rivals_step_instead_of_replaying_it() {
+    #[test]
+    fn a_migration_waits_for_a_rivals_step_instead_of_replaying_it() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let rival = file_conn(dir.path()).await;
-        seed_v3(&rival).await;
-        rival
-            .execute_batch("PRAGMA busy_timeout = 30000")
-            .await
-            .expect("rival busy timeout");
+        let mut rival = file_conn(dir.path());
+        seed_v3(&rival);
+        let wait = std::time::Duration::from_secs(30);
+        rival.busy_timeout(wait).expect("rival busy timeout");
         let tx = rival
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await
             .expect("rival lock");
         tx.execute_batch(in_open_tx(DDL_V4).expect("v4 body"))
-            .await
             .expect("rival v4");
         tx.execute_batch(
             "INSERT INTO workflow_admissions VALUES \
              ('w1','w1',NULL,NULL,0,'[\"d\"]','h',9,'art','main',7); \
              PRAGMA user_version = 4;",
         )
-        .await
         .expect("rival row and stamp");
 
-        let late = file_conn(dir.path()).await;
-        late.execute_batch("PRAGMA busy_timeout = 30000")
-            .await
-            .expect("busy timeout");
-        let migrating = tokio::spawn(async move { migrate(&late).await });
+        let mut late = file_conn(dir.path());
+        late.busy_timeout(wait).expect("busy timeout");
+        let migrating = std::thread::spawn(move || migrate(&mut late));
         // Long enough for the late migration to read the version, if it reads
         // outside the lock.
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        tx.commit().await.expect("rival commit");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        tx.commit().expect("rival commit");
 
         migrating
-            .await
-            .expect("task")
+            .join()
+            .expect("thread")
             .expect("the late migration resumes after the rival's step");
-        assert_eq!(
-            scalar_i64(&rival, "PRAGMA user_version").await,
-            SCHEMA_VERSION
-        );
+        assert_eq!(scalar_i64(&rival, "PRAGMA user_version"), SCHEMA_VERSION);
         assert_eq!(
             scalar_i64(
                 &rival,
                 "SELECT count(*) FROM workflow_admissions WHERE artifact_id = 'art'"
-            )
-            .await,
+            ),
             1,
             "the rival's scoped row survives"
         );
@@ -781,48 +753,41 @@ mod tests {
     /// A v3 admission carries no scope and none can be invented, so the step
     /// REFUSES rather than backfilling authority nobody granted — and the v3 row
     /// survives the rollback intact.
-    #[tokio::test]
-    async fn pre_v4_admission_row_refuses_to_migrate_and_survives() {
+    #[test]
+    fn pre_v4_admission_row_refuses_to_migrate_and_survives() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let conn = file_conn(dir.path()).await;
-        seed_v3(&conn).await;
+        let mut conn = file_conn(dir.path());
+        seed_v3(&conn);
         conn.execute_batch(
             "INSERT INTO workflow_admissions VALUES ('w1','w1',NULL,NULL,0,'[\"d\"]','h',9)",
         )
-        .await
         .expect("seed v3 admission");
 
-        migrate(&conn)
-            .await
-            .expect_err("scope-less row cannot migrate");
+        migrate(&mut conn).expect_err("scope-less row cannot migrate");
 
-        assert_eq!(scalar_i64(&conn, "PRAGMA user_version").await, 3);
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 3);
         assert_eq!(
-            scalar_i64(&conn, "SELECT count(*) FROM workflow_admissions").await,
+            scalar_i64(&conn, "SELECT count(*) FROM workflow_admissions"),
             1
         );
         assert_eq!(
             scalar_i64(
                 &conn,
                 "SELECT count(*) FROM pragma_table_info('workflow_admissions')"
-            )
-            .await,
+            ),
             8
         );
     }
 
     /// An EMPTY v3 admissions table upgrades cleanly: the refusal is about rows
     /// that cannot be scoped, never about the step itself.
-    #[tokio::test]
-    async fn empty_v3_admissions_table_upgrades_past_4() {
+    #[test]
+    fn empty_v3_admissions_table_upgrades_past_4() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let conn = file_conn(dir.path()).await;
-        seed_v3(&conn).await;
-        migrate(&conn).await.expect("upgrade");
-        assert_eq!(
-            scalar_i64(&conn, "PRAGMA user_version").await,
-            SCHEMA_VERSION
-        );
+        let mut conn = file_conn(dir.path());
+        seed_v3(&conn);
+        migrate(&mut conn).expect("upgrade");
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), SCHEMA_VERSION);
     }
 
     /// A staged v4 file carrying a real `runs` row upgrades, the row survives,
@@ -830,127 +795,105 @@ mod tests {
     /// before the column existed applied no declaration, and a value here would
     /// describe a policy that run never ran — collapsing EMPTY (a recorded
     /// full-shell choice) into ABSENT.
-    #[tokio::test]
-    async fn staged_v4_run_row_survives_and_its_deny_declaration_reads_null() {
+    #[test]
+    fn staged_v4_run_row_survives_and_its_deny_declaration_reads_null() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let conn = file_conn(dir.path()).await;
-        seed_v4(&conn).await;
+        let mut conn = file_conn(dir.path());
+        seed_v4(&conn);
         conn.execute_batch(
             "INSERT INTO runs VALUES ('r1','wf','a','agent','s','claude','opus',1,2,'ok','{}','xh')",
         )
-        .await
         .expect("seed run");
 
-        migrate(&conn).await.expect("upgrade");
+        migrate(&mut conn).expect("upgrade");
 
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), SCHEMA_VERSION);
+        let rows: Vec<(String, Option<String>)> = conn
+            .prepare("SELECT run_id, applied_deny_json FROM runs")
+            .expect("prepare")
+            .query_map((), |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("read back")
+            .collect::<Result<_, _>>()
+            .expect("rows");
         assert_eq!(
-            scalar_i64(&conn, "PRAGMA user_version").await,
-            SCHEMA_VERSION
-        );
-        let mut rows = conn
-            .query("SELECT run_id, applied_deny_json FROM runs", ())
-            .await
-            .expect("read back");
-        let row = rows.next().await.expect("rows").expect("seeded row");
-        assert_eq!(row.get::<String>(0).expect("run_id"), "r1");
-        assert_eq!(
-            row.get::<Option<String>>(1).expect("declaration column"),
-            None,
+            rows,
+            [("r1".to_owned(), None)],
             "a pre-v5 row applied no declaration; any value here is fabricated"
         );
-        assert!(rows.next().await.expect("drain").is_none());
     }
 
     /// The column carries no SQL default, so nothing can backfill a policy onto
     /// rows that never applied one — read off `table_info`, not inferred from an
     /// INSERT.
-    #[tokio::test]
-    async fn deny_declaration_column_is_nullable_with_no_default() {
+    #[test]
+    fn deny_declaration_column_is_nullable_with_no_default() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let conn = file_conn(dir.path()).await;
-        migrate(&conn).await.expect("migrate");
-        let mut rows = conn
-            .query(
+        let mut conn = file_conn(dir.path());
+        migrate(&mut conn).expect("migrate");
+        let declared: (i64, Option<String>) = conn
+            .query_row(
                 "SELECT \"notnull\", dflt_value FROM pragma_table_info('runs') \
                  WHERE name = 'applied_deny_json'",
                 (),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .await
-            .expect("table_info");
-        let row = rows.next().await.expect("rows").expect("the column exists");
-        assert_eq!(row.get::<i64>(0).expect("notnull"), 0);
-        assert_eq!(row.get::<Option<String>>(1).expect("dflt_value"), None);
+            .expect("the column exists");
+        assert_eq!(declared, (0, None));
     }
 
     /// GUARD: `ADD COLUMN` has no `IF NOT EXISTS`, so replaying the v5 step over
     /// a file that already carries the column must re-enter cleanly — the exact
     /// state a crash between the step and its stamp leaves.
-    #[tokio::test]
-    async fn replaying_the_v5_step_over_a_migrated_file_re_enters_cleanly() {
+    #[test]
+    fn replaying_the_v5_step_over_a_migrated_file_re_enters_cleanly() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let conn = file_conn(dir.path()).await;
-        migrate(&conn).await.expect("migrate");
+        let mut conn = file_conn(dir.path());
+        migrate(&mut conn).expect("migrate");
         conn.execute_batch(
             "INSERT INTO runs (run_id, agent_id, run_kind, harness, model, started_ms, \
              outcome, usage_json, transcript_xxh64, applied_deny_json) \
              VALUES ('r1','a','agent','claude','opus',1,'ok','{}','xh','[]')",
         )
-        .await
         .expect("seed run");
         conn.execute_batch("PRAGMA user_version = 4")
-            .await
             .expect("rewind");
 
-        migrate(&conn).await.expect("replayed v5 step");
+        migrate(&mut conn).expect("replayed v5 step");
 
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), SCHEMA_VERSION);
         assert_eq!(
-            scalar_i64(&conn, "PRAGMA user_version").await,
-            SCHEMA_VERSION
-        );
-        let mut rows = conn
-            .query("SELECT applied_deny_json FROM runs", ())
-            .await
-            .expect("read back");
-        let row = rows.next().await.expect("rows").expect("seeded row");
-        assert_eq!(
-            row.get::<Option<String>>(0).expect("declaration column"),
-            Some("[]".to_string())
+            column::<Option<String>>(&conn, "SELECT applied_deny_json FROM runs"),
+            [Some("[]".to_owned())]
         );
     }
 
     /// A real v2 file's existing `runs` rows survive byte-identical across every
     /// later step. A migration that reshapes unrelated data silently is the
     /// failure this locks out.
-    #[tokio::test]
-    async fn real_v2_file_upgrades_preserving_runs_rows() {
+    #[test]
+    fn real_v2_file_upgrades_preserving_runs_rows() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let conn = file_conn(dir.path()).await;
-        conn.execute_batch(DDL_V1).await.expect("v1");
-        conn.execute_batch(DDL_V2).await.expect("v2");
+        let mut conn = file_conn(dir.path());
+        conn.execute_batch(DDL_V1).expect("v1");
+        conn.execute_batch(DDL_V2).expect("v2");
         conn.execute_batch("PRAGMA user_version = 2")
-            .await
             .expect("stamp");
         conn.execute_batch(
             "INSERT INTO runs VALUES ('r1','wf','a','agent','s','claude','opus',1,2,'ok','{}','xh')",
         )
-        .await
         .expect("seed run");
 
-        migrate(&conn).await.expect("upgrade");
+        migrate(&mut conn).expect("upgrade");
 
-        assert_eq!(
-            scalar_i64(&conn, "PRAGMA user_version").await,
-            SCHEMA_VERSION
-        );
-        let mut rows = conn
-            .query("SELECT * FROM runs", ())
-            .await
-            .expect("read back");
-        let row = rows.next().await.expect("rows").expect("seeded row");
-        assert_eq!(row.get::<String>(0).expect("run_id"), "r1");
-        assert_eq!(row.get::<String>(10).expect("usage_json"), "{}");
-        assert_eq!(row.get::<String>(11).expect("xxh"), "xh");
-        assert!(rows.next().await.expect("drain").is_none());
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), SCHEMA_VERSION);
+        let rows: Vec<(String, String, String)> = conn
+            .prepare("SELECT * FROM runs")
+            .expect("prepare")
+            .query_map((), |row| Ok((row.get(0)?, row.get(10)?, row.get(11)?)))
+            .expect("read back")
+            .collect::<Result<_, _>>()
+            .expect("rows");
+        assert_eq!(rows, [("r1".to_owned(), "{}".to_owned(), "xh".to_owned())]);
     }
 
     /// FNV-1a over a DDL block. A byte-LENGTH lock passes any edit that keeps
@@ -994,42 +937,35 @@ mod tests {
 
     /// Crash-replay safety: the stamp lands only AFTER the step's batch, so a
     /// re-entry must re-run the same step harmlessly.
-    #[tokio::test]
-    async fn migrate_twice_on_the_same_file_succeeds() {
+    #[test]
+    fn migrate_twice_on_the_same_file_succeeds() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let conn = file_conn(dir.path()).await;
-        migrate(&conn).await.expect("first");
-        migrate(&conn).await.expect("second");
-        assert_eq!(
-            scalar_i64(&conn, "PRAGMA user_version").await,
-            SCHEMA_VERSION
-        );
+        let mut conn = file_conn(dir.path());
+        migrate(&mut conn).expect("first");
+        migrate(&mut conn).expect("second");
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), SCHEMA_VERSION);
 
         // Un-stamp a v5-shaped file to force v3 onward to re-execute against
         // their own tables. A v6 file cannot sit at stamp 2 — the v6 rebuild
         // commits only after stamp 5 — so the rewind starts from v5's shape;
         // the v6 replay is `replaying_the_v6_step_keeps_every_existing_uuid`.
         let dir = tempfile::tempdir().expect("tempdir");
-        let conn = file_conn(dir.path()).await;
-        seed_v5(&conn).await;
+        let mut conn = file_conn(dir.path());
+        seed_v5(&conn);
         conn.execute_batch("PRAGMA user_version = 2")
-            .await
             .expect("rewind");
-        migrate(&conn).await.expect("replayed v3 onward");
-        assert_eq!(
-            scalar_i64(&conn, "PRAGMA user_version").await,
-            SCHEMA_VERSION
-        );
+        migrate(&mut conn).expect("replayed v3 onward");
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), SCHEMA_VERSION);
     }
 
     /// The `depth` column stores 4096 unchanged — the DDL declares no ceiling
     /// below it (HYLLA §1) — and `definition_ancestry` is CHECK-gated JSON, so a
     /// reader never trusts that column's shape.
-    #[tokio::test]
-    async fn depth_is_unbounded_data_and_ancestry_must_be_valid_json() {
+    #[test]
+    fn depth_is_unbounded_data_and_ancestry_must_be_valid_json() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let conn = file_conn(dir.path()).await;
-        migrate(&conn).await.expect("migrate");
+        let mut conn = file_conn(dir.path());
+        migrate(&mut conn).expect("migrate");
         let columns = "workflow_run_id, root_workflow_run_id, parent_workflow_run_id, \
                        parent_agent_run_id, depth, definition_ancestry, capability_hash, \
                        created_ms, artifact_id, branch, snapshot";
@@ -1037,31 +973,28 @@ mod tests {
             "INSERT INTO workflow_admissions ({columns}) \
              VALUES ('w1','w0',NULL,NULL,4096,'[\"d\"]','h',7,'art','main',1)"
         ))
-        .await
         .expect("deep lineage is accepted, not capped");
         assert_eq!(
-            scalar_i64(&conn, "SELECT depth FROM workflow_admissions").await,
+            scalar_i64(&conn, "SELECT depth FROM workflow_admissions"),
             4096
         );
         conn.execute_batch(&format!(
             "INSERT INTO workflow_admissions ({columns}) \
              VALUES ('w2','w0',NULL,NULL,1,'not-json','h',7,'art','main',1)"
         ))
-        .await
         .expect_err("malformed ancestry rejected at the storage layer");
     }
 
     /// Seeds a real v5 file (schema + stamp): the last shape shipped without uuids.
-    async fn seed_v5(conn: &Connection) {
-        seed_v4(conn).await;
-        conn.execute_batch(DDL_V5).await.expect("v5");
+    fn seed_v5(conn: &Connection) {
+        seed_v4(conn);
+        conn.execute_batch(DDL_V5).expect("v5");
         conn.execute_batch("PRAGMA user_version = 5")
-            .await
             .expect("stamp");
     }
 
     /// One row in every v5 table, written the way a v5 build wrote them.
-    async fn populate_v5(conn: &Connection) {
+    fn populate_v5(conn: &Connection) {
         conn.execute_batch(
             "INSERT INTO runs (run_id, workflow_id, agent_id, run_kind, step_key, harness, \
              model, started_ms, ended_ms, outcome, usage_json, transcript_xxh64, \
@@ -1082,39 +1015,28 @@ mod tests {
              capability_hash, created_ms, artifact_id, branch, snapshot) \
              VALUES ('old-w1','old-w1',NULL,NULL,0,'[\"d\"]','h',9,'art','main',1);",
         )
-        .await
         .expect("populate v5");
     }
 
     /// Every user table in `sqlite_master` — read off the file, never a list kept
     /// here, so a table added later is covered the moment it exists.
-    async fn user_tables(conn: &Connection) -> Vec<String> {
-        let mut rows = conn
-            .query(
-                "SELECT name FROM sqlite_master WHERE type = 'table' \
-                 AND name NOT LIKE 'sqlite_%' ORDER BY name",
-                (),
-            )
-            .await
-            .expect("sqlite_master");
-        let mut tables = Vec::new();
-        while let Some(row) = rows.next().await.expect("row") {
-            tables.push(row.get::<String>(0).expect("name"));
-        }
-        tables
+    fn user_tables(conn: &Connection) -> Vec<String> {
+        column(
+            conn,
+            "SELECT name FROM sqlite_master WHERE type = 'table' \
+             AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
     }
 
     /// `(table, uuid)` for every row of every user table, in rowid order.
-    async fn every_uuid(conn: &Connection) -> Vec<(String, Option<String>)> {
+    fn every_uuid(conn: &Connection) -> Vec<(String, Option<String>)> {
         let mut out = Vec::new();
-        for table in user_tables(conn).await {
-            let mut rows = conn
-                .query(&format!("SELECT uuid FROM {table} ORDER BY rowid"), ())
-                .await
-                .unwrap_or_else(|e| panic!("{table} has no readable uuid column: {e}"));
-            while let Some(row) = rows.next().await.expect("row") {
-                out.push((table.clone(), row.get::<Option<String>>(0).expect("uuid")));
-            }
+        for table in user_tables(conn) {
+            // A table with no readable uuid column fails in `column`, naming
+            // the statement.
+            let uuids: Vec<Option<String>> =
+                column(conn, &format!("SELECT uuid FROM {table} ORDER BY rowid"));
+            out.extend(uuids.into_iter().map(|uuid| (table.clone(), uuid)));
         }
         out
     }
@@ -1133,8 +1055,8 @@ mod tests {
     /// The DL-321 observable: every table declares `uuid NOT NULL UNIQUE`, and
     /// every row holds a distinct, v4-shaped value. Every table must hold a row,
     /// or an empty table would pass without a single uuid being read.
-    async fn assert_every_row_carries_a_unique_uuid(conn: &Connection) {
-        let tables = user_tables(conn).await;
+    fn assert_every_row_carries_a_unique_uuid(conn: &Connection) {
+        let tables = user_tables(conn);
         assert!(!tables.is_empty(), "no tables enumerated");
         for table in &tables {
             let notnull = scalar_i64(
@@ -1142,8 +1064,7 @@ mod tests {
                 &format!(
                     "SELECT \"notnull\" FROM pragma_table_info('{table}') WHERE name = 'uuid'"
                 ),
-            )
-            .await;
+            );
             assert_eq!(notnull, 1, "{table}.uuid must be declared NOT NULL");
             let unique_indexes = scalar_i64(
                 conn,
@@ -1153,11 +1074,10 @@ mod tests {
                      WHERE il.\"unique\" = 1 AND ii.name = 'uuid' \
                      AND (SELECT count(*) FROM pragma_index_info(il.name)) = 1"
                 ),
-            )
-            .await;
+            );
             assert_eq!(unique_indexes, 1, "{table}.uuid must be declared UNIQUE");
         }
-        let all = every_uuid(conn).await;
+        let all = every_uuid(conn);
         for table in &tables {
             assert!(
                 all.iter().any(|(t, _)| t == table),
@@ -1279,9 +1199,9 @@ mod tests {
             camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
         let db = crate::AuditDb::open(&path).await.expect("open");
         write_through_every_insert_path(&db, "fresh").await;
-        let conn = file_conn(dir.path()).await;
+        let conn = file_conn(dir.path());
         assert_eq!(
-            user_tables(&conn).await,
+            user_tables(&conn),
             [
                 "contributions",
                 "gc_log",
@@ -1291,7 +1211,7 @@ mod tests {
                 "workflow_audits"
             ]
         );
-        assert_every_row_carries_a_unique_uuid(&conn).await;
+        assert_every_row_carries_a_unique_uuid(&conn);
     }
 
     /// A populated v5 file opened through the real open path: every pre-existing
@@ -1301,18 +1221,15 @@ mod tests {
     async fn populated_v5_file_upgrades_with_a_unique_uuid_on_every_row() {
         let dir = tempfile::tempdir().expect("tempdir");
         {
-            let conn = file_conn(dir.path()).await;
-            seed_v5(&conn).await;
-            populate_v5(&conn).await;
+            let conn = file_conn(dir.path());
+            seed_v5(&conn);
+            populate_v5(&conn);
         }
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
         let db = crate::AuditDb::open(&path).await.expect("open upgrades");
-        let conn = file_conn(dir.path()).await;
-        assert_eq!(
-            scalar_i64(&conn, "PRAGMA user_version").await,
-            SCHEMA_VERSION
-        );
+        let conn = file_conn(dir.path());
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), SCHEMA_VERSION);
         // A table a later step added arrives empty, and the oracle below reads a
         // uuid out of every table, so it gets one row of its own.
         db.record_workflow_audit(&crate::WorkflowAudit {
@@ -1323,7 +1240,7 @@ mod tests {
         })
         .await
         .expect("workflow audit");
-        assert_every_row_carries_a_unique_uuid(&conn).await;
+        assert_every_row_carries_a_unique_uuid(&conn);
 
         // The upgrade kept every row and every value, not just the count.
         for (sql, expected) in [
@@ -1343,137 +1260,110 @@ mod tests {
                 1,
             ),
         ] {
-            assert_eq!(scalar_i64(&conn, sql).await, expected, "{sql}");
+            assert_eq!(scalar_i64(&conn, sql), expected, "{sql}");
         }
         // Upgraded constraints still bind.
         conn.execute_batch(
             "INSERT INTO contributions (run_id, region_anchor_xxh64, agent_id, pct) \
              VALUES ('x','h','a',2.0)",
         )
-        .await
         .expect_err("pct CHECK survives the rebuild");
         conn.execute_batch(
             "INSERT INTO tool_calls (run_id, seq, ts_ms, tool_name, args_json, \
              result_digest, result_bytes, is_error) VALUES ('old-r1',1,1,'t','{}','d',1,0)",
         )
-        .await
         .expect_err("tool_calls primary key survives the rebuild");
 
         write_through_every_insert_path(&db, "after").await;
-        assert_every_row_carries_a_unique_uuid(&conn).await;
+        assert_every_row_carries_a_unique_uuid(&conn);
     }
 
     /// A crash between the v6 rebuild and its stamp re-enters step 5. The guard
     /// must skip the rebuild, or every row would silently get a new identity.
-    #[tokio::test]
-    async fn replaying_the_v6_step_keeps_every_existing_uuid() {
+    #[test]
+    fn replaying_the_v6_step_keeps_every_existing_uuid() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let conn = file_conn(dir.path()).await;
-        seed_v5(&conn).await;
-        populate_v5(&conn).await;
-        migrate(&conn).await.expect("upgrade");
-        let before = every_uuid(&conn).await;
+        let mut conn = file_conn(dir.path());
+        seed_v5(&conn);
+        populate_v5(&conn);
+        migrate(&mut conn).expect("upgrade");
+        let before = every_uuid(&conn);
         conn.execute_batch("PRAGMA user_version = 5")
-            .await
             .expect("rewind");
 
-        migrate(&conn).await.expect("replayed v6 step");
+        migrate(&mut conn).expect("replayed v6 step");
 
-        assert_eq!(
-            scalar_i64(&conn, "PRAGMA user_version").await,
-            SCHEMA_VERSION
-        );
-        assert_eq!(every_uuid(&conn).await, before);
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), SCHEMA_VERSION);
+        assert_eq!(every_uuid(&conn), before);
     }
 
     /// A v6 file gains `failure_detail` with its old rows reading NULL (they recorded no reason),
     /// and a crash between the v7 step and its stamp re-enters cleanly.
-    #[tokio::test]
-    async fn a_v6_file_gains_failure_detail_and_the_step_replays_cleanly() {
+    #[test]
+    fn a_v6_file_gains_failure_detail_and_the_step_replays_cleanly() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let conn = file_conn(dir.path()).await;
-        seed_v5(&conn).await;
-        populate_v5(&conn).await;
+        let mut conn = file_conn(dir.path());
+        seed_v5(&conn);
+        populate_v5(&conn);
         conn.execute_batch(in_open_tx(DDL_V6).expect("v6 body"))
-            .await
             .expect("v6");
         conn.execute_batch("PRAGMA user_version = 6")
-            .await
             .expect("stamp");
-        let runs = scalar_i64(&conn, "SELECT count(run_id) FROM runs").await;
+        let runs = scalar_i64(&conn, "SELECT count(run_id) FROM runs");
         assert!(runs > 0, "the upgrade must range over real rows");
 
-        migrate(&conn).await.expect("upgrade");
-        assert_eq!(
-            scalar_i64(&conn, "PRAGMA user_version").await,
-            SCHEMA_VERSION
-        );
+        migrate(&mut conn).expect("upgrade");
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), SCHEMA_VERSION);
         assert_eq!(
             scalar_i64(
                 &conn,
                 "SELECT count(run_id) FROM runs WHERE failure_detail IS NULL"
-            )
-            .await,
+            ),
             runs
         );
 
         conn.execute_batch("PRAGMA user_version = 6")
-            .await
             .expect("rewind");
-        migrate(&conn).await.expect("replayed v7 step");
-        assert_eq!(
-            scalar_i64(&conn, "PRAGMA user_version").await,
-            SCHEMA_VERSION
-        );
+        migrate(&mut conn).expect("replayed v7 step");
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), SCHEMA_VERSION);
     }
 
     /// A v7 file gains the two `runs` columns, NULL on its old rows, and
     /// `workflow_audits`; a crash between the v8 step and its stamp re-enters
     /// without losing a report already written.
-    #[tokio::test]
-    async fn a_v7_file_gains_workflow_audits_and_the_step_replays_cleanly() {
+    #[test]
+    fn a_v7_file_gains_workflow_audits_and_the_step_replays_cleanly() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let conn = file_conn(dir.path()).await;
-        seed_v5(&conn).await;
-        populate_v5(&conn).await;
+        let mut conn = file_conn(dir.path());
+        seed_v5(&conn);
+        populate_v5(&conn);
         conn.execute_batch(in_open_tx(DDL_V6).expect("v6 body"))
-            .await
             .expect("v6");
-        conn.execute_batch(DDL_V7).await.expect("v7");
+        conn.execute_batch(DDL_V7).expect("v7");
         conn.execute_batch("PRAGMA user_version = 7")
-            .await
             .expect("stamp");
-        let runs = scalar_i64(&conn, "SELECT count(run_id) FROM runs").await;
+        let runs = scalar_i64(&conn, "SELECT count(run_id) FROM runs");
         assert!(runs > 0, "the upgrade must range over real rows");
-        assert!(
-            !user_tables(&conn)
-                .await
-                .contains(&"workflow_audits".to_owned())
-        );
+        assert!(!user_tables(&conn).contains(&"workflow_audits".to_owned()));
 
-        migrate(&conn).await.expect("upgrade");
-        assert_eq!(
-            scalar_i64(&conn, "PRAGMA user_version").await,
-            SCHEMA_VERSION
-        );
+        migrate(&mut conn).expect("upgrade");
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), SCHEMA_VERSION);
         assert_eq!(
             scalar_i64(
                 &conn,
                 "SELECT count(run_id) FROM runs \
                  WHERE workflow_run_id IS NULL AND output_bytes IS NULL"
-            )
-            .await,
+            ),
             runs,
             "a run written before v8 recorded neither, and says so"
         );
-        let passes = scalar_i64(&conn, "SELECT count(gc_id) FROM gc_log").await;
+        let passes = scalar_i64(&conn, "SELECT count(gc_id) FROM gc_log");
         assert!(passes > 0, "the upgrade must range over a journaled pass");
         assert_eq!(
             scalar_i64(
                 &conn,
                 "SELECT count(gc_id) FROM gc_log WHERE pruned_workflow_audits = 0"
-            )
-            .await,
+            ),
             passes,
             "a pass journaled before v8 removed no report, because none existed"
         );
@@ -1481,21 +1371,18 @@ mod tests {
             "INSERT INTO workflow_audits (workflow_run_id, workflow_id, created_ms, report_json) \
              VALUES ('wf-run', 'wf', 1, '{}')",
         )
-        .await
         .expect("the new table takes a report");
         conn.execute_batch(
             "INSERT INTO workflow_audits (workflow_run_id, workflow_id, created_ms, report_json) \
              VALUES ('wf-bad', 'wf', 1, 'not json')",
         )
-        .await
         .expect_err("the report column holds JSON only");
 
         conn.execute_batch("PRAGMA user_version = 7")
-            .await
             .expect("rewind");
-        migrate(&conn).await.expect("replayed v8 step");
+        migrate(&mut conn).expect("replayed v8 step");
         assert_eq!(
-            scalar_i64(&conn, "SELECT count(workflow_run_id) FROM workflow_audits").await,
+            scalar_i64(&conn, "SELECT count(workflow_run_id) FROM workflow_audits"),
             1,
             "a replayed step keeps the report already written"
         );
@@ -1527,37 +1414,36 @@ mod tests {
             handle.await.expect("task join");
         }
 
-        let conn = file_conn(dir.path()).await;
-        assert_every_row_carries_a_unique_uuid(&conn).await;
+        let conn = file_conn(dir.path());
+        assert_every_row_carries_a_unique_uuid(&conn);
         // Distinctness over an empty table is vacuous; every writer's rows must
         // actually be on disk for the assertion above to have ranged over them.
         assert_eq!(
-            scalar_i64(&conn, "SELECT count(run_id) FROM runs").await,
+            scalar_i64(&conn, "SELECT count(run_id) FROM runs"),
             (WRITERS * 3) as i64
         );
         assert_eq!(
-            scalar_i64(&conn, "SELECT count(gc_id) FROM gc_log").await,
+            scalar_i64(&conn, "SELECT count(gc_id) FROM gc_log"),
             WRITERS as i64
         );
     }
 
     /// Some tables carrying `uuid` and others not cannot come from the
     /// one-transaction step, so the migration refuses instead of guessing.
-    #[tokio::test]
-    async fn a_partial_uuid_column_set_refuses_to_migrate() {
+    #[test]
+    fn a_partial_uuid_column_set_refuses_to_migrate() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let conn = file_conn(dir.path()).await;
-        seed_v5(&conn).await;
+        let mut conn = file_conn(dir.path());
+        seed_v5(&conn);
         conn.execute_batch("ALTER TABLE gc_log ADD COLUMN uuid TEXT")
-            .await
             .expect("partial column");
 
-        let err = migrate(&conn).await.expect_err("partial set is corruption");
+        let err = migrate(&mut conn).expect_err("partial set is corruption");
 
         assert!(
             matches!(err, AuditError::CorruptRow(ref m) if m.contains("1 of 5")),
             "got {err:?}"
         );
-        assert_eq!(scalar_i64(&conn, "PRAGMA user_version").await, 5);
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 5);
     }
 }

@@ -11,12 +11,12 @@
 //! (HYLLA.md §12). Values are read from the environment at spawn time.
 
 use hylla_config::EnvVarName;
-use libsql::{Row, Value};
 use serde_json::Value as Json;
 use time::OffsetDateTime;
 
 use crate::{
     LagomAsset, SealDriverError, SettingsDb, SettingsError,
+    db::{Query, Row, Transaction, Value},
     migrate::{begin_migration_tx, commit_migration_tx},
     retry::{count_returned_with_lock_retry, execute_with_lock_retry},
     seed::{
@@ -180,7 +180,7 @@ impl SettingsDb {
             )
             .await
             .seal()?;
-        match rows.next().await.seal()? {
+        match rows.next() {
             Some(row) => Ok(Some(row_to_route(&row)?)),
             None => Ok(None),
         }
@@ -234,29 +234,33 @@ impl SettingsDb {
         );
         let shipped = shipped_agent_routes()?;
         let now = util::now_rfc3339()?;
-        let tx = begin_migration_tx(self.conn()).await?;
-        let mut routes = ShippedSeedReport::default();
-        for route in shipped {
-            let shipped_hash = canonical_hash(&route_declared_json(&route))?;
-            let current = current_route_hash(&tx, &route.agent_type).await?;
-            let verdict = conffile_verdict(
-                &tx,
-                ROUTE_SEED_SET,
-                &route.agent_type,
-                &shipped_hash,
-                &[],
-                current.as_deref(),
-                &now,
-            )
+        let routes = self
+            .conn()
+            .with_conn(move |conn| {
+                let tx = begin_migration_tx(conn)?;
+                let mut routes = ShippedSeedReport::default();
+                for route in shipped {
+                    let shipped_hash = canonical_hash(&route_declared_json(&route))?;
+                    let current = current_route_hash(&tx, &route.agent_type)?;
+                    let verdict = conffile_verdict(
+                        &tx,
+                        ROUTE_SEED_SET,
+                        &route.agent_type,
+                        &shipped_hash,
+                        &[],
+                        current.as_deref(),
+                        &now,
+                    )?;
+                    if matches!(verdict, Conffile::Insert | Conffile::Replace) {
+                        tx.run(ROUTE_UPSERT_SQL, route_params(&route, &now)?)
+                            .seal()?;
+                    }
+                    routes.note(route.agent_type.clone(), verdict);
+                }
+                commit_migration_tx(tx)?;
+                Ok::<_, SettingsError>(routes)
+            })
             .await?;
-            if matches!(verdict, Conffile::Insert | Conffile::Replace) {
-                tx.execute(ROUTE_UPSERT_SQL, route_params(&route, &now)?)
-                    .await
-                    .seal()?;
-            }
-            routes.note(route.agent_type.clone(), verdict);
-        }
-        commit_migration_tx(tx).await?;
         report.absorb(ROUTE_SEED_SET, routes);
         Ok(report)
     }
@@ -302,13 +306,15 @@ impl SettingsDb {
             })?;
         let hash = canonical_hash(&route_declared_json(&route))?;
         let now = util::now_rfc3339()?;
-        let tx = begin_migration_tx(self.conn()).await?;
-        tx.execute(ROUTE_UPSERT_SQL, route_params(&route, &now)?)
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_migration_tx(conn)?;
+                tx.run(ROUTE_UPSERT_SQL, route_params(&route, &now)?)
+                    .seal()?;
+                record_shipped(&tx, ROUTE_SEED_SET, &route.agent_type, &hash, &now)?;
+                commit_migration_tx(tx)
+            })
             .await
-            .seal()?;
-        record_shipped(&tx, ROUTE_SEED_SET, agent_type, &hash, &now).await?;
-        commit_migration_tx(tx).await?;
-        Ok(())
     }
 
     /// Lists routes ordered by `agent_type` (drain / reported-truncation per
@@ -494,8 +500,8 @@ fn route_declared_json(r: &AgentRouteRow) -> Json {
 }
 
 /// The conffile hash of the stored route keyed `agent_type`, if one exists.
-pub(crate) async fn current_route_hash(
-    tx: &libsql::Transaction,
+pub(crate) fn current_route_hash(
+    tx: &Transaction,
     agent_type: &str,
 ) -> Result<Option<String>, SettingsError> {
     let mut rows = tx
@@ -503,9 +509,8 @@ pub(crate) async fn current_route_hash(
             &format!("SELECT {ROUTE_COLUMNS} FROM agent_routes WHERE agent_type = ?1"),
             [Value::Text(agent_type.to_string())],
         )
-        .await
         .seal()?;
-    let Some(row) = rows.next().await.seal()? else {
+    let Some(row) = rows.next() else {
         return Ok(None);
     };
     Ok(Some(canonical_hash(&route_declared_json(&row_to_route(
@@ -648,7 +653,7 @@ mod tests {
                  upstream_command, upstream_args, upstream_env_names, updated_at, deny_set_ref) \
                  VALUES (?1, 'claude', 'claude', 'sonnet', ?2, 'hylla', '[]', '[]', \
                  '2020-01-01T00:00:00Z', ?3)",
-                libsql::params![agent_type, base, deny],
+                (agent_type, base, deny),
             )
             .await
             .expect("a user's own route");
@@ -716,12 +721,12 @@ mod tests {
         conn.execute(
             "UPDATE agent_routes SET model = ?1, base_policy_ref = ?2, deny_set_ref = ?3, \
              effort = ?4 WHERE agent_type = 'enrichment'",
-            libsql::params![
+            (
                 old.model.as_str(),
                 old.base_policy_ref.as_str(),
                 old.deny_set_ref.as_deref(),
-                old.effort.as_deref()
-            ],
+                old.effort.as_deref(),
+            ),
         )
         .await
         .expect("the earlier release's body");
@@ -1197,7 +1202,7 @@ mod tests {
             .query(&format!("SELECT {ROUTE_COLUMNS} FROM agent_routes"), ())
             .await
             .expect("query");
-        let row = rows.next().await.expect("next").expect("row");
+        let row = rows.next().expect("row");
         for (i, expected) in [
             "agent_type",
             "kind",
@@ -1215,7 +1220,7 @@ mod tests {
         .enumerate()
         {
             assert_eq!(
-                row.column_name(i as i32).expect("column name"),
+                row.column_name(i).expect("column name"),
                 expected,
                 "column {i} moved"
             );
@@ -1451,13 +1456,7 @@ mod tests {
             )
             .await
             .expect("re-read");
-        let stored: String = rows
-            .next()
-            .await
-            .expect("next")
-            .expect("row")
-            .get(0)
-            .expect("column");
+        let stored: String = rows.next().expect("row").get(0).expect("column");
         assert!(stored.contains(sentinel));
     }
 }

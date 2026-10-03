@@ -16,12 +16,13 @@ use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
 use hylla_model::{Splitter, TypeSplit};
-use libsql::{Row, Transaction, TransactionBehavior, Value};
 use thiserror::Error;
 use time::OffsetDateTime;
 
+use crate::db::{Query, Row, Transaction, TransactionBehavior, Value};
+use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::retry::{
-    begin_with_lock_retry, count_returned_with_lock_retry, execute_with_lock_retry,
+    begin_with_lock_retry, commit_with_lock_retry as commit, count_returned_with_lock_retry,
 };
 use crate::seed::{
     Conffile, SeedRow, ShippedDifference, canonical_hash, conffile_verdict, record_shipped,
@@ -170,32 +171,25 @@ fn checked_covers(name: &ProfileName, covers: &[String]) -> Result<Vec<String>, 
     Ok(out.into_iter().collect())
 }
 
-async fn commit(tx: Transaction) -> Result<(), SettingsError> {
-    execute_with_lock_retry(|| tx.execute("COMMIT", ()), |_| std::future::ready(())).await?;
-    Ok(())
+fn exists(tx: &Transaction, sql: &str, key: &str) -> Result<bool, SettingsError> {
+    let mut rows = tx.query(sql, [Value::Text(key.to_owned())]).seal()?;
+    Ok(rows.next().is_some())
 }
 
-async fn exists(tx: &Transaction, sql: &str, key: &str) -> Result<bool, SettingsError> {
-    let mut rows = tx.query(sql, [Value::Text(key.to_owned())]).await.seal()?;
-    Ok(rows.next().await.seal()?.is_some())
-}
-
-async fn type_present(tx: &Transaction, name: &ProfileName) -> Result<bool, SettingsError> {
+fn type_present(tx: &Transaction, name: &ProfileName) -> Result<bool, SettingsError> {
     exists(
         tx,
         "SELECT 1 FROM artifact_types WHERE name = ?1",
         name.as_str(),
     )
-    .await
 }
 
-async fn group_present(tx: &Transaction, name: &ProfileName) -> Result<bool, SettingsError> {
+fn group_present(tx: &Transaction, name: &ProfileName) -> Result<bool, SettingsError> {
     exists(
         tx,
         "SELECT 1 FROM prompt_groups WHERE name = ?1",
         name.as_str(),
     )
-    .await
 }
 
 fn parse_name(table: &str, raw: &str) -> Result<ProfileName, SettingsError> {
@@ -220,29 +214,32 @@ impl SettingsDb {
         let covers = checked_covers(name, covers)?;
         let [splitter, max_chars] = split_params(name, &split)?;
         let now = util::now_rfc3339()?;
-        let tx = begin_with_lock_retry(self.conn(), TransactionBehavior::Immediate, |_| {
-            std::future::ready(())
-        })
-        .await?;
-        if type_present(&tx, name).await? {
-            return Err(ArtifactTypeError::AlreadyExists { name: name.clone() });
-        }
-        tx.execute(
-            "INSERT INTO artifact_types
-                (name, description, covers, created_at, updated_at, splitter, split_max_chars)
-             VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6)",
-            [
-                Value::Text(name.as_str().to_owned()),
-                Value::Text(description.as_str().to_owned()),
-                Value::Text(serde_json::to_string(&covers).map_err(SettingsError::from)?),
-                Value::Text(now),
-                splitter,
-                max_chars,
-            ],
-        )
-        .await
-        .seal()?;
-        commit(tx).await?;
+        let covers = serde_json::to_string(&covers).map_err(SettingsError::from)?;
+        let (created, description) = (name.clone(), description.as_str().to_owned());
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                if type_present(&tx, &created)? {
+                    return Err(ArtifactTypeError::AlreadyExists { name: created });
+                }
+                tx.execute(
+                    "INSERT INTO artifact_types
+                        (name, description, covers, created_at, updated_at, splitter,
+                         split_max_chars)
+                     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6)",
+                    [
+                        Value::Text(created.as_str().to_owned()),
+                        Value::Text(description),
+                        Value::Text(covers),
+                        Value::Text(now),
+                        splitter,
+                        max_chars,
+                    ],
+                )
+                .seal()?;
+                Ok(commit(tx)?)
+            })
+            .await?;
         self.artifact_type_get(name).await
     }
 
@@ -262,7 +259,7 @@ impl SettingsDb {
             )
             .await
             .seal()?;
-        match rows.next().await.seal()? {
+        match rows.next() {
             Some(row) => Ok(row_to_type(&row)?),
             None => Err(ArtifactTypeError::NotFound { name: name.clone() }),
         }
@@ -303,29 +300,31 @@ impl SettingsDb {
         let covers = checked_covers(name, covers)?;
         let [splitter, max_chars] = split_params(name, &split)?;
         let now = util::now_rfc3339()?;
-        let tx = begin_with_lock_retry(self.conn(), TransactionBehavior::Immediate, |_| {
-            std::future::ready(())
-        })
-        .await?;
-        if !type_present(&tx, name).await? {
-            return Err(ArtifactTypeError::NotFound { name: name.clone() });
-        }
-        tx.execute(
-            "UPDATE artifact_types SET description = ?2, covers = ?3, updated_at = ?4,
-                splitter = ?5, split_max_chars = ?6
-             WHERE name = ?1",
-            [
-                Value::Text(name.as_str().to_owned()),
-                Value::Text(description.as_str().to_owned()),
-                Value::Text(serde_json::to_string(&covers).map_err(SettingsError::from)?),
-                Value::Text(now),
-                splitter,
-                max_chars,
-            ],
-        )
-        .await
-        .seal()?;
-        commit(tx).await?;
+        let covers = serde_json::to_string(&covers).map_err(SettingsError::from)?;
+        let (updated, description) = (name.clone(), description.as_str().to_owned());
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                if !type_present(&tx, &updated)? {
+                    return Err(ArtifactTypeError::NotFound { name: updated });
+                }
+                tx.execute(
+                    "UPDATE artifact_types SET description = ?2, covers = ?3, updated_at = ?4,
+                        splitter = ?5, split_max_chars = ?6
+                     WHERE name = ?1",
+                    [
+                        Value::Text(updated.as_str().to_owned()),
+                        Value::Text(description),
+                        Value::Text(covers),
+                        Value::Text(now),
+                        splitter,
+                        max_chars,
+                    ],
+                )
+                .seal()?;
+                Ok(commit(tx)?)
+            })
+            .await?;
         self.artifact_type_get(name).await
     }
 
@@ -338,41 +337,40 @@ impl SettingsDb {
         &self,
         name: &ProfileName,
     ) -> Result<bool, ArtifactTypeError> {
-        let tx = begin_with_lock_retry(self.conn(), TransactionBehavior::Immediate, |_| {
-            std::future::ready(())
-        })
-        .await?;
-        if !type_present(&tx, name).await? {
-            return Ok(false);
-        }
-        let mut rows = tx
-            .query(
-                "SELECT prompt_group FROM prompt_group_types WHERE artifact_type = ?1
-                 ORDER BY prompt_group",
-                [Value::Text(name.as_str().to_owned())],
-            )
+        let name = name.clone();
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                if !type_present(&tx, &name)? {
+                    return Ok(false);
+                }
+                let rows = tx
+                    .query(
+                        "SELECT prompt_group FROM prompt_group_types WHERE artifact_type = ?1
+                         ORDER BY prompt_group",
+                        [Value::Text(name.as_str().to_owned())],
+                    )
+                    .seal()?;
+                let mut serving = Vec::new();
+                for row in rows {
+                    let raw: String = row.get(0).seal()?;
+                    serving.push(parse_name("prompt_group_types", &raw)?);
+                }
+                if !serving.is_empty() {
+                    return Err(ArtifactTypeError::ServedBy {
+                        name,
+                        prompt_groups: serving,
+                    });
+                }
+                tx.execute(
+                    "DELETE FROM artifact_types WHERE name = ?1",
+                    [Value::Text(name.as_str().to_owned())],
+                )
+                .seal()?;
+                commit(tx)?;
+                Ok(true)
+            })
             .await
-            .seal()?;
-        let mut serving = Vec::new();
-        while let Some(row) = rows.next().await.seal()? {
-            let raw: String = row.get(0).seal()?;
-            serving.push(parse_name("prompt_group_types", &raw)?);
-        }
-        drop(rows);
-        if !serving.is_empty() {
-            return Err(ArtifactTypeError::ServedBy {
-                name: name.clone(),
-                prompt_groups: serving,
-            });
-        }
-        tx.execute(
-            "DELETE FROM artifact_types WHERE name = ?1",
-            [Value::Text(name.as_str().to_owned())],
-        )
-        .await
-        .seal()?;
-        commit(tx).await?;
-        Ok(true)
     }
 
     /// The types `prompt_group` declares it serves, ascending. Empty for a set
@@ -384,7 +382,7 @@ impl SettingsDb {
         &self,
         prompt_group: &ProfileName,
     ) -> Result<Vec<ProfileName>, SettingsError> {
-        let mut rows = self
+        let rows = self
             .conn()
             .query(
                 "SELECT artifact_type FROM prompt_group_types WHERE prompt_group = ?1
@@ -394,7 +392,7 @@ impl SettingsDb {
             .await
             .seal()?;
         let mut out = Vec::new();
-        while let Some(row) = rows.next().await.seal()? {
+        for row in rows {
             let raw: String = row.get(0).seal()?;
             out.push(parse_name("prompt_group_types", &raw)?);
         }
@@ -412,49 +410,49 @@ impl SettingsDb {
         prompt_group: &ProfileName,
         types: &[ProfileName],
     ) -> Result<Vec<ProfileName>, ArtifactTypeError> {
-        let tx = begin_with_lock_retry(self.conn(), TransactionBehavior::Immediate, |_| {
-            std::future::ready(())
-        })
-        .await?;
-        if !group_present(&tx, prompt_group).await? {
-            return Err(ArtifactTypeError::UnknownPromptSet {
-                name: prompt_group.clone(),
-            });
-        }
-        let wanted: BTreeSet<&ProfileName> = types.iter().collect();
-        let mut missing = Vec::new();
-        for t in &wanted {
-            if !type_present(&tx, t).await? {
-                missing.push((*t).clone());
-            }
-        }
-        if !missing.is_empty() {
-            return Err(ArtifactTypeError::UnknownTypes { names: missing });
-        }
-        let group = || Value::Text(prompt_group.as_str().to_owned());
-        tx.execute(
-            "DELETE FROM prompt_group_types WHERE prompt_group = ?1",
-            [group()],
-        )
-        .await
-        .seal()?;
-        for t in &wanted {
-            tx.execute(
-                "INSERT INTO prompt_group_types (prompt_group, artifact_type) VALUES (?1, ?2)",
-                [group(), Value::Text(t.as_str().to_owned())],
-            )
-            .await
-            .seal()?;
-        }
-        tx.execute(
-            "DELETE FROM artifact_type_default_prompt WHERE prompt_group = ?1
-             AND artifact_type NOT IN
-                 (SELECT artifact_type FROM prompt_group_types WHERE prompt_group = ?1)",
-            [group()],
-        )
-        .await
-        .seal()?;
-        commit(tx).await?;
+        let (set, wanted) = (
+            prompt_group.clone(),
+            types.iter().cloned().collect::<BTreeSet<ProfileName>>(),
+        );
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                if !group_present(&tx, &set)? {
+                    return Err(ArtifactTypeError::UnknownPromptSet { name: set });
+                }
+                let mut missing = Vec::new();
+                for t in &wanted {
+                    if !type_present(&tx, t)? {
+                        missing.push(t.clone());
+                    }
+                }
+                if !missing.is_empty() {
+                    return Err(ArtifactTypeError::UnknownTypes { names: missing });
+                }
+                let group = || Value::Text(set.as_str().to_owned());
+                tx.execute(
+                    "DELETE FROM prompt_group_types WHERE prompt_group = ?1",
+                    [group()],
+                )
+                .seal()?;
+                for t in &wanted {
+                    tx.execute(
+                        "INSERT INTO prompt_group_types (prompt_group, artifact_type)
+                         VALUES (?1, ?2)",
+                        [group(), Value::Text(t.as_str().to_owned())],
+                    )
+                    .seal()?;
+                }
+                tx.execute(
+                    "DELETE FROM artifact_type_default_prompt WHERE prompt_group = ?1
+                     AND artifact_type NOT IN
+                         (SELECT artifact_type FROM prompt_group_types WHERE prompt_group = ?1)",
+                    [group()],
+                )
+                .seal()?;
+                Ok(commit(tx)?)
+            })
+            .await?;
         Ok(self.prompt_group_types(prompt_group).await?)
     }
 
@@ -474,7 +472,7 @@ impl SettingsDb {
             )
             .await
             .seal()?;
-        match rows.next().await.seal()? {
+        match rows.next() {
             Some(row) => {
                 let raw: String = row.get(0).seal()?;
                 Ok(Some(parse_name("artifact_type_default_prompt", &raw)?))
@@ -494,53 +492,52 @@ impl SettingsDb {
         prompt_group: &ProfileName,
     ) -> Result<(), ArtifactTypeError> {
         let now = util::now_rfc3339()?;
-        let tx = begin_with_lock_retry(self.conn(), TransactionBehavior::Immediate, |_| {
-            std::future::ready(())
-        })
-        .await?;
-        if !type_present(&tx, artifact_type).await? {
-            return Err(ArtifactTypeError::NotFound {
-                name: artifact_type.clone(),
-            });
-        }
-        if !group_present(&tx, prompt_group).await? {
-            return Err(ArtifactTypeError::UnknownPromptSet {
-                name: prompt_group.clone(),
-            });
-        }
-        let mut rows = tx
-            .query(
-                "SELECT 1 FROM prompt_group_types WHERE prompt_group = ?1 AND artifact_type = ?2",
-                [
-                    Value::Text(prompt_group.as_str().to_owned()),
-                    Value::Text(artifact_type.as_str().to_owned()),
-                ],
-            )
+        let (artifact_type, prompt_group) = (artifact_type.clone(), prompt_group.clone());
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                if !type_present(&tx, &artifact_type)? {
+                    return Err(ArtifactTypeError::NotFound {
+                        name: artifact_type,
+                    });
+                }
+                if !group_present(&tx, &prompt_group)? {
+                    return Err(ArtifactTypeError::UnknownPromptSet { name: prompt_group });
+                }
+                let served = tx
+                    .query(
+                        "SELECT 1 FROM prompt_group_types
+                          WHERE prompt_group = ?1 AND artifact_type = ?2",
+                        [
+                            Value::Text(prompt_group.as_str().to_owned()),
+                            Value::Text(artifact_type.as_str().to_owned()),
+                        ],
+                    )
+                    .seal()?
+                    .next()
+                    .is_some();
+                if !served {
+                    return Err(ArtifactTypeError::NotServed {
+                        prompt_group,
+                        artifact_type,
+                    });
+                }
+                tx.execute(
+                    "INSERT INTO artifact_type_default_prompt
+                         (artifact_type, prompt_group, updated_at)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(artifact_type) DO UPDATE SET
+                        prompt_group = excluded.prompt_group, updated_at = excluded.updated_at",
+                    [
+                        Value::Text(artifact_type.as_str().to_owned()),
+                        Value::Text(prompt_group.as_str().to_owned()),
+                        Value::Text(now),
+                    ],
+                )
+                .seal()?;
+                Ok(commit(tx)?)
+            })
             .await
-            .seal()?;
-        let served = rows.next().await.seal()?.is_some();
-        drop(rows);
-        if !served {
-            return Err(ArtifactTypeError::NotServed {
-                prompt_group: prompt_group.clone(),
-                artifact_type: artifact_type.clone(),
-            });
-        }
-        tx.execute(
-            "INSERT INTO artifact_type_default_prompt (artifact_type, prompt_group, updated_at)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(artifact_type) DO UPDATE SET
-                prompt_group = excluded.prompt_group, updated_at = excluded.updated_at",
-            [
-                Value::Text(artifact_type.as_str().to_owned()),
-                Value::Text(prompt_group.as_str().to_owned()),
-                Value::Text(now),
-            ],
-        )
-        .await
-        .seal()?;
-        commit(tx).await?;
-        Ok(())
     }
 
     /// Clears the user's prompt set for `artifact_type`; `Ok(false)` when none
@@ -590,42 +587,43 @@ impl SettingsDb {
                 ],
             })
             .collect();
-        let tx = crate::migrate::begin_migration_tx(self.conn()).await?;
-        let mut written = 0;
-        for t in &types {
-            let shipped = canonical_hash(&seed_body(t))?;
-            let current = current_type_hash(&tx, &t.name).await?;
-            let verdict = conffile_verdict(
-                &tx,
-                ARTIFACT_TYPE_SEED_SET,
-                t.name.as_str(),
-                &shipped,
-                &t.previously_shipped,
-                current.as_deref(),
-                &now,
-            )
-            .await?;
-            if matches!(verdict, Conffile::Insert | Conffile::Replace) {
-                tx.execute(TYPE_UPSERT, type_params(t, &now)?)
-                    .await
-                    .seal()?;
-                written += 1;
-            }
-        }
-        // A served row whose type the user deleted cannot land; it is skipped
-        // by the WHERE and still recorded, so the deletion holds.
-        written += seed_rows(
-            &tx,
-            "prompt_group_types",
-            "INSERT INTO prompt_group_types (prompt_group, artifact_type)
-             SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM artifact_types WHERE name = ?2)
-             ON CONFLICT DO NOTHING",
-            served_rows,
-            &now,
-        )
-        .await?;
-        crate::migrate::commit_migration_tx(tx).await?;
-        Ok(written)
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_migration_tx(conn)?;
+                let mut written = 0;
+                for t in &types {
+                    let shipped = canonical_hash(&seed_body(t))?;
+                    let current = current_type_hash(&tx, &t.name)?;
+                    let verdict = conffile_verdict(
+                        &tx,
+                        ARTIFACT_TYPE_SEED_SET,
+                        t.name.as_str(),
+                        &shipped,
+                        &t.previously_shipped,
+                        current.as_deref(),
+                        &now,
+                    )?;
+                    if matches!(verdict, Conffile::Insert | Conffile::Replace) {
+                        tx.run(TYPE_UPSERT, type_params(t, &now)?).seal()?;
+                        written += 1;
+                    }
+                }
+                // A served row whose type the user deleted cannot land; it is
+                // skipped by the WHERE and still recorded, so the deletion
+                // holds.
+                written += seed_rows(
+                    &tx,
+                    "prompt_group_types",
+                    "INSERT INTO prompt_group_types (prompt_group, artifact_type)
+                     SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM artifact_types WHERE name = ?2)
+                     ON CONFLICT DO NOTHING",
+                    served_rows,
+                    &now,
+                )?;
+                commit_migration_tx(tx)?;
+                Ok(written)
+            })
+            .await
     }
 
     /// Every shipped type whose stored row is not this release's body. A type
@@ -677,13 +675,15 @@ impl SettingsDb {
             })?;
         let hash = canonical_hash(&seed_body(&t))?;
         let now = util::now_rfc3339()?;
-        let tx = crate::migrate::begin_migration_tx(self.conn()).await?;
-        tx.execute(TYPE_UPSERT, type_params(&t, &now)?)
+        let name = name.to_owned();
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_migration_tx(conn)?;
+                tx.run(TYPE_UPSERT, type_params(&t, &now)?).seal()?;
+                record_shipped(&tx, ARTIFACT_TYPE_SEED_SET, &name, &hash, &now)?;
+                commit_migration_tx(tx)
+            })
             .await
-            .seal()?;
-        record_shipped(&tx, ARTIFACT_TYPE_SEED_SET, name, &hash, &now).await?;
-        crate::migrate::commit_migration_tx(tx).await?;
-        Ok(())
     }
 }
 
@@ -743,7 +743,7 @@ fn stored_body(t: &ArtifactType) -> serde_json::Value {
 
 /// The conffile hash of the stored type `name`, if a row exists. A row that
 /// does not read hashes as no shipped body can, so it is kept as an edit.
-async fn current_type_hash(
+fn current_type_hash(
     tx: &Transaction,
     name: &ProfileName,
 ) -> Result<Option<String>, SettingsError> {
@@ -752,9 +752,8 @@ async fn current_type_hash(
             &format!("SELECT {TYPE_COLUMNS} FROM artifact_types WHERE name = ?1"),
             [Value::Text(name.as_str().to_owned())],
         )
-        .await
         .seal()?;
-    let Some(row) = rows.next().await.seal()? else {
+    let Some(row) = rows.next() else {
         return Ok(None);
     };
     match row_to_type(&row) {

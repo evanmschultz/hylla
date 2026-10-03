@@ -35,7 +35,7 @@ const DIMENSION: u32 = 8;
 /// than proximity.
 const COMPONENT: f32 = 0.125;
 
-/// Declared width in the form the libsql vector index is configured with. A
+/// Declared width in the form the SQLite vector index is configured with. A
 /// store built at any other width rejects on the runtime/storage dimension
 /// match before an embed is ever attempted.
 pub(crate) fn dimension() -> NonZeroU32 {

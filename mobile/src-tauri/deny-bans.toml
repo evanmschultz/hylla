@@ -11,6 +11,17 @@ all-features = true
 
 [bans]
 multiple-versions = "deny"
+# Stock SQLite is the only storage engine (DL-363). A second engine linked into the same binary
+# can silently answer for the first, so these fail the lint tier wherever they enter the graph.
+deny = [
+    { crate = "libsql", reason = "stock SQLite only (DL-363); use rusqlite" },
+    { crate = "libsql-sys", reason = "stock SQLite only (DL-363); use rusqlite" },
+    { crate = "libsql-ffi", reason = "stock SQLite only (DL-363); a second SQLite engine in one binary" },
+    { crate = "libsql-rusqlite", reason = "stock SQLite only (DL-363); use rusqlite" },
+    { crate = "libsql-client", reason = "stock SQLite only (DL-363); no external database server" },
+    { crate = "turso", reason = "stock SQLite only (DL-363); use rusqlite" },
+    { crate = "turso_core", reason = "stock SQLite only (DL-363); use rusqlite" },
+]
 skip = [
     { crate = "base64@0.21.7", reason = "base64 has three live generations; plist and reqwest are on 0.23; held here by swift-rs 1.0.8" },
     { crate = "base64@0.22.1", reason = "base64 has three live generations; plist and reqwest are on 0.23; held here by hyper-util 0.1.20, tauri-codegen 2.6.3, wry 0.55.1" },
@@ -31,12 +42,9 @@ skip = [
     { crate = "thiserror@1.0.69", reason = "thiserror 1 is still used by jni 0.21, ndk 0.9, json-patch 3 and gtk-rs 0.18; held here by cairo-rs 0.18.5, gio 0.18.4, glib 0.18.5, jni 0.21.1, json-patch 3.0.1, ndk 0.9.0" },
     { crate = "thiserror-impl@1.0.69", reason = "follows thiserror 1; held here by thiserror 1.0.69" },
     { crate = "toml@0.8.2", reason = "build time only: Tauri build tooling and gtk 0.18 sys crates; held here by system-deps 6.2.2" },
-    { crate = "toml@0.9.12+spec-1.1.0", reason = "build time only: Tauri build tooling and gtk 0.18 sys crates; held here by cargo_toml 0.22.3" },
     { crate = "toml_datetime@0.6.3", reason = "build time only: older toml / toml_edit; held here by proc-macro-crate 2.0.2, toml 0.8.2, toml_edit 0.19.15, toml_edit 0.20.2" },
-    { crate = "toml_datetime@0.7.5+spec-1.1.0", reason = "build time only: older toml / toml_edit; held here by toml 0.9.12+spec-1.1.0" },
     { crate = "toml_edit@0.19.15", reason = "build time only: proc-macro-crate 1 and 2; held here by proc-macro-crate 1.3.1" },
     { crate = "toml_edit@0.20.2", reason = "build time only: proc-macro-crate 1 and 2; held here by proc-macro-crate 2.0.2, toml 0.8.2" },
-    { crate = "windows-link@0.1.3", reason = "Windows only: follows the windows 0.61 family; held here by windows 0.61.3, windows-core 0.61.2, windows-future 0.2.1, windows-numerics 0.2.0 and 3 more" },
     { crate = "windows-sys@0.45.0", reason = "Windows only: windows-sys releases faster than its dependants move; held here by jni 0.21.1" },
     { crate = "windows-sys@0.59.0", reason = "Windows only: windows-sys releases faster than its dependants move; held here by window-vibrancy 0.6.0, winreg 0.55.0" },
     { crate = "windows-targets@0.42.2", reason = "Windows only: follows an older windows-sys; held here by windows-sys 0.45.0" },
@@ -48,5 +56,4 @@ skip = [
     { crate = "windows_x86_64_gnullvm@0.42.2", reason = "Windows only: follows an older windows-targets; held here by windows-targets 0.42.2" },
     { crate = "windows_x86_64_msvc@0.42.2", reason = "Windows only: follows an older windows-targets; held here by windows-targets 0.42.2" },
     { crate = "winnow@0.5.40", reason = "build time only: older toml / toml_edit; held here by toml_edit 0.19.15, toml_edit 0.20.2" },
-    { crate = "winnow@0.7.15", reason = "build time only: older toml / toml_edit; held here by toml 0.9.12+spec-1.1.0" },
 ]

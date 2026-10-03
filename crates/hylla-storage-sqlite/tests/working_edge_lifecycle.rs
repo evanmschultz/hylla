@@ -1,0 +1,567 @@
+//! D3s-2 working-EDGE lifecycle round-trips over the PUBLIC SQLite adapter API
+//! (real embedded SQLite, no mocks): mint working edges via the real
+//! `advance_working_set` fold, then exercise each terminal leg —
+//! `promote_working` (commit), `reconcile_working_band` (crash sweep),
+//! `abandon_working_band` (explicit discard) — plus the DL-69 ruling-3
+//! committed-`as_of` exclusion. Each test is a discriminator: it FAILS if the
+//! edge leg is absent (edges silently left in the working band) or if a
+//! committed read leaks the working overlay.
+
+use futures::StreamExt;
+use hylla_model::{
+    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, HashHex, Locator, Node,
+    NodeCore, NodeId, NodeIdBuilder, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
+};
+use std::sync::Arc;
+
+use hylla_storage::{
+    PromoteWorking, Storage, WorkingAdvance, WorkingEdgeClose, WorkingEdgeOpen, WorkingSetOp,
+    edge_content_fingerprint,
+};
+use hylla_storage_sqlite::SqliteStorage;
+
+const REGION_A: &str = "ef46db3751d8e999";
+
+fn artifact() -> ArtifactRef {
+    ArtifactRef::new("github.com/hylla-io/working-edge-fixture", "main").expect("non-empty ref")
+}
+
+async fn fresh() -> (SqliteStorage, ArtifactRef) {
+    let store = SqliteStorage::open_in_memory().await.expect("open");
+    store.ensure_schema().await.expect("schema");
+    (store, artifact())
+}
+
+fn id_of(a: &ArtifactRef, segment: &str) -> NodeId {
+    NodeIdBuilder::new(a).segment(segment).build()
+}
+
+/// Seeds a COMMITTED anchor node at `committed(band)` so the artifact's in-txn
+/// session head lands at `band` (DL-73/DL-74) — the minimal committed content a
+/// working-band `EdgeOpen` at `band` now requires (mint band == `max(head, 1)`,
+/// W11-5b). A DISTINCT identity ("anchor") so it never collides with the edge
+/// endpoints the test drives and never appears in `head_edges`.
+async fn seed_committed_head(store: &SqliteStorage, a: &ArtifactRef, band: i64) {
+    store
+        .apply(ChangeSet {
+            scope: Scope::Artifact(a.clone()),
+            evict_file_paths: Vec::new(),
+            nodes: vec![located_node(
+                a,
+                "anchor",
+                Snapshot::committed(band).unwrap().value(),
+                "anchor",
+            )],
+            edges: Vec::new(),
+        })
+        .await
+        .expect("seed committed anchor head");
+}
+
+/// A located node opened at packed snapshot `snapshot`, named `name`.
+fn located_node(a: &ArtifactRef, segment: &str, snapshot: i64, name: &str) -> Node {
+    Node {
+        core: NodeCore {
+            id: id_of(a, segment),
+            scope: Scope::Artifact(a.clone()),
+            kind: "code.Function".into(),
+            name: name.into(),
+            locator: Some(Locator {
+                file_path: String::from("src/lib.rs").into(),
+                start_byte: 0,
+                end_byte: 10,
+                start_line: 1,
+                start_col: 0,
+                end_line: 1,
+                end_col: 10,
+                region_hash: HashHex::parse(REGION_A).expect("valid hash"),
+                file_raw_hash: HashHex::parse("ea797be75ac87c05").expect("valid hash"),
+                file_norm_hash: HashHex::parse("eff696b098387009").expect("valid hash"),
+            }),
+            content: Some(name.to_string()),
+            veracity: None,
+            embedding_rejected: false,
+            external_calls: Vec::new(),
+            split_label: None,
+            structural_only: false,
+        },
+        version: SnapshotWindow::open(Snapshot::new(snapshot)),
+        enrichment: None,
+    }
+}
+
+/// A `DependsOn`/`imports` edge between two segments, opened at `snapshot`.
+fn edge_at(a: &ArtifactRef, from: &str, to: &str, snapshot: i64) -> Edge {
+    Edge {
+        from: id_of(a, from),
+        to: id_of(a, to),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("imports".into()),
+        scope: Scope::Artifact(a.clone()),
+        algo_provenance: "tree-sitter@1.0.0".into(),
+        confidence: 0.9,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        span: None,
+        version: SnapshotWindow::open(Snapshot::new(snapshot)),
+    }
+}
+
+fn fingerprint(edge: &Edge) -> HashHex {
+    edge_content_fingerprint(
+        edge.edge_family,
+        edge.relation_kind.as_deref(),
+        edge.algo_provenance.as_str(),
+        edge.confidence,
+        edge.confidence_tier,
+    )
+}
+
+async fn head_edges(store: &SqliteStorage, a: &ArtifactRef) -> Vec<Edge> {
+    store
+        .edges(EdgeQuery {
+            scope: Some(Scope::Artifact(a.clone())),
+            ..Default::default()
+        })
+        .map(|r| r.expect("edge row"))
+        .collect()
+        .await
+}
+
+async fn edges_at(store: &SqliteStorage, a: &ArtifactRef, pred: SnapshotPredicate) -> Vec<Edge> {
+    store
+        .edges(EdgeQuery {
+            scope: Some(Scope::Artifact(a.clone())),
+            snapshot: Some(pred),
+            ..Default::default()
+        })
+        .map(|r| r.expect("edge row"))
+        .collect()
+        .await
+}
+
+/// mint(EdgeOpen) → promote: an OPEN working edge re-stamps to committed(N+1)
+/// (present at HEAD, no working residue); a CLOSED working edge (open-then-close
+/// mid-session) is DELETED. Folded promote counts include the edge rows.
+#[tokio::test]
+async fn promote_restamps_open_working_edge_and_deletes_closed_residue() {
+    let (store, a) = fresh().await;
+    // Committed head band 2 ⇒ the working(2,1) edge opens are session-band legal
+    // (DL-73 r2); the test still discriminates promote's re-stamp of the OPEN edge
+    // to committed(3) + DELETE of the closed-mid-session residue edge.
+    seed_committed_head(&store, &a, 2).await;
+    let keep = edge_at(&a, "src", "keep", Snapshot::working(2, 1).unwrap().value());
+    let ghost = edge_at(&a, "src", "ghost", Snapshot::working(2, 1).unwrap().value());
+
+    // Open both edges in one working fold.
+    store
+        .advance_working_set(vec![
+            WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge: keep.clone() }),
+            WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                edge: ghost.clone(),
+            }),
+        ])
+        .await
+        .expect("open two working edges");
+    // Close `ghost` mid-session → a CLOSED working-band residue row.
+    store
+        .advance_working_set(vec![WorkingSetOp::EdgeClose(WorkingEdgeClose {
+            scope: Scope::Artifact(a.clone()),
+            from: id_of(&a, "src"),
+            to: id_of(&a, "ghost"),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("imports".into()),
+            expected_snapshot: Snapshot::working(2, 1).unwrap(),
+            expected_content_hash: fingerprint(&ghost),
+        })])
+        .await
+        .expect("close ghost edge");
+
+    let report = store
+        .promote_working(PromoteWorking {
+            artifact: a.clone(),
+            band: 2,
+            version: None,
+            label: None,
+            git_hash: None,
+        })
+        .await
+        .expect("promote");
+
+    assert_eq!(report.committed_snapshot, Snapshot::committed(3).unwrap());
+    assert_eq!(report.rows_promoted, 1, "the open working edge re-stamped");
+    assert_eq!(report.residue_deleted, 1, "the closed working edge deleted");
+
+    // HEAD: exactly `keep`, now at committed(3); `ghost` gone entirely.
+    let head = head_edges(&store, &a).await;
+    assert_eq!(head.len(), 1, "only the promoted edge survives at HEAD");
+    assert_eq!(head[0].to, id_of(&a, "keep"));
+    assert_eq!(
+        head[0].version.version_start,
+        Snapshot::committed(3).unwrap(),
+        "re-stamped to committed(N+1)"
+    );
+
+    // Zero working residue: the old working snapshot resolves nothing.
+    assert!(
+        edges_at(
+            &store,
+            &a,
+            SnapshotPredicate::At(Snapshot::working(2, 1).unwrap())
+        )
+        .await
+        .is_empty(),
+        "no working-band edge row remains after promote"
+    );
+}
+
+/// A mixed node + edge working fold promotes together; the folded
+/// `rows_promoted` counts BOTH tables (NO SILENT CAP).
+#[tokio::test]
+async fn promote_folds_node_and_edge_restamp_counts() {
+    let (store, a) = fresh().await;
+    // Committed node, first-edited into the working band.
+    store
+        .apply(ChangeSet {
+            scope: Scope::Artifact(a.clone()),
+            evict_file_paths: Vec::new(),
+            nodes: vec![located_node(
+                &a,
+                "n",
+                Snapshot::committed(2).unwrap().value(),
+                "v0",
+            )],
+            edges: Vec::new(),
+        })
+        .await
+        .expect("seed committed node");
+    store
+        .advance_working(WorkingAdvance {
+            node: located_node(&a, "n", 0, "v1"),
+            expected_snapshot: Snapshot::committed(2).unwrap(),
+            expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+        })
+        .await
+        .expect("first edit → working node");
+    // A fresh working edge in the same band.
+    store
+        .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            edge: edge_at(&a, "n", "dep", Snapshot::working(2, 1).unwrap().value()),
+        })])
+        .await
+        .expect("open working edge");
+
+    let report = store
+        .promote_working(PromoteWorking {
+            artifact: a.clone(),
+            band: 2,
+            version: None,
+            label: None,
+            git_hash: None,
+        })
+        .await
+        .expect("promote");
+    assert_eq!(
+        report.rows_promoted, 2,
+        "one node + one edge re-stamped, counts folded"
+    );
+    assert_eq!(head_edges(&store, &a).await.len(), 1, "edge at HEAD");
+}
+
+/// mint(EdgeOpen) → reconcile: a stranded working edge (crashed session) is
+/// swept and reported; a second sweep is clean.
+#[tokio::test]
+async fn reconcile_sweeps_stranded_working_edge() {
+    let (store, a) = fresh().await;
+    // Committed head band 2 ⇒ the working(2,1) edge open is session-band legal
+    // (DL-73 r2); the test still discriminates that reconcile SWEEPS the stranded
+    // working edge (folded into working_rows_removed) and a re-sweep is clean.
+    seed_committed_head(&store, &a, 2).await;
+    store
+        .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            edge: edge_at(&a, "src", "dep", Snapshot::working(2, 1).unwrap().value()),
+        })])
+        .await
+        .expect("open working edge");
+    assert_eq!(
+        head_edges(&store, &a).await.len(),
+        1,
+        "working edge at HEAD"
+    );
+
+    let report = store
+        .reconcile_working_band(&a, 2)
+        .await
+        .expect("reconcile");
+    assert_eq!(
+        report.working_rows_removed, 1,
+        "the stranded working edge is swept (folded count)"
+    );
+    assert!(report.bands_ahead.is_empty(), "band 2 == head, not ahead");
+    assert!(head_edges(&store, &a).await.is_empty(), "edge gone");
+
+    let again = store.reconcile_working_band(&a, 2).await.expect("resweep");
+    assert!(again.is_clean(), "second sweep clean: {again:?}");
+}
+
+/// DL-73 r1 + DL-74 (item 3, session-band consequence): a working EDGE band is
+/// swept and folded into `working_rows_removed`, and the in-txn UNIFIED head
+/// source FLOORS a STALE caller `head_band=1` UP to the real committed head 3 —
+/// so a band that is AT the in-txn head is NOT false-flagged in `bands_ahead`.
+///
+/// Under DL-73 r2 a working row can only be OPENED at the current session band
+/// `max(head, 1)`, so a legally-opened working band can never exceed the in-txn
+/// committed head: the OLD "open an edge in band 3 over committed head 0" strand
+/// is now an illegal `SessionBandMismatch`. This reworks it to the reachable
+/// shape — committed head 3, a working edge legally in band 3, reconcile called
+/// with a STALE lower floor (1) — and discriminates that (a) the edge leg is
+/// still swept + counted (NO SILENT CAP on the edge table), and (b) the DL-73 r1
+/// in-txn head source dominates the stale floor so band 3 is correctly NOT
+/// flagged ahead (a bare `> head_band=1` would FALSE-flag it). The genuine
+/// crash-strand "band ahead of the real committed head" is covered by the
+/// reconcile.rs unit tests via a raw seed (pub(crate), unreachable from here).
+#[tokio::test]
+async fn reconcile_edge_band_swept_and_not_false_flagged_ahead_of_stale_floor() {
+    let (store, a) = fresh().await;
+    // Committed head band 3 ⇒ the working(3,1) edge open is session-band legal.
+    seed_committed_head(&store, &a, 3).await;
+    store
+        .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            edge: edge_at(&a, "src", "dep", Snapshot::working(3, 1).unwrap().value()),
+        })])
+        .await
+        .expect("open working edge in band 3");
+
+    // Caller passes a STALE floor of 1; the in-txn unified head source derives 3
+    // and floors up, so band 3 is AT head — not ahead.
+    let report = store
+        .reconcile_working_band(&a, 1)
+        .await
+        .expect("reconcile");
+    assert!(
+        report.bands_ahead.is_empty(),
+        "band 3 == in-txn head 3, NOT flagged ahead of the stale floor 1: {:?}",
+        report.bands_ahead
+    );
+    assert_eq!(
+        report.working_rows_removed, 1,
+        "the working edge leg is still swept + counted (no silent cap)"
+    );
+    assert!(!report.is_clean(), "a swept row ⇒ not clean");
+}
+
+/// mint(node first-edit + EdgeOpen) → abandon: ALL working rows (nodes AND
+/// edges) discarded, committed node HEAD restored; report names node vs edge
+/// counts separately.
+#[tokio::test]
+async fn abandon_discards_working_nodes_and_edges_and_restores_head() {
+    let (store, a) = fresh().await;
+    // Committed node, first-edited into the working band.
+    store
+        .apply(ChangeSet {
+            scope: Scope::Artifact(a.clone()),
+            evict_file_paths: Vec::new(),
+            nodes: vec![located_node(
+                &a,
+                "keep",
+                Snapshot::committed(2).unwrap().value(),
+                "v0",
+            )],
+            edges: Vec::new(),
+        })
+        .await
+        .expect("seed committed node");
+    store
+        .advance_working(WorkingAdvance {
+            node: located_node(&a, "keep", 0, "v1"),
+            expected_snapshot: Snapshot::committed(2).unwrap(),
+            expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+        })
+        .await
+        .expect("first edit");
+    store
+        .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            edge: edge_at(&a, "keep", "dep", Snapshot::working(2, 1).unwrap().value()),
+        })])
+        .await
+        .expect("open working edge");
+
+    let report = store.abandon_working_band(&a).await.expect("abandon");
+    assert_eq!(report.nodes_removed, 1, "the working node edit discarded");
+    assert_eq!(report.edges_removed, 1, "the working edge discarded");
+    assert_eq!(
+        report.committed_rows_reopened, 1,
+        "the first-edit-closed committed original restored"
+    );
+
+    // HEAD: the pre-edit committed node is back; no edges remain.
+    let head = store
+        .get_node(&Scope::Artifact(a.clone()), &id_of(&a, "keep"))
+        .await
+        .expect("committed HEAD restored");
+    assert_eq!(head.core.name.as_str(), "v0", "pre-edit content is HEAD");
+    assert_eq!(head.version.version_start, Snapshot::committed(2).unwrap());
+    assert!(
+        head_edges(&store, &a).await.is_empty(),
+        "no working edge left"
+    );
+
+    // Idempotent: a second abandon touches nothing.
+    let again = store.abandon_working_band(&a).await.expect("re-abandon");
+    assert!(again.is_clean(), "second abandon clean: {again:?}");
+}
+
+/// DL-69 ruling-3 at the PUBLIC edge read: a fresh working edge is a ghost at a
+/// committed `as_of`, yet HEAD and the working-pinned read still resolve it.
+#[tokio::test]
+async fn committed_as_of_excludes_working_edge_but_head_keeps_it() {
+    let (store, a) = fresh().await;
+    let w = Snapshot::working(1, 1).unwrap();
+    store
+        .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            edge: edge_at(&a, "src", "dep", w.value()),
+        })])
+        .await
+        .expect("open working edge");
+
+    assert_eq!(head_edges(&store, &a).await.len(), 1, "HEAD keeps overlay");
+    assert_eq!(
+        edges_at(&store, &a, SnapshotPredicate::At(w)).await.len(),
+        1,
+        "working-pinned read resolves its own overlay"
+    );
+    assert!(
+        edges_at(
+            &store,
+            &a,
+            SnapshotPredicate::At(Snapshot::committed(2).unwrap())
+        )
+        .await
+        .is_empty(),
+        "committed as_of excludes the working edge ghost"
+    );
+}
+
+/// DL-70 ruling 3 (item 3): `abandon_working_band` is reachable through the
+/// STORAGE PORT (`Arc<dyn Storage>`), mirroring `promote_working` — D7/D8 GDD
+/// coordinators hold a trait object, so an inherent-only method was unreachable.
+/// The `AbandonReport` is the port type re-exported from `hylla_storage`.
+#[tokio::test]
+async fn abandon_working_band_reachable_through_port() {
+    let (store, a) = fresh().await;
+    // First-edit a committed node into the working band, then abandon via dyn.
+    store
+        .apply(ChangeSet {
+            scope: Scope::Artifact(a.clone()),
+            evict_file_paths: Vec::new(),
+            nodes: vec![located_node(
+                &a,
+                "n",
+                Snapshot::committed(2).unwrap().value(),
+                "v0",
+            )],
+            edges: Vec::new(),
+        })
+        .await
+        .expect("seed committed node");
+    store
+        .advance_working(WorkingAdvance {
+            node: located_node(&a, "n", 0, "v1"),
+            expected_snapshot: Snapshot::committed(2).unwrap(),
+            expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+        })
+        .await
+        .expect("first edit");
+
+    let port: Arc<dyn Storage> = Arc::new(store);
+    let report = port
+        .abandon_working_band(&a)
+        .await
+        .expect("abandon via port");
+    assert_eq!(report.nodes_removed, 1, "working node edit discarded");
+    assert_eq!(
+        report.committed_rows_reopened, 1,
+        "committed original restored to HEAD via the port"
+    );
+    // HEAD restored to the pre-edit content through the same trait object.
+    let head = port
+        .get_node(&Scope::Artifact(a.clone()), &id_of(&a, "n"))
+        .await
+        .expect("HEAD restored");
+    assert_eq!(head.core.name.as_str(), "v0");
+}
+
+/// DL-70 item 1 over the PUBLIC surface with a mixed node+edge session: a CLEAN
+/// promote re-stamps the pre-session node close forward, so a following abandon
+/// resurrects NOTHING (pre-fix reopened the pre-edit node, double-opening the
+/// identity) and the promoted edge stays at HEAD.
+#[tokio::test]
+async fn clean_promote_then_abandon_resurrects_nothing() {
+    let (store, a) = fresh().await;
+    // Committed node first-edited into band 2 + a fresh working edge.
+    store
+        .apply(ChangeSet {
+            scope: Scope::Artifact(a.clone()),
+            evict_file_paths: Vec::new(),
+            nodes: vec![located_node(
+                &a,
+                "n",
+                Snapshot::committed(2).unwrap().value(),
+                "v0",
+            )],
+            edges: Vec::new(),
+        })
+        .await
+        .expect("seed committed node");
+    store
+        .advance_working(WorkingAdvance {
+            node: located_node(&a, "n", 0, "v1"),
+            expected_snapshot: Snapshot::committed(2).unwrap(),
+            expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+        })
+        .await
+        .expect("first edit");
+    store
+        .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            edge: edge_at(&a, "n", "dep", Snapshot::working(2, 1).unwrap().value()),
+        })])
+        .await
+        .expect("open working edge");
+
+    store
+        .promote_working(PromoteWorking {
+            artifact: a.clone(),
+            band: 2,
+            version: None,
+            label: None,
+            git_hash: None,
+        })
+        .await
+        .expect("promote");
+
+    // A following abandon must find nothing to reopen (the pre-session close was
+    // re-stamped to committed(3)); pre-fix it reported 1 and double-opened `n`.
+    let ab = store.abandon_working_band(&a).await.expect("abandon");
+    assert_eq!(
+        ab.committed_rows_reopened, 0,
+        "clean promote left no reopenable pre-session close (pre-fix 1)"
+    );
+    assert!(
+        ab.is_clean(),
+        "abandon after clean promote is clean: {ab:?}"
+    );
+
+    // HEAD is the single edited node + the promoted edge — never resurrected.
+    let head = store
+        .get_node(&Scope::Artifact(a.clone()), &id_of(&a, "n"))
+        .await
+        .expect("HEAD");
+    assert_eq!(head.core.name.as_str(), "v1", "edited content stays HEAD");
+    assert_eq!(head.version.version_start, Snapshot::committed(3).unwrap());
+    let head_e = head_edges(&store, &a).await;
+    assert_eq!(head_e.len(), 1, "promoted edge remains at HEAD");
+    assert_eq!(
+        head_e[0].version.version_start,
+        Snapshot::committed(3).unwrap()
+    );
+}

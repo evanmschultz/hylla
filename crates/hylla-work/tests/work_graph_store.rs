@@ -5,7 +5,7 @@ use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, resolve_data_dirs};
 use hylla_model::SearchQuery;
 use hylla_storage::Storage;
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNodeKind};
 
 /// A term present only in the comment body, so a hit can only be that node.
@@ -109,7 +109,7 @@ async fn comment_on_card_survives_reopen_and_never_reaches_a_corpus_search() {
         work_hits.items
     );
 
-    let corpus = LibsqlStorage::open_local(dirs.corpus_db.path.as_std_path())
+    let corpus = SqliteStorage::open_local(dirs.corpus_db.path.as_std_path())
         .await
         .expect("open corpus db");
     Storage::ensure_schema(&corpus)

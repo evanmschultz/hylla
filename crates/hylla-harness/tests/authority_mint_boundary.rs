@@ -10,14 +10,14 @@
 //! # Why this substrate, not a real `hylla serve` subprocess
 //! The task allows a real `hylla serve` binary OR, absent an un-gated spawn
 //! pattern, an in-process bound server. hylla-harness deliberately does NOT
-//! depend on `hylla-mcp`/`hylla-storage-libsql` (H8 boundary discipline) and no
+//! depend on `hylla-mcp`/`hylla-storage-sqlite` (H8 boundary discipline) and no
 //! un-gated `hylla serve` authority-binding harness pattern exists; adding those
 //! deps would couple this crate to `hylla-mcp` (under concurrent G14-B4 change).
 //! So the boundary is exercised at the EXACT enforcement primitive lagom gives a
 //! bound spawn — schema projection (the agent cannot FORM a cross-scope call) +
 //! call rewrite (a forged branch/snapshot is OVERWRITTEN before it reaches the
-//! upstream). The libsql read-rejection half (a bound call naming another
-//! branch/future snapshot → typed authority error) is locked by the real-libsql
+//! upstream). The SQLite read-rejection half (a bound call naming another
+//! branch/future snapshot → typed authority error) is locked by the real-SQLite
 //! `authority_gate` suite in `hylla-mcp` (G14-B2). Together they cover AC7.
 //!
 //! The pin is STRUCTURAL prevention: with `version_pin` pinned, the agent cannot

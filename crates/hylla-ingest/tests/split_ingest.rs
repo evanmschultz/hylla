@@ -1,4 +1,4 @@
-//! Real-libsql proof that a declared split size lands `_N` pieces with their
+//! Real-SQLite proof that a declared split size lands `_N` pieces with their
 //! edges attached — the ruled behaviour DL-319/DL-320 requires of ingest.
 
 use std::{
@@ -20,7 +20,7 @@ use hylla_llm::{
     BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, TokenCounter,
 };
 use hylla_model::{ArtifactRef, EdgeQuery, NodeQuery, Scope, Snapshot};
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use tempfile::TempDir;
 
 const MODEL: &str = "test/tiny-embed-v1";
@@ -43,8 +43,8 @@ impl Embedder for TinyEmbedder {
     }
 }
 
-async fn store() -> LibsqlStorage {
-    let storage = LibsqlStorage::open_in_memory().await.expect("open libsql");
+async fn store() -> SqliteStorage {
+    let storage = SqliteStorage::open_in_memory().await.expect("open SQLite");
     storage
         .configure_embedding_dim(NonZeroU32::new(DIMENSION).expect("non-zero"))
         .expect("configure embedding dimension before schema");

@@ -1359,21 +1359,27 @@ mod tests {
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
         let db = SettingsDb::open(&path).await.expect("settings.db");
         seed_full_profile(&db, &name("math-books"), "accept").await;
-        let raw = libsql::Builder::new_local(path.as_std_path())
-            .build()
-            .await
+        // Counted from the rows the statement itself returned.
+        let changed: Vec<String> = rusqlite::Connection::open(path.as_std_path())
             .expect("open settings file")
-            .connect()
-            .expect("connect");
-        let changed = raw
-            .execute(
+            .prepare(
                 "UPDATE prompt_templates SET template = ?1 \
-                 WHERE prompt_group = ?2 AND node_type = ?3 AND action = ?4",
-                libsql::params![body, "math-books", "code.function", SUMMARIZE_ACTION],
+                 WHERE prompt_group = ?2 AND node_type = ?3 AND action = ?4 \
+                 RETURNING node_type",
             )
-            .await
-            .expect("tamper the row");
-        assert_eq!(changed, 1, "no row was tampered, so nothing is tested");
+            .expect("prepare the tampering")
+            .query_map(
+                rusqlite::params![body, "math-books", "code.function", SUMMARIZE_ACTION],
+                |row| row.get(0),
+            )
+            .expect("tamper the row")
+            .collect::<Result<_, _>>()
+            .expect("tampered rows");
+        assert_eq!(
+            changed,
+            ["code.function"],
+            "no row was tampered, so nothing is tested"
+        );
         (dir, db)
     }
 
@@ -1957,19 +1963,18 @@ mod tests {
 
         // The row an earlier release left: settings.db is a file, so a second
         // connection stands in for it.
-        libsql::Builder::new_local(path.as_std_path())
-            .build()
-            .await
-            .expect("build")
-            .connect()
-            .expect("connect")
-            .execute(
+        let left: Vec<String> = rusqlite::Connection::open(path.as_std_path())
+            .expect("open settings file")
+            .prepare(
                 "UPDATE artifact_types SET splitter = NULL, split_max_chars = NULL
-                 WHERE name = 'code'",
-                (),
+                 WHERE name = 'code' RETURNING name",
             )
-            .await
-            .expect("a row an earlier release left");
+            .expect("prepare the old row")
+            .query_map((), |row| row.get(0))
+            .expect("a row an earlier release left")
+            .collect::<Result<_, _>>()
+            .expect("changed rows");
+        assert_eq!(left, ["code"], "no row was changed, so nothing is tested");
         let err = declare(&db, "code", "math-books")
             .await
             .expect_err("no split declared");

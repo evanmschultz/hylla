@@ -3,9 +3,7 @@
 //! summary vector alone, and a provider failure leaves neither the summary nor
 //! a vector behind.
 //!
-//! Real on-disk libsql, real vector rows read back through a raw connection —
-//! `count(node_id)`, never `count(*)`, which the external planner misreads on
-//! this table (DL-192).
+//! Real on-disk SQLite, real vector rows read back through a raw connection.
 
 use std::collections::BTreeSet;
 
@@ -25,12 +23,12 @@ use hylla_model::{
 use hylla_storage::{
     CasExpectation, EmbeddingFacet, EmbeddingOutcome, EmbeddingWrite, Storage, StorageError,
 };
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use tempfile::TempDir;
 
 const ARTIFACT: &str = "hylla-enrich/summary-embedding";
 
-struct RealStore(LibsqlStorage);
+struct RealStore(SqliteStorage);
 
 #[async_trait]
 impl EnrichmentStore for RealStore {
@@ -62,7 +60,7 @@ impl EnrichmentSubmitStore for RealStore {
         summary_embedding: Vec<f32>,
     ) -> Result<ApplyReport, StorageError> {
         Ok(
-            LibsqlStorage::apply_enrichment_submit(
+            SqliteStorage::apply_enrichment_submit(
                 &self.0,
                 changes,
                 expectation,
@@ -104,7 +102,7 @@ fn policy() -> DeclaredEligibilityPolicy {
 struct World {
     _dir: TempDir,
     db: Utf8PathBuf,
-    storage: LibsqlStorage,
+    storage: SqliteStorage,
     artifact: ArtifactRef,
 }
 
@@ -112,7 +110,7 @@ impl World {
     async fn new() -> Self {
         let dir = TempDir::new().expect("setup: tempdir");
         let db = Utf8PathBuf::from_path_buf(dir.path().join("corpus.db")).expect("setup: utf8 db");
-        let storage = LibsqlStorage::open_local(db.as_std_path())
+        let storage = SqliteStorage::open_local(db.as_std_path())
             .await
             .expect("setup: open on-disk corpus");
         storage
@@ -186,49 +184,30 @@ impl World {
             .expect("setup: seed the content vector");
     }
 
-    /// Open vector rows of `node`. `count(node_id)`, never `count(*)`, which
-    /// the external planner misreads on this table (DL-192).
-    async fn open_vector_rows(&self, node: &NodeId) -> i64 {
-        let conn = self.conn().await;
-        let mut rows = conn
-            .query(
+    /// Open vector rows of `node`.
+    fn open_vector_rows(&self, node: &NodeId) -> i64 {
+        self.conn()
+            .query_row(
                 "SELECT count(node_id) FROM node_embeddings WHERE node_id = ?1 AND version_end IS NULL",
                 [node.as_str()],
+                |row| row.get(0),
             )
-            .await
-            .expect("setup: count vector rows");
-        rows.next()
-            .await
-            .expect("setup: row")
-            .expect("setup: one row")
-            .get::<i64>(0)
-            .expect("setup: count value")
+            .expect("setup: count vector rows")
     }
 
-    async fn conn(&self) -> libsql::Connection {
-        libsql::Builder::new_local(self.db.as_str())
-            .build()
-            .await
-            .expect("setup: open corpus file")
-            .connect()
-            .expect("setup: connect corpus")
+    fn conn(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.db.as_std_path()).expect("setup: open corpus file")
     }
 
     /// Open vector facets of `node`, read from the file with a raw connection.
-    async fn facets(&self, node: &NodeId) -> BTreeSet<String> {
-        let conn = self.conn().await;
-        let mut rows = conn
-            .query(
-                "SELECT facet FROM node_embeddings WHERE node_id = ?1 AND version_end IS NULL",
-                [node.as_str()],
-            )
-            .await
-            .expect("setup: read vector facets");
-        let mut out = BTreeSet::new();
-        while let Some(row) = rows.next().await.expect("setup: facet row") {
-            out.insert(row.get::<String>(0).expect("setup: facet value"));
-        }
-        out
+    fn facets(&self, node: &NodeId) -> BTreeSet<String> {
+        self.conn()
+            .prepare("SELECT facet FROM node_embeddings WHERE node_id = ?1 AND version_end IS NULL")
+            .expect("setup: prepare the facet read")
+            .query_map([node.as_str()], |row| row.get(0))
+            .expect("setup: read vector facets")
+            .collect::<Result<_, _>>()
+            .expect("setup: facet row")
     }
 }
 
@@ -289,7 +268,7 @@ async fn submitted_summary_lands_beside_the_content_vector() {
         matches!(outcomes.as_slice(), [SubmitOutcome::Accepted { .. }]),
         "the unit summary must be accepted: {outcomes:?}"
     );
-    let held = world.facets(&unit.core.id).await;
+    let held = world.facets(&unit.core.id);
     assert_eq!(
         held,
         both(),
@@ -311,9 +290,9 @@ async fn submitted_summary_lands_beside_the_content_vector() {
         matches!(outcomes.as_slice(), [SubmitOutcome::Accepted { .. }]),
         "the re-review must be accepted: {outcomes:?}"
     );
-    assert_eq!(world.facets(&unit.core.id).await, both());
+    assert_eq!(world.facets(&unit.core.id), both());
     assert_eq!(
-        world.open_vector_rows(&unit.core.id).await,
+        world.open_vector_rows(&unit.core.id),
         2,
         "one open row per facet after a re-review, never a second summary row"
     );
@@ -334,7 +313,7 @@ async fn submitted_summary_lands_beside_the_content_vector() {
         "the container summary must be accepted: {outcomes:?}"
     );
     assert_eq!(
-        world.facets(&container.core.id).await,
+        world.facets(&container.core.id),
         summary_only(),
         "a container embeds its summary and never raw content"
     );
@@ -435,7 +414,7 @@ async fn an_unreachable_endpoint_refuses_the_submit_and_writes_nothing() {
         "a refused embed leaves no summary behind"
     );
     assert_eq!(
-        world.facets(&unit.core.id).await,
+        world.facets(&unit.core.id),
         ["content".to_owned()].into(),
         "only the content vector seeded before the submit survives"
     );
@@ -492,7 +471,7 @@ async fn a_summary_for_a_structural_only_node_is_refused_and_writes_nothing() {
     assert!(stored.enrichment.is_none(), "no summary is written");
     assert!(stored.core.structural_only, "the label is untouched");
     assert!(
-        world.facets(&container.core.id).await.is_empty(),
+        world.facets(&container.core.id).is_empty(),
         "a structural-only node holds no vector"
     );
 }
@@ -552,7 +531,7 @@ async fn an_over_cap_summary_refuses_the_submit_and_writes_nothing() {
         .expect("read the target back");
     assert!(stored.enrichment.is_none(), "nothing is written");
     assert!(
-        world.facets(&unit.core.id).await.is_empty(),
+        world.facets(&unit.core.id).is_empty(),
         "no vector is filed for a summary that was never embedded"
     );
 }
