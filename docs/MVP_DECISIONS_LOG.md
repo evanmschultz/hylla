@@ -16390,3 +16390,21 @@ largest axis. desktop (landscape) so left to right, phone portrait so top to bot
 Broken if: a portrait screen shows a left-to-right flow by default; turning the device leaves the
 flow running across the short side.
 
+## DL-471 · EVERYTHING PUT TO A PERSON TO DECIDE IS EXPLAINED; HOVER ON AN OPTION SHOWS ITS EXPLANATION (dev-ruled 2026-10-03, chat)
+
+The developer, on the planning prototype: "no effing context.. no info to actually make a decision";
+"hovering over an option gives the info needed if not explained in the card's explanation! that is
+the time hover is good!"
+
+1. Every decision shown to a person (planning file, prototype, board question, graph-view node)
+   explains itself simply and fully: what is asked and what the words in it mean, why it matters,
+   and for each option what choosing it means in practice, what it costs, and what it opens or
+   blocks. A term only insiders know is explained where it is used. A person who has not read the
+   code can decide from it.
+2. Options are shown as their own cards inside the decision. Hovering over an option (or focusing
+   it by keyboard; tapping on a phone) shows that option's explanation. This refines DL-469 item 3:
+   graph NODES still do nothing on hover; an option control inside an open box does.
+
+Broken if: a decision shows options without their meaning; an option's explanation is reachable
+only by reading another section; hovering a graph node does anything.
+
