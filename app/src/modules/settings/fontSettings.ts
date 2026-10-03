@@ -50,10 +50,15 @@ export function fontScale(p: Pick<FontPrefs, "fontSize">): number {
  * The root element's font size. Every text size in the app is written in rem
  * against a 16px root, so at the design size the root stays at the browser's
  * own 100% and each size draws exactly as designed; any other General size
- * moves all of them by the same ratio.
+ * moves all of them by the same ratio. `systemScale` is the reader's
+ * system text size over its default (iOS Text Size on the phone; 1 elsewhere),
+ * so the General size applies on top of it.
  */
-export function rootFontSize(p: Pick<FontPrefs, "fontSize">): string {
-  return `${fontScale(p) * 100}%`;
+export function rootFontSize(
+  p: Pick<FontPrefs, "fontSize">,
+  systemScale = 1,
+): string {
+  return `${fontScale(p) * systemScale * 100}%`;
 }
 
 export type TerminalFont = {

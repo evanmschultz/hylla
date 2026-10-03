@@ -231,9 +231,13 @@ function More({
 }): ReactElement {
   return (
     <details className="group rounded-md">
-      <summary className="cursor-pointer rounded-sm text-sm text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring">
+      <summary
+        // One string, not a visible part plus a hidden one: WebKit joins the
+        // parts of a name with a space, which was heard as "question : …".
+        aria-label={of === undefined ? undefined : `${summary}: ${of}`}
+        className="cursor-pointer rounded-sm text-sm text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+      >
         <span>{summary}</span>
-        {of !== undefined && <span className="sr-only">: {of}</span>}
       </summary>
       <div className="mt-1 whitespace-pre-wrap">{children}</div>
     </details>

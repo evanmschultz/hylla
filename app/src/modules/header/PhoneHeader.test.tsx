@@ -127,6 +127,21 @@ describe("the phone header is not the desktop header", () => {
     expect(screen.getByRole("button", { name: "More" })).toBeTruthy();
   });
 
+  // A phone has no Ctrl key: a name that sends a reader looking for one is noise.
+  it("names search without a key, on the button and in the field", () => {
+    const { container } = render(<Header {...props()} touch />);
+    const button = screen.getByRole("button", { name: "Search" });
+    fireEvent.click(button);
+    expect(container.querySelector("input")?.placeholder).toBe("Search");
+  });
+
+  it("the desktop search keeps its key in its name", () => {
+    render(<Header {...props()} />);
+    expect(document.querySelector("input")?.placeholder).toMatch(
+      /^Search \(.+F\)$/,
+    );
+  });
+
   it("the desktop header keeps its own chrome", () => {
     const p = props();
     render(<Header {...p} />);

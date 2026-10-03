@@ -723,16 +723,22 @@ describe("KanbanCardDetail on a board card", () => {
 
   // A summary is named by its words; two named alike leave a screen reader's
   // list of controls unable to say which question each one opens.
+  // WebKit joins a name built from several elements with a space, so a
+  // visible span plus a hidden ": …" span was heard as "question : …". One
+  // string on the control is heard exactly as written.
   it("names each Show full question after its own question", () => {
     renderPanel(vi.fn(), boardCard());
-    const names = screen
+    const summaries = screen
       .getAllByText("Show full question")
-      .map((el) =>
-        (el.closest("summary")?.textContent ?? "").replace(/\s+/g, " ").trim(),
-      );
-    expect(names).toEqual([
+      .map((el) => el.closest("summary") as HTMLElement);
+    expect(summaries.map((s) => s.getAttribute("aria-label"))).toEqual([
       "Show full question: Which name should the release use?",
       "Show full question: Show it in the title bar?",
+    ]);
+    // The visible words are all the summary holds, and lead its name.
+    expect(summaries.map((s) => s.textContent)).toEqual([
+      "Show full question",
+      "Show full question",
     ]);
   });
 

@@ -26,6 +26,7 @@ import { clockMark, commandForgotten } from "./commandClock";
 import { DormantRing } from "./dormantRing";
 import { applyTypedModifiers } from "./keyBar";
 import { launchCommandFault } from "./launchCommand";
+import { TYPING_NOT_SENT } from "./linkAwayWords";
 import {
   type CommandMark,
   createShellIntegrationState,
@@ -238,8 +239,7 @@ function writePty(
 
 // Link words are the phone's: RemoteNotConnected and a dropped link's
 // RemoteError only ever come from its router.
-const LINK_AWAY_WORDS =
-  "Not sent: the phone can't reach your computer. Type it again once it's back.";
+const LINK_AWAY_WORDS = `The phone can't reach your computer. ${TYPING_NOT_SENT}`;
 
 function writeFailed(
   leafId: number,
