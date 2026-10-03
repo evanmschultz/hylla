@@ -5,7 +5,8 @@
 # `ignoreUntil` is when it must be re-decided. Only advisories with NO fixed version belong here;
 # a finding a version bump fixes is fixed, not ignored. deny.toml carries the same ids for
 # cargo-deny, which has no expiry field of its own, so the dates here govern both — `cargo xtask
-# ci-job lint` holds the two in parity and refuses a lapsed one.
+# ci-job lint` holds the two in parity and refuses a lapsed one. An npm advisory has no deny.toml
+# twin, since cargo-deny reads only Cargo graphs: its `reason` starts "npm: " to declare that.
 
 # unic-* 0.9: unmaintained, no fixed release. Reached only through tauri-utils -> urlpattern 0.3,
 # in app/src-tauri and mobile/src-tauri; leaves when Tauri drops urlpattern 0.3.
@@ -76,3 +77,10 @@ reason = "quick-xml 0.39.4 held by wayland-scanner 0.31.10, a Linux build-time p
 id = "RUSTSEC-2026-0235"
 ignoreUntil = 2026-10-22
 reason = "rkyv 0.7.46 is a lock entry behind rust_decimal 1.42.1's optional rkyv feature, which nothing enables; `cargo tree --target all -e all --all-features -i rkyv@0.7.46` finds no path where the same command does find the Linux-only glib and quick-xml"
+
+# braces 3.0.3: stack-exhaustion DoS, no fixed release. In app/pnpm-lock.yaml only, through
+# devDependencies; `pnpm why braces --prod` is empty.
+[[IgnoredVulns]]
+id = "GHSA-vfj7-8cjw-p6xm"
+ignoreUntil = 2026-10-22
+reason = "npm: braces 3.0.3: stack-exhaustion DoS, no fixed release; dev-only via micromatch<-fast-glob under the shadcn, react-scan (react-doctor/deslop-js) and react-compiler-healthcheck CLIs; pnpm why braces --prod is empty, so it is not in the shipped bundle"
