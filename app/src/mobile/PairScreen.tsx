@@ -126,7 +126,7 @@ export function PairScreen({
             </p>
           </>
         )}
-        <Button size="lg" variant="outline" onClick={onCancel}>
+        <Button size="touch" variant="outline" onClick={onCancel}>
           Cancel
         </Button>
       </main>
@@ -138,7 +138,7 @@ export function PairScreen({
       <h1 className="text-2xl font-semibold">Pair with your computer</h1>
       <p className="text-base">On the computer: Settings, then Pairing.</p>
 
-      <Button type="button" size="lg" onClick={() => void scanAndPair()}>
+      <Button type="button" size="touch" onClick={() => void scanAndPair()}>
         Scan QR code
       </Button>
 
@@ -169,7 +169,9 @@ export function PairScreen({
       ) : null}
 
       <details className="text-base">
-        <summary className="cursor-pointer py-2">More</summary>
+        <summary className="flex min-h-(--touch-target) cursor-pointer items-center">
+          More
+        </summary>
         <div className="flex flex-col gap-5 pt-2">
           {/* Prefilled, so it is a thing to change rather than a thing to do. */}
           <div className="flex flex-col gap-2">
@@ -180,6 +182,7 @@ export function PairScreen({
               id="device-name"
               value={label}
               onChange={(e) => setLabel(e.target.value)}
+              className="h-(--touch-target)"
               autoComplete="off"
               enterKeyHint="done"
             />
@@ -212,6 +215,7 @@ export function PairScreen({
               spellCheck={false}
               enterKeyHint="go"
               placeholder="From Copy link on the computer"
+              className="h-(--touch-target)"
               // The link carries a one-time secret. The platform's secure
               // field hides it from a shoulder, a screenshot AND accessibility
               // tools; dots drawn over a plain field still read it out whole.
@@ -219,7 +223,7 @@ export function PairScreen({
             />
             <Button
               type="submit"
-              size="lg"
+              size="touch"
               variant="outline"
               disabled={!trimmed}
               aria-describedby={trimmed ? undefined : "pair-wait"}

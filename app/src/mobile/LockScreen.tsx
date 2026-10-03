@@ -37,7 +37,7 @@ export function LockScreen({
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       ) : null}
-      <Button onClick={onUnlock} disabled={busy}>
+      <Button size="touch" className="px-6" onClick={onUnlock} disabled={busy}>
         Unlock
       </Button>
     </main>

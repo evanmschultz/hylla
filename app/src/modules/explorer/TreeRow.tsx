@@ -5,7 +5,7 @@ import { memo } from "react";
 import { InlineInput } from "./InlineInput";
 import { explorerGitTextClass } from "./lib/gitStatusColor";
 import type { GitStatusCode } from "./lib/gitStatusUtils";
-import { fileIconUrl, folderIconUrl } from "./lib/iconResolver";
+import { fileIconUrl, folderIconUrl, useIconMode } from "./lib/iconResolver";
 
 export type RowActions = {
   toggle: (path: string) => void;
@@ -58,7 +58,10 @@ function EntryRowImpl(props: EntryRowProps) {
     drill = false,
   } = props;
 
-  const iconUrl = isDir ? folderIconUrl(name, isExpanded) : fileIconUrl(name);
+  const iconMode = useIconMode();
+  const iconUrl = isDir
+    ? folderIconUrl(name, isExpanded, iconMode)
+    : fileIconUrl(name, iconMode);
   const paddingLeft = 6 + depth * 12;
   const expands = isDir && !drill ? isExpanded : undefined;
   const height = drill ? "h-full" : "h-6";
@@ -186,6 +189,7 @@ export function PendingRow({
   onCommit,
   onCancel,
 }: PendingRowProps) {
+  const iconMode = useIconMode();
   return (
     <div
       role="none"
@@ -195,7 +199,9 @@ export function PendingRow({
       <span className="size-3.5 shrink-0" />
       <img
         src={
-          kind === "dir" ? folderIconUrl("", false) : fileIconUrl("untitled")
+          kind === "dir"
+            ? folderIconUrl("", false, iconMode)
+            : fileIconUrl("untitled", iconMode)
         }
         alt=""
         className="size-4 shrink-0 opacity-70"

@@ -25,7 +25,7 @@ import {
   useState,
 } from "react";
 import { copyToClipboard, revealInFinder } from "./lib/contextActions";
-import { fileIconUrl } from "./lib/iconResolver";
+import { fileIconUrl, useIconMode } from "./lib/iconResolver";
 import { COMPACT_CONTENT, COMPACT_ITEM } from "./lib/menuItemClass";
 
 type SearchHit = {
@@ -43,6 +43,12 @@ type SearchResult = {
 };
 
 const MIN_QUERY_LEN = 2;
+
+/**
+ * A line the search says to the reader. It is read, not glanced at, so it is
+ * the explorer's body size, a tree row's, never a caption's.
+ */
+const SAYS = "px-3 py-2 text-[0.8125rem] text-muted-foreground";
 const DEBOUNCE_MS = 300;
 
 type Props = {
@@ -77,6 +83,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
     ref,
   ) {
     const showHidden = usePreferencesStore((s) => s.showHidden);
+    const iconMode = useIconMode();
     const [query, setQuery] = useState("");
     const [results, setResults] = useState<SearchHit[]>([]);
     const [selectedIndex, setSelectedIndex] = useState(0);
@@ -256,20 +263,18 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
             <div className="py-1" ref={scrollRef}>
               {query.trim().length < MIN_QUERY_LEN ? (
                 // Too short to search; "No matches" would claim a search ran.
-                <div className="px-3 py-2 text-[0.6875rem] text-muted-foreground">
+                <div className={SAYS}>
                   Type {MIN_QUERY_LEN} or more letters to search.
                 </div>
               ) : searching && results.length === 0 ? (
-                <div className="px-3 py-2 text-[0.6875rem] text-muted-foreground">
-                  Searching…
-                </div>
+                <div className={SAYS}>Searching…</div>
               ) : results.length === 0 ? (
-                <div className="px-3 py-2 text-[0.6875rem] text-muted-foreground">
-                  No matches
-                </div>
+                <div className={SAYS}>No matches</div>
               ) : (
                 results.map((hit, index) => {
-                  const url = hit.is_dir ? null : fileIconUrl(hit.name);
+                  const url = hit.is_dir
+                    ? null
+                    : fileIconUrl(hit.name, iconMode);
                   const isSelected = index === selectedIndex;
                   return (
                     <ContextMenu key={hit.path}>
@@ -363,13 +368,13 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                 })
               )}
               {truncated && results.length > 0 ? (
-                <div className="px-3 py-1.5 text-[0.625rem] text-muted-foreground">
+                <div className={SAYS}>
                   Showing partial results — refine your query.
                 </div>
               ) : null}
               {skippedProtected.length > 0 ? (
                 <div
-                  className="px-3 py-1.5 text-[0.625rem] text-muted-foreground"
+                  className={SAYS}
                   title={skippedProtected.join("\n")}
                   data-testid="explorer-search-skipped-protected"
                 >

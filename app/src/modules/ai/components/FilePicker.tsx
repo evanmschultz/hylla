@@ -1,7 +1,7 @@
 import { PopoverContent } from "@/components/ui/popover";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
-import { fileIconUrl } from "@/modules/explorer/lib/iconResolver";
+import { fileIconUrl, useIconMode } from "@/modules/explorer/lib/iconResolver";
 import { useEffect, useRef } from "react";
 
 type Props = {
@@ -23,6 +23,7 @@ export function FilePickerContent({
   onPick,
   onHover,
 }: Props) {
+  const iconMode = useIconMode();
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const listRef = useRef<HTMLDivElement | null>(null);
 
@@ -80,7 +81,7 @@ export function FilePickerContent({
                   )}
                 >
                   <img
-                    src={fileIconUrl(name)}
+                    src={fileIconUrl(name, iconMode)}
                     alt=""
                     className="size-4 shrink-0"
                   />

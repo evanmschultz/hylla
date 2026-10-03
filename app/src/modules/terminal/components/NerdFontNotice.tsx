@@ -50,7 +50,7 @@ export function NerdFontNotice() {
       </span>
       <Button
         variant="ghost"
-        size="xs"
+        size="touch"
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => {
           try {

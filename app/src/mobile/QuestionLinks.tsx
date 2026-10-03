@@ -129,7 +129,7 @@ function Band({
       }`}
     >
       <span className="min-w-0 flex-1">{text}</span>
-      <Button size="xs" variant="outline" onClick={onDismiss}>
+      <Button size="touch" variant="outline" onClick={onDismiss}>
         Dismiss
       </Button>
     </div>

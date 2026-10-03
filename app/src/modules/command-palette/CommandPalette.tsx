@@ -8,7 +8,7 @@ import {
   CommandShortcut,
 } from "@/components/ui/command";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { fileIconUrl } from "@/modules/explorer/lib/iconResolver";
+import { fileIconUrl, useIconMode } from "@/modules/explorer/lib/iconResolver";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
   getBindingTokens,
@@ -63,6 +63,7 @@ export function CommandPalette({
   const [value, setValue] = useState("");
   const [page, setPage] = useState<"root" | "themes">("root");
   const userShortcuts = usePreferencesStore((s) => s.shortcuts);
+  const iconMode = useIconMode();
   const { themeId, customThemes, setThemeId, previewThemeId } = useTheme();
 
   const parsed = parseQuery(query);
@@ -314,7 +315,7 @@ export function CommandPalette({
                         className="text-[0.78125rem]"
                       >
                         <img
-                          src={fileIconUrl(basename(hit.rel))}
+                          src={fileIconUrl(basename(hit.rel), iconMode)}
                           alt=""
                           className="size-4 shrink-0"
                         />

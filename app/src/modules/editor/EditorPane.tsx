@@ -5,7 +5,7 @@ import { lspFormatDocument, useLspExtension } from "@/modules/lsp";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { acceptCompletion, startCompletion } from "@codemirror/autocomplete";
-import { redo, undo } from "@codemirror/commands";
+import { redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
 import {
   findNext,
   findPrevious,
@@ -15,7 +15,7 @@ import {
   setSearchQuery,
 } from "@codemirror/search";
 import { Prec } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
+import { EditorView, keymap, type ViewUpdate } from "@codemirror/view";
 import { vim } from "@replit/codemirror-vim";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import CodeMirror, { type ReactCodeMirrorRef } from "@uiw/react-codemirror";
@@ -165,6 +165,18 @@ export const EditorPane = memo(
     const editorWordWrap = usePreferencesStore((s) => s.editorWordWrap);
     const languageRef = useRef<string | null>(null);
     const [langId, setLangId] = useState<string | null>(null);
+    // What the history holds, so Undo and Redo say before they are pressed
+    // whether they would do anything.
+    const [history, setHistory] = useState({ undo: false, redo: false });
+    const handleUpdate = useCallback((update: ViewUpdate) => {
+      const next = {
+        undo: undoDepth(update.state) > 0,
+        redo: redoDepth(update.state) > 0,
+      };
+      setHistory((was) =>
+        was.undo === next.undo && was.redo === next.redo ? was : next,
+      );
+    }, []);
     const apiKeyRef = useAutocompleteKey();
     // Stabilize save + onSaved via refs so the extensions array never changes
     // identity — a new identity makes @uiw/react-codemirror reconfigure the
@@ -504,6 +516,7 @@ export const EditorPane = memo(
       {
         id: "undo",
         label: "Undo",
+        disabled: !history.undo,
         run: () => {
           const view = cmRef.current?.view;
           if (view) undo(view);
@@ -512,6 +525,7 @@ export const EditorPane = memo(
       {
         id: "redo",
         label: "Redo",
+        disabled: !history.redo,
         run: () => {
           const view = cmRef.current?.view;
           if (view) redo(view);
@@ -668,6 +682,7 @@ export const EditorPane = memo(
           ref={cmRef}
           value={doc.content}
           onChange={handleChange}
+          onUpdate={handleUpdate}
           theme={themeExt}
           extensions={extensions}
           height="100%"

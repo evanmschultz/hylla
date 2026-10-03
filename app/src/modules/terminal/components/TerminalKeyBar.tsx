@@ -355,6 +355,8 @@ export function TerminalKeyBar({ leafId }: Props) {
           <Textarea
             ref={composeRef}
             aria-label="Compose"
+            // Says what the empty box is for; the name stays on the toggle's word.
+            placeholder="Type here, then Insert or Send"
             value={draft}
             onChange={(e) => {
               setDraft(e.target.value);

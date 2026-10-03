@@ -919,6 +919,18 @@ describe("TerminalKeyBar", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  // An empty box with no words in it gave no hint what it was for.
+  it("compose_box_is_named_and_says_what_to_do_while_empty", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    const bar = screen.getByRole("toolbar", { name: "Terminal keys" });
+    fireEvent.click(within(bar).getByRole("button", { name: "Compose" }));
+    const box = screen.getByRole("textbox", { name: "Compose" });
+    expect(box.getAttribute("placeholder")).toBe(
+      "Type here, then Insert or Send",
+    );
+  });
+
   // It announces aria-expanded, so a screen-reader user expects it to collapse.
   it("compose_bar_button_closes_the_box_on_a_second_tap", async () => {
     const leafId = await liveLeaf();

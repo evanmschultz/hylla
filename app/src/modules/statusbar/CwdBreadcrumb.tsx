@@ -66,7 +66,10 @@ export function CwdBreadcrumb({
     const middle = segments.slice(1);
     return (
       <Breadcrumb>
-        <BreadcrumbList className="gap-1 text-xs sm:gap-1.5">
+        {/* Clipped, not scrolled: a scroller takes the overflow and cut the
+            name mid-letter where it met the Save beside it. The name gives
+            way instead, ending in an ellipsis; the folders ahead stay whole. */}
+        <BreadcrumbList className="gap-1 overflow-hidden text-xs sm:gap-1.5">
           {first ? (
             <BreadcrumbSegment
               label={first.label}
@@ -86,8 +89,10 @@ export function CwdBreadcrumb({
               />
             </span>
           ))}
-          <BreadcrumbItem>
-            <BreadcrumbPage className="text-foreground">{name}</BreadcrumbPage>
+          <BreadcrumbItem className="min-w-0">
+            <BreadcrumbPage className="min-w-0 truncate text-foreground">
+              {name}
+            </BreadcrumbPage>
           </BreadcrumbItem>
         </BreadcrumbList>
       </Breadcrumb>
@@ -153,7 +158,7 @@ function BreadcrumbSegment({
 }) {
   return (
     <>
-      <BreadcrumbItem>
+      <BreadcrumbItem className="shrink-0">
         <BreadcrumbLink asChild>
           <button type="button" onClick={onClick} className="cursor-pointer">
             <Badge
@@ -172,7 +177,7 @@ function BreadcrumbSegment({
           </button>
         </BreadcrumbLink>
       </BreadcrumbItem>
-      <BreadcrumbSeparator className="[&>svg]:size-3" />
+      <BreadcrumbSeparator className="shrink-0 [&>svg]:size-3" />
     </>
   );
 }
@@ -277,7 +282,7 @@ function CollapsedSegments({
 }) {
   return (
     <span className="contents md:hidden">
-      <BreadcrumbItem>
+      <BreadcrumbItem className="shrink-0">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
@@ -309,7 +314,7 @@ function CollapsedSegments({
           </DropdownMenuContent>
         </DropdownMenu>
       </BreadcrumbItem>
-      <BreadcrumbSeparator className="[&>svg]:size-3" />
+      <BreadcrumbSeparator className="shrink-0 [&>svg]:size-3" />
     </span>
   );
 }

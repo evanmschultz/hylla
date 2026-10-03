@@ -43,7 +43,7 @@ import {
 } from "./lib/contextActions";
 import { drillFolder } from "./lib/drill";
 import type { GitStatusCode } from "./lib/gitStatusUtils";
-import { fileIconUrl, folderIconUrl } from "./lib/iconResolver";
+import { fileIconUrl, folderIconUrl, useIconMode } from "./lib/iconResolver";
 import { COMPACT_CONTENT, COMPACT_ITEM } from "./lib/menuItemClass";
 import { useExplorerDnd } from "./lib/useExplorerDnd";
 import { useExplorerFileDrop } from "./lib/useExplorerFileDrop";
@@ -347,6 +347,7 @@ export const FileExplorer = memo(
       : undefined;
     const tree = useFileTree(rootPath, { onPathRenamed, onPathDeleted });
     const gitDecorations = usePreferencesStore((s) => s.explorerGitDecorations);
+    const iconMode = useIconMode();
     const { lookup: lookupGitStatus } = useGitStatus(
       rootPath,
       gitDecorations ? gitStatus : null,
@@ -906,7 +907,7 @@ export const FileExplorer = memo(
             data-testid="explorer-folder-name"
           >
             <img
-              src={folderIconUrl(basename(shownPath), false)}
+              src={folderIconUrl(basename(shownPath), false, iconMode)}
               alt=""
               height={15}
               width={15}
@@ -1080,8 +1081,8 @@ export const FileExplorer = memo(
                     <img
                       src={
                         pendingAtRoot.kind === "dir"
-                          ? folderIconUrl("", false)
-                          : fileIconUrl("untitled")
+                          ? folderIconUrl("", false, iconMode)
+                          : fileIconUrl("untitled", iconMode)
                       }
                       alt=""
                       className="size-4 shrink-0 opacity-70"
