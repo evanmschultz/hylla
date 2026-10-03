@@ -17,7 +17,8 @@
 //!   fmt        cargo fmt --all
 //!   lint       cargo clippy --all-targets --all-features -- -D warnings
 //!   test       cargo nextest run (fallback: cargo test)
-//!   coverage   cargo llvm-cov ... --fail-under-lines 70
+//!   coverage   cargo llvm-cov ... then a JSON report judged against the 70% floor; a refused
+//!              profile is named as a merge failure, never as a shortfall (coverage.rs)
 //!   doctests   cargo test --doc --workspace (nextest cannot run doctests)
 //!   size       release-build hylla-cli; REPORT its size and the biggest growth by crate, never fail
 //!   unused-deps
@@ -61,6 +62,7 @@ mod advisory_ignores;
 mod bench;
 mod case_guard;
 mod ci_job;
+mod coverage;
 mod dep_hygiene;
 mod dependency_guard;
 mod doc_counts;
@@ -305,16 +307,22 @@ fn coverage() -> Result<()> {
             runner,
         ],
     )?;
-    run(
-        "cargo",
-        &[
-            "llvm-cov",
-            "report",
-            "--fail-under-lines",
-            &COVERAGE_FLOOR.to_string(),
-        ],
-    )
-    .with_context(|| format!("line coverage is below the {COVERAGE_FLOOR}% floor"))?;
+    let args = ["llvm-cov", "report", "--json", "--summary-only"];
+    let out = Command::new("cargo")
+        .args(args)
+        .output()
+        .with_context(|| format!("failed to spawn `cargo {}`", args.join(" ")))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    eprint!("{stderr}");
+    let percent = coverage::judge(
+        out.status.success(),
+        &out.status.to_string(),
+        &stdout,
+        &stderr,
+        COVERAGE_FLOOR,
+    )?;
+    println!("line coverage {percent:.2}% (floor {COVERAGE_FLOOR}%)");
     Ok(())
 }
 
