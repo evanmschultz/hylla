@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <title>Plan view</title>
+    <script>
+      // Copied from app/graph.html: paint the theme before the first frame.
+      // Nothing chosen yet: Hylla's default, Catppuccin Mocha (dark).
+      (function () {
+        var resolved = "dark";
+        try {
+          var t = localStorage.getItem("planview-theme");
+          resolved =
+            t === "light"
+              ? "light"
+              : t === "system"
+                ? window.matchMedia("(prefers-color-scheme: dark)").matches
+                  ? "dark"
+                  : "light"
+                : "dark";
+        } catch (e) {}
+        document.documentElement.classList.add(resolved);
+        document.documentElement.style.backgroundColor =
+          resolved === "dark" ? "#1e1e2e" : "#eff1f5";
+        document.documentElement.style.colorScheme = resolved;
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

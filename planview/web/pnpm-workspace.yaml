@@ -1,0 +1,7 @@
+# Same release-age rule as app/pnpm-workspace.yaml: nothing younger than 72h.
+minimumReleaseAge: 4320
+minimumReleaseAgeStrict: true
+# WHY: same fix as app/pnpm-workspace.yaml; GHSA-p98j-92pf-mc4p is fixed in
+# 3.4.16 and @cosmos.gl/graph resolves 3.4.14 without it.
+overrides:
+  "dompurify@^3": 3.4.16

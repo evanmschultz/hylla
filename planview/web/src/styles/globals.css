@@ -1,0 +1,178 @@
+/*
+ * Copied from app/src/styles/globals.css: the @theme blocks, the base layer and
+ * the motion tokens. The colour tokens hold Hylla's default theme (below). Left out: the shadcn,
+ * tw-animate and code-highlight imports, and the terminal, editor and window
+ * chrome rules, which nothing here uses.
+ */
+@import "tailwindcss";
+@import "./fonts.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme {
+    --spacing: 4px;
+    --radius-xs: 2px;
+    --container-3xs: 256px;
+    --container-2xs: 288px;
+    --container-xs: 320px;
+    --container-sm: 384px;
+    --container-md: 448px;
+    --container-lg: 512px;
+    --container-xl: 576px;
+    --container-2xl: 672px;
+    --container-3xl: 768px;
+    --container-4xl: 896px;
+    --container-5xl: 1024px;
+    --container-6xl: 1152px;
+    --container-7xl: 1280px;
+}
+
+@theme inline {
+    --font-heading: var(--font-sans);
+    --font-sans: var(--ui-font-family, 'Inter Variable', sans-serif);
+    --font-mono: var(--code-font-family, "JetBrains Mono", SFMono-Regular, Menlo, monospace);
+    --color-chart-5: var(--chart-5);
+    --color-chart-4: var(--chart-4);
+    --color-chart-3: var(--chart-3);
+    --color-chart-2: var(--chart-2);
+    --color-chart-1: var(--chart-1);
+    --color-ring: var(--ring);
+    --color-input: var(--input);
+    --color-border: var(--border);
+    --color-destructive: var(--destructive);
+    --color-destructive-foreground: var(--destructive-foreground);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-accent: var(--accent);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-secondary: var(--secondary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-popover: var(--popover);
+    --color-card-foreground: var(--card-foreground);
+    --color-card: var(--card);
+    --color-foreground: var(--foreground);
+    --color-background: var(--background);
+    --color-preview: var(--preview);
+    --color-chain: var(--chain);
+    --color-wait: var(--wait);
+    --radius-sm: calc(var(--radius) * 0.6);
+    --radius-md: calc(var(--radius) * 0.8);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-2xl: calc(var(--radius) * 1.8);
+    --radius-3xl: calc(var(--radius) * 2.2);
+    --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/* Hylla's default theme, Catppuccin (DEFAULT_THEME_ID in app/src/modules/settings/store.ts):
+   Latte here, Mocha under .dark. Values copied from
+   app/src/modules/theme/themes/catppuccin.ts, which applyTheme.ts writes onto
+   these same variables. Palette from Catppuccin (https://github.com/catppuccin/catppuccin), MIT. */
+:root {
+    --background: #eff1f5;
+    --foreground: #4c4f69;
+    --card: #ffffff;
+    --card-foreground: #4c4f69;
+    --popover: #ffffff;
+    --popover-foreground: #4c4f69;
+    --primary: #8839ef;
+    --primary-foreground: #eff1f5;
+    --secondary: #e6e9ef;
+    --secondary-foreground: #4c4f69;
+    --muted: #e6e9ef;
+    --muted-foreground: #5c5f77;
+    --accent: #e6e9ef;
+    --accent-foreground: #4c4f69;
+    --destructive: #d20f39;
+    --destructive-foreground: #eff1f5;
+    --border: rgba(76, 79, 105, 0.12);
+    --input: rgba(76, 79, 105, 0.16);
+    --ring: #8839ef;
+    --chart-1: oklch(0.872 0.007 219.6);
+    --chart-2: oklch(0.56 0.021 213.5);
+    --chart-3: oklch(0.45 0.017 213.2);
+    --chart-4: oklch(0.378 0.015 216);
+    --chart-5: oklch(0.275 0.011 216.9);
+    --radius: 10px;
+    /* Plan view only: the chain highlight and the option preview. Tol's blue
+       and purple, the same family as the graph palette (toCosmos.ts). */
+    --chain: #2f6db3;
+    --preview: #aa3377;
+    /* A blocked-by wait (DL-469): its own colour, apart from the chain. */
+    --wait: #9a5b00;
+}
+
+.dark {
+    --background: #1e1e2e;
+    --foreground: #cdd6f4;
+    --card: #181825;
+    --card-foreground: #cdd6f4;
+    --popover: #181825;
+    --popover-foreground: #cdd6f4;
+    --primary: #cba6f7;
+    --primary-foreground: #1e1e2e;
+    --secondary: #313244;
+    --secondary-foreground: #cdd6f4;
+    --muted: #313244;
+    --muted-foreground: #a6adc8;
+    --accent: #313244;
+    --accent-foreground: #cdd6f4;
+    --destructive: #f38ba8;
+    --destructive-foreground: #1e1e2e;
+    --border: rgba(205, 214, 244, 0.10);
+    --input: rgba(205, 214, 244, 0.14);
+    --ring: #cba6f7;
+    --chart-1: oklch(0.872 0.007 219.6);
+    --chart-2: oklch(0.56 0.021 213.5);
+    --chart-3: oklch(0.45 0.017 213.2);
+    --chart-4: oklch(0.378 0.015 216);
+    --chart-5: oklch(0.275 0.011 216.9);
+    --chain: #66b3ee;
+    --preview: #e58fbf;
+    --wait: #f0b45a;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    }
+  body {
+    @apply bg-background text-foreground;
+    margin: 0;
+    overflow: hidden;
+    }
+  html, body, #root {
+    height: 100%;
+    }
+  html {
+    @apply font-sans;
+    }
+}
+
+/* Plan view only: one strong focus ring for every control. The copied
+   components' own ring (`ring-ring/30`) measured too faint to find on a light
+   theme; outside any layer so it wins over their `outline-none`. */
+:focus-visible:not([data-testid="graph-region"]) {
+  outline: 3px solid var(--chain) !important;
+  outline-offset: 2px;
+}
+
+/* Motion tokens. Reduced-motion zeroes the durations as a global snap. */
+:root {
+  --dur-fast: 160ms;
+  --dur-base: 240ms;
+  --dur-slow: 320ms;
+  --ease-premium: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-soft: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0.01ms;
+    --dur-base: 0.01ms;
+    --dur-slow: 0.01ms;
+  }
+}
