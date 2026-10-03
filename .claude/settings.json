@@ -134,10 +134,11 @@
   "enableAllProjectMcpServers": true,
   "enabledMcpjsonServers": [
     "hylla_researcher",
-    "graphify"
+    "graphify",
+    "playwright"
   ],
   "enabledPlugins": {
     "context7@claude-plugins-official": true,
-    "playwright@claude-plugins-official": true
+    "playwright@claude-plugins-official": false
   }
 }
