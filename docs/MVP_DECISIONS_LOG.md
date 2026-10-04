@@ -16561,3 +16561,138 @@ docs-to-code, docs-to-doc, and so on, and concept mapping".
 Broken if: ingest work cannot be declared onto the direct route; the direct route can reach the web
 or files by default; a tool beyond Hylla's graph tools is on without the user declaring it.
 
+## DL-479 · DOC DRIFT: A CODE CHANGE CHECKS EVERY LINKED DOC; A MATCHING DOC IS RE-SUMMARISED, A DRIFTED ONE IS FLAGGED AND REPORTED; DOC-TO-DOC CHECKS ARE OPT-IN; SUPERSEDES DL-475 ITEM 2 (dev-ruled 2026-10-04, board card edee35e4)
+
+The developer: "docs to code are supposed to redo summaries so we can do the same thing we do with
+docstrings where we make sure things are accurate. this is needed to make sure docs don't drift from
+code. Doc-docs ... maybe we have a small llm confirm nothing changed and only have that llm run on
+that stuff when user configured it ... the summary is redone only if the old summary is stale
+because of the change and the docs didn't drift ... if it did drift it flags it and adds that to the
+metadata ... the list of those ones goes in the ingestion report". On the orchestrator's four
+additions: "Yes! good adds!"
+
+1. Doc → code, always on: when code changes, every doc linked to it gets a drift check, as a
+   docstring is checked against its function. A doc that still matches is re-summarised only if the
+   change made its summary stale. A drifted doc is not rewritten: the drift is recorded in its
+   metadata, naming the change that caused it, and the doc is listed in the ingest report for the
+   user or orchestrator to act on.
+2. Doc → doc: the same check runs only when the user turns it on, globally, per project, or per
+   ingest call (same power in the app and over MCP). The outcome rule is the same.
+3. Links found by an LLM also get the check; the report marks them "inferred link".
+4. The check is a declared task tier on the direct API route (DL-478) with a declared prompt the
+   developer reviews before it ships (DL-423 item 5).
+5. Its cost counts toward the ingest's declared spend, and the report states how many checks ran.
+6. A drift flag stays until resolved, by fixing the doc or by the user marking it accepted; it is
+   never cleared silently, and every report lists what is still open.
+
+This supersedes DL-475 item 2 ("only flags; never re-summarises").
+
+Broken if: a code change leaves a linked doc unchecked; a drifted doc is rewritten or its flag
+cleared silently; a doc-to-doc check runs without being turned on; the ingest report omits open
+drift.
+
+## DL-480 · THE DIRECT API ROUTE: SUMMARY MODELS SEE ONLY THEIR PROMPT; FULL CALLS AUDITED WITH DECLARED RETENTION; MCP CHANGES NEED THE USER'S APPROVAL; SPEND CAP BUMPS AND RESUMES (dev-ruled 2026-10-04, board card 4ed80513)
+
+The developer, answering the five DL-478 questions and on the route's tools: "I don't think the
+agent should necessarily get the lagom limited mcp, we would have to build more to use the mcp
+right? Unless it is trivial and better ... as far as for mvp flexibility on this, it is more prompts
+and certain on off settings, unless the great flexibility is trivial and we can do it with
+confidence!"
+
+1. A summary model gets ONLY the submit tool. "They are ONLY supposed to know what we give them to
+   make their summaries." Reading other nodes is for concept and doc-link work only. DL-387 holds.
+2. The route's tools are Hylla's own, called in-process; it does not get the lagom-gated MCP server
+   unless that is trivial and better (to be measured, and reported before it is chosen). MVP
+   flexibility on this route is prompts and declared on/off settings.
+3. Full request and response bodies go into audit.db. Retention is declared in settings.db: after a
+   declared age (default 7 days) a call is compacted to its counts and digests; after a second
+   declared age (default 30 days) it is deleted. Only old rows go; the database is never wiped. The
+   orchestrator may request a cleanup over MCP; it runs only after the user approves it in the app.
+4. Shipped API routes carry no model until the user chooses one (DL-161). Once settings.db holds a
+   choice it runs automatically, and can be overridden at ingest time.
+5. The route is chosen in the first-launch tutorial and can be changed globally, per project or per
+   ingest. A change or a different run requested over MCP needs the user's approval in the app
+   first; the user may opt to require approval for every MCP change to these settings.
+6. Every approval prompt in Hylla follows one pattern: approve, or deny with details that go back
+   to the calling agent.
+7. A declared spend cap is required per ingest. When a run hits it, the user is prompted to raise it
+   and finish the run. Nothing is wiped: an ingest that fails after its structural pass is never
+   discarded, and enrichment resumes from where it stopped.
+
+Broken if: a summary model can read any node; an MCP-requested settings change or cleanup runs
+without the user's approval; retention wipes recent rows or the whole database; hitting the cap
+loses completed enrichment or forces a re-run from the start.
+
+## DL-481 · INGEST IS AS FAST AS THE ENDPOINT ALLOWS: NO FIXED CONCURRENCY DEFAULT, NO WAVES, ADAPTIVE BACKOFF ONLY WHEN THE ENDPOINT SAYS SO, AND NO WORK IS EVER LOST TO A FAILURE (dev-ruled 2026-10-04, board card 9d7ab8ae)
+
+The developer, on the ingest-flow page: "4 is just an absurdly small amount. We should only have a
+limit if the user wants. The default is: if the API gets overloaded, we exponentially back off and
+adjust ... We send out however much we can and adjust as needed. It should be fast, fast." "what the
+fuck is the wave thing? ... That completely directly contradicts the 'summarize and enrich as soon
+as you can.'" "how the hell would a fucking embeddings failure make it so that you have to do
+structure all over again?" "we should be sending out lots of API requests as soon as they come in
+... We just back it off a little based on what the end API endpoint tells us, and we only do that
+when it tells us ... there are known best practices for this type of thing. We should be following
+them, and no fucking waves. No waiting for the slowest agent. No losing work because something
+failed. Go through and fix all this shit, and then send it to me again."
+
+1. No fixed concurrency default for model and embedding calls. Work is sent as soon as it is ready.
+   A concurrency limit exists only if the user declares one (global, per project, per route).
+2. The default control is adaptive: when the endpoint signals overload (429, 503, a `Retry-After`
+   or rate-limit headers), Hylla backs off exponentially with jitter and lowers its in-flight rate,
+   then raises it again as calls succeed (published best practice, e.g. additive-increase /
+   multiplicative-decrease). It backs off only when the endpoint says so. When declared retries
+   run out it still fails loud (the 2026-09-10 ruling holds for exhaustion, not for overload).
+3. No waves: a node starts the moment it is ready and a slot is free; nothing waits for the
+   slowest sibling ("summarise and enrich as soon as you can", DL-351).
+4. No work is lost to a failure: the structural pass is persisted before any model or embedding
+   work, embeddings and summaries are resumable per item, and a failed item is retried or owed,
+   never a reason to redo completed work (extends DL-480 item 7).
+5. Batching is used where the endpoint and best practice favour it (e.g. many embedding inputs per
+   request), sized by declared budgets, sent concurrently; it never delays a ready item to fill a
+   batch beyond a declared short wait.
+6. HYLLA.md §3 "bounded concurrency" is met by the adaptive control plus any user cap; a compiled
+   small fixed limit is a defect.
+
+Broken if: a compiled default caps in-flight calls; any drive waits for a whole group to finish
+before starting ready work; a failure discards completed structural, embedding or summary work;
+Hylla backs off without an endpoint signal; retries run out silently.
+
+## DL-482 · THE BOARD CHANNEL'S MESSAGE SHAPE IS A SETTING: FULL ANSWER BY DEFAULT, PREVIEW FOR BATCHES; THE ORCHESTRATOR MAY CHANGE IT OVER MCP, ALSO FOR A SHORT TIME (dev-ruled 2026-10-04, chat)
+
+The developer: "whichever way, as far as the channel goes, saves tokens, that's what we should do.
+The only first line and the second call are great for when we have the batch send from user stuff
+working. We need a sensible default: whichever one uses the least amount of tokens for how we've
+been using it. Have it in settings DB ... to have it change and be able to be changed for a short
+time. Have the orch be able to change how it works for them through the MCP so they can adjust as
+needed on the fly."
+
+1. How a board reply reaches the orchestrator over the channel (full answer text, or a first-line
+   preview with an id to read the rest) is a settings.db row, readable and writable in the app and
+   over MCP.
+2. The shipped default is the one that costs the fewest tokens for how the board is used today:
+   one answer at a time, so the full answer text. The preview mode is for batch sends from the user.
+3. The orchestrator may change it over MCP without an approval prompt, permanently or for a
+   declared short time after which it reverts by itself; the change is recorded.
+4. A preview always names a one-call way to read the rest of that one item, never the whole board.
+
+Broken if: the channel's shape is compiled in; a preview forces a whole-board read; a timed
+change does not revert.
+
+## DL-483 · EVERY SETTING HAS GLOBAL, PER-PROJECT AND TEMPORARY SCOPES; ANY CHANGE MADE OVER MCP NEEDS THE USER'S APPROVAL, EXCEPT THE BOARD CHANNEL SHAPE (dev-ruled 2026-10-04, chat)
+
+The developer: "When the orch changes the channel ... they should be allowed to do it for a set
+period of time. They could say, 'For these next 5 hours, send me the full thing' ... For all the
+other setting stuff, it's global, per project, or temporary, and the user gets prompted and has to
+approve and can deny, with details, of course, like every other MCP-based setting change."
+
+1. The board channel shape (DL-482) may be changed by the orchestrator over MCP for a stated period
+   (e.g. "the next 5 hours"), with no approval prompt; it reverts by itself when the period ends.
+2. Every other setting can be set globally, per project, or temporarily (for a stated period),
+   with the same power in the app and over MCP.
+3. Any setting change requested over MCP prompts the user, who approves or denies; a denial may
+   carry details, which go back to the calling agent (DL-480 item 6).
+
+Broken if: a setting lacks a temporary or per-project scope; an MCP change other than the channel
+shape takes effect without the user's approval; a temporary change outlives its period.
+
