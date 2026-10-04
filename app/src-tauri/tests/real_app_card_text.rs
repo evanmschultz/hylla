@@ -1,15 +1,17 @@
 //! A card's text is selected and copied in the REAL desktop app, as a person
-//! does it: select the text in the card's panel, press Cmd+C, and the system
-//! clipboard holds it. The real window, web view, stylesheet and pasteboard
-//! are all in the path; jsdom computes no selection and Playwright reaches no
-//! pasteboard.
+//! does it: select the text in the card's panel, press Cmd+C, and the
+//! clipboard holds it; Paste then puts it in the card's answer box. The real
+//! window, web view, stylesheet and pasteboard are all in the path; jsdom
+//! computes no selection and Playwright reaches no pasteboard.
 //!
 //! It copies twice: with Cmd+C, and with Copy from the two-finger-click menu.
 //!
-//! Opt-in: it opens a window and writes the system clipboard, so it is
-//! `#[ignore]`d and a default run reports it SKIPPED. Asked for, it runs or
-//! fails as NOT RUN, never passes unrun. The clipboard's text is saved first
-//! and put back however the test ends.
+//! The clipboard is the app's private pasteboard (`src/wdio_native.rs`): the
+//! system clipboard is never written, and the test fails if its change count
+//! moved.
+//!
+//! Opt-in: it opens a window, so it is `#[ignore]`d and a default run reports
+//! it SKIPPED. Asked for, it runs or fails as NOT RUN, never passes unrun.
 //!
 //! Cmd+C and the click are AppKit events (`src/wdio_native.rs`): a page event
 //! never reaches WebKit's copy or its menu, so a test built on one would pass
@@ -23,8 +25,8 @@ use std::time::{Duration, Instant};
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
-use hylla_work::{Author, DeclaredColumns, NewCard, WorkGraph};
-use real_app::clipboard::{read_clipboard, set_clipboard, SavedClipboard};
+use hylla_work::{Author, DeclaredColumns, NewCard, WorkGraph, WorkLimits};
+use real_app::clipboard::SystemClipboard;
 use real_app::{wdio_bin, RealApp};
 
 /// Directory the screenshots land in.
@@ -64,7 +66,7 @@ try {{ {body} }} catch (e) {{ done({{ ok: false, error: String(e) }}); }}"
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "opens the real app and writes the system clipboard: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
+#[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_copies_a_cards_text() {
     let bin = wdio_bin(TEST);
     let shots = std::env::var(SHOT_DIR_ENV)
@@ -76,16 +78,16 @@ async fn real_app_copies_a_cards_text() {
     let body = format!("HYLLA-CARD-BODY-{nonce} is text to copy.");
     let before = format!("HYLLA-NOT-COPIED-{nonce}");
 
-    let _saved = SavedClipboard::take(TEST);
-
     let path = Utf8PathBuf::from_path_buf(data.path().join("work.db")).expect("utf8 path");
-    let seeded = WorkGraph::open_at(&path, &cascade())
+    let work = WorkGraph::open_at(&path, &cascade())
         .await
-        .expect("open work.db")
+        .expect("open work.db");
+    let author = Author::new("orchestrator").expect("author");
+    let seeded = work
         .create_card(
             NewCard {
                 key: "realapp-copy".into(),
-                author: Author::new("orchestrator").expect("author"),
+                author: author.clone(),
                 title: title.clone(),
                 column: "backlog".into(),
                 body: body.clone(),
@@ -94,9 +96,20 @@ async fn real_app_copies_a_cards_text() {
         )
         .await
         .expect("seed the card");
+    // A question on the card gives it an answer box to paste into.
+    work.ask_about_card(
+        &seeded,
+        author,
+        &WorkLimits::resolve(&cascade()).expect("limits"),
+    )
+    .await
+    .expect("seed the card's question");
     let card = seeded.id.to_string();
+    drop(work);
 
     let app = RealApp::launch(&bin, data.path()).await;
+    let report = data.path().join("native-input.json");
+    let system = SystemClipboard::note(&app, &report).await;
 
     // The board is a pane of the one window; its rail button shows it. A fresh
     // data dir may start its sidebar folded to an edge, which unfolds on a click.
@@ -164,8 +177,7 @@ async fn real_app_copies_a_cards_text() {
             .await;
     }
 
-    set_clipboard(before.as_bytes());
-    let report = data.path().join("native-input.json");
+    app.put_text(&report, &before).await;
     // Cmd+C (kVK_ANSI_C) as AppKit hands it on: the window's key equivalents
     // (the web view, which offers it to the page), then the menu item bound
     // to Cmd+C, whose action goes to the window's first responder. Behind
@@ -185,16 +197,11 @@ async fn real_app_copies_a_cards_text() {
         .await;
     let copied = serde_json::json!({ "window": by_window, "menu": by_menu });
     println!("Cmd+C through AppKit: {copied}");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut clip = read_clipboard();
-    while !clip.contains(&body) && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        clip = read_clipboard();
-    }
+    let clip = clipboard_text_with(&app, &report, &body).await;
 
     // The two-finger click on the still-selected body, answered with Copy
     // from WebKit's own menu. The page guard decides whether that menu opens.
-    set_clipboard(before.as_bytes());
+    app.put_text(&report, &before).await;
     let at = app
         .run_async(&page(
             &card,
@@ -227,11 +234,46 @@ async fn real_app_copies_a_cards_text() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
     println!("native menu: {menu}");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut by_menu_clip = read_clipboard();
-    while !by_menu_clip.contains(&body) && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        by_menu_clip = read_clipboard();
+    let by_menu_clip = clipboard_text_with(&app, &report, &body).await;
+
+    // Paste from the menu into the card's answer box: `paste:` to the
+    // window's first responder, as Edit > Paste and Cmd+V send it.
+    let boxed = app
+        .run_async(&page(
+            &card,
+            "const box = panel()?.querySelector('[data-testid=\"kanban-answer-form\"] textarea');
+             if (!box) { done({ ok: false, error: 'the card has no answer box' }); return; }
+             box.focus();
+             box.setSelectionRange(box.value.length, box.value.length);
+             done({ ok: document.activeElement === box, before: box.value });",
+        ))
+        .await;
+    assert_eq!(boxed["ok"], serde_json::Value::Bool(true), "{boxed}");
+    let pasted_by = app
+        .native_input(
+            &report,
+            serde_json::json!({ "kind": "menu_item", "chars": "v" }),
+        )
+        .await;
+    println!("Paste through AppKit: {pasted_by}");
+    let pasted = app
+        .until_ok(
+            "the copied text in the answer box",
+            Duration::from_secs(10),
+            &page(
+                &card,
+                &format!(
+                    "const box = panel().querySelector('[data-testid=\"kanban-answer-form\"] textarea');
+                     done({{ ok: box.value.includes({body}), value: box.value }});",
+                    body = serde_json::to_string(&body).expect("json"),
+                ),
+            ),
+        )
+        .await;
+    println!("answer box: {pasted}");
+    if let Some(dir) = &shots {
+        app.screenshot(&dir.join("real-app-card-text-pasted.png"))
+            .await;
     }
 
     let alerts = app
@@ -241,10 +283,10 @@ async fn real_app_copies_a_cards_text() {
                .map((a) => a.textContent) });",
         ))
         .await;
+    system.assert_untouched(&app, &report).await;
     drop(app.end().await);
 
-    // The clipboard is reported only by whether it holds this test's markers:
-    // anything else on it is not this test's to print.
+    // The clipboard is reported only by whether it holds this test's markers.
     let ours = if clip.contains(&body) {
         "the card's body"
     } else if clip == before {
@@ -292,5 +334,23 @@ async fn real_app_copies_a_cards_text() {
             "{selected}"
         );
     }
+    assert_eq!(
+        (&pasted_by["action"], &pasted_by["sent"]),
+        (&serde_json::json!("paste:"), &serde_json::json!(true)),
+        "the app's Cmd+V menu item did not send paste: {pasted_by}"
+    );
     assert_eq!(alerts["alerts"], serde_json::json!([]), "{alerts}");
+}
+
+/// The private pasteboard's text once it holds `want`, or what it holds when
+/// ten seconds have passed.
+async fn clipboard_text_with(app: &RealApp, report: &std::path::Path, want: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let text = app.pasteboard(report).await.text.unwrap_or_default();
+        if text.contains(want) || Instant::now() >= deadline {
+            return text;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }

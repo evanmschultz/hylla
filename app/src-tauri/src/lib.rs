@@ -1450,6 +1450,9 @@ pub fn run() {
         }
     }
 
+    #[cfg(all(feature = "wdio", target_os = "macos"))]
+    wdio_native::use_private_pasteboard();
+
     // `tauri_plugin_log` below is a `log` backend, not a `tracing` subscriber:
     // without this the graph backend's events reach `NoSubscriber` and vanish.
     // It keeps `log`; contesting it makes plugin setup fail and Tauri panic.

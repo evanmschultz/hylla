@@ -15,9 +15,15 @@
 //!
 //! The page asks by emitting `wdio-native-input`; the answer is written to the
 //! file the request names.
+//!
+//! The clipboard is the person's, never a test's: this build copies and pastes
+//! through a private pasteboard (`use_private_pasteboard`), and a test puts its
+//! text, file or picture there.
+
+use std::sync::OnceLock;
 
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
+use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2::{
     define_class, msg_send, sel, DefinedClass, Encode, Encoding, MainThreadMarker, MainThreadOnly,
 };
@@ -111,6 +117,182 @@ enum Input {
         y: f64,
         device_pixel_ratio: f64,
     },
+    /// The private pasteboard (`use_private_pasteboard`) now holds `text`.
+    PutText { text: String },
+    /// The private pasteboard now holds what Finder's Copy of the file at
+    /// `path` holds: its file URL, its name as text, and its icon.
+    PutFileCopy { path: String },
+    /// The private pasteboard now holds the PNG at `png` as a picture with no
+    /// file: what a screenshot taken to the clipboard leaves.
+    PutPicture { png: String },
+    /// The private pasteboard's text and types.
+    ReadPasteboard,
+}
+
+/// The pasteboard this build copies and pastes through, in place of the
+/// system's general one.
+struct PrivatePasteboard {
+    board: Retained<AnyObject>,
+    /// The system's general pasteboard, read only for its change count.
+    system: Retained<AnyObject>,
+    /// The name WebKit asks for when it means the system clipboard.
+    general_name: Retained<NSString>,
+    with_name: Imp,
+}
+
+// SAFETY: NSPasteboard is safe to use from any thread, and these objects live
+// for the life of the process.
+unsafe impl Send for PrivatePasteboard {}
+// SAFETY: as for `Send`.
+unsafe impl Sync for PrivatePasteboard {}
+
+static PRIVATE: OnceLock<PrivatePasteboard> = OnceLock::new();
+
+type WithName = unsafe extern "C-unwind" fn(*const AnyClass, Sel, *mut NSString) -> *mut AnyObject;
+
+unsafe extern "C-unwind" fn private_general(_: *const AnyClass, _: Sel) -> *mut AnyObject {
+    let private = PRIVATE.get().expect("installed before this IMP");
+    Retained::as_ptr(&private.board) as *mut AnyObject
+}
+
+unsafe extern "C-unwind" fn private_with_name(
+    cls: *const AnyClass,
+    sel: Sel,
+    name: *mut NSString,
+) -> *mut AnyObject {
+    let private = PRIVATE.get().expect("installed before this IMP");
+    if !name.is_null() && (*name).isEqualToString(&private.general_name) {
+        return Retained::as_ptr(&private.board) as *mut AnyObject;
+    }
+    // SAFETY: `with_name` is the IMP this replaced, whose signature this is.
+    let original: WithName = std::mem::transmute::<Imp, WithName>(private.with_name);
+    original(cls, sel, name)
+}
+
+/// Points both names AppKit and WebKit give the system clipboard at a private
+/// pasteboard, for the life of this process: `+[NSPasteboard
+/// generalPasteboard]`, which the clipboard plugin reads through, and
+/// `+[NSPasteboard pasteboardWithName:]` with the general name, which WebKit's
+/// copy and paste use. Run before any plugin starts: the clipboard plugin keeps
+/// the pasteboard it is handed at start.
+pub fn use_private_pasteboard() {
+    let cls = class(c"NSPasteboard");
+    // SAFETY: AppKit class methods that exist on every supported macOS; the
+    // replacement IMPs have the signatures of the methods they replace and
+    // never return null where the originals did not.
+    unsafe {
+        let system: Retained<AnyObject> = msg_send![cls, generalPasteboard];
+        let general_name: Retained<NSString> = msg_send![&*system, name];
+        let board: Retained<AnyObject> = msg_send![cls, pasteboardWithUniqueName];
+        let general = cls
+            .class_method(sel!(generalPasteboard))
+            .expect("+[NSPasteboard generalPasteboard]");
+        let with_name = cls
+            .class_method(sel!(pasteboardWithName:))
+            .expect("+[NSPasteboard pasteboardWithName:]");
+        let installed = PRIVATE.set(PrivatePasteboard {
+            board,
+            system,
+            general_name,
+            with_name: with_name.implementation(),
+        });
+        if installed.is_err() {
+            return;
+        }
+        with_name.set_implementation(std::mem::transmute::<WithName, Imp>(private_with_name));
+        general.set_implementation(std::mem::transmute::<
+            unsafe extern "C-unwind" fn(*const AnyClass, Sel) -> *mut AnyObject,
+            Imp,
+        >(private_general));
+    }
+}
+
+/// Clears the private pasteboard and writes `items` (NSPasteboardWriting) to it.
+///
+/// # Safety
+/// Main thread only; every item is a live NSPasteboardWriting object.
+unsafe fn put_on_private(items: &[Retained<AnyObject>]) -> serde_json::Value {
+    let Some(private) = PRIVATE.get() else {
+        return serde_json::json!({ "error": "no private pasteboard: refusing to touch the system clipboard" });
+    };
+    let _: isize = msg_send![&*private.board, clearContents];
+    let items = NSArray::from_retained_slice(items);
+    let written: Bool = msg_send![&*private.board, writeObjects: &*items];
+    if !written.as_bool() {
+        return serde_json::json!({ "error": "the private pasteboard refused the write" });
+    }
+    pasteboard_state(private)
+}
+
+/// What the private pasteboard holds, whether both clipboard names lead to it,
+/// and the system clipboard's change count, which a test compares before and
+/// after to prove nothing was written there.
+///
+/// # Safety
+/// Main thread only.
+unsafe fn pasteboard_state(private: &PrivatePasteboard) -> serde_json::Value {
+    let cls = class(c"NSPasteboard");
+    let board = Retained::as_ptr(&private.board) as *mut AnyObject;
+    let general: *mut AnyObject = msg_send![cls, generalPasteboard];
+    let named: *mut AnyObject = msg_send![cls, pasteboardWithName: &*private.general_name];
+    let text_type = NSString::from_str("public.utf8-plain-text");
+    let text: *mut NSString = msg_send![board, stringForType: &*text_type];
+    let types: *mut NSArray<NSString> = msg_send![board, types];
+    let types: Vec<String> = if types.is_null() {
+        Vec::new()
+    } else {
+        (*types).iter().map(|t| t.to_string()).collect()
+    };
+    let system_change_count: isize = msg_send![&*private.system, changeCount];
+    serde_json::json!({
+        "private": general == board && named == board,
+        "text": if text.is_null() { None } else { Some((*text).to_string()) },
+        "types": types,
+        "system_change_count": system_change_count,
+    })
+}
+
+/// Finder's Copy of `path`: its file URL, its name as text, and its icon.
+///
+/// # Safety
+/// Main thread only.
+unsafe fn file_copy_item(path: &str) -> Retained<AnyObject> {
+    let item: Retained<AnyObject> = msg_send![class(c"NSPasteboardItem"), new];
+    let path = NSString::from_str(path);
+    let url: *mut AnyObject = msg_send![class(c"NSURL"), fileURLWithPath: &*path];
+    let url_text: *mut NSString = msg_send![url, absoluteString];
+    let name: *mut NSString = msg_send![&*path, lastPathComponent];
+    let _: Bool =
+        msg_send![&*item, setString: url_text, forType: &*NSString::from_str("public.file-url")];
+    let _: Bool =
+        msg_send![&*item, setString: name, forType: &*NSString::from_str("public.utf8-plain-text")];
+    let workspace: *mut AnyObject = msg_send![class(c"NSWorkspace"), sharedWorkspace];
+    let icon: *mut AnyObject = msg_send![workspace, iconForFile: &*path];
+    let _: () = msg_send![icon, setSize: Size { width: 1024.0, height: 1024.0 }];
+    let tiff: *mut AnyObject = msg_send![icon, TIFFRepresentation];
+    let _: Bool = msg_send![&*item, setData: tiff, forType: &*NSString::from_str("public.tiff")];
+    item
+}
+
+/// The PNG at `png` as a picture with no file, or None when it cannot be read.
+///
+/// # Safety
+/// Main thread only.
+unsafe fn picture_item(png: &str) -> Option<Retained<AnyObject>> {
+    let data: *mut AnyObject =
+        msg_send![class(c"NSData"), dataWithContentsOfFile: &*NSString::from_str(png)];
+    if data.is_null() {
+        return None;
+    }
+    let rep: *mut AnyObject = msg_send![class(c"NSBitmapImageRep"), imageRepWithData: data];
+    if rep.is_null() {
+        return None;
+    }
+    let tiff: *mut AnyObject = msg_send![rep, TIFFRepresentation];
+    let item: Retained<AnyObject> = msg_send![class(c"NSPasteboardItem"), new];
+    let _: Bool = msg_send![&*item, setData: tiff, forType: &*NSString::from_str("public.tiff")];
+    let _: Bool = msg_send![&*item, setData: data, forType: &*NSString::from_str("public.png")];
+    Some(item)
 }
 
 struct DragIvars {
@@ -621,6 +803,28 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                     *y,
                     *device_pixel_ratio,
                 );
+            }
+            Input::PutText { text } => {
+                let item: Retained<AnyObject> = msg_send![class(c"NSPasteboardItem"), new];
+                let text = NSString::from_str(text);
+                let kind = NSString::from_str("public.utf8-plain-text");
+                let _: Bool = msg_send![&*item, setString: &*text, forType: &*kind];
+                return put_on_private(&[item]);
+            }
+            Input::PutFileCopy { path } => {
+                return put_on_private(&[file_copy_item(path)]);
+            }
+            Input::PutPicture { png } => {
+                let Some(item) = picture_item(png) else {
+                    return serde_json::json!({ "error": format!("no picture at {png}") });
+                };
+                return put_on_private(&[item]);
+            }
+            Input::ReadPasteboard => {
+                let Some(private) = PRIVATE.get() else {
+                    return serde_json::json!({ "error": "no private pasteboard" });
+                };
+                return pasteboard_state(private);
             }
         }
         serde_json::json!({ "app_active": active.as_bool(), "taken_by": taken_by })

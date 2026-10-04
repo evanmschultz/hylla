@@ -1,13 +1,14 @@
-//! Pastes into a terminal in the REAL desktop app: a marker put on the system
+//! Pastes into a terminal in the REAL desktop app: a marker put on the
 //! clipboard reaches a running `cat` through Cmd+V and through the terminal's
 //! right-click Paste. The real window, web view, clipboard plugin and shell are
 //! all in the path; Playwright reaches none of them.
 //!
-//! Opt-in: it opens a window and writes the system clipboard, so it is
-//! `#[ignore]`d and a default run reports it SKIPPED. Asked for, it runs or
-//! fails as NOT RUN, never passes unrun. The clipboard's text is saved first
-//! and put back however the test ends; a clipboard holding more than text is
-//! never overwritten.
+//! The clipboard is the app's private pasteboard (`src/wdio_native.rs`): the
+//! system clipboard is never written, and each test fails if its change count
+//! moved.
+//!
+//! Opt-in: it opens a window, so it is `#[ignore]`d and a default run reports
+//! it SKIPPED. Asked for, it runs or fails as NOT RUN, never passes unrun.
 //!
 //! The Cmd+V and the right-click are AppKit events (`src/wdio_native.rs`),
 //! handed to the window as `NSApplication` hands an active app's: WebDriver's
@@ -22,30 +23,11 @@ mod real_app;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use real_app::clipboard::{set_clipboard, types_a_text_restore_loses, SavedClipboard};
+use real_app::clipboard::SystemClipboard;
 use real_app::{wdio_bin, RealApp};
 
 /// Directory the screenshots land in.
 const SHOT_DIR_ENV: &str = "HYLLA_REALAPP_SHOT_DIR";
-
-#[test]
-fn a_text_restore_refuses_a_clipboard_holding_more_than_text() {
-    assert_eq!(
-        types_a_text_restore_loses(
-            "«class utf8», 54, «class ut16», 110, string, 54, Unicode text, 108\n"
-        ),
-        Vec::<String>::new()
-    );
-    assert_eq!(types_a_text_restore_loses(""), Vec::<String>::new());
-    assert_eq!(
-        types_a_text_restore_loses("«class PNGf», 40018, «class 8BPS», 9000, TIFF picture, 70000"),
-        ["«class PNGf»", "«class 8BPS»", "TIFF picture"]
-    );
-    assert_eq!(
-        types_a_text_restore_loses("«class RTF », 300, «class utf8», 5, string, 5"),
-        ["«class RTF »"]
-    );
-}
 
 /// A page script with `ta` bound to the terminal's input, `key` and `type`
 /// sending events to it, and `done` the WebDriver callback.
@@ -88,7 +70,7 @@ async fn wait_for_file(path: &Path, what: &str, within: Duration, has: impl Fn(&
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "opens the real app and writes the system clipboard: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
+#[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_pastes_the_clipboard_into_a_terminal() {
     let bin = wdio_bin("real_app_pastes_the_clipboard_into_a_terminal");
     let shots = std::env::var(SHOT_DIR_ENV)
@@ -100,8 +82,9 @@ async fn real_app_pastes_the_clipboard_into_a_terminal() {
     let by_key = format!("HYLLA-CMD-V-{nonce}");
     let by_menu = format!("HYLLA-MENU-PASTE-{nonce}");
 
-    let _saved = SavedClipboard::take("real_app_pastes_the_clipboard_into_a_terminal");
     let app = RealApp::launch(&bin, data.path()).await;
+    let report = data.path().join("native-input.json");
+    let system = SystemClipboard::note(&app, &report).await;
 
     // A fresh data dir opens no terminal: the Terminals panel makes one. Its
     // rail button shows the panel, and a folded sidebar unfolds on a click.
@@ -135,8 +118,7 @@ async fn real_app_pastes_the_clipboard_into_a_terminal() {
     })
     .await;
 
-    let report = data.path().join("native-input.json");
-    set_clipboard(by_key.as_bytes());
+    app.put_text(&report, &by_key).await;
     // A real Cmd+V reaches the page as a key event before any menu sees it:
     // WebKit takes it as a key equivalent and hands the page a trusted
     // keydown, which is where the terminal reads the clipboard itself.
@@ -188,7 +170,7 @@ async fn real_app_pastes_the_clipboard_into_a_terminal() {
     })
     .await;
 
-    set_clipboard(by_menu.as_bytes());
+    app.put_text(&report, &by_menu).await;
     // WebKit's own page menu is modal and would open over whatever is in front
     // of this window, so the click is sent only where the terminal answers it.
     let target = app
@@ -242,6 +224,7 @@ async fn real_app_pastes_the_clipboard_into_a_terminal() {
     )
     .await;
 
+    system.assert_untouched(&app, &report).await;
     drop(app.end().await);
 }
 
@@ -265,53 +248,6 @@ with open(out, "wb") as f:
     f.write(got)
 "#;
 
-/// Puts on the system clipboard what Finder's Copy of `file` puts there: its
-/// file URL, its name as text, and its icon as a picture.
-fn copy_file_as_finder_does(file: &Path) {
-    jxa(&format!(
-        "const p = {path};
-         const item = $.NSPasteboardItem.alloc.init;
-         item.setStringForType($.NSURL.fileURLWithPath(p).absoluteString, 'public.file-url');
-         item.setStringForType($(p).lastPathComponent, 'public.utf8-plain-text');
-         const icon = $.NSWorkspace.sharedWorkspace.iconForFile(p);
-         icon.setSize($.NSMakeSize(1024, 1024));
-         item.setDataForType(icon.TIFFRepresentation, 'public.tiff');
-         pb.writeObjects($([item]));",
-        path = serde_json::to_string(&file.display().to_string()).expect("json"),
-    ));
-}
-
-/// Puts the picture in `png` on the system clipboard, with no file: what a
-/// screenshot taken to the clipboard leaves there.
-fn copy_picture(png: &Path) {
-    jxa(&format!(
-        "const data = $.NSData.dataWithContentsOfFile({path});
-         pb.setDataForType($.NSImage.alloc.initWithData(data).TIFFRepresentation, 'public.tiff');
-         pb.setDataForType(data, 'public.png');",
-        path = serde_json::to_string(&png.display().to_string()).expect("json"),
-    ));
-}
-
-/// Runs `body` with `pb` bound to the cleared general pasteboard.
-fn jxa(body: &str) {
-    let script = format!(
-        "ObjC.import('AppKit');
-         const pb = $.NSPasteboard.generalPasteboard;
-         pb.clearContents;
-         {body}
-         'ok';"
-    );
-    let out = std::process::Command::new("osascript")
-        .args(["-l", "JavaScript", "-e", &script])
-        .output()
-        .expect("run osascript");
-    assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "ok",
-        "clipboard write failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
 /// A 2x1 PNG, red then blue: a picture, not an icon.
 const PICTURE_PNG: &[u8] = &[
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -328,7 +264,7 @@ const PICTURE_PNG: &[u8] = &[
 /// empty paste for the copied FILE is what made Claude Code attach the file's
 /// generic icon instead of the picture.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "opens the real app and writes the system clipboard: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
+#[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_pastes_a_copied_file_by_name_and_a_copied_picture_empty() {
     const TEST: &str = "real_app_pastes_a_copied_file_by_name_and_a_copied_picture_empty";
     let bin = wdio_bin(TEST);
@@ -344,8 +280,9 @@ async fn real_app_pastes_a_copied_file_by_name_and_a_copied_picture_empty() {
     let picture = work.join("known-picture.png");
     std::fs::write(&picture, PICTURE_PNG).expect("picture");
 
-    let _saved = SavedClipboard::take(TEST);
     let app = RealApp::launch(&bin, data.path()).await;
+    let report = work.join("native-input.json");
+    let system = SystemClipboard::note(&app, &report).await;
     let opened = app
         .until_ok(
             "a terminal",
@@ -390,14 +327,14 @@ async fn real_app_pastes_a_copied_file_by_name_and_a_copied_picture_empty() {
     let cmd_v = "ta.focus();
          key({ key: 'v', code: 'KeyV', keyCode: 86, metaKey: true });
          setTimeout(() => done({ ok: true, alerts: alerts() }), 1500);";
-    copy_file_as_finder_does(&picture);
+    app.put_file_copy(&report, &picture).await;
     let pressed = app.run_async(&page(cmd_v)).await;
     assert_eq!(
         pressed["alerts"],
         serde_json::json!([]),
         "copied file: {pressed}"
     );
-    copy_picture(&picture);
+    app.put_picture(&report, &picture).await;
     let pressed = app.run_async(&page(cmd_v)).await;
     assert_eq!(
         pressed["alerts"],
@@ -425,5 +362,6 @@ async fn real_app_pastes_a_copied_file_by_name_and_a_copied_picture_empty() {
             .await;
     }
 
+    system.assert_untouched(&app, &report).await;
     drop(app.end().await);
 }

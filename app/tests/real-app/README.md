@@ -86,15 +86,24 @@ not acceptance for a surface.
 
 ## The clipboard tests
 
-`real_app_card_text.rs` and `real_app_terminal_paste.rs` write the system
-clipboard, so they are `#[ignore]`d: a default run reports them SKIPPED.
+`real_app_card_text.rs` and `real_app_terminal_paste.rs` copy and paste. The
+system clipboard is the person's, so a `wdio` build never writes it:
+
+- Every copy and paste in that build uses a private pasteboard
+  (`use_private_pasteboard` in `src/wdio_native.rs`). Tests put text, a file or
+  a picture there through `RealApp::put_text` and its siblings.
+- Each test reads the system clipboard's change count at the start and the end,
+  and fails if it moved.
+
+They open a window, so they are `#[ignore]`d: a default run reports them
+SKIPPED.
 
 - Run them with `--run-ignored only` and `HYLLA_REALAPP_BIN` set.
 - Build the tests with the same features as the binary
   (`--features wdio,tauri/custom-protocol`). Otherwise nextest rebuilds
   `hylla-app` without WebDriver into the same target dir.
-- Asked for but unable to run (no binary, or a clipboard holding an image),
-  a test fails as NOT RUN. It never passes unrun.
+- Asked for but unable to run (no binary), a test fails as NOT RUN. It never
+  passes unrun.
 
 `real_app_pastes_a_copied_file_by_name_and_a_copied_picture_empty` puts a
 Finder-style file copy, then a picture, on the clipboard and records the bytes a

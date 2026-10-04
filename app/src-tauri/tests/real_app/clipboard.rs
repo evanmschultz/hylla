@@ -1,79 +1,104 @@
-//! The system clipboard for the real-app tests. It is shared with whoever uses
-//! this Mac, so a test saves its text first and puts it back however the test
-//! ends; a clipboard holding more than text fails the test as NOT RUN, never
-//! overwritten.
+//! The clipboard for the real-app tests: the app's private pasteboard
+//! (`src/wdio_native.rs`), never the system clipboard. The system clipboard
+//! belongs to whoever uses this Mac; a test only reads its change count, to
+//! prove nothing it did was written there.
 
-use std::io::Write as _;
-use std::process::{Command, Stdio};
+use std::path::Path;
 
-pub fn set_clipboard(text: &[u8]) {
-    let mut child = Command::new("pbcopy")
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("run pbcopy");
-    child
-        .stdin
-        .take()
-        .expect("pbcopy stdin")
-        .write_all(text)
-        .expect("write pbcopy");
-    assert!(child.wait().expect("pbcopy").success(), "pbcopy failed");
+use super::RealApp;
+
+/// The private pasteboard as the app reports it after an input.
+pub struct Pasteboard {
+    pub text: Option<String>,
+    pub types: Vec<String>,
+    system_change_count: i64,
 }
 
-pub fn read_clipboard() -> String {
-    let out = Command::new("pbpaste").output().expect("run pbpaste");
-    assert!(out.status.success(), "pbpaste failed");
-    String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-/// The pasteboard types `pbcopy` puts back exactly. Anything else on the
-/// clipboard (an image, a file, rich text) would be lost by a text restore.
-const TEXT_ONLY_TYPES: [&str; 4] = ["«class utf8»", "«class ut16»", "string", "Unicode text"];
-
-/// The types AppleScript's `clipboard info` lists that a text restore would
-/// lose. Its output alternates type and byte size: `string, 54, ...`.
-pub fn types_a_text_restore_loses(clipboard_info: &str) -> Vec<String> {
-    clipboard_info
-        .trim()
-        .split(", ")
-        .step_by(2)
-        .filter(|t| !t.is_empty() && !TEXT_ONLY_TYPES.contains(t))
-        .map(str::to_owned)
-        .collect()
-}
-
-/// Puts the clipboard's text back when the test ends, pass or panic.
-pub struct SavedClipboard(Vec<u8>);
-
-impl SavedClipboard {
-    /// Panics, naming `test` as NOT RUN, when the clipboard holds more than
-    /// text: the test must not destroy someone's image, and a test that did
-    /// not run must never read as a pass.
-    pub fn take(test: &str) -> Self {
-        let info = Command::new("osascript")
-            .args(["-e", "clipboard info"])
-            .output()
-            .expect("run osascript");
-        assert!(
-            info.status.success(),
-            "clipboard info failed: {}",
-            String::from_utf8_lossy(&info.stderr)
-        );
-        let lost = types_a_text_restore_loses(&String::from_utf8_lossy(&info.stdout));
-        assert!(
-            lost.is_empty(),
-            "NOT RUN {test}: the clipboard holds {} and only its text could be put back; \
-             copy some plain text and re-run",
-            lost.join(", ")
-        );
-        let out = Command::new("pbpaste").output().expect("run pbpaste");
-        assert!(out.status.success(), "pbpaste failed");
-        Self(out.stdout)
+fn read(answer: &serde_json::Value) -> Pasteboard {
+    assert_eq!(
+        answer["private"],
+        serde_json::Value::Bool(true),
+        "the app's copy and paste do not lead to its private pasteboard: {answer}"
+    );
+    Pasteboard {
+        text: answer["text"].as_str().map(str::to_owned),
+        types: answer["types"]
+            .as_array()
+            .map(|t| {
+                t.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        system_change_count: answer["system_change_count"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("no system change count in {answer}")),
     }
 }
 
-impl Drop for SavedClipboard {
-    fn drop(&mut self) {
-        set_clipboard(&self.0);
+impl RealApp {
+    /// The private pasteboard now holds `text`.
+    pub async fn put_text(&self, report: &Path, text: &str) -> Pasteboard {
+        read(
+            &self
+                .native_input(
+                    report,
+                    serde_json::json!({ "kind": "put_text", "text": text }),
+                )
+                .await,
+        )
+    }
+
+    /// The private pasteboard now holds what Finder's Copy of `file` holds.
+    pub async fn put_file_copy(&self, report: &Path, file: &Path) -> Pasteboard {
+        read(
+            &self
+                .native_input(
+                    report,
+                    serde_json::json!({ "kind": "put_file_copy", "path": file.display().to_string() }),
+                )
+                .await,
+        )
+    }
+
+    /// The private pasteboard now holds the picture in `png`, with no file.
+    pub async fn put_picture(&self, report: &Path, png: &Path) -> Pasteboard {
+        read(
+            &self
+                .native_input(
+                    report,
+                    serde_json::json!({ "kind": "put_picture", "png": png.display().to_string() }),
+                )
+                .await,
+        )
+    }
+
+    /// What the private pasteboard holds now.
+    pub async fn pasteboard(&self, report: &Path) -> Pasteboard {
+        read(
+            &self
+                .native_input(report, serde_json::json!({ "kind": "read_pasteboard" }))
+                .await,
+        )
+    }
+}
+
+/// The system clipboard's change count when a test began.
+pub struct SystemClipboard(i64);
+
+impl SystemClipboard {
+    pub async fn note(app: &RealApp, report: &Path) -> Self {
+        Self(app.pasteboard(report).await.system_change_count)
+    }
+
+    /// Fails when the system clipboard changed since `note`. A person copying
+    /// something meanwhile also fails it: re-run, since a change cannot be told
+    /// apart from one this test made.
+    pub async fn assert_untouched(&self, app: &RealApp, report: &Path) {
+        let now = app.pasteboard(report).await.system_change_count;
+        assert_eq!(
+            now, self.0,
+            "the system clipboard changed during the test; nothing a test does may write there"
+        );
     }
 }
