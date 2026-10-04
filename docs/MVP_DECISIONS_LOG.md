@@ -16679,3 +16679,20 @@ needed on the fly."
 Broken if: the channel's shape is compiled in; a preview forces a whole-board read; a timed
 change does not revert.
 
+## DL-483 · EVERY SETTING HAS GLOBAL, PER-PROJECT AND TEMPORARY SCOPES; ANY CHANGE MADE OVER MCP NEEDS THE USER'S APPROVAL, EXCEPT THE BOARD CHANNEL SHAPE (dev-ruled 2026-10-04, chat)
+
+The developer: "When the orch changes the channel ... they should be allowed to do it for a set
+period of time. They could say, 'For these next 5 hours, send me the full thing' ... For all the
+other setting stuff, it's global, per project, or temporary, and the user gets prompted and has to
+approve and can deny, with details, of course, like every other MCP-based setting change."
+
+1. The board channel shape (DL-482) may be changed by the orchestrator over MCP for a stated period
+   (e.g. "the next 5 hours"), with no approval prompt; it reverts by itself when the period ends.
+2. Every other setting can be set globally, per project, or temporarily (for a stated period),
+   with the same power in the app and over MCP.
+3. Any setting change requested over MCP prompts the user, who approves or denies; a denial may
+   carry details, which go back to the calling agent (DL-480 item 6).
+
+Broken if: a setting lacks a temporary or per-project scope; an MCP change other than the channel
+shape takes effect without the user's approval; a temporary change outlives its period.
+
