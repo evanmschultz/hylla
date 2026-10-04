@@ -247,6 +247,8 @@ pub fn router(state: RouterState) -> Router {
         .route("/workflow_events", get(workflow_events))
         .route("/workflow_run", post(workflow_run_route))
         .route("/kanban_board", get(kanban_board_route))
+        .route("/kanban_board_mark", get(kanban_board_mark_route))
+        .route("/kanban_card", get(kanban_card_route))
         .route("/attachment", get(attachment_route))
         .route("/attachment_trust", post(attachment_trust_set_route))
         .route("/file_trust_list", get(file_trust_list))
@@ -436,6 +438,32 @@ async fn kanban_board_route(
     State(state): State<RouterState>,
 ) -> Result<Json<KanbanBoard>, SettingsHttpError> {
     Ok(Json(kanban_board(&state.work, &state.settings).await?))
+}
+
+/// `GET /kanban_board_mark`: what a board reader polls; it moves whenever
+/// `/kanban_board` would answer differently.
+async fn kanban_board_mark_route(
+    State(state): State<RouterState>,
+) -> Result<Json<crate::dto::KanbanBoardMark>, SettingsHttpError> {
+    Ok(Json(
+        crate::work_board::kanban_board_mark(&state.work, &state.settings).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct CardQuery {
+    id: String,
+}
+
+/// `GET /kanban_card?id=`: one card as the board shows it; both halves empty
+/// when it is not on the board. The id of a node that is not a card is a 400.
+async fn kanban_card_route(
+    State(state): State<RouterState>,
+    Query(q): Query<CardQuery>,
+) -> Result<Json<crate::dto::KanbanCardRead>, SettingsHttpError> {
+    Ok(Json(
+        crate::work_board::kanban_card(&state.work, &q.id).await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -701,6 +729,7 @@ impl From<KanbanBoardError> for SettingsHttpError {
     fn from(e: KanbanBoardError) -> Self {
         match e {
             KanbanBoardError::Settings(e) => SettingsHttpError::Settings(e),
+            KanbanBoardError::NotACard { .. } => SettingsHttpError::Bad(e.to_string()),
             other @ (KanbanBoardError::Corrupt { .. }
             | KanbanBoardError::AttachmentLimitsUndeclared
             | KanbanBoardError::AttachmentUntrusted(_)
@@ -2551,6 +2580,119 @@ mod tests {
         let board: KanbanBoard = serde_json::from_slice(&bytes).expect("board json");
         let names: Vec<&str> = board.columns.iter().map(|c| c.name.as_str()).collect();
         assert!(names.contains(&"triage"), "{names:?}");
+    }
+
+    /// `GET /kanban_board_mark` moves when a card is written and holds still
+    /// otherwise; `GET /kanban_card` serves that card alone, an empty read for
+    /// one not on the board, and a 400 for an id that is not a card's.
+    #[tokio::test]
+    async fn mark_and_card_routes_serve_the_change_signal_and_one_card() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        // Two handles on one work.db: the route's, and the writer's, as an
+        // agent writes from its own process.
+        let dir = tempfile::tempdir().expect("dir");
+        let open = || async {
+            WorkGraph::from_storage(Arc::new(
+                SqliteStorage::open_local(dir.path().join("work.db"))
+                    .await
+                    .expect("work"),
+            ))
+            .await
+            .expect("work schema")
+        };
+        let work = open().await;
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings, open().await)
+                .await
+                .expect("state"),
+        );
+        let get = |uri: String| {
+            let app = app.clone();
+            async move {
+                let request = axum::http::Request::get(uri)
+                    .body(Body::empty())
+                    .expect("request");
+                let response = oneshot(app, request).await.expect("infallible");
+                let status = response.status();
+                let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                    .await
+                    .expect("body");
+                (status, bytes)
+            }
+        };
+        let mark = || async {
+            let (status, bytes) = get("/kanban_board_mark".to_owned()).await;
+            assert_eq!(status, StatusCode::OK);
+            serde_json::from_slice::<crate::dto::KanbanBoardMark>(&bytes)
+                .expect("mark json")
+                .mark
+        };
+        let empty = mark().await;
+        assert_eq!(mark().await, empty, "no write, same mark");
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("cols");
+        let card = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "k".into(),
+                    author: hylla_work::Author::new("dev").expect("author"),
+                    title: "Kept".into(),
+                    column: "todo".into(),
+                    body: "b".into(),
+                },
+                &cols,
+            )
+            .await
+            .expect("card");
+        assert_ne!(mark().await, empty, "a new card moves the mark");
+
+        let id = card.id.as_str();
+        let (status, bytes) = get(format!("/kanban_card?id={}", urlencode(id))).await;
+        assert_eq!(status, StatusCode::OK);
+        let read: crate::dto::KanbanCardRead = serde_json::from_slice(&bytes).expect("card json");
+        assert_eq!(read.free_card.map(|c| c.title).as_deref(), Some("Kept"));
+        let never = work
+            .id_for(hylla_work::WorkNodeKind::Card, "never")
+            .expect("id");
+        let (status, bytes) = get(format!("/kanban_card?id={}", urlencode(never.as_str()))).await;
+        assert_eq!(status, StatusCode::OK);
+        let read: crate::dto::KanbanCardRead = serde_json::from_slice(&bytes).expect("card json");
+        assert_eq!((read.card, read.free_card), (None, None));
+        let comment = work
+            .create(
+                hylla_work::NewWorkNode {
+                    kind: hylla_work::WorkNodeKind::Comment,
+                    key: "c".into(),
+                    author: hylla_work::Author::new("dev").expect("author"),
+                    body: "remark".into(),
+                },
+                &[(hylla_work::WorkEdgeKind::On, card.id.clone())],
+            )
+            .await
+            .expect("comment");
+        let (status, _) = get(format!(
+            "/kanban_card?id={}",
+            urlencode(comment.id.as_str())
+        ))
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    fn urlencode(s: &str) -> String {
+        s.bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                    (b as char).to_string()
+                }
+                _ => format!("%{b:02X}"),
+            })
+            .collect()
     }
 
     /// `POST /card_delete` deletes a board card, answers 404 for one already gone and 409 for

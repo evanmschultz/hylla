@@ -35,9 +35,10 @@ use std::collections::BTreeMap;
 
 use camino::Utf8PathBuf;
 use hylla_config::{AlgoModelSetting, ProviderSetting};
-use hylla_fe_api::work_board::{kanban_board, kanban_card_delete};
+use hylla_fe_api::work_board::{kanban_board, kanban_board_mark, kanban_card, kanban_card_delete};
 use hylla_fe_api::{
-    CardDeleteOutcome, CardDeleteRequest, KanbanBoard, WorkflowEvent, WorkflowEventPage,
+    CardDeleteOutcome, CardDeleteRequest, KanbanBoard, KanbanBoardMark, KanbanCardRead,
+    WorkflowEvent, WorkflowEventPage,
 };
 use hylla_settings::{
     model_setting_key, provider_setting_key, strip_model_setting_prefix,
@@ -467,6 +468,29 @@ pub async fn hylla_workflow_events(
 #[tauri::command]
 pub async fn hylla_kanban_board(state: State<'_, HyllaState>) -> Result<KanbanBoard, String> {
     kanban_board(state.work(), state.settings())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `GET /kanban_board_mark`: what a board
+/// reader polls, moving whenever the board would read differently.
+#[tauri::command]
+pub async fn hylla_kanban_board_mark(
+    state: State<'_, HyllaState>,
+) -> Result<KanbanBoardMark, String> {
+    kanban_board_mark(state.work(), state.settings())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `GET /kanban_card`: one card as the board
+/// shows it.
+#[tauri::command]
+pub async fn hylla_kanban_card(
+    state: State<'_, HyllaState>,
+    card_id: String,
+) -> Result<KanbanCardRead, String> {
+    kanban_card(state.work(), &card_id)
         .await
         .map_err(|e| e.to_string())
 }

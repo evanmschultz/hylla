@@ -1043,6 +1043,24 @@ export interface KanbanBoard {
   free_cards: KanbanFreeCard[];
 }
 
+/**
+ * What a board reader polls — mirror of `hylla_fe_api::KanbanBoardMark`. Two
+ * marks that differ mean the board may read differently. Opaque: compared,
+ * never taken apart.
+ */
+export interface KanbanBoardMark {
+  mark: string;
+}
+
+/**
+ * One card as the board shows it — mirror of `hylla_fe_api::KanbanCardRead`.
+ * At most one half is set; both are null when the card is not on the board.
+ */
+export interface KanbanCardRead {
+  card: KanbanCard | null;
+  free_card: KanbanFreeCard | null;
+}
+
 /** One card tied to no run — mirror of `hylla_fe_api::KanbanFreeCard`. */
 export interface KanbanFreeCard {
   /** Work-graph node id. */
