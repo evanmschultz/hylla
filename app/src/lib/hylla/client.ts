@@ -44,6 +44,8 @@ import type {
   IngestSummary,
   IngestTypeDefaultRequest,
   KanbanBoard,
+  KanbanBoardMark,
+  KanbanCardRead,
   ModelSettingWire,
   Node as HyllaNode,
   NodeDetail,
@@ -521,6 +523,16 @@ export interface HyllaClient {
    * declared order.
    */
   kanbanBoard(): Promise<KanbanBoard>;
+  /**
+   * What a board reader polls instead of the board: it moves whenever
+   * {@link kanbanBoard} would read differently, and costs two small reads.
+   */
+  kanbanBoardMark(): Promise<KanbanBoardMark>;
+  /**
+   * One card as the board shows it; both halves empty when it is not on the
+   * board. The id of anything that is not a card is refused.
+   */
+  kanbanCard(cardId: string): Promise<KanbanCardRead>;
   /**
    * One board attachment's bytes, by its id alone, size-checked against the
    * declared limit and verified against the hash recorded when it was
@@ -1063,6 +1075,20 @@ class HyllaTransportClient implements HyllaClient {
     return t.kind === "tauri"
       ? tauriInvoke("hylla_kanban_board")
       : httpRequest(t.baseUrl, "/kanban_board");
+  }
+
+  async kanbanBoardMark(): Promise<KanbanBoardMark> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_kanban_board_mark")
+      : httpRequest(t.baseUrl, "/kanban_board_mark");
+  }
+
+  async kanbanCard(cardId: string): Promise<KanbanCardRead> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_kanban_card", { cardId })
+      : httpRequest(t.baseUrl, "/kanban_card", { query: { id: cardId } });
   }
 
   async attachmentRead(

@@ -222,9 +222,10 @@ mod tests {
 
     /// The committed fixture seeds, per viewport, a board card with a follow-up
     /// the board reads back linked to its original, a card holding one long
-    /// question, a card to delete with no thread, a card linking to files, and
-    /// a card linking to one file of its own to be asked about; and, for the
-    /// phone only, a short question under a title that wraps.
+    /// question, a card to delete with no thread, a card the board-poll spec
+    /// deletes while the board is open, a card linking to files, and a card
+    /// linking to one file of its own to be asked about; and, for the phone
+    /// only, a short question under a title that wraps.
     #[tokio::test]
     async fn the_shipped_fixture_reads_back_as_board_cards_with_a_follow_up() {
         let (work, settings) = stores().await;
@@ -243,7 +244,16 @@ mod tests {
         let board = hylla_fe_api::work_board::kanban_board(&work, &settings)
             .await
             .expect("board");
-        assert_eq!(board.free_cards.len(), 16, "{:?}", board.free_cards);
+        assert_eq!(board.free_cards.len(), 19, "{:?}", board.free_cards);
+        assert_eq!(
+            board
+                .free_cards
+                .iter()
+                .filter(|c| c.id.contains("/e2e-poll-") && c.questions.is_empty())
+                .count(),
+            3,
+            "one card per viewport with no thread, for the board-poll spec"
+        );
         let with_prefix = |prefix: &str| -> Vec<_> {
             board
                 .free_cards

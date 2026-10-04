@@ -75,6 +75,27 @@
       "questions": []
     },
     {
+      "key": "e2e-poll-mobile-375x667",
+      "title": "Stale note (phone)",
+      "column": "backlog",
+      "body": "A note that goes while the board is open.",
+      "questions": []
+    },
+    {
+      "key": "e2e-poll-tablet-768x1024",
+      "title": "Stale note (tablet)",
+      "column": "backlog",
+      "body": "A note that goes while the board is open.",
+      "questions": []
+    },
+    {
+      "key": "e2e-poll-desktop-1280x800",
+      "title": "Stale note (desktop)",
+      "column": "backlog",
+      "body": "A note that goes while the board is open.",
+      "questions": []
+    },
+    {
       "key": "e2e-attach-mobile-375x667",
       "title": "Linked files (phone)",
       "column": "backlog",

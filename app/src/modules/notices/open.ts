@@ -1,4 +1,4 @@
-import { createHyllaClient } from "@/lib/hylla/client";
+import { sharedBoardReader } from "@/lib/boardReader";
 import type { KanbanBoard } from "@/lib/hylla/types";
 import { requestQuestion } from "@/lib/questionLink";
 import { type OpenTerminalDeps, openLinkedTerminal } from "@/lib/terminalLink";
@@ -15,9 +15,13 @@ export const NOTICE_FROM_EARLIER =
 export const NOTICE_TOO_OLD = "That notice is too old to open anything.";
 export const STAYED = "You are still where you were.";
 
-/** The board as notices read it; the client is built on first use. */
+/**
+ * The board as notices read it: through the app's shared reader, so a board
+ * already read for the board page is not read again, and an unchanged board
+ * costs only its mark.
+ */
 export const loadNoticeBoard = (): Promise<KanbanBoard> =>
-  createHyllaClient().kanbanBoard();
+  sharedBoardReader().read();
 
 /** Whether the terminal a notice names is still open. */
 export function terminalOpen(tabs: Tab[], tabId: number, leafId: number) {

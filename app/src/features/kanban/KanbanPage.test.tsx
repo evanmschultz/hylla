@@ -16,6 +16,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { movingMark } from "@/lib/boardReader.test-support";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import KanbanPage from "./KanbanPage";
@@ -92,6 +93,7 @@ describe("KanbanPage answer whose link dropped", () => {
     });
     const client = {
       kanbanBoard,
+      kanbanBoardMark: movingMark(),
       kanbanCardAnswer,
       workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
     } as unknown as HyllaClient;
@@ -147,6 +149,7 @@ describe("KanbanPage answer whose link dropped", () => {
     });
     const client = {
       kanbanBoard,
+      kanbanBoardMark: movingMark(),
       kanbanCardAnswer,
       workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
     } as unknown as HyllaClient;
@@ -197,6 +200,7 @@ describe("KanbanPage answer that timed out with the link up", () => {
     });
     const client = {
       kanbanBoard,
+      kanbanBoardMark: movingMark(),
       kanbanCardAnswer,
       workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
     } as unknown as HyllaClient;
@@ -247,6 +251,7 @@ describe("KanbanPage card detail", () => {
     });
     const client = {
       kanbanBoard,
+      kanbanBoardMark: movingMark(),
       kanbanCardAnswer,
       workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
     } as unknown as HyllaClient;
@@ -346,6 +351,7 @@ describe("KanbanPage board card", () => {
     });
     const client = {
       kanbanBoard,
+      kanbanBoardMark: movingMark(),
       kanbanCardAnswer,
       workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
     } as unknown as HyllaClient;
@@ -389,6 +395,7 @@ describe("KanbanPage board card", () => {
     });
     const client = {
       kanbanBoard,
+      kanbanBoardMark: movingMark(),
       kanbanCardAnswer: vi.fn(),
       kanbanCardDelete,
       workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
@@ -443,6 +450,7 @@ describe("KanbanPage board card", () => {
     });
     const client = {
       kanbanBoard,
+      kanbanBoardMark: movingMark(),
       kanbanCardAnswer: vi.fn(),
       kanbanCardDelete: vi.fn(async () => {
         deleted = true;
@@ -479,6 +487,7 @@ describe("KanbanPage board card", () => {
     let answered = false;
     const client = {
       kanbanBoard: vi.fn(async () => boardOnly(answered)),
+      kanbanBoardMark: movingMark(),
       kanbanCardAnswer: vi.fn(async () => {
         answered = true;
         return {
@@ -536,6 +545,7 @@ function twoQuestions(): KanbanBoard {
 function linkClient(kanbanBoard: () => Promise<KanbanBoard>): HyllaClient {
   return {
     kanbanBoard: vi.fn(kanbanBoard),
+    kanbanBoardMark: movingMark(),
     kanbanCardAnswer: vi.fn(),
     workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
   } as unknown as HyllaClient;
@@ -663,6 +673,7 @@ describe("KanbanPage unknown run status", () => {
   it("says the status is unknown instead of showing the run as in-flight", async () => {
     const client = {
       kanbanBoard: vi.fn(async () => board(false)),
+      kanbanBoardMark: movingMark(),
       kanbanCardAnswer: vi.fn(),
       workflowEvents: vi.fn(async () => ({
         items: [
@@ -740,6 +751,7 @@ describe("KanbanPage finding cards", () => {
   function client(b: KanbanBoard): HyllaClient {
     return {
       kanbanBoard: vi.fn(async () => b),
+      kanbanBoardMark: movingMark(),
       workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
     } as unknown as HyllaClient;
   }
