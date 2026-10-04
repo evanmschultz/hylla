@@ -46,8 +46,8 @@
      (`profiles.md:473-481`), so the manifest override WINS.
   3. **Coverage writes a THIRD artifact tree** (`llvm-cov-target`) and `.profraw` on every run,
      because instrumented tests always execute.
-  **What IS floor:** 185 test executables averaging ~19.9 MiB, each statically linking libsql-ffi,
-  20 tree-sitter grammars, pdfium and rustls. **Steady state ~20-25 GB, NOT single digits.**
+  **What IS floor:** 185 test executables averaging ~19.9 MiB, each statically linking bundled SQLite
+  (`libsqlite3-sys`), 20 tree-sitter grammars, pdfium and rustls. **Steady state ~20-25 GB, NOT single digits.**
   **NO ECOSYSTEM ANSWER IS BEING MISSED:** ripgrep, rust-lang/cargo and tokio ship no local build
   tuning at all; rustc-dev-guide's own advice is to "check the size of the build directory from time
   to time" — i.e. exactly what `cargo xtask reclaim` does. Cargo has NO target GC, stable or unstable:
@@ -72,12 +72,12 @@
   the rebuilt delta and use `graphify update . --force` ONLY when the shrink is expected +
   byte-verified.
 - React 19 strict-mode double-mounts (fork-inherited FE); SolidJS-era notes are obsolete.
-- **The external `sqlite3` binary misplans `count(*)` / `count(rowid)` on `node_embeddings`** —
-  `libsql_vector_idx` is an expression index with an empty b-tree and gets chosen as a covering
-  index. **The result is ANALYZE-STATE DEPENDENT, not reliably zero** (DL-192: the same rows read
-  differently before and after `ANALYZE` under an identical `EXPLAIN QUERY PLAN`). It is
-  unpredictable, which is why it is BANNED rather than merely "known to read 0". **Use
-  `count(node_id)` or enumerate.** libsql's own engine reads correctly. When probing with `top_k`,
+- **`count(*)` / `count(rowid)` on `node_embeddings` is BANNED (DL-192); use `count(node_id)` or
+  enumerate.** A planner may answer `count(*)` from any covering index, and an index whose b-tree
+  does not hold every row then reads short — ANALYZE-state dependent, not reliably zero, under an
+  identical `EXPLAIN QUERY PLAN`. `count(node_id)` read correctly where `count(*)` did not.
+  The ban stands until the developer rules otherwise, whatever indexes the stock-SQLite schema
+  carries today. When probing with `top_k`,
   pass `k` strictly GREATER than the expected row count — a `k=1` probe proves nothing about
   totals — and remember `top_k` is HEAD-only, so it cannot verify historical windows at all.
 - **`cargo check` exit 0 says NOTHING about a trait-default runtime failure.** Five defaulted trait

@@ -147,10 +147,8 @@ embedder once, at startup; saving a setting does not change a running server.
 | `gdd.wal_dir` | `gdd-wal/` in the data directory | Config or env. A declared path is used as written. |
 | `RUST_LOG` | `info` | Environment. A blank value warns and uses `info`; an invalid value is an error. |
 
-`hylla data migrate` copies a legacy `.hylla/db.sqlite3` and its blobs into the resolved data
-directory and leaves the source in place. It refuses when the source is missing or the destination
-already exists. A `settings.db` from an older version upgrades automatically; a newer schema, or an
-ambiguous legacy harness command, is refused rather than dropping your data.
+A `settings.db` from an older version upgrades automatically; a newer schema, or an ambiguous
+legacy harness command, is refused rather than dropping your data.
 
 ### Agent tool limits
 
@@ -641,14 +639,14 @@ reviewed before it lands. Where `act` substitutes its own service for a hosted o
 path at all, that limit is stated where it matters: a local run is not evidence that hosted CI
 passes, and a hosted pass is not evidence the local run does.
 
-Storage tests run against a real embedded libsql store on a temp path — no Docker. Some tests use
+Storage tests run against a real embedded SQLite store on a temp path — no Docker. Some tests use
 faithful test doubles and some provider tests are opt-in and need credentials; each covers a
 different property. `cargo xtask ci` reports a skipped tier (for example, coverage when
 `cargo-llvm-cov` is absent) rather than passing it. The desktop app under `app/src-tauri` is
 excluded from the Cargo workspace and is checked separately.
 
 The workspace is organized as focused crates behind ports-and-adapters seams: a core model crate,
-the storage port and its embedded libsql adapter, ingest, enrichment, concept and search crates,
+the storage port and its embedded SQLite adapter, ingest, enrichment, concept and search crates,
 the MCP server, the CLI, the harness/workflow/audit layer, and an `xtask` automation crate; the
 desktop app is a Tauri v2 + React + TypeScript fork of terax. Dependency pins live in `Cargo.toml`
 and `Cargo.lock`.

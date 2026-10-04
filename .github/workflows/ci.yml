@@ -1,7 +1,7 @@
 # Hylla CI: the Rust lint/test tiers plus the frontend STATIC tier.
 #
 # PER-PUSH (fast, blocking): lint + test. COLD build of this 567-dep workspace
-# (aws-lc-sys/libsql-ffi/20 tree-sitter grammars, C builds) is ~50-60min on the
+# (aws-lc-sys/bundled SQLite/20 tree-sitter grammars, C builds) is ~50-60min on the
 # 2-core hosted runner; WARM it is 8-19min (measured, runs pre-2026-07-13). The
 # whole "CI hangs >2h" class was a cache-STARVATION loop, not a hang: rapid push
 # cadence + cancel-in-progress cancelled every run before Swatinem/rust-cache
