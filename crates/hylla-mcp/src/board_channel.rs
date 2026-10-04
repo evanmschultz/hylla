@@ -46,13 +46,14 @@ impl BoardChannel {
         }
     }
 
-    /// The tool that shows the whole thread: a pinned serve may only read its
-    /// own card.
-    fn read_tool(&self) -> &'static str {
+    /// How to read the rest of a card's thread: a pinned serve reads only its
+    /// own card, and a policy may keep the orchestrator's board read without
+    /// its card read.
+    fn read_hint(&self) -> &'static str {
         if self.card.is_some() {
             "hylla_card_get"
         } else {
-            "hylla_board_get"
+            "hylla_card_get with the event's card_id, or hylla_board_get with card_ids"
         }
     }
 
@@ -60,9 +61,9 @@ impl BoardChannel {
     pub(crate) fn instructions(&self) -> String {
         format!(
             "Board events arrive as <channel kind=\"answer|follow_up\" card_id=… question_id=…>.\n\
-             Each one is a reply to a question you asked.\n\
-             Read the full thread with {}.",
-            self.read_tool()
+             Each one is a reply to a question you asked, carried in full.\n\
+             Read the rest of the card's thread with {}.",
+            self.read_hint()
         )
     }
 }
@@ -204,7 +205,7 @@ impl Board {
                     "{} answered: {}\n{}",
                     answer.author.as_str(),
                     headline(question),
-                    preview(&answer.body, channel.read_tool())
+                    answer.body.trim()
                 ),
                 meta: BTreeMap::from([
                     ("kind", "answer".to_owned()),
@@ -232,7 +233,7 @@ impl Board {
                     "{} asked a follow-up on: {}\n{}",
                     follow_up.author.as_str(),
                     headline(&self.questions[original]),
-                    preview(&headline(follow_up), channel.read_tool())
+                    whole(follow_up)
                 ),
                 meta: BTreeMap::from([
                     ("kind", "follow_up".to_owned()),
@@ -255,14 +256,12 @@ fn headline(question: &WorkNode) -> String {
         .unwrap_or_else(|| question.body.lines().next().unwrap_or_default().to_owned())
 }
 
-/// The first line of `body`, saying where the rest is when there is more.
-fn preview(body: &str, read_tool: &str) -> String {
-    let trimmed = body.trim();
-    let first = trimmed.lines().next().unwrap_or_default();
-    if first.len() == trimmed.len() {
-        first.to_owned()
-    } else {
-        format!("{first} … (more in {read_tool})")
+/// A question in full: its title, when it has one, over its whole body.
+fn whole(question: &WorkNode) -> String {
+    let body = question.body.trim();
+    match question.title.as_deref().map(str::trim) {
+        Some(title) if !title.is_empty() && title != body => format!("{title}\n{body}"),
+        _ => body.to_owned(),
     }
 }
 
@@ -422,10 +421,7 @@ mod tests {
 
         let events = watcher.poll().await.expect("poll");
         assert_eq!(events.len(), 1, "{events:?}");
-        assert_eq!(
-            events[0].content,
-            "evan answered: mine?\nyes … (more in hylla_card_get)"
-        );
+        assert_eq!(events[0].content, "evan answered: mine?\nyes\nbecause");
         assert_eq!(events[0].meta["card_id"], "c1");
         assert_eq!(events[0].meta["question_id"], mine.id.to_string());
         assert_eq!(events[0].meta["answer_id"], answer.id.to_string());
@@ -502,5 +498,58 @@ mod tests {
         );
         assert_eq!(events[0].meta["kind"], "follow_up");
         assert_eq!(events[0].meta["follow_up_id"], follow_up.id.to_string());
+    }
+
+    /// The event carries the reply whole, every line of it, so the session
+    /// acts on it without reading the board.
+    #[tokio::test]
+    async fn an_answer_and_a_follow_up_arrive_whole() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let board_card = card(&work, "c1").await;
+        let mine = ask(&work, &board_card, "q-mine", "orchestrator", "which?").await;
+        let other = ask(&work, &board_card, "q-other", "orchestrator", "and?").await;
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work))
+            .await
+            .expect("start");
+
+        let long = "Go with the second.\n\nWhy:\n- it keeps the pin\n- it is smaller\n\nThen push.";
+        work.answer(&mine, author("evan"), long)
+            .await
+            .expect("answer");
+        let follow_up = format!("{}\n\nthe red one, or the blue one?", "x".repeat(400));
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "q-follow".to_owned(),
+                author: author("evan"),
+                body: follow_up.clone(),
+            },
+            &[
+                (WorkEdgeKind::On, board_card.id.clone()),
+                (WorkEdgeKind::CausedBy, other.id.clone()),
+            ],
+        )
+        .await
+        .expect("follow-up");
+
+        let events = watcher.poll().await.expect("poll");
+        let content = |kind: &str| {
+            events
+                .iter()
+                .find(|e| e.meta["kind"] == kind)
+                .unwrap_or_else(|| panic!("{kind}: {events:?}"))
+                .content
+                .clone()
+        };
+        assert_eq!(content("answer"), format!("evan answered: which?\n{long}"));
+        assert_eq!(
+            content("follow_up"),
+            format!("evan asked a follow-up on: and?\n{follow_up}")
+        );
+        assert!(
+            events.iter().all(|e| !e.content.contains("more in")),
+            "{events:?}"
+        );
     }
 }
