@@ -16482,3 +16482,18 @@ that it is actually working".
 Broken if: a GDD merge runs ingest; any step of the sequence needs a manual action; a promoted
 graph leaves the copy branch, its worktree or its git branch behind.
 
+## DL-475 · LLM-MADE LINKS BETWEEN TWO DOCS IN ONE REPO ARE ALLOWED, FLAG-ONLY; AMENDS SPEC INV-063 (3) (dev-ruled 2026-10-04, board card c014d95c)
+
+The developer chose option a on "Doc-to-doc links: allow LLM-made links between two docs in the same
+repo?": "A".
+
+1. An LLM may make a link between two non-code nodes in the same artifact (e.g. paragraph →
+   paragraph), labelled `Inferred`.
+2. Such a link only flags (a change marks the other side "review due" and bubbles); it never
+   schedules or re-summarises.
+3. It is switchable per project, and is built only after the doc-link benchmark against graphify
+   (DL-348 item 9) that card 7c3ad31e describes.
+
+Broken if: an `Inferred` doc-to-doc link changes summary order; it cannot be switched off; it ships
+without the benchmark.
+
