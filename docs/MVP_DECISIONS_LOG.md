@@ -16561,3 +16561,33 @@ docs-to-code, docs-to-doc, and so on, and concept mapping".
 Broken if: ingest work cannot be declared onto the direct route; the direct route can reach the web
 or files by default; a tool beyond Hylla's graph tools is on without the user declaring it.
 
+## DL-479 · DOC DRIFT: A CODE CHANGE CHECKS EVERY LINKED DOC; A MATCHING DOC IS RE-SUMMARISED, A DRIFTED ONE IS FLAGGED AND REPORTED; DOC-TO-DOC CHECKS ARE OPT-IN; SUPERSEDES DL-475 ITEM 2 (dev-ruled 2026-10-04, board card edee35e4)
+
+The developer: "docs to code are supposed to redo summaries so we can do the same thing we do with
+docstrings where we make sure things are accurate. this is needed to make sure docs don't drift from
+code. Doc-docs ... maybe we have a small llm confirm nothing changed and only have that llm run on
+that stuff when user configured it ... the summary is redone only if the old summary is stale
+because of the change and the docs didn't drift ... if it did drift it flags it and adds that to the
+metadata ... the list of those ones goes in the ingestion report". On the orchestrator's four
+additions: "Yes! good adds!"
+
+1. Doc → code, always on: when code changes, every doc linked to it gets a drift check, as a
+   docstring is checked against its function. A doc that still matches is re-summarised only if the
+   change made its summary stale. A drifted doc is not rewritten: the drift is recorded in its
+   metadata, naming the change that caused it, and the doc is listed in the ingest report for the
+   user or orchestrator to act on.
+2. Doc → doc: the same check runs only when the user turns it on, globally, per project, or per
+   ingest call (same power in the app and over MCP). The outcome rule is the same.
+3. Links found by an LLM also get the check; the report marks them "inferred link".
+4. The check is a declared task tier on the direct API route (DL-478) with a declared prompt the
+   developer reviews before it ships (DL-423 item 5).
+5. Its cost counts toward the ingest's declared spend, and the report states how many checks ran.
+6. A drift flag stays until resolved, by fixing the doc or by the user marking it accepted; it is
+   never cleared silently, and every report lists what is still open.
+
+This supersedes DL-475 item 2 ("only flags; never re-summarises").
+
+Broken if: a code change leaves a linked doc unchecked; a drifted doc is rewritten or its flag
+cleared silently; a doc-to-doc check runs without being turned on; the ingest report omits open
+drift.
+
