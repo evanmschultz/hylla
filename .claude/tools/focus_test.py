@@ -35,6 +35,26 @@ HUB = ("ASN:0x0-0x7058051:", '"CFBundleIdentifier"="com.apple.dt.Devices"\n"pid"
 # A cargo-built binary exec'd straight from a shell has no bundle id, only a pid.
 BARE = ("ASN:0x0-0x9990999:", '"CFBundleIdentifier"=[ NULL ]\n"pid"=4242\n')
 
+# macOS 27.0.1 prints the whole record for `-only`, every field it was not asked for NULL, and the
+# keys unquoted. Byte for byte from this host.
+NULL_FRONT = ("ASN:0x0-0x95095:",
+              "[ NULL ]  ASN:0x0-0x95095: (in front) \n    bundleID=\"app.hylla\"\n"
+              "    bundle path=[ NULL ] \n    executable path=[ NULL ] \n"
+              "    pid = 36694 !cgsConnection !signalled type=[ NULL ]  flavor=[ NULL ]  "
+              "Version=[ NULL ]  Arch=!!none \n\n")
+NULL_BARE = ("ASN:0x0-0x9990999:",
+             "[ NULL ]  ASN:0x0-0x9990999: (in front) \n    bundleID=[ NULL ] \n"
+             "    bundle path=[ NULL ] \n    executable path=[ NULL ] \n"
+             "    pid = 4242 !cgsConnection !signalled type=[ NULL ]  flavor=[ NULL ]  "
+             "Version=[ NULL ]  Arch=!!none \n\n")
+
+
+def null_pid_info(pid):
+    """`lsappinfo info -only pid` on macOS 27.0.1, as the gate captured it."""
+    return ("[ NULL ]  [ NULL ]  \n    bundleID=[ NULL ] \n    bundle path=[ NULL ] \n"
+            f"    executable path=[ NULL ] \n    pid = {pid} !cgsConnection !signalled "
+            "type=[ NULL ]  flavor=[ NULL ]  Version=[ NULL ]  Arch=!!none \n\n")
+
 
 class FakeFront:
     """lsappinfo that reports `sequence` one front app per `front` call, then repeats the last."""
@@ -84,6 +104,28 @@ check("front: a named ASN is queried by its bare id",
 got, err = attempt(lambda: focus.front(FakeFront([BARE])))
 check("front: an app with no bundle id is still identified by pid", got == (None, 4242),
       f"{got} {err}")
+
+got, err = attempt(lambda: focus.front(FakeFront([NULL_FRONT])))
+check("front: reads the NULL-field record macOS 27 prints", got == ("app.hylla", 36694),
+      f"{got} {err}")
+
+got, err = attempt(lambda: focus.front(FakeFront([NULL_BARE])))
+check("front: a NULL bundle id in the macOS 27 record is no bundle id", got == (None, 4242),
+      f"{got} {err}")
+
+full = ("ASN:0x0-0x42042:", '"Finder" ASN:0x0-0x42042: \n    bundleID="com.apple.finder"\n'
+        '    pid = 1746 token=[sess=100016 pid=9 uid:501,501,501] type="Foreground" \n')
+got, err = attempt(lambda: focus.front(FakeFront([full])))
+check("front: the pid FIELD is read, never the pid inside token=[...]",
+      got == ("com.apple.finder", 1746), f"{got} {err}")
+
+for name, text in [("no pid line", "[ NULL ]  [ NULL ]  \n    bundleID=[ NULL ] \n"),
+                   ("a NULL pid", "    pid = [ NULL ] \n"),
+                   ("only a token pid", "    token=[sess=1 pid=9]\n"),
+                   ("a longer key", "    pidfile = 12\n")]:
+    got, err = attempt(lambda: focus.front(FakeFront([("ASN:0x0-0x1:", text)])))
+    check(f"front: {name} raises, never guesses", isinstance(err, focus.FocusError),
+          f"{got} {err}")
 
 got, err = attempt(lambda: focus.front(FakeFront([None])))
 check("front: an unreadable front app raises, never guesses", isinstance(err, focus.FocusError),
@@ -196,6 +238,23 @@ try:
           not any(c[0] == "ps" for c in fl.calls), str(fl.calls))
     check("launch: went through open -g", any(c[:2] == ["open", "-g"] for c in fl.calls),
           str(fl.calls))
+
+    class FakeLaunchNull(FakeLaunch):
+        """The same, answering `info` in the NULL-field record macOS 27.0.1 prints."""
+
+        def __call__(self, argv):
+            if argv[:2] == ["lsappinfo", "info"]:
+                self.calls.append(list(argv))
+                return (0, null_pid_info(int(argv[-1].split("-0x")[1].rstrip(":"), 16)), "")
+            return super().__call__(argv)
+
+    got, err = attempt(lambda: focus.app_pids("app.t.a", runner=FakeLaunchNull([4000, 61195], [])))
+    check("app_pids: reads every pid from the macOS 27 NULL-field record", got == [4000, 61195],
+          f"{got} {err}")
+    fl = FakeLaunchNull([], [5150])
+    pid, err = attempt(lambda: focus.launch(app, runner=fl, sleep=lambda s: None))
+    check("launch: finds the app when lsappinfo prints the macOS 27 record", pid == 5150,
+          f"{pid} {err}")
 
     fl = FakeLaunch([4000], [4000, 5150])
     _, err = attempt(lambda: focus.launch(app, runner=fl, sleep=lambda s: None))

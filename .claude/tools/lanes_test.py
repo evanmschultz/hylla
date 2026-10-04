@@ -679,9 +679,17 @@ class FakeXcode:
             pids = self.hub if argv[2] == f"bundleid={HUB_ID}" else []
             return (0, " ".join(f'ASN:0x0-0x{p:x}-"Device_Hub":' for p in pids) + "\n", "")
         if argv[:2] == ["lsappinfo", "info"]:
+            # The record macOS 27.0.1 prints for `-only`: every unasked field NULL, keys unquoted.
             if argv[-1] == FRONT_ASN:
-                return (0, '"CFBundleIdentifier"="com.mitchellh.ghostty"\n"pid"=46702\n', "")
-            return (0, f'"pid"={int(argv[-1].split("-0x")[1].rstrip(":"), 16)}\n', "")
+                return (0, f"[ NULL ]  {FRONT_ASN} (in front) \n"
+                           '    bundleID="com.mitchellh.ghostty"\n    bundle path=[ NULL ] \n'
+                           "    executable path=[ NULL ] \n    pid = 46702 !cgsConnection "
+                           "!signalled type=[ NULL ]  flavor=[ NULL ]  Version=[ NULL ]  "
+                           "Arch=!!none \n\n", "")
+            pid = int(argv[-1].split("-0x")[1].rstrip(":"), 16)
+            return (0, "[ NULL ]  [ NULL ]  \n    bundleID=[ NULL ] \n    bundle path=[ NULL ] \n"
+                       f"    executable path=[ NULL ] \n    pid = {pid} !cgsConnection !signalled "
+                       "type=[ NULL ]  flavor=[ NULL ]  Version=[ NULL ]  Arch=!!none \n\n", "")
         return (1, "", f"unexpected {argv}")
 
     def opens(self):
