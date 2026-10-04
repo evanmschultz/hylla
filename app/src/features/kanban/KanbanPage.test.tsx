@@ -43,6 +43,9 @@ function board(answered: boolean): KanbanBoard {
         run_id: "r1",
         step_key: "draft",
         column: "waiting_on_human",
+        author: "runtime",
+        created_seq: 1,
+        updated_seq: answered ? 3 : 2,
         comments: [],
         questions: [
           {
@@ -306,6 +309,9 @@ function boardOnly(answered: boolean): KanbanBoard {
         branch: null,
         body: "The next build needs a name.",
         version: "v1",
+        author: "orchestrator",
+        created_seq: 1,
+        updated_seq: answered ? 3 : 2,
         comments: [],
         questions: [
           {
@@ -683,5 +689,150 @@ describe("KanbanPage unknown run status", () => {
     );
     const badge = document.querySelector('[data-run-status="unknown"]');
     expect(badge?.textContent).toBe("unknown");
+  });
+});
+
+describe("KanbanPage finding cards", () => {
+  /** Three board cards; ids sort a, b, c and the writes ran b, c, a. */
+  function three(): KanbanBoard {
+    const card = (
+      key: string,
+      title: string,
+      seq: number,
+      open: boolean,
+    ): KanbanBoard["free_cards"][number] => ({
+      id: `hylla.work@main/card/${key}`,
+      title,
+      column: "backlog",
+      branch: null,
+      body: `${title} body`,
+      version: `${key}-v`,
+      author: key === "c" ? "developer" : "orchestrator",
+      created_seq: seq,
+      updated_seq: seq,
+      comments: [],
+      questions: open
+        ? [
+            {
+              id: `hylla.work@main/question/${key}`,
+              author: "orchestrator",
+              title: "Which?",
+              body: "",
+              caused_by: null,
+              answers: [],
+            },
+          ]
+        : [],
+      outcomes: [],
+    });
+    return {
+      columns: [{ name: "backlog", position: 0 }],
+      runs: [],
+      cards: [],
+      free_cards: [
+        card("a", "Ship the release", 30, false),
+        card("b", "Name the release", 10, true),
+        card("c", "Fix the phone link", 20, false),
+      ],
+    };
+  }
+
+  function client(b: KanbanBoard): HyllaClient {
+    return {
+      kanbanBoard: vi.fn(async () => b),
+      workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
+    } as unknown as HyllaClient;
+  }
+
+  const order = () =>
+    [...document.querySelectorAll("[data-board-card-id]")].map((e) =>
+      e.getAttribute("data-board-card-id")?.split("/").pop(),
+    );
+
+  it("lists newest first, narrows by search and by a filter, counts, and clears", async () => {
+    render(<KanbanPage client={client(three())} />);
+    const search = await screen.findByRole("searchbox", {
+      name: "Search cards",
+    });
+    expect(order()).toEqual(["a", "c", "b"]);
+    const shown = screen.getByTestId("kanban-shown");
+    expect(shown.getAttribute("role")).toBe("status");
+    expect(shown.textContent).toBe("3 of 3 cards");
+    expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+
+    fireEvent.change(search, { target: { value: "RELEASE" } });
+    expect(order()).toEqual(["a", "b"]);
+    expect(shown.textContent).toBe("2 of 3 cards");
+
+    // The filters open on request, from a button that says whether they are open.
+    const toggle = screen.getByRole("button", { name: "Filters" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByTestId("kanban-filters").hidden).toBe(true);
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const group = screen.getByRole("group", { name: "Filters" });
+    expect(toggle.getAttribute("aria-controls")).toBe(group.id);
+    fireEvent.click(
+      within(group).getByRole("button", { name: "Waiting on you" }),
+    );
+    expect(order()).toEqual(["b"]);
+    expect(shown.textContent).toBe("1 of 3 cards");
+    expect(
+      screen.getByRole("button", { name: /Filters/ }).textContent,
+    ).toContain("1");
+
+    fireEvent.change(search, { target: { value: "phone" } });
+    expect(order()).toEqual([]);
+    expect(shown.textContent).toBe("No cards match. 0 of 3 cards");
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect((search as HTMLInputElement).value).toBe("");
+    expect(order()).toEqual(["a", "c", "b"]);
+    expect(shown.textContent).toBe("3 of 3 cards");
+    expect(
+      within(group)
+        .getByRole("button", { name: "Waiting on you" })
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
+  });
+
+  it("Escape in the search box empties it, and the clear mark is a named button", async () => {
+    render(<KanbanPage client={client(three())} />);
+    const search = await screen.findByRole("searchbox", {
+      name: "Search cards",
+    });
+    fireEvent.change(search, { target: { value: "phone" } });
+    expect(order()).toEqual(["c"]);
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(order()).toEqual(["a", "c", "b"]);
+    fireEvent.change(search, { target: { value: "phone" } });
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect((search as HTMLInputElement).value).toBe("");
+  });
+
+  it("the waiting list follows the sort and no filter hides it", async () => {
+    const b = three();
+    b.free_cards[0].questions = b.free_cards[1].questions;
+    render(<KanbanPage client={client(b)} />);
+    const search = await screen.findByRole("searchbox", {
+      name: "Search cards",
+    });
+    const waiting = () =>
+      [
+        ...screen
+          .getByTestId("kanban-waiting")
+          .querySelectorAll("[data-waiting-card-id]"),
+      ].map((e) => e.getAttribute("data-waiting-card-id")?.split("/").pop());
+    expect(waiting()).toEqual(["a", "b"]);
+    fireEvent.change(search, { target: { value: "phone" } });
+    expect(waiting()).toEqual(["a", "b"]);
+  });
+
+  it("has no finder when there are no cards to find", async () => {
+    const b = three();
+    b.free_cards = [];
+    render(<KanbanPage client={client(b)} />);
+    await screen.findByTestId("kanban-empty");
+    expect(screen.queryByTestId("kanban-finder")).toBeNull();
   });
 });

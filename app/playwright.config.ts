@@ -443,7 +443,7 @@ export default defineConfig({
     ].map(([width, height]) => ({
       name: `webkit-${width}x${height}`,
       testMatch:
-        /(board-answer-header|console-errors|board-long-question|phone-compose|phone-keyboard-bar|phone-keyboard-typing|phone-nav|phone-select-copy|phone-status-strip|phone-terminal-keys|phone-terminal-typing|zoom)\.spec\.ts$/,
+        /(board-answer-header|board-sort-filter|console-errors|board-long-question|phone-compose|phone-keyboard-bar|phone-keyboard-typing|phone-nav|phone-select-copy|phone-status-strip|phone-terminal-keys|phone-terminal-typing|zoom)\.spec\.ts$/,
       use: {
         ...devices["Desktop Safari"],
         viewport: { width, height },

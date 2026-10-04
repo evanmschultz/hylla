@@ -2230,6 +2230,49 @@ impl WorkGraph {
         Ok(history)
     }
 
+    /// The first stored version of every node of `kind`, closed or open, by id:
+    /// what each was when it was created. One read for the whole kind, where
+    /// [`history`](Self::history) per node would read every version once per node.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn first_versions(
+        &self,
+        kind: WorkNodeKind,
+    ) -> Result<BTreeMap<NodeId, WorkNodeVersion>, WorkError> {
+        let rows: Vec<Node> = self
+            .storage
+            .nodes(NodeQuery {
+                scope: Some(self.scope.clone()),
+                kinds: vec![kind.as_str().into()],
+                snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::committed(0)?)),
+                ..NodeQuery::default()
+            })
+            .try_collect()
+            .await?;
+        let mut first: BTreeMap<NodeId, &Node> = BTreeMap::new();
+        for row in &rows {
+            let earlier = first
+                .get(&row.core.id)
+                .is_none_or(|held| row.version.version_start < held.version.version_start);
+            if earlier {
+                first.insert(row.core.id.clone(), row);
+            }
+        }
+        first
+            .into_iter()
+            .map(|(id, row)| {
+                Ok((
+                    id,
+                    WorkNodeVersion {
+                        node: decode(row)?,
+                        window: row.version,
+                    },
+                ))
+            })
+            .collect()
+    }
+
     /// Reads a node's outgoing edges at HEAD.
     ///
     /// # Errors
