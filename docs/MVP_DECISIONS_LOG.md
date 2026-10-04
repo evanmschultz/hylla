@@ -16461,3 +16461,24 @@ basically always treats it as 'link' like we do now."
 Broken if: the board stores attachment bytes; a pasted item lands outside the declared folder
 without the user choosing it; Hylla changes `.gitignore`.
 
+## DL-474 · GDD COPY IS A GIT WORKTREE; A MERGE PROMOTES THE COPY'S GRAPH, ENRICHES ONLY WHAT CHANGED, AND CLEANS UP AUTOMATICALLY; REFINES DL-322 ITEM 3 (dev-ruled 2026-09-28, board answer cd38ad9c on card a99c6cab)
+
+The developer: "the nodes get built the same time as the code through the same action by the
+agent! only enrichment needs to happen after git is green! ... the db needs to move the artifact
+branch into the main artifact after git is green and enrichment is done and clean up (delete) the
+branch that was created for the gdd, also the system needs to clean up the git stuff after merge
+... this stuff is meant to be automatic!" On the foundation tests: "an absolute requirement to know
+that it is actually working".
+
+1. The copy is a git worktree. DL-329 item 2's bar on worktrees is limited to review lanes.
+2. GDD builds the graph nodes in the same action as the code edit, so a merge never re-ingests.
+   The automatic sequence: git merges the copy's files and a conflict fails loudly; once git is
+   green, enrichment runs only for changed nodes and everything that contains or depends on them,
+   up to the artifact; the copy branch's nodes are promoted into the main artifact branch in the
+   database; the GDD branch is deleted; the worktree and git branch are cleaned up. This refines
+   DL-322 item 3 (ingest of the merged commit).
+3. The two GDD foundation tests address the copy branch; that is required.
+
+Broken if: a GDD merge runs ingest; any step of the sequence needs a manual action; a promoted
+graph leaves the copy branch, its worktree or its git branch behind.
+
