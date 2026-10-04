@@ -16516,3 +16516,17 @@ too that we are adding that is unique to Hylla."
 Broken if: a doc format in a repo gets no edges; doc links stand apart from concept nodes; the LLM
 pass ships without its benchmark.
 
+## DL-477 · A GDD MERGE IS ONLY EVER A FAST-FORWARD; IF MAIN MOVED, IT REFUSES AND THE COPY IS BROUGHT UP TO DATE FIRST (dev-ruled 2026-10-04, board card 51f5ecda)
+
+The developer chose option a on "GDD merge: what if main moved while the agent worked on its copy?":
+"A".
+
+1. A GDD merge into main is only ever a fast-forward. If main moved since the copy was made, the
+   merge refuses loudly and names why.
+2. The agent then brings the copy up to date with the new main, on the copy; checks pass again;
+   then the fast-forward and the DL-474 sequence run.
+3. So promoting the copy's graph into main is always exact; there is one merge path.
+
+Broken if: a GDD merge creates a merge commit; a moved main is merged without the copy being
+brought up to date; the refusal is silent.
+
