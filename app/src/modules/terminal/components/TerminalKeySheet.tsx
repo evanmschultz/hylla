@@ -282,6 +282,15 @@ export function TerminalKeySheet({
   const heightRef = useRef(onHeight);
   heightRef.current = onHeight;
 
+  // A held modifier turns every key into a pick that only Send sends. Kept
+  // past the sheet closing, the sheet opened later would take every tap as a
+  // pick, so what is held goes with the sheet, however it closes.
+  useEffect(() => {
+    if (open) return;
+    setMods(NO_MODS);
+    setPicked(null);
+  }, [open]);
+
   useEffect(() => {
     if (!open || !content) {
       heightRef.current?.(0);

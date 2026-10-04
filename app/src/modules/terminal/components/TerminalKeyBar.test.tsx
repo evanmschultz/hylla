@@ -565,6 +565,68 @@ describe("TerminalKeyBar", () => {
     expect(names()).toEqual(before);
   });
 
+  /**
+   * A finger's tap as iOS WebKit delivers it: touch and pointer events while
+   * the finger is down, the pointer leaving as it lifts, then the mouse
+   * events and the click a tap is turned into.
+   */
+  const tap = (el: HTMLElement) => {
+    const touch = { pointerType: "touch", isPrimary: true, pointerId: 7 };
+    const finger = [{ clientX: 1, clientY: 1 }];
+    fireEvent.touchStart(el, { touches: finger, changedTouches: finger });
+    fireEvent.pointerDown(el, touch);
+    fireEvent.touchEnd(el, { touches: [], changedTouches: finger });
+    fireEvent.pointerUp(el, touch);
+    fireEvent.pointerOut(el, touch);
+    fireEvent.pointerLeave(el, touch);
+    fireEvent.mouseDown(el);
+    fireEvent.mouseUp(el);
+    fireEvent.click(el);
+  };
+
+  it("a finger's tap sends a key once, held or plain", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    tap(inSheet("Escape"));
+    tap(inSheet("Tab"));
+    tap(inSheet("Up"));
+    expect(writes).toEqual(["\x1b", "\t", "\x1b[A"]);
+  });
+
+  /**
+   * A modifier held on the sheet makes every key a pick, sent only by Send.
+   * Held past the sheet closing, the sheet opened later took every tap as a
+   * pick: Esc, Tab and the arrows sent nothing, and only the highlight moved.
+   */
+  it("lets a held modifier go when the sheet closes, however it closes", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+
+    openKeys();
+    tap(inSheet("Control"));
+    tap(inSheet("C"));
+    tap(inSheet("Close"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    openKeys();
+    tap(inSheet("Escape"));
+    expect(writes).toEqual(["\x1b"]);
+    expect(inSheet("Control").getAttribute("aria-pressed")).toBe("false");
+
+    tap(inSheet("Shift"));
+    // The keyboard's own Escape, which Radix reads as a dismiss.
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    openKeys();
+    tap(inSheet("Tab"));
+    expect(writes).toEqual(["\x1b", "\t"]);
+    expect(screen.getByTestId("chord-preview").textContent).toBe(
+      "Tap a key to send it.",
+    );
+  });
+
   it("an arrow repeats while held: first at 0.5 s, then every 0.1 s", async () => {
     const leafId = await liveLeaf();
     await barFor(leafId);
