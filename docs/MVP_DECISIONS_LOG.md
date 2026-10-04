@@ -16426,3 +16426,18 @@ the time hover is good!"
 Broken if: a decision shows options without their meaning; an option's explanation is reachable
 only by reading another section; hovering a graph node does anything.
 
+## DL-472 · FLOW DEFAULTS TO LEFT-TO-RIGHT ON EVERY SCREEN, WITH A DIRECTION SWITCH; SUPERSEDES DL-470 ITEMS 1 AND "BROKEN IF" (dev-ruled 2026-10-04, board card ab6b8f47)
+
+The developer, after using the prototype on his phone: "The phone version of the graph is hard to
+use. It spreads to much width wise. Maybe it should keep the same landscape view horizontal thing as
+the default." Then, on the card: "Do C: switch the default thing to left-to-right for the graph".
+
+1. A flow layout runs left to right by default on every screen, phone portrait included.
+2. A one-tap Direction switch (left-to-right / top-to-bottom) sits in the view's menu and is
+   remembered.
+3. DL-470 item 2 (free pan and zoom) and item 3 (up is the start of the flow, the arrow keys follow
+   its direction) still hold.
+
+Broken if: a phone held upright opens a flow top to bottom without the user choosing it; the switch
+is missing or forgotten.
+
