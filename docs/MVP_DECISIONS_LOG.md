@@ -16441,3 +16441,23 @@ the default." Then, on the card: "Do C: switch the default thing to left-to-righ
 Broken if: a phone held upright opens a flow top to bottom without the user choosing it; the switch
 is missing or forgotten.
 
+## DL-473 · A NEW ATTACHMENT IS SAVED IN THE REPO, AND THE BOARD ALWAYS LINKS TO IT (dev-ruled 2026-10-04, board card 68ca3282)
+
+The developer: "it goes to the repo and gets saved in a default Hylla attachments directory ...
+Users can configure where it goes for that project as they want, and each individual image or
+attachment can go to a different location ... through the hylla file browser ... The board
+basically always treats it as 'link' like we do now."
+
+1. An attachment can be a URL, an existing file picked with the Mac or iOS file browser, or
+   something new: pasted, or taken from the phone's camera, photos or files. It can hang on a card,
+   a graph node or a repo file.
+2. Something new is saved inside the project's repo, in a default attachments folder that is a
+   per-project setting (HARDCODES-NOTHING). Each attachment may be saved elsewhere, chosen through
+   Hylla's own file browser for that project. Hylla never edits `.gitignore`: the user decides
+   whether attachments are tracked.
+3. The board stores only a reference (where the file is, its size and content hash), as it does
+   today; it never keeps a copy. A phone capture is sent over the link and saved on the desktop.
+
+Broken if: the board stores attachment bytes; a pasted item lands outside the declared folder
+without the user choosing it; Hylla changes `.gitignore`.
+
