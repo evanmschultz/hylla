@@ -6,11 +6,13 @@
 //! this file. That is the whole separation; there is no filter to forget.
 
 mod attachment;
+mod head;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
+pub use head::WorkHead;
 
 use camino::Utf8Path;
 use futures::TryStreamExt;

@@ -1127,6 +1127,25 @@ pub struct CardDeleteRequest {
     pub thread: Vec<String>,
 }
 
+/// What a board reader polls instead of the board. Two marks that differ mean
+/// the board may read differently; two that match mean it reads the same.
+/// Opaque: a reader compares it and never takes it apart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanBoardMark {
+    /// The latest `work.db` write and the declared columns, as one token.
+    pub mark: String,
+}
+
+/// One card as the board shows it. At most one half is set; both are empty
+/// when the card is not on the board.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanCardRead {
+    /// The card, when it is a run's step.
+    pub card: Option<KanbanCard>,
+    /// The card, when it is tied to no run.
+    pub free_card: Option<KanbanFreeCard>,
+}
+
 /// What a delete closed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardDeleteOutcome {
