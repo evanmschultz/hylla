@@ -133,7 +133,9 @@ its subsystem.**
   cross-artifact polysemy claim before E8.
 - **Summary enforcement**: ready-NOW per-node feed (`hylla_enrichment_ready`,
   `hylla_enrichment_context`, `hylla_submit_summary`), child-completeness gate. **ALL summary and
-  concept GENERATION runs as spawned harness agents — never `ChatModel`; MCP sampling is neither
+  concept GENERATION runs on the direct OpenAI-compatible API route, with Hylla's graph tools
+  in-process and nothing else by default, as the RECOMMENDED route; Claude Code stays available and
+  is the route for GDD (DL-478, amending DL-193 and DL-384 item 3); MCP sampling is neither
   default nor fast path (DL-193).**
 - **Storage = ONE trait, ONE adapter. RULED: stock SQLite only, the conversion complete before MVP
   (DL-363).** The engine in the tree today is what `Cargo.toml` says. Committed band writes only via

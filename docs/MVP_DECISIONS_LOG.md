@@ -16530,3 +16530,34 @@ The developer chose option a on "GDD merge: what if main moved while the agent w
 Broken if: a GDD merge creates a merge commit; a moved main is merged without the copy being
 brought up to date; the refusal is silent.
 
+## DL-478 · INGEST AND CONCEPT WORK RECOMMEND THE DIRECT OPENAI-COMPATIBLE API ROUTE, WITH HYLLA'S GRAPH TOOLS INSIDE IT; AMENDS DL-384 ITEM 3 AND DL-193 (dev-ruled 2026-10-04, chat)
+
+The developer, after the model research: "it probably is better if we wire up an API-only ingestion
+and concept-to-concept system instead of relying on Claude Code for those ... you can much more
+easily control the prompt bloat and prevent it from getting tools it shouldn't have. It shouldn't be
+searching the internet while ingesting our stuff, but we should allow it to do things like wire up
+to Context7 ... That probably shouldn't be on by default ... wire up the raw API, OpenAI-compat
+version, for ingestion and suggest that people do that. We will likely want to use open models that
+are better than the flash versions, unless it's a really small, simple thing and we have the tiers
+set up right ... hooked back up and have certain things set up so that it can call the tools
+internally. It can get the other nodes' information that it needs to be able to create edges for
+docs-to-code, docs-to-doc, and so on, and concept mapping".
+
+1. Summaries, concept extraction and verdicts, and doc-link edge work (DL-476) run through the
+   direct OpenAI-compatible API route (DL-384 item 3). This is the route Hylla's docs and shipped
+   definitions RECOMMEND for ingestion. The Claude Code route stays available, and stays the route
+   for GDD and other agentic work. Amends DL-384 item 3, whose default was Claude Code, and the
+   "never `ChatModel`" line of DL-193 for this work.
+2. On that route the model calls Hylla's own graph tools in-process: read the nodes, neighbours and
+   summaries it needs, and submit its result. It gets no other tool by default: no web search, no
+   file access.
+3. Extra tools such as Context7 are declarable per route and OFF by default.
+4. Models are declared per task tier (DL-161 style, Hylla chooses none in code). Shipped definitions
+   recommend open models stronger than the "flash" class, with a small model only where a tier is
+   simple enough to show no loss.
+5. Proof per DL-384 item 4: each kind of work run at least twice through the developer's OpenRouter
+   key, recorded and read back as rows, with per-model thresholds.
+
+Broken if: ingest work cannot be declared onto the direct route; the direct route can reach the web
+or files by default; a tool beyond Hylla's graph tools is on without the user declaring it.
+
