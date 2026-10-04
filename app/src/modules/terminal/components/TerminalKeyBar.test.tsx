@@ -565,6 +565,130 @@ describe("TerminalKeyBar", () => {
     expect(names()).toEqual(before);
   });
 
+  /**
+   * A finger's tap as iOS WebKit delivers it: touch and pointer events while
+   * the finger is down, the pointer leaving as it lifts, then the mouse
+   * events and the click a tap is turned into.
+   */
+  const tap = (el: HTMLElement) => {
+    const touch = { pointerType: "touch", isPrimary: true, pointerId: 7 };
+    const finger = [{ clientX: 1, clientY: 1 }];
+    fireEvent.touchStart(el, { touches: finger, changedTouches: finger });
+    fireEvent.pointerDown(el, touch);
+    fireEvent.touchEnd(el, { touches: [], changedTouches: finger });
+    fireEvent.pointerUp(el, touch);
+    fireEvent.pointerOut(el, touch);
+    fireEvent.pointerLeave(el, touch);
+    fireEvent.mouseDown(el);
+    fireEvent.mouseUp(el);
+    fireEvent.click(el);
+  };
+
+  it("a finger's tap sends a key once, held or plain", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    tap(inSheet("Escape"));
+    tap(inSheet("Tab"));
+    tap(inSheet("Up"));
+    expect(writes).toEqual(["\x1b", "\t", "\x1b[A"]);
+  });
+
+  /**
+   * A finger's tap as iOS WebKit delivered it in the keys sheet: the press
+   * and the lift, and no click after them. Arrows, which send on the press,
+   * worked; everything that waited for the click did nothing.
+   * Returns whether the lift's `touchend` went uncancelled.
+   */
+  const tapNoClick = (el: HTMLElement, lift = { clientX: 20, clientY: 20 }) => {
+    const touch = { pointerType: "touch", isPrimary: true, pointerId: 9 };
+    const down = { clientX: 20, clientY: 20 };
+    fireEvent.pointerDown(el, { ...touch, ...down });
+    fireEvent.touchStart(el, { touches: [down], changedTouches: [down] });
+    fireEvent.pointerUp(el, { ...touch, ...lift });
+    const uncancelled = fireEvent.touchEnd(el, {
+      touches: [],
+      changedTouches: [lift],
+    });
+    fireEvent.pointerOut(el, touch);
+    fireEvent.pointerLeave(el, touch);
+    return uncancelled;
+  };
+
+  it("acts on a finger's tap that no click follows: a key, a modifier, Send", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    // The tap's own click, should WebKit still send one, is cancelled.
+    expect(tapNoClick(inSheet("Escape"))).toBe(false);
+    expect(writes).toEqual(["\x1b"]);
+
+    expect(tapNoClick(inSheet("Control"))).toBe(false);
+    expect(inSheet("Control").getAttribute("aria-pressed")).toBe("true");
+    tapNoClick(inSheet("C"));
+    expect(inSheet("C").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("chord-preview").textContent).toBe("Control + C");
+    expect(writes).toEqual(["\x1b"]);
+
+    tapNoClick(inSheet("Send"));
+    expect(writes).toEqual(["\x1b", "\x03"]);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("a modifier tapped once is held once, when the click does follow", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    tap(inSheet("Control"));
+    expect(inSheet("Control").getAttribute("aria-pressed")).toBe("true");
+    tap(inSheet("C"));
+    tap(inSheet("Send"));
+    expect(writes).toEqual(["\x03"]);
+  });
+
+  it("a finger that drags across a key scrolls, and sends nothing", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    tapNoClick(inSheet("Escape"), { clientX: 20, clientY: 60 });
+    tapNoClick(inSheet("Control"), { clientX: 20, clientY: 60 });
+    expect(writes).toEqual([]);
+    expect(inSheet("Control").getAttribute("aria-pressed")).toBe("false");
+  });
+
+  /**
+   * A modifier held on the sheet makes every key a pick, sent only by Send.
+   * Held past the sheet closing, the sheet opened later took every tap as a
+   * pick: Esc, Tab and the arrows sent nothing, and only the highlight moved.
+   */
+  it("lets a held modifier go when the sheet closes, however it closes", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+
+    openKeys();
+    tap(inSheet("Control"));
+    tap(inSheet("C"));
+    tap(inSheet("Close"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    openKeys();
+    tap(inSheet("Escape"));
+    expect(writes).toEqual(["\x1b"]);
+    expect(inSheet("Control").getAttribute("aria-pressed")).toBe("false");
+
+    tap(inSheet("Shift"));
+    // The keyboard's own Escape, which Radix reads as a dismiss.
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    openKeys();
+    tap(inSheet("Tab"));
+    expect(writes).toEqual(["\x1b", "\t"]);
+    expect(screen.getByTestId("chord-preview").textContent).toBe(
+      "Tap a key to send it.",
+    );
+  });
+
   it("an arrow repeats while held: first at 0.5 s, then every 0.1 s", async () => {
     const leafId = await liveLeaf();
     await barFor(leafId);

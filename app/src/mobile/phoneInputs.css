@@ -39,11 +39,23 @@ select,
 
 /*
  * A zoomable page makes WebKit hold each tap for a possible double-tap zoom,
- * and a held tap on a button can end without a click. `manipulation` on an
- * ancestor keeps pan and pinch zoom and drops only the double-tap gesture.
+ * and a held tap on a button can end without a click. `manipulation` keeps
+ * pan and pinch zoom and drops only the double-tap gesture.
+ *
+ * WebKit starts afresh at every element that scrolls (`overflow` auto or
+ * scroll, either axis): what an ancestor said stops there, so the root's
+ * value alone leaves every panel, sheet and list that scrolls with the wait.
+ * Every element says it, in the base layer so any utility or inline style
+ * that narrows it further still wins.
  */
 html {
   touch-action: manipulation;
+}
+
+@layer base {
+  * {
+    touch-action: manipulation;
+  }
 }
 
 /*
