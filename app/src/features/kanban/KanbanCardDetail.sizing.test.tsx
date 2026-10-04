@@ -22,6 +22,9 @@ function longCard(): KanbanFreeCard {
     branch: null,
     body: "",
     version: "v-long",
+    author: "orchestrator",
+    created_seq: 1,
+    updated_seq: 1,
     comments: [],
     questions: [
       {

@@ -13,6 +13,7 @@ import type { KanbanBoard, KanbanCard, KanbanFreeCard } from "@/lib/hylla";
 import type { ReactElement } from "react";
 import { LinkMark } from "./Attachments";
 import { attachmentCount, layoutBoard } from "./board";
+import { DEFAULT_SORT, NO_FILTER, viewBoard } from "./boardView";
 
 /** Opens a card's detail; the button is handed back so focus can return to it. */
 export type OpenCard = (cardId: string, opener: HTMLButtonElement) => void;
@@ -107,15 +108,26 @@ function BoardCard({
 
 export function KanbanBoardView({
   board,
+  shown,
+  onlyColumn = null,
   runId,
   onOpenCard,
 }: {
+  /** The whole board: every refusal is read from it, whatever is filtered. */
   board: KanbanBoard;
+  /** The cards to show, in order ({@link viewBoard}); newest first by default. */
+  shown?: KanbanBoard;
+  /** Show this one declared column; `null` shows them all. */
+  onlyColumn?: string | null;
   /** The run whose steps show; `null` shows board cards only. */
   runId: string | null;
   onOpenCard?: OpenCard;
 }): ReactElement {
   const layout = layoutBoard(board, runId);
+  const columns = layoutBoard(
+    shown ?? viewBoard(board, runId, DEFAULT_SORT, NO_FILTER).board,
+    runId,
+  ).columns.filter((c) => onlyColumn === null || c.name === onlyColumn);
   return (
     <>
       {layout.undeclared.map(({ column, cards, boardCards }) => (
@@ -150,7 +162,7 @@ export function KanbanBoardView({
       {/* Horizontal scroll-snap column strip: the strip owns the overflow so
           the page body never grows a horizontal scrollbar at any column count. */}
       <div className="flex min-h-0 flex-1 snap-x snap-mandatory gap-3 overflow-x-auto pb-2">
-        {layout.columns.map(({ name, label, cards, boardCards }) => (
+        {columns.map(({ name, label, cards, boardCards }) => (
           <section
             key={name}
             // The id is what cards and specs join on; the label is what a
