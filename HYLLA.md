@@ -133,7 +133,7 @@ its subsystem.**
   cross-artifact polysemy claim before E8.
 - **Summary enforcement**: ready-NOW per-node feed (`hylla_enrichment_ready`,
   `hylla_enrichment_context`, `hylla_submit_summary`), child-completeness gate. **ALL summary and
-  concept GENERATION runs on the direct OpenAI-compatible API route, with Hylla's graph tools
+  concept GENERATION, and doc-link edge work (DL-476), runs on the direct OpenAI-compatible API route, with Hylla's graph tools
   in-process and nothing else by default, as the RECOMMENDED route; Claude Code stays available and
   is the route for GDD (DL-478, amending DL-193 and DL-384 item 3); MCP sampling is neither
   default nor fast path (DL-193).**
