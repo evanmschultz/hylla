@@ -14,18 +14,39 @@ import type { ReactElement } from "react";
 import { LinkMark } from "./Attachments";
 import { attachmentCount, layoutBoard } from "./board";
 import { DEFAULT_SORT, NO_FILTER, viewBoard } from "./boardView";
+import { unseenOn } from "./seen";
 
 /** Opens a card's detail; the button is handed back so focus can return to it. */
 export type OpenCard = (cardId: string, opener: HTMLButtonElement) => void;
+
+/** What a card's name adds while it wears the bubble. */
+export const NEW_WORDS = ", new";
+
+/**
+ * The bubble on a card's upper-right corner while it asks something this
+ * reader has not opened yet (`seen.ts`). Drawn only: the card's own name says
+ * "new", so it is read out once.
+ */
+export function UnseenBubble(): ReactElement {
+  return (
+    <span
+      aria-hidden
+      data-unseen=""
+      className="pointer-events-none absolute -top-1 -right-1 size-2.5 rounded-full bg-primary ring-2 ring-background"
+    />
+  );
+}
 
 /** One card: `data-step-key` is the step instance; annotation counts show only
  * when non-zero so an unannotated card stays a single line. A button, so the
  * detail opens from the keyboard as from the pointer. */
 function StepCard({
   card,
+  unseen,
   onOpenCard,
 }: {
   card: KanbanCard;
+  unseen: boolean;
   onOpenCard?: OpenCard;
 }): ReactElement {
   const comments = card.comments.length;
@@ -37,11 +58,12 @@ function StepCard({
       type="button"
       data-step-key={card.step_key}
       data-card-id={card.id}
-      aria-label={`Open card ${card.step_key}`}
+      aria-label={`Open card ${card.step_key}${unseen ? NEW_WORDS : ""}`}
       onClick={(e) => onOpenCard?.(card.id, e.currentTarget)}
-      className="flex w-full items-center justify-between gap-2 rounded-md border bg-background px-2 py-1.5 text-left text-xs font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+      className="relative flex w-full items-center justify-between gap-2 rounded-md border bg-background px-2 py-1.5 text-left text-xs font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
       title={card.step_key}
     >
+      {unseen && <UnseenBubble />}
       <span className="truncate">{card.step_key}</span>
       <span className="flex shrink-0 gap-1">
         {comments > 0 && (
@@ -66,9 +88,11 @@ function StepCard({
  * since a board card exists to ask the developer something. */
 function BoardCard({
   card,
+  unseen,
   onOpenCard,
 }: {
   card: KanbanFreeCard;
+  unseen: boolean;
   onOpenCard?: OpenCard;
 }): ReactElement {
   const open = card.questions.filter((q) => q.answers.length === 0).length;
@@ -78,10 +102,11 @@ function BoardCard({
     <button
       type="button"
       data-board-card-id={card.id}
-      aria-label={`Open ${card.title}${open > 0 ? `, ${open} open question${open === 1 ? "" : "s"}` : ""}${files > 0 ? `, ${filesText}` : ""}`}
+      aria-label={`Open ${card.title}${open > 0 ? `, ${open} open question${open === 1 ? "" : "s"}` : ""}${files > 0 ? `, ${filesText}` : ""}${unseen ? NEW_WORDS : ""}`}
       onClick={(e) => onOpenCard?.(card.id, e.currentTarget)}
-      className="flex w-full flex-col items-start gap-1 rounded-md border border-primary/40 bg-background px-2 py-1.5 text-left text-sm font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+      className="relative flex w-full flex-col items-start gap-1 rounded-md border border-primary/40 bg-background px-2 py-1.5 text-left text-sm font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
     >
+      {unseen && <UnseenBubble />}
       <span className="break-words">{card.title}</span>
       {(open > 0 || files > 0) && (
         <span className="flex flex-wrap gap-1">
@@ -111,8 +136,12 @@ export function KanbanBoardView({
   shown,
   onlyColumn = null,
   runId,
+  seen,
   onOpenCard,
 }: {
+  /** The questions this reader has seen; a card asking others wears a bubble.
+   * Absent, no card does. */
+  seen?: ReadonlySet<string>;
   /** The whole board: every refusal is read from it, whatever is filtered. */
   board: KanbanBoard;
   /** The cards to show, in order ({@link viewBoard}); newest first by default. */
@@ -161,7 +190,12 @@ export function KanbanBoardView({
       ))}
       {/* Horizontal scroll-snap column strip: the strip owns the overflow so
           the page body never grows a horizontal scrollbar at any column count. */}
-      <div className="flex min-h-0 flex-1 snap-x snap-mandatory gap-3 overflow-x-auto pb-2">
+      {/* `data-keeps-scroll`: opening a card and coming back puts each of
+          these where it was (`keepScroll`). */}
+      <div
+        data-keeps-scroll=""
+        className="flex min-h-0 flex-1 snap-x snap-mandatory gap-3 overflow-x-auto pb-2"
+      >
         {columns.map(({ name, label, cards, boardCards }) => (
           <section
             key={name}
@@ -179,12 +213,27 @@ export function KanbanBoardView({
                 {cards.length + boardCards.length}
               </Badge>
             </div>
-            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
+            {/* The padding holds a bubble that sits out over a card's
+                corner, which the scroller would otherwise cut off. */}
+            <div
+              data-keeps-scroll=""
+              className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-1"
+            >
               {boardCards.map((card) => (
-                <BoardCard key={card.id} card={card} onOpenCard={onOpenCard} />
+                <BoardCard
+                  key={card.id}
+                  card={card}
+                  unseen={seen !== undefined && unseenOn(card, seen)}
+                  onOpenCard={onOpenCard}
+                />
               ))}
               {cards.map((card) => (
-                <StepCard key={card.id} card={card} onOpenCard={onOpenCard} />
+                <StepCard
+                  key={card.id}
+                  card={card}
+                  unseen={seen !== undefined && unseenOn(card, seen)}
+                  onOpenCard={onOpenCard}
+                />
               ))}
             </div>
           </section>

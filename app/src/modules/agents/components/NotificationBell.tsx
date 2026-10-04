@@ -5,7 +5,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
-import { loadNoticeBoard, openQuestion } from "@/modules/notices/open";
+import { openQuestion } from "@/modules/notices/open";
 import {
   CheckmarkCircle02Icon,
   Loading03Icon,
@@ -192,6 +192,7 @@ export function NotificationBell({
   const notifications = useAgentStore((s) => s.notifications);
   const markAllRead = useAgentStore((s) => s.markAllRead);
   const clearNotifications = useAgentStore((s) => s.clearNotifications);
+  const dismissNotification = useAgentStore((s) => s.dismissNotification);
 
   const active = useMemo(() => Object.values(sessions), [sessions]);
   const activeCount = active.length + (localAgent ? 1 : 0);
@@ -243,11 +244,13 @@ export function NotificationBell({
     setOpen(false);
   };
 
+  // An opened notice has done its job, so it leaves the list.
   const activateNotification = (n: AgentNotification) => {
+    dismissNotification(n.id);
     if (n.source === "local") activateLocal();
     else if (n.questionId !== undefined) {
       setOpen(false);
-      void openQuestion(n.questionId, loadNoticeBoard);
+      openQuestion(n.questionId);
     } else activate(n.tabId, n.leafId);
   };
 

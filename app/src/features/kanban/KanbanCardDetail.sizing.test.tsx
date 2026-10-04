@@ -2,15 +2,10 @@
 
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { HyllaClient, KanbanFreeCard } from "@/lib/hylla";
-import { initWorkbench, uiSize } from "@/modules/workbench/store";
+import { initWorkbench } from "@/modules/workbench/store";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  ANSWER_MAX_LINES,
-  KanbanCardDetail,
-  SHEET_DEFAULT_PX,
-  SHEET_WIDTH_KEY,
-} from "./KanbanCardDetail";
+import { ANSWER_MAX_LINES, KanbanCardDetail } from "./KanbanCardDetail";
 
 const BOX = "Your answer to: Which name should the release use?";
 
@@ -50,12 +45,6 @@ function renderPanel() {
       onDeleted={vi.fn()}
     />,
   );
-}
-
-/** The panel's chosen width, as the style it sets. */
-function sheetWidth(): string {
-  const panel = screen.getByTestId("kanban-card-detail");
-  return panel.style.getPropertyValue("--card-sheet-w");
 }
 
 /** One line of text, and the box's padding around its lines. */
@@ -145,35 +134,15 @@ describe("KanbanCardDetail answer box", () => {
   });
 });
 
-describe("KanbanCardDetail panel width", () => {
-  it("the panel widens by keyboard, and the width is remembered", () => {
+describe("KanbanCardDetail size", () => {
+  // The card takes the board's own area (DL-460): the board's box sizes it,
+  // so there is no width of its own to choose or remember.
+  it("fills the box it is placed in, with no width or handle of its own", () => {
     renderPanel();
-    expect(sheetWidth()).toBe(`${SHEET_DEFAULT_PX}px`);
-    const handle = screen.getByRole("separator", { name: "Resize panel" });
-    expect(handle.getAttribute("aria-orientation")).toBe("vertical");
-    fireEvent.keyDown(handle, { key: "ArrowLeft", shiftKey: true });
-    expect(sheetWidth()).toBe(`${SHEET_DEFAULT_PX + 64}px`);
-    expect(uiSize(SHEET_WIDTH_KEY)).toBe(SHEET_DEFAULT_PX + 64);
-
-    cleanup();
-    renderPanel();
-    expect(sheetWidth()).toBe(`${SHEET_DEFAULT_PX + 64}px`);
-  });
-
-  it("the panel never widens past the window, less a strip of the board", () => {
-    renderPanel();
-    const handle = screen.getByRole("separator", { name: "Resize panel" });
-    fireEvent.keyDown(handle, { key: "End" });
-    expect(sheetWidth()).toBe(`${1400 - 48}px`);
-  });
-
-  it("the panel's limit follows the window as it is resized", () => {
-    renderPanel();
-    const panel = screen.getByRole("separator", { name: "Resize panel" });
-    expect(panel.getAttribute("aria-valuemax")).toBe(String(1400 - 48));
-    vi.stubGlobal("innerWidth", 1000);
-    fireEvent(window, new Event("resize"));
-    expect(panel.getAttribute("aria-valuemax")).toBe(String(1000 - 48));
+    const card = screen.getByTestId("kanban-card-detail");
+    expect(card.className).toMatch(/\bflex-1\b/);
+    expect(card.getAttribute("style")).toBeNull();
+    expect(screen.queryByRole("separator")).toBe(null);
   });
 });
 
@@ -185,12 +154,11 @@ describe("KanbanCardDetail answer box on the phone build", () => {
     vi.unstubAllEnvs();
   });
 
-  it("the phone's full-screen panel has no width handle; the box is the same", () => {
+  it("the phone's card has no width handle; the box is the same", () => {
     renderPanel();
     expect(screen.queryByRole("separator", { name: "Resize panel" })).toBe(
       null,
     );
-    expect(sheetWidth()).toBe("");
     expect(screen.queryByRole("separator", { name: "Resize answer box" })).toBe(
       null,
     );

@@ -2,6 +2,7 @@ import { expect, type Page, test, type TestInfo } from "@playwright/test";
 
 import { BACKEND_ADDR, BACKEND_URL } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
+import { framePhoneShell } from "./fake-keyboard";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 
 /**
@@ -65,6 +66,7 @@ async function loadPhoneEntry(page: Page): Promise<void> {
       'document.documentElement.setAttribute("data-phone-entry", "");',
     ].join("\n"),
   });
+  await framePhoneShell(page);
   await expect(page.locator("html")).toHaveAttribute("data-phone-entry", "");
 }
 
@@ -223,10 +225,13 @@ test.describe("phone: text selects and copies (live devserver)", () => {
       "the desktop page selects no read text",
     ).toBe(before.readable);
     expect(await doubleClickWord(page), "nothing selects").toBe("");
+    // The card is in the board's own area (DL-460), under no panel's scroll
+    // lock, so nothing here cancels a handle's drag even before the phone's
+    // handling; a dialog's lock is what `keepSelectionDrag` answers.
     expect(
       await handleDragCancelled(page),
-      "the panel's scroll lock cancels a handle's drag",
-    ).toBe(true);
+      "no panel's scroll lock over the card",
+    ).toBe(false);
 
     await loadPhoneEntry(page);
     expect(

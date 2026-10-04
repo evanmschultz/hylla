@@ -167,6 +167,7 @@ import {
   usePhoneLaunchMirror,
 } from "./hooks/useTerminalTargets";
 import { useWorkspaceSwitcher } from "./hooks/useWorkspaceSwitcher";
+import { boardOnScreen } from "./boardShown";
 import { useTabTrail } from "./tabTrail";
 import {
   type DockedSidebar,
@@ -679,10 +680,20 @@ export default function App() {
   );
   // A tapped question push lands on the board; the board opens the question.
   // On the phone the board is a tab, and closing the question is a step back
-  // to the tab the push took the reader from, if it is still there.
+  // to the tab the push took the reader from, if it is still there. On the
+  // desktop the board is a view: one already on screen, in the main area or
+  // its sidebar, opens the question where it is, and one that is not is
+  // shown where it lives, never moved.
+  const boardShown = boardOnScreen({
+    compact,
+    activeTabKind: activeTab?.kind,
+    main: mainViews,
+    view: FEATURE_VIEW.kanban,
+    inSidebar: LIVE_IN_SIDEBAR.kanban && isViewShowing(FEATURE_VIEW.kanban),
+  });
   useOpenBoardOnLinkedQuestion(
-    () => openHyllaFeature("kanban"),
-    activeTab?.kind === "kanban",
+    () => showFeature("kanban"),
+    boardShown,
     compact ? () => tabTrail.returnHere() : undefined,
   );
 

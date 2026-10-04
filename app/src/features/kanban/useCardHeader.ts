@@ -27,7 +27,7 @@ import {
 } from "react";
 
 const BODY = '[data-testid="kanban-card-body"]';
-const HEADER = '[data-slot="sheet-header"]';
+const HEADER = '[data-slot="card-header"]';
 const ANSWER_BOX = '[data-testid="kanban-answer-form"] textarea';
 /** A tap on one of these does its own job; it is not a tap on the text. */
 const CONTROLS =
@@ -243,13 +243,9 @@ export function useCardHeader(
         if (keyboardUp()) flip(true);
         return;
       }
-      // Focus on the header's own controls, or on Close beside it, brings it
-      // back: nobody is left focused on something they cannot see.
-      if (
-        el.closest(HEADER) !== null ||
-        (el.parentElement === panel && el.matches("[data-sheet-close]"))
-      )
-        flip(false);
+      // Focus on the header's own controls, Back among them, brings it back:
+      // nobody is left focused on something they cannot see.
+      if (el.closest(HEADER) !== null) flip(false);
     };
     // On the next frame, never inside the event: React has not yet read the
     // key just typed, and a render made here puts the box's old text back

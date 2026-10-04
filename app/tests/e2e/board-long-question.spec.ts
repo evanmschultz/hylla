@@ -190,25 +190,16 @@ test.describe("long board question (live devserver)", () => {
       form.getByRole("separator", { name: "Resize answer box" }),
     ).toHaveCount(0);
 
-    // The panel's width: a desktop choice, from `sm` up.
-    const widthHandle = detail.getByRole("separator", { name: "Resize panel" });
+    // The card takes the board's own area (DL-460): the board's width is its
+    // width, with no handle of its own.
+    await expect(detail.getByRole("separator")).toHaveCount(0);
     const viewport = page.viewportSize();
     if (viewport === null) throw new Error("no viewport");
-    const widthOf = async () => (await detail.boundingBox())?.width ?? 0;
-    if (viewport.width < 640) {
-      await expect(widthHandle).toBeHidden();
-      expect(await widthOf()).toBeCloseTo(viewport.width, 0);
-    } else {
-      await expect(widthHandle).toBeVisible();
-      const narrow = await widthOf();
-      await widthHandle.focus();
-      await page.keyboard.press("Shift+ArrowLeft");
-      await expect.poll(widthOf).toBeCloseTo(narrow + 64, 0);
-      await page.keyboard.press("End");
-      // Wide as the window allows, less a strip of the board.
-      await expect.poll(widthOf).toBeCloseTo(viewport.width - 48, 0);
-      await shot("long-question-wide-panel");
-    }
+    const placed = await detail.boundingBox();
+    if (placed === null) throw new Error("the card is not laid out");
+    expect(placed.x).toBeGreaterThanOrEqual(0);
+    expect(placed.x + placed.width).toBeLessThanOrEqual(viewport.width);
+    expect(placed.width).toBeGreaterThan(viewport.width - 64);
 
     const bodyOverflows = await page.evaluate(() => {
       const el = document.scrollingElement ?? document.documentElement;
@@ -217,7 +208,7 @@ test.describe("long board question (live devserver)", () => {
     expect(bodyOverflows, "no horizontal page scroll").toBe(false);
     expect(
       await body.evaluate((el) => el.scrollWidth > el.clientWidth + 1),
-      "the panel body fits its width",
+      "the card's body fits its width",
     ).toBe(false);
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
     expect(errors, errors.join("\n")).toHaveLength(0);

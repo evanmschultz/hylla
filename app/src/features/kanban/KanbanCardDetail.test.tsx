@@ -197,13 +197,13 @@ describe("KanbanCardDetail with the keyboard up", () => {
     return null;
   }
 
-  // With the keyboard up the panel is short, and what scrolls is what goes
-  // under the status bar or off the top: the title and Close must not.
-  it("scrolls the questions under a header and Close that stay put", () => {
+  // With the keyboard up the card is short, and what scrolls is what goes
+  // under the status bar or off the top: the title and Back must not.
+  it("scrolls the questions under a header and Back that stay put", () => {
     renderPanel(vi.fn());
-    const panel = screen.getByRole("dialog", { name: /draft/ });
+    const panel = screen.getByRole("region", { name: /draft/ });
     const body = scrollerOf(screen.getByLabelText(BOX));
-    const close = within(panel).getByRole("button", { name: "Close" });
+    const close = within(panel).getByRole("button", { name: "Back to board" });
 
     expect([
       body !== null && panel.contains(body),
@@ -228,14 +228,14 @@ describe("the header gives its room to the question", () => {
 
   function opened() {
     renderPanel(vi.fn(), boardCard());
-    const panel = screen.getByRole("dialog", { name: "Release name" });
+    const panel = screen.getByRole("region", { name: "Release name" });
     const body = screen.getByTestId("kanban-card-body");
     // jsdom lays nothing out: give the body something to scroll through.
     Object.defineProperty(body, "scrollHeight", { value: 2000 });
     Object.defineProperty(body, "clientHeight", { value: 400 });
     const head = () => panel.getAttribute("data-card-head");
     const header = panel.querySelector(
-      '[data-slot="sheet-header"]',
+      '[data-slot="card-header"]',
     ) as HTMLElement;
     return { panel, body, head, header };
   }
@@ -265,7 +265,7 @@ describe("the header gives its room to the question", () => {
     expect(header.style.display).toBe("");
     expect(header.getAttribute("aria-hidden")).toBeNull();
     expect(within(header).getByText("Release name")).toBeTruthy();
-    expect(screen.getByRole("dialog", { name: "Release name" })).toBe(panel);
+    expect(screen.getByRole("region", { name: "Release name" })).toBe(panel);
     expect(within(header).getByRole("status")).toBeTruthy();
   });
 
@@ -277,7 +277,7 @@ describe("the header gives its room to the question", () => {
     expect(head()).toBe("shown");
   });
 
-  it("comes back when the keyboard goes, and when focus reaches Close", async () => {
+  it("comes back when the keyboard goes, and when focus reaches Back", async () => {
     const { panel, head } = opened();
     await waitFor(() =>
       expect(document.activeElement).toBe(screen.getByLabelText(Q_BOX)),
@@ -289,9 +289,11 @@ describe("the header gives its room to the question", () => {
 
     await keyboard("open");
     expect(head()).toBe("hidden");
-    // A keyboard or a screen reader reaching Close is never left on a
+    // A keyboard or a screen reader reaching Back is never left on a
     // control that is not drawn.
-    act(() => within(panel).getByRole("button", { name: "Close" }).focus());
+    act(() =>
+      within(panel).getByRole("button", { name: "Back to board" }).focus(),
+    );
     expect(head()).toBe("shown");
   });
 
@@ -394,7 +396,7 @@ describe("the header gives its room to the question", () => {
     expect(head()).toBe("shown");
   });
 
-  it("shows one line in the header's place, which brings the header and Close back", async () => {
+  it("shows one line in the header's place, which brings the header and Back back", async () => {
     const { panel, head } = opened();
     const box = screen.getByLabelText(Q_BOX);
     expect(screen.queryByTestId("kanban-card-head-bar")).toBeNull();
@@ -413,7 +415,9 @@ describe("the header gives its room to the question", () => {
     fireEvent.click(bar);
     expect(head()).toBe("shown");
     expect(screen.queryByTestId("kanban-card-head-bar")).toBeNull();
-    expect(within(panel).getByRole("button", { name: "Close" })).toBeTruthy();
+    expect(
+      within(panel).getByRole("button", { name: "Back to board" }),
+    ).toBeTruthy();
     // The next key typed gives the room back.
     fireEvent.input(box, { target: { value: "F" } });
     await waitFor(() => expect(head()).toBe("hidden"));
@@ -424,7 +428,7 @@ describe("the header gives its room to the question", () => {
     // Opened with the keyboard already up: the box takes focus as it opens.
     await keyboard("open");
     renderPanel(answer, boardCard());
-    const panel = screen.getByRole("dialog", { name: "Release name" });
+    const panel = screen.getByRole("region", { name: "Release name" });
     const box = screen.getByLabelText(Q_BOX);
     await waitFor(() => expect(document.activeElement).toBe(box));
     await waitFor(() =>
@@ -448,7 +452,7 @@ describe("the header gives its room to the question", () => {
 describe("KanbanCardDetail", () => {
   it("renders the card's comments, its questions with answers, the open question, and its outcome", () => {
     renderPanel(vi.fn());
-    const panel = screen.getByRole("dialog", { name: /draft/ });
+    const panel = screen.getByRole("region", { name: /draft/ });
 
     expect(within(panel).getByText("looks close")).toBeTruthy();
     expect(within(panel).getByText("which branch?")).toBeTruthy();
@@ -672,7 +676,7 @@ describe("the keyboard shortcut hint", () => {
 describe("KanbanCardDetail on a board card", () => {
   it("is headed by the card's title and column, never a run", () => {
     renderPanel(vi.fn(), boardCard());
-    const panel = screen.getByRole("dialog", { name: "Release name" });
+    const panel = screen.getByRole("region", { name: "Release name" });
     expect(panel.getAttribute("data-card-kind")).toBe("board");
     // No declaration handed in: the id reads as words, never raw.
     expect(panel.textContent).toContain(
@@ -701,10 +705,10 @@ describe("KanbanCardDetail on a board card", () => {
       <KanbanCardDetail card={boardCard()} {...props} />,
     );
     expect(
-      screen.getByRole("dialog", { name: "Release name" }).textContent,
+      screen.getByRole("region", { name: "Release name" }).textContent,
     ).toContain("In Waiting on you · branch work/release");
     rerender(<KanbanCardDetail card={card()} {...props} />);
-    expect(screen.getByRole("dialog", { name: /draft/ }).textContent).toContain(
+    expect(screen.getByRole("region", { name: /draft/ }).textContent).toContain(
       "Run r1 · In review",
     );
   });
@@ -808,24 +812,26 @@ describe("deleting a card", () => {
       ...boardCard(),
       questions: [],
     });
-    const panel = screen.getByRole("dialog", { name: "Release name" });
+    const panel = screen.getByRole("region", { name: "Release name" });
     await waitFor(() => expect(document.activeElement).toBe(panel));
   });
 
-  // Beside Close, a finger aimed at Close could land on it.
-  it("is the last control of the card's body, and the header holds no button", () => {
+  // Beside Back, a finger aimed at Back could land on it.
+  it("is the last control of the card's body, and the header holds only Back", () => {
     renderPanel(vi.fn(), boardCard());
-    const panel = screen.getByRole("dialog", { name: "Release name" });
+    const panel = screen.getByRole("region", { name: "Release name" });
     const body = screen.getByTestId("kanban-card-body");
     const del = screen.getByRole("button", { name: DELETE });
     expect(body.contains(del)).toBe(true);
     const controls = [...body.querySelectorAll("button, a, summary, textarea")];
     expect(controls[controls.length - 1]).toBe(del);
     expect(
-      panel
-        .querySelector('[data-slot="sheet-header"]')
-        ?.querySelector("button"),
-    ).toBeNull();
+      [
+        ...(panel
+          .querySelector('[data-slot="card-header"]')
+          ?.querySelectorAll("button") ?? []),
+      ].map((b) => b.textContent),
+    ).toEqual(["Back to board"]);
     // Closed until asked for, and saying what it does before it is pressed.
     const part = within(panel).getByTestId("kanban-card-delete");
     expect(part.tagName).toBe("DETAILS");
@@ -851,7 +857,7 @@ describe("deleting a card", () => {
     expect(onDeleted).not.toHaveBeenCalled();
     // Escape put the question away, not the card.
     expect(onClose).not.toHaveBeenCalled();
-    expect(screen.getByRole("dialog", { name: "Release name" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Release name" })).toBeTruthy();
   });
 
   it("asks first, and Cancel deletes nothing", async () => {
@@ -981,7 +987,7 @@ describe("deleting a card", () => {
     expect(alert.textContent).toContain("Delete refused");
     expect(alert.textContent).toContain('still pointed at by "child"');
     expect(onDeleted).not.toHaveBeenCalled();
-    expect(screen.getByRole("dialog", { name: "Release name" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Release name" })).toBeTruthy();
   });
 });
 
@@ -1583,7 +1589,7 @@ describe("opening a card on the phone build", () => {
         focusQuestionId={focusQuestionId}
       />,
     );
-    return screen.getByRole("dialog", { name: "Release name" });
+    return screen.getByRole("region", { name: "Release name" });
   }
 
   it("focuses the panel and no answer box, so no keyboard comes up", async () => {
