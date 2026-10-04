@@ -16591,3 +16591,35 @@ Broken if: a code change leaves a linked doc unchecked; a drifted doc is rewritt
 cleared silently; a doc-to-doc check runs without being turned on; the ingest report omits open
 drift.
 
+## DL-480 · THE DIRECT API ROUTE: SUMMARY MODELS SEE ONLY THEIR PROMPT; FULL CALLS AUDITED WITH DECLARED RETENTION; MCP CHANGES NEED THE USER'S APPROVAL; SPEND CAP BUMPS AND RESUMES (dev-ruled 2026-10-04, board card 4ed80513)
+
+The developer, answering the five DL-478 questions and on the route's tools: "I don't think the
+agent should necessarily get the lagom limited mcp, we would have to build more to use the mcp
+right? Unless it is trivial and better ... as far as for mvp flexibility on this, it is more prompts
+and certain on off settings, unless the great flexibility is trivial and we can do it with
+confidence!"
+
+1. A summary model gets ONLY the submit tool. "They are ONLY supposed to know what we give them to
+   make their summaries." Reading other nodes is for concept and doc-link work only. DL-387 holds.
+2. The route's tools are Hylla's own, called in-process; it does not get the lagom-gated MCP server
+   unless that is trivial and better (to be measured, and reported before it is chosen). MVP
+   flexibility on this route is prompts and declared on/off settings.
+3. Full request and response bodies go into audit.db. Retention is declared in settings.db: after a
+   declared age (default 7 days) a call is compacted to its counts and digests; after a second
+   declared age (default 30 days) it is deleted. Only old rows go; the database is never wiped. The
+   orchestrator may request a cleanup over MCP; it runs only after the user approves it in the app.
+4. Shipped API routes carry no model until the user chooses one (DL-161). Once settings.db holds a
+   choice it runs automatically, and can be overridden at ingest time.
+5. The route is chosen in the first-launch tutorial and can be changed globally, per project or per
+   ingest. A change or a different run requested over MCP needs the user's approval in the app
+   first; the user may opt to require approval for every MCP change to these settings.
+6. Every approval prompt in Hylla follows one pattern: approve, or deny with details that go back
+   to the calling agent.
+7. A declared spend cap is required per ingest. When a run hits it, the user is prompted to raise it
+   and finish the run. Nothing is wiped: an ingest that fails after its structural pass is never
+   discarded, and enrichment resumes from where it stopped.
+
+Broken if: a summary model can read any node; an MCP-requested settings change or cleanup runs
+without the user's approval; retention wipes recent rows or the whole database; hitting the cap
+loses completed enrichment or forces a re-run from the start.
+
