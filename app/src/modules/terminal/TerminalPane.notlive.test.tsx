@@ -31,6 +31,7 @@ vi.mock("./TerminalOwnerCursor", () => ({
 }));
 vi.mock("./lib/mirrorFit", () => ({
   ROW_CUT_VAR: "--mirror-row-cut",
+  HELD_GRID_HEIGHT: "max(100%, var(--phone-rest-height, 0px))",
   useMirrorFit: () => {},
   drawnRowHeight: () => 20,
 }));

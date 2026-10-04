@@ -42,13 +42,22 @@ import {
   useRef,
   useState,
 } from "react";
+import { BoardFinder } from "./BoardFinder";
 import { isBoardCard, type RunStatus, type RunSummary } from "./board";
+import {
+  type BoardFilter,
+  cardAuthors,
+  compareCards,
+  NO_FILTER,
+  viewBoard,
+} from "./boardView";
 import { KanbanBoardView } from "./KanbanBoardView";
 import {
   type DetailCard,
   KanbanCardDetail,
   lostThread,
 } from "./KanbanCardDetail";
+import { useBoardSort } from "./useBoardSort";
 import { useKanbanBoard } from "./useKanbanBoard";
 import { useWorkflowEvents } from "./useWorkflowEvents";
 
@@ -198,12 +207,16 @@ export default function KanbanPage({
   const openCard = onBoard ?? kept;
   const openCardGone = board !== null && onBoard === null && kept !== null;
   const boardCards = board?.free_cards.length ?? 0;
+  const [sort, setSort] = useBoardSort();
+  const [filter, setFilter] = useState<BoardFilter>(NO_FILTER);
+  // Filters never hide what waits on the developer; only the order follows the sort.
   const waiting = (board?.free_cards ?? [])
     .map((card) => ({
       card,
       open: card.questions.filter((q) => q.answers.length === 0).length,
     }))
-    .filter(({ open }) => open > 0);
+    .filter(({ open }) => open > 0)
+    .sort((a, b) => compareCards(sort)(a.card, b.card));
 
   // Newest-first (recency = `lastTsMs`) — the selector lists the freshest run at
   // the top and drives the default selection.
@@ -226,6 +239,15 @@ export default function KanbanPage({
   }, [sortedRuns, selectedRunId]);
 
   const selectedRun = sortedRuns.find((r) => r.runId === selectedRunId) ?? null;
+  const shownRunId = selectedRun?.runId ?? null;
+  const view = useMemo(
+    () => (board === null ? null : viewBoard(board, shownRunId, sort, filter)),
+    [board, shownRunId, sort, filter],
+  );
+  const authors = useMemo(
+    () => (board === null ? [] : cardAuthors(board, shownRunId)),
+    [board, shownRunId],
+  );
 
   // A board read before the tap may lack the question, so that one is refreshed
   // and only a read taken after the tap can say the question is gone.
@@ -457,9 +479,23 @@ export default function KanbanPage({
             className="flex min-h-0 flex-1 flex-col gap-3"
             data-testid="kanban-board"
           >
+            {view !== null && view.total > 0 && (
+              <BoardFinder
+                sort={sort}
+                onSort={setSort}
+                filter={filter}
+                onFilter={setFilter}
+                columns={board.columns}
+                authors={authors}
+                shown={view.shown}
+                total={view.total}
+              />
+            )}
             <KanbanBoardView
               board={board}
-              runId={selectedRun?.runId ?? null}
+              shown={view?.board}
+              onlyColumn={filter.column}
+              runId={shownRunId}
               onOpenCard={(cardId, button) => {
                 opener.current = button;
                 // The notice reports the last thing done; opening a card moves on.

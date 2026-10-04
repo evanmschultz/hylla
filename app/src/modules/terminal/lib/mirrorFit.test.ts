@@ -196,6 +196,11 @@ describe("useMirrorFit screen", () => {
    * control every such echo resizes the PTY again: a storm, not one resize.
    */
   it("says one screen through the grid moving and the cell re-measuring", async () => {
+    // Drawn at the reader's font from the start: a screen counted at another
+    // font is counted once more at this one, which is not the echo.
+    // A hook left mounted on the same terminal would set its font too.
+    cleanup();
+    pool.term.options.fontSize = 13;
     await mount();
     expect(distinct(1)).toHaveLength(1);
     const [cols, rows] = distinct(1)[0].split("x").map(Number);
@@ -1105,6 +1110,53 @@ describe("useMirrorFit font", () => {
     expect(pool.term.options.fontSize).toBe(13);
   });
 
+  /**
+   * Measured on a simulator: a mirror taken from the computer showed about
+   * one blank row under its last line. The screen was counted while the
+   * computer's wide grid was drawn at a small font, from the glyph measured
+   * at that font, and font metrics are whole pixels: the row it implied at
+   * the reader's font was not the row drawn there. The screen is counted
+   * again from a cell measured at the reader's font, and holds after that.
+   */
+  it("counts the screen from the cell at the reader's font once it is drawn there", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    const font = () => pool.term.options.fontSize;
+    // Line metrics rounded to a whole pixel, as the browser rounds them.
+    core._charSizeService = {
+      get width() {
+        return GLYPH.advance * font();
+      },
+      get height() {
+        return Math.round(1.42 * font());
+      },
+    };
+    pool.term.cols = 136;
+    pool.term.rows = 55;
+    const H = 588;
+    renderHook(() => useMirrorFit(26, true, { current: view(378, H) }));
+    await frame();
+    expect(font()).not.toBe(13);
+
+    // The computer resizes to every screen said; the phone has control.
+    const take = async () => {
+      const [, cols, rows] = said.screens[said.screens.length - 1];
+      pool.term.cols = cols;
+      pool.term.rows = rows;
+      for (const fn of [...pool.resized]) fn();
+      await frame();
+      await keystroke();
+    };
+    await take();
+    await take();
+    for (let i = 0; i < 6; i++) await keystroke();
+
+    const row = dims.css.cell.height;
+    expect(font()).toBe(13);
+    expect(pool.term.rows * row).toBeLessThanOrEqual(H);
+    expect((pool.term.rows + 1) * row).toBeGreaterThan(H);
+    expect(distinct(26).length).toBeLessThanOrEqual(2);
+  });
+
   // 150% text is a reader's font above the cap that keeps a small desktop
   // grid from drawing as billboard text; their own grid was counted at it.
   it("draws this screen's own grid at a reader's font above the cap", async () => {
@@ -1151,5 +1203,248 @@ describe("useMirrorFit keys sheet", () => {
     }
 
     expect(said.screens.filter(([l]) => l === 31)).toHaveLength(1);
+  });
+});
+
+/**
+ * DL-458: the keyboard rising slides the terminal's picture up by the
+ * keyboard's height. The lines at the bottom of the screen stay the bottom
+ * lines, now just above it; nothing is resized.
+ *
+ * Measured on a simulator: a 25-row grid in a 570 px view, the keyboard taking
+ * it to 346. The view stayed where it was and the prompt went under the keys.
+ */
+describe("useMirrorFit keyboard up", () => {
+  const dims = pool.term._core._renderService.dimensions;
+  const active = pool.term.buffer.active as typeof pool.term.buffer.active & {
+    baseY?: number;
+    getLine?: (y: number) => { translateToString: () => string };
+  };
+  const root = document.documentElement;
+
+  beforeEach(() => {
+    cleanup();
+    const font = () => pool.term.options.fontSize;
+    dims.css = {
+      get cell() {
+        return { width: 0.6 * font(), height: 1.25 * font() };
+      },
+    };
+  });
+  afterEach(() => {
+    cleanup();
+    dims.css = { cell: { width: 8.4, height: 17.5 } };
+    delete active.baseY;
+    delete active.getLine;
+    delete root.dataset.keyboard;
+  });
+
+  /** A view whose height the test moves, scrolled as freely as its content. */
+  function pane(width: number, height: number) {
+    const box = { height, top: 0 };
+    const el = document.createElement("div");
+    Object.defineProperty(el, "clientWidth", { value: width });
+    Object.defineProperty(el, "clientHeight", { get: () => box.height });
+    Object.defineProperty(el, "scrollTop", {
+      get: () => box.top,
+      set: (v: number) => {
+        box.top = Math.max(0, v);
+      },
+    });
+    document.body.append(el);
+    return { el, box };
+  }
+
+  /**
+   * A view that scrolls as a browser's does over the phone's own grid box:
+   * never above its top, never past where the box or the grid ends.
+   */
+  function heldPane(width: number, rest: number) {
+    const box = { height: rest, top: 0 };
+    const el = document.createElement("div");
+    const reach = () =>
+      Math.max(
+        0,
+        Math.max(
+          pool.term.rows * 1.25 * pool.term.options.fontSize,
+          Number.parseFloat(el.style.getPropertyValue("--phone-rest-height")) ||
+            0,
+          box.height,
+        ) - box.height,
+      );
+    Object.defineProperty(el, "clientWidth", { value: width });
+    Object.defineProperty(el, "clientHeight", { get: () => box.height });
+    Object.defineProperty(el, "scrollTop", {
+      get: () => Math.min(box.top, reach()),
+      set: (v: number) => {
+        box.top = Math.max(0, Math.min(reach(), v));
+      },
+    });
+    document.body.append(el);
+    return { el, box };
+  }
+
+  /** The keyboard, or what stands on it, leaving `height` of the view. */
+  async function keyboardTo(height: number, box: { height: number }) {
+    root.dataset.keyboard = "open";
+    box.height = height;
+    for (const fn of [...pool.moved]) fn();
+    await frame();
+  }
+
+  /** The keyboard going away, and the frames after it settles. */
+  async function keyboardDown(height: number, box: { height: number }) {
+    delete root.dataset.keyboard;
+    box.height = height;
+    for (const fn of [...pool.moved]) fn();
+    await frame();
+    // Output, a blink, the browser's own scroll event: frames go on.
+    for (const fn of [...pool.moved]) fn();
+    await frame();
+  }
+
+  /**
+   * Measured on a simulator: reading the history of a phone terminal, each
+   * keyboard down and up moved the view about twelve rows toward the prompt.
+   * With the keyboard down the view cannot go above its top, so it kept the
+   * top line; with it up again it slid by the whole keyboard and kept the
+   * bottom line. The reader's place must be where it was, every cycle.
+   */
+  it("keeps a reader's place through any number of keyboard cycles", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    pool.term.cols = 43;
+    pool.term.rows = 35;
+    pool.term.options.fontSize = 13;
+    active.cursorY = 34;
+    const { el, box } = heldPane(378, 570);
+    renderHook(() => useMirrorFit(44, true, { current: el }, "own"));
+    await frame();
+
+    await keyboardTo(346, box);
+    expect(el.scrollTop).toBeGreaterThan(200);
+
+    // A drag up past the pane's top and on into the history.
+    fireEvent.touchMove(el);
+    el.scrollTop = 0;
+    await frame();
+    fireEvent.touchEnd(el);
+    await frame();
+    const reading = el.scrollTop;
+    expect(reading).toBe(0);
+
+    for (let cycle = 0; cycle < 3; cycle += 1) {
+      await keyboardDown(570, box);
+      expect(el.scrollTop).toBe(0);
+      await keyboardTo(346, box);
+      expect(el.scrollTop).toBe(reading);
+    }
+  });
+
+  /**
+   * Measured on a simulator: a new terminal with two lines on it, and the
+   * keyboard slid the empty rows under them up and the prompt off the top.
+   * The view was blank but for the keys.
+   */
+  it("keeps the prompt on screen when only a few lines are written", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    pool.term.cols = 43;
+    pool.term.rows = 35;
+    pool.term.options.fontSize = 13;
+    active.cursorY = 2;
+    active.baseY = 0;
+    active.getLine = (y) => ({ translateToString: () => (y <= 2 ? "x" : "") });
+    const { el, box } = heldPane(378, 570);
+    renderHook(() => useMirrorFit(45, true, { current: el }, "own"));
+    await frame();
+    const row = 1.25 * 13;
+
+    await keyboardTo(346, box);
+
+    // Every written row, the prompt's with them, is inside the view.
+    expect(el.scrollTop).toBeLessThanOrEqual(0);
+    expect(3 * row).toBeLessThanOrEqual(bottomEdge(el));
+  });
+
+  /** Where the view's bottom edge sits in the grid's own px. */
+  const bottomEdge = (el: HTMLElement) => el.scrollTop + el.clientHeight;
+
+  // A full-screen program: the cursor near the top, its status line on the
+  // grid's last row. Following the cursor left the status line under the keys.
+  // The grid is shorter than the view: its last row sits right on the
+  // keyboard, never above a band of empty rows.
+  it("keeps a program's last rows above the keyboard and Compose", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    pool.term.cols = 43;
+    pool.term.rows = 25;
+    active.cursorY = 5;
+    active.baseY = 0;
+    active.getLine = (y) => ({
+      translateToString: () => (y <= 5 || y === 24 ? "x" : ""),
+    });
+    const { el, box } = pane(378, 570);
+    renderHook(() => useMirrorFit(41, true, { current: el }));
+    await frame();
+    const row = 1.25 * pool.term.options.fontSize;
+    // The whole grid shows with nothing over it.
+    expect(25 * row).toBeLessThanOrEqual(570);
+    const before = bottomEdge(el);
+    expect(before).toBe(570);
+
+    await keyboardTo(346, box);
+    expect(bottomEdge(el)).toBeCloseTo(25 * row, 6);
+
+    // Compose stands on the keyboard and takes more of the view.
+    await keyboardTo(208, box);
+    expect(bottomEdge(el)).toBeCloseTo(25 * row, 6);
+    expect(pool.term.rows).toBe(25);
+  });
+
+  // A reader scrolled back keeps the lines they were reading at the bottom.
+  it("slides a reader's own place up with the keyboard", async () => {
+    const { useMirrorFit } = await import("./mirrorFit");
+    pool.term.cols = 43;
+    pool.term.rows = 60;
+    active.cursorY = 59;
+    const { el, box } = pane(378, 570);
+    renderHook(() => useMirrorFit(42, true, { current: el }));
+    await frame();
+
+    fireEvent.wheel(el);
+    el.scrollTop = 100;
+    for (const fn of [...pool.moved]) fn();
+    await frame();
+    expect(el.scrollTop).toBe(100);
+
+    await keyboardTo(346, box);
+    expect(bottomEdge(el)).toBe(100 + 570);
+  });
+
+  /**
+   * The phone's own terminal: its grid is the fit of its box, so it is held at
+   * the height it has with nothing over it, and the view slides over that box.
+   * Its font is the reader's, never refitted here.
+   */
+  it("holds the phone's own grid box and slides its view, font untouched", async () => {
+    const mod = await import("./mirrorFit");
+    pool.term.cols = 43;
+    pool.term.rows = 28;
+    pool.term.options.fontSize = 13;
+    active.cursorY = 27;
+    const { el, box } = pane(378, 570);
+    renderHook(() => mod.useMirrorFit(43, true, { current: el }, "own"));
+    await frame();
+    expect(pool.term.options.fontSize).toBe(13);
+    expect(el.style.getPropertyValue(mod.REST_HEIGHT_VAR)).toBe("570px");
+
+    await keyboardTo(346, box);
+    expect(el.style.getPropertyValue(mod.REST_HEIGHT_VAR)).toBe("570px");
+    // The prompt's row, the grid's last, sits right on the keyboard.
+    expect(bottomEdge(el)).toBe(28 * 1.25 * 13);
+    expect(pool.term.options.fontSize).toBe(13);
+    expect(said.screens.filter(([l]) => l === 43)).toHaveLength(0);
+    // The pane's grid box reads the height held here.
+    expect(mod.HELD_GRID_HEIGHT).toBe(
+      `max(100%, var(${mod.REST_HEIGHT_VAR}, 0px))`,
+    );
   });
 });

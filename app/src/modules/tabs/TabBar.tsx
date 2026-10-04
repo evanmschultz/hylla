@@ -20,7 +20,7 @@ import {
   EXPOSED_LANGUAGES,
 } from "@/modules/editor/lib/languageDefinitions";
 import { resolveDisplayName } from "@/modules/editor/lib/languageResolver";
-import { fileIconUrl } from "@/modules/explorer/lib/iconResolver";
+import { fileIconUrl, useIconMode } from "@/modules/explorer/lib/iconResolver";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { findLeafLaunch, isLeaf } from "@/modules/terminal/lib/panes";
 import {
@@ -119,6 +119,7 @@ export function TabBar({
   // and never reaches a narrow desktop window.
   const phoneStrip = Boolean(compact) && isPhoneBuild();
   const pinned = phoneStrip || pinNewTab;
+  const iconMode = useIconMode();
   const scrollRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLFieldSetElement>(null);
   const roomRef = useRef<HTMLDivElement>(null);
@@ -521,7 +522,7 @@ export function TabBar({
                       className="flex items-center gap-2 px-2.5 py-1.5 text-xs rounded-lg cursor-default focus:bg-accent focus:text-accent-foreground"
                     >
                       <img
-                        src={fileIconUrl(t.title)}
+                        src={fileIconUrl(t.title, iconMode)}
                         className="size-3.5 shrink-0 object-contain"
                         alt=""
                       />
@@ -563,7 +564,7 @@ export function TabBar({
                             className="flex items-center gap-2 px-2.5 py-1.5 text-xs rounded-lg cursor-default focus:bg-accent focus:text-accent-foreground"
                           >
                             <img
-                              src={fileIconUrl(`dummy.${lang.ext}`)}
+                              src={fileIconUrl(`dummy.${lang.ext}`, iconMode)}
                               className="size-3.5 shrink-0 object-contain"
                               alt=""
                             />
@@ -1016,11 +1017,12 @@ function DropIndicator() {
 }
 
 export function TabIcon({ tab }: { tab: Tab }) {
+  const iconMode = useIconMode();
   if (tab.kind === "editor" || tab.kind === "markdown") {
     const url =
       tab.kind === "editor" && tab.overrideLanguage
-        ? fileIconUrl(`dummy.${tab.overrideLanguage}`)
-        : fileIconUrl(tab.title);
+        ? fileIconUrl(`dummy.${tab.overrideLanguage}`, iconMode)
+        : fileIconUrl(tab.title, iconMode);
     return url ? (
       <img
         src={url}
@@ -1030,7 +1032,7 @@ export function TabIcon({ tab }: { tab: Tab }) {
           const img = e.currentTarget;
           if (img.dataset.fallback) return;
           img.dataset.fallback = "1";
-          img.src = fileIconUrl("dummy.txt");
+          img.src = fileIconUrl("dummy.txt", iconMode);
         }}
       />
     ) : null;

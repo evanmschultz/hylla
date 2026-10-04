@@ -301,7 +301,7 @@ blocks/allow(dead_code), no unnecessary shared-mutable-state. Findings are surgi
 q_units[6]{id,unit,wave,detail}:
   Q1,"dead deps removal",0,"cargo remove: petgraph(hylla-search) rayon(hylla-ingest) uuid(hylla-model) camino(test-support); async-trait→[dev-dependencies](test-support); verify xtask ci"
   Q2,"[profile.release] tuning",0,"NONE exists today; bin=41.8MiB stock+unstripped(60k syms,~6MiB free). Add strip=symbols lto=thin codegen-units=1 panic=abort(release only); keep opt-level=3 (fast>small)"
-  Q3,"xtask size regression tripwire",1,"LANDED (DL-90; priority clarified DL-110/DL-111): build release and measure after nextest; a miss forces explicit review/rebaseline but never vetoes required capability or MVP acceptance; size goals are owned by HYLLA.md §3 (DL-314) and the comparator is xtask/src/size.rs, pdfium dylib external; honest libsql-ffi+rustls floor, no vanity"
+  Q3,"xtask size regression tripwire",1,"LANDED (DL-90; priority clarified DL-110/DL-111): build release and measure after nextest; a miss forces explicit review/rebaseline but never vetoes required capability or MVP acceptance; size goals are owned by HYLLA.md §3 (DL-314) and the comparator is xtask/src/size.rs, pdfium dylib external; honest bundled-SQLite+rustls floor, no vanity"
   Q4,"feature matrix",1,"features llm(reqwest/rustls/aws-lc) doc(image/pdfium-render) serve(rmcp) gdd; default=all; payoff = purpose-built slim Tauri sidecar (storage+fe-api), NOT the CLI; compile-time: reqwest ring provider or llm-gate kills aws-lc-sys cmake hog"
   Q5,"hylla-llm reqwest timeout",1,"openai_compat.rs:33 Client::new() = NO timeout → hung Ollama stalls enrichment/concept forever. builder().timeout+connect_timeout config-driven fail-loud; pair w/ CancellationToken when CLI serve seam lands"
   Q6,"single-impl trait triage",1,"NodeLocatorResolver/EnrichmentStore/ScopeProvider/EligibilityPolicy/GraphCheck all 1-impl-0-doubles; verify vs SPEC seam list; collapse non-seams (prime suspect: EnrichmentStore duplicating Storage); + why-comments mcp/view.rs:45-49 let _ writeln"
@@ -369,7 +369,7 @@ artifacts reviewed.
 - Workflow engine: golden DAG runs + resume-replay determinism tests; rquickjs hook cap tests
   (fs/net/env denied, timeout/memory trip).
 - Fusion: blind eval, naive-vs-bage-fusion precision@budget before bage path promotes.
-- Storage: contract suite stays; weights = real-libsql tests incl. snapshot/version comparison
+- Storage: contract suite stays; weights = real-SQLite tests incl. snapshot/version comparison
   predicates (`as_of` sugar) untouched by activation writes.
 - G12 corpus: no cloned/migrated state. Identity-verify the separately named legacy dogfood
   file and exact sidecars against the reviewed deletion manifest; never infer deletion from
@@ -391,7 +391,7 @@ artifacts reviewed.
 
 Roadmap 9–13 (drill-down, sharding — indexing redesign documented as future cross-cutting,
 nebula adapter, concept refinement loop, mobile). Nebula seam = one guard only (no
-libsql-FTS5/transaction assumptions in callers). Ratified roadmap adds (DEFERRED.md RM14–16):
+SQLite-FTS5/transaction assumptions in callers). Ratified roadmap adds (DEFERRED.md RM14–16):
 fuller semver-ordering algorithm (community input invited) · back-in-time ingest of older
 versions writ large · external-commit detection/reconcile · optional `hylla gdd install-hooks`
 pre-commit guard (defense-in-depth).

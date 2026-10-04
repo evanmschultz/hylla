@@ -299,6 +299,29 @@ describe("the ownership cursor", () => {
     ).toEqual([true, false, false]);
   });
 
+  /**
+   * Measured on a simulator: the phone's own terminals stayed three rows short
+   * once the font notice went. A phone learns its own connection only from a
+   * mirror's attach, so a terminal nobody had used read as the computer's,
+   * and the phone stopped sizing its own grid from the first word.
+   */
+  it("leaves a terminal nobody has used to the phone that opened it", async () => {
+    phoneBuild = true;
+    const owner = await import("./terminalOwner");
+    const nobody = { ...word(null), size: null };
+    const before = [owner.ownedByAnother(null), owner.ownedByAnother(nobody)];
+
+    owner.rememberMyConnection(7);
+
+    expect([
+      ...before,
+      owner.ownedByAnother(nobody),
+      owner.ownedByAnother({ ...word(0, "this Mac"), size: null }),
+      owner.ownedByAnother({ ...word(9, "iPad"), size: null }),
+      owner.ownedByAnother({ ...word(7), size: null }),
+    ]).toEqual([false, false, false, true, true, false]);
+  });
+
   it("takes the terminal by the desktop's own command, never by a guess", async () => {
     const { owner } = await watching();
     await owner.takeTerminal(PTY);

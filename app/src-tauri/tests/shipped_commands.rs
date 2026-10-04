@@ -59,6 +59,7 @@ const NOT_A_TAURI_COMMAND: &[&str] = &[
     "plugin:event|listen",
     "plugin:event|unlisten",
     "remote_pty_attach",
+    "remote_pty_reattach",
     "remote_sessions",
 ];
 

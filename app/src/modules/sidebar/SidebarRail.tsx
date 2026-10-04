@@ -142,7 +142,9 @@ export function SidebarRail({
               aria-pressed={isActive}
               onClick={() => onSelectView(item.id)}
               className={cn(
-                "group relative flex min-h-7 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-1.5 text-[0.6875rem] font-medium whitespace-nowrap outline-none transition-colors duration-[var(--dur-base)]",
+                // `wrap` is the touch drawer's fit: a finger needs 44 pt.
+                fit === "wrap" ? "min-h-(--touch-target)" : "min-h-7",
+                "group relative flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-1.5 text-[0.6875rem] font-medium whitespace-nowrap outline-none transition-colors duration-[var(--dur-base)]",
                 "focus-visible:ring-2 focus-visible:ring-primary/40",
                 iconsOnly && "min-w-7",
                 isActive

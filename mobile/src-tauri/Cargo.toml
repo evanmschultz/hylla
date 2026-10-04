@@ -9,6 +9,10 @@ edition = "2021"
 # Excluded from the root workspace (root Cargo.toml `exclude`): iOS-only
 # targets and tauri-build scripts version independently; own Cargo.lock.
 
+[package.metadata.cargo-shear]
+ignored = ["rusqlite", "libsqlite3-sys"]
+reasons = { "rusqlite" = "the phone's settings.db engine (DL-363), linked into the app so tests/sqlite_ios.rs proves the shipped binary carries it", "libsqlite3-sys" = "same pin as the desktop so both run one SQLite; linked into the app for the same proof" }
+
 [lib]
 # `_lib` keeps the lib name distinct from the bin (cargo#8519 on Windows).
 name = "hylla_mobile_lib"

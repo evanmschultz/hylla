@@ -133,7 +133,9 @@ its subsystem.**
   cross-artifact polysemy claim before E8.
 - **Summary enforcement**: ready-NOW per-node feed (`hylla_enrichment_ready`,
   `hylla_enrichment_context`, `hylla_submit_summary`), child-completeness gate. **ALL summary and
-  concept GENERATION runs as spawned harness agents — never `ChatModel`; MCP sampling is neither
+  concept GENERATION, and doc-link edge work (DL-476), runs on the direct OpenAI-compatible API route, with Hylla's graph tools
+  in-process and nothing else by default, as the RECOMMENDED route; Claude Code stays available and
+  is the route for GDD (DL-478, amending DL-193 and DL-384 item 3); MCP sampling is neither
   default nor fast path (DL-193).**
 - **Storage = ONE trait, ONE adapter. RULED: stock SQLite only, the conversion complete before MVP
   (DL-363).** The engine in the tree today is what `Cargo.toml` says. Committed band writes only via
@@ -376,6 +378,10 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
 - **A fork the orchestrator can recommend on is the orchestrator's to rule**, recorded (DL-337 item
   10). **A fork touching the SCOPE of a ruled requirement is NEVER the orchestrator's to rule**
   (DL-348 item 11); silence is never consent.
+- **NO AGENT WORKS AROUND TOOLING (DL-455).** A refused action is never redone another way: no
+  script written to carry it, no other spelling, no other tool to the same effect. A refusal of
+  honest work is a defect in the tooling: report the exact command and refusal, and the tool is
+  fixed with a test. A refusal that is right changes what the agent does.
 - **A DENIED ATTEMPT OUTSIDE THE ALLOWLIST STILL FAILS THE DISPATCH; a forbidden call that SUCCEEDED
   is an immediate stop and a security finding.**
 

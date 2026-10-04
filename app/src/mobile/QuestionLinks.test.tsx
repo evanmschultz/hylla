@@ -145,7 +145,10 @@ describe("QuestionLinks", () => {
     expect(alert.getAttribute("data-tone")).toBe("error");
     expect(pendingQuestion()).toBeNull();
     expect(onOpen).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    const dismiss = screen.getByRole("button", { name: "Dismiss" });
+    // A phone band: 44 pt for a finger at any zoom.
+    expect(dismiss.className.split(/\s+/)).toContain("h-(--touch-target)");
+    fireEvent.click(dismiss);
     expect(screen.queryByRole("alert")).toBeNull();
   });
 

@@ -1046,12 +1046,32 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     });
   }, []);
 
+  /** Closes a folder and every folder open inside it. */
+  const collapse = useCallback((path: string) => {
+    setExpanded((curr) => {
+      const next = new Set<string>();
+      for (const open of curr) if (!isUnder(open, path)) next.add(open);
+      return next.size === curr.size ? curr : next;
+    });
+  }, []);
+
+  /** Settles once the read has published, so a caller can act on its result. */
   const refresh = useCallback(
-    (path: string) => {
-      void fetchChildren(path);
-    },
+    (path: string): Promise<void> => fetchChildren(path),
     [fetchChildren],
   );
+
+  /**
+   * Whether the latest listing of the folder above still holds this folder.
+   * Read from the listing as it is published, not from the last render, so it
+   * answers right after a `refresh` of that folder settles.
+   */
+  const isListedDir = useCallback((path: string): boolean => {
+    const parent = nodesRef.current[dirname(path)];
+    if (parent?.status !== "loaded") return false;
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    return parent.entries.some((e) => e.kind === "dir" && e.name === name);
+  }, []);
 
   // --- mutations ---
 
@@ -1215,7 +1235,9 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     renaming,
     toggle,
     expand,
+    collapse,
     refresh,
+    isListedDir,
     beginCreate,
     cancelCreate,
     commitCreate,

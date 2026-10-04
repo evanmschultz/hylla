@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[package.metadata.cargo-shear]
+ignored-paths = ["tests/fixtures/unit_kinds/sample_rust.rs"]
+reasons = { "tests/fixtures/unit_kinds/sample_rust.rs" = "parser input read as data by tests/unit_rules_cover_every_parser_kind.rs, never compiled" }
+
 [dependencies]
 hylla-model = { path = "../hylla-model" }
 hylla-deps = { path = "../hylla-deps" }

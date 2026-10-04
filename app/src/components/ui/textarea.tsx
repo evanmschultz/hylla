@@ -36,12 +36,24 @@ export function grownHeight(
 }
 
 /**
- * The height one line needs and the height the box's text needs, measured on
- * a hidden copy beside it. Collapsing the box itself to measure it shortens
- * whatever scrolls around it for a moment, and WebKit then pulls that scroll
- * back to fit, moving what the reader is reading on every key.
+ * The height `lines` lines need, from the heights of one and of two: in the
+ * box's own font and padding, so it follows the text size setting.
  */
-function measure(el: HTMLTextAreaElement): { one: number; text: number } {
+export function linesHeight(one: number, two: number, lines: number): number {
+  return one + (lines - 1) * (two - one);
+}
+
+/**
+ * The height one line needs, two lines need, and the box's text needs,
+ * measured on a hidden copy beside it. Collapsing the box itself to measure it
+ * shortens whatever scrolls around it for a moment, and WebKit then pulls that
+ * scroll back to fit, moving what the reader is reading on every key.
+ */
+function measure(el: HTMLTextAreaElement): {
+  one: number;
+  two: number;
+  text: number;
+} {
   const copy = el.cloneNode(false) as HTMLTextAreaElement;
   copy.removeAttribute("id");
   copy.removeAttribute("name");
@@ -68,8 +80,10 @@ function measure(el: HTMLTextAreaElement): { one: number; text: number } {
     const border = el.offsetHeight - el.clientHeight;
     copy.value = "";
     const one = copy.scrollHeight + border;
+    copy.value = "\n";
+    const two = copy.scrollHeight + border;
     copy.value = el.value;
-    return { one, text: copy.scrollHeight + border };
+    return { one, two, text: copy.scrollHeight + border };
   } finally {
     copy.remove();
   }
@@ -83,6 +97,8 @@ type TextareaProps = React.ComponentProps<"textarea"> & {
   autoGrow?: boolean;
   /** The room the caller has for it, px, where that is under the screen's share. */
   maxHeight?: number;
+  /** The most lines it grows to, where that is under the screen's share. */
+  maxLines?: number;
   /** Told the height the box took, so a control beside it can show it. */
   onHeightChange?: (px: number) => void;
 };
@@ -97,6 +113,7 @@ function Textarea({
   className,
   autoGrow = true,
   maxHeight,
+  maxLines,
   onHeightChange,
   ref,
   style,
@@ -124,8 +141,15 @@ function Textarea({
       if (el.style.overflowY !== "") el.style.overflowY = "";
       return;
     }
-    const { one, text } = measure(el);
-    const px = grownHeight(text, one, growCap(maxHeight, shownHeight()));
+    const { one, two, text } = measure(el);
+    const room =
+      maxLines === undefined
+        ? maxHeight
+        : Math.min(
+            maxHeight ?? Number.POSITIVE_INFINITY,
+            linesHeight(one, two, maxLines),
+          );
+    const px = grownHeight(text, one, growCap(room, shownHeight()));
     const next = `${px}px`;
     if (el.style.height !== next) el.style.height = next;
     // No bar on a box that shows all its text: a one-line box would draw one
@@ -136,7 +160,7 @@ function Textarea({
       toldPx.current = px;
       told.current?.(px);
     }
-  }, [autoGrow, maxHeight]);
+  }, [autoGrow, maxHeight, maxLines]);
 
   // Every render: the text, the cap and the classes that size a line can each
   // have changed, and the height must be right before the paint.

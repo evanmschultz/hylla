@@ -139,6 +139,12 @@ const bands = () =>
     .map((n) => n.textContent ?? "")
     .join(" ");
 
+/** Reads the one size that keeps 44 pt on the glass at every page zoom. */
+const touchSized = (el: Element) =>
+  (el.getAttribute("class") ?? "")
+    .split(/\s+/)
+    .some((c) => /^(?:min-)?(?:h|size)-\(--touch-target\)$/.test(c));
+
 /** The status detail, as a tap on the dot opens it. */
 function detail(): string {
   if (screen.queryByRole("dialog") === null) {
@@ -822,6 +828,8 @@ describe("the phone reconnects by itself", () => {
       "Link checks are off: the time a link check may take is not set.",
     );
     expect(button(/reconnect/i)).not.toBe(null);
+    // The band's way out is pressed by a finger.
+    expect(touchSized(button(/reconnect/i) as HTMLElement)).toBe(true);
   });
 
   // A dot reading Connected over a socket the phone has just said it cannot
@@ -1360,6 +1368,61 @@ describe("the phone reconnects by itself", () => {
     expect(detail()).toMatch(/forget desktop/i);
   });
 
+  // A finger needs 44 pt on the glass. The dot, its panel's actions and the
+  // lost band's buttons are what a dropped link leaves to tap.
+  it("sizes the dot, Pause, Forget desktop and the lost band's Try again for a finger", async () => {
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        loadDeclared={async () => DECLARED}
+        loadApp={async () => Stub}
+        onForget={() => {}}
+      />,
+    );
+    await live();
+    const trigger = within(
+      screen.getByLabelText("Encrypted link"),
+    ).getAllByRole("button")[0];
+    tapDot();
+    const pause = screen.getByRole("button", { name: /^pause$/i });
+    const forget = screen.getByRole("button", { name: /forget desktop/i });
+    const sized = {
+      dot: touchSized(trigger),
+      pause: touchSized(pause),
+      forget: touchSized(forget),
+    };
+    tapDot();
+
+    desktop.link.unreachable = true;
+    act(() => desktop.link.end({ kind: "error", message: "no signal" }));
+    await waitFor(() => expect(button(/try again/i)).not.toBe(null), {
+      timeout: 2000,
+    });
+    expect({
+      ...sized,
+      again: touchSized(button(/try again/i) as HTMLElement),
+    }).toEqual({ dot: true, pause: true, forget: true, again: true });
+  });
+
+  it("sizes Pair with a different desktop for a finger", async () => {
+    desktop.link.unreachable = true;
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        loadDeclared={async () => DECLARED}
+        loadApp={async () => Stub}
+        onForget={() => {}}
+      />,
+    );
+    await waitFor(
+      () => expect(button(/pair with a different desktop/i)).not.toBe(null),
+      { timeout: 2000 },
+    );
+    expect(
+      touchSized(button(/pair with a different desktop/i) as HTMLElement),
+    ).toBe(true);
+  });
+
   // A check belongs to the link it was asked about. The app returning to the
   // front starts one; the link can drop and be replaced while it is still
   // outstanding, and answering for the link that is gone would tear down the
@@ -1458,9 +1521,9 @@ describe("a held link says what is true, and what to do about it", () => {
 /**
  * A terminal that says it is not live offers Reconnect (`MirrorNotLive`),
  * which asks this screen to dial. It is a person's word, as the band's own
- * button is, so it dials at once and hands back the declared budget. It never
- * dials a link the user holds or a phone that is locked: neither is a state a
- * dial gets out of, and a dial there would be refused or would undo the hold.
+ * button is, so it dials at once and hands back the declared budget. On a link
+ * the user holds it lifts the hold, as Resume does. It never dials a phone that
+ * is locked: a dial does not get a phone out of its lock.
  */
 describe("a terminal's Reconnect", () => {
   // The spec above leaves a slow dial in flight, and the one IPC handler
@@ -1493,7 +1556,9 @@ describe("a terminal's Reconnect", () => {
     await live();
   });
 
-  it("dials nothing while the user holds the link", async () => {
+  // The tap is the person lifting their own hold: a Reconnect that did
+  // nothing while the dot said Paused left them no way to tell why.
+  it("resumes a link the user holds, and dials it", async () => {
     boot();
     const spent = await givenUp();
     tapDot();
@@ -1501,9 +1566,9 @@ describe("a terminal's Reconnect", () => {
     await waitFor(() => expect(dot()).toContain("Paused"));
 
     act(() => requestRedial());
-    await sleep(POLICY.maxMs * 4);
-    expect(desktop.dials).toBe(spent);
-    expect(dot()).toContain("Paused");
+    await waitFor(() => expect(desktop.dials).toBe(spent + 1));
+    await live();
+    expect(dot()).not.toContain("Paused");
   });
 
   it("dials nothing while the phone is locked", async () => {

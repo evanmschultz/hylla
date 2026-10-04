@@ -731,9 +731,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
       (await title.textContent()) ?? "",
     );
     await expect(detail).toHaveAttribute("data-card-head", "hidden");
-    await expect(
-      detail.getByRole("separator", { name: "Resize answer box" }),
-    ).toBeHidden();
+    await expect(detail.locator('form > [data-slot="label"]')).toBeHidden();
     await expectLineShown(page, "on opening the keyboard");
 
     await typeLines(page);
@@ -757,9 +755,9 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
   /**
    * A sideways iPad leaves about 320 pt above its keyboard. The header still
    * gives its room to the question while the answer is typed, and the answer
-   * box keeps its grip and label: the strip is not short enough to drop them.
+   * box keeps its label: the strip is not short enough to drop it.
    */
-  test("landscape tablet: the header gives way and the answer box keeps its grip", async ({
+  test("landscape tablet: the header gives way and the answer box keeps its label", async ({
     page,
   }, testInfo) => {
     const viewport = testInfo.project.use.viewport;
@@ -780,9 +778,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     await showKeyboard(page, viewport.width - 320);
     await expect(page.locator("html")).toHaveAttribute("data-keyboard", "open");
     await expect(detail).toHaveAttribute("data-card-head", "hidden");
-    await expect(
-      detail.getByRole("separator", { name: "Resize answer box" }),
-    ).toBeVisible();
+    await expect(detail.locator('form > [data-slot="label"]')).toBeVisible();
     await expectLineShown(page, "on opening the keyboard");
     expect(errors, errors.join("\n")).toHaveLength(0);
   });

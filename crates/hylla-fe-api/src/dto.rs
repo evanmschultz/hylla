@@ -963,6 +963,15 @@ pub struct KanbanFreeCard {
     pub attachments: Vec<KanbanAttachment>,
     /// The card version this read saw; a new one on every change to the card.
     pub version: String,
+    /// Who created the card.
+    pub author: String,
+    /// The `work.db` write that created the card, counted from the first. It
+    /// orders cards by age and is not a clock time: `work.db` records none.
+    pub created_seq: i64,
+    /// The latest `work.db` write to the card or to its thread: an edit, a
+    /// move, a comment, a question, an answer or an outcome. Files attached
+    /// later do not count.
+    pub updated_seq: i64,
     /// Comments on the card, in id order.
     pub comments: Vec<KanbanEntry>,
     /// Every question on the card, answered or open, in id order.
@@ -1030,6 +1039,12 @@ pub struct KanbanCard {
     /// Files attached to the card itself, in id order.
     #[serde(default)]
     pub attachments: Vec<KanbanAttachment>,
+    /// Who created the card.
+    pub author: String,
+    /// As [`KanbanFreeCard::created_seq`].
+    pub created_seq: i64,
+    /// As [`KanbanFreeCard::updated_seq`].
+    pub updated_seq: i64,
     /// Comments on the card, in id order.
     pub comments: Vec<KanbanEntry>,
     /// Every question on the card, answered or open, in id order.

@@ -39,6 +39,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sys
 import traceback
 from pathlib import Path
@@ -96,6 +97,19 @@ GH_VALUE_FLAGS = frozenset({"-R", "--repo", "--hostname", "--jq", "-q",
 # mutation is declared and the most natural mutating spelling carries no `-X`.
 GH_API_LONG_BODY_FLAGS = ("--field", "--raw-field", "--input")
 GH_API_READ_METHODS = frozenset({"GET", "HEAD"})
+# `gh auth status` reads local auth state and masks the token, so an agent may
+# check it is signed in before a read. Its argv is matched EXACTLY against these
+# flags: `-t`/`--show-token` print the token, `--json` output is not known to
+# mask it, and an unknown flag gh adds later must refuse rather than pass.
+GH_AUTH_STATUS_VALUE_FLAGS = frozenset({"-h", "--hostname"})
+GH_AUTH_STATUS_BARE_FLAGS = frozenset({"-a", "--active"})
+# A host value is matched as a LITERAL host[:port], never "does not start with
+# `-`": an unquoted `$X`, `${=X}`, glob or brace list is split into words by the
+# shell after this check reads it as one, so `-h $X` can deliver `-t` to gh.
+# shlex erases quotes, so a quoted expansion cannot be told apart and refuses
+# too; GH_HOST in the environment names a host without the value slot.
+_GH_LITERAL_HOST = re.compile(
+    r"\A[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]+)?\Z")
 
 ENV_ASSIGN = re.compile(r"^\w+=(?:'[^']*'|\"[^\"]*\"|\S*)$")
 
@@ -142,12 +156,29 @@ def split_segments(command: str):
     The `&` of a redirection is not a separator: `&>` opens one, and an `&`
     directly after `>` or `<` is fd duplication. Adjacency is the shell's own
     rule for both, so a spaced `&` stays a separator.
+
+    Inside DOUBLE quotes a backslash escapes the next character, so `\\"` does
+    not close the word. Closing there inverts the quote state for the rest of
+    the line: the separators still inside the word start cutting it, and a real
+    separator after the word reads as quoted and hides the command behind it.
+    Single quotes give a backslash no meaning, so there the quote does close.
     """
+    return [seg for seg, _ in _segments_with_separators(command)]
+
+
+def _segments_with_separators(command: str):
+    """`split_segments`' segments, each paired with the separator that ENDS it
+    (`""` for the last). One scanner for both, so the variable resolver reads
+    the same boundaries every verdict reads."""
     segs, cur, quote, i, n = [], "", "", 0, len(command)
     prev_gt = False
     while i < n:
         c = command[i]
         if quote:
+            if c == "\\" and quote == '"':
+                cur += command[i:i + 2]
+                i += 2
+                continue
             cur += c
             quote = "" if c == quote else quote
             i += 1
@@ -159,19 +190,19 @@ def split_segments(command: str):
         elif c == "|" and prev_gt:
             cur, i, prev_gt = cur + c, i + 1, False
         elif command[i:i + 2] in ("||", "&&"):
-            segs.append(cur)
+            segs.append((cur, command[i:i + 2]))
             cur, i, prev_gt = "", i + 2, False
         elif c == "&" and (command[i + 1:i + 2] == ">"
                            or cur.endswith((">", "<"))):
             cur, i, prev_gt = cur + c, i + 1, False
         elif c in ";|&\n":
-            segs.append(cur)
+            segs.append((cur, c))
             cur, i, prev_gt = "", i + 1, False
         else:
             prev_gt = c == ">" and not cur.endswith((">", "<", "&"))
             cur += c
             i += 1
-    segs.append(cur)
+    segs.append((cur, ""))
     return segs
 
 
@@ -523,6 +554,8 @@ def _shell_payloads(args):
     operand while the script itself arrives from outside the string. A bare
     operator and an explicit `0` are the fd-0 spellings and do satisfy it.
     """
+    if _shell_runs_nothing(args):
+        return [], False
     payloads, source, closed, satisfied = [], None, False, False
     k, n, terminated = 0, len(args), False
     while k < n:
@@ -583,6 +616,58 @@ def _shell_payloads(args):
     return payloads, closed
 
 
+# Exact argv shapes a shell answers without reading any script. An ALLOWLIST,
+# because which flags make a shell exit before stdin is an open set: a shape
+# not listed keeps reading as a script the gate cannot see.
+_SHELL_PRINT_AND_EXIT = (["--version"], ["--help"])
+# Short options allowed beside `-n`. Only `n` itself: `i` makes the shell
+# interactive, which ignores `-n`; `c` and `s` move the script; anything else
+# is unmodelled and so refused.
+_SHELL_NOEXEC_FLAGS = frozenset("n")
+
+
+def _shell_runs_nothing(args) -> bool:
+    """True when this shell's argv provably executes no script at all.
+
+    Output redirections are plumbing the write arm judges from the raw segment,
+    so they are set aside; any input redirection, here-string or paren keeps
+    the shape undecided, since fd 0 is where a shell looks for its script.
+
+    `-n` counts only with a script operand: with none and a terminal on stdin
+    the shell is interactive, and an interactive shell ignores `-n`. A `+`
+    word turns the option back off before the script runs, so it is refused
+    rather than read as the operand.
+    """
+    words, k, n = [], 0, len(args)
+    while k < n:
+        a = args[k]
+        span = _redirection_span(args, k)
+        if span is not None:
+            if a.lstrip("0123456789").startswith("<"):
+                return False
+            k = span
+            continue
+        if a in CMD_POS_PUNCT:
+            return False
+        words.append(a)
+        k += 1
+    if words in _SHELL_PRINT_AND_EXIT:
+        return True
+    noexec, j = False, 0
+    while j < len(words) and words[j].startswith("-") and words[j] != "-":
+        w = words[j]
+        j += 1
+        if w == "--":
+            break
+        if w.startswith("--") or not set(w[1:]) <= _SHELL_NOEXEC_FLAGS:
+            return False
+        noexec = True
+    operands = words[j:]
+    if not (noexec and operands):
+        return False
+    return not any(w.startswith("+") for w in operands)
+
+
 def _eval_payload(args):
     """The one command string `eval` re-parses, or None.
 
@@ -625,8 +710,59 @@ def _has_file_payload(args):
     return False
 
 
+def _trap_payload(args):
+    """The command string `trap` will run later, or None when it sets none.
+
+    The action is re-parsed when the signal fires, exactly as `eval` re-parses
+    its words, so it faces the same verdicts now. `-` and an empty action
+    reset or ignore; `-l` and `-p` only print.
+    """
+    if args and args[0] == "--":
+        args = args[1:]
+    if not args or args[0] in ("-", ""):
+        return None
+    if args[0] == "(":
+        # `_word_break` split a paren off the action; rejoin the whole group.
+        return " ".join(args[:_paren_span(args, 0)])
+    if args[0].startswith("-") and set(args[0][1:]) <= set("lp"):
+        return None
+    return args[0]
+
+
+# `find` actions that run the words after them, up to `;` or `{} +`. The `dir`
+# forms run from each match's own directory, so a relative path in the command
+# lands somewhere the gate cannot place.
+FIND_EXEC = {"-exec": False, "-ok": False, "-execdir": True, "-okdir": True}
+
+
+def _find_payloads(args):
+    """[(command string, runs elsewhere)] for every exec action of a `find`.
+
+    The words reach the program as argv with no re-parse, so they are rejoined
+    QUOTED: `-exec sh -c 'git push' \\;` must hand the recursion `sh -c` with
+    one script, not two words.
+    """
+    out, k, n = [], 0, len(args)
+    while k < n:
+        moves = FIND_EXEC.get(args[k])
+        k += 1
+        if moves is None:
+            continue
+        words = []
+        while k < n and not (args[k] == ";"
+                             or (args[k] == "+" and words[-1:] == ["{}"])):
+            words.append(args[k])
+            k += 1
+        k += 1
+        if words:
+            out.append((shlex.join(words), moves))
+    return out
+
+
 def _carrier_payloads(tokens):
     """(every payload a carrier in this segment runs, script-not-in-string).
+
+    Each payload is (command string, runs in another directory).
 
     A segment holds several command words whenever it holds a compound
     construct, so reading only the first missed `if true; then eval 'git push';
@@ -642,12 +778,18 @@ def _carrier_payloads(tokens):
         if name in SHELL_CMDS:
             found, shut = _shell_payloads(_pre_operands(tokens, i)
                                           + tokens[i + 1:])
-            payloads += found
+            payloads += [(p, False) for p in found]
             closed = closed or shut
         elif name in EVAL_CMDS:
             body = _eval_payload(tokens[i + 1:])
             if body is not None:
-                payloads.append(body)
+                payloads.append((body, False))
+        elif tokens[i] == "trap":
+            body = _trap_payload(tokens[i + 1:])
+            if body is not None:
+                payloads.append((body, False))
+        elif name == "find":
+            payloads += _find_payloads(tokens[i + 1:])
         elif tokens[i] in FILE_PAYLOAD_CMDS:
             # Unlike `eval` and `-c`, there is no command-string argument to
             # recurse into. Exact resolved words distinguish the shell builtins
@@ -667,15 +809,38 @@ CLOSED_SCRIPT_DENY = (
     "stand outside this command — a current-shell file payload, a shell script "
     "operand, an input redirection, a substitution, or an fd 0 no here-string "
     "on that descriptor filled — so they are never opened here and can change "
-    "between this verdict and the run. Spell the command "
-    "inline (`bash -c '<command>'`) so it is judged, or make the edit with the "
-    "Edit or Write tool. Report BLOCKED to the orchestrator if neither can "
-    "express what you need."
+    "between this verdict and the run. Running a script file this way is not "
+    "allowed for a subagent. A shell that runs nothing is allowed: "
+    "`bash --version`, `bash --help`, `bash -n <file>` to check syntax, "
+    "`command -v <name>`. Make file edits with the Edit or Write tool. If what "
+    "you ran is honest and this still refused it, that is a defect in the "
+    "gate: report the exact command and this message to the orchestrator, and "
+    "do not re-spell the command to get past it."
 )
 
 # git global flags that take a value as the NEXT token
 GIT_FLAG_WITH_ARG = frozenset({"-C", "-c", "--git-dir", "--work-tree",
-                               "--namespace", "--exec-path"})
+                               "--namespace", "--exec-path", "--config-env"})
+
+# Config keys a subagent may set with `git -c`. An ALLOWLIST, because the keys
+# that name a program are an open set — `core.fsmonitor`, `core.pager`,
+# `credential.helper`, `diff.<driver>.command`, `include.path` pulling in a whole
+# config file — and a read-only subcommand runs whichever of them is set. Git
+# compares section and key names case-insensitively, so the match does too.
+_GIT_SAFE_CONFIG = re.compile(
+    r"(?i)(?:color\.[a-z0-9.-]+|core\.quotepath|core\.abbrev|advice\.[a-z0-9]+)"
+    r"(?:=[A-Za-z0-9_.,:+-]*)?")
+
+GIT_PROGRAM_DENY = (
+    "this git invocation can run a program the gate cannot see, so it is "
+    "denied: a `-c`/`--config-env` key outside the short allowlist (color.*, "
+    "core.quotepath, core.abbrev, advice.*) — keys such as core.fsmonitor, "
+    "core.pager, credential.helper and protocol.*.allow make a read-only "
+    "subcommand run a program — `--exec-path=<dir>`, or `git grep -O`. Run the "
+    "read without it. If what you ran is honest and this still refused it, that "
+    "is a defect in the gate: report the exact command and this message to the "
+    "orchestrator, and do not re-spell the command to get past it."
+)
 
 
 # The repository whose files a shell write may not touch. Taken from the hook's
@@ -689,12 +854,21 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # repo file, and the MECHANISM is the boundary.
 #
 # Offers no shell retry: a shorter shell write is still a shell write, and it
-# is the missing tool call — not the command's shape — that is refused.
+# is the missing tool call — not the command's shape — that is refused. It names
+# the second cause too, because a write the gate cannot place is refused with
+# this same text, and an agent told "into the repo" for a scratch log has been
+# given a false reason it can only route around.
 MECHANISM_DENY = (
-    "shell write into the repo denied: make this edit with the Edit or Write "
-    "tool. A shell write leaves no auditable tool call, so the MECHANISM is "
-    "the boundary — no shell form of it is permitted. Report BLOCKED to the "
-    "orchestrator if Edit/Write cannot express what you need."
+    "shell write denied: its target is in the repo, or the gate cannot show "
+    "where it lands (a variable, glob or substitution it cannot resolve). A "
+    "repo edit goes through the Edit or Write tool: a shell write leaves no "
+    "auditable tool call, so the MECHANISM is the boundary — no shell form of "
+    "it is permitted. A mode, owner or timestamp change to a repo file has "
+    "no tool form and is not allowed for a subagent. If the target is "
+    "outside the repo and this still "
+    "refused it, that is a defect in the gate: report the exact command and "
+    "this message to the orchestrator, and do not re-spell the command to get "
+    "past it."
 )
 
 # Commands that mutate the filesystem, mapped to which argv positions are
@@ -717,10 +891,141 @@ MUTATING_CMDS = {
     "rm": "ALL", "mkdir": "ALL", "rmdir": "ALL", "touch": "ALL",
     "truncate": "ALL", "chmod": "ALL", "chown": "ALL", "shred": "ALL",
     "dd": "ALL", "patch": "ALL", "tee": "ALL", "unlink": "ALL",
+    "rsync": "LAST", "ditto": "LAST",
 }
 # `mv` REMOVES its source, so a source inside the repo is mutated however the
 # destination reads.
 REMOVES_SOURCE = frozenset({"mv"})
+
+
+class _MutatorGrammar(NamedTuple):
+    """Which words of a mutator are NOT the files it changes.
+
+    A mode, owner, size or timestamp read as a file is joined to the repo root
+    and refuses a write whose only file is outside it, and Edit/Write cannot
+    set a mode or a size, so that refusal has no honest remedy. Only what is
+    listed here is skipped: an option nobody modelled returns the command to
+    the every-word reading, which can only refuse more.
+
+    `lead` is the operand the command consumes before its files, and it must
+    MATCH its own shape, so a variable or a glob in that place stays a target.
+    """
+    flags: str
+    values: str
+    long_flags: frozenset
+    long_values: frozenset
+    lead: object = None
+
+
+_MODE_CLAUSE = r"[ugoa]*(?:[-+=](?:[rwxXst]*|[ugo]))+"
+_CHMOD_MODE = re.compile(rf"[0-7]{{1,4}}|{_MODE_CLAUSE}(?:,{_MODE_CLAUSE})*")
+_OWNER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?::[A-Za-z0-9_.-]*)?"
+                    r"|:[A-Za-z0-9_][A-Za-z0-9_.-]*")
+_PERM_LONG = frozenset({"--recursive", "--verbose", "--changes", "--silent",
+                        "--quiet", "--dereference", "--no-dereference",
+                        "--preserve-root", "--no-preserve-root"})
+MUTATOR_GRAMMAR = {
+    "chmod": _MutatorGrammar("RfvchHLP", "", _PERM_LONG,
+                             frozenset({"--reference"}), _CHMOD_MODE),
+    "chown": _MutatorGrammar("RfvchHLP", "", _PERM_LONG,
+                             frozenset({"--reference"}), _OWNER),
+    "truncate": _MutatorGrammar("co", "sr",
+                                frozenset({"--no-create", "--io-blocks"}),
+                                frozenset({"--size", "--reference"})),
+    "touch": _MutatorGrammar("acmhf", "tdrA",
+                             frozenset({"--no-create", "--no-dereference"}),
+                             frozenset({"--date", "--reference", "--time"})),
+}
+# dd takes only `key=value` operands and writes only through `of=`.
+_DD_KEYS = frozenset({"if", "of", "bs", "ibs", "obs", "cbs", "count", "skip",
+                      "seek", "iseek", "oseek", "conv", "iflag", "oflag",
+                      "status", "files", "fillchar", "speed"})
+# A skipped word must reach the command as written: an expansion or a glob can
+# split into more words, and one of them may be the repo file.
+_INERT = re.compile(r"[^$`*?\[\]{}~]*")
+
+
+def _inert(word: str) -> bool:
+    return bool(_INERT.fullmatch(word)) and not _opaque(word)
+
+
+def _dd_operands(args):
+    out = []
+    for a in args:
+        key, eq, val = a.partition("=")
+        if not eq or key not in _DD_KEYS:
+            return None
+        if key == "of":
+            out.append(val)
+        elif not _inert(val):
+            return None
+    return out
+
+
+def _mutator_operands(cmd: str, args):
+    """The files `cmd` changes, read through its own grammar, or None when the
+    words cannot be placed — the caller then reads every non-flag word as a
+    file."""
+    if cmd == "dd":
+        return _dd_operands(args)
+    g = MUTATOR_GRAMMAR.get(cmd)
+    if g is None:
+        return None
+    operands, lead = [], g.lead
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if operands and a.startswith("-"):
+            # BSD tools stop reading options at the first file, so every word
+            # from here on is a file, dashes and "values" included. That is a
+            # superset of the GNU reading, so judging it can only refuse more.
+            operands.extend(args[i:])
+            break
+        if a == "--":
+            # After `--` a mode may itself begin with a dash.
+            return None
+        if a.startswith("--"):
+            name, eq, val = a.partition("=")
+            if name in g.long_flags and not eq:
+                pass
+            elif name in g.long_values:
+                if not eq:
+                    i += 1
+                    if i >= len(args):
+                        return None
+                    val = args[i]
+                if not _inert(val):
+                    return None
+                if name == "--reference":
+                    lead = None  # the mode or owner comes from that file
+            else:
+                return None
+        elif a.startswith("-") and a != "-":
+            j = 1
+            while j < len(a):
+                c = a[j]
+                if c in g.flags:
+                    j += 1
+                    continue
+                if c not in g.values:
+                    return None
+                val = a[j + 1:]
+                if not val:
+                    i += 1
+                    if i >= len(args):
+                        return None
+                    val = args[i]
+                if not _inert(val):
+                    return None
+                break
+        else:
+            operands.append(a)
+        i += 1
+    if lead is not None:
+        if len(operands) < 2 or not lead.fullmatch(operands[0]):
+            return None
+        operands = operands[1:]
+    return operands
 
 # In-place editors — they mutate without a redirection token, so the edited path
 # has to be read out of argv. Keyed BY COMMAND because `-i` means in-place only
@@ -1057,6 +1362,178 @@ def _sed_script_writes(script: str):
     return out
 
 
+def _ln_sources(args):
+    """Paths whose bytes a new link would expose outside where they live.
+
+    A link to a repo path, made outside the repo, turns every later write
+    through it into a repo write the redirection check reads as scratch — the
+    link does not exist yet when this command is judged. A symbolic source is
+    read relative to the link's own directory, which is the destination or its
+    parent depending on what exists at run time, so every reading is asked.
+    One operand makes the link in the current directory.
+    """
+    operands = [a for a in args if not a.startswith("-")]
+    if len(operands) < 2:
+        return ["."]
+    dest, out = operands[-1], []
+    for src in operands[:-1]:
+        out.append(src)
+        if not os.path.isabs(src):
+            out += [os.path.join(dest, src),
+                    os.path.join(os.path.dirname(dest) or ".", src)]
+    return out
+
+
+# Short tar options whose value is the rest of the cluster or the next word.
+_TAR_VALUE_SHORT = "bCfITXs"
+_TAR_LONG_MODES = {"--extract": "x", "--get": "x", "--create": "c",
+                   "--append": "r", "--update": "u", "--catenate": "A",
+                   "--concatenate": "A"}
+
+
+def _tar_write_targets(args):
+    """(paths tar writes, unprovable).
+
+    Extraction writes under every `-C` directory, or the current one; with
+    `-P` an entry may name any absolute path, which the archive holds and argv
+    does not. The archive itself is written in the create, append and update
+    modes. The traditional first word bundles keys whose values follow it in
+    order.
+    """
+    modes, dirs, files, unprovable = set(), [], [], False
+    i, n = 0, len(args)
+
+    def take(ch, val):
+        if ch == "C":
+            dirs.append(val)
+        elif ch == "f":
+            files.append(val)
+
+    if args and not args[0].startswith("-"):
+        i = 1
+        for ch in args[0]:
+            modes.add(ch)
+            if ch in _TAR_VALUE_SHORT:
+                if i >= n:
+                    unprovable = True
+                    break
+                take(ch, args[i])
+                i += 1
+    while i < n:
+        a = args[i]
+        i += 1
+        if a == "--":
+            break
+        if a.startswith("--"):
+            name, eq, val = a.partition("=")
+            if name in _TAR_LONG_MODES:
+                modes.add(_TAR_LONG_MODES[name])
+            elif name == "--absolute-names":
+                modes.add("P")
+            elif name in ("--directory", "--file"):
+                if not eq:
+                    if i >= n:
+                        unprovable = True
+                        continue
+                    val = args[i]
+                    i += 1
+                take("C" if name == "--directory" else "f", val)
+            continue
+        if a.startswith("-") and len(a) > 1:
+            for k, ch in enumerate(a[1:], 1):
+                if ch in _TAR_VALUE_SHORT:
+                    val = a[k + 1:]
+                    if not val:
+                        if i >= n:
+                            unprovable = True
+                            break
+                        val = args[i]
+                        i += 1
+                    take(ch, val)
+                    break
+                modes.add(ch)
+    targets = []
+    if "x" in modes:
+        unprovable = unprovable or "P" in modes
+        targets += dirs or ["."]
+    if modes & set("cruA"):
+        targets += [f for f in files if f != "-"]
+    return targets, unprovable
+
+
+def _unzip_write_targets(args):
+    """(paths unzip writes, unprovable): the `-d` directory, or the current
+    one, unless a listing, test or stdout mode writes nothing. `-:` lets an
+    entry climb out of that directory, which the archive decides."""
+    dirs, listing, unprovable = [], False, False
+    i, n = 0, len(args)
+    while i < n:
+        a = args[i]
+        i += 1
+        if not a.startswith("-") or len(a) < 2:
+            continue
+        for k, ch in enumerate(a[1:], 1):
+            if ch == "d":
+                val = a[k + 1:]
+                if not val:
+                    if i >= n:
+                        unprovable = True
+                        break
+                    val = args[i]
+                    i += 1
+                dirs.append(val)
+                break
+            if ch in "ltvpcZz":
+                listing = True
+            elif ch == ":":
+                unprovable = True
+    if listing:
+        return [], unprovable
+    return dirs or ["."], unprovable
+
+
+# BSD and GNU options standing before find's starting points; `-f` names one.
+_FIND_LEAD_FLAGS = frozenset({"-H", "-L", "-P", "-E", "-X", "-d", "-s", "-x"})
+_FIND_WRITE_VALUE = frozenset({"-fprint", "-fprint0", "-fprintf", "-fls"})
+
+
+def _find_write_targets(args):
+    """Paths `find` itself writes: `-delete` removes under every starting
+    point, and the `-fprint` family writes the file it names."""
+    starts, k, n = [], 0, len(args)
+    while k < n and (args[k] in _FIND_LEAD_FLAGS or args[k] in ("-f", "-D")
+                     or re.fullmatch(r"-O\d*", args[k])):
+        if args[k] in ("-f", "-D") and k + 1 < n:
+            if args[k] == "-f":
+                starts.append(args[k + 1])
+            k += 1
+        k += 1
+    while k < n and not args[k].startswith("-") and args[k] not in ("(", "!"):
+        starts.append(args[k])
+        k += 1
+    targets = []
+    for j in range(k, n):
+        if args[j] == "-delete":
+            targets += starts or ["."]
+        elif args[j] in _FIND_WRITE_VALUE:
+            targets.append(args[j + 1] if j + 1 < n else "")
+    return targets
+
+
+def _git_output_targets(args):
+    """Files a git read writes through the diff option `--output`."""
+    targets, i, n = [], 0, len(args)
+    while i < n:
+        name, eq, val = args[i].partition("=")
+        i += 1
+        if len(name) >= 4 and "--output".startswith(name):
+            if not eq:
+                val = args[i] if i < n else ""
+                i += 1
+            targets.append(val)
+    return targets
+
+
 def _argv_write_targets(cmd: str, args):
     """(write targets only this command's OWN grammar reveals, unprovable).
 
@@ -1065,6 +1542,16 @@ def _argv_write_targets(cmd: str, args):
     wherever it likes.
     """
     targets, unprovable = [], False
+    if cmd == "tar":
+        found, unprovable = _tar_write_targets(args)
+        targets += found
+    elif cmd == "unzip":
+        found, unprovable = _unzip_write_targets(args)
+        targets += found
+    elif cmd == "ln":
+        targets += _ln_sources(args)
+    elif cmd == "git":
+        targets += _git_output_targets(args)
     opts = VALUE_WRITE_OPTS.get(cmd)
     if opts:
         found, missing = _value_option_targets(args, *opts)
@@ -1095,6 +1582,8 @@ def _argv_write_targets(cmd: str, args):
 DEVICES = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr"})
 # A redirection target word ends at whitespace or the next operator.
 WORD_END = " \t\n<>|;&"
+# The characters a backslash escapes inside double quotes.
+DQ_ESCAPABLE = frozenset('$`"\\')
 
 
 def _redirections(segment: str):
@@ -1113,11 +1602,19 @@ def _redirections(segment: str):
     Of bash's redirection families only `>`-forms and `<>` can write — `<`,
     `<<`, `<<<` and `<&` are reads. `>|` is one of them: the bar belongs to the
     operator, so the word after it is a path like any other.
+
+    Quote state follows bash, in the scan and in the target word alike: inside
+    DOUBLE quotes a backslash escapes the next character, so `\\"` neither
+    closes the word nor ends a target. Closing there would read a `>` still
+    inside the word as an operator, and hide a real one after the word.
     """
     i, n, quote = 0, len(segment), ""
     while i < n:
         c = segment[i]
         if quote:
+            if c == "\\" and quote == '"':
+                i += 2
+                continue
             quote = "" if c == quote else quote
             i += 1
             continue
@@ -1152,6 +1649,13 @@ def _redirections(segment: str):
             if segment[i] in "'\"":
                 q, i = segment[i], i + 1
                 while i < n and segment[i] != q:
+                    if q == '"' and segment[i] == "\\" and i + 1 < n:
+                        # Bash drops the backslash only before these four;
+                        # before anything else it is part of the name.
+                        nxt = segment[i + 1]
+                        target += nxt if nxt in DQ_ESCAPABLE else "\\" + nxt
+                        i += 2
+                        continue
                     target += segment[i]
                     i += 1
             elif segment[i] == "\\":
@@ -1201,6 +1705,10 @@ def _in_repo(path: str) -> bool:
 # against REPO_ROOT, which IS the shell's base only until one of these runs.
 DIR_CHANGERS = frozenset({"cd", "pushd", "popd", "chdir"})
 
+# `$` followed by anything the shell expands: a name, a brace, a positional or
+# special parameter. A `$` with nothing expandable after it is a literal.
+_UNRESOLVED = re.compile(r"\$[A-Za-z_0-9{@*#?$!\-]")
+
 
 def _placeable(target: str, dir_changed: bool) -> bool:
     """False when argv alone cannot say where a target lands.
@@ -1210,11 +1718,26 @@ def _placeable(target: str, dir_changed: bool) -> bool:
     and resolving against REPO_ROOT would read a repo write as landing outside
     it — a fail-open answer. So the gate refuses rather than answering against a
     root it cannot show is the shell's.
+
+    A word that still holds a parameter expansion or a leading tilde is not
+    placeable either: its value is not in the command text, and it may carry
+    its own `..` or absolute path. Joined to REPO_ROOT, `$X/../..` climbs out
+    and reads as outside while the shell, with X empty, lands in the repo.
+    Bound names were substituted before this, so what remains is unknown.
     """
+    p = target.strip().strip("'\"")
+    if _UNRESOLVED.search(p) or p.startswith("~"):
+        return False
     if not dir_changed:
         return True
-    p = target.strip().strip("'\"")
     return not p or os.path.isabs(p)
+
+
+def _target_denied(target: str, dir_changed: bool) -> bool:
+    """True when a write to `target` is refused: unresolvable, unplaceable, or
+    in the repo."""
+    return (_opaque(target) or not _placeable(target, dir_changed)
+            or _in_repo(target))
 
 
 def write_segment_verdict(tokens, segment: str,
@@ -1247,8 +1770,7 @@ def write_segment_verdict(tokens, segment: str,
         # DANGLING: no target word follows the operator (`printf x 3>`,
         # `printf x > ;`), so where it lands is unprovable and the gate FAILS
         # CLOSED.
-        if (kind == "DANGLING" or not _placeable(target, dir_changed)
-                or _in_repo(target)):
+        if kind == "DANGLING" or _target_denied(target, dir_changed):
             return MECHANISM_DENY
 
     for i in command_word_indices(tokens):
@@ -1278,23 +1800,31 @@ def _write_command_verdict(tokens, i: int, dir_changed: bool) -> str | None:
     # No operand means the edited path is not visible in argv — a glob or a
     # variable — so containment is unprovable and the gate FAILS CLOSED.
     if in_place and (not edited
-                     or any(_opaque(t) or not _placeable(t, dir_changed)
-                            or _in_repo(t) for t in edited)):
+                     or any(_target_denied(t, dir_changed) for t in edited)):
         return MECHANISM_DENY
 
     targets, unprovable = _argv_write_targets(cmd, args)
     if unprovable:
         return MECHANISM_DENY
+    if cmd == "find":
+        # find's own `\(` groups reach here as paren words; its writes are
+        # read past them.
+        targets += _find_write_targets(tokens[i + 1:])
+    if cmd == "git" and "-C" in args:
+        # `-C` moves git's base, so a relative `--output` lands elsewhere.
+        dir_changed = True
     spec = MUTATING_CMDS.get(cmd)
     if spec:
-        mutated = [a for a in args if a == "-" or not a.startswith("-")]
+        mutated = _mutator_operands(cmd, args)
+        if mutated is None:
+            mutated = [a for a in args if a == "-" or not a.startswith("-")]
         if spec == "LAST" and cmd not in REMOVES_SOURCE:
             mutated = mutated[-1:]
         targets += mutated
     for t in targets:
         # An expanded target is no more provable than an absent one, and
         # `tee $(echo /x)` left this loop with zero targets to judge.
-        if _opaque(t) or not _placeable(t, dir_changed) or _in_repo(t):
+        if _target_denied(t, dir_changed):
             return MECHANISM_DENY
     return None
 
@@ -1314,7 +1844,7 @@ def split_tokens(segment: str):
         import shlex
         return shlex.split(segment, posix=True)
     except ValueError:
-        return None  # unparseable → caller denies if it mentions git
+        return None  # unparseable → the caller denies, whatever it mentions
 
 
 class _Wrapper(NamedTuple):
@@ -1349,6 +1879,9 @@ WRAPPER_GRAMMARS = {
     "builtin": _Wrapper("", "", frozenset(), frozenset()),
     "exec": _Wrapper("cl", "a", frozenset(), frozenset()),
     "nohup": _Wrapper("", "", frozenset(), frozenset()),
+    # zsh precommand modifiers: they take no options and run the rest.
+    "noglob": _Wrapper("", "", frozenset(), frozenset()),
+    "nocorrect": _Wrapper("", "", frozenset(), frozenset()),
     "time": _Wrapper("p", "", frozenset({"--portability"}), frozenset()),
     "env": _Wrapper("iv0", "uC",
                     frozenset({"--ignore-environment", "--null", "--debug"}),
@@ -1382,8 +1915,12 @@ UNNAMEABLE_CMD_DENY = (
     "`doas`) whose command comes from stdin or another identity, or an "
     "expansion standing in command position — a parameter, a brace list, a "
     "glob — that only the shell resolves. An unprovable command word is "
-    "refused rather than guessed. Spell the program name out and run it "
-    "directly. Report BLOCKED to the orchestrator if it cannot be."
+    "refused rather than guessed. A name is resolved when this same command "
+    "binds it once, unconditionally, to a single literal word in its own "
+    "segment before the use (`H=/abs/path/tool; $H --help`). If what you ran "
+    "is honest and this still refused it, that is a defect in the gate: "
+    "report the exact command and this message to the orchestrator, and do "
+    "not re-spell the command to get past it."
 )
 
 # Same class as UNNAMEABLE_CMD_DENY — a word that cannot be determined — but it
@@ -1508,6 +2045,62 @@ def _word_break(tokens):
             out.append("(")
         out += [")"] * tail
     return out
+
+
+# Stand-ins for a QUOTED or escaped character that could open a redirection.
+# The digits are here because a quoted fd number is an argument of its own:
+# `'2'>x` hands the command `2` and redirects stdout.
+_REDIR_STANDIN = {c: chr(0xE010 + k) for k, c in enumerate("<>&0123456789")}
+
+
+def redirect_marked_words(segment: str):
+    """The segment's words, paren-broken as the git arm breaks them, with each
+    quoted or escaped redirection character left as its stand-in, or None when
+    that cannot be shown faithfully.
+
+    shlex drops quotes, so `'>' -t` and `> -t` reach a caller as the same two
+    words: one hands gh both, the other hands it neither. A caller that SKIPS
+    a redirection reads these words, where only an operator the shell sees
+    still looks like one. None of these characters is one shlex splits on, so
+    the words align one for one with the unmarked ones.
+    """
+    if any(s in segment for s in _REDIR_STANDIN.values()):
+        return None
+    tokens = split_tokens(_mask_quoted(segment, _REDIR_STANDIN))
+    if tokens is None:
+        return None
+    return _word_break(tokens)
+
+
+def _mask_quoted(text: str, table: dict) -> str:
+    """`text` with every character of `table` that the shell reads as DATA
+    swapped for its stand-in."""
+    out, quote, i, n = [], "", 0, len(text)
+
+    def keep(chunk):
+        out.append("".join(table.get(c, c) for c in chunk))
+
+    while i < n:
+        c = text[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                keep(text[i:i + 2])
+                i += 2
+                continue
+            quote = "" if c == quote else quote
+            keep(c)
+            i += 1
+        elif c == "\\":
+            keep(text[i:i + 2])
+            i += 2
+        elif c in "'\"":
+            quote = c
+            out.append(c)
+            i += 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
 
 
 def _has_unquoted_paren(text: str) -> bool:
@@ -1661,9 +2254,17 @@ def _effective_cmd_index(tokens):
         if name in REFUSED_WRAPPERS:
             return None
         if name in WRAPPER_GRAMMARS:
-            i = _skip_wrapper(tokens, i)
-            if i is None:
+            end = _skip_wrapper(tokens, i)
+            if end is None:
                 return None
+            # `command -v`/`-V` only describes its operands and runs none of
+            # them, so `command` itself is the command word and what follows is
+            # data. Read from the parsed option words, never the raw text.
+            if name == "command" and any(
+                    not t.startswith("--") and ("v" in t or "V" in t)
+                    for t in tokens[i + 1:end] if t.startswith("-")):
+                return i
+            i = end
             continue
         break
     # A substitution in command position IS the command: `$(echo git) push`
@@ -1711,7 +2312,48 @@ def _gh_api_verdict(args) -> str | None:
     return "gh api (a body flag POSTs by default)" if body else None
 
 
-def _gh_verdict(args) -> str | None:
+def _gh_auth_status_is_read(args, marked=None) -> bool:
+    """True only for `gh auth status` with flags that keep the token masked.
+
+    Judged on the whole argv, not the first two words: the token-printing flag
+    rides on the same topic and verb as the honest read.
+
+    `marked` is `args` from `redirect_marked_words`. Without it no word can be
+    shown to be a redirection rather than an argument gh receives, so none is
+    skipped.
+    """
+    if list(args[:2]) != ["auth", "status"]:
+        return False
+    if marked is not None and len(marked) != len(args):
+        marked = None
+    rest, i = args[2:], 0
+    shell = marked[2:] if marked is not None else None
+    while i < len(rest):
+        a = rest[i]
+        # A redirection is the shell's, not gh's; where it writes is judged by
+        # the write arms, as for any other read.
+        end = _redirection_span(shell, i) if shell is not None else None
+        if end is not None:
+            i = end
+        elif shell is not None and shell[i].startswith("&>"):
+            # Both streams to one target; `_REDIR_OPS` does not open on `&`.
+            i += 1 if a[2:].lstrip(">") else 2
+        elif a in GH_AUTH_STATUS_BARE_FLAGS:
+            i += 1
+        elif a in GH_AUTH_STATUS_VALUE_FLAGS:
+            if i + 1 >= len(rest) or not _GH_LITERAL_HOST.match(rest[i + 1]):
+                return False
+            i += 2
+        elif a.startswith("--hostname="):
+            if not _GH_LITERAL_HOST.match(a[len("--hostname="):]):
+                return False
+            i += 1
+        else:
+            return False
+    return True
+
+
+def _gh_verdict(args, marked=None) -> str | None:
     """Deny reason for one `gh` invocation, or None when it only reads.
 
     Bare `gh` prints help. Two words are read because gh's authority lives in
@@ -1730,6 +2372,8 @@ def _gh_verdict(args) -> str | None:
         i += 1
     if not words:
         return None
+    if _gh_auth_status_is_read(args, marked):
+        return None
     spell = words[0]
     if spell == "api":
         spell = _gh_api_verdict(args)
@@ -1745,28 +2389,34 @@ def _gh_verdict(args) -> str | None:
     return (f"read-only gh for subagents: `{spell}` is not a read-only "
             "spelling, and an unrecognised one denies. Allowed: pr/issue/run/"
             "workflow/release/gist view|list, repo view, search, gh status, "
-            "and a `gh api` GET carrying no field or input flag. Do NOT work "
-            "around; report BLOCKED to the orchestrator with what you needed.")
+            "`gh auth status [--hostname H] [--active]`, and a `gh api` GET "
+            "carrying no field or input flag. Do NOT work around; report "
+            "BLOCKED to the orchestrator with what you needed.")
 
 
-def git_segment_verdict(tokens) -> str | None:
+def git_segment_verdict(tokens, marked=None) -> str | None:
     """Return a deny reason for one command segment, or None if allowed.
 
     A segment may run SEVERAL commands — a compound construct is not a
     separator, so it survives `split_segments` intact and every command word in
     it must be judged, not just the first.
+
+    `marked` is the same segment from `redirect_marked_words`, or None when no
+    word may be skipped as a redirection.
     """
     tokens = _word_break(tokens)
+    if marked is not None and len(marked) != len(tokens):
+        marked = None
     for i in command_word_indices(tokens):
         if i is None:
             return UNNAMEABLE_CMD_DENY
-        reason = _git_command_verdict(tokens, i)
+        reason = _git_command_verdict(tokens, i, marked)
         if reason:
             return reason
     return None
 
 
-def _git_command_verdict(tokens, i: int) -> str | None:
+def _git_command_verdict(tokens, i: int, marked=None) -> str | None:
     """Deny reason for the single command word at `i`, or None."""
     cmd = os.path.basename(tokens[i])
     if cmd == "gh":
@@ -1776,13 +2426,24 @@ def _git_command_verdict(tokens, i: int) -> str | None:
         # than the git arm below, because the predicate it guards is coarser.
         if _opaque(" ".join(args)):
             return SUBST_DENY
-        return _gh_verdict(args)
+        return _gh_verdict(args, None if marked is None else marked[i + 1:])
     if cmd != "git":
         return None
-    # skip git global flags
+    # skip git global flags, refusing the ones that hand git a program
     j = i + 1
     while j < len(tokens):
         t = tokens[j]
+        if t in ("-c", "--config-env"):
+            value = tokens[j + 1] if j + 1 < len(tokens) else ""
+            if not _GIT_SAFE_CONFIG.fullmatch(value):
+                return GIT_PROGRAM_DENY
+        if t.startswith("--config-env=") and not _GIT_SAFE_CONFIG.fullmatch(
+                t[len("--config-env="):].partition("=")[0]):
+            return GIT_PROGRAM_DENY
+        # Only the `=` form sets the path; a bare `--exec-path` prints it and
+        # exits before any subcommand runs.
+        if t.startswith("--exec-path="):
+            return GIT_PROGRAM_DENY
         if t in GIT_FLAG_WITH_ARG:
             j += 2
             continue
@@ -1801,6 +2462,14 @@ def _git_command_verdict(tokens, i: int) -> str | None:
     # its place leaves nothing to decide on.
     if _opaque(sub):
         return SUBST_DENY
+    # `-O[<pager>]` opens the matches in a program named by its value. Git
+    # accepts any unambiguous prefix of a long option, so a prefix counts.
+    if sub == "grep" and any(
+            (t.startswith("--") and len(t.partition("=")[0]) >= 4
+             and "--open-files-in-pager".startswith(t.partition("=")[0]))
+            or (t.startswith("-") and not t.startswith("--") and "O" in t)
+            for t in tokens[j + 1:]):
+        return GIT_PROGRAM_DENY
     if sub in GIT_READONLY:
         return None
     # A read-only subcommand stays read-only whatever its arguments expand to,
@@ -1895,6 +2564,491 @@ PROMPT_EXPANSION_DENY = (
 )
 
 
+# Its own cause, never the mechanism one: no write was identified here, and
+# naming one sends the agent to the Write tool for a command that was a read.
+# It offers no other spelling — a typo is corrected, and a command bash accepts
+# is the gate's defect to fix, not the agent's to route around.
+UNPARSEABLE_DENY = (
+    "command denied: the gate could not split one segment of it into words — "
+    "a quote in it never closes, or it ends in a bare backslash — so it cannot "
+    "be shown to write no repo file and to keep git read-only. No write and no "
+    "git mutation was identified. If the open quote is a typo, close it and "
+    "run the command again. If bash runs the command exactly as written, this "
+    "refusal is a defect in the gate: report the exact command and this "
+    "message to the orchestrator, and do not re-spell the command to get "
+    "past it."
+)
+
+
+# A plain shell assignment: the NAME and the word after `=`, quotes already
+# removed by the tokenizer.
+_ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.S)
+# A value the gate can substitute and still read the word bash reads: nothing
+# in it expands, splits, globs or re-parses (no `$`, backtick, `~`, glob, brace,
+# quote, space or separator), and no `=` that could turn a word into an
+# assignment. An ALLOWLIST, so a character nobody considered refuses.
+_LITERAL_VALUE = re.compile(r"^[A-Za-z0-9_./@%+,:-]+$")
+# What may follow an unbraced `$NAME` for the substitution to equal the shell's
+# expansion. zsh applies `:` modifiers (`$L:s/a/b/`) and `[` subscripts to an
+# unbraced name, which rewrite the value at the use; any follower outside this
+# set leaves the use unresolved, so it is judged as written and refused.
+_SAFE_FOLLOW = frozenset("/.-\"' \t\n;|&<>")
+# Names the SHELL assigns as a side effect of running something else — `_`
+# after every command, PWD on cd, REPLY on read, zsh's `status` after every
+# command — so a literal bound to one does not survive to its use. Taken from
+# the bash "Shell Variables" and zsh "Parameters Set By The Shell" lists; the
+# prefixes close each family. A name missing here is the one limit of this
+# resolver, so the list errs toward refusing.
+_SHELL_SET_NAMES = frozenset({
+    "_", "ARGC", "CDPATH", "COLUMNS", "COPROC", "CPUTYPE", "DIRSTACK",
+    "EGID", "EPOCHREALTIME", "EPOCHSECONDS", "ERRNO", "EUID", "FUNCNAME",
+    "GID", "GROUPS", "HOME", "HOST", "HOSTNAME", "HOSTTYPE", "IFS", "LINENO",
+    "LINES", "LOGNAME", "MACHTYPE", "MAPFILE", "MATCH", "MBEGIN", "MEND",
+    "OLDPWD", "OPTARG", "OPTERR", "OPTIND", "OSTYPE", "PATH", "PIPESTATUS",
+    "PPID", "PWD", "RANDOM", "REPLY", "SECONDS", "SHELLOPTS", "SHLVL",
+    "SRANDOM", "TRY_BLOCK_ERROR", "TTY", "TTYIDLE", "UID", "USERNAME",
+    "VENDOR", "argv", "cdpath", "dirstack", "fpath", "funcfiletrace",
+    "funcsourcetrace", "funcstack", "functrace", "manpath", "match",
+    "mbegin", "mend", "module_path", "path", "pipestatus", "psvar", "reply",
+    "signals", "status", "watch",
+})
+_SHELL_SET_PREFIXES = ("BASH", "COMP_", "HIST", "PS", "READLINE_", "ZSH")
+
+
+def _shell_set(name: str) -> bool:
+    return name in _SHELL_SET_NAMES or name.startswith(_SHELL_SET_PREFIXES)
+
+
+# Builtins that can assign a variable whose NAME is an argument, or that run
+# text as code in the current shell. Only an assignment word, one of these, or
+# an expansion with a side effect can change a variable, and a name built by an
+# expansion (`printf -v "${A#x}"`, `eval "${A#x}=."`) never appears in a token
+# for the touch scan to see — so their presence anywhere voids every binding.
+# Closed by the language, like SHELL_KEYWORDS: the bash builtins and the zsh
+# builtins and precommand modifiers. `printf`/`print` are judged separately,
+# because they assign only under `-v`.
+_ASSIGNING_BUILTINS = frozenset({
+    ".", "source", "eval", "declare", "typeset", "local", "export",
+    "readonly", "read", "readarray", "mapfile", "getopts", "unset", "let",
+    "wait", "trap", "alias", "enable", "fc", "set",
+    "integer", "float", "private", "vared", "getln", "zparseopts", "zstyle",
+    "zformat", "zregexparse", "strftime", "zstat", "sysread", "sysopen",
+    "zsystem", "zselect", "ztcp", "zsocket", "zpty", "zle", "sched",
+    "emulate", "autoload", "functions", "zmodload", "noglob", "nocorrect",
+    "repeat",
+})
+_PRINTERS = frozenset({"printf", "print"})
+
+
+def _shell_set_side_effects(tokens, unnameable_ok: bool = False) -> bool:
+    """True if a command word in `tokens` can assign a variable by a name it
+    is handed, or cannot be named at all.
+
+    `unnameable_ok` lets a word that may be a bound name through, so the
+    bindings can be found at all; the caller must then ask again, strictly, of
+    the text with those bindings substituted.
+    """
+    for i in command_word_indices(tokens):
+        if i is None:
+            if unnameable_ok:
+                return False
+            return True
+        word = os.path.basename(tokens[i])
+        if word in _ASSIGNING_BUILTINS:
+            return True
+        if word in _PRINTERS and any(
+                t.startswith("-") and "v" in t for t in tokens[i + 1:]):
+            return True
+    return False
+
+
+def _expansions_without_side_effects(command: str) -> bool:
+    """True if every `$` the shell expands is a plain parameter use.
+
+    `${X:=v}` assigns, `$[ ]` and a zsh `$X[ ]` subscript evaluate arithmetic
+    — and arithmetic evaluates a variable's VALUE as an expression, so `i`
+    holding `L=0` assigns L. Each is refused by SHAPE, whatever name it holds.
+    Command, arithmetic and process substitutions were masked to SUBST before
+    this runs, and the caller refuses any of those outright.
+    """
+    i, n, quote = 0, len(command), ""
+    while i < n:
+        c = command[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+            i += 1
+            continue
+        if c == "\\":
+            i += 2
+            continue
+        if c == '"':
+            quote = "" if quote == '"' else '"'
+        elif c == "'" and not quote:
+            quote = "'"
+        elif c == "$":
+            rest = command[i + 1:]
+            if rest.startswith("{"):
+                if not re.match(r"\{[A-Za-z_][A-Za-z0-9_]*\}", rest):
+                    return False
+            elif rest.startswith("["):
+                return False
+            else:
+                m = re.match(r"[A-Za-z_][A-Za-z0-9_]*", rest)
+                if m and rest[m.end():m.end() + 1] == "[":
+                    return False
+        i += 1
+    return True
+
+
+def _has_unquoted_heredoc(command: str) -> bool:
+    """True if a `<<` stands outside quotes. A here-document's body is split
+    into segments like commands, so a body line `L=x` would read as a binding
+    the shell never makes."""
+    i, n, quote = 0, len(command), ""
+    while i < n:
+        c = command[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                i += 2
+                continue
+            quote = "" if c == quote else quote
+        elif c == "\\":
+            i += 2
+            continue
+        elif c in "'\"":
+            quote = c
+        elif command.startswith("<<", i):
+            return True
+        i += 1
+    return False
+
+
+def _strip_uses(token: str, name: str) -> str:
+    """`token` with every plain `$NAME` and `${NAME}` removed: what is left
+    can only mention the name by touching it."""
+    return re.sub(r"\$\{" + name + r"\}|\$" + name + r"(?![A-Za-z0-9_])", "",
+                  token)
+
+
+def _touches(token: str, name: str) -> bool:
+    """True if `token` can assign, unset, rename or re-read `name` other than
+    by expanding it.
+
+    Any bare occurrence of the identifier counts — `read L`, `L+=x`, `for L`,
+    `declare -n R=L`, `${L:=x}` — and so does the name anywhere inside an
+    option word, because `printf -vL` attaches it with no boundary. Over-
+    matching only refuses more: an ordinary word that happens to equal the
+    name leaves the target unresolved, which denies as before.
+    """
+    rest = _strip_uses(token, name)
+    if re.search(r"(?<![A-Za-z0-9_])" + name + r"(?![A-Za-z0-9_])", rest):
+        return True
+    return rest.startswith("-") and name in rest
+
+
+def _scalar_bindings(command: str) -> dict:
+    """Names this command binds to a literal that every later use expands to,
+    as {name: (segment index, value)}.
+
+    Holds only where the shell's own rules leave no other value possible: the
+    assignment is a whole segment of plain assignments, in the current shell
+    (never in a pipeline or backgrounded), unconditional (never after `&&` or
+    `||`), outside every compound construct, and the only time the command
+    mentions the name other than by expanding it. Anything less returns no
+    binding for that name, and its uses stay unresolved and are judged as
+    written.
+
+    Top-level command text only: a payload handed to another shell was already
+    expanded by THIS shell when double-quoted, so its `$NAME` is not the one
+    an assignment inside it binds.
+    """
+    if (_opaque(command) or _has_unquoted_heredoc(command)
+            or not _expansions_without_side_effects(command)):
+        return {}
+    parts = _segments_with_separators(command)
+    tokenized = []
+    for segment, _ in parts:
+        tokens = split_tokens(segment.strip())
+        if tokens is None or _has_unquoted_paren(segment):
+            return {}
+        if tokens and tokens[0] in SHELL_KEYWORDS:
+            return {}
+        # A command word spelled through a name may be one this command binds,
+        # so it cannot void the bindings yet; `_runtime_text_is_written` asks
+        # again of the substituted text, where it must be named.
+        if _shell_set_side_effects(tokens, unnameable_ok=True):
+            return {}
+        tokenized.append(tokens)
+    if any(_touches(t, "IFS") for tokens in tokenized for t in tokens):
+        return {}
+
+    candidates = {}
+    for k, tokens in enumerate(tokenized):
+        # Every separator back to the previous non-empty segment: `|&` splits
+        # into `|` and an empty segment ended by `&`, and the `|` is what puts
+        # the next command in a pipeline.
+        before, p = "", k - 1
+        while p >= 0:
+            before = parts[p][1] + before
+            if tokenized[p]:
+                break
+            p -= 1
+        after = parts[k][1]
+        if (not tokens or "|" in before or "&&" in before
+                or after in ("|", "&")
+                or not all(_ASSIGN.match(t) for t in tokens)):
+            continue
+        # The shell assigns only when the name is written bare: `"H"=ls` and
+        # `H''=ls` run a command called `H=ls` and leave H as it was, while
+        # quote removal hands them over looking like assignments.
+        raw = _raw_words(parts[k][0])
+        if len(raw) != len(tokens) or not all(
+                re.match(re.escape(_ASSIGN.match(t).group(1)) + "=", w)
+                for t, w in zip(tokens, raw)):
+            continue
+        for j, t in enumerate(tokens):
+            name, value = _ASSIGN.match(t).groups()
+            # A second binding of one name is a touch of the first, so it is
+            # recorded and then rejected by the scan below.
+            candidates.setdefault(name, []).append((k, j, value))
+
+    bindings = {}
+    for name, sites in candidates.items():
+        if len(sites) != 1 or _shell_set(name):
+            continue
+        k, j, value = sites[0]
+        if not _LITERAL_VALUE.match(value):
+            continue
+        if any(_touches(t, name)
+               for kk, tokens in enumerate(tokenized)
+               for jj, t in enumerate(tokens) if (kk, jj) != (k, j)):
+            continue
+        bindings[name] = (k, value)
+    if not bindings or not _runtime_text_is_written(parts, tokenized,
+                                                    bindings):
+        return {}
+    return bindings
+
+
+def _raw_words(segment: str) -> list[str]:
+    """`segment` split at unquoted blanks with every quote and backslash kept,
+    so a word shows how it was written and not only what it becomes."""
+    words, cur, quote, started, i, n = [], [], "", False, 0, len(segment)
+    while i < n:
+        c = segment[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                cur.append(segment[i:i + 2])
+                i += 2
+                continue
+            cur.append(c)
+            quote = "" if c == quote else quote
+        elif c == "\\":
+            cur.append(segment[i:i + 2])
+            started = True
+            i += 2
+            continue
+        elif c in "'\"":
+            quote, started = c, True
+            cur.append(c)
+        elif c in " \t\n":
+            if started:
+                words.append("".join(cur))
+                cur, started = [], False
+        else:
+            cur.append(c)
+            started = True
+        i += 1
+    if started:
+        words.append("".join(cur))
+    return words
+
+
+# Characters that make the shell generate words from the filesystem or from a
+# pattern — globs, brace lists, and zsh's extended-glob operators, which a
+# user's profile may switch on. A name built that way is in no token.
+_PATTERN_CHARS = frozenset("*?[]{}^#~")
+
+
+def _runtime_text_is_written(parts, tokenized, bindings) -> bool:
+    """True if every word the shell will see is the text written here, once
+    the bound names are substituted.
+
+    Arithmetic can assign any name its expression spells, and it runs in more
+    places than a list can hold: subscripts, `test -v 'A[i]'`, and zsh's
+    `printf %d` and `shift`. Its expression is a word or a variable's value, so
+    when no expansion but a bound name's runs and nothing globs, every name it
+    could assign is spelled in the substituted text — and the touch scan,
+    run over that text, sees it. Any other expansion, a use before its
+    binding, or a pattern character leaves that unprovable.
+    """
+    for k, (segment, _) in enumerate(parts):
+        active = {name: value for name, (at, value) in bindings.items()
+                  if at < k}
+        if not _only_bound_expansions(segment, active):
+            return False
+        expanded = _expand_bindings(segment.strip(), active)
+        if _has_unquoted(expanded, _PATTERN_CHARS):
+            return False
+        tokens = split_tokens(expanded)
+        if tokens is None or len(tokens) != len(tokenized[k]):
+            return False
+        # Strictly, now: every command word must be named once substituted,
+        # and none may be a builtin that assigns by a name it is handed.
+        if _shell_set_side_effects(tokens):
+            return False
+        for name, (at, _) in bindings.items():
+            if any(_touches(t, name) for j, t in enumerate(tokens)
+                   if not (k == at and _ASSIGN.match(tokenized[k][j])
+                           and _ASSIGN.match(tokenized[k][j]).group(1)
+                           == name)):
+                return False
+    return True
+
+
+def _only_bound_expansions(segment: str, active: dict) -> bool:
+    """True if every `$` the shell expands in `segment` is a plain use of a
+    name in `active`, read exactly as `_expand_bindings` substitutes it."""
+    i, n, quote = 0, len(segment), ""
+    while i < n:
+        c = segment[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+        elif c == "\\":
+            i += 2
+            continue
+        elif c == '"':
+            quote = "" if quote == '"' else '"'
+        elif c == "'" and not quote:
+            quote = "'"
+        elif c == "$":
+            braced = re.match(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", segment[i + 1:])
+            bare = re.match(r"[A-Za-z_][A-Za-z0-9_]*", segment[i + 1:])
+            if braced:
+                if braced.group(1) not in active:
+                    return False
+            elif bare:
+                end = i + 1 + bare.end()
+                if (bare.group(0) not in active
+                        or (end < n and segment[end] not in _SAFE_FOLLOW)):
+                    return False
+            else:
+                return False
+        i += 1
+    return True
+
+
+def _has_unquoted(text: str, chars) -> bool:
+    """True if a character of `chars` stands in `text` outside quotes and
+    unescaped, where the shell acts on it."""
+    i, n, quote = 0, len(text), ""
+    while i < n:
+        c = text[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+        elif c == "\\":
+            i += 2
+            continue
+        elif c == '"':
+            quote = "" if quote == '"' else '"'
+        elif c == "'" and not quote:
+            quote = "'"
+        elif not quote and c in chars:
+            return True
+        i += 1
+    return False
+
+
+def _expand_bindings(segment: str, bindings: dict) -> str:
+    """`segment` with each plain use of a bound name replaced by its literal,
+    where the shell expands it: unquoted or inside double quotes, never inside
+    single quotes or after a backslash."""
+    out, i, n, quote = [], 0, len(segment), ""
+    while i < n:
+        c = segment[i]
+        if quote == "'":
+            out.append(c)
+            quote = "" if c == "'" else quote
+            i += 1
+            continue
+        if c == "\\":
+            out.append(segment[i:i + 2])
+            i += 2
+            continue
+        if c == '"':
+            quote = "" if quote == '"' else '"'
+        elif c == "'" and not quote:
+            quote = "'"
+        elif c == "$":
+            braced = re.match(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", segment[i + 1:])
+            bare = re.match(r"[A-Za-z_][A-Za-z0-9_]*", segment[i + 1:])
+            if braced and braced.group(1) in bindings:
+                out.append(bindings[braced.group(1)])
+                i += 1 + braced.end()
+                continue
+            if bare and bare.group(0) in bindings:
+                end = i + 1 + bare.end()
+                if end == n or segment[end] in _SAFE_FOLLOW:
+                    out.append(bindings[bare.group(0)])
+                    i = end
+                    continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+# A superset of what `_scalar_bindings` can bind and `_expand_bindings` can
+# substitute: missing either one proves no substitution, finding both proves
+# nothing.
+_ASSIGNED_NAME = re.compile(r"(?<![A-Za-z0-9_$])([A-Za-z_][A-Za-z0-9_]*)=")
+_USED_NAME = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def bound_expansion(command: str) -> str | None:
+    """`command` with every name it binds to a literal substituted at its uses,
+    or None when nothing substitutes.
+
+    The ONE resolver every Bash hook shares. A hook that reads `$P` as the
+    program name passes `P=pgrep; $P -fl x` that it refuses written out, and
+    this gate allows a command word spelled through a bound name, so each
+    hook judging programs must also judge this text. Judging more text only
+    refuses more.
+    """
+    text = _prerender(command)
+    # Nothing can substitute unless a name assigned somewhere is also used
+    # somewhere. Asked first because it is one linear pass, and the full
+    # resolver tokenizes with shlex, which is quadratic in a token's length.
+    assigned = set(_ASSIGNED_NAME.findall(text))
+    if not any(name in assigned for name in _USED_NAME.findall(text)):
+        return None
+    if _mask_substitutions(text)[1]:
+        return None
+    bindings = _scalar_bindings(text)
+    if not bindings:
+        return None
+    out = []
+    for k, (segment, sep) in enumerate(_segments_with_separators(text)):
+        active = {name: value for name, (at, value) in bindings.items()
+                  if at < k}
+        out.append(_expand_bindings(segment, active) + sep)
+    expanded = "".join(out)
+    return expanded if expanded != text else None
+
+
+def _segment_tokens(segment: str):
+    """shlex tokens for one segment, with every paren re-split when an unquoted
+    one is present, or None when the segment does not tokenize.
+
+    A paren is the ONE command-position opener `split_segments` cannot see, so
+    it is re-split here — once, for every arm plus `_changes_dir`, since a
+    subshell hides a directory change as readily as a write.
+    """
+    tokens = split_tokens(segment)
+    if tokens is not None and _has_unquoted_paren(segment):
+        tokens = _word_break(tokens)
+    return tokens
+
+
 def command_verdict(command: str, depth: int = 0,
                     dir_changed: bool = False) -> str | None:
     """Deny reason for a whole command string, or None — recursing into shell payloads.
@@ -1920,36 +3074,61 @@ def command_verdict(command: str, depth: int = 0,
         reason = command_verdict(body, depth + 1, False)
         if reason:
             return reason
-    for segment in split_segments(command):
+    bindings = _scalar_bindings(command) if depth == 0 else {}
+    for k, segment in enumerate(split_segments(command)):
         segment = segment.strip()
         if not segment:
             continue
-        tokens = split_tokens(segment)
+        tokens = _segment_tokens(segment)
         if tokens is None:
-            if re.search(r"\b(git|gh)\b", segment):
-                return ("unparseable shell segment mentioning git/gh — denied "
-                        "(read-only git for subagents). Simplify the command.")
             # Fail CLOSED: a segment no tokenizer resolves cannot be shown to
-            # write no repo file.
-            return MECHANISM_DENY
-        # A paren is the ONE command-position opener `split_segments` cannot
-        # see, so it is re-split here — once, for every arm plus `_changes_dir`,
-        # since a subshell hides a directory change as readily as a write.
-        if _has_unquoted_paren(segment):
-            tokens = _word_break(tokens)
-        reason = git_segment_verdict(tokens)
+            # write no repo file or to keep git read-only.
+            return UNPARSEABLE_DENY
+        # A bound name has exactly one value the shell can give it, so the
+        # expanded text is what runs: the git and write arms judge the program
+        # and paths it names. A command word spelled through such a name then
+        # meets every rule it would meet written out, and a name with no
+        # provable value is left as written and stays unnameable.
+        w_segment, w_tokens = segment, tokens
+        active = {name: value for name, (at, value) in bindings.items()
+                  if at < k}
+        if active:
+            w_segment = _expand_bindings(segment, active)
+            if w_segment != segment:
+                w_tokens = _segment_tokens(w_segment)
+                if w_tokens is None:
+                    return UNPARSEABLE_DENY
+        # A word an expansion produced is never an operator to the shell, yet
+        # reads as one in the expanded text, so only unexpanded text may have a
+        # word skipped as a redirection.
+        marked = (redirect_marked_words(segment) if w_tokens is tokens
+                  else None)
+        reason = (_program_env_verdict(tokens) or _program_env_verdict(w_tokens)
+                  or _null_command_verdict(segment, w_tokens))
         if reason:
             return reason
-        reason = write_segment_verdict(tokens, segment, dir_changed)
+        reason = git_segment_verdict(w_tokens, marked)
         if reason:
             return reason
+        reason = write_segment_verdict(w_tokens, w_segment, dir_changed)
+        if reason:
+            return reason
+        # Payloads are read from BOTH texts: the expanded one finds a carrier
+        # spelled through a bound name, and the written one keeps a payload's
+        # own `$NAME` for the shell that runs it. Judging more only refuses
+        # more.
         payloads, closed_script = _carrier_payloads(tokens)
-        for payload in payloads:
+        if w_tokens is not tokens:
+            w_payloads, w_closed = _carrier_payloads(w_tokens)
+            payloads = payloads + [p for p in w_payloads if p not in payloads]
+            closed_script = closed_script or w_closed
+        for payload, moves_dir in payloads:
             if depth >= MAX_SHELL_DEPTH:
                 return (f"nested shell payload past depth {MAX_SHELL_DEPTH} — "
                         "denied, because what it runs cannot be shown "
                         "permitted. Report BLOCKED to the orchestrator.")
-            reason = command_verdict(payload, depth + 1, dir_changed)
+            reason = command_verdict(payload, depth + 1,
+                                     dir_changed or moves_dir)
             if reason:
                 return reason
         # After the payloads: a readable one names an actionable cause, and this
@@ -1957,8 +3136,106 @@ def command_verdict(command: str, depth: int = 0,
         if closed_script:
             return CLOSED_SCRIPT_DENY
         # AFTER the segment is judged: a cd binds what FOLLOWS it, and asking
-        # first would refuse the very segment that names its own base.
-        dir_changed = dir_changed or _changes_dir(tokens)
+        # first would refuse the very segment that names its own base. A bound
+        # name can BE the directory change (`D=cd; $D x`), which the written
+        # words never show; the expanded reading does.
+        dir_changed = (dir_changed or _changes_dir(tokens)
+                       or _changes_dir(w_tokens))
+    return None
+
+
+# Variables whose VALUE is a program another program runs: git's pager, editor,
+# diff, ssh and askpass hooks, and the commands zsh runs for a segment that is
+# only a redirection. `GIT_*` is a family git reads as a whole — config
+# parameters, exec path, config files — so it is closed by its prefix and only
+# the named members below are let through.
+_PROGRAM_ENV = frozenset({"PAGER", "EDITOR", "VISUAL", "SSH_ASKPASS",
+                          "LESSOPEN", "LESSCLOSE", "NULLCMD", "READNULLCMD"})
+_GIT_ENV_SAFE = frozenset({"GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT"})
+# A pager of `cat` or none at all runs nothing new.
+_ENV_SAFE_VALUES = {"GIT_PAGER": frozenset({"cat", ""}),
+                    "PAGER": frozenset({"cat", ""})}
+# An assignment word, including the append and subscript forms.
+_ENV_WORD = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(\[[^]]*\])?(\+?=)(.*)$",
+                       re.S)
+_EXPANSION_USE = re.compile(r"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?")
+
+PROGRAM_ENV_DENY = (
+    "setting this variable is denied: its value is a program something else "
+    "runs — git's pager, editor, external diff, ssh or askpass command, any "
+    "other GIT_* variable, or zsh's NULLCMD/READNULLCMD — so what the command "
+    "finally runs cannot be seen here. Allowed: GIT_PAGER=cat, PAGER=cat, "
+    "GIT_OPTIONAL_LOCKS, GIT_TERMINAL_PROMPT. If what you ran is honest and this "
+    "still refused it, that is a defect in the gate: report the exact command "
+    "and this message to the orchestrator, and do not re-spell the command to "
+    "get past it."
+)
+
+
+def _program_env(name: str) -> bool:
+    return name in _PROGRAM_ENV or (name.startswith("GIT_")
+                                    and name not in _GIT_ENV_SAFE
+                                    and name not in _ENV_SAFE_VALUES)
+
+
+def _program_env_verdict(tokens) -> str | None:
+    """Deny reason when this segment sets a program-naming variable, or None.
+
+    Read in EVERY word, not only before a command word: `env`, `export`, a
+    standalone assignment under `set -a` and a prefix all set it, and an
+    over-read refuses at most a word that only looks like an assignment.
+    A builtin that assigns by a bare name (`read`, `export NAME`) is caught by
+    the name itself.
+    """
+    for t in tokens:
+        m = _ENV_WORD.match(t)
+        if not m:
+            continue
+        name, _, op, value = m.groups()
+        safe = _ENV_SAFE_VALUES.get(name)
+        if safe is not None:
+            if op != "=" or value not in safe:
+                return PROGRAM_ENV_DENY
+        elif _program_env(name):
+            return PROGRAM_ENV_DENY
+    if _shell_set_side_effects(tokens):
+        for t in tokens:
+            for name in re.findall(r"[A-Za-z_][A-Za-z0-9_]*",
+                                   _EXPANSION_USE.sub("", t)):
+                if _program_env(name) or name in _ENV_SAFE_VALUES:
+                    return PROGRAM_ENV_DENY
+    return None
+
+
+NULL_COMMAND_DENY = (
+    "a segment that reads input but names no command is denied: zsh runs "
+    "$READNULLCMD (or $NULLCMD) for it, a program the gate cannot see. Name "
+    "the reader, for example `cat < file`. If what you ran is honest and this "
+    "still refused it, that is a defect in the gate: report the exact command "
+    "and this message to the orchestrator, and do not re-spell the command to "
+    "get past it."
+)
+
+
+def _null_command_verdict(segment: str, tokens) -> str | None:
+    """Deny reason when a segment has an input redirection and no command word.
+
+    Only an operator the shell sees counts, so a quoted `<` stays data; when
+    the quoting cannot be shown, any `<` word counts. A redirection after a
+    construct's terminator (`done < f`, `} < f`) belongs to that construct,
+    whose commands stood in earlier segments.
+    """
+    tokens = _word_break(tokens)
+    if any(True for _ in command_word_indices(tokens)):
+        return None
+    marked = redirect_marked_words(segment)
+    words = marked if marked is not None else tokens
+    for k in range(len(words)):
+        if words[k] in KEYWORDS_AFTER_COMMAND or words[k] == ")":
+            return None
+        if (_redirection_span(words, k) is not None
+                and words[k].lstrip("0123456789").startswith("<")):
+            return NULL_COMMAND_DENY
     return None
 
 

@@ -31,6 +31,9 @@ DENIED = [
     "rg -rl pattern .",
     'rg -rni "x" .',
     'cd /tmp && rg -rn "x" .',
+    # rg named through a name the same command binds to it is still rg.
+    "R=rg; $R -rn x .",
+    'R=/opt/homebrew/bin/rg; "$R" -rl x .',
 ]
 
 ALLOWED = [
@@ -40,6 +43,7 @@ ALLOWED = [
     'grep -rn "pattern" src',  # grep's own spelling is correct for grep
     "rg -l pattern .",
     'echo "rg -rn is wrong"',  # naming it is not running it
+    "R=rg; $R -n x .",
 ]
 
 

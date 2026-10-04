@@ -16091,3 +16091,503 @@ Not ruled: the desktop sidebar, which keeps its tree.
 
 Broken if: tapping a folder on the phone grows a nested list in place; there is no way back to the
 parent folder.
+
+## DL-455 · NO AGENT WORKS AROUND TOOLING; TOOLING THAT BLOCKS HONEST WORK IS FIXED (dev-ruled 2026-10-02, chat)
+
+The developer: "Agents should NEVER use hacks to get around stuff. If our tooling is bad we fix
+it. We need to make sure that is a standing rule."
+
+1. An agent, the orchestrator included, never gets around a hook, a guard or a missing tool by
+   re-expressing the same action another way: a script written only to carry a command a hook
+   refused, a different spelling of it, another tool that reaches the same effect.
+2. A refusal of honest work is a DEFECT IN THE TOOLING. The agent reports the exact command and the
+   exact refusal, and the tooling is fixed, with a test that holds the honest case open and the
+   dishonest case closed.
+3. A refusal that is right stays right: the agent changes what it does, not how it spells it.
+4. Running workflows are not stopped for this. Every workflow launched after this ruling carries it.
+
+Broken if: an agent report lists a refusal followed by the same action done another way; a
+refusal of honest work is recorded and no fix is owed anywhere; a guard is loosened without a test
+that the thing it exists to stop is still stopped.
+
+## DL-456 · FILES OPEN IN THE ONE EXISTING VIEWER; OPEN FILES ARE ONE LIST SHARED BY DESKTOP AND PHONE (dev-ruled 2026-10-02, board 74fca9e2)
+
+DL-455 is taken by the tooling ruling recorded the same day.
+
+The developer, after opening the files on a test card: "all the files were supposed to open in the
+normal place, not as a modal on my desktop. looks like we built a whole new thing instead of using
+what already existed."
+
+1. A file opened from a card opens where every file opens: the app's existing file viewer and
+   editor. There is no second viewer and no modal for it on the desktop. The phone uses the same
+   viewer, with a back control and a close control added.
+2. A card can LINK to a file in the project, and following the link opens that file for viewing and
+   editing. An attachment copy is not the only way a card points at a file.
+3. There is no "Back to card" button. Back and close each return to where the person was.
+4. Close asks to save or revert when the file has unsaved changes.
+5. On the phone, BACK IS NOT CLOSE. Going back leaves the file open, with its edits. The phone has a
+   way to see the files that are open.
+6. Open files are one list shared by the desktop and the phone, and an edit made on one is seen on
+   the other at once, as the terminal already is. Cards owe the same live sharing and do not have it.
+
+Broken if: a card's file opens in a viewer other than the app's own; a card cannot link to a project
+file; back on the phone closes a file or drops its edits; the desktop and the phone show different
+open files or different contents for one file; a control reads "Back to card".
+
+## DL-457 · THE REAL TEST TIER RUNS WHEN ITS AREA IS TOUCHED, AND ALWAYS BEFORE A RELEASE (dev-ruled 2026-10-02, board 9f557f25)
+
+Closes the point DL-435 and DL-436 left open. The real tier is the tests against the real thing: a
+real Claude run on the subscription, real pdfium, the real desktop app through its driver, a paired
+simulator.
+
+1. A push that changes an area runs that area's real tests. A lane that touches an area runs them
+   before it lands.
+2. Every release runs the whole real tier.
+3. A push that touches none of those areas does not run it.
+
+Broken if: an area changes and lands with its real tests not run; a release ships with any real
+test unrun; the real tier runs on every push regardless of what changed.
+
+## DL-458 · PHONE KEYBOARD UP: THE TERMINAL SLIDES UP AND KEEPS ITS BOTTOM LINES; SUPERSEDES DL-444 ITEM 2 (dev-ruled 2026-10-02, board ad22dab5)
+
+DL-444 items 1 and 3 stand. Item 2 said the view follows the line being typed; that is replaced.
+
+1. When the phone keyboard rises, the terminal's picture slides up by the keyboard's height. The
+   lines that were at the bottom of the screen stay the bottom lines, now just above the keyboard.
+2. Nothing is resized and no program redraws.
+3. The rows pushed off the top are reached by a one-finger drag, then history.
+
+WHY: in a full-screen program the cursor is often not on the last line, so following the cursor can
+leave the newest output behind the keyboard.
+
+Broken if: raising the keyboard hides the lines that were at the bottom; the view jumps to the
+cursor; a program redraws at a new size.
+
+## DL-459 · THE FILE EXPLORER AND THE EDITOR FOLLOW FOLDER TRUST TOO: THE VS CODE MODEL (dev-ruled 2026-10-02, board 5fbefb65)
+
+Closes the point DL-428 left open. The developer: "if trust the dir for a repo, all things in it
+are trusted and openable without a prompt right? it can only go file by file if you go to a folder
+outside of that trusted enclosing folder right? ... we want the vs code model!"
+
+1. Hylla's own file explorer and editor use the same folder trust as everything else. Inside a
+   trusted folder every file opens with no prompt.
+2. A prompt appears only for a file outside every trusted folder.
+3. One rule on every surface: card files, the explorer, the editor, ingest.
+
+Broken if: a file inside a trusted folder raises a trust prompt anywhere; the explorer or the
+editor keeps its own separate trust rule.
+
+## DL-460 · A CARD OPENS INSIDE THE BOARD VIEW, NEVER AS A PANEL ON TOP (dev-ruled 2026-10-02, board 39d8a79f)
+
+The developer asked why opening a card launches a separate panel: "the new component thing makes the
+screen jump where just naving in the board would have kept everything the same size and been faster
+and lighter on the system!" He answered A to the proposal.
+
+1. Opening a card shows it in the board's own area, same size, with a back control to the board. No
+   overlay panel, no jump. The phone does the same, full width.
+2. The card's existing content is reused in that view, not rewritten.
+3. Back returns to the same column and scroll position.
+4. Files from a card open in the app's normal viewer (DL-456).
+5. Built in the board lane, with DL-434 and DL-452.
+
+Broken if: a card opens as an overlay, sheet or dialog on desktop or phone; opening or closing a card
+changes the board's size or scroll position.
+
+## DL-461 · THE EDITOR SAVES ON EDITOR LEAVE BY DEFAULT; SETTING LABELS ARE SHORT (dev-ruled 2026-10-02, board 557275d6)
+
+The developer: "auto save on editor leave. our settings names and things like that should be shorter
+and more sensible for display purposes. the 'when you leave the editor' is way too long. it doesn't
+even fit."
+
+1. The editor's auto-save default is: save when focus leaves the editor. Users can change it.
+2. Its label reads "On editor leave", or something as short. The other choices get labels as short.
+3. Every setting's name and choice labels are short enough to fit their control on the phone; a
+   longer explanation goes in the help text under it, never in the label.
+
+Broken if: a fresh install does not save on leaving the editor; a setting label is cut off or wraps
+on the phone.
+
+## DL-462 · A TERMINAL IS NAMED BY FOLDER AND COMMAND, NUMBERED ONLY WHEN TWO MATCH, AND THE PERSON CAN RENAME IT (dev-ruled 2026-10-02, board 228f8c33)
+
+Closes the naming point DL-430 left open (board Q18).
+
+1. A terminal's name is its folder and its running command, with a counter only when more than one
+   terminal has the same folder and command.
+2. The person can give any terminal a custom name; it shows on desktop and phone.
+3. When projects exist, the name becomes project, folder, command and counter.
+4. Terminals are found by name in search. How search is scoped (the current project and folder,
+   never the whole system) and what else search can switch to is decided with the projects planning.
+
+Broken if: a terminal shows only a counter; two terminals with one folder and command look the same;
+a custom name is lost or not shown on the other device.
+
+## DL-463 · RUST ITSELF KEEPS THE 72-HOUR WAIT; A NIGHTLY CHECK KEEPS EVERYTHING CURRENT AND BUMPS WHAT IS DUE (dev-ruled 2026-10-02, board 86ba2e2e)
+
+The developer: "we want to make sure nothing is ever behind". Answer: "A", and "I have gh pro".
+
+1. The Rust toolchain follows the same rule as every dependency: the newest stable older than 72
+   hours. No exception for Rust.
+2. A check runs every night. It finds anything behind the newest allowed version: Rust, crates,
+   front-end packages, CI actions, Node and pnpm. Rust and anything else whose bump needs no ruling
+   is bumped the night it becomes due, as an ordinary commit the gate tests. Anything else is
+   reported on the board.
+3. The GitHub account is on GitHub Pro.
+
+Broken if: a stable Rust release older than 72 hours is not in the tree within a day; anything
+behind its newest allowed version goes unreported for a night.
+
+## DL-464 · CARD TEXT IS MARKDOWN: SHOWN RENDERED, SWITCHABLE TO RAW, WRITTEN AS MARKDOWN (dev-ruled 2026-10-02, chat)
+
+The developer: "cards were displayed as Md, and agents filled them with Md. we want that. It makes
+reading easier. The user inputs raw Md, and then their comments when submitted display in the apps
+as Md, or they can switch them to raw. They can switch any as raw if they like!" (Tillsyn did this.)
+
+1. Every piece of card text (body, question, answer, comment, outcome, note) is shown rendered as
+   Markdown on desktop and phone.
+2. Any one of them can be switched to its raw text, and back.
+3. The person types raw Markdown; it shows rendered once submitted.
+4. Agents write card text in Markdown.
+5. The renderer is the app's existing Markdown renderer, not a new one; untrusted text renders
+   safely (no script, no remote fetch).
+
+Broken if: card text shows Markdown syntax as plain text with no rendered view; an item cannot be
+switched to raw; a second Markdown renderer appears.
+
+## DL-465 · A PROJECT MAY CARRY A TRACKED .hylla/ FOLDER OF DECLARATIONS THAT AFFECT ONLY THAT PROJECT (dev-ruled 2026-10-02, board 3b7f7c2e)
+
+Restores the sharing intent of DL-301 that DL-361 and DL-390 removed without naming it, and amends
+DL-390's "no  config files" for this one purpose. The developer: "It is supposed to be
+able to read ... things like workflows defs and so on at a .hylla/ dir in the repo so projects can
+share those", and, answering A: "the .hylla doesn't change system stuff or anything for any other
+project!!! It is strictly for contributing to a project and thus ONLY affects that project!"
+
+1. settings.db stays the one runtime truth. Nothing is read from a file behind the person's back.
+2. A project may carry a git-tracked  folder of DECLARATIONS only: workflows, agent
+   definitions, prompt groups, taxonomies, lagom policies. Never machine settings, never secret values.
+3. What it declares applies to THAT PROJECT ONLY. It never changes system settings, global defaults
+   or any other project.
+4. The format is JSON, the shape built-in definitions already ship in. No TOML.
+5. Opening the project imports the folder into that project's scope in settings.db, shows what would
+   change, and asks before applying; it is read only inside a trusted folder (DL-459). Export from the
+   app writes the project's declarations back to the folder.
+6. Machine-local files do not live in . The developer: they "should be moved to a more
+   logical place ... Best practices place."
+
+Broken if: a project's  changes a global setting or another project; anything is applied
+without the person seeing it; a secret value is written to the folder; a machine-local file sits in
+a project's .
+
+## DL-466 · EVERY HYLLA DATABASE EXCEPT SETTINGS IS A GRAPH; BOARD ITEMS ARE EMBEDDED BY DEFAULT AND LINK BY DEPENDS-ON AND BLOCKED-BY (dev-ruled 2026-10-02, chat)
+
+The developer: "Hylla is meant to be a graph with everything, obviously excluding settings DB, but
+all DBs are supposed to be graphs, and they connect to other DBs through their edges and can be
+navigated"; "I have decided vector embeddings for board items by default, can be shut off".
+
+1. Every Hylla database except settings.db is a graph: the corpus, every board, every audit store.
+   Their nodes connect across databases by edges, and a person or agent can navigate those edges.
+2. Every board item carries vector embeddings by default, so the board can be searched by meaning.
+   The person can turn it off; setup tells them it is on.
+3. A board item links by typed edges. BLOCKED BY names another board item. DEPENDS ON names another
+   board item, a file, or a node in a code or document graph.
+4. A board belongs to a project and links to that project's artifact or artifacts. It can also link
+   to other ingested databases in Hylla as resources.
+5. Planning items point at the files they plan to create or change, as evidence of intent; done items
+   point at what was actually made. The audit store compares what was done with what was planned.
+   Until the code graph and GDD are dogfooded, these links go to files; afterwards to graph nodes.
+6. The board has its own graph view, navigable like the corpus graph.
+7. The aim: from a decision on the board, the chain of dependent items, files and nodes it touches,
+   and the total work, can be seen at once.
+
+Broken if: a non-settings database cannot be traversed as a graph; a board item has no embedding
+while embeddings are on; a dependency can only be written as text, not as an edge; the board has no
+graph view.
+
+## DL-467 · BLOCKED-BY LINKS BOARD ITEMS ONLY; DEPENDS-ON LINKS ONLY TO REAL THINGS OUTSIDE THE BOARD; AUDIT IS A STRUCTURED LOG (dev-ruled 2026-10-02, chat)
+
+Corrects DL-466 items 3, 5 and 6 as the orchestrator recorded them. The developer: "if it could mean
+another board item, then we would have two types of edges doing the same thing. we made that mistake
+in tillsyn".
+
+1. BLOCKED BY links a board item ONLY to other board items. It is the kanban order: this must be
+   done before that can run (the SQLite conversion blocked much later work).
+2. DEPENDS ON never links to a board item. It links to real, existing things: for code, a node in a
+   graph (ideally a function or block, also one from a library), a file, or a resource: an ingested
+   database, a set of papers to review, research. Its name may change to make the difference plain;
+   naming options are owed to the developer.
+3. The two edges never overlap in meaning.
+4. AUDIT IS A RECORD, NOT AN AGENT: a trail, like logs but more structured and easier to search,
+   holding what ran, which tools, model and harness. People and their agents read it in their own
+   Hylla workflows to see what went well and what went wrong and to suggest improvements. Hylla
+   builds no auditing agent into it. (Replaces DL-466 item 5's 'the audit store compares done with
+   planned'.)
+5. The board's graph view connects board items to the real nodes they depend on in other graphs, and
+   moving from a board item into the real code, on desktop, phone and over the MCP, takes one step.
+   Seeing the whole and how it connects is the point.
+
+Broken if: a blocked-by edge points outside the board; a depends-on edge points at a board item; the
+audit store runs judgement of its own; reaching code from a board item takes more than one step.
+
+## DL-468 · ONE WAY OF SEEING EVERY GRAPH: LAYOUTS, CHAIN HIGHLIGHT, PIN, AND LEFT-IS-UP NAVIGATION; GDD IS MVP (dev-ruled 2026-10-02, chat)
+
+The developer: "GDD is fucking mvp!!! there is NO if about that!!!!"; "left goes up, right goes
+down"; "the md is the db for this prototype".
+
+1. GDD IS MVP, with no condition. It is close and mostly proven by agents, not yet by the developer:
+   he accepts it only after seeing real artifacts ingested and a real GDD run on a trivial artifact,
+   in Hylla, himself. That runs in parallel with other work once the graph-view lessons land and the
+   board and projects work right.
+2. Every graph (board, code, docs, whole databases, corpora across databases) is seen one way, for
+   people and agents alike. A graph has more than one LAYOUT: a knowledge-graph layout and a FLOW
+   layout (a flow chart mixed with a knowledge graph, read from an entry point down), with room for
+   more. Flow is for code and artifacts too, not only the board. Users choose the layout per board;
+   Hylla ships built-in options and downloadable templates. On a planning board, flow reads as a
+   decision tree.
+3. HOVER shows the node's info box over the graph and lights its WHOLE chain up and down, dimming
+   everything not connected. Without a pin it behaves like a normal graph view with info boxes. A
+   PIN control fixes the info box to the top and filters the view to that node's chain; picking
+   another node in the chain pins it instead and recomputes. Chain highlighting is common graph-tool
+   practice; Hylla never claims it as its own.
+4. LEFT IS UP, RIGHT IS DOWN. Left/right move to what is IMMEDIATELY up or down; where there are
+   several, a list opens that arrows, scrolling or clicks move through, and Enter or a click makes the
+   choice the new focus.
+   - Code: right goes down the dependency chain (what a block relies on, its children included) to
+     level 0, which relies on nothing inside the artifact; left goes up through dependents toward the
+     artifact root.
+   - Board and plans: the overarching idea or goal is UP, and its execution goes DOWN. For a plan the
+     "foundation" is the idea at the top; for code the foundation is level 0 at the bottom. Hylla does
+     not decide how plans work; it uses this language.
+   - The wording of this reversal in docs and product is the developer's to write or approve before
+     release (board card, pre-release questions).
+5. Over the MCP an agent can walk a whole chain, in several calls where needed; each call says when
+   it was cut and how to continue.
+6. The planning prototype: PLANNING.md IS its database. A Python server and COPIES of Hylla's own
+   front-end graph code, theme and components (same libraries, no Rust, no SQLite) show it as a
+   graph; the developer's answers are written into the md; it is iterated with him until the plan is
+   right, and its lessons then shape the real board and graph view. It is not part of Hylla. No code
+   data set in it for now.
+
+Open, owed to the developer: hover, click and double-click per operation; how an option's effects
+are written in the md; whether the prototype is reachable from his phone.
+
+## DL-469 · BLOCKED-BY IS A WAIT, NOT A DEPENDENCY OR AN ORDER AMONG SIBLINGS; GRAPHS DO NOTHING ON HOVER (dev-ruled 2026-10-02, chat)
+
+Refines DL-467 item 1 and replaces DL-468 item 3's hover behaviour. The developer: "block by DOESN'T
+mean 'dep'... it means, can't happen until x is done and could theoretically be shifted"; "let's
+remove hover as a thing in our graph... only do it on intention!"
+
+1. BLOCKED BY means "this cannot happen until X is done". It is a wait, not a dependency: it is not
+   the up/down axis, and its ends need not be siblings, parent and child, or on the same board. It
+   may cross boards and lanes (a lane on one git branch waits until an item on another is built or
+   fixed), and it may wait on capacity (until a named group of items finishes, so the machine is
+   free enough). Most waits could be shifted, by a person or by code. The real reliance, where one
+   thing literally needs another, is what DEPENDS ON (renaming owed) and code dependency edges carry;
+   a blocked-by edge may sit beside one but never stands in for it.
+2. In a graph view a blocked-by edge is drawn in its own style and never decides a node's level or
+   column.
+3. NOTHING HAPPENS ON HOVER in any Hylla graph view: no info box, no highlight, no relayout. Every
+   action is on intention. A first click on a node shows its info box and lights its whole chain,
+   dimming the rest; a second click on the same node pins it (the box fixed to the top, the graph
+   filtered to that chain). Work that takes visible time shows a small loading mark at the pointer
+   until it is done; a delay is never added on purpose.
+
+Broken if: a blocked-by edge sets a level or column; a view reacts to the pointer merely passing over
+a node; a deliberate delay is coded into a graph interaction.
+
+## DL-470 · A FLOW LAYOUT RUNS ALONG THE SCREEN'S LONGER SIDE (dev-ruled 2026-10-03, chat)
+
+The developer, watching the prototype at phone width: "the 'flow' view should have flow go along the
+largest axis. desktop (landscape) so left to right, phone portrait so top to bottom."
+
+1. In Hylla's graph views and in the planning prototype, a flow layout runs along the longer side of
+   the view by default: left to right in landscape, top to bottom in portrait. It re-lays itself
+   automatically when the view changes shape (a phone turned, a window resized).
+2. The user can still pan and zoom freely; only the default direction follows the screen.
+3. "Up" keeps its DL-468 meaning in both directions: up is the start of the flow (left in landscape,
+   top in portrait), and the arrow keys follow the flow's direction.
+
+Broken if: a portrait screen shows a left-to-right flow by default; turning the device leaves the
+flow running across the short side.
+
+## DL-471 · EVERYTHING PUT TO A PERSON TO DECIDE IS EXPLAINED; HOVER ON AN OPTION SHOWS ITS EXPLANATION (dev-ruled 2026-10-03, chat)
+
+The developer, on the planning prototype: "no effing context.. no info to actually make a decision";
+"hovering over an option gives the info needed if not explained in the card's explanation! that is
+the time hover is good!"
+
+1. Every decision shown to a person (planning file, prototype, board question, graph-view node)
+   explains itself simply and fully: what is asked and what the words in it mean, why it matters,
+   and for each option what choosing it means in practice, what it costs, and what it opens or
+   blocks. A term only insiders know is explained where it is used. A person who has not read the
+   code can decide from it.
+2. Options are shown as their own cards inside the decision. Hovering over an option (or focusing
+   it by keyboard; tapping on a phone) shows that option's explanation. This refines DL-469 item 3:
+   graph NODES still do nothing on hover; an option control inside an open box does.
+
+Broken if: a decision shows options without their meaning; an option's explanation is reachable
+only by reading another section; hovering a graph node does anything.
+
+## DL-472 · FLOW DEFAULTS TO LEFT-TO-RIGHT ON EVERY SCREEN, WITH A DIRECTION SWITCH; SUPERSEDES DL-470 ITEMS 1 AND "BROKEN IF" (dev-ruled 2026-10-04, board card ab6b8f47)
+
+The developer, after using the prototype on his phone: "The phone version of the graph is hard to
+use. It spreads to much width wise. Maybe it should keep the same landscape view horizontal thing as
+the default." Then, on the card: "Do C: switch the default thing to left-to-right for the graph".
+
+1. A flow layout runs left to right by default on every screen, phone portrait included.
+2. A one-tap Direction switch (left-to-right / top-to-bottom) sits in the view's menu and is
+   remembered.
+3. DL-470 item 2 (free pan and zoom) and item 3 (up is the start of the flow, the arrow keys follow
+   its direction) still hold.
+
+Broken if: a phone held upright opens a flow top to bottom without the user choosing it; the switch
+is missing or forgotten.
+
+## DL-473 · A NEW ATTACHMENT IS SAVED IN THE REPO, AND THE BOARD ALWAYS LINKS TO IT (dev-ruled 2026-10-04, board card 68ca3282)
+
+The developer: "it goes to the repo and gets saved in a default Hylla attachments directory ...
+Users can configure where it goes for that project as they want, and each individual image or
+attachment can go to a different location ... through the hylla file browser ... The board
+basically always treats it as 'link' like we do now."
+
+1. An attachment can be a URL, an existing file picked with the Mac or iOS file browser, or
+   something new: pasted, or taken from the phone's camera, photos or files. It can hang on a card,
+   a graph node or a repo file.
+2. Something new is saved inside the project's repo, in a default attachments folder that is a
+   per-project setting (HARDCODES-NOTHING). Each attachment may be saved elsewhere, chosen through
+   Hylla's own file browser for that project. Hylla never edits `.gitignore`: the user decides
+   whether attachments are tracked.
+3. The board stores only a reference (where the file is, its size and content hash), as it does
+   today; it never keeps a copy. A phone capture is sent over the link and saved on the desktop.
+
+Broken if: the board stores attachment bytes; a pasted item lands outside the declared folder
+without the user choosing it; Hylla changes `.gitignore`.
+
+## DL-474 · GDD COPY IS A GIT WORKTREE; A MERGE PROMOTES THE COPY'S GRAPH, ENRICHES ONLY WHAT CHANGED, AND CLEANS UP AUTOMATICALLY; REFINES DL-322 ITEM 3 (dev-ruled 2026-09-28, board answer cd38ad9c on card a99c6cab)
+
+The developer: "the nodes get built the same time as the code through the same action by the
+agent! only enrichment needs to happen after git is green! ... the db needs to move the artifact
+branch into the main artifact after git is green and enrichment is done and clean up (delete) the
+branch that was created for the gdd, also the system needs to clean up the git stuff after merge
+... this stuff is meant to be automatic!" On the foundation tests: "an absolute requirement to know
+that it is actually working".
+
+1. The copy is a git worktree. DL-329 item 2's bar on worktrees is limited to review lanes.
+2. GDD builds the graph nodes in the same action as the code edit, so a merge never re-ingests.
+   The automatic sequence: git merges the copy's files and a conflict fails loudly; once git is
+   green, enrichment runs only for changed nodes and everything that contains or depends on them,
+   up to the artifact; the copy branch's nodes are promoted into the main artifact branch in the
+   database; the GDD branch is deleted; the worktree and git branch are cleaned up. This refines
+   DL-322 item 3 (ingest of the merged commit).
+3. The two GDD foundation tests address the copy branch; that is required.
+
+Broken if: a GDD merge runs ingest; any step of the sequence needs a manual action; a promoted
+graph leaves the copy branch, its worktree or its git branch behind.
+
+## DL-475 · LLM-MADE LINKS BETWEEN TWO DOCS IN ONE REPO ARE ALLOWED, FLAG-ONLY; AMENDS SPEC INV-063 (3) (dev-ruled 2026-10-04, board card c014d95c)
+
+The developer chose option a on "Doc-to-doc links: allow LLM-made links between two docs in the same
+repo?": "A".
+
+1. An LLM may make a link between two non-code nodes in the same artifact (e.g. paragraph →
+   paragraph), labelled `Inferred`.
+2. Such a link only flags (a change marks the other side "review due" and bubbles); it never
+   schedules or re-summarises.
+3. It is switchable per project, and is built only after the doc-link benchmark against graphify
+   (DL-348 item 9) that card 7c3ad31e describes.
+
+Broken if: an `Inferred` doc-to-doc link changes summary order; it cannot be switched off; it ships
+without the benchmark.
+
+## DL-476 · ALL OF DOC LINKING IS MVP: SURE LINKS AND THE LLM PASS, DOC-TO-CODE AND DOC-TO-DOC, EVERY DOC FORMAT IN A REPO, TIED TO CONCEPT NODES (dev-ruled 2026-10-04, board card 7c3ad31e)
+
+The developer chose a, "All of it", and added: "docs-to-docs is needed inside of code repos too.
+Also, there could be things like PDFs and stuff like that inside of a repo, and they need edges and
+everything. The same. We'll use best practices for things like GraphRAG and other known systems for
+docs-to-docs edge creation, and refine and iterate ... We need it linked with the concept node stuff
+too that we are adding that is unique to Hylla."
+
+1. MVP includes both halves: deterministic links (Markdown links, code names resolved by the
+   language server) and the LLM edge pass. This keeps DL-360 item 6 whole.
+2. Doc-to-doc links are needed inside code repos too, beyond Markdown links.
+3. Every document format Hylla ingests inside a repo (PDF included) gets the same edges.
+4. The method starts from published best practice (GraphRAG and similar systems) and is refined by
+   measurement; every claim is benchmarked against graphify (DL-348 item 9).
+5. Doc links connect to Hylla's concept nodes (cross-domain concept groups).
+
+Broken if: a doc format in a repo gets no edges; doc links stand apart from concept nodes; the LLM
+pass ships without its benchmark.
+
+## DL-477 · A GDD MERGE IS ONLY EVER A FAST-FORWARD; IF MAIN MOVED, IT REFUSES AND THE COPY IS BROUGHT UP TO DATE FIRST (dev-ruled 2026-10-04, board card 51f5ecda)
+
+The developer chose option a on "GDD merge: what if main moved while the agent worked on its copy?":
+"A".
+
+1. A GDD merge into main is only ever a fast-forward. If main moved since the copy was made, the
+   merge refuses loudly and names why.
+2. The agent then brings the copy up to date with the new main, on the copy; checks pass again;
+   then the fast-forward and the DL-474 sequence run.
+3. So promoting the copy's graph into main is always exact; there is one merge path.
+
+Broken if: a GDD merge creates a merge commit; a moved main is merged without the copy being
+brought up to date; the refusal is silent.
+
+## DL-478 · INGEST AND CONCEPT WORK RECOMMEND THE DIRECT OPENAI-COMPATIBLE API ROUTE, WITH HYLLA'S GRAPH TOOLS INSIDE IT; AMENDS DL-384 ITEM 3 AND DL-193 (dev-ruled 2026-10-04, chat)
+
+The developer, after the model research: "it probably is better if we wire up an API-only ingestion
+and concept-to-concept system instead of relying on Claude Code for those ... you can much more
+easily control the prompt bloat and prevent it from getting tools it shouldn't have. It shouldn't be
+searching the internet while ingesting our stuff, but we should allow it to do things like wire up
+to Context7 ... That probably shouldn't be on by default ... wire up the raw API, OpenAI-compat
+version, for ingestion and suggest that people do that. We will likely want to use open models that
+are better than the flash versions, unless it's a really small, simple thing and we have the tiers
+set up right ... hooked back up and have certain things set up so that it can call the tools
+internally. It can get the other nodes' information that it needs to be able to create edges for
+docs-to-code, docs-to-doc, and so on, and concept mapping".
+
+1. Summaries, concept extraction and verdicts, and doc-link edge work (DL-476) run through the
+   direct OpenAI-compatible API route (DL-384 item 3). This is the route Hylla's docs and shipped
+   definitions RECOMMEND for ingestion. The Claude Code route stays available, and stays the route
+   for GDD and other agentic work. Amends DL-384 item 3, whose default was Claude Code, and the
+   "never `ChatModel`" line of DL-193 for this work.
+2. On that route the model calls Hylla's own graph tools in-process: read the nodes, neighbours and
+   summaries it needs, and submit its result. It gets no other tool by default: no web search, no
+   file access.
+3. Extra tools such as Context7 are declarable per route and OFF by default.
+4. Models are declared per task tier (DL-161 style, Hylla chooses none in code). Shipped definitions
+   recommend open models stronger than the "flash" class, with a small model only where a tier is
+   simple enough to show no loss.
+5. Proof per DL-384 item 4: each kind of work run at least twice through the developer's OpenRouter
+   key, recorded and read back as rows, with per-model thresholds.
+
+Broken if: ingest work cannot be declared onto the direct route; the direct route can reach the web
+or files by default; a tool beyond Hylla's graph tools is on without the user declaring it.
+
+## DL-479 · DOC DRIFT: A CODE CHANGE CHECKS EVERY LINKED DOC; A MATCHING DOC IS RE-SUMMARISED, A DRIFTED ONE IS FLAGGED AND REPORTED; DOC-TO-DOC CHECKS ARE OPT-IN; SUPERSEDES DL-475 ITEM 2 (dev-ruled 2026-10-04, board card edee35e4)
+
+The developer: "docs to code are supposed to redo summaries so we can do the same thing we do with
+docstrings where we make sure things are accurate. this is needed to make sure docs don't drift from
+code. Doc-docs ... maybe we have a small llm confirm nothing changed and only have that llm run on
+that stuff when user configured it ... the summary is redone only if the old summary is stale
+because of the change and the docs didn't drift ... if it did drift it flags it and adds that to the
+metadata ... the list of those ones goes in the ingestion report". On the orchestrator's four
+additions: "Yes! good adds!"
+
+1. Doc → code, always on: when code changes, every doc linked to it gets a drift check, as a
+   docstring is checked against its function. A doc that still matches is re-summarised only if the
+   change made its summary stale. A drifted doc is not rewritten: the drift is recorded in its
+   metadata, naming the change that caused it, and the doc is listed in the ingest report for the
+   user or orchestrator to act on.
+2. Doc → doc: the same check runs only when the user turns it on, globally, per project, or per
+   ingest call (same power in the app and over MCP). The outcome rule is the same.
+3. Links found by an LLM also get the check; the report marks them "inferred link".
+4. The check is a declared task tier on the direct API route (DL-478) with a declared prompt the
+   developer reviews before it ships (DL-423 item 5).
+5. Its cost counts toward the ingest's declared spend, and the report states how many checks ran.
+6. A drift flag stays until resolved, by fixing the doc or by the user marking it accepted; it is
+   never cleared silently, and every report lists what is still open.
+
+This supersedes DL-475 item 2 ("only flags; never re-summarises").
+
+Broken if: a code change leaves a linked doc unchecked; a drifted doc is rewritten or its flag
+cleared silently; a doc-to-doc check runs without being turned on; the ingest report omits open
+drift.
+

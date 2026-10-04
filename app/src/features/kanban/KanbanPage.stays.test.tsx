@@ -105,6 +105,9 @@ function freeCard(): KanbanFreeCard {
     branch: null,
     body: "The next build needs a name.",
     version: "v1",
+    author: "orchestrator",
+    created_seq: 1,
+    updated_seq: 1,
     comments: [],
     questions: [
       {

@@ -127,7 +127,7 @@ export function TerminalsList({
             <button
               type="button"
               onClick={refresh}
-              className="min-h-11 rounded-md px-2 text-sm text-muted-foreground hover:text-foreground"
+              className="min-h-(--touch-target) rounded-md px-2 text-sm text-muted-foreground hover:text-foreground"
             >
               Refresh
             </button>

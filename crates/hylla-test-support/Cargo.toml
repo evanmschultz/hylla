@@ -20,16 +20,10 @@ sha2 = { workspace = true }
 smol_str = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true }
 
 [dev-dependencies]
 async-trait = { workspace = true }
-# The legacy fixtures are opened and migrated by the real stores.
-camino = { workspace = true }
-hylla-audit = { path = "../hylla-audit" }
-hylla-settings = { path = "../hylla-settings" }
-hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
-hylla-work = { path = "../hylla-work" }
+tokio = { workspace = true }
 # Dev-only: the fixture's own tests assert the emitted declaration PARSES.
 # Substring checks cannot see malformed TOML, and this crate must not depend on
 # hylla-config — resolution belongs to the consuming crate, syntax belongs here.

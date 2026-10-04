@@ -434,7 +434,8 @@ export default defineConfig({
       },
     },
     // WebKit, the engine the desktop app and the phone render with, for the
-    // specs whose subject is scrolling and layout, where the engines differ.
+    // specs whose subject is scrolling and layout, where the engines differ,
+    // and for the console-collector controls that range WebKit's own reports.
     ...[
       [375, 667],
       [768, 1024],
@@ -442,7 +443,7 @@ export default defineConfig({
     ].map(([width, height]) => ({
       name: `webkit-${width}x${height}`,
       testMatch:
-        /(board-answer-header|board-long-question|phone-keyboard-typing|phone-nav|phone-select-copy|phone-status-strip|phone-terminal-drag|phone-terminal-keys|phone-terminal-typing|zoom)\.spec\.ts$/,
+        /(board-answer-header|board-sort-filter|console-errors|board-long-question|phone-compose|phone-keyboard-bar|phone-keyboard-typing|phone-nav|phone-select-copy|phone-status-strip|phone-terminal-drag|phone-terminal-keys|phone-terminal-typing|zoom)\.spec\.ts$/,
       use: {
         ...devices["Desktop Safari"],
         viewport: { width, height },

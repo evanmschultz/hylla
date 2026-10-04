@@ -8,10 +8,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use futures::TryStreamExt;
-use hylla_model::{ArtifactRef, EdgeQuery, ModelError, Node, NodeId, NodeQuery, Scope};
+use hylla_model::{ArtifactRef, EdgeQuery, ModelError, Node, NodeId, NodeQuery, Scope, Snapshot};
 use hylla_settings::{FileTrust, SettingsDb, SettingsError, TrustDecision};
 use hylla_storage::StorageError;
-use hylla_work::{WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
+use hylla_work::{WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind, WorkNodeVersion};
 
 use crate::dto::{
     CardDeleteOutcome, KanbanAttachment, KanbanBoard, KanbanCard, KanbanColumn, KanbanEntry,
@@ -109,6 +109,15 @@ struct CardThread {
     comments: Vec<KanbanEntry>,
     questions: Vec<KanbanQuestion>,
     outcomes: Vec<KanbanEntry>,
+    /// The latest write that opened any of them; `None` for an empty thread.
+    latest: Option<Snapshot>,
+}
+
+/// The `work.db` write a snapshot belongs to. The work graph writes only
+/// committed snapshots, one band per write, so the band counts writes; the
+/// packed value would not fit a JavaScript number once the count grows.
+fn write_number(at: Snapshot) -> i64 {
+    at.value() / Snapshot::SCALE
 }
 
 fn attachment_of(node: &WorkNode) -> Result<KanbanAttachment, KanbanBoardError> {
@@ -568,16 +577,21 @@ async fn card_thread(
         comments: Vec::new(),
         questions: Vec::new(),
         outcomes: Vec::new(),
+        latest: None,
     };
     for from in incoming(work, scope, card, WorkEdgeKind::On).await? {
-        let node = work.node(&from).await?;
+        let read = work.node_version(&from).await?;
+        thread.latest = thread.latest.max(Some(read.window.version_start));
+        let node = read.node;
         match node.kind {
             WorkNodeKind::Comment => thread.comments.push(entry(work, node).await?),
             WorkNodeKind::Outcome => thread.outcomes.push(entry(work, node).await?),
             WorkNodeKind::Question => {
                 let mut answers = Vec::new();
                 for answer in incoming(work, scope, &node.id, WorkEdgeKind::Answers).await? {
-                    answers.push(entry(work, work.node(&answer).await?).await?);
+                    let read = work.node_version(&answer).await?;
+                    thread.latest = thread.latest.max(Some(read.window.version_start));
+                    answers.push(entry(work, read.node).await?);
                 }
                 let caused_by = followed_up(work, &node.id).await?;
                 thread.questions.push(KanbanQuestion {
@@ -708,8 +722,9 @@ async fn board_entry(
     scope: &Scope,
     row: &Node,
     runs: &BTreeMap<NodeId, (String, KanbanRun)>,
+    created: &BTreeMap<NodeId, WorkNodeVersion>,
 ) -> Result<Option<BoardEntry>, KanbanBoardError> {
-    let err = match read_board_entry(work, scope, row, runs).await {
+    let err = match read_board_entry(work, scope, row, runs, created).await {
         Ok(entry) => return Ok(entry),
         Err(err) => err,
     };
@@ -733,9 +748,20 @@ async fn read_board_entry(
     scope: &Scope,
     row: &Node,
     runs: &BTreeMap<NodeId, (String, KanbanRun)>,
+    created: &BTreeMap<NodeId, WorkNodeVersion>,
 ) -> Result<Option<BoardEntry>, KanbanBoardError> {
     let id = row.core.id.clone();
-    let card = work.node(&id).await?;
+    let current = work.node_version(&id).await?;
+    let card = current.node;
+    let card_at = current.window.version_start;
+    let origin = created
+        .get(&id)
+        .ok_or_else(|| corrupt(&id, "card at HEAD has no first version"))?;
+    // HEAD's author is whoever last moved or edited the card; its first version's wrote it.
+    let author = origin.node.author.as_str().to_owned();
+    let created_seq = write_number(origin.window.version_start);
+    let updated_seq =
+        |thread: &CardThread| write_number(thread.latest.map_or(card_at, |t| t.max(card_at)));
     let step_of = work
         .edges_from(&id)
         .await?
@@ -761,6 +787,9 @@ async fn read_board_entry(
                 branch: card.branch,
                 body: card.body,
                 version: card.uuid.to_string(),
+                author,
+                created_seq,
+                updated_seq: updated_seq(&thread),
                 comments: thread.comments,
                 questions: thread.questions,
                 outcomes: thread.outcomes,
@@ -791,6 +820,9 @@ async fn read_board_entry(
         run_id: run.run_id.clone(),
         step_key,
         column,
+        author,
+        created_seq,
+        updated_seq: updated_seq(&thread),
         comments: thread.comments,
         questions: thread.questions,
         outcomes: thread.outcomes,
@@ -837,8 +869,11 @@ pub async fn kanban_board(
 
     let mut cards = Vec::new();
     let mut free_cards = Vec::new();
-    for row in head_rows(work, &scope, WorkNodeKind::Card).await? {
-        match board_entry(work, &scope, &row, &runs).await? {
+    let listed = head_rows(work, &scope, WorkNodeKind::Card).await?;
+    // Read after the listing, so every card it lists has its first version here.
+    let created = work.first_versions(WorkNodeKind::Card).await?;
+    for row in listed {
+        match board_entry(work, &scope, &row, &runs, &created).await? {
             Some(BoardEntry::Run(card)) => cards.push(card),
             Some(BoardEntry::Free(card)) => free_cards.push(card),
             None => {}
@@ -1284,6 +1319,10 @@ mod tests {
             .await
             .unwrap();
         let a = work.answer(&q, author(), "this").await.unwrap();
+        let created = work.history(&free.id).await.unwrap()[0]
+            .window
+            .version_start;
+        let answered = work.node_version(&a.id).await.unwrap().window.version_start;
 
         let board = kanban_board(&work, &settings).await.expect("board");
 
@@ -1299,6 +1338,9 @@ mod tests {
                 body: "free text".into(),
                 attachments: Vec::new(),
                 version: free.uuid.to_string(),
+                author: "orch".into(),
+                created_seq: created.value() / Snapshot::SCALE,
+                updated_seq: answered.value() / Snapshot::SCALE,
                 comments: Vec::new(),
                 questions: vec![KanbanQuestion {
                     id: q.id.as_str().to_owned(),
@@ -1317,6 +1359,100 @@ mod tests {
                 outcomes: Vec::new(),
             }]
         );
+    }
+
+    /// A card carries the write that created it and the latest write to it or
+    /// its thread, so the board can order cards by age and by activity. Ids are
+    /// random, so id order is not age: the first card here sorts last by id.
+    /// The creator stays the author after someone else moves the card.
+    #[tokio::test]
+    async fn cards_carry_their_creation_and_latest_change() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let work = work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo", "doing"]).unwrap();
+        let card = |key: &str, by: &str| hylla_work::NewCard {
+            key: key.into(),
+            author: Author::new(by).unwrap(),
+            title: key.into(),
+            column: "todo".into(),
+            body: String::new(),
+        };
+        let older = work
+            .create_card(card("zz-older", "writer"), &cols)
+            .await
+            .unwrap();
+        let newer = work
+            .create_card(card("aa-newer", "orch"), &cols)
+            .await
+            .unwrap();
+        let read = |board: &KanbanBoard, id: &NodeId| {
+            board
+                .free_cards
+                .iter()
+                .find(|c| c.id == id.as_str())
+                .cloned()
+                .expect("card on the board")
+        };
+
+        let board = kanban_board(&work, &settings).await.expect("board");
+        let (o, n) = (read(&board, &older.id), read(&board, &newer.id));
+        assert!(
+            o.created_seq < n.created_seq,
+            "created in order: {o:?} {n:?}"
+        );
+        assert_eq!(
+            (o.updated_seq, n.updated_seq),
+            (o.created_seq, n.created_seq),
+            "an untouched card was last changed when it was created"
+        );
+        assert!(
+            board.free_cards[0].id == newer.id.as_str(),
+            "the read lists by id, so the newer card leads and id order is not age"
+        );
+
+        work.move_card(&older, Author::new("mover").unwrap(), "doing", &cols)
+            .await
+            .unwrap();
+        let board = kanban_board(&work, &settings).await.expect("board");
+        let moved = read(&board, &older.id);
+        assert_eq!(moved.created_seq, o.created_seq, "a move is not a creation");
+        assert!(moved.updated_seq > n.updated_seq, "a move is a change");
+        assert_eq!(moved.author, "writer", "the creator, not the mover");
+
+        work.create(
+            node(WorkNodeKind::Comment, "c-newer", "seen"),
+            &[(WorkEdgeKind::On, newer.id.clone())],
+        )
+        .await
+        .unwrap();
+        let q = work
+            .create(
+                node(WorkNodeKind::Question, "q-older", "ok?"),
+                &[(WorkEdgeKind::On, older.id.clone())],
+            )
+            .await
+            .unwrap();
+        let board = kanban_board(&work, &settings).await.expect("board");
+        let (asked, commented) = (read(&board, &older.id), read(&board, &newer.id));
+        assert!(
+            commented.updated_seq > moved.updated_seq,
+            "a comment is a change: {commented:?}"
+        );
+        assert!(
+            asked.updated_seq > commented.updated_seq,
+            "a question is a change: {asked:?}"
+        );
+
+        work.answer(&q, Author::new("orch").unwrap(), "yes")
+            .await
+            .unwrap();
+        let board = kanban_board(&work, &settings).await.expect("board");
+        let answered = read(&board, &older.id);
+        assert!(
+            answered.updated_seq > asked.updated_seq,
+            "an answer is a change"
+        );
+        assert_eq!(answered.created_seq, o.created_seq);
     }
 
     /// A card's own attachments and its comment's ride the board read with
@@ -1828,12 +1964,13 @@ mod tests {
         let scope = Scope::Artifact(ArtifactRef::new(WORK_ARTIFACT_ID, WORK_BRANCH).unwrap());
         let listed = head_rows(&work, &scope, WorkNodeKind::Card).await.unwrap();
         assert_eq!(listed.len(), 2);
+        let created = work.first_versions(WorkNodeKind::Card).await.unwrap();
 
         work.delete_card(&gone).await.expect("delete");
 
         let mut titles = Vec::new();
         for row in &listed {
-            match board_entry(&work, &scope, row, &BTreeMap::new())
+            match board_entry(&work, &scope, row, &BTreeMap::new(), &created)
                 .await
                 .expect("a listed card deleted since reads as absent")
             {

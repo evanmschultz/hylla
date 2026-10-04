@@ -3,6 +3,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { setLspActivation } from "@/modules/settings/store";
 import {
   Cancel01Icon,
@@ -24,8 +25,28 @@ type Props = {
   filePath: string | null;
 };
 
-const PILL_CLASS =
-  "hylla-pill-in ml-1.5 flex h-6 shrink-0 cursor-pointer [&_button]:cursor-pointer items-center gap-1 rounded-full border border-border/50 bg-accent/50 px-2 text-[0.65625rem] font-medium text-muted-foreground transition-colors duration-200 hover:bg-accent hover:text-foreground";
+const PILL_BASE =
+  "hylla-pill-in ml-1.5 flex shrink-0 cursor-pointer [&_button]:cursor-pointer items-center gap-1 rounded-full border border-border/50 bg-accent/50 px-2 font-medium text-muted-foreground transition-colors duration-200 hover:bg-accent hover:text-foreground";
+
+/**
+ * On the phone the pill sits in the status menu under a finger, so it and
+ * what it holds take 44 pt and read at body size; a pointer on the desktop
+ * keeps the slim pill the status bar's size.
+ */
+function pillClass(): string {
+  return `${PILL_BASE} ${
+    isPhoneBuild()
+      ? "min-h-(--touch-target) text-[0.8125rem]"
+      : "h-6 text-[0.65625rem]"
+  }`;
+}
+
+/** A control inside a pill: as tall as the pill on the phone. */
+function inPillClass(): string {
+  return isPhoneBuild()
+    ? "flex min-h-(--touch-target) items-center gap-1"
+    : "flex items-center gap-1";
+}
 
 export function LspStatusPill({ filePath }: Props) {
   const hint = useLspHint(filePath);
@@ -33,10 +54,10 @@ export function LspStatusPill({ filePath }: Props) {
 
   if (hint.kind === "enable") {
     return (
-      <span key={`enable-${hint.preset.id}`} className={PILL_CLASS}>
+      <span key={`enable-${hint.preset.id}`} className={pillClass()}>
         <button
           type="button"
-          className="flex items-center gap-1"
+          className={inPillClass()}
           onClick={() => void setLspActivation(hint.preset.id, "enabled")}
           title={`Start ${hint.preset.command} for this workspace`}
         >
@@ -79,7 +100,7 @@ function ErrorPill({ preset, reason }: { preset: LspPreset; reason: string }) {
       <PopoverTrigger asChild>
         <button
           type="button"
-          className={PILL_CLASS}
+          className={pillClass()}
           title="Language server stopped"
         >
           <span className="size-1.5 rounded-full bg-destructive" />
@@ -121,7 +142,11 @@ function DismissButton({ preset }: { preset: LspPreset }) {
   return (
     <button
       type="button"
-      className="rounded-full p-0.5 hover:bg-foreground/10"
+      className={
+        isPhoneBuild()
+          ? "flex size-(--touch-target) items-center justify-center rounded-full hover:bg-foreground/10"
+          : "rounded-full p-0.5 hover:bg-foreground/10"
+      }
       onClick={() => void setLspActivation(preset.id, "dismissed")}
       title="Dismiss (you can re-enable from Settings)"
     >
@@ -150,9 +175,9 @@ function InstallPill({ preset }: { preset: LspPreset }) {
 
   return (
     <Popover>
-      <span className={PILL_CLASS}>
+      <span className={pillClass()}>
         <PopoverTrigger asChild>
-          <button type="button" className="flex items-center gap-1">
+          <button type="button" className={inPillClass()}>
             <HugeiconsIcon icon={SourceCodeIcon} size={11} strokeWidth={2} />
             <span>Install {preset.name} LSP</span>
           </button>
@@ -229,7 +254,7 @@ function ActivePill({
       <PopoverTrigger asChild>
         <button
           type="button"
-          className={PILL_CLASS}
+          className={pillClass()}
           title={
             starting ? "Language server starting" : "Language server active"
           }

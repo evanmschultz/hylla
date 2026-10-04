@@ -57,7 +57,7 @@ Normative detail for Hylla. Ratified intent = `docs/MVP_DECISIONS_LOG.md` (resol
 
 ## C. Storage
 
-**INV-020 — One seam, one adapter.** `Storage` is the only storage port; embedded libsql is the only production adapter. No external DB server, no container lifecycle.
+**INV-020 — One seam, one adapter.** `Storage` is the only storage port; embedded stock SQLite is the only production adapter (DL-363). No external DB server, no container lifecycle.
 *F:* a second production adapter behind `Storage`. *G:* storage port contract suite (`crates/hylla-test-support`).
 
 **INV-021 — Two write bands, one general write unit each.** Committed band: `apply(ChangeSet)` (the `Storage` trait in `crates/hylla-storage/src/traits.rs`) is the only general write unit, joined by `apply_cas` for typed guarded intents and `promote_working` for GDD promotion. Working band: `advance_working` / `advance_working_set` update working rows in place with no per-edit history. The working band and `promote_working` are the current in-place GDD mechanism; GDD isolation and history are owned by DES-160, and DL-323 item 4 ruled that these working-band primitives do NOT survive inside the copy: their CAS and validate-all contract is kept and extracted, the band lifecycle and `promote_working` publication are replaced. Everything else on the trait is a narrow typed operation.
@@ -87,8 +87,8 @@ Normative detail for Hylla. Ratified intent = `docs/MVP_DECISIONS_LOG.md` (resol
 **INV-029 — Filtering happens at the DB level (DL-222, DL-224).** A vector, keyword, or graph search narrows to one artifact and one field set inside SQL. If Hylla filters, schedules, ranks, or joins on a field, that field is an indexed column. A JSON blob is unindexable by construction and is acceptable for ANY field Hylla never queries, whoever owns it; the moment Hylla selects on a field inside a blob, that field becomes an indexed column. Ownership — user-supplied or algorithm-owned — is not the test.
 *F:* a query predicate, ORDER BY, or join key reading a field out of a JSON blob; a scheduler query that scans rather than seeks; a field Hylla never queries forced into its own column purely because an algorithm rather than a user wrote it. *G:* GATE-OWED `scheduler_queries_seek_not_scan` — catches a scheduler query that scans where it must seek (DES-101).
 
-**INV-030 — No caller assumes libsql-specific semantics.** No consumer depends on FTS5 syntax or free-transaction behaviour leaking through the seam.
-*F:* a caller outside `hylla-storage-sqlite` naming an FTS5 or libsql-specific construct. *G:* storage port contract suite.
+**INV-030 — No caller assumes engine-specific semantics.** No consumer depends on FTS5 syntax or free-transaction behaviour leaking through the seam.
+*F:* a caller outside `hylla-storage-sqlite` naming an FTS5 or other SQLite-engine-specific construct. *G:* storage port contract suite.
 
 ---
 
@@ -178,7 +178,7 @@ Language is a node ATTRIBUTE and a query axis — never an id prefix, never a re
 **INV-062 — bage is the occurrence and fact substrate; Hylla consumes and never re-derives.** Over-resolution is killed upstream in bage before occurrences reach the edge passes; import placement is scoped bage-side (a function-body import binds to that function's scope only). Known gaps are enumerated honestly and fixed bage-side, because we own bage.
 *F:* a Hylla-side re-derivation of a bage parse fact. *G:* GATE-OWED `no_hylla_side_parse_fact_rederivation`.
 
-**INV-063 — Edge sources: tree-sitter within a unit, the LANGUAGE SERVER across files, never LLM for structural (DL-345 item 1, DL-348 item 1).** (1) tree-sitter structural → `Extracted`; (2) LSP semantic → `Extracted`, the ONLY source of a cross-file code edge (`calls`, imports, references, implementations) — static cross-file resolution is NEVER a fallback for a code language, and ingest assumes its input is trusted (INV-191); (3) LLM/heuristic → `Inferred`, **only across the code-to-non-code boundary**. Code with no language server and non-code formats source their edges by their own DECLARED rules (DL-348 item 1). The LLM never sources a code-to-code structural cross-file edge. Every edge carries `confidence_tier` and `algo_provenance`.
+**INV-063 — Edge sources: tree-sitter within a unit, the LANGUAGE SERVER across files, never LLM for structural (DL-345 item 1, DL-348 item 1).** (1) tree-sitter structural → `Extracted`; (2) LSP semantic → `Extracted`, the ONLY source of a cross-file code edge (`calls`, imports, references, implementations) — static cross-file resolution is NEVER a fallback for a code language, and ingest assumes its input is trusted (INV-191); (3) LLM/heuristic → `Inferred`, **only across the code-to-non-code boundary, or between two non-code nodes (DL-475: flag-only, switchable per project, after the doc-link benchmark)**. Code with no language server and non-code formats source their edges by their own DECLARED rules (DL-348 item 1). The LLM never sources a code-to-code structural cross-file edge. Every edge carries `confidence_tier` and `algo_provenance`.
 *F:* a persisted edge with no `confidence_tier`; an `Inferred` edge weighted as `Extracted`; a code-to-code cross-file edge with LLM provenance; a cross-file code edge with static-resolution provenance; a cross-file code edge produced with no language server running. *G:* foundation test `no_cross_file_edge_has_static_provenance` (`crates/hylla-foundation/tests/lsp.rs`) — a REGRESSION LOCK on the deleted resolver's two provenance prefixes, which no production path can now emit, so it bites only a reinstatement under those names; the invariant itself is GATE-OWED `every_cross_file_edge_carries_server_provenance`.
 *S:* no static cross-file resolution exists — `hylla-ingest` mints a cross-file code edge only from a language server (`crates/hylla-ingest/src/lsp/`). A walked code language with no server carries none, and `IngestReport::unserved_languages` names it with its file count.
 
@@ -790,5 +790,5 @@ Tracked in `docs/DEFERRED.md`; listed here only where the honesty is itself load
 - **Prompt-injection resistance is explicitly NOT defended and is NOT a ship blocker.** The fence contract (INV-102) reduces the surface; it does not close it.
 - Re-enrichment cadence, human-in-the-loop review points, and concept-edge quality measurement have no ratified answer.
 - Vulnerability coverage beyond code surfaces is unbounded in scope.
-- Deferred: daemon mode, libsql embedded/remote replica sync, concept-ontology import (Wikidata, MSC), fuller version ordering beyond the semver bit-pack (calver, editions, plain tags), multi-agent concurrency beyond one GDD session, multimodal page-image embeddings.
+- Deferred: daemon mode, embedded/remote replica sync, concept-ontology import (Wikidata, MSC), fuller version ordering beyond the semver bit-pack (calver, editions, plain tags), multi-agent concurrency beyond one GDD session, multimodal page-image embeddings.
 - Version detection at ingest NEVER GUESSES; it ASKS the user — an explicit release version, an explicit label, or the automatic git ordinal.

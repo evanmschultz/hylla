@@ -11,7 +11,12 @@ import {
 } from "react";
 import { BlockOverlay } from "./block/BlockOverlay";
 import { BlockWatermark } from "./block/BlockWatermark";
-import { drawnRowHeight, ROW_CUT_VAR, useMirrorFit } from "./lib/mirrorFit";
+import {
+  drawnRowHeight,
+  HELD_GRID_HEIGHT,
+  ROW_CUT_VAR,
+  useMirrorFit,
+} from "./lib/mirrorFit";
 import type { RemoteTarget } from "./lib/remote-bridge";
 import { getLiveSlotForLeaf } from "./lib/rendererPool";
 import { trackTouchScroll } from "./lib/touchScroll";
@@ -72,10 +77,19 @@ export const TerminalPane = memo(
     const downYRef = useRef<number | null>(null);
     const { resolvedMode, effectiveThemeId, customThemes } = useTheme();
 
+    // A mirrored pane exists only on a phone; the phone's own terminals need
+    // the same drag, and a desktop build keeps its wheel.
+    const mirrored = remote !== undefined;
+    const touch = !blocks && (mirrored || isPhoneBuild());
+    // Every phone terminal is drawn in a view that slides when the keyboard
+    // rises (DL-458): its own grid ran on under the keys with nothing to
+    // scroll it.
+    const slides = mirrored || touch;
     useMirrorFit(
       leafId,
-      remote !== undefined && visible,
+      slides && visible,
       scrollRef,
+      mirrored ? "mirror" : "own",
       surfaceRef,
     );
     const historyTop = useHistoryTop(
@@ -104,24 +118,23 @@ export const TerminalPane = memo(
       view.scrollTop = Math.max(0, gone.top - gone.height);
     }, [historyTop]);
 
-    // A mirrored pane exists only on a phone; the phone's own terminals need
-    // the same drag, and a desktop build keeps its wheel.
-    const mirrored = remote !== undefined;
-    const touch = !blocks && (mirrored || isPhoneBuild());
     useEffect(() => {
       if (!touch || !visible) return;
       const el = surfaceRef.current;
       if (!el) return;
       const term = () => getLiveSlotForLeaf(leafId)?.term;
       return trackTouchScroll(el, {
-        scroller: mirrored ? () => scrollRef.current : undefined,
+        scroller: () => scrollRef.current,
         reach: () => {
           const grid = term();
           const view = scrollRef.current;
           if (!grid || !view) return Number.POSITIVE_INFINITY;
+          // The grid's box is held while something covers the view, and can
+          // reach past the grid's last row.
+          const box = containerRef.current?.clientHeight ?? 0;
           return Math.max(
             0,
-            grid.rows * drawnRowHeight(grid) +
+            Math.max(grid.rows * drawnRowHeight(grid), box) +
               (noteRef.current?.offsetHeight ?? 0) -
               view.clientHeight,
           );
@@ -129,7 +142,7 @@ export const TerminalPane = memo(
         term,
         rowHeight: () => drawnRowHeight(term()),
       });
-    }, [leafId, visible, touch, mirrored]);
+    }, [leafId, visible, touch]);
 
     const session = useTerminalSession({
       leafId,
@@ -230,6 +243,7 @@ export const TerminalPane = memo(
           <div
             ref={scrollRef}
             data-mirror-scroll
+            data-phone-scroll
             className="h-full w-full overflow-auto"
             // The drag is handled here, not by the browser: at the pane's end
             // it goes on into the terminal's history, where a native scroll
@@ -254,7 +268,11 @@ export const TerminalPane = memo(
                 This phone keeps only the newest part.
               </p>
             ) : null}
-            <div ref={containerRef} className="h-full w-full" />
+            <div
+              ref={containerRef}
+              className="w-full"
+              style={{ height: HELD_GRID_HEIGHT }}
+            />
           </div>
           {/* Who has control is said only of a live screen: one that is not
               the terminal as it is now has no control to take. */}
@@ -275,11 +293,27 @@ export const TerminalPane = memo(
         className="relative h-full w-full"
         style={touch ? { ...hideStyle, touchAction: "none" } : hideStyle}
       >
-        <div
-          ref={containerRef}
-          className="h-full w-full"
-          style={touch ? { touchAction: "none" } : undefined}
-        />
+        {touch ? (
+          // The grid's box keeps the height it has with nothing over it, so
+          // the keyboard resizes no program; the view slides over the box.
+          <div
+            ref={scrollRef}
+            data-phone-scroll
+            className="h-full w-full overflow-auto"
+            style={{
+              touchAction: "none",
+              clipPath: `inset(var(${ROW_CUT_VAR}, 0px) 0 0 0)`,
+            }}
+          >
+            <div
+              ref={containerRef}
+              className="w-full"
+              style={{ height: HELD_GRID_HEIGHT }}
+            />
+          </div>
+        ) : (
+          <div ref={containerRef} className="h-full w-full" />
+        )}
         {isPhoneBuild() ? (
           <LinkLiveCover>
             <LeafOwnerCursor
