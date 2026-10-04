@@ -2,7 +2,7 @@
 //! pass, and one changed byte, one missing row, one extra row or one missing
 //! file each fail NAMED — database, table, row key and column.
 //!
-//! Every case runs on scratch copies of the committed legacy fixtures, so the
+//! Every case runs on scratch copies of the committed data directory, so the
 //! schemas are the real ones and nothing here can write to a committed file.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,33 +13,14 @@ use hylla_test_support::data_compare::{
     compare_databases,
 };
 
-fn fixture(name: &str) -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("fixtures/legacy")
-        .join(name)
-}
-
-fn copy_of(dir: &Path) -> tempfile::TempDir {
+/// A scratch data directory of the four committed databases.
+fn data_dir() -> tempfile::TempDir {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/data");
     let scratch = tempfile::tempdir().expect("tempdir");
-    for entry in std::fs::read_dir(dir).expect("fixture dir") {
+    for entry in std::fs::read_dir(fixture).expect("fixture dir") {
         let entry = entry.expect("entry");
         std::fs::copy(entry.path(), scratch.path().join(entry.file_name())).expect("copy");
     }
-    scratch
-}
-
-/// A scratch data directory of the four committed legacy databases, its corpus
-/// the one WITHOUT the replaced engine's vector index. Stock SQLite cannot
-/// integrity-check a corpus that still carries that index, and says so as a
-/// difference on every comparison; the case that is about the index takes the
-/// indexed corpus itself.
-fn data_dir() -> tempfile::TempDir {
-    let scratch = copy_of(&fixture("data"));
-    std::fs::copy(
-        fixture("corpus-exact").join("hylla.db"),
-        scratch.path().join("hylla.db"),
-    )
-    .expect("the index-free corpus");
     scratch
 }
 
@@ -96,8 +77,8 @@ fn differences(comparison: &Comparison) -> Vec<Difference> {
 }
 
 /// Identical copies compare identical, and the comparison really read them:
-/// every database, rows on both sides, every stored vector decoded, and FTS
-/// queries asked. A comparison that read nothing would also say identical.
+/// every database, rows on both sides, every stored vector, and FTS queries
+/// asked. A comparison that read nothing would also say identical.
 ///
 /// The compared tables are EXACTLY the non-virtual tables `sqlite_master`
 /// lists on each side, and the FTS-compared tables exactly its FTS5 ones: a
@@ -177,7 +158,7 @@ fn identical_copies_compare_identical_after_reading_everything() {
         .iter()
         .find(|t| t.table == "node_embeddings")
         .expect("node_embeddings compared");
-    assert_eq!((vectors.old_vectors, vectors.new_vectors), (17, 17));
+    assert_eq!((vectors.old_rows, vectors.new_rows), (17, 17));
     assert!(
         corpus
             .fts
@@ -214,13 +195,12 @@ fn one_changed_byte_in_a_value_is_named() {
     assert!(comparison.to_string().ends_with("DIFFERENT: 1 differences"));
 }
 
-/// One byte of one stored vector flipped: the vector no longer decodes to the
-/// same floats, and that row's `embedding` is named. On the corpus without an
-/// ANN index, so nothing else holds a copy of the vector.
+/// One byte of one stored vector flipped: that row's `embedding` is named,
+/// and nothing else.
 #[test]
 fn one_flipped_byte_in_a_stored_vector_is_named() {
-    let old = copy_of(&fixture("corpus-exact"));
-    let new = copy_of(&fixture("corpus-exact"));
+    let old = data_dir();
+    let new = data_dir();
     let path = new.path().join("hylla.db");
     let mut blob: Vec<u8> = read_one(
         &path,
@@ -329,8 +309,8 @@ fn one_extra_row_is_named_by_its_key() {
 /// did not survive, whatever its shadow tables hold.
 #[test]
 fn changed_indexed_text_is_named_and_so_is_every_answer_it_moved() {
-    let old = copy_of(&fixture("corpus-exact"));
-    let new = copy_of(&fixture("corpus-exact"));
+    let old = data_dir();
+    let new = data_dir();
     let path = new.path().join("hylla.db");
     mutate_one_row(
         &path,
@@ -910,54 +890,4 @@ fn a_dropped_or_gained_tables_rows_are_counted_in_the_totals() {
     assert!(servers > 0, "control: the fixture ships language servers");
     assert_eq!(tally(1, "lsp_servers"), Some((servers, 0)), "{comparison}");
     assert_eq!(tally(3, "extra"), Some((0, 2)), "{comparison}");
-}
-
-/// A corpus that still carries the replaced engine's vector index is read
-/// from its tables, row for row: against the same corpus with the index
-/// dropped, every row and every stored vector matches, and the dropped index is
-/// named. The integrity check cannot run on the indexed side, and that is
-/// named too rather than passed over.
-#[test]
-fn a_corpus_carrying_the_replaced_engines_index_is_read_row_for_row_and_its_unrun_check_named() {
-    let old = copy_of(&fixture("data"));
-    let new = copy_of(&fixture("data"));
-    let path = new.path().join("hylla.db");
-    execute_batch(&path, "DROP INDEX node_embeddings_vec_idx");
-    let report =
-        compare_databases("hylla.db", &old.path().join("hylla.db"), &path).expect("compare");
-    let vectors = report
-        .tables
-        .iter()
-        .find(|t| t.table == "node_embeddings")
-        .expect("node_embeddings compared");
-    assert_eq!((vectors.old_vectors, vectors.new_vectors), (17, 17));
-    assert_eq!((vectors.old_rows, vectors.new_rows), (17, 17));
-    let [
-        Difference::IntegrityCheck {
-            file,
-            side: Side::Old,
-            report: unrun,
-        },
-        gone,
-    ] = report.differences.as_slice()
-    else {
-        panic!(
-            "the unrun check on the indexed side, then the dropped index: {:#?}",
-            report.differences
-        );
-    };
-    assert_eq!(file, "hylla.db");
-    assert!(
-        matches!(unrun.as_slice(), [line] if line.starts_with("the check could not run: ")),
-        "{unrun:?}"
-    );
-    assert_eq!(
-        gone,
-        &Difference::SchemaObjectOnlyIn {
-            file: "hylla.db".into(),
-            kind: "index".into(),
-            name: "node_embeddings_vec_idx".into(),
-            side: Side::Old,
-        }
-    );
 }

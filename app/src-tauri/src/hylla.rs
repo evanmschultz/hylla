@@ -629,7 +629,7 @@ fn own_gate() -> Result<hylla_fe_api::GateProgram, Box<dyn std::error::Error>> {
 ///
 /// DIMENSION-FIRST (DL-88/89): the corpus vector width resolves from the SAME
 /// cascade BEFORE this call creates the root directory or opens either db, and
-/// is configured BEFORE `ensure_schema` renders the `F32_BLOB(n)` DDL — so a
+/// is configured BEFORE `ensure_schema` renders the vector column's DDL — so a
 /// missing/invalid width fails loud before THIS CALL creates or opens any
 /// corpus path (pre-existing state from an earlier run is untouched), and the
 /// index is built at the operator's width rather than a hardcoded constant.
@@ -766,7 +766,7 @@ async fn open_corpus(
     // already a write that can meet their lock.
     storage.configure_write_contention(write_contention).await?;
     // Width BEFORE schema: `ensure_vector_schema` (run by `ensure_schema`)
-    // renders `F32_BLOB(dim)` from the configured width, so configuring after
+    // renders the vector column from the configured width, so configuring after
     // it would leave the store in the typed configure-after-ensure state.
     if let Some(dim) = embedding_dim {
         storage.configure_embedding_dim(dim.value)?;
@@ -940,7 +940,7 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Sqlit
     use hylla_fe_api::testing;
 
     let storage = SqliteStorage::open_in_memory().await.expect("open");
-    // Width BEFORE schema — `ensure_schema` renders `F32_BLOB(dim)`, and the
+    // Width BEFORE schema — `ensure_schema` renders the vector column, and the
     // runtime/storage width must match or an embed never reaches a row.
     storage
         .configure_embedding_dim(testing::dimension())

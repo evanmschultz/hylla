@@ -1,8 +1,8 @@
 //! Data-directory resolution — the SOLE authority for where Hylla's on-disk
 //! state lives (INV-010).
 //!
-//! Kills the legacy cwd-relative `.hylla/db.sqlite3` default and Tauri's
-//! zero-persistence in-memory open: every db/blob path in the workspace
+//! One resolver means no surface can fall back to a cwd-relative db or an
+//! in-memory open that never persists: every db/blob path in the workspace
 //! resolves HERE, through the same fail-loud, provenance-tracked
 //! [`crate::Cascade`] that owns env/config reads.
 //!

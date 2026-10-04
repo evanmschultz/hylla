@@ -1,18 +1,16 @@
 //! Fresh-install end-to-end proof: a fresh install writes only under
 //! `app_data_dir`, because `hylla-config` is INV-010's sole path authority.
 //!
-//! Drives the REAL `hylla` binary three times — `config show`, `ingest`, and
-//! `data migrate` — with an isolated `HOME` + explicit `HYLLA_DATA_DIR`
-//! (both tempdirs), a `cwd` that is neither of those, and NO `--config`
-//! file. Every path the CLI prints/creates is asserted to fall under the
-//! resolved data root, and a recursive directory snapshot of `cwd` (and of
-//! `HOME` outside the resolved data root) taken before/after each command is
-//! asserted equal — a truly empty dir-diff, not just "the expected files
-//! exist" — so any accidental cwd-relative or `$HOME`-relative write (the
-//! exact class of bug §14.3 exists to kill: the legacy cwd-relative
-//! `.hylla/db.sqlite3` default, Tauri's `open_in_memory()`) fails the test
-//! loudly instead of silently passing because the *expected* files happened
-//! to also be present.
+//! Drives the REAL `hylla` binary twice — `config show` and `ingest` — with
+//! an isolated `HOME` + explicit `HYLLA_DATA_DIR` (both tempdirs), a `cwd`
+//! that is neither of those, and NO `--config` file. Every path the CLI
+//! prints/creates is asserted to fall under the resolved data root, and a
+//! recursive directory snapshot of `cwd` (and of `HOME` outside the resolved
+//! data root) taken before/after each command is asserted equal — a truly
+//! empty dir-diff, not just "the expected files exist" — so any accidental
+//! cwd-relative or `$HOME`-relative write (a cwd-relative db default, an
+//! in-memory db that never reaches disk) fails the test loudly instead of
+//! silently passing because the *expected* files happened to also be present.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -116,13 +114,10 @@ fn leaf_key(var: &str) -> Option<String> {
         .then(|| rest.to_lowercase().replace("__", "."))
 }
 
-/// `hylla config show`, `hylla ingest`, and `hylla data migrate` — driven
-/// against an isolated fresh `HOME`/`HYLLA_DATA_DIR`, a `cwd` that is
-/// neither — write ONLY under the resolved `HYLLA_DATA_DIR`; `cwd` and the
-/// rest of `HOME` have a byte-for-byte-empty directory diff across the
-/// whole run (except the legacy `.hylla/` fixture this test itself plants
-/// for `data migrate` to consume, which must also stay unchanged — the
-/// migration copies, it never moves).
+/// `hylla config show` and `hylla ingest` — driven against an isolated fresh
+/// `HOME`/`HYLLA_DATA_DIR`, a `cwd` that is neither — write ONLY under the
+/// resolved `HYLLA_DATA_DIR`; `cwd` and the rest of `HOME` have a
+/// byte-for-byte-empty directory diff across the whole run.
 #[test]
 fn fresh_install_writes_only_under_data_dir_and_leaves_cwd_untouched() {
     let home = tempfile::tempdir().expect("home tempdir");
@@ -305,67 +300,4 @@ fn fresh_install_writes_only_under_data_dir_and_leaves_cwd_untouched() {
             entry.display()
         );
     }
-
-    // --- Step 3: `data migrate` — plant a legacy `./.hylla/db.sqlite3` +
-    // blob in `workdir`, migrate it into HYLLA_DATA_DIR, and prove `workdir`
-    // is byte-identical before/after (source left intact, nothing new).
-    let legacy_dir = workdir.path().join(".hylla");
-    std::fs::create_dir_all(legacy_dir.join("blobs")).expect("create legacy dirs");
-    std::fs::write(legacy_dir.join("db.sqlite3"), b"legacy-corpus-payload")
-        .expect("write legacy db");
-    std::fs::write(legacy_dir.join("blobs").join("aaaa"), b"legacy-blob")
-        .expect("write legacy blob");
-
-    // Migration target must be empty for `data migrate` to proceed: point a
-    // FRESH `HYLLA_DATA_DIR` at it (the ingest-populated one already has a
-    // corpus db, which `data migrate` correctly refuses to clobber).
-    let migrate_data_root = tempfile::tempdir().expect("migrate data-dir tempdir");
-    let migrate_data_dir = migrate_data_root.path().join("migrated-state");
-    let migrate_env: Vec<(&str, &str)> = vec![
-        ("HOME", home.path().to_str().unwrap()),
-        (
-            "HYLLA_DATA_DIR",
-            migrate_data_dir.to_str().expect("utf8 migrate data-dir"),
-        ),
-    ];
-
-    let workdir_before_migrate = snapshot(workdir.path());
-    let migrate = run_hylla(workdir.path(), &migrate_env, &["--json", "data", "migrate"]);
-    let migrate_report = json_stdout(&migrate);
-    assert_eq!(migrate_report["kind"], "Migrate");
-    let migrated_to = migrate_report["corpus_db_to"]
-        .as_str()
-        .expect("corpus_db_to is a string");
-    assert!(
-        Path::new(migrated_to).starts_with(&migrate_data_dir),
-        "migrated corpus db {migrated_to} must land under HYLLA_DATA_DIR {}",
-        migrate_data_dir.display()
-    );
-    assert_eq!(
-        std::fs::read(migrated_to).expect("read migrated corpus db"),
-        b"legacy-corpus-payload"
-    );
-    assert_eq!(
-        std::fs::read(migrate_data_dir.join("blobs").join("aaaa")).expect("read migrated blob"),
-        b"legacy-blob"
-    );
-
-    // `workdir` (the legacy source) is byte-for-byte unchanged: migration
-    // copies, never moves, and creates nothing new alongside the source.
-    assert_eq!(
-        snapshot(workdir.path()),
-        workdir_before_migrate,
-        "`data migrate` must leave cwd's directory listing unchanged (copy, not move; \
-         and it must not scribble anything else into cwd)"
-    );
-    assert_eq!(
-        std::fs::read(legacy_dir.join("db.sqlite3")).unwrap(),
-        b"legacy-corpus-payload",
-        "legacy source db must be byte-identical after migration"
-    );
-    assert_eq!(
-        snapshot(home.path()),
-        home_before,
-        "`data migrate` must not create anything under HOME outside HYLLA_DATA_DIR"
-    );
 }

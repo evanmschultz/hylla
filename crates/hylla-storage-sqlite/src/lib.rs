@@ -37,7 +37,6 @@ pub mod cursor;
 mod distance;
 pub mod external_facts;
 pub mod ingest_checkpoint;
-pub mod legacy_corpus;
 pub mod mapping;
 pub mod page;
 pub mod promote;
@@ -943,13 +942,6 @@ pub enum SqliteError {
         /// The strictly-earlier snapshot band the stale writer attempted.
         attempted: i64,
     },
-
-    /// The file is a corpus the replaced engine wrote and it could not be
-    /// carried into the shape stock SQLite serves. The operation that found
-    /// it did not run, no later one will, and the file holds what it held
-    /// before.
-    #[error("legacy corpus not migrated: {0}")]
-    LegacyCorpus(#[from] legacy_corpus::LegacyCorpusError),
 
     /// [`crate::search::SqliteStorage::search`] was asked to filter by
     /// [`hylla_model::SearchQuery::language`], but this adapter's `nodes`
