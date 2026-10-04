@@ -16497,3 +16497,22 @@ repo?": "A".
 Broken if: an `Inferred` doc-to-doc link changes summary order; it cannot be switched off; it ships
 without the benchmark.
 
+## DL-476 · ALL OF DOC LINKING IS MVP: SURE LINKS AND THE LLM PASS, DOC-TO-CODE AND DOC-TO-DOC, EVERY DOC FORMAT IN A REPO, TIED TO CONCEPT NODES (dev-ruled 2026-10-04, board card 7c3ad31e)
+
+The developer chose a, "All of it", and added: "docs-to-docs is needed inside of code repos too.
+Also, there could be things like PDFs and stuff like that inside of a repo, and they need edges and
+everything. The same. We'll use best practices for things like GraphRAG and other known systems for
+docs-to-docs edge creation, and refine and iterate ... We need it linked with the concept node stuff
+too that we are adding that is unique to Hylla."
+
+1. MVP includes both halves: deterministic links (Markdown links, code names resolved by the
+   language server) and the LLM edge pass. This keeps DL-360 item 6 whole.
+2. Doc-to-doc links are needed inside code repos too, beyond Markdown links.
+3. Every document format Hylla ingests inside a repo (PDF included) gets the same edges.
+4. The method starts from published best practice (GraphRAG and similar systems) and is refined by
+   measurement; every claim is benchmarked against graphify (DL-348 item 9).
+5. Doc links connect to Hylla's concept nodes (cross-domain concept groups).
+
+Broken if: a doc format in a repo gets no edges; doc links stand apart from concept nodes; the LLM
+pass ships without its benchmark.
+
