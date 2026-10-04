@@ -180,13 +180,15 @@ export default function KanbanPage({
   // One seam for the feeds and the answer box, so all three reach one backend.
   const [seam] = useState(() => client ?? createHyllaClient());
   const { runs, error: feedError, events } = useWorkflowEvents(seam);
+  // Without a seam of the caller's own, the board comes from the app's shared
+  // reader, which the desktop's notices read through too: one poll, not two.
   const {
     board,
     error: boardError,
     reads,
     misses,
     refresh,
-  } = useKanbanBoard(seam);
+  } = useKanbanBoard(client);
   const loading = board === null && boardError === null;
 
   // By id, so each poll's fresh card replaces the one shown.

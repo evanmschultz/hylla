@@ -326,6 +326,36 @@ describe("useTerminalSession remote leaf", () => {
     expect(statsOf(mod, leafId)?.ringBytes).toBe(5);
   });
 
+  /**
+   * A cut replay is all the phone has of what scrolled away on the computer.
+   * The pane says so beside the grid (`historyTop.ts`); written into the grid
+   * it sat at the program's cursor and the program's next redraw wrote over it.
+   */
+  it("a cut replay marks the leaf cut and writes nothing into the grid", async () => {
+    const { mod, leafId, conn } = await mountRemote();
+    const term = termOf(leafId);
+    term.flush();
+    term.events.length = 0;
+    let heard = 0;
+    const off = mod.subscribeReplayCut(leafId, () => {
+      heard += 1;
+    });
+    conn.emit("frame", { kind: "replay-begin", truncated: true });
+    conn.emit("frame", { kind: "output", data: bytes("replayed") });
+    conn.emit("frame", { kind: "replay-end" });
+    term.flush();
+    expect(mod.leafReplayCut(leafId)).toBe(true);
+    expect(heard).toBe(1);
+    expect(term.events).toEqual(["reset", "write:replayed"]);
+
+    // A later whole replay has the computer's every line again.
+    conn.emit("frame", { kind: "replay-begin", truncated: false });
+    conn.emit("frame", { kind: "replay-end" });
+    expect(mod.leafReplayCut(leafId)).toBe(false);
+    expect(heard).toBe(2);
+    off();
+  });
+
   it("incoming Size sets the phone's cols/rows and grid, sending nothing", async () => {
     const { mod, leafId, conn } = await mountRemote();
     const term = termOf(leafId);

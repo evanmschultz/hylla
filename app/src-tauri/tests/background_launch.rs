@@ -145,6 +145,37 @@ fn the_scan_fires_on_a_suite_that_execs_the_app_directly() {
     );
 }
 
+/// `lsappinfo info -only pid` before macOS 27: one quoted key per line.
+const INFO_QUOTED: &str = "\"pid\"=46702\n";
+
+/// The same query on macOS 27.0.1, byte for byte as the gate captured it: the
+/// whole record with every field but the pid NULL, and the key unquoted.
+const INFO_NULL_FIELDS: &str = "[ NULL ]  [ NULL ]  \n    bundleID=[ NULL ] \n    bundle path=[ NULL ] \n    executable path=[ NULL ] \n    pid = 61195 !cgsConnection !signalled type=[ NULL ]  flavor=[ NULL ]  Version=[ NULL ]  Arch=!!none \n\n";
+
+/// The full record `lsappinfo info` prints, whose `token=[… pid=…]` names a pid
+/// that is not the field.
+const INFO_FULL: &str = "\"Finder\" ASN:0x0-0x42042: \n    bundleID=\"com.apple.finder\"\n    pid = 1746 token=[sess=100016 pid=9 uid:501,501,501 g:20,20 pV:4522] type=\"Foreground\" flavor=3 Arch=ARM64 \n";
+
+#[test]
+fn the_pid_is_read_from_every_lsappinfo_form() {
+    assert_eq!(background::pid_from_info(INFO_QUOTED), Some(46702));
+    assert_eq!(background::pid_from_info(INFO_NULL_FIELDS), Some(61195));
+    assert_eq!(background::pid_from_info(INFO_FULL), Some(1746));
+}
+
+#[test]
+fn no_pid_field_is_no_pid() {
+    for info in [
+        "",
+        "[ NULL ]  [ NULL ]  \n    bundleID=[ NULL ] \n",
+        "    pid = [ NULL ] \n",
+        "    token=[sess=1 pid=9]\n",
+        "    pidfile = 12\n",
+    ] {
+        assert_eq!(background::pid_from_info(info), None, "{info:?}");
+    }
+}
+
 fn fake_binary(dir: &Path) -> (PathBuf, Vec<u8>) {
     let bin = dir.join("hylla-app");
     let bytes: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();

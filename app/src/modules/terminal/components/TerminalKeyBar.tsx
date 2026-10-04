@@ -35,6 +35,7 @@ import {
   wordAt,
 } from "../lib/keyBar";
 import { KEYS_OPEN_FLAG, useTerminalKeysSlot } from "../lib/keysSlot";
+import { noteTypedInto } from "../lib/mirrorFit";
 import { clampZoom, MAGNIFY_MIN, trackPinch } from "../lib/pinchGesture";
 import { focusSlot, getSlotForLeaf } from "../lib/rendererPool";
 import {
@@ -70,10 +71,12 @@ function sendPaste(leafId: number, text: string, enter = false): boolean {
   if (text.length === 0) return true;
   const bracketed =
     getSlotForLeaf(leafId)?.term.modes.bracketedPasteMode ?? false;
-  return writeToSession(
+  const sent = writeToSession(
     leafId,
     pasteBytes(text, bracketed) + (enter ? "\r" : ""),
   );
+  if (sent) noteTypedInto(leafId);
+  return sent;
 }
 
 function useKeyboardBox(): ViewportBox | null {
@@ -248,7 +251,7 @@ export function TerminalKeyBar({ leafId }: Props) {
 
   const act = (action: Exclude<ChordAction, { kind: "none" }>) => {
     if (action.kind === "bytes") {
-      writeToSession(leafId, action.data);
+      if (writeToSession(leafId, action.data)) noteTypedInto(leafId);
     } else if (action.kind === "paste") {
       void readTerminalClipboard().then((t) => sendPaste(leafId, t));
     } else {

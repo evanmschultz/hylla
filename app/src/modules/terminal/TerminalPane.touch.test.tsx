@@ -48,10 +48,14 @@ vi.mock("./lib/rendererPool", () => ({
       rows: 25,
       buffer: { active: { type: "normal" } },
       scrollLines: (n: number) => world.scrolled.push(n),
+      options: {},
+      onScroll: () => ({ dispose: () => {} }),
     },
   }),
 }));
 vi.mock("./lib/useTerminalSession", () => ({
+  leafReplayCut: () => false,
+  subscribeReplayCut: () => () => {},
   focusLeafInput: () => {},
   submitToLeaf: () => {},
   useTerminalSession: () => ({

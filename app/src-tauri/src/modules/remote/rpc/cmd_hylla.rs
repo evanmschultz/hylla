@@ -190,6 +190,8 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_provider_settings_delete("providerId"),
         settings_cmds::hylla_workflow_events("after", "runId", "limit"),
         settings_cmds::hylla_kanban_board(),
+        settings_cmds::hylla_kanban_board_mark(),
+        settings_cmds::hylla_kanban_card("cardId"),
         settings_cmds::hylla_card_delete("request"),
         settings_cmds::hylla_workflow_upsert("definition"),
         settings_cmds::hylla_workflow_list(),
@@ -983,6 +985,21 @@ mod tests {
         let r = p.call("hylla_kanban_board", json!({})).await;
         let d = seen(settings_cmds::hylla_kanban_board(st()).await);
         pairs.push(("hylla_kanban_board", r, d));
+        let r = p.call("hylla_kanban_board_mark", json!({})).await;
+        let d = seen(settings_cmds::hylla_kanban_board_mark(st()).await);
+        assert!(
+            matches!(&r, Ok(v) if v["mark"].as_str().is_some_and(|m| !m.is_empty())),
+            "{r:?}"
+        );
+        pairs.push(("hylla_kanban_board_mark", r, d));
+        let never = "hylla.work@main/card/no-such-card";
+        let r = p.call("hylla_kanban_card", json!({"cardId": never})).await;
+        let d = seen(settings_cmds::hylla_kanban_card(st(), never.to_owned()).await);
+        assert!(
+            matches!(&r, Ok(v) if v["card"].is_null() && v["free_card"].is_null()),
+            "a card not on the board reads empty: {r:?}"
+        );
+        pairs.push(("hylla_kanban_card", r, d));
         let gone = json!({
             "card_id": "hylla.work@main/card/no-such-card",
             "card_version": "",
