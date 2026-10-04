@@ -16658,3 +16658,24 @@ Broken if: a compiled default caps in-flight calls; any drive waits for a whole 
 before starting ready work; a failure discards completed structural, embedding or summary work;
 Hylla backs off without an endpoint signal; retries run out silently.
 
+## DL-482 · THE BOARD CHANNEL'S MESSAGE SHAPE IS A SETTING: FULL ANSWER BY DEFAULT, PREVIEW FOR BATCHES; THE ORCHESTRATOR MAY CHANGE IT OVER MCP, ALSO FOR A SHORT TIME (dev-ruled 2026-10-04, chat)
+
+The developer: "whichever way, as far as the channel goes, saves tokens, that's what we should do.
+The only first line and the second call are great for when we have the batch send from user stuff
+working. We need a sensible default: whichever one uses the least amount of tokens for how we've
+been using it. Have it in settings DB ... to have it change and be able to be changed for a short
+time. Have the orch be able to change how it works for them through the MCP so they can adjust as
+needed on the fly."
+
+1. How a board reply reaches the orchestrator over the channel (full answer text, or a first-line
+   preview with an id to read the rest) is a settings.db row, readable and writable in the app and
+   over MCP.
+2. The shipped default is the one that costs the fewest tokens for how the board is used today:
+   one answer at a time, so the full answer text. The preview mode is for batch sends from the user.
+3. The orchestrator may change it over MCP without an approval prompt, permanently or for a
+   declared short time after which it reverts by itself; the change is recorded.
+4. A preview always names a one-call way to read the rest of that one item, never the whole board.
+
+Broken if: the channel's shape is compiled in; a preview forces a whole-board read; a timed
+change does not revert.
+
