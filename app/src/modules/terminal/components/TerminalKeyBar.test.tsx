@@ -595,6 +595,68 @@ describe("TerminalKeyBar", () => {
   });
 
   /**
+   * A finger's tap as iOS WebKit delivered it in the keys sheet: the press
+   * and the lift, and no click after them. Arrows, which send on the press,
+   * worked; everything that waited for the click did nothing.
+   * Returns whether the lift's `touchend` went uncancelled.
+   */
+  const tapNoClick = (el: HTMLElement, lift = { clientX: 20, clientY: 20 }) => {
+    const touch = { pointerType: "touch", isPrimary: true, pointerId: 9 };
+    const down = { clientX: 20, clientY: 20 };
+    fireEvent.pointerDown(el, { ...touch, ...down });
+    fireEvent.touchStart(el, { touches: [down], changedTouches: [down] });
+    fireEvent.pointerUp(el, { ...touch, ...lift });
+    const uncancelled = fireEvent.touchEnd(el, {
+      touches: [],
+      changedTouches: [lift],
+    });
+    fireEvent.pointerOut(el, touch);
+    fireEvent.pointerLeave(el, touch);
+    return uncancelled;
+  };
+
+  it("acts on a finger's tap that no click follows: a key, a modifier, Send", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    // The tap's own click, should WebKit still send one, is cancelled.
+    expect(tapNoClick(inSheet("Escape"))).toBe(false);
+    expect(writes).toEqual(["\x1b"]);
+
+    expect(tapNoClick(inSheet("Control"))).toBe(false);
+    expect(inSheet("Control").getAttribute("aria-pressed")).toBe("true");
+    tapNoClick(inSheet("C"));
+    expect(inSheet("C").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("chord-preview").textContent).toBe("Control + C");
+    expect(writes).toEqual(["\x1b"]);
+
+    tapNoClick(inSheet("Send"));
+    expect(writes).toEqual(["\x1b", "\x03"]);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("a modifier tapped once is held once, when the click does follow", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    tap(inSheet("Control"));
+    expect(inSheet("Control").getAttribute("aria-pressed")).toBe("true");
+    tap(inSheet("C"));
+    tap(inSheet("Send"));
+    expect(writes).toEqual(["\x03"]);
+  });
+
+  it("a finger that drags across a key scrolls, and sends nothing", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    tapNoClick(inSheet("Escape"), { clientX: 20, clientY: 60 });
+    tapNoClick(inSheet("Control"), { clientX: 20, clientY: 60 });
+    expect(writes).toEqual([]);
+    expect(inSheet("Control").getAttribute("aria-pressed")).toBe("false");
+  });
+
+  /**
    * A modifier held on the sheet makes every key a pick, sent only by Send.
    * Held past the sheet closing, the sheet opened later took every tap as a
    * pick: Esc, Tab and the arrows sent nothing, and only the highlight moved.

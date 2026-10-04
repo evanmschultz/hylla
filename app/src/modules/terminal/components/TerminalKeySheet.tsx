@@ -6,7 +6,14 @@ import {
   SheetDescription,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import {
+  type ComponentProps,
+  type ReactNode,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import {
   type ChordAction,
   type ChordContext,
@@ -15,6 +22,7 @@ import {
   chordAction,
   NO_MODS,
 } from "../lib/keyBar";
+import { useTap } from "../lib/useTap";
 
 /** Apple's own hold-to-repeat cadence, which Blink also uses. */
 const REPEAT_DELAY_MS = 500;
@@ -150,6 +158,28 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
 }
 
 /**
+ * A button that acts on a finger's completed tap, not on the click iOS may
+ * never send for it (`useTap`). For what needs no keyboard: a control that
+ * focuses a field keeps its click, the one tap event iOS raises a keyboard
+ * for.
+ */
+function TapButton({
+  onTap,
+  ...props
+}: Omit<
+  ComponentProps<typeof Button>,
+  | "onClick"
+  | "onPointerDown"
+  | "onPointerMove"
+  | "onPointerUp"
+  | "onPointerCancel"
+  | "onTouchEnd"
+> & { onTap: () => void }) {
+  const tap = useTap(onTap);
+  return <Button {...props} {...tap} />;
+}
+
+/**
  * One key. With nothing held it sends on the press and, where a keyboard's
  * key would, keeps sending while held; with a modifier held it is picked.
  */
@@ -185,6 +215,7 @@ function KeyButton({
     [],
   );
   const repeats = def.repeats === true && !picking;
+  const tap = useTap(() => (picking ? onPick() : send.current()));
   return (
     <Button
       variant={picked ? "default" : "outline"}
@@ -194,36 +225,37 @@ function KeyButton({
       aria-label={def.name}
       aria-pressed={picking ? picked : undefined}
       onContextMenu={(e) => e.preventDefault()}
-      onPointerDown={
-        repeats
-          ? () => {
-              stop();
-              sentByPointer.current = true;
-              send.current();
-              delay.current = setTimeout(() => {
-                send.current();
-                every.current = setInterval(
-                  () => send.current(),
-                  REPEAT_EVERY_MS,
-                );
-              }, REPEAT_DELAY_MS);
-            }
-          : undefined
-      }
-      onPointerUp={stop}
-      onPointerCancel={stop}
-      onPointerLeave={stop}
-      onClick={() => {
-        if (picking) {
-          onPick();
+      onPointerDown={(e) => {
+        if (!repeats) {
+          tap.onPointerDown(e);
           return;
         }
-        // A hardware-keyboard or assistive activation has no pointer press.
+        stop();
+        sentByPointer.current = true;
+        send.current();
+        delay.current = setTimeout(() => {
+          send.current();
+          every.current = setInterval(() => send.current(), REPEAT_EVERY_MS);
+        }, REPEAT_DELAY_MS);
+      }}
+      onPointerMove={tap.onPointerMove}
+      onPointerUp={(e) => {
+        stop();
+        tap.onPointerUp(e);
+      }}
+      onPointerCancel={() => {
+        stop();
+        tap.onPointerCancel();
+      }}
+      onPointerLeave={stop}
+      onTouchEnd={tap.onTouchEnd}
+      onClick={(e) => {
+        // A hold already sent what it sends; its click must not add one.
         if (sentByPointer.current) {
           sentByPointer.current = false;
           return;
         }
-        send.current();
+        tap.onClick(e);
       }}
     >
       {def.label}
@@ -364,7 +396,7 @@ export function TerminalKeySheet({
             <div data-keys-hold className="basis-full">
               <Group title="Hold">
                 {modDefs.map((m) => (
-                  <Button
+                  <TapButton
                     key={m.mod}
                     variant={mods[m.mod] ? "default" : "outline"}
                     size="touch"
@@ -372,12 +404,12 @@ export function TerminalKeySheet({
                     data-testid={`terminal-key-${m.name}`}
                     aria-label={m.name}
                     aria-pressed={mods[m.mod]}
-                    onClick={() =>
+                    onTap={() =>
                       setMods((now) => ({ ...now, [m.mod]: !now[m.mod] }))
                     }
                   >
                     {m.label}
-                  </Button>
+                  </TapButton>
                 ))}
               </Group>
             </div>
@@ -410,17 +442,17 @@ export function TerminalKeySheet({
             ))}
 
             <Group title="More">
-              <Button
+              <TapButton
                 variant="outline"
                 size="touch"
                 className="font-mono"
-                onClick={() => {
+                onTap={() => {
                   onPaste();
                   close();
                 }}
               >
                 Paste
-              </Button>
+              </TapButton>
               <Button
                 variant="outline"
                 size="touch"
@@ -429,15 +461,15 @@ export function TerminalKeySheet({
               >
                 Compose
               </Button>
-              <Button
+              <TapButton
                 variant="outline"
                 size="touch"
                 className="font-mono"
                 title="Repaint the screen"
-                onClick={onRedraw}
+                onTap={onRedraw}
               >
                 Redraw
-              </Button>
+              </TapButton>
             </Group>
           </div>
 
@@ -471,11 +503,11 @@ export function TerminalKeySheet({
               {holding && blocked ? blocked : null}
             </p>
             <div className="flex flex-wrap gap-1.5">
-              <Button
+              <TapButton
                 size="touch"
                 className="min-w-14 flex-1"
                 disabled={!canSend}
-                onClick={() => {
+                onTap={() => {
                   if (action === null || action.kind === "none") return;
                   onAction(action);
                   reset();
@@ -483,7 +515,7 @@ export function TerminalKeySheet({
                 }}
               >
                 Send
-              </Button>
+              </TapButton>
               <Button
                 variant="outline"
                 size="touch"
@@ -497,14 +529,14 @@ export function TerminalKeySheet({
               >
                 Type the key
               </Button>
-              <Button
+              <TapButton
                 variant="ghost"
                 size="touch"
                 disabled={!holding}
-                onClick={reset}
+                onTap={reset}
               >
                 Clear
-              </Button>
+              </TapButton>
             </div>
           </div>
         </div>
