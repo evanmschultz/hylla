@@ -7,7 +7,8 @@
 //! a `--json` caller already parses on success.
 
 use hylla_ingest::{
-    LanguageServerMissing, TypeDoesNotCover, TypeSplitMismatch, Unparseable, UnsupportedLanguage,
+    EditSessionOpen, LanguageServerMissing, TypeDoesNotCover, TypeSplitMismatch, Unparseable,
+    UnsupportedLanguage,
 };
 use serde::Serialize;
 
@@ -39,6 +40,9 @@ pub enum FailureKind {
     TypeDoesNotCover(TypeDoesNotCover),
     /// The ingest would split at a size the declared type does not declare.
     TypeSplitMismatch(TypeSplitMismatch),
+    /// The artifact holds an open GDD edit session; carries the artifact, its
+    /// band and the working rows it holds.
+    EditSessionOpen(EditSessionOpen),
     /// No typed refusal in the chain.
     Other,
 }
@@ -57,6 +61,8 @@ impl Failure {
                     Some(FailureKind::UnsupportedLanguage(refusal.clone()))
                 } else if let Some(refusal) = cause.downcast_ref::<TypeSplitMismatch>() {
                     Some(FailureKind::TypeSplitMismatch(refusal.clone()))
+                } else if let Some(refusal) = cause.downcast_ref::<EditSessionOpen>() {
+                    Some(FailureKind::EditSessionOpen(refusal.clone()))
                 } else {
                     cause
                         .downcast_ref::<TypeDoesNotCover>()

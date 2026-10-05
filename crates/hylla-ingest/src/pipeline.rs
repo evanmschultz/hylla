@@ -133,6 +133,34 @@ fn bind_operation_identity(
         .expect("SHA-256 lower-hex output is a canonical ingest digest")
 }
 
+/// The artifact holds GDD working rows — an open edit session — so the ingest
+/// refused with nothing written. Ingest REFUSES rather than sweeping them: the
+/// product goal is that agents edit through GDD tools instead of their
+/// built-in file tools, and that holds only while a session survives an
+/// ordinary re-ingest. Deleting the rows to make room for candidate work is
+/// silent data loss.
+///
+/// No live-vs-stranded discrimination is attempted: nothing in the band
+/// records process presence, so "stranded" is unprovable here and the refusal
+/// covers both. Recovering a genuinely abandoned band is an explicit user act
+/// (GDD abandon), never an ingest side effect.
+///
+/// One type, serialized as-is, so every ingest surface hands a caller the same
+/// fields to branch on. The message carries ONE next action; the fields carry
+/// the detail.
+#[derive(Debug, Clone, PartialEq, Eq, Error, serde::Serialize)]
+#[error(
+    "ingest stopped: {artifact} has unsaved edits. Save them (gdd commit) or drop them (gdd abandon), then ingest again."
+)]
+pub struct EditSessionOpen {
+    /// The artifact whose edit session blocked the ingest.
+    pub artifact: ArtifactRef,
+    /// Committed band the session's working rows scale within.
+    pub band: i64,
+    /// Working rows the session holds (nodes + edges).
+    pub row_count: u64,
+}
+
 /// Errors from one [`IngestPipeline::ingest`] call. Generic over the
 /// configured `DocLoader`'s error type `LE` — every other failure mode goes
 /// through the storage port's own [`StorageError`], already a single
@@ -472,29 +500,10 @@ where
         /// Every tracked path whose checkout differs, in path order.
         paths: Vec<Utf8PathBuf>,
     },
-    /// The artifact holds GDD working rows — an open edit session. Ingest
-    /// REFUSES rather than sweeping them: the product goal is that agents edit
-    /// through GDD tools instead of their built-in file tools, and that holds
-    /// only while a session survives an ordinary re-ingest. Deleting the rows
-    /// to make room for candidate work is silent data loss.
-    ///
-    /// No live-vs-stranded discrimination is attempted: nothing in the band
-    /// records process presence, so "stranded" is unprovable here and the
-    /// refusal covers both. Recovering a genuinely abandoned band is an
-    /// explicit user act (GDD abandon), never an ingest side effect.
-    ///
-    /// The message carries ONE next action; the fields carry the detail.
-    #[error(
-        "ingest stopped: {artifact} has unsaved edits. Save them (gdd commit) or drop them (gdd abandon), then ingest again."
-    )]
-    EditSessionOpen {
-        /// The artifact whose edit session blocked the ingest.
-        artifact: ArtifactRef,
-        /// Committed band the session's working rows scale within.
-        band: i64,
-        /// Working rows the session holds (nodes + edges).
-        row_count: u64,
-    },
+    /// The artifact holds GDD working rows — an open edit session. See
+    /// [`EditSessionOpen`].
+    #[error(transparent)]
+    EditSessionOpen(EditSessionOpen),
     /// Reading the GDD working-band state to decide the refusal above failed.
     /// Fail-loud: an unknown band state can never be read as "no session", or
     /// the refusal degrades into the sweep it replaces.
@@ -1463,11 +1472,11 @@ where
             .await
             .map_err(IngestError::ReadWorkingBand)?
         {
-            return Err(IngestError::EditSessionOpen {
+            return Err(IngestError::EditSessionOpen(EditSessionOpen {
                 artifact: artifact.clone(),
                 band: state.band,
                 row_count: state.row_count,
-            });
+            }));
         }
         #[cfg(test)]
         self.run_test_injection(TestInjectAt::AfterWorkingBandCheck)
@@ -2532,11 +2541,11 @@ where
                     artifact,
                     rows,
                     band,
-                } => IngestError::EditSessionOpen {
+                } => IngestError::EditSessionOpen(EditSessionOpen {
                     artifact,
                     band,
                     row_count: rows,
-                },
+                }),
                 other => IngestError::CheckpointApply(other),
             })?;
         phase.finish(applying);
@@ -3768,11 +3777,11 @@ mod tests {
             .await
             .expect_err("an open edit session must REFUSE the re-ingest");
         match &err {
-            IngestError::EditSessionOpen {
+            IngestError::EditSessionOpen(EditSessionOpen {
                 artifact: refused,
                 band,
                 row_count,
-            } => {
+            }) => {
                 assert_eq!(refused, &artifact);
                 assert_eq!(*band, 1);
                 // A first edit opens the working row AND closes the committed
@@ -3862,11 +3871,11 @@ mod tests {
             .expect_err("an edit landing mid-ingest must refuse the ingest");
         assert!(p.test_injection_fired(), "the edit was injected");
         match &err {
-            IngestError::EditSessionOpen {
+            IngestError::EditSessionOpen(EditSessionOpen {
                 artifact: refused,
                 band,
                 row_count,
-            } => {
+            }) => {
                 assert_eq!(refused, &artifact);
                 assert_eq!(*band, 1);
                 assert_eq!(*row_count, 2, "the open edit plus its closed original");

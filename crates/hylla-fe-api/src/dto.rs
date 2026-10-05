@@ -163,6 +163,12 @@ pub enum FeError {
     /// Caller's to fix, the type or the size; zero nodes published.
     #[error(transparent)]
     TypeSplitMismatch(hylla_ingest::TypeSplitMismatch),
+    /// The artifact holds an open GDD edit session, so the ingest refused with
+    /// nothing written. The request is sound and the server healthy; the
+    /// conflict is with the artifact's own state, which the user ends by
+    /// saving or dropping the edits.
+    #[error(transparent)]
+    EditSessionOpen(hylla_ingest::EditSessionOpen),
     /// Files a text route reached are not what the route says: not UTF-8, a
     /// `.jsonl` line that is not one JSON value, or a character longer than
     /// the declared size. Caller's to fix, the file or the ignore list; zero
