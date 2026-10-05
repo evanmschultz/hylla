@@ -691,7 +691,9 @@ mod tests {
     fn generated_settings_default_denies_all_builtin_file_tools_and_bash() {
         // SPEC §1.1.29 default-deny: the generated profile must bar every builtin
         // file tool AND Bash whole (DL-60 fork 6 — shell-write vectors bypass
-        // file-tool denies). Assert the EXACT deny list, not a superset.
+        // file-tool denies), and the harness's own peer messaging, because a
+        // Hylla agent talks only through the board (DL-501). Assert the EXACT
+        // deny list, not a superset.
         let (_tmp, run) = seeded();
         let prep = ClaudeAdapter
             .prepare(&profile(), &run, "hi", &deny_set())
@@ -711,9 +713,11 @@ mod tests {
                 "Write",
                 "NotebookEdit",
                 "Glob",
-                "Grep"
+                "Grep",
+                "SendMessage",
+                "ListAgents"
             ]),
-            "default profile must deny Bash + all builtin file tools exactly"
+            "default profile must deny Bash, every builtin file tool and peer messaging exactly"
         );
     }
 
