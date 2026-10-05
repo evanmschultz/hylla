@@ -735,6 +735,135 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     });
   }
 
+  /**
+   * Card actions opened while an answer is typed with the header open. On the
+   * phone the field loses focus, the keyboard goes away, and the card is no
+   * longer tight, so Card actions moves from Back's row to its own. The menu
+   * follows it there and opens from one of its edges, never pushed against
+   * the screen's edge apart from its button. Closed, the box takes the
+   * keyboard again as before.
+   *
+   * Sizes as the header-open case above.
+   */
+  for (const phone of [
+    { w: 375, h: 667, board: 247 },
+    { w: 320, h: 568, board: 210 },
+  ]) {
+    test(`at ${phone.w} wide, Card actions opened while typing lines its menu up with the button after the keyboard goes`, async ({
+      page,
+    }, testInfo) => {
+      test.skip(
+        !testInfo.project.name.endsWith("375x667"),
+        "sets its own phone size; one project per engine runs it",
+      );
+      const errors = collectBrowserErrors(page);
+      const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
+      expect(res.ok(), `GET /kanban_board → ${res.status()}`).toBe(true);
+      const card = (
+        (await res.json()) as { free_cards: FreeCard[] }
+      ).free_cards.find((c) => c.id.endsWith("/e2e-shorttall-mobile-375x667"));
+      if (card === undefined)
+        throw new Error("no short-question card seeded; run with --seed-board");
+      await page.setViewportSize({ width: phone.w, height: phone.h });
+      await page.addInitScript(fakeKeyboard);
+      await page.goto(KANBAN_URL);
+      const opener = page.locator(`[data-board-card-id="${card.id}"]`);
+      await expect(opener).toBeVisible({ timeout: 30_000 });
+      await opener.click();
+      await page.addScriptTag({
+        type: "module",
+        content: [
+          'import "/src/mobile/phoneInputs.css";',
+          'import { trackVisualViewport } from "/src/mobile/viewport.ts";',
+          "trackVisualViewport(document.documentElement);",
+        ].join("\n"),
+      });
+      await framePhoneShell(page);
+      const detail = page.getByTestId("kanban-card-detail");
+      const box = detail.getByRole("textbox", {
+        name: "Your answer to: Fjord or Lagom?",
+      });
+      await expect(box).toBeFocused();
+      await showKeyboard(page, phone.h - phone.board);
+      await page.keyboard.type("Fjord.");
+      await detail.getByRole("button", { name: "Show header" }).click();
+      await expect(detail).toHaveAttribute("data-card-head", "shown");
+      await expectSendShown(page, "Send with the header open");
+
+      // The menu opened from the typing state: the keyboard goes away, as
+      // the phone's does when focus leaves the field.
+      const trigger = detail.getByTestId("kanban-card-actions");
+      await trigger.click();
+      await showKeyboard(page, 0);
+      const menu = page.getByTestId("kanban-card-actions-menu");
+      await expect(menu).toBeVisible();
+      // Settled, not finished: a transition cut short by the next one rejects
+      // its `finished`, and the menu still comes to rest.
+      await page.evaluate(() =>
+        Promise.allSettled(document.getAnimations().map((a) => a.finished)),
+      );
+      // Polled: the menu follows its button on the frame after it moves.
+      const placed = async () => {
+        const at = await menu.boundingBox();
+        const button = await trigger.boundingBox();
+        if (at === null || button === null) return "not laid out";
+        const where = JSON.stringify({ at, button });
+        if (at.x < 7.5) return `inside the left margin ${where}`;
+        if (at.x + at.width > phone.w - 7.5)
+          return `inside the right margin ${where}`;
+        const lined = Math.min(
+          Math.abs(at.x - button.x),
+          Math.abs(at.x + at.width - (button.x + button.width)),
+          Math.abs(at.x + at.width / 2 - (button.x + button.width / 2)),
+        );
+        if (lined > 1)
+          return `off every edge and the middle of its button ${where}`;
+        return "lined up";
+      };
+      await expect
+        .poll(placed, { message: "menu beside its button", timeout: 3_000 })
+        .toBe("lined up");
+      await page.screenshot({
+        path: testInfo.outputPath(
+          `phone-card-actions-after-keyboard-${phone.w}-${testInfo.project.name}.png`,
+        ),
+      });
+      await page.keyboard.press("Escape");
+      await expect(menu).toHaveCount(0);
+
+      // Back into the box: the keyboard comes up again.
+      await box.click();
+      await expect(box).toBeFocused();
+      await showKeyboard(page, phone.h - phone.board);
+      // The caret to the end as a tap past the text puts it, not by End: in
+      // Chromium, End with the caret already there scrolls the card to its
+      // end, which no phone keyboard sends.
+      await box.evaluate((el: HTMLTextAreaElement) =>
+        el.setSelectionRange(el.value.length, el.value.length),
+      );
+      await page.keyboard.type(" Lagom.");
+      await page.screenshot({
+        path: testInfo.outputPath(
+          `phone-card-actions-refocus-${phone.w}-${testInfo.project.name}.png`,
+        ),
+      });
+      const heading = page.getByRole("heading", { level: 1, name: "Board" });
+      expect(
+        await heading.evaluate(
+          (el) => el.closest("header")?.getBoundingClientRect().height ?? -1,
+        ),
+        "the board's heading takes no room after the box is focused again",
+      ).toBeLessThanOrEqual(1);
+      await expectSendShown(page, "Send after the box is focused again");
+      await expectLineShown(
+        page,
+        "the typed line after the box is focused again",
+      );
+      await expect(page.locator('[role="alert"]')).toHaveCount(0);
+      expect(errors, errors.join("\n")).toHaveLength(0);
+    });
+  }
+
   test("the keyboard put away and brought back, and the phone turned both ways, still show the line being typed", async ({
     page,
   }, testInfo) => {
