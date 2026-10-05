@@ -160,13 +160,15 @@ impl SessionLimits {
     }
 
     /// The snapshot through a fresh sanitizer; the returned `live` carries any
-    /// string the snapshot left open into the stream that continues it.
+    /// string the snapshot left open into the stream that continues it. Marked
+    /// cut only when the phone is missing history the computer still holds,
+    /// since that is what the phone's note tells its reader.
     pub(super) fn replay(&self, replay: &Replay) -> CleanReplay {
         let mut sanitizer = OutputSanitizer::new(self.osc.clone());
         let mut bytes = Vec::with_capacity(replay.bytes.len());
         sanitizer.process(&replay.bytes, &mut bytes);
         CleanReplay {
-            truncated: replay.truncated,
+            truncated: replay.history_cut(),
             bytes,
             live: Live(sanitizer),
         }

@@ -77,7 +77,9 @@
 //! `workflow_board_columns.label`, the words a board shows for a column, then
 //! [`FILE_TRUST_STEP`] `file_trust`, the owner's answer to whether one file may
 //! be opened to view, then [`PHONE_LINK_REPAINT_STEP`] writes the shipped
-//! `tuning.repaint_hold_ms` into a `phone_link` row that predates it). Each
+//! `tuning.repaint_hold_ms` into a `phone_link` row that predates it, then
+//! [`PHONE_LINK_REPLAY_STEP`] raises a `phone_link` replay size still at the
+//! earlier shipped value to the one this release ships). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -92,7 +94,11 @@ use crate::db::{Connection, Query, Transaction, TransactionBehavior, Value};
 use crate::{SealDriverError, SettingsError, retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = PHONE_LINK_REPAINT_STEP;
+pub const SCHEMA_VERSION: i64 = PHONE_LINK_REPLAY_STEP;
+
+/// The version the step raising an unedited `phone_link` replay size stamps.
+/// ONE constant, so its place in the sequence moves in one place.
+pub(crate) const PHONE_LINK_REPLAY_STEP: i64 = PHONE_LINK_REPAINT_STEP + 1;
 
 /// The version the `phone_link` `repaint_hold_ms` step stamps. ONE constant,
 /// so its place in the sequence moves in one place.
@@ -1194,6 +1200,21 @@ UPDATE settings
  WHERE key = 'phone_link'
    AND json_type(value, '$.tuning') = 'object'
    AND json_type(value, '$.tuning.repaint_hold_ms') IS NULL
+"#;
+
+/// The [`PHONE_LINK_REPLAY_STEP`] step: a `phone_link` row still holding
+/// 262144, the replay size every earlier release shipped, takes the size this
+/// release ships, so a shipped default change reaches an existing install. Any
+/// other value is a size the user chose and is left as it is. `?1` the value,
+/// `?2` the timestamp. Self-idempotent. FROZEN once shipped: the old size is
+/// history, so it is written here, never read from the seed.
+const DDL_PHONE_LINK_REPLAY: &str = r#"
+UPDATE settings
+   SET value = json_set(value, '$.tuning.replay_ring_bytes', ?1),
+       updated_at = ?2
+ WHERE key = 'phone_link'
+   AND json_type(value, '$.tuning.replay_ring_bytes') = 'integer'
+   AND json_extract(value, '$.tuning.replay_ring_bytes') = 262144
 "#;
 
 /// The [`PROFILE_ENV_NAMES_STEP`] column: `harness_profiles.env_names`, the
@@ -2349,6 +2370,22 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
                 })?;
                 tx.execute(
                     DDL_PHONE_LINK_REPAINT,
+                    [Value::Integer(shipped), Value::Text(util::now_rfc3339()?)],
+                )
+                .seal()?;
+            }
+        }
+        from if from == PHONE_LINK_REPLAY_STEP - 1 => {
+            // TABLE guard as on the `PHONE_LINK_RECHECK_STEP` arm.
+            if table_exists(tx, "settings")? {
+                let shipped = crate::shipped_phone_link()?.tuning.replay_ring_bytes;
+                let shipped = i64::try_from(shipped).map_err(|e| {
+                    SettingsError::CorruptRow(format!(
+                        "shipped phone_link replay_ring_bytes {shipped}: {e}"
+                    ))
+                })?;
+                tx.execute(
+                    DDL_PHONE_LINK_REPLAY,
                     [Value::Integer(shipped), Value::Text(util::now_rfc3339()?)],
                 )
                 .seal()?;
@@ -6096,9 +6133,12 @@ mod tests {
                 COLUMN_LABEL_STEP,
                 FILE_TRUST_STEP,
                 PHONE_LINK_REPAINT_STEP,
+                PHONE_LINK_REPLAY_STEP,
                 SCHEMA_VERSION,
             ],
-            [35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 48],
+            [
+                35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 49
+            ],
             "a shipped step number never moves; a new step appends"
         );
     }
