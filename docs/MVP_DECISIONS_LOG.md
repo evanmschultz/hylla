@@ -17473,3 +17473,18 @@ The developer, on the version audit's four questions:
 Broken if: one shape is chosen before both are benchmarked on the fixtures; the losing shape stays
 in the code; intermediate edits are stored; a failed task copy is never cleaned up; L17-L19 are
 deferred.
+
+## DL-516 · DAEMON HANDOVER IS PROVEN; THE ORCHESTRATOR RUNS OWNED-PACKAGE GIT AS NEEDED; THE COMPOSE DRAFT QUESTION IS CLOSED (dev-ruled 2026-10-04, board card b666d9cb; settles cards 207e344d, 8af33520, f285f1cb)
+
+1. The sessions-daemon handover is proven in use: "you personally have updated and restarted things
+   multiple times today and kept running. I think it is proven!" The old "stay in Ghostty until
+   then" instruction is stale and removed; he works in Hylla's terminal.
+2. The orchestrator pushes, tags, merges and cleans up branches of the owned packages (bage, lagom)
+   as needed, with the developer's git, without asking: "you do it as you need. If it is simple and
+   doesn't need me deciding for overall picture you do it!" A choice that shapes the overall picture
+   still goes to him.
+3. Compose drafts survived a phone update in his use; DL-422 item 3 stands unchanged and no change is
+   made. The card is closed and archived, findable with archived cards.
+
+Broken if: a handover drops a running session; an owned-package release waits on him for a routine
+step; a phone update loses typed text.
