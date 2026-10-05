@@ -17658,3 +17658,20 @@ Claude Code session.
 
 Broken if: history under a cover is blurred while being read; the cover's words disappear; the cut
 note is stale after taking control.
+
+## DL-527 · A FILE THAT WOULD NOT COMPILE OR RUN IS FLAGGED AND INGESTED, NOT REFUSED; SUPERSEDES DL-433 ITEM 2 (dev-ruled 2026-10-04/05, board cards 7c394965 decision 5 and c84ebb97)
+
+The developer, on decision 5: "if the code wouldn't run, like python, or wouldn't compile for
+others, we flag it. Treesitter gives us that for free ... we build the node so gdd can work, but
+flag it and move on. And it comes out in the report and move on fast!" Asked to confirm against
+DL-433, he answered: "I answered this already". This confirms DL-498 item 7.
+
+1. A source file with a syntax error no longer stops the ingest (supersedes DL-433 item 2). Its nodes
+   are built so GDD can work on it, carry a visible syntax-error flag that search and agents see, and
+   the file is named in the ingest report with the error; the ingest moves on.
+2. DL-433 items 1, 3, 4 and 5 stand: a project that cannot load still refuses; type errors and lint
+   do not refuse; the report names file, line and message; which diagnostics count as syntax is a
+   declared rule per server.
+
+Broken if: a syntax error stops an ingest; a flagged file's nodes are missing or unflagged; the
+report omits the file.
