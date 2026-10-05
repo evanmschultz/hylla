@@ -17112,8 +17112,14 @@ to get it right after my decision so we don't leave trash code!"
    and what changes for each possible answer.
 4. After his answer the provisional code is corrected or removed; none stays as trash.
 5. A cap, fallback or note admitting a limitation is never shipped as if it were the decided
-   behaviour.
+   behaviour. Clarified the same day ("short snub stop gaps, more as CLEAR warnings and errors, are
+   deliberately built in that I can't mistake and the board notes the code for that and the
+   questions and solutions and you prompt me again"): a deliberate stopgap is allowed while he is
+   away or slow to answer, but only as a clear warning or error he cannot mistake. Its card names
+   the code, the question and the candidate fixes; the orchestrator prompts him again; once he
+   answers, the work is finished and the stopgap removed.
 
 Broken if: a lane guesses instead of asking; a lane idles on an answer while unaffected work waits;
-provisional code is not named on the board; a limitation ships as the decided behaviour.
+provisional code is not named on the board; a limitation ships looking like the decided behaviour;
+a stopgap outlives his answer.
 
