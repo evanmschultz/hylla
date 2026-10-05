@@ -17521,3 +17521,14 @@ looking for is likely in that failed state", with "fail loudly with clear errors
 
 Broken if: a stopped ingest reports without its cause, the failed items or a resume command; the
 full failure index cannot be reached; two surfaces report it differently.
+
+## DL-519 · PHONE TEXT FOLLOWS iOS TEXT SIZE UP TO EXTRA-EXTRA-EXTRA-LARGE; A LAYOUT PASS LIFTS THE CAP SCREEN BY SCREEN (dev-ruled 2026-10-04, board card 87f4cb01: "Your rec!")
+
+1. Hylla's phone text follows the iOS Text Size setting live, up to extra-extra-extra-large (about
+   1.25×), the largest size at which no screen breaks.
+2. A layout pass makes every screen reflow at the larger accessibility sizes; the cap is lifted for
+   each screen once it is seen to work there, until none remains.
+3. The cap is a declared value, not a hidden constant.
+
+Broken if: a screen breaks at or below extra-extra-extra-large; the cap stays after every screen is
+proven at the largest size; the cap is compiled.
