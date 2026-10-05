@@ -17532,3 +17532,19 @@ full failure index cannot be reached; two surfaces report it differently.
 
 Broken if: a screen breaks at or below extra-extra-extra-large; the cap stays after every screen is
 proven at the largest size; the cap is compiled.
+
+## DL-520 · ATTACHMENT FOLDER DEFAULT AND THE NO-REPO CASE; TERMINAL ATTACHMENTS FOLLOW DL-473 (orchestrator ruling 2026-10-04 under DL-473, recommendable per DL-337 item 10)
+
+1. The per-project attachments folder (DL-473 item 2) defaults to `.hylla/attachments/` under the
+   project's git root, as a per-project setting the user can change.
+2. When the target folder is not inside a git repository, Hylla asks the person to pick a folder
+   through its own file browser, and remembers it for that project; it never saves silently
+   somewhere else.
+3. A file attached from the phone's terminal Compose sheet follows DL-473: sent over the link, saved
+   on the desktop in that folder, and its desktop path inserted into the Compose text. The existing
+   attachment size-limit setting covers it; a refused file says why.
+4. Desktop and phone can both attach new files to a card and to a card answer, through the same
+   component.
+
+Broken if: an attachment lands outside the declared or chosen folder; the phone has a path the
+desktop lacks; a refused attachment is silent.
