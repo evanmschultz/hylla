@@ -463,13 +463,17 @@ impl RemoteSession {
     /// The first half of making the program draw its whole screen again: one
     /// row taller (one shorter at the largest size). A program hears of a
     /// resize only when the size changes, so the same size twice would tell it
-    /// nothing. Blocking, as every resize is.
+    /// nothing. The size is read and grown in one sizing turn, so a resize
+    /// landing between the two can neither be grown over nor restored over.
+    /// Blocking, as every resize is.
     pub(crate) fn grow(&self) -> Result<Grown, String> {
         let session = self.session.upgrade().ok_or("session closed")?;
-        let (cols, rows) =
-            size_of(&session).ok_or_else(|| format!("pty {}: size unreadable", self.id))?;
+        let turn = session.sizing();
+        let (cols, rows) = turn
+            .size()
+            .ok_or_else(|| format!("pty {}: size unreadable", self.id))?;
         let taller = (cols, rows.checked_add(1).unwrap_or(rows - 1));
-        resize(&session, self.id, taller.0, taller.1)?;
+        resize_in(&turn, self.id, taller.0, taller.1)?;
         Ok(Grown {
             was: (cols, rows),
             taller,
@@ -478,13 +482,15 @@ impl RemoteSession {
 
     /// The second half: back to the size before [`Self::grow`]. A terminal
     /// sized by someone else meanwhile keeps their size, which is the one it
-    /// should have and which told the program already. Blocking.
+    /// should have and which told the program already. Read and put back in
+    /// one sizing turn, for the same reason [`Self::grow`] is. Blocking.
     pub(crate) fn restore(&self, grown: Grown) -> Result<(), String> {
         let session = self.session.upgrade().ok_or("session closed")?;
-        if size_of(&session) != Some(grown.taller) {
+        let turn = session.sizing();
+        if turn.size() != Some(grown.taller) {
             return Ok(());
         }
-        resize(&session, self.id, grown.was.0, grown.was.1)
+        resize_in(&turn, self.id, grown.was.0, grown.was.1)
     }
 }
 
@@ -610,16 +616,14 @@ pub fn pty_resize(
     cols: u16,
     rows: u16,
 ) -> Result<(), String> {
-    let session = state
-        .sessions
-        .read()
-        .unwrap()
-        .get(&id)
-        .cloned()
-        .ok_or_else(|| {
-            log::warn!("pty_resize: unknown id={id}");
-            "no session".to_string()
-        })?;
+    resize_desktop(&state.sessions, id, cols, rows)
+}
+
+fn resize_desktop(sessions: &Sessions, id: u32, cols: u16, rows: u16) -> Result<(), String> {
+    let session = sessions.read().unwrap().get(&id).cloned().ok_or_else(|| {
+        log::warn!("pty_resize: unknown id={id}");
+        "no session".to_string()
+    })?;
     // A phone that took the terminal sizes it; the desktop's own size is kept
     // for the moment control comes back, not applied over the phone's.
     if crate::modules::remote::desktop_resize_held(id, cols, rows) {
@@ -649,12 +653,17 @@ pub(crate) fn resize_live(id: u32, cols: u16, rows: u16) -> Result<(), String> {
 /// surface, the desktop's own command and the size that follows a take all land
 /// on this function, and a guard at one of them leaves the others open.
 fn resize(session: &Session, id: u32, cols: u16, rows: u16) -> Result<(), String> {
+    resize_in(&session.sizing(), id, cols, rows)
+}
+
+/// [`resize`] for a caller already holding the session's sizing turn.
+fn resize_in(turn: &session::Sizing<'_>, id: u32, cols: u16, rows: u16) -> Result<(), String> {
     if cols == 0 || rows == 0 {
         let refusal = format!("pty_resize id={id}: {cols}x{rows} needs at least 1 cell each way");
         log::warn!("{refusal}");
         return Err(refusal);
     }
-    session.resize(cols, rows).map_err(|e| {
+    turn.resize(cols, rows).map_err(|e| {
         log::warn!("pty_resize id={id} failed: {e}");
         e
     })
@@ -1051,6 +1060,11 @@ pub(crate) mod test_support {
                 fanout.publish(&lines);
             }
         }
+
+        /// The session's sizing turn, as a resize under way holds it.
+        pub(super) fn sizing(&self) -> session::Sizing<'_> {
+            self.session.sizing()
+        }
     }
 
     impl Drop for Spawned {
@@ -1215,6 +1229,11 @@ pub(crate) mod test_support {
 
     pub(crate) fn desktop_write(id: u32, bytes: &[u8]) -> Result<(), String> {
         write_by_id(&LIVE, id, bytes)
+    }
+
+    /// The desktop window resizing its terminal, as `pty_resize` does.
+    pub(crate) fn desktop_resize(id: u32, cols: u16, rows: u16) -> Result<(), String> {
+        resize_desktop(&LIVE, id, cols, rows)
     }
 }
 
@@ -1650,6 +1669,62 @@ mod tests {
         wait_for("an idle prompt", || idle(&map));
         type_into(&map, 41, "sleep 30\n");
         wait_for("a foreground job", || !idle(&map));
+    }
+
+    /// A resize already under way when a repaint reads the size is never lost:
+    /// the repaint grows from it, and a resize under way as the repaint ends is
+    /// the size it ends at. Each in-flight resize holds the session's sizing
+    /// turn, as every resize does, while the repaint is sent in.
+    #[test]
+    fn a_resize_under_way_as_a_repaint_reads_the_size_is_kept() {
+        const ID: u32 = 7711;
+        let (data, _exit) = quiet();
+        let spawned = test_support::spawn(ID, cat(), data);
+        let remote = remote_attach(ID).expect("a shared session").session;
+        let in_flight = |cols, rows, then: Box<dyn FnOnce() + Send>| {
+            let turn = spawned.sizing();
+            then();
+            // Long enough for a repaint that reads outside the turn to read.
+            thread::sleep(Duration::from_millis(200));
+            turn.resize(cols, rows).expect("the in-flight resize");
+        };
+
+        let grower = remote.clone();
+        let (grown_tx, grown_rx) = std::sync::mpsc::channel();
+        in_flight(
+            100,
+            30,
+            Box::new(move || {
+                thread::spawn(move || grown_tx.send(grower.grow()).expect("the test listens"));
+            }),
+        );
+        let grown = grown_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the grow finishes")
+            .expect("grown");
+        let mid_hold = live_size(ID);
+
+        let restorer = remote.clone();
+        let (restored_tx, restored_rx) = std::sync::mpsc::channel();
+        in_flight(
+            120,
+            40,
+            Box::new(move || {
+                thread::spawn(move || {
+                    restored_tx
+                        .send(restorer.restore(grown))
+                        .expect("the test listens")
+                });
+            }),
+        );
+        let restored = restored_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the restore finishes");
+
+        assert_eq!(
+            (mid_hold, restored, live_size(ID)),
+            (Some((100, 31)), Ok(()), Some((120, 40)))
+        );
     }
 
     /// A real session daemon, served from this process on a socket of the

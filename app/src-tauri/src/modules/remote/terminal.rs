@@ -234,7 +234,10 @@ async fn stream(
     let Ok(mut sanitizer) = send_replay(&mut socket, &replay, limits).await else {
         return;
     };
-    limits.repaint_after(&session, &replay).await;
+    // While a repaint holds the terminal a row taller this viewer reads no
+    // output, so it is never told of that passing size; its typing is still
+    // taken, so a key never waits out the hold (DL-488 item 3).
+    let mut repaint = limits.repaint(&session, &replay);
     drop(replay);
     // What the other side's burst held off, oldest first. `/ws` has no
     // read-only mode, so the viewer's keystrokes wait here and land themselves
@@ -259,10 +262,18 @@ async fn stream(
                 None => std::future::pending().await,
             }
         };
+        let reading_output = repaint.is_none();
+        let repainted = async {
+            match repaint.as_mut() {
+                Some(under_way) => under_way.finished().await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             ended = revocation.revoked() => return socket.close(ended.close()).await,
             () = resend => retry_after = None,
-            delivery = subscriber.recv() => match delivery {
+            () = repainted => repaint = None,
+            delivery = subscriber.recv(), if reading_output => match delivery {
                 Some(Delivery::Output(chunk)) => {
                     // The desktop owns the size; a change shows up before the
                     // repaint output it caused, so the phone renders at it.
@@ -282,7 +293,7 @@ async fn stream(
                 Some(Delivery::Resync(replay)) => match send_replay(&mut socket, &replay, limits).await {
                     Ok(fresh) => {
                         sanitizer = fresh;
-                        limits.repaint_after(&session, &replay).await;
+                        repaint = limits.repaint(&session, &replay);
                     }
                     Err(LinkDown) => return,
                 },
@@ -1008,9 +1019,11 @@ mod tests {
     }
 
     /// Every frame one `/ws` viewer receives, in order, read as fast as they
-    /// arrive.
+    /// arrive; a sealed link has one codec for both directions, so the same
+    /// task sends what the viewer types.
     struct Frames {
         seen: Arc<Mutex<Vec<Vec<u8>>>>,
+        typed: mpsc::UnboundedSender<Vec<u8>>,
         reader: tokio::task::JoinHandle<()>,
     }
 
@@ -1022,12 +1035,41 @@ mod tests {
             ws.send(&frame).await;
             let seen: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
             let into = seen.clone();
+            let (typed, mut keys) = mpsc::unbounded_channel::<Vec<u8>>();
             let reader = tokio::spawn(async move {
-                while let Ok(frame) = ws.recv().await {
-                    into.lock().unwrap().push(frame);
+                loop {
+                    tokio::select! {
+                        frame = ws.recv() => match frame {
+                            Ok(frame) => into.lock().unwrap().push(frame),
+                            Err(_) => return,
+                        },
+                        Some(key) = keys.recv() => ws.send(&key).await,
+                    }
                 }
             });
-            Self { seen, reader }
+            Self {
+                seen,
+                typed,
+                reader,
+            }
+        }
+
+        /// An Input frame, as the viewer's keyboard sends it.
+        fn type_in(&self, bytes: &[u8]) {
+            let mut frame = vec![super::TAG_INPUT];
+            frame.extend_from_slice(bytes);
+            self.typed.send(frame).expect("the viewer is live");
+        }
+
+        /// Every size the viewer was told, in order.
+        fn sizes(&self) -> Vec<String> {
+            self.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|f| f.strip_prefix(&[super::TAG_SIZE]))
+                .map(|size| String::from_utf8_lossy(size).into_owned())
+                .collect()
         }
 
         fn output(&self) -> Vec<u8> {
@@ -1161,6 +1203,54 @@ mod tests {
             ),
             "viewer ends {:?}",
             String::from_utf8_lossy(&viewer.output()[viewer.output().len().saturating_sub(200)..]),
+        );
+    }
+
+    /// A repaint holds the terminal a row taller, and a key the viewer types
+    /// meanwhile lands at once rather than after the hold. The viewer is still
+    /// never told of the passing taller size.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_key_typed_while_a_repaint_holds_the_terminal_lands_without_waiting_for_it() {
+        const ID: u32 = 5163;
+        let (channel, desktop) = desktop_channel();
+        let pty = test_support::resize_listener(ID, test_support::Flood::AtStart, channel);
+        wait_for("the program is past its replay", &desktop, b"ready-42", 1).await;
+        // Far longer than `wait_for` waits, so a key held for the repaint
+        // never lands in time.
+        let server = server_with(&[("HYLLA_REMOTE_TERMINAL__REPAINT_HOLD_MS", "60000")]).await;
+        let (ws, _) = authed(&server).await;
+
+        let viewer = Frames::attach(ws, ID).await;
+        let replayed = viewer.until(|v| v.ended_replays() == 1).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while crate::modules::pty::live_size(ID) != Some((80, 25)) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let holding = crate::modules::pty::live_size(ID);
+        viewer.type_in(b"typed-in-the-hold\n");
+        wait_for(
+            "the key lands while the repaint holds",
+            &desktop,
+            b"typed-in-the-hold",
+            1,
+        )
+        .await;
+
+        assert_eq!(
+            (
+                replayed,
+                holding,
+                crate::modules::pty::live_size(ID),
+                viewer.sizes(),
+                pty.alive(),
+            ),
+            (
+                true,
+                Some((80, 25)),
+                Some((80, 25)),
+                vec![r#"{"cols":80,"rows":24}"#.to_owned()],
+                true,
+            ),
         );
     }
 

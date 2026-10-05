@@ -122,18 +122,26 @@ impl SessionLimits {
     ///
     /// The terminal is one row taller for the declared hold, then back, so the
     /// program reads two sizes that differ from the one before. The calling
-    /// stream waits out the hold and reads nothing meanwhile, so its own
+    /// stream waits out the hold and reads no output meanwhile, so its own
     /// viewer is never told of the passing taller size. The repaint runs as
     /// its own task, so a stream dropped mid-hold still has the size restored.
     pub(super) async fn repaint_after(&self, session: &RemoteSession, replay: &Replay) {
+        if let Some(mut repaint) = self.repaint(session, replay) {
+            repaint.finished().await;
+        }
+    }
+
+    /// [`Self::repaint_after`] for a stream that must keep taking its viewer's
+    /// typing during the hold: `None` when `replay` needs no repaint,
+    /// otherwise the repaint under way, which the stream reads no output until.
+    pub(super) fn repaint(&self, session: &RemoteSession, replay: &Replay) -> Option<Repaint> {
         if !replay.cut_on_alternate_screen() {
-            return;
+            return None;
         }
-        let id = session.id();
-        let repaint = tokio::spawn(repaint(session.clone(), self.repaint_hold));
-        if let Err(e) = repaint.await {
-            log::warn!("remote: pty {id} repaint did not finish: {e}");
-        }
+        Some(Repaint {
+            id: session.id(),
+            task: tokio::spawn(repaint(session.clone(), self.repaint_hold)),
+        })
     }
 
     /// How long the side that typed last keeps the session.
@@ -181,6 +189,24 @@ impl SessionLimits {
         tokio::task::spawn_blocking(move || session.write(&typed))
             .await
             .unwrap_or_else(|e| Err(RemoteWriteError::Io(std::io::Error::other(e))))
+    }
+}
+
+/// A repaint under way for one viewer's replay. Dropping it leaves the repaint
+/// running, so the size is still restored.
+pub(super) struct Repaint {
+    id: u32,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Repaint {
+    /// Once the size is back. Cancel-safe: a `select!` that drops this
+    /// future keeps the repaint for the next poll. Never awaited again once
+    /// it has finished: the task's handle is spent.
+    pub(super) async fn finished(&mut self) {
+        if let Err(e) = (&mut self.task).await {
+            log::warn!("remote: pty {} repaint did not finish: {e}", self.id);
+        }
     }
 }
 
@@ -1224,6 +1250,97 @@ pub(crate) mod tests {
             ),
             "program ends {:?}",
             String::from_utf8_lossy(&printed[printed.len().saturating_sub(200)..]),
+        );
+    }
+
+    /// Runs `meanwhile` once a repaint has made the terminal `grown`, waits
+    /// for the repaint to end, and answers the size `meanwhile` found.
+    #[cfg(unix)]
+    async fn during_a_repaint(
+        pty: u32,
+        grown: (u16, u16),
+        meanwhile: impl FnOnce() + Send + 'static,
+    ) -> Option<(u16, u16)> {
+        use crate::modules::pty::{live_size, remote_attach};
+        // Long enough for `meanwhile` to land inside it.
+        let limits = holding_repaints_for("500");
+        let viewer = remote_attach(pty).expect("a shared session");
+        let resize_mid_hold = async {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while live_size(pty) != Some(grown) && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let found = live_size(pty);
+            tokio::task::spawn_blocking(meanwhile)
+                .await
+                .expect("the resize runs");
+            found
+        };
+        let ((), found) = tokio::join!(
+            limits.repaint_after(&viewer.session, &viewer.replay),
+            resize_mid_hold
+        );
+        found
+    }
+
+    /// The desktop window resized while a repaint holds the terminal a row
+    /// taller: that size is the one the program must end at, so the repaint
+    /// leaves it rather than putting back the size from before.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_desktop_resize_during_a_repaint_is_the_size_it_ends_at() {
+        use crate::modules::pty::live_size;
+        use crate::modules::pty::test_support::desktop_resize;
+        const PTY: u32 = 9313;
+        let (spawned, printed) = cut_listener(PTY);
+        let ready = shows(&printed, b"ready-42").await;
+
+        let found = during_a_repaint(PTY, (80, 25), || {
+            desktop_resize(PTY, 100, 30).expect("the desktop resizes");
+        })
+        .await;
+        let redrawn = shows(&printed, b"resized-100x30").await;
+
+        assert_eq!(
+            (ready, found, live_size(PTY), redrawn, spawned.alive()),
+            (true, Some((80, 25)), Some((100, 30)), true, true),
+        );
+    }
+
+    /// The phone that holds the terminal saying its screen changed while a
+    /// repaint holds the terminal a row taller: the terminal ends at that
+    /// screen, not at the size from before the repaint.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_owning_phones_size_during_a_repaint_is_the_size_it_ends_at() {
+        use crate::modules::pty::live_size;
+        const PTY: u32 = 9314;
+        const CONNECTION: u64 = 9314;
+        let (spawned, printed) = cut_listener(PTY);
+        let ready = shows(&printed, b"ready-42").await;
+        let me = phone(CONNECTION);
+        phone_size(PTY, &me, 43, 28);
+        let took = claim_at(PTY, &me, HOLD, Instant::now());
+        let owned = live_size(PTY);
+
+        let turned = me.clone();
+        let found = during_a_repaint(PTY, (43, 29), move || {
+            phone_size(PTY, &turned, 50, 30);
+        })
+        .await;
+        let ended = live_size(PTY);
+        release(PTY, CONNECTION);
+
+        assert_eq!(
+            (ready, took, owned, found, ended, spawned.alive()),
+            (
+                true,
+                Ok(()),
+                Some((43, 28)),
+                Some((43, 29)),
+                Some((50, 30)),
+                true
+            ),
         );
     }
 
