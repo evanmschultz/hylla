@@ -38,8 +38,8 @@ still exists, a new edge opens. Every edge not listed under a commit, between tw
 
 **Every ingest:** pass `LICENSE` in the ignore list. It has no route (`router.rs`,
 `unrecognized_extension_has_no_route`) and would otherwise refuse the whole ingest (DL-383 item 3).
-`package.json` and `tsconfig.json` take their declared JSON route; they never change, so all their
-nodes STAY on every re-ingest.
+`package.json` and `tsconfig.json` take their declared JSON route. They do not change from c1 to c4,
+so their nodes STAY on those re-ingests; at c5 `package.json`'s version moves to `0.2.0`.
 
 **Orchestrator rulings for the fixtures (plan §8, "Ruled by the orchestrator (fixtures)").**
 - **R1, qualified spans:** a qualified code span is sent to the server AS the qualified query where
@@ -52,7 +52,9 @@ nodes STAY on every re-ingest.
   as they stood at the BASE snapshot. A link new in this commit is not checked against this
   commit's change; it is judged on its own.
 
-**Versions.** No tags. Every commit is addressed by git hash (and snapshot 1-4).
+**Versions.** c1 to c4 have no tag and are addressed by git hash (and snapshot 1-4). c5 is the first
+tag, `v0.2.0` (snapshot 5), with `package.json` at `0.2.0`. From c1 to c4 `package.json` says
+`0.1.0` with no tag: see the open question under c5.
 
 ---
 
@@ -207,6 +209,89 @@ identical bytes is not ruled.
 
 ---
 
+## c5 — valid patterns that are not best practice (snapshot 5, `v0.2.0`)
+
+DL-495 item 1; plan §2 "How we prove it". Each pattern carries a one-line source comment naming the
+best-practice alternative. `tsc --noEmit -p tsconfig.json` is clean (tsc 7.0.2).
+
+| pattern | where |
+|---|---|
+| `export * as tax from "./tax"` | `src/index.ts` |
+| default and named re-exports from one module: `export { default as renderBadge, makeBadge, type Badge } from "./badge"` | `src/index.ts` |
+| an `export *` barrel: `export * from "./even"` | `src/index.ts` |
+| a default-exported function, `renderBadge` | `src/badge.ts` |
+| declaration merging: two `export interface Badge` declarations | `src/badge.ts` |
+
+`src/receipt.ts` imports `isEven`, `renderBadge` and `tax` from `./index`, so each call goes
+through one of the re-export forms above.
+
+### Window words
+
+| word | nodes |
+|---|---|
+| OPEN | `module src/badge.ts`: BOTH `Badge` interface declarations, `Badge.kind`, `Badge.cents`, `makeBadge`, `renderBadge` · `module src/receipt.ts`: `receipt` |
+| REVERSION (re-summarise) | `module src/index.ts` (three statements and three comments added; the old lines keep their bytes) · `ARTIFACT` · the version node in `package.json` |
+| STAY (must NOT re-summarise) | every other c4 node, including `applyTax`, `formatMoney`, `isEven` (they gain callers) · README · `tsconfig.json` |
+| SHIFT / CLOSE | none (the old re-export statements move down, but they are not units) |
+
+### Dependency edges (all OPEN)
+
+| from | verb | to |
+|---|---|---|
+| `src/badge.ts::renderBadge` | calls | `src/badge.ts::makeBadge` · `src/money.ts::formatMoney` · `src/tax.ts::applyTax` |
+| `src/badge.ts::makeBadge` | references | `Badge`: BOTH declarations (the server answers two locations, see below) |
+| `src/receipt.ts::receipt` | calls | `src/badge.ts::renderBadge` (through the `default as` rename) · `src/tax.ts::applyTax` (through the `export * as tax` namespace) · `src/even.ts::isEven` (through the `export *` barrel). Each edge lands on the DEFINITION, never on `src/index.ts` |
+| `module src/badge.ts` | imports | `formatMoney`, `applyTax` |
+| `module src/receipt.ts` | imports | `isEven`, `renderBadge`, `tax` from `module src/index.ts` (whether the edge lands on the index module or on each definition is the import rule's choice; a test reports which) |
+| `module src/index.ts` | re_exports | `renderBadge`, `makeBadge`, `Badge` (type only) · `isEven` through the barrel · `module src/tax.ts` as the namespace `tax` |
+
+### What must NOT appear
+
+- A `calls` edge from `receipt` that ends in `src/index.ts`.
+- The re-export of `renderBadge` counted as a second match. `workspace/symbol "renderBadge"`
+  returns the function (`src/badge.ts` line 18) and the `index.ts` re-export (line 2, kind
+  variable); a re-export resolves through to its definition, as for Rust `pub use`.
+- One `Badge` declaration dropped: both are nodes, and the merged type is both.
+
+### Measured (`tsc --lsp`, tsc 7.0.2, on the staged c5 tree)
+
+- From `src/receipt.ts`: `renderBadge` → `src/badge.ts` line 18; `tax.applyTax` → `src/tax.ts`
+  line 9; `tax` → `src/tax.ts` (the module); `isEven` → `src/even.ts` line 3.
+- `export * from "./even"` → `src/even.ts`; `export * as tax` → `src/tax.ts`.
+- `workspace/symbol "Badge"` lists two interfaces, lines 5 and 9. Definition of the `Badge` in
+  `makeBadge`'s return type → BOTH, `src/badge.ts` lines 5 and 9.
+
+### Levels (constraints)
+
+- `level(makeBadge) > level(Badge)`; `level(renderBadge) > level(makeBadge)`, `> level(applyTax)`,
+  `> level(formatMoney)`; `level(receipt) > level(renderBadge)`, `> level(isEven)`.
+
+### Expected warnings (plan §2 step 5)
+
+- Shipped rule list: `export * from "./even"` → one `export * from` barrel warning.
+- Not in the shipped list yet: `export * as`, the default re-export rename, the default export,
+  declaration merging. Whether each gets a rule is for the ingest-pattern-warnings lane (DL-495
+  item 1).
+
+### Open questions this commit raises (not ruled)
+
+- **Two declarations, one name.** Both `Badge` interfaces share `src/badge.ts::Badge`. The key
+  requires a node each (no byte may be lost, DL-348 item 7); how their path ids differ is not ruled.
+- **A definition answer with two locations.** The key asks for one edge per location. Whether that
+  is the rule, or a declared per-server rule picks one, is not ruled.
+- **A version with no tag.** DL-496 item 2: a query "at version X" resolves to the earliest git hash
+  carrying X. If "carrying" means the manifest's version, `0.1.0` resolves to c1. If it means a
+  release tag, `0.1.0` has no answer and fails loud. This fixture tells the two apart; the test
+  records which one Hylla does.
+
+### History and version checks (DL-485 item 4)
+
+- No version, snapshot or hash: the c5 view, with `receipt`.
+- At `v0.2.0`: same as the open-window view. At c4's hash: no `badge.ts` or `receipt.ts` nodes.
+- At version `0.1.0`: see the open question above.
+
+---
+
 ## Doc links (answer key seed, DL-485 item 1)
 
 All links come from `README.md`. Verbs from `docs/evidence/DOC_LINKING_PLAN_2026-10-04.md` §1e:
@@ -228,7 +313,7 @@ holder.
 | `## Totals` | `renderReport` | documents `src/report.ts::renderReport` |
 | `## Totals` | `[Tax](#tax)` | links-to `README.md` section `Tax` |
 
-### c4 (README edited)
+### c4 and c5 (README edited at c4; unchanged at c5)
 
 | from section | link or span | expected |
 |---|---|---|
@@ -273,6 +358,10 @@ code can make it stale even when the doc's own sentence still holds.
   against c4's change (R2; c3's README names neither). `## Tax` → `applyTax`: own bytes equal
   (only its JSDoc changed, outside the span). `## Tax` → `src/tax.ts::roundHalfUp`: new link at
   c4, not checked against c4's change (R2; its path id is also new).
+- c5: no row. Every README link's end keeps its own bytes; c5 changes only new files, `index.ts`
+  and `package.json`, none of them linked. The span `applyTax` still resolves to one definition:
+  `workspace/symbol "applyTax"` at c5 returns one result, `src/tax.ts` line 9 (measured). The
+  namespace `tax` is not a workspace symbol (query `tax`: no exact-name result, measured).
 
 **Resolution at c4.** The README changed at c4, so each open `drifted` record on it owes a re-check
 against the new section (plan 2d). All three c3 records return `Matches` and move to **`fixed`**,

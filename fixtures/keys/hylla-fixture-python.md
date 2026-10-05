@@ -7,6 +7,7 @@ It mirrors `hylla-fixture-ts` row for row, in Python: an `ABC` subclass instead 
 re-exports in the package `__init__.py`, and a circular import (`even` and `odd` import each other
 with `from . import ...`, which Python resolves at call time). Docstrings sit inside a function's
 body, so a docstring edit changes that function's bytes.
+c5 adds valid Python that is not best practice (DL-495 item 1; plan §2 "How we prove it").
 
 ## How to read this
 
@@ -61,6 +62,7 @@ host is pyright 1.1.414 (`pyright-langserver`); `pyright` reports 0 errors on ev
 | (hash only) | c2 | 2 |
 | `v0.2.0` | c3 | 3 |
 | (hash only) | c4 | 4 |
+| `v0.3.0` | c5 | 5 |
 
 ---
 
@@ -187,6 +189,80 @@ every edge into `money.py::round_half_up`; `module .tax imports round_half_up`; 
 
 ---
 
+## c5 — valid patterns that are not best practice (snapshot 5, `v0.3.0`)
+
+Each pattern carries a one-line source comment naming the best-practice alternative.
+`pyright` reports 0 errors and 0 warnings (pyright 1.1.414).
+
+| pattern | where |
+|---|---|
+| star import `from .registry import *` | `catalog_fixture/badge.py` |
+| conditional import: `from .tax import apply_tax` in both arms of `if sys.version_info >= (3, 12)` | `catalog_fixture/badge.py` |
+| decorators: `@register("render_badge")` (a string that repeats the function's name) and `@logged` (a wrapper with no `functools.wraps`) | `catalog_fixture/badge.py` on `render_badge`; defined in `catalog_fixture/registry.py` |
+| `__all__` built in two statements: `__all__ = [...]` then `__all__ += [...]` | `catalog_fixture/registry.py` |
+
+Measured at run time: `render_badge.__name__` is `"wrapper"`, because `logged` drops the name.
+
+### Window words
+
+| word | nodes |
+|---|---|
+| OPEN | `module catalog_fixture.registry`: `register` (nested `record`), `logged` (nested `wrapper`), and the module-level `P`, `R`, `__all__` (both statements) and `RENDERERS` if the Python unit rule mints module-level assignments or nested functions · `module catalog_fixture.badge`: `render_badge` (decorated, docstring) |
+| REVERSION (re-summarise) | `package catalog_fixture` (`__init__.py` gains an import and an `__all__` entry) · `ARTIFACT` · the version node in `pyproject.toml` |
+| STAY (must NOT re-summarise) | every other c4 node, including `apply_tax` and `format_money` (they gain callers) · README |
+| SHIFT / CLOSE | none (the statements in `__init__.py` move, but they are not units) |
+
+### Dependency edges (all OPEN)
+
+| from | verb | to |
+|---|---|---|
+| `catalog_fixture/badge.py::render_badge` | calls | `catalog_fixture/money.py::format_money` · `catalog_fixture/tax.py::apply_tax` |
+| `catalog_fixture/badge.py::render_badge` | a dependency edge (a decorator is called when the `def` runs) | `catalog_fixture/registry.py::register` · `catalog_fixture/registry.py::logged` |
+| `module catalog_fixture.badge` | imports | `format_money` · `apply_tax` (ONE edge: both arms of the `if` import the same definition) · `module catalog_fixture.registry` through the star (whether the edge lands on the module or on the `__all__` names `register`, `logged`, `RENDERERS` is the import rule's choice; a test accepts either and reports which) |
+| `catalog_fixture/registry.py::register` (or its nested `record`) | references | `RENDERERS` |
+| `package catalog_fixture` | re_exports | `render_badge` |
+
+**Standard library (no edge; external data):** `sys.version_info`, `collections.abc.Callable`,
+`typing.ParamSpec`, `typing.TypeVar`.
+
+### What must NOT appear
+
+- `render_badge`'s name located inside the decorator string. Its name is on the `def` line,
+  `badge.py` line 18; the string `"render_badge"` on line 16 is not its name (plan §2 fix step 2,
+  names by position).
+- A second `imports apply_tax` edge from the `else` arm.
+- An `__all__` read that stops at the first statement: the star import brings `register`, `logged`
+  and `RENDERERS`, and `render_badge` uses two of them.
+
+### Measured (pyright-langserver 1.1.414, on the staged c5 tree)
+
+- `workspace/symbol "render_badge"`: one result, `badge.py` line 18 (the `def`), below the
+  decorators on lines 16 and 17.
+- Definitions from `badge.py`: `register` → `registry.py` line 16; `logged` → line 26; the call
+  `apply_tax` and the `if`-arm import of `apply_tax` → `tax.py` line 8; the star's module →
+  `registry.py` line 1.
+- `workspace/symbol "__all__"`: two results, `__init__.py` line 11 and `registry.py` line 9.
+
+### Levels (constraints)
+
+- `level(render_badge) > level(format_money)`, `> level(apply_tax)`, `> level(register)`,
+  `> level(logged)`.
+
+### Expected warnings (plan §2 step 5)
+
+- Shipped rule list: the star import → one Python star-import warning.
+- Not in the shipped list yet: the conditional import, the decorator without `functools.wraps`, the
+  extended `__all__`. Whether each gets a rule is for the ingest-pattern-warnings lane (DL-495
+  item 1).
+
+### History and version checks (DL-485 item 4)
+
+- No version, snapshot or hash: the c5 view, with `render_badge`.
+- At `v0.3.0`: same as the open-window view. At c4's hash: no `badge` or `registry` module.
+- Version order is `v0.1.0 < v0.2.0 < v0.3.0` by semver, matching snapshot order.
+
+---
+
 ## Doc links (answer key seed, DL-485 item 1)
 
 All from `README.md`. Verbs: `documents` (doc → code), `links-to` (doc → doc).
@@ -205,7 +281,7 @@ All from `README.md`. Verbs: `documents` (doc → code), `links-to` (doc → doc
 | `## Totals` | `render_report` | documents `catalog_fixture/report.py::render_report` |
 | `## Totals` | `[Tax](#tax)` | links-to `README.md` section `Tax` |
 
-### c4 (README edited)
+### c4 and c5 (README edited at c4; unchanged at c5)
 
 | from section | link or span | expected |
 |---|---|---|
@@ -245,6 +321,8 @@ doc's own sentence still holds.
 - c4: `## Money` → `format_money` and `## Totals` → `apply_discount`: new link at c4, not checked
   against c4's change (R2; c3's README names neither). `## Tax` → `tax.py::round_half_up`: new link
   at c4, not checked against c4's change (R2; its path id did not exist at c3 either).
+- c5: no row. Every README link's end keeps its own bytes; c5 changes only new modules,
+  `__init__.py` and `pyproject.toml`, none of them linked.
 
 **Resolution at c4.** The README changed at c4, so each open `drifted` record on it owes a re-check
 against the new section (plan 2d). All three c3 records return `Matches` and move to **`fixed`**,
