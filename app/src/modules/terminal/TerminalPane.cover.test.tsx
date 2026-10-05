@@ -29,13 +29,16 @@ const world = vi.hoisted(() => ({
 const invoke = vi.fn(async (_cmd: string, _args?: unknown) => null as unknown);
 type Handler = (event: { payload: unknown }) => void;
 let emit: Handler = () => {};
+// By name too: a pane that also watches the phone link listens more than once.
+const listeners = new Map<string, Handler>();
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (cmd: string, args?: unknown) => invoke(cmd, args),
   transformCallback: () => 1,
 }));
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: async (_event: string, fn: Handler) => {
+  listen: async (event: string, fn: Handler) => {
     emit = fn;
+    listeners.set(event, fn);
     return () => {};
   },
 }));
@@ -151,6 +154,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   emit = () => {};
+  listeners.clear();
   invoke.mockReset();
   invoke.mockImplementation(async () => null);
 });
@@ -237,6 +241,59 @@ describe("control leaving this phone", () => {
       expect(document.activeElement).toBe(field);
 
       ownerIs(DESKTOP_CONNECTION);
+      await screen.findByTestId("terminal-owner-blur");
+
+      await vi.waitFor(() => expect(document.activeElement).not.toBe(field));
+    } finally {
+      rememberMyConnection(DESKTOP_CONNECTION);
+    }
+  });
+
+  it("puts the keyboard away when another device takes the phone's own terminal", async () => {
+    const { rememberMyConnection, DESKTOP_CONNECTION, TERMINAL_OWNER_EVENT } =
+      await import("./lib/terminalOwner");
+    const { REMOTE_CONNECTIONS_EVENT } = await import("@/lib/remote/phoneLink");
+    world.phone = true;
+    // The cursor is drawn only while another device is on the link.
+    invoke.mockImplementation(async (cmd: string) =>
+      cmd === "remote_connections"
+        ? [{ connection: 3, deviceId: "mac", label: "Mac" }]
+        : null,
+    );
+    rememberMyConnection(5);
+    try {
+      world.term = await terminalWith(20);
+      const { TerminalPane } = await import("./TerminalPane");
+      const { container } = render(<TerminalPane leafId={2} visible />);
+      await vi.waitFor(() =>
+        expect(listeners.has(REMOTE_CONNECTIONS_EVENT)).toBe(true),
+      );
+      await vi.waitFor(() =>
+        expect(listeners.has(TERMINAL_OWNER_EVENT)).toBe(true),
+      );
+      const owner = (connection: number) =>
+        act(() => {
+          listeners.get(TERMINAL_OWNER_EVENT)?.({
+            payload: {
+              pty: PTY,
+              holder: null,
+              holdMs: 400,
+              owner: { device: "iPhone", connection },
+            },
+          });
+        });
+      owner(5);
+      await screen.findByTestId("terminal-owner-dot");
+      // The terminal's input, where the phone was typing.
+      const scroller = container.querySelector(
+        "[data-phone-scroll]",
+      ) as HTMLElement;
+      const field = document.createElement("textarea");
+      scroller.append(field);
+      field.focus();
+      expect(document.activeElement).toBe(field);
+
+      owner(DESKTOP_CONNECTION);
       await screen.findByTestId("terminal-owner-blur");
 
       await vi.waitFor(() => expect(document.activeElement).not.toBe(field));
