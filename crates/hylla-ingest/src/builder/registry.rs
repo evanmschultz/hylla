@@ -3,20 +3,19 @@
 //! A declaration's primary [`NodeId`] must stay the same across a re-ingest
 //! even when the source renames it — otherwise every enrichment summary
 //! and edge anchored to the old ID silently orphans. This module is the
-//! mechanism: for each declaration slot (a [`crate::builder::ids::BlockPos`]
-//! turned into a deterministic, name-independent "anchor" ID —
-//! `.../#<kind>-<ordinal>`), it looks up a lightweight bookkeeping node
-//! (`kind = "registry.SlotAnchor"`) recording which slug last occupied that
-//! slot. If none exists, this is the slot's first encounter: the freshly
-//! computed slug is used and becomes the anchor's recorded value going
-//! forward (`SlotResolution::New`). If one exists and the recorded slug
-//! matches the freshly computed one, nothing changed
-//! (`SlotResolution::Stable`). If it exists with a DIFFERENT recorded slug,
-//! the declaration was renamed in place: the caller keeps minting the
-//! primary ID from the OLD (recorded) slug — never orphaning anything
-//! anchored to it — while [`crate::builder::code::CodeBuilder`] mints a
-//! `renamed-to` alias edge to the ID a caller would naturally compute from
-//! the CURRENT name (`SlotResolution::Renamed`).
+//! mechanism: each declaration slot (a [`crate::builder::ids::BlockPos`]
+//! turned into a deterministic, name-independent key — `.../#<kind>-<ordinal>`)
+//! records two things in lightweight bookkeeping rows
+//! (`kind = "registry.SlotAnchor"`):
+//!
+//! - the slug the declaration's CURRENT name mints, which the next ingest
+//!   matches a renamed declaration against, and
+//! - the slug its primary id was minted from, which it keeps for good.
+//!
+//! The two are separate because a rename changes the first and never the
+//! second. Were the id read back from the name, a second rename would move the
+//! id to the first rename's name. The id's slug gets its own row only while
+//! the two differ, so a never-renamed slot stays one row.
 //!
 //! [`NodeLookup`] is a deliberately narrow port (one read method, not the
 //! full `hylla_storage::Storage` surface) so this module has no dependency
@@ -25,7 +24,11 @@
 //! from a test-local `impl NodeLookup for SqliteStorage` instead of a
 //! production dependency on either `hylla-storage` or `hylla-storage-sqlite`.
 
-use hylla_model::{Node, NodeId, Scope};
+use hylla_model::{
+    ArtifactRef, Node, NodeCore, NodeId, SLOT_ANCHOR_KIND, Scope, Snapshot, SnapshotWindow,
+};
+
+use crate::builder::ids;
 
 /// The read capability the registry needs: does a node already exist at
 /// `id` (HEAD, i.e. the currently-open version window) in `scope`.
@@ -40,55 +43,108 @@ pub trait NodeLookup: Send + Sync {
     type Error: std::error::Error + Send + Sync + 'static;
 
     /// Reads the HEAD node at `id` in `scope`, or `None` if none exists.
-    /// Never an error for "not found" — that is exactly the `None` case a
-    /// [`SlotResolution::New`] slot produces.
+    /// Never an error for "not found" — that is exactly the case of a slot
+    /// no prior ingest recorded.
     async fn lookup(&self, scope: &Scope, id: &NodeId) -> Result<Option<Node>, Self::Error>;
 }
 
-/// What the registry learned about one declaration slot.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SlotResolution {
-    /// No anchor existed for this slot yet — `candidate_slug` is authoritative.
-    New,
-    /// An anchor existed and already recorded `candidate_slug` — unchanged.
-    Stable,
-    /// An anchor existed recording a DIFFERENT slug: the declaration at this
-    /// slot was renamed. The primary ID must keep using `prior_slug`, not
-    /// the freshly computed candidate.
-    Renamed { prior_slug: String },
+/// The bookkeeping row ids of one declaration slot.
+#[derive(Debug, Clone)]
+pub struct SlotIds {
+    /// Records the slug the declaration's current name mints.
+    name: NodeId,
+    /// Records the slug the declaration's id was minted from, while that
+    /// differs from `name`'s.
+    owner: NodeId,
 }
 
-/// Resolves one declaration slot against prior graph state.
-///
-/// `anchor_id` is the slot's name-independent position key (see this
-/// module's doc); `candidate_slug` is the slug [`SlugDeduper`] would assign
-/// this declaration on a from-scratch (first-ever) encounter, from its
-/// CURRENT name.
-///
-/// [`hylla_model::SlugDeduper`]: hylla_model::SlugDeduper
+impl SlotIds {
+    /// The ids of the slot keyed `slot_key` under `parent_segments`. The key
+    /// is name-independent (`#<kind>-<ordinal>`), so a renamed declaration
+    /// still finds its slot.
+    pub fn new(artifact: &ArtifactRef, parent_segments: &[String], slot_key: &str) -> Self {
+        let mut segments = parent_segments.to_vec();
+        segments.push(slot_key.to_owned());
+        let name = ids::build_id(artifact, &segments);
+        *segments.last_mut().expect("the slot key was just pushed") = format!("{slot_key}:owns");
+        let owner = ids::build_id(artifact, &segments);
+        Self { name, owner }
+    }
+}
+
+/// What a prior ingest recorded at one declaration slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedSlot {
+    /// The slug the declaration's name minted on that ingest: what a rename
+    /// is matched against.
+    pub name: String,
+    /// The slug the declaration's primary id was minted from: what it keeps
+    /// across every rename.
+    pub owns: String,
+}
+
+/// Reads what a prior ingest recorded at `slot`, or `None` for a slot no
+/// prior ingest recorded.
 ///
 /// # Errors
-/// Propagates whatever `reader.lookup` fails with (a backend/IO error, not a
-/// "not found" — that case is `Ok(None)` and resolves to
-/// [`SlotResolution::New`]).
-pub async fn resolve<R: NodeLookup>(
+/// Propagates whatever `reader.lookup` fails with (a backend/IO error; "not
+/// found" is `Ok(None)`).
+pub async fn read<R: NodeLookup>(
     reader: &R,
     scope: &Scope,
-    anchor_id: &NodeId,
-    candidate_slug: &str,
-) -> Result<SlotResolution, R::Error> {
-    match reader.lookup(scope, anchor_id).await? {
-        None => Ok(SlotResolution::New),
-        Some(anchor) => {
-            let prior_slug = anchor.core.name.as_str();
-            if prior_slug == candidate_slug {
-                Ok(SlotResolution::Stable)
-            } else {
-                Ok(SlotResolution::Renamed {
-                    prior_slug: prior_slug.to_string(),
-                })
-            }
-        }
+    slot: &SlotIds,
+) -> Result<Option<RecordedSlot>, R::Error> {
+    let Some(name) = reader.lookup(scope, &slot.name).await? else {
+        return Ok(None);
+    };
+    let name = name.core.name.to_string();
+    let owns = match reader.lookup(scope, &slot.owner).await? {
+        Some(owner) => owner.core.name.to_string(),
+        None => name.clone(),
+    };
+    Ok(Some(RecordedSlot { name, owns }))
+}
+
+/// The rows recording `recorded` at `slot` for the next ingest to [`read`]:
+/// the name row always, the owner row only while the id's slug differs from
+/// the name's. Every re-ingest re-states what it keeps and closes the rest,
+/// so an owner row a slot no longer needs closes with it.
+pub fn rows(
+    slot: &SlotIds,
+    scope: &Scope,
+    recorded: &RecordedSlot,
+    version: Snapshot,
+) -> Vec<Node> {
+    let mut rows = vec![bookkeeping_node(&slot.name, scope, &recorded.name, version)];
+    if recorded.owns != recorded.name {
+        rows.push(bookkeeping_node(
+            &slot.owner,
+            scope,
+            &recorded.owns,
+            version,
+        ));
+    }
+    rows
+}
+
+/// One locator-less, content-less bookkeeping row holding `slug` at `id`.
+pub(crate) fn bookkeeping_node(id: &NodeId, scope: &Scope, slug: &str, version: Snapshot) -> Node {
+    Node {
+        core: NodeCore {
+            id: id.clone(),
+            scope: scope.clone(),
+            kind: SLOT_ANCHOR_KIND.into(),
+            name: slug.into(),
+            locator: None,
+            content: None,
+            veracity: None,
+            embedding_rejected: false,
+            external_calls: Vec::new(),
+            split_label: None,
+            structural_only: false,
+        },
+        version: SnapshotWindow::open(version),
+        enrichment: None,
     }
 }
 
@@ -96,27 +152,22 @@ pub async fn resolve<R: NodeLookup>(
 mod tests {
     use std::collections::HashMap;
     use std::convert::Infallible;
-    use std::sync::Mutex;
 
-    use hylla_model::{ArtifactRef, NodeCore, NodeIdBuilder, Snapshot, SnapshotWindow};
     use pretty_assertions::assert_eq;
 
     use super::*;
 
-    /// An observation-only, in-memory spy over `NodeLookup`: it never
-    /// fabricates domain behavior, it just replays whatever real `Node`
-    /// values the test seeds into it — the same "spy, not a behavioral
-    /// mock" carve-out the workspace's no-mocks test policy allows, kept
-    /// deliberately tiny (a `HashMap` lookup) so `resolve`'s pure
-    /// decision logic can be unit-tested without spinning up SQLite; the
-    /// REAL store-backed path is covered by `tests/builder_code.rs`.
-    struct SeededReader(Mutex<HashMap<String, Node>>);
+    /// An observation-only, in-memory spy over `NodeLookup`: it replays the
+    /// rows [`rows`] mints, so `read` is checked against exactly what the
+    /// write side records. The REAL store-backed path is covered by the
+    /// pipeline's rename tests.
+    struct SeededReader(HashMap<String, Node>);
 
     #[async_trait::async_trait]
     impl NodeLookup for SeededReader {
         type Error = Infallible;
         async fn lookup(&self, _scope: &Scope, id: &NodeId) -> Result<Option<Node>, Infallible> {
-            Ok(self.0.lock().unwrap().get(id.as_str()).cloned())
+            Ok(self.0.get(id.as_str()).cloned())
         }
     }
 
@@ -124,75 +175,64 @@ mod tests {
         ArtifactRef::new("github.com/me/foo", "main").unwrap()
     }
 
-    fn anchor_node(id: &NodeId, slug: &str) -> Node {
-        Node {
-            core: NodeCore {
-                id: id.clone(),
-                scope: Scope::Artifact(artifact()),
-                kind: "registry.SlotAnchor".into(),
-                name: slug.into(),
-                locator: None,
-                content: None,
-                veracity: None,
-                embedding_rejected: false,
-                external_calls: Vec::new(),
-                split_label: None,
-                structural_only: false,
-            },
-            version: SnapshotWindow::open(Snapshot::new(1)),
-            enrichment: None,
+    fn slot() -> SlotIds {
+        SlotIds::new(&artifact(), &["lib.rs".to_owned()], "#function_item-0")
+    }
+
+    fn seeded(recorded: &RecordedSlot) -> SeededReader {
+        let scope = Scope::Artifact(artifact());
+        SeededReader(
+            rows(&slot(), &scope, recorded, Snapshot::new(1))
+                .into_iter()
+                .map(|node| (node.core.id.to_string(), node))
+                .collect(),
+        )
+    }
+
+    fn recorded(name: &str, owns: &str) -> RecordedSlot {
+        RecordedSlot {
+            name: name.to_owned(),
+            owns: owns.to_owned(),
         }
     }
 
     #[tokio::test]
-    async fn unknown_anchor_resolves_new() {
-        let reader = SeededReader(Mutex::new(HashMap::new()));
-        let anchor_id = NodeIdBuilder::new(&artifact())
-            .segment("#function_item-0")
-            .build();
+    async fn an_unrecorded_slot_reads_none() {
+        let reader = SeededReader(HashMap::new());
         let scope = Scope::Artifact(artifact());
-        let res = resolve(&reader, &scope, &anchor_id, "foo").await.unwrap();
-        assert_eq!(res, SlotResolution::New);
+        assert_eq!(read(&reader, &scope, &slot()).await.unwrap(), None);
     }
 
     #[tokio::test]
-    async fn matching_recorded_slug_resolves_stable() {
-        let artifact = artifact();
-        let anchor_id = NodeIdBuilder::new(&artifact)
-            .segment("#function_item-0")
-            .build();
-        let mut seed = HashMap::new();
-        seed.insert(
-            anchor_id.as_str().to_string(),
-            anchor_node(&anchor_id, "foo"),
+    async fn a_never_renamed_slot_is_one_row_and_owns_its_name() {
+        let slot_rows = rows(
+            &slot(),
+            &Scope::Artifact(artifact()),
+            &recorded("foo", "foo"),
+            Snapshot::new(1),
         );
-        let reader = SeededReader(Mutex::new(seed));
-
-        let scope = Scope::Artifact(artifact);
-        let res = resolve(&reader, &scope, &anchor_id, "foo").await.unwrap();
-        assert_eq!(res, SlotResolution::Stable);
-    }
-
-    #[tokio::test]
-    async fn differing_recorded_slug_resolves_renamed_with_the_prior_slug() {
-        let artifact = artifact();
-        let anchor_id = NodeIdBuilder::new(&artifact)
-            .segment("#function_item-0")
-            .build();
-        let mut seed = HashMap::new();
-        seed.insert(
-            anchor_id.as_str().to_string(),
-            anchor_node(&anchor_id, "foo"),
-        );
-        let reader = SeededReader(Mutex::new(seed));
-
-        let scope = Scope::Artifact(artifact);
-        let res = resolve(&reader, &scope, &anchor_id, "bar").await.unwrap();
+        assert_eq!(slot_rows.len(), 1);
+        let reader = seeded(&recorded("foo", "foo"));
+        let scope = Scope::Artifact(artifact());
         assert_eq!(
-            res,
-            SlotResolution::Renamed {
-                prior_slug: "foo".to_string()
-            }
+            read(&reader, &scope, &slot()).await.unwrap(),
+            Some(recorded("foo", "foo"))
         );
+    }
+
+    #[tokio::test]
+    async fn a_renamed_slot_reads_back_its_name_and_the_id_it_owns_apart() {
+        let reader = seeded(&recorded("foo3", "foo"));
+        let scope = Scope::Artifact(artifact());
+        assert_eq!(
+            read(&reader, &scope, &slot()).await.unwrap(),
+            Some(recorded("foo3", "foo"))
+        );
+    }
+
+    #[test]
+    fn the_owner_row_never_shares_an_id_with_the_name_row() {
+        let slot = slot();
+        assert_ne!(slot.name, slot.owner);
     }
 }

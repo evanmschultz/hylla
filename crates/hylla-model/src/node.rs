@@ -110,11 +110,8 @@ pub fn content_fingerprint(
 }
 
 /// The EXACT `kind` of the locator-less, content-less bookkeeping row the slot
-/// registry spine mints per real node. PRODUCTION minting sites are
-/// `hylla-ingest`'s `builder::code::anchor_node` and
-/// `builder::doc::anchor_node`; `builder::registry` RESOLVES an existing anchor
-/// (its own `anchor_node` is a `#[cfg(test)]` fixture), so it is not a
-/// production mint site and must not be cited as this literal's provenance.
+/// registry spine mints per real node. The one PRODUCTION minting site is
+/// `hylla-ingest`'s `builder::registry::bookkeeping_node`.
 ///
 /// Public here because [`NodeCore::embedding_eligibility`] is the single
 /// authority over §6.3.2 embed-pass entry, and its bookkeeping arm matches this
@@ -1347,10 +1344,8 @@ mod tests {
 
     #[test]
     fn slot_anchor_kind_is_the_exact_ingest_literal() {
-        // Locks the spelling `hylla-ingest`'s PRODUCTION anchor mints emit
-        // (builder::code::anchor_node, builder::doc::anchor_node — NOT
-        // builder::registry, which only resolves slots); a drift here silently
-        // re-admits bookkeeping rows to the pass.
+        // Locks the spelling stored rows already carry; a drift here silently
+        // re-admits every bookkeeping row written before it to the pass.
         assert_eq!(SLOT_ANCHOR_KIND, "registry.SlotAnchor");
     }
 

@@ -246,6 +246,72 @@ async fn builder_doc_heading_rename_reingest_keeps_the_primary_id_and_mints_an_a
     assert_ne!(alias_edges[0].to, overview_id);
 }
 
+/// A heading renamed again and again keeps its first id, and the alias edge
+/// each build mints runs from that id; renamed back, it mints none.
+#[tokio::test]
+async fn builder_doc_heading_renamed_repeatedly_keeps_its_first_id() {
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/doc-renames", "main").unwrap();
+    let scope = Scope::Artifact(artifact.clone());
+    let reader = StoreReader(&storage);
+    let path = camino::Utf8Path::new("README.md");
+
+    let mut first_id: Option<NodeId> = None;
+    for (n, title) in ["Overview", "Summary", "Recap", "Digest", "Overview"]
+        .into_iter()
+        .enumerate()
+    {
+        let src = format!("# Title\n\n## {title}\n\nBody.\n");
+        let out = DocBuilder::new(&reader)
+            .build_bytes(&artifact, Snapshot::new(n as i64 + 1), path, src.as_bytes())
+            .await
+            .unwrap_or_else(|e| panic!("build {title}: {e}"));
+        let id = out
+            .nodes
+            .iter()
+            .find(|n| n.core.kind.as_str() == "doc.Section" && n.core.name.as_str() == title)
+            .unwrap_or_else(|| panic!("{title} section present"))
+            .core
+            .id
+            .clone();
+        let first = first_id.get_or_insert_with(|| id.clone()).clone();
+        assert_eq!(id, first, "{title} keeps the first id");
+
+        let aliases: Vec<_> = out
+            .edges
+            .iter()
+            .filter(|e| e.label() == "renamed-to")
+            .map(|e| (e.from.clone(), e.to.clone()))
+            .collect();
+        if title == "Overview" {
+            assert!(aliases.is_empty(), "{title}: {aliases:?}");
+        } else {
+            assert_eq!(aliases.len(), 1, "{title}: {aliases:?}");
+            assert_eq!(
+                aliases[0].0, first,
+                "{title}: the alias runs from the first id"
+            );
+            assert!(
+                aliases[0]
+                    .1
+                    .as_str()
+                    .ends_with(&format!("/{}", title.to_lowercase())),
+                "{title}: the alias runs to the current name: {aliases:?}"
+            );
+        }
+
+        storage
+            .apply(hylla_model::ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: vec![path.to_owned()],
+                nodes: out.nodes,
+                edges: out.edges,
+            })
+            .await
+            .unwrap_or_else(|e| panic!("apply {title}: {e}"));
+    }
+}
+
 /// Builds a minimal-but-valid single-page PDF (correct byte-offset `xref`
 /// table) containing `body_text` as its page content stream — the same
 /// hand-built-fixture technique `hylla_doc::loader`'s own tests use.
