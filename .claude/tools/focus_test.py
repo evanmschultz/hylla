@@ -153,8 +153,23 @@ check("watch: an unwatched pid taking the front is not this job's failure", not 
       str(v))
 
 v, _ = run_watch([LANE, LANE], bundles=["app.hylla.test.nofocus"])
-check("watch: already frontmost at start is a note, never a pass or a fail",
+check("watch FIRES: a test app already in front when the watch begins is a failure",
+      focus.failed(v) and v["front_at_start"] == [("app.hylla.test.nofocus", 15262)], str(v))
+check("watch: the start failure says the app was in front and to drive nothing",
+      "IN FRONT WHEN THE WATCH BEGAN" in focus.describe(v) and "ok" not in focus.describe(v)[:3],
+      focus.describe(v))
+
+v, _ = run_watch([LANE, GHOSTTY], pids=[15262])
+check("watch FIRES: a watched pid in front at the start, even after it leaves the front",
+      focus.failed(v), str(v))
+
+v, _ = run_watch([HUB, HUB], bundles=focus.SIM_VIEWERS)
+check("watch: a shared simulator viewer in front at the start is a note (it may be his)",
       not focus.failed(v) and v["notes"] and "already frontmost" in v["notes"][0], str(v))
+
+v, _ = run_watch([GHOSTTY, GHOSTTY], bundles=["app.hylla.test.nofocus"])
+check("watch HOLDS: the developer's app in front throughout is a pass",
+      not focus.failed(v) and not v["front_at_start"], str(v))
 
 v, _ = run_watch([LANE, GHOSTTY, LANE], bundles=["app.hylla.test.nofocus"])
 check("watch FIRES: back in front after the developer left it", len(v["took"]) == 1, str(v))
@@ -184,6 +199,98 @@ while len([c for c in fake.calls if c == ["lsappinfo", "front"]]) < 4 and time.m
 v = w.stop()
 check("watch: the polling thread sees a change made while the caller sleeps", focus.failed(v),
       str(v))
+
+# ---------------------------------------------------------------- parking off AeroSpace's workspace
+
+
+class FakeAero:
+    """lsappinfo for AeroSpace's own app, and the `aerospace` CLI over a table of windows."""
+
+    def __init__(self, running=True, windows=None, appear_after=0, move_fails=False,
+                 move_noop=False):
+        self.running, self.calls = running, []
+        self.windows = dict(windows or {})  # id -> [pid, workspace]
+        self.appear_after, self.lists = appear_after, 0
+        self.move_fails, self.move_noop = move_fails, move_noop
+
+    def __call__(self, argv):
+        self.calls.append(list(argv))
+        if argv[:2] == ["lsappinfo", "find"]:
+            if argv[2] == f"bundleid={focus.AEROSPACE_ID}" and self.running:
+                return (0, 'ASN:0x0-0x8c8:-"AeroSpace":\n', "")
+            return (0, "", "")
+        if argv[:2] == ["lsappinfo", "info"]:
+            return (0, '"pid"=2248\n', "")
+        if argv[0] == "/x/aerospace" and argv[1] == "list-windows":
+            self.lists += 1
+            if argv[2:] != ["--all", "--format", "%{window-id}|%{app-pid}|%{workspace}"]:
+                return (1, "", f"unexpected {argv}")
+            rows = [(w, p, ws) for w, (p, ws) in self.windows.items()
+                    if self.lists > self.appear_after or p != 7067]
+            return (0, "".join(f"{w}|{p}|{ws}\n" for w, p, ws in rows), "")
+        if argv[0] == "/x/aerospace" and argv[1] == "move-node-to-workspace":
+            if self.move_fails:
+                return (1, "", "Can't connect to AeroSpace server")
+            if not self.move_noop:
+                self.windows[int(argv[3])][1] = argv[4]
+            return (0, "", "")
+        return (1, "", f"unexpected {argv}")
+
+    def moves(self):
+        return [c for c in self.calls if c[1:2] == ["move-node-to-workspace"]]
+
+
+def do_park(fake, **kw):
+    ticks = iter(range(0, 1000))
+    return attempt(lambda: focus.park(7067, runner=fake, cli="/x/aerospace", sleep=lambda s: None,
+                                      clock=ticks.__next__, **kw))
+
+
+DEV_WINDOWS = {14777: [98446, "S"], 15185: [62377, "S"], 15195: [7067, "S"]}
+
+fake = FakeAero(windows={k: list(v) for k, v in DEV_WINDOWS.items()})
+got, err = do_park(fake)
+check("park: moves the lane's window out of the developer's workspace, and only it",
+      err is None and fake.moves() == [["/x/aerospace", "move-node-to-workspace", "--window-id",
+                                        "15195", focus.LANE_WORKSPACE]]
+      and fake.windows[14777] == [98446, "S"] and fake.windows[15185] == [62377, "S"],
+      f"{got} {err} {fake.calls}")
+check("park: never moves focus with the window",
+      not any("--focus-follows-window" in c for c in fake.calls), str(fake.calls))
+
+fake = FakeAero(windows={k: list(v) for k, v in DEV_WINDOWS.items()}, appear_after=3)
+got, err = do_park(fake)
+check("park: waits for a window that appears after launch",
+      err is None and fake.windows[15195][1] == focus.LANE_WORKSPACE, f"{got} {err}")
+
+fake = FakeAero(running=False, windows={k: list(v) for k, v in DEV_WINDOWS.items()})
+got, err = do_park(fake)
+check("park: no AeroSpace running moves nothing and says so",
+      err is None and "no AeroSpace" in got and not fake.moves(), f"{got} {err}")
+
+fake = FakeAero(windows={14777: [98446, "S"]})
+got, err = do_park(fake, wait_s=5)
+check("park FIRES: a lane window AeroSpace never shows is a failure, not a pass",
+      isinstance(err, focus.FocusError), f"{got} {err}")
+
+fake = FakeAero(windows={k: list(v) for k, v in DEV_WINDOWS.items()}, move_fails=True)
+got, err = do_park(fake)
+check("park FIRES: a refused move is a failure", isinstance(err, focus.FocusError),
+      f"{got} {err}")
+
+fake = FakeAero(windows={k: list(v) for k, v in DEV_WINDOWS.items()}, move_noop=True)
+got, err = do_park(fake)
+check("park FIRES: a move that reports success but left the window in place is a failure",
+      isinstance(err, focus.FocusError), f"{got} {err}")
+
+got, err = attempt(lambda: focus.park(7067, runner=FakeAero(), sleep=lambda s: None,
+                                      which=lambda name: None))
+check("park FIRES: AeroSpace running with no CLI cannot park, and says so",
+      isinstance(err, focus.FocusError) and "CLI" in str(err), f"{got} {err}")
+
+_, err = attempt(lambda: focus._windows("/x/aerospace", lambda a: (0, "garbage line\n", "")))
+check("park: an unreadable window list raises, never guesses", isinstance(err, focus.FocusError),
+      str(err))
 
 # ---------------------------------------------------------------- the background launch
 
