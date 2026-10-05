@@ -20,6 +20,7 @@ import {
   watchTerminalOwner,
 } from "./lib/terminalOwner";
 import { ptyIdForLeaf, subscribePtyId } from "./lib/useTerminalSession";
+import { TerminalCover } from "./TerminalCover";
 
 /**
  * What a refused take says: short, and never silent. Named only where the name
@@ -40,8 +41,9 @@ export { whoHasIt };
  * Who has this terminal, drawn over the terminal and nothing else: every other
  * part of the app stays live on both devices.
  *
- * Not ours: the view blurs and says who has it and how to take it. Ours: a
- * dot, in the spirit of the system microphone dot.
+ * Not ours: the view blurs and says who has it and how to take it, a bar of
+ * those words while its rows are being read. Ours: a dot, in the spirit of
+ * the system microphone dot.
  */
 export function TerminalOwnerCursor({
   pty,
@@ -125,17 +127,13 @@ export function TerminalOwnerCursor({
     : "Click or type to take control.";
 
   return (
-    // Never focusable: keyboard focus stays in the terminal beneath, where
-    // typing takes control. The click handler is that same act by finger.
-    // biome-ignore lint/a11y/useKeyWithClickEvents: never a tab stop by design; a keyboard takes control by typing into the terminal beneath.
-    <div
-      data-testid="terminal-owner-blur"
-      data-held="them"
-      role="status"
-      aria-live="polite"
-      // A focus change here would leave the keyboard typing into nothing:
-      // the terminal underneath keeps it.
-      onMouseDown={(e) => e.preventDefault()}
+    // Keyboard focus stays in the terminal beneath, where typing takes
+    // control. The tap is that same act by finger.
+    <TerminalCover
+      testId="terminal-owner-blur"
+      attrs={{ "data-held": "them" }}
+      layer="z-10"
+      wash="bg-background/50"
       // The tap is the click, never the press: see `focusAfresh`. A handler
       // that cancels the press would cancel the click with it.
       onClick={() => {
@@ -145,7 +143,6 @@ export function TerminalOwnerCursor({
           setRefused(refusalText(refusal)),
         );
       }}
-      className="absolute inset-0 z-10 flex cursor-pointer select-none flex-col items-center justify-center gap-1 bg-background/50 text-center backdrop-blur-[2px]"
     >
       {/* One idea per line: who has it, then what to do. */}
       <span className="text-sm font-medium text-foreground">
@@ -162,7 +159,7 @@ export function TerminalOwnerCursor({
           {refused}
         </span>
       )}
-    </div>
+    </TerminalCover>
   );
 }
 

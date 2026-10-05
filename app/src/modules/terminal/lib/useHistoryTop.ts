@@ -4,34 +4,57 @@ import { atHistoryTop } from "./historyTop";
 import { getLiveSlotForLeaf } from "./rendererPool";
 import { leafReplayCut, subscribeReplayCut } from "./useTerminalSession";
 
+/** Where a phone pane's reader is in the terminal's history. */
+export type HistoryView = {
+  /** At the oldest row this phone holds, with older ones on the computer. */
+  top: boolean;
+  /** Above the live bottom, reading back. */
+  back: boolean;
+};
+
+const AT_BOTTOM: HistoryView = { top: false, back: false };
+
+/** Whether the view is above the newest rows of the normal screen. */
+export function readingBack(term: Terminal): boolean {
+  const buffer = term.buffer.active;
+  // A full-screen program keeps its own history; its grid is always now.
+  return buffer.type === "normal" && buffer.viewportY < buffer.baseY;
+}
+
 /**
- * `atHistoryTop` for a mirrored pane, kept current as the reader moves.
- * `surface` is where the finger lands, the cover over the grid included.
+ * Where the reader is in a phone pane's history, kept current as they move
+ * and as the grid is resized: taking control resizes it, and a resize moves
+ * the history without any scroll of the reader's. `surface` is where the
+ * finger lands, the cover over the grid included.
  */
-export function useHistoryTop(
+export function useHistoryView(
   leafId: number,
   active: boolean,
   surface: RefObject<HTMLElement | null>,
-): boolean {
-  const [top, setTop] = useState(false);
+): HistoryView {
+  const [view, setView] = useState<HistoryView>(AT_BOTTOM);
   useEffect(() => {
     if (!active) {
-      setTop(false);
+      setView(AT_BOTTOM);
       return;
     }
     const el = surface.current;
     let frame = 0;
     let bound: Terminal | null = null;
-    let sub: { dispose(): void } | null = null;
+    let subs: { dispose(): void }[] = [];
     const check = () => {
       frame = 0;
       const term = getLiveSlotForLeaf(leafId)?.term ?? null;
       if (term !== bound) {
-        sub?.dispose();
+        for (const sub of subs) sub.dispose();
         bound = term;
-        sub = term ? term.onScroll(schedule) : null;
+        subs = term ? [term.onScroll(schedule), term.onResize(schedule)] : [];
       }
-      setTop(term !== null && atHistoryTop(term, leafReplayCut(leafId)));
+      const top = term !== null && atHistoryTop(term, leafReplayCut(leafId));
+      const back = term !== null && readingBack(term);
+      setView((was) =>
+        was.top === top && was.back === back ? was : { top, back },
+      );
     };
     const schedule = () => {
       if (frame === 0) frame = requestAnimationFrame(check);
@@ -44,11 +67,11 @@ export function useHistoryTop(
     check();
     return () => {
       if (frame !== 0) cancelAnimationFrame(frame);
-      sub?.dispose();
+      for (const sub of subs) sub.dispose();
       el?.removeEventListener("touchmove", schedule);
       el?.removeEventListener("touchend", schedule);
       uncut();
     };
   }, [leafId, active, surface]);
-  return top;
+  return view;
 }

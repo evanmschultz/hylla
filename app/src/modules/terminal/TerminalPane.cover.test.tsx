@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import { fireEvent } from "@testing-library/dom";
+import { setLinkStatus } from "@/lib/remote/linkStatus";
+import { createEvent, fireEvent } from "@testing-library/dom";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { Terminal } from "@xterm/xterm";
 import {
@@ -20,6 +21,7 @@ const PTY = 7;
 const world = vi.hoisted(() => ({
   term: null as import("@xterm/xterm").Terminal | null,
   cut: false,
+  phone: false,
 }));
 
 // The desktop's side of the link is the boundary: every word about who holds
@@ -46,7 +48,7 @@ vi.mock("@/modules/theme", () => ({
   }),
 }));
 vi.mock("@/modules/settings/settingsSheet", () => ({
-  isPhoneBuild: () => false,
+  isPhoneBuild: () => world.phone,
 }));
 vi.mock("./block/BlockOverlay", () => ({ BlockOverlay: () => null }));
 vi.mock("./block/BlockWatermark", () => ({ BlockWatermark: () => null }));
@@ -90,12 +92,11 @@ async function terminalWith(lines: number, scrollback = 1000) {
   return term;
 }
 
-async function mirrored() {
+async function mirrored(
+  connection: unknown = { state: "attached", on: () => () => {} },
+) {
   const { TerminalPane } = await import("./TerminalPane");
-  const remote = {
-    sessionId: PTY,
-    connection: { state: "attached", on: () => () => {} },
-  } as unknown as RemoteTarget;
+  const remote = { sessionId: PTY, connection } as unknown as RemoteTarget;
   const { container } = render(
     <TerminalPane leafId={1} visible remote={remote} />,
   );
@@ -155,6 +156,8 @@ afterEach(() => {
   world.term?.dispose();
   world.term = null;
   world.cut = false;
+  world.phone = false;
+  setLinkStatus("live");
 });
 
 /**
@@ -216,5 +219,149 @@ describe("the note at the top of a cut history", () => {
     await mirrored();
 
     expect(screen.queryByTestId("history-top-note")).toBeNull();
+  });
+
+  // Taking control resizes the grid to this phone, and a resize moves no
+  // scroll a reader made: a note checked only on scroll stayed up, false.
+  it("is checked again when the grid is resized", async () => {
+    world.cut = true;
+    world.term = await terminalWith(200);
+    world.term.scrollToTop();
+    await mirrored();
+    await screen.findByTestId("history-top-note");
+
+    // Tall enough for every line: nothing is above the grid any more.
+    const term = world.term;
+    act(() => term.resize(40, 250));
+
+    await vi.waitFor(() =>
+      expect(screen.queryByTestId("history-top-note")).toBeNull(),
+    );
+  });
+});
+
+/**
+ * A touch `t` ms into the gesture. Spaced out, a drag is slow enough to leave
+ * no glide behind it, so the view stops where the finger lifts.
+ */
+function slow(
+  el: HTMLElement,
+  type: "touchStart" | "touchMove" | "touchEnd",
+  y: number | null,
+  t: number,
+): boolean {
+  const e = createEvent[type](el, y === null ? { touches: [] } : finger(y));
+  Object.defineProperty(e, "timeStamp", { value: t });
+  return fireEvent(el, e);
+}
+
+/** The blur and the wash: what makes a cover hide the rows under it. */
+function washed(cover: HTMLElement): boolean {
+  return /\bbackdrop-blur|\bbg-background\/\d+/.test(cover.className);
+}
+
+/** A stream that is away, so the "Not live" cover goes over the grid. */
+function streamAway() {
+  return {
+    state: "attached",
+    streaming: false,
+    onStreaming: () => () => {},
+    on: () => () => {},
+  };
+}
+
+/**
+ * DL-526: a reader dragging, or reading back in the history, sees the rows,
+ * not a blur. What the cover says stays, as a bar along the top; at the live
+ * bottom the whole cover is back.
+ */
+describe("a cover over history being read", () => {
+  it("drops its blur and wash while a finger drags, keeping its words", async () => {
+    // No history to move: the drag alone is what this reads.
+    world.term = await terminalWith(5);
+    await mirrored();
+    const cover = await heldElsewhere();
+    expect(washed(cover), "the cover at rest").toBe(true);
+
+    slow(cover, "touchStart", 100, 0);
+    slow(cover, "touchMove", 160, 1000);
+
+    await vi.waitFor(() => expect(washed(cover)).toBe(false));
+    expect(cover.textContent).toContain("has control.");
+    expect(cover.textContent).toContain("to take control.");
+
+    slow(cover, "touchEnd", null, 1000);
+    // At the live bottom with the finger gone, the cover is whole again.
+    await vi.waitFor(() => expect(washed(cover)).toBe(true));
+  });
+
+  it("stays a bar while the view is back in the history, and is whole at the bottom", async () => {
+    world.term = await terminalWith(200);
+    await mirrored();
+    const cover = await heldElsewhere();
+
+    slow(cover, "touchStart", 100, 0);
+    slow(cover, "touchMove", 150, 1000);
+    slow(cover, "touchMove", 100 + 5 * ROW, 2000);
+    slow(cover, "touchEnd", null, 2000);
+    expect(world.term.buffer.active.viewportY).toBeLessThan(
+      world.term.buffer.active.baseY,
+    );
+
+    await vi.waitFor(() => expect(washed(cover)).toBe(false));
+    expect(cover.textContent).toContain("has control.");
+
+    const term = world.term;
+    act(() => term.scrollToBottom());
+    await vi.waitFor(() => expect(washed(cover)).toBe(true));
+  });
+
+  it("does the same for the Not live cover of a mirrored terminal", async () => {
+    world.term = await terminalWith(200);
+    await mirrored(streamAway());
+    const cover = await screen.findByTestId(
+      "mirror-not-live",
+      {},
+      { timeout: 3000 },
+    );
+    expect(washed(cover), "the cover at the bottom").toBe(true);
+
+    const term = world.term;
+    act(() => term.scrollLines(-5));
+
+    await vi.waitFor(() => expect(washed(cover)).toBe(false));
+    expect(cover.textContent).toContain("Not live.");
+    expect(cover.textContent).toContain("This is the last screen from");
+    expect(
+      screen
+        .getByRole("button", { name: "Reconnect" })
+        .getAttribute("data-size"),
+    ).toBe("touch");
+
+    act(() => term.scrollToBottom());
+    await vi.waitFor(() => expect(washed(cover)).toBe(true));
+  });
+
+  it("does the same for the Not live cover of the phone's own terminal", async () => {
+    world.phone = true;
+    world.term = await terminalWith(200);
+    const { TerminalPane } = await import("./TerminalPane");
+    render(<TerminalPane leafId={2} visible />);
+    act(() => setLinkStatus("lost"));
+    const cover = await screen.findByTestId(
+      "mirror-not-live",
+      {},
+      { timeout: 3000 },
+    );
+    expect(washed(cover), "the cover at the bottom").toBe(true);
+
+    const term = world.term;
+    act(() => term.scrollLines(-5));
+
+    await vi.waitFor(() => expect(washed(cover)).toBe(false));
+    expect(cover.textContent).toContain("Not live.");
+
+    act(() => term.scrollToBottom());
+    await vi.waitFor(() => expect(washed(cover)).toBe(true));
   });
 });

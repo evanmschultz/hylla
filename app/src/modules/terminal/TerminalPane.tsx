@@ -8,6 +8,7 @@ import {
   useImperativeHandle,
   useLayoutEffect,
   useRef,
+  useState,
 } from "react";
 import { BlockOverlay } from "./block/BlockOverlay";
 import { BlockWatermark } from "./block/BlockWatermark";
@@ -21,13 +22,14 @@ import {
 import type { RemoteTarget } from "./lib/remote-bridge";
 import { getLiveSlotForLeaf } from "./lib/rendererPool";
 import { trackTouchScroll } from "./lib/touchScroll";
-import { useHistoryTop } from "./lib/useHistoryTop";
+import { useHistoryView } from "./lib/useHistoryTop";
 import {
   focusLeafInput,
   submitToLeaf,
   useTerminalSession,
 } from "./lib/useTerminalSession";
 import { LinkLiveCover, MirrorLiveCover } from "./MirrorNotLive";
+import { CoverReading } from "./TerminalCover";
 import { LeafOwnerCursor, TerminalOwnerCursor } from "./TerminalOwnerCursor";
 
 export type TerminalPaneHandle = {
@@ -93,11 +95,11 @@ export const TerminalPane = memo(
       mirrored ? "mirror" : "own",
       surfaceRef,
     );
-    const historyTop = useHistoryTop(
-      leafId,
-      remote !== undefined && visible,
-      surfaceRef,
-    );
+    const history = useHistoryView(leafId, touch && visible, surfaceRef);
+    const historyTop = mirrored && history.top;
+    const [dragging, setDragging] = useState(false);
+    // The rows under a cover are being read: it gives way to them.
+    const reading = touch && (dragging || history.back);
 
     // The note sits in the scroll above the grid, so taking it away would lift
     // every row by its height under the reader's finger. Measured before the
@@ -142,6 +144,7 @@ export const TerminalPane = memo(
         },
         term,
         rowHeight: () => drawnRowHeight(term()),
+        onDrag: setDragging,
       });
     }, [leafId, visible, touch]);
 
@@ -277,13 +280,15 @@ export const TerminalPane = memo(
           </div>
           {/* Who has control is said only of a live screen: one that is not
               the terminal as it is now has no control to take. */}
-          <MirrorLiveCover connection={remote.connection}>
-            <TerminalOwnerCursor
-              pty={remote.sessionId}
-              onTap={() => session.focus()}
-              inStrip={visible}
-            />
-          </MirrorLiveCover>
+          <CoverReading.Provider value={reading}>
+            <MirrorLiveCover connection={remote.connection}>
+              <TerminalOwnerCursor
+                pty={remote.sessionId}
+                onTap={() => session.focus()}
+                inStrip={visible}
+              />
+            </MirrorLiveCover>
+          </CoverReading.Provider>
         </div>
       );
     }
@@ -319,13 +324,15 @@ export const TerminalPane = memo(
           </TerminalClipboardMenu>
         )}
         {isPhoneBuild() ? (
-          <LinkLiveCover>
-            <LeafOwnerCursor
-              leafId={leafId}
-              onTap={() => session.focus()}
-              inStrip={visible && focused}
-            />
-          </LinkLiveCover>
+          <CoverReading.Provider value={reading}>
+            <LinkLiveCover>
+              <LeafOwnerCursor
+                leafId={leafId}
+                onTap={() => session.focus()}
+                inStrip={visible && focused}
+              />
+            </LinkLiveCover>
+          </CoverReading.Provider>
         ) : (
           <LeafOwnerCursor
             leafId={leafId}

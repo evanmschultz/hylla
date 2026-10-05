@@ -50,6 +50,7 @@ vi.mock("./lib/rendererPool", () => ({
       scrollLines: (n: number) => world.scrolled.push(n),
       options: {},
       onScroll: () => ({ dispose: () => {} }),
+      onResize: () => ({ dispose: () => {} }),
     },
   }),
 }));
