@@ -16723,3 +16723,32 @@ Broken if: an external target's id differs from the id Hylla would mint ingestin
 before the developer reads it; the link pass turns on without his approval; Hylla is dogfooded
 before the per-language fixtures prove versioning and incremental re-ingest.
 
+## DL-485 · DOC LINKING IS BUILT ALL AT ONCE; NO INGEST WITHOUT A SPEND CAP; A REMOVED DOC'S HISTORY IS NEVER DELETED; SUPERSEDES DL-475 ITEM 3 (dev-ruled 2026-10-04, board card defbfc5f)
+
+The developer: "Q6: A, you grade them and have me spot-check them ... we can set up a key, you and
+I together." "Q8. I don't see any reason to wait ... Why don't we build and do it all at once? ...
+Why don't we build the drift checker at the same time?" "Q10: We refuse the whole ingest until the
+cap is set ... proven that the caps work and that, if a cap is hit and then raised with dev
+approval, ingest doesn't redo the work that was already done." "Q11: ... that node_end metadata
+just gets closed ... It doesn't go away. The whole point of HYLLA is that we can filter on
+versions, Git hash, and snapshot history ... Make sure that we're not getting rid of nodes ... not
+... having to ingest the whole repo as if it's wholly new and then losing all the history".
+
+1. (Q6) The orchestrator's agents propose the answer key for the doc-link benchmark and grade it; the
+   developer spot-checks. Fixtures are small and fast, and include docs-only and PDF fixtures as well
+   as code.
+2. (Q8) Doc-to-code links, LLM doc-to-doc links and the drift checker are built together, not in
+   sequence. Only switching the LLM pass ON by default waits for graphify parity and the developer's
+   approval (DL-484 item 3). Supersedes DL-475 item 3 ("built only after the benchmark").
+3. (Q10) An ingest with no declared spend cap is refused before it starts. Caps are built, proven and
+   hardened: hitting a cap, then raising it with the developer's approval, finishes the run without
+   redoing completed work.
+4. (Q11) Nothing is ever deleted from the graph by a removal: a removed doc's node and edges have
+   their window closed at the removing version, git hash and snapshot, and stay queryable in
+   history. An open drift record on that doc closes with the doc's window, at the same point, and
+   stays in history too.
+5. Re-ingest is always incremental: only what changed is re-done; history is never thrown away.
+
+Broken if: a removal deletes a node, edge or drift record; an ingest runs without a cap; raising a
+hit cap redoes completed work; the drift checker or LLM doc links are deferred behind another lane.
+
