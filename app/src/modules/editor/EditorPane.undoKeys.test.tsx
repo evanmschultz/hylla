@@ -44,24 +44,21 @@ beforeEach(() => {
 });
 
 beforeAll(() => {
-  // jsdom's selector engine (dom-selector 8.3.2) throws "Cannot set
-  // properties of undefined (setting 'dir')" when CodeMirror's measure pass
-  // asks for a computed style. jsdom lays nothing out, so that pass reads
-  // nothing this test is about; the element's own style stands in.
-  const computed = window.getComputedStyle.bind(window);
-  window.getComputedStyle = (el, pseudo) => {
-    try {
-      return computed(el, pseudo);
-    } catch (e) {
-      if (!(e instanceof TypeError && /'dir'/.test(e.message))) throw e;
-      return (el as HTMLElement).style;
-    }
-  };
   // jsdom leaves this out; the keyboard bar asks it of the editor's surface.
+  // It reads attributes only, never a selector: jsdom's selector engine
+  // (dom-selector 8.3.2) asks this getter while it matches `:focus`, and a
+  // selector query from inside it reuses that engine's half-built match,
+  // which then throws "Cannot set properties of undefined (setting 'dir')".
   if (!("isContentEditable" in HTMLElement.prototype)) {
     Object.defineProperty(HTMLElement.prototype, "isContentEditable", {
       get(this: HTMLElement) {
-        return this.closest("[contenteditable=true]") !== null;
+        for (let el: Element | null = this; el; el = el.parentElement) {
+          const value = el.getAttribute("contenteditable");
+          if (value === "false") return false;
+          if (value === "" || value === "true" || value === "plaintext-only")
+            return true;
+        }
+        return false;
       },
     });
   }
