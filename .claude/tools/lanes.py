@@ -1137,7 +1137,7 @@ def declare(repo, job, name, port, root=None):
             raise DeclareRefused(f"the desktop on webdriver port {port} says it is '{shown}', "
                                  f"not the lane test app {ident}")
         view = wd.invoke("remote_link_settings_show")
-        if not isinstance(view, dict) or view.get("full_app_commands") != want:
+        if not isinstance(view, dict) or view.get("fullAppCommands") != want:
             raise LaneError(f"the desktop's whole-app list is not {seed}; rebuild it from this "
                             "checkout")
         base = view.get("settings") or view.get("shipped")
