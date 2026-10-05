@@ -7050,6 +7050,44 @@ while True:
         );
     }
 
+    /// Parses run on the blocking pool, never more at once than the declared
+    /// concurrency. Each parse is held long enough that an unbounded pool would
+    /// run them all together, and the peak must reach the bound, so the count
+    /// is seen to watch real overlap.
+    #[tokio::test]
+    async fn parses_in_flight_never_exceed_the_declared_concurrency() {
+        const BOUND: usize = 2;
+        let repo = fixture_repo();
+        let cancel = CancelToken::new();
+        let (blobs, _bd) = blob_store();
+        let mut pl = embedding_pipeline(embedding_store().await, blobs);
+        pl.parser = Arc::new(FileParser::holding(std::time::Duration::from_millis(40)));
+        let report = pl
+            .ingest_inner(
+                &utf8_root(&repo),
+                ArtifactRef::new("github.com/me/parse-bound", "main").unwrap(),
+                Snapshot::committed(1).unwrap(),
+                IngestRunOptions {
+                    cancel: &cancel,
+                    concurrency: BOUND,
+                    allow_dirty: false,
+                    publication_mapping: None,
+                    operation_identity: None,
+                },
+            )
+            .await
+            .expect("ingest");
+        assert!(
+            report.files_ingested > 2 * BOUND as u64,
+            "more files than the bound"
+        );
+        assert_eq!(
+            pl.parser.peak_parses_in_flight(),
+            BOUND,
+            "parses overlap up to the bound and never past it"
+        );
+    }
+
     /// No declaration can make an unparseable file parse, so that refusal comes
     /// before the prompt gate and before any server is probed: the gate never
     /// runs, and an absent declared server is never reported.

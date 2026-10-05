@@ -15,14 +15,12 @@
 //! unrecognized extension — every byte-addressable file parses, worst case
 //! into the line-per-block text fallback.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use bage::hashing::{XxHasher, norm_hash, raw_hash};
 use bage::inspect::{
     self, ExportFact, Facts, ImportFact, InspectError, OpenedFile, PlacedBlock, ScopeTree, Scopes,
     Tier2Family,
 };
-use bage::parser::{Adapter, Lang, Node as SyntaxNode, ParseError};
+use bage::parser::{Lang, Node as SyntaxNode, ParseError};
 use bage::region::{LineIndex, hash_region};
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{HashHex, Locator, LocatorError, ReExportRule};
@@ -334,6 +332,88 @@ fn exposed(node: &SyntaxNode, rule: &ReExportRule) -> Vec<std::ops::Range<usize>
     }
 }
 
+/// The one door to bage's grammars: every tree a [`FileParser`] builds passes
+/// through it, counted where bage asks for it, so a second parse of a file
+/// cannot hide behind a path that skips [`FileParser::open`]. Its own module so
+/// nothing else in this file can reach the grammars around it.
+mod port {
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+    use bage::parser::{Adapter, ByteRange, InputEdit, Lang, ParseError, ParserPort, Tree};
+
+    pub(super) struct CountingPort {
+        adapter: Adapter,
+        parses: AtomicU64,
+        in_flight: AtomicUsize,
+        peak: AtomicUsize,
+        #[cfg(test)]
+        hold: Option<std::time::Duration>,
+    }
+
+    impl CountingPort {
+        pub(super) fn new() -> Self {
+            Self {
+                adapter: Adapter::new(),
+                parses: AtomicU64::new(0),
+                in_flight: AtomicUsize::new(0),
+                peak: AtomicUsize::new(0),
+                #[cfg(test)]
+                hold: None,
+            }
+        }
+
+        #[cfg(test)]
+        pub(super) fn holding(hold: std::time::Duration) -> Self {
+            Self {
+                hold: Some(hold),
+                ..Self::new()
+            }
+        }
+
+        pub(super) fn parses(&self) -> u64 {
+            self.parses.load(Ordering::Relaxed)
+        }
+
+        pub(super) fn peak_in_flight(&self) -> usize {
+            self.peak.load(Ordering::Relaxed)
+        }
+
+        /// Runs one parse, counted and tracked in flight for its duration.
+        fn counted<T>(&self, parse: impl FnOnce() -> T) -> T {
+            self.parses.fetch_add(1, Ordering::Relaxed);
+            let now = self.in_flight.fetch_add(1, Ordering::AcqRel) + 1;
+            self.peak.fetch_max(now, Ordering::AcqRel);
+            #[cfg(test)]
+            if let Some(hold) = self.hold {
+                std::thread::sleep(hold);
+            }
+            let tree = parse();
+            self.in_flight.fetch_sub(1, Ordering::AcqRel);
+            tree
+        }
+    }
+
+    impl ParserPort for CountingPort {
+        fn parse(&self, lang: Lang, src: &[u8]) -> Result<Tree, ParseError> {
+            self.counted(|| self.adapter.parse(lang, src))
+        }
+
+        fn parse_incremental(
+            &self,
+            lang: Lang,
+            src: &[u8],
+            old: &mut Tree,
+            edit: InputEdit,
+        ) -> Result<Tree, ParseError> {
+            self.counted(|| self.adapter.parse_incremental(lang, src, old, edit))
+        }
+
+        fn changed_ranges(&self, old: &Tree, new: &Tree) -> Vec<ByteRange> {
+            self.adapter.changed_ranges(old, new)
+        }
+    }
+}
+
 /// Wraps a `bage::parser::Adapter` behind the calls `hylla-ingest` needs:
 /// route a file's language, parse it once, and read a [`ParsedFile`] (and,
 /// for an ingest, its [`FileFacts`]) off that one tree.
@@ -343,9 +423,8 @@ fn exposed(node: &SyntaxNode, rule: &ReExportRule) -> Vec<std::ops::Range<usize>
 /// once and reused across a whole ingest run instead of per file. `Sync`, so
 /// one parser serves every worker of a parallel ingest.
 pub struct FileParser {
-    adapter: Adapter,
+    port: port::CountingPort,
     hasher: XxHasher,
-    parses: AtomicU64,
 }
 
 impl Default for FileParser {
@@ -358,9 +437,8 @@ impl FileParser {
     /// Builds a parser with every bage grammar registered.
     pub fn new() -> Self {
         Self {
-            adapter: Adapter::new(),
+            port: port::CountingPort::new(),
             hasher: XxHasher,
-            parses: AtomicU64::new(0),
         }
     }
 
@@ -368,13 +446,28 @@ impl FileParser {
     /// parses, and the count is how that is checked.
     #[must_use]
     pub fn parses(&self) -> u64 {
-        self.parses.load(Ordering::Relaxed)
+        self.port.parses()
+    }
+
+    /// The most parses this parser has had running at once.
+    #[must_use]
+    pub fn peak_parses_in_flight(&self) -> usize {
+        self.port.peak_in_flight()
+    }
+
+    /// A parser whose every parse stays in flight for at least `hold`, so a
+    /// test can watch how many run at once.
+    #[cfg(test)]
+    pub(crate) fn holding(hold: std::time::Duration) -> Self {
+        Self {
+            port: port::CountingPort::holding(hold),
+            hasher: XxHasher,
+        }
     }
 
     /// The one parse of `src` as the bytes of `file_path`.
     fn open(&self, file_path: &Utf8Path, src: &[u8]) -> Result<OpenedFile, ParseFileError> {
-        self.parses.fetch_add(1, Ordering::Relaxed);
-        inspect::open_bytes(&self.adapter, file_path.as_str(), src).map_err(|error| match error {
+        inspect::open_bytes(&self.port, file_path.as_str(), src).map_err(|error| match error {
             InspectError::Parse { lang, source, .. } => ParseFileError::Parse {
                 path: file_path.to_owned(),
                 lang,

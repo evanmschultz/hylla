@@ -199,6 +199,12 @@ impl Conn {
         let conn = self.seam.raw().await;
         raw_rows(&conn, sql, params)
     }
+
+    /// The connection itself, for a test that inspects what it holds rather
+    /// than what it stores, such as its statement cache.
+    pub(crate) async fn connection(&self) -> tokio::sync::MutexGuard<'_, Connection> {
+        self.seam.raw().await
+    }
 }
 
 /// Every row `sql` produces on `conn`, detached from the statement.
