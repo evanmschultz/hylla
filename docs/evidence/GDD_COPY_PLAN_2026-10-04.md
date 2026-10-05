@@ -17,12 +17,21 @@ It replaces `docs/evidence/GDD_COPY_MODEL_PLAN_2026-09-22.md`; that plan's paths
   worktree through bage, formats and lints, writes NEW node rows into a DB branch that LINKS to
   its parent, rebuilds edges from the language server; at merge Hylla verifies, fast-forwards git,
   closes the replaced rows, promotes the branch, has a separate agent summarise, and cleans up.
-- **17 lanes (L0-L16), one seam each.** Each starts with an oracle seen failing, and each names the code
-  mutation a verify agent applies to prove the oracle fires (HYLLA §4).
+- **17 lanes (L0-L16), one seam each, plus three PROVISIONAL lanes (L17-L19)** for the Q4 items.
+  Each starts with an oracle seen failing, and each names the code mutation a verify agent applies
+  to prove the oracle fires (HYLLA §4).
 - **At most two Rust lanes run at once (DL-431).** The hot file is
   `crates/hylla-mcp/src/tools/gdd.rs`; only one lane touches it at a time.
-- **One developer question** (Q1: what the merge does with a task's in-between versions).
-  Everything else is ruled or is the orchestrator's to rule (section 6).
+- **FOUR developer questions are OPEN** on board card "GDD copy plan: 4 questions only you can
+  answer" (`4bd57c54`): Q1 merge order, Q2 task history retention, Q3 a second edit inside a task,
+  Q4 the three ruled items with no lane. Section 7. **L11, L12 and the lanes named in section 7
+  wait on them.** Everything else is ruled or is the orchestrator's to rule (section 6).
+- **An edited or created node always owes a fresh summary** (3.2 step 6): today's fold carries
+  enrichment over, so L3 clears it.
+- **Every whole-project write (format-all, the rebase) goes through the same path as an edit**
+  (3.2a).
+- **What shares a copy is the user's declared grouping** (DL-322 item 2, 3.11), never a compiled
+  one-task-per-agent.
 - **Two docs contradict DL-474** and must be corrected (section 8): HYLLA §1's GDD merge bullet
   and SPEC INV-048 both still say the merge re-ingests.
 
@@ -81,11 +90,14 @@ It replaces `docs/evidence/GDD_COPY_MODEL_PLAN_2026-09-22.md`; that plan's paths
 |---|---|
 | Leg paths are artifact-relative; absolute paths and escapes are refused | `gdd.rs:2223-2246`; tool text `gdd.rs:1862` |
 | An edit folds into the WORKING band in place | `gdd.rs:2794` (`reingest_intersection_working_set`) |
-| A committed close/insert builder already exists; `rg` finds only test callers | `crates/hylla-gdd/src/reingest.rs:397`; callers in `crates/hylla-gdd/tests/` |
+| A committed close/insert builder already exists, with ONE production caller: the working-set fold calls it at `reingest.rs:582`, inside `reingest_intersection_working_set` (`reingest.rs:557`), which `gdd.rs:2794` calls; the rest are tests (`reingest.rs:1602` on) | `crates/hylla-gdd/src/reingest.rs:397` |
+| That builder carries `enrichment` across UNCHANGED, by design: "this module has no seam that could even touch it" | `reingest.rs:19-24` |
 | Contained-arm ambiguity is typed (INV-179) | `reingest.rs` `ReingestError` (`:41`), contained group `:796` |
 | GDD builds NO language-server edges | `rg 'lsp|LanguageServer|session_pool' reingest.rs` finds nothing |
 | Ingest's edge builders take a node slice, so a subset works | `crates/hylla-ingest/src/lsp/calls.rs:172`; `imports.rs:139`; `re_exports.rs:118`; pool keyed by checkout root `pool.rs:138`, `:247` |
 | The dependant walk exists; its only production writer is refutation | `crates/hylla-ingest/src/refutation.rs:343` (`dependants_of`); `review_due` writes `:186`, `:199` |
+| `dependants_of` EXCLUDES the origin node and DROPS the cut-short list: the walk's `Reach` holds `dependants` (origin excluded, `:244-245`) and `truncated` (`:246-247`), but `dependants_of` returns only `.dependants` | `refutation.rs:243-248`, `:353-355` |
+| `RefutationPolicy` (verbs, `include_containment_ancestors`, `max_depth`) has no production constructor: `rg 'RefutationPolicy'` outside its module finds only the re-export and tests (search only) | `refutation.rs:56-72`; `crates/hylla-ingest/src/lib.rs:89`; `crates/hylla-ingest/tests/refutation_bubble_sqlite.rs:36` |
 | Graph-only legs write in place or let the agent mint edges | `update_metadata` `gdd.rs:1933-1934`; `add_edge` `gdd.rs:1897` |
 | GDD git commits go through isolated gix | `gdd.rs:5643` (`git_commit_session`) |
 | gix `=0.85.0` exposes no worktree-create call | `Cargo.toml:72`; `rg 'pub fn (add|create)'` over the pinned `gix-0.85.0/src` finds none (search only) |
@@ -181,9 +193,22 @@ it up to date is an explicit step (DL-477 item 2, section 3.5).
    node the edit created, gets a **new row** on the task branch plus a `replaced` mark. A deleted
    node gets a `deleted` mark. Nothing is updated in place (DL-491 item 1). Reuse
    `reingest_intersection_changeset` (`reingest.rs:397`), not the working-set fold.
+   - **Every node whose bytes changed, and every created node, gets its `enrichment` CLEARED on its
+     new row.** The builder passes enrichment through untouched (`reingest.rs:19-24`), and step 7
+     never reaches the edited node itself, because `dependants_of` excludes the origin
+     (`refutation.rs:244-245`). Without this clear, the edited node keeps its old summary and no
+     step ever re-summarises it (DL-489 item 3, DL-474 item 2).
+   - A node whose bytes did NOT change (a disjoint sibling shifted by offset) keeps its enrichment.
 7. **Dependants and containers.** `dependants_of` on the task scope (it sees the parent through the
    overlay) gives every node that contains or depends on a changed node. Each gets a new row with
-   no summary (DL-489 item 3). A truncated walk is reported, never silent.
+   no summary (DL-489 item 3).
+   - **The cut-short list is exposed.** `dependants_of` today returns only `.dependants` and drops
+     `truncated` (`refutation.rs:353-355`); L4 returns both, and the tool result names every
+     cut-short node. Never silent.
+   - **The walk uses a DECLARED `RefutationPolicy`**: a project-scoped settings.db row (dependency
+     verbs, `include_containment_ancestors = true`, `max_depth`), shipped as a default definition
+     (HYLLA §1 first rule). No production constructor exists today (section 2), so L4 adds the
+     declaration; an undeclared policy refuses the edit, naming the setting.
 8. **Edges from the language server and tree-sitter.** Run `lsp::{calls, imports, implements,
    re_exports}::build` on the changed nodes and their callers, with the session pool opened at the
    task worktree. Changed edges get new rows and marks.
@@ -206,6 +231,17 @@ green (DL-489 item 4).
 `hylla_gdd_done`, `hylla_gdd_update_from_base`, `hylla_search`, `hylla_graph_nav`,
 `hylla_node_full`, `hylla_question_ask`. No file, shell, git, web or summary tool.
 
+### 3.2a Whole-project writes take the same path as an edit
+
+A format-all (3.5 step 1) and the rebase in `hylla_gdd_update_from_base` (3.5 step 5, F3) change
+files the agent never touched through a leg. **Each runs 3.2 steps 6-9 for every file it
+changed:** re-parse, new rows plus marks, enrichment cleared on changed nodes, dependants, edges
+from the language server and tree-sitter, ONE `apply`.
+- **Marks move to the new parent rows after a rebase:** the parent row a mark names
+  (`parent_branch`, `parent_version_start`) is re-pointed at the row the new parent tip carries.
+- **Byte-verify (3.5 step 3) must pass after each.**
+- No whole-project step writes bytes the graph does not see.
+
 ### 3.3 Concurrency
 
 - **A file lease is an OS lock file** per `(worktree, path)` under the GDD WAL root. This is the
@@ -219,7 +255,8 @@ green (DL-489 item 4).
   inside Hylla (re-read, rebuild, re-apply) and never reaches the agent.
 - **Same region, changed under it**: the existing typed `RegionConflict`, telling the agent to
   re-read (`coordinator.rs:45-46`).
-- **Whole-project steps** (format all, lint all, commit, merge) take every lease on the branch.
+- **Whole-project steps** (format all, lint all, rebase, commit, merge) take every lease on the
+  branch, and their file writes go through 3.2a.
 
 ### 3.4 Tests
 
@@ -238,7 +275,8 @@ green (DL-489 item 4).
 
 **Fired by Hylla** after `hylla_gdd_done`, per the project's settings (DL-489 item 5). In order:
 
-1. **Whole project formatted and linted**, under the branch-wide lease. Lint must be green.
+1. **Whole project formatted and linted**, under the branch-wide lease. Lint must be green. Every
+   file the format-all changed goes through 3.2a.
 2. **User-defined checks** (declared argv list, project scope) all green. No declaration refuses
    the merge, naming the setting. "No checks" must be declared, as an empty list.
 3. **Byte-verify.** A full structural ingest of the task worktree, built to the candidate and never
@@ -252,7 +290,9 @@ green (DL-489 item 4).
    - Parent moved since the fork: typed `BaseMoved { expected, actual }`. Remedy:
      `hylla_gdd_update_from_base` rebases the task onto the new parent tip in the worktree.
      A conflict stops loudly, lists the paths and the graph nodes they touch, and is fixed with
-     GDD. Then `parent_snapshot` and `parent_epoch` move, and steps 1-5 run again.
+     GDD. A clean rebase writes the graph through 3.2a (new rows, marks moved to the new parent
+     rows, edges, one apply). Then `parent_snapshot` and `parent_epoch` move, and steps 1-5 run
+     again.
 6. **The db merge**, one transaction, CAS on the parent's epoch recorded at fork:
    - mint the parent's next committed snapshot `S_m`; map it to the fast-forwarded git hash;
    - every `replaced`/`deleted` mark whose row lives on the parent: close that row at `S_m`;
@@ -265,18 +305,24 @@ green (DL-489 item 4).
      snapshot before `S_m`, including the pre-edit snapshot and its git hash, and is hidden from
      `S_m` on. Closing it at the pre-edit snapshot itself would hide it from its own last version
      and break DL-485 item 4.
-7. **Enrichment by a separate agent** (DL-489 items 2 and 7, DL-474 item 2). The rows written at
-   `S_m` without a summary are exactly: changed nodes, their containers up to the artifact, and
-   their dependants (by construction in 3.2 step 7). The normal ready feed picks up exactly those.
+   - **This is the ORCHESTRATOR'S READING of DL-491 item 1, recorded, not a developer ruling.**
+     Basis: windows are half-open `[version_start, version_end)` (`snapshot.rs:194`); `contains`
+     is `v >= version_start && v < version_end` (`snapshot.rs:289-290`); the SQL point-in-time
+     predicate is `version_end IS NULL OR version_end > ?` (`search.rs:382`). So `version_end =
+     S_m` keeps the row visible at its last version, and hidden at `S_m`.
+7. **Enrichment by a separate agent** (DL-489 items 2 and 7, DL-474 item 2). The rows without a
+   summary are exactly: changed and created nodes (3.2 step 6), their containers up to the
+   artifact, and their dependants (3.2 step 7). The normal ready feed picks up exactly those.
    Content embeddings run when the user's setting says. Until done, queries carry the gap label
    (DL-490).
 8. **Cleanup, automatic:** `git worktree remove`; `git branch -d <task>` (safe delete, refuses
    unmerged, loudly); the task's settings.db checkout row; its lease directory.
 
-**Order of steps 6 and 7.** DL-474 item 2 listed enrichment before promotion. DL-491 item 1 (later)
-names the db merge's preconditions as "every user-defined check is green and the git merge
-succeeds", and DL-490 lets a query run over missing enrichment with a label. Promoting first keeps
-the graph equal to git if enrichment stops (spend cap, outage). Recorded as orchestrator fork F4.
+**Order of steps 6 and 7: OPEN, developer question Q1 (section 7).** DL-474 item 2 orders
+enrichment BEFORE promotion ("after git is green and enrichment is done"). The recommendation is
+to keep that order (Q1 a): enrich on the task branch, then run the db merge. The steps above still
+read promote-first (Q1 b); L11 and L12 wait on Q1 and are re-ordered to the answer. F4 is withdrawn: an order the developer ruled is not the
+orchestrator's to change.
 
 ### 3.6 Nesting: task → feature → base (DL-491 item 3)
 
@@ -299,15 +345,16 @@ the graph equal to git if enrichment stops (spend cap, outage). Recorded as orch
   "N nodes edited on this task have no summary yet; summaries run at merge", and how many have no
   vector.
 - **Concept mappings** to nodes being edited become temporary rows: kept if the node ends
-  byte-unchanged, re-checked after enrichment if it changed (DL-490 item 3).
+  byte-unchanged, re-checked after enrichment if it changed (DL-490 item 3). Provisional lane L19,
+  held on Q4.
 
 ### 3.8 The foundation tests on the copy (DL-474 item 3)
 
 - `edit_area_sum` starts a task branch, then edits on it.
 - `world.nodes()`, `world.edges()` and `artifact_node_id()` address the task branch.
 - **No assertion changes:** `gdd.rs:82-94` and `:115-120` stay byte for byte.
-- `gdd_edit_to_callee_marks_callers_stale` passes because step 7 of 3.2 writes new caller,
-  container and artifact rows with no summary ("owes a summary" = no enrichment,
+- `gdd_edit_to_callee_marks_callers_stale` passes because 3.2 step 6 clears the edited callee's
+  own enrichment and 3.2 step 7 writes new caller, container and artifact rows with no summary ("owes a summary" = no enrichment,
   `tests/gdd.rs:11`). Its line leaves `KNOWN_RED.txt` in the same change.
 
 ### 3.9 Dogfood acceptance (card "GDD dogfood acceptance…", `81008f15`)
@@ -344,6 +391,20 @@ the graph equal to git if enrichment stops (spend cap, outage). Recorded as orch
 | Touched-path inference | `session_working_paths` `gdd.rs:5317` | the task worktree's git status |
 | The shadow tools and their name-only diff | `shadow.rs:334-382` | the overlay and the db merge |
 | The working-band read filter | `reads.rs:1087`, `search.rs:431` | kept only as the legacy filter until old databases are drained |
+
+### 3.11 What shares a copy: the user's declared grouping (DL-322 item 2)
+
+- **DL-322 item 2: "WHAT SHARES A COPY IS THE USER'S DECLARED GROUPING — never a compiled workflow
+  concept"** (`docs/MVP_DECISIONS_LOG.md`, DL-322). HYLLA §1's GDD-on-a-copy bullet says the same:
+  "grouping is user-declared".
+- **So nothing in Hylla compiles "one task per agent".** A task branch is minted per declared
+  grouping unit; every agent the declaration puts in that unit is pinned to the same task branch
+  and worktree. Within one copy, 3.3's leases order their writes.
+- **The declaration** lives in settings.db (project scope, settable through Tauri and MCP; the
+  `.hylla/` import fills it, DL-491 item 4). It names the grouping key, e.g. per workflow run, per
+  workflow step, or per agent. The shipped default is a DEFINITION the user edits.
+- **No declaration refuses task start**, naming the setting (as F6).
+- The docs and README describe the grouping and how to change it (DL-322 item 2).
 
 ---
 
@@ -397,37 +458,70 @@ the graph equal to git if enrichment stops (spend cap, outage). Recorded as orch
   `crates/hylla-config/src/data_dir.rs`; a settings.db checkout row for the task branch; a
   `branch_links` row; trust inherited from the parent checkout (F2); the spawn pinned to the task
   branch.
-- **Oracle:** after task start, a `hylla_graph_edit` on the task branch lands bytes in the
-  worktree; the live checkout's bytes and `git status --short` are byte-identical before and after;
-  the worktree's HEAD is the task branch; base rows are unchanged.
-- **Red mutation:** point the task's checkout row at the live checkout. Bytes land in the live
-  tree; the oracle fires.
+- **Grouping is a declaration (3.11, DL-322 item 2).** Which agents share one task branch comes
+  from the user's declared grouping in settings.db. No compiled one-task-per-agent.
+- **Oracle A, the copy (no edit tool needed):** after task start,
+  - the worktree exists, `git worktree list` names it, and its HEAD is the task branch at the parent
+    tip;
+  - the `branch_links` row names the parent branch, `parent_snapshot` and `parent_epoch`;
+  - the spawn's lagom pin names the task branch, never the parent;
+  - a direct bage write (the test drives `Coordinator` at the task checkout root) lands bytes in the
+    worktree, while the live checkout's bytes and `git status --short` are byte-identical before
+    and after; base rows are unchanged.
+- **Oracle B, the grouping:** a declaration grouping two agents per workflow run gives both the
+  same task branch; a declaration grouping per agent gives two; no declaration refuses task start,
+  naming the setting.
+- **Red mutations:** (a) point the task's checkout row at the live checkout: bytes land in the live
+  tree, Oracle A fires; (b) mint one task per spawn whatever the declaration says: the two agents
+  get two branches, Oracle B fires.
+- **The through-the-tool edit check moves to L3**, which builds the leg on a task branch.
 - **Files:** new `crates/hylla-gdd/src/task.rs`; `crates/hylla-config/src/data_dir.rs`;
-  `crates/hylla-mcp/src/tools/gdd.rs` (the start tool, the trust lookup).
+  `crates/hylla-settings` (the grouping row); `crates/hylla-mcp/src/tools/gdd.rs` (the start tool,
+  the trust lookup).
 
 ### L3 `new-node-not-in-place` — every create or edit writes a new row and a mark
 
 - **Seam:** the four file legs on a task branch.
 - **Build:** each leg builds a ChangeSet with `reingest_intersection_changeset` plus marks, applied
-  on the task branch; the working-set fold is no longer called on a task branch.
-- **Oracle:** edit `area_sum` on a task. The base row is byte-identical in every column; the task
-  has a new row with a later `version_start` and a `replaced` mark naming the base row's
-  `version_start`; a second edit closes the first task row on the task branch; a delete writes a
-  `deleted` mark and leaves the base row open; INV-179's ambiguity tests stay green.
-- **Red mutation:** route the edit leg back through `advance_working_set`. The base row changes
-  (or no mark exists); the oracle fires.
+  on the task branch; the working-set fold is no longer called on a task branch. **Clear
+  `enrichment` on every node whose bytes changed and on every created node** (3.2 step 6); the
+  builder passes it through today (`reingest.rs:19-24`).
+- **Oracle:** `hylla_graph_edit` on `area_sum` on a task, through the tool (moved here from L2).
+  - the bytes land in the task worktree; the live checkout is byte-identical;
+  - the base row is byte-identical in every column;
+  - the task has a new row with a later `version_start` and a `replaced` mark naming the base
+    row's `version_start`;
+  - **the callee owes a summary:** the new `area_sum` row has no enrichment, while its base row
+    keeps its summary; a created node has no enrichment; a byte-unchanged sibling keeps its own;
+  - a delete writes a `deleted` mark and leaves the base row open;
+  - INV-179's ambiguity tests stay green.
+  - **Waits on Q3:** "a second edit closes the first task row on the task branch" is Q3 a. The
+    clause is written to Q3's answer before the lane closes.
+- **Red mutations:** (a) route the edit leg back through `advance_working_set`: the base row
+  changes (or no mark exists); (b) **carry the enrichment over** (skip the clear): the new callee
+  row keeps the base summary. Each must fire.
 - **Files:** `gdd.rs` (edit, create, delete, move legs); `reingest.rs`.
 
 ### L4 `dependants-rows` — containers and dependants get new rows with no summary
 
 - **Seam:** 3.2 step 7.
+- **Build:**
+  - `dependants_of` (or a sibling beside it) returns BOTH lists from `Reach`: dependants and the
+    cut-short `truncated` list it drops today (`refutation.rs:353-355`). The tool result names
+    every cut-short node.
+  - The walk takes a DECLARED `RefutationPolicy`: a project-scoped settings.db row with the
+    dependency verbs, `include_containment_ancestors = true` and `max_depth`, shipped as a default
+    definition. None is constructed in production today (section 2). An undeclared policy refuses
+    the edit, naming the setting.
 - **Oracle:** after a callee edit on a task, the caller, its containers and the artifact node each
-  have a new task row with no enrichment; their base rows keep their summaries; a truncated walk is
-  named in the result.
-- **Red mutation:** skip the `dependants_of` call. The caller keeps its summary on the task view;
-  the oracle fires.
-- **Files:** `gdd.rs`; a call into `crates/hylla-ingest/src/refutation.rs` (`dependants_of`, no
-  `mark_refuted`: an edit is not a refutation).
+  have a new task row with no enrichment; their base rows keep their summaries. With a declared
+  `max_depth = 1` on a two-hop chain, the result names the cut-short node. With no policy
+  declared, the edit refuses naming the setting.
+- **Red mutations:** (a) skip the `dependants_of` call: the caller keeps its summary on the task
+  view; (b) return only `.dependants`, as today: the cut-short node is not named. Each must fire.
+- **Files:** `gdd.rs`; `crates/hylla-ingest/src/refutation.rs` (`dependants_of` returns the
+  truncated list; no `mark_refuted`: an edit is not a refutation); `crates/hylla-settings` (the
+  policy row).
 
 ### L5 `live-edges` — edges are rebuilt from the language server as files change
 
@@ -457,6 +551,8 @@ the graph equal to git if enrichment stops (spend cap, outage). Recorded as orch
 - **Oracle:** a probe formatter records, when it runs, whether bage's WAL holds an intent for the
   file. Across 20 concurrent edits it never does. After the format, the task rows' region hashes
   match the formatted bytes. With no command declared, task start refuses, naming the setting.
+  **A format-all that rewrites a file the task never edited** writes new rows and marks for it
+  through 3.2a, and byte-verify passes afterwards.
 - **Red mutation:** call the formatter inside the coordinator's commit, before the WAL clears. The
   probe sees an intent; the oracle fires.
 - **Files:** `crates/hylla-settings` (new rows); `gdd.rs`; `crates/hylla-gdd/src/lease.rs`.
@@ -493,11 +589,22 @@ the graph equal to git if enrichment stops (spend cap, outage). Recorded as orch
   parent. The parent moved: typed `BaseMoved`, parent ref unchanged. After update-from-base the
   task fast-forwards. A rebase conflict returns the paths and the graph nodes they touch, with the
   worktree left in its pre-rebase state.
-- **Red mutation:** use `git merge` without `--ff-only`. A merge commit appears; the oracle fires.
-- **Files:** new `crates/hylla-gdd/src/git_ops.rs`.
+  - **A parent change in a file the task also edited, rebased without conflict:** the rebase
+    writes the graph through 3.2a (re-parse, new rows, edges, one apply); the task's marks name
+    the NEW parent rows; byte-verify passes.
+  - **A format-all touching a file the task did not edit:** new rows and marks through 3.2a;
+    byte-verify passes.
+- **Red mutations:** (a) use `git merge` without `--ff-only`: a merge commit appears; (b) rebase
+  the files without the graph write: byte-verify refuses after the rebase; (c) leave marks on the
+  old parent rows: the mark check fires. Each must fire.
+- **Files:** new `crates/hylla-gdd/src/git_ops.rs`; the 3.2a entry in `gdd.rs`.
+- **Order:** the 3.2a clauses need L3, L5 and L9. L10's git-only half runs in wave 2; its 3.2a
+  clauses are a follow-up `L10b` after wave 5 (section 5).
 
 ### L11 `db-merge` — close replaced rows at merge, promote, delete nothing
 
+- **WAITS ON Q1 and Q2.** Q1 sets whether this op runs before or after enrichment; Q2 sets what
+  happens to a task's in-between rows. No dispatch until both are answered.
 - **Seam:** 3.5 step 6, one storage op.
 - **Oracle (real SQLite):** before merge, base A is open at HEAD. After merge at `S_m` mapped to
   hash H:
@@ -515,6 +622,8 @@ the graph equal to git if enrichment stops (spend cap, outage). Recorded as orch
 
 ### L12 `merge-pipeline` — Hylla fires the whole merge, enriches only what changed, cleans up
 
+- **WAITS ON Q1** (the order of enrichment and the db merge) **and Q2** (whether cleanup removes
+  in-between rows). No dispatch until both are answered.
 - **Seam:** the orchestration of 3.5 steps 1-8 behind `hylla_gdd_done`.
 - **Oracle (fixture repo, real enrichment route with a declared model):** after one callee edit
   and `hylla_gdd_done`:
@@ -530,6 +639,7 @@ the graph equal to git if enrichment stops (spend cap, outage). Recorded as orch
 
 ### L13 `nested-branches` — task → feature → base
 
+- **Waits on L11, so on Q1 and Q2.**
 - **Seam:** merging into a linked parent.
 - **Oracle:** task → feature merge leaves base HEAD byte-identical and the feature view shows A′;
   feature → base then closes base A at its own `S_m`.
@@ -565,12 +675,47 @@ the graph equal to git if enrichment stops (spend cap, outage). Recorded as orch
 - **Red mutation:** re-add one `advance_working_set` call on any leg. The behaviour check fires.
 - **Last.** Touches many files; runs alone.
 
+### Provisional lanes for Q4 (dispatch only on "Q4 a"; dropped only by the developer)
+
+These are ruled requirements. Only the developer defers one (DL-348 item 11), so each has a lane
+now and **all three WAIT ON Q4**.
+
+### L17 `non-code-copy` — GDD on Markdown and data files (DL-322 items 1 and 3) · PROVISIONAL
+
+- **Seam:** a task over a non-code artifact: a temp dir of file copies (location per OS, from
+  hylla-config) paired with a linked DB branch; the original hashes recorded at copy.
+- **Oracle:** an edit to a Markdown section on a task lands in the temp copy only; the original
+  file and base rows are unchanged; at merge, an original changed since the copy refuses loudly,
+  naming the file; an unchanged original merges.
+- **Red mutation:** skip the original-hash check. The changed original is overwritten; the oracle
+  fires.
+- **Files:** `crates/hylla-gdd/src/task.rs`; `crates/hylla-config/src/data_dir.rs`.
+- **Waits on Q4, L2, L11.**
+
+### L18 `task-retention` — the retention setting and its reaper (DL-322 item 4) · PROVISIONAL
+
+- **Seam:** a settings.db retention row (project scope, Tauri and MCP, default 30 days, "forever"
+  allowed, documented) and the reaper that applies it to task history.
+- **Oracle:** with retention 0, a merged or abandoned task's history rows are gone after one reap,
+  and every base row is byte-identical; with "forever", nothing is reaped; the setting round-trips
+  through MCP; an abandoned task is reaped the same way.
+- **Red mutation:** reap base rows too. A base row disappears; the oracle fires.
+- **Files:** `crates/hylla-settings`; `crates/hylla-storage-sqlite/src/branch_link.rs`.
+- **Waits on Q4 and Q2** (Q2 decides what "task history" holds).
+
+### L19 `concept-temp-rows` — concept mappings to edited nodes are temporary (DL-490 item 3) · PROVISIONAL
+
+- **Seam:** concept membership rows on a task branch.
+- **Oracle:** a node in a concept group is edited on a task: its mapping becomes a temporary row
+  on the task; if the node ends byte-unchanged the mapping stays at merge; if it changed, the
+  mapping is re-checked after enrichment and is not served as confirmed before that.
+- **Red mutation:** carry the mapping over as confirmed. The changed node's mapping is served as
+  confirmed before re-check; the oracle fires.
+- **Files:** the concept-group storage ops; `crates/hylla-storage-sqlite/src/branch_link.rs`.
+- **Waits on Q4, L11 and Q1** (the re-check runs after the merge-time enrichment).
+
 ### Later, named so they are not lost
 
-- **Non-code copies** (DL-322 item 1: a temp dir of file copies, original hashes checked at
-  merge). Code first.
-- **Concept temporary rows** under GDD (DL-490 item 3).
-- **Retention reaper** for abandoned tasks (DL-322 item 4), once Q1 is answered.
 - **App surfaces** to start, watch and merge a task (Rule Zero applies).
 
 ---
@@ -583,16 +728,21 @@ Each line is one wave. At most two Rust lanes. Only one lane per wave edits `gdd
 |---|---|---|---|
 | 1 | L0 `gdd-floor` (settings, cli tests) | L1 `branch-overlay` (storage) | disjoint crates |
 | 2 | L2 `task-start` (gdd.rs) | L10 `ff-merge-git` (new git module) | L10 needs only git |
-| 3 | L3 `new-node-not-in-place` (gdd.rs) | L11 `db-merge` (storage) | both need L1 |
+| 3 | L3 `new-node-not-in-place` (gdd.rs) | L11 `db-merge` (storage) — **only if Q1, Q2 answered** | both need L1 |
 | 4 | L4 `dependants-rows` (gdd.rs) | L9 `byte-verify` (ingest) | L9 needs L1, L3 |
 | 5 | L5 `live-edges` (gdd.rs) | L13 `nested-branches` (storage, git) | L13 needs L10, L11 |
 | 6 | L6 `file-lease` (gdd.rs, lease.rs) | L15 `foundation-on-copy` | L15 needs L2, L3, L4 |
+| 6b | L10b (3.2a clauses of L10: rebase through the edit path) | — | needs L3, L5, L9 |
 | 7 | L7 `format-lint-queue` (gdd.rs) | L14 `task-queries` | L14 needs fast-ingest L1q |
-| 8 | L8 `own-tests` (new tool file) | — | registry edit |
-| 9 | L12 `merge-pipeline` (gdd.rs) | — | needs L7-L11 |
+| 8 | L8 `own-tests` (new tool file) | L17 `non-code-copy` (PROVISIONAL) | L17 needs Q4, L2, L11 |
+| 9 | L12 `merge-pipeline` (gdd.rs) | L18 `task-retention` (PROVISIONAL) | L12 needs L7-L11 and Q1, Q2; L18 needs Q4, Q2 |
+| 9b | L19 `concept-temp-rows` (PROVISIONAL) | — | needs Q4, Q1, L11 |
 | 10 | L16 `retire-band` | — | alone, last |
 | then | dogfood (3.9) | | not a code lane |
 
+- **Question gates.** Unanswered Q1 or Q2 holds L11, and with it L12, L13, L17, L19. L3's
+  second-edit clause is written to Q3's answer. L17-L19 dispatch only on "Q4 a". If L11 is held in
+  wave 3, its slot goes to the next unblocked lane; nothing waits idle on a question.
 - The fast-ingest plan's Rust lanes compete for the same two slots. The orchestrator interleaves;
   this table fixes only the order inside GDD.
 - Shared files beyond `gdd.rs`: `crates/hylla-gdd/src/lib.rs` (one `mod` line per lane, L2 → L6 →
@@ -610,8 +760,8 @@ Each line is one wave. At most two Rust lanes. Only one lane per wave edits `gdd
 - **F3 · Bringing a copy up to date.** Rec: rebase the task onto the new parent tip, so the
   fast-forward brings no merge commit into the user's branch (DL-477 item 1). Alternative: merge
   the parent into the task, which then fast-forwards a merge commit into the base.
-- **F4 · Promote before enrich.** Rec: db merge, then enrichment (3.5). Reason given there. If the
-  orchestrator reads DL-474 item 2's order as binding, this becomes a developer question.
+- **F4 · WITHDRAWN.** The order of enrichment and the db merge is DL-474 item 2's, so it is the
+  developer's: now Q1 (section 7).
 - **F5 · Graph-only legs.** Rec: `add_edge` and `update_metadata` leave the GDD ceiling (DL-489
   item 2, DL-491 item 1); doc→code proposals move to the doc-linking plan.
 - **F6 · Declarations GDD needs.** Rec: format, lint, test and merge-check commands are
@@ -619,45 +769,62 @@ Each line is one wave. At most two Rust lanes. Only one lane per wave edits `gdd
   is an explicit empty list. Shipped definitions carry no command (HARDCODES-NOTHING).
 - **F7 · Git branch names.** Rec: a declared pattern, shipped as `hylla/feature/<name>` and
   `hylla/task/<id>`, using DL-491 item 3's words.
+- **Not a fork: the grouping per copy.** DL-322 item 2 rules it a user declaration (3.11). The
+  orchestrator rules only the shipped default definition's value.
+- **The orchestrator's reading of DL-491 item 1's closing point** (3.5 step 6): close at `S_m`,
+  which keeps the row visible at its last version under half-open windows. Recorded as a reading,
+  not a developer ruling.
 
 ---
 
-## 7. Developer question (DL-471 form)
+## 7. Developer questions — ALL FOUR OPEN
 
-### Q1 · At merge, what happens to the versions a task made in between?
+**Asked on board card "GDD copy plan: 4 questions only you can answer (merge order, task history,
+edits within a task, deferrals)"** (`4bd57c54`, column `waiting_on_human`, no answer yet). The
+card holds the full wording; this section mirrors it and names what waits. Answer like: "Q1 a, Q2
+a, Q3 a, Q4 a".
 
-**What is asked.** Inside a task, an agent may change one function several times before the
-merge. Each change makes a new row on the task branch (DL-491). At merge only the LAST version
-goes into your branch. This asks what happens to the earlier ones.
+### Q1 · Order at merge — OPEN
 
-**Words.** *Task branch*: the agent's own copy, in the database and in git. *In-between version*:
-a state of a node that existed on the task but never on your branch.
+- **Asked:** DL-474 item 2 says the db merge happens "after git is green and enrichment is done".
+  Keep that order?
+- **a) (Rec) Keep the ruled order:** enrich on the task branch (changed nodes, everything above
+  them, dependants), then promote. The graph moves only once enriched; DL-490 still covers a
+  failure.
+- **b) Db merge first, then enrich:** if enrichment stops midway the graph still matches git, with
+  the gaps labelled (DL-490).
+- **Waits:** L11, L12, and through L11: L13, L17, L19. 3.5 steps 6-7 are re-ordered to the answer.
 
-**Why it matters.** Three rulings pull different ways:
-- DL-322 item 4: GDD history is kept for a time you set (default 30 days). SPEC INV-048 says the
-  same.
-- DL-474: after the merge the task branch is deleted and nothing is left behind.
-- DL-485 / DL-491: nothing is deleted from the graph.
+### Q2 · Task history retention — OPEN
 
-**Options.**
-- **a) (Rec) Keep them as history for the retention time, then remove them.** The task branch
-  disappears from every list and normal query at merge; its in-between rows stay readable only
-  as task history until the retention setting expires.
-  - Means: you can look back at how a change was made for 30 days (or forever).
-  - Costs: the rows outlive the merge, which reads against DL-474's "nothing left behind".
-  - Opens: audit of how an agent worked. Blocks nothing.
-- **b) Delete them at the merge.** Only the final version survives, in your branch.
-  - Means: nothing of the task remains after merge.
-  - Costs: the work's history is lost at once; DL-322 item 4's retention then covers only
-    abandoned tasks.
-  - Opens: the simplest merge. Blocks looking back at an agent's steps.
-- **c) Commit every write step in git, so every in-between version becomes part of your
-  branch's history** (the fast-forward carries the commits over).
-  - Means: every version is queryable by its git hash, forever, like any commit.
-  - Costs: many small commits in your branch's history, one per agent write.
-  - Opens: exact time travel through the agent's work. Blocks a tidy history.
+- **Asked:** an agent edits one function three times in a task (versions 1, 2, 3); only 3 reaches
+  the base. What happens to 1 and 2?
+- **a) (Rec)** Keep them as task history for the declared retention period (DL-322 item 4), then
+  remove them.
+- **b)** Keep them forever.
+- **c)** Drop them at merge.
+- **Why asked:** DL-322 item 4 (retention), DL-474 ("nothing left behind") and DL-485 / DL-491
+  (nothing deleted) pull different ways.
+- **Waits:** L11, L12, L18.
 
-**Answer like:** "Q1 a".
+### Q3 · A second edit inside one task — OPEN
+
+- **Asked:** DL-491 item 1 closes a replaced node's window at merge. When an agent edits the same
+  function twice inside a task, does the first TASK version close when the second is made (on the
+  task branch only), or does everything wait for merge?
+- **a) (Rec)** The first task version closes on the task branch when the second is made, so the
+  task's own view is right while it works. Base rows still close only at merge.
+- **b)** Nothing closes until merge.
+- **Waits:** L3's second-edit clause; L1's and L11's handling of task-only rows follow it.
+
+### Q4 · Three ruled items with no lane — OPEN
+
+- **Asked:** only the developer defers a ruled requirement (DL-348 item 11). Three had no lane:
+  (1) GDD copies of non-code files (DL-322 items 1, 3); (2) the retention setting itself (DL-322
+  item 4); (3) temporary concept rows under GDD (DL-490 item 3).
+- **a) (Rec) Give each a lane now** (they are small): provisional L17, L18, L19 (section 4).
+- **b)** Defer one or more, naming which.
+- **Waits:** L17, L18, L19.
 
 ---
 
@@ -676,8 +843,8 @@ a state of a node that existed on the task but never on your branch.
 ## 9. What this pass did not cover, unknowns, and tooling notes
 
 **Dropped from this pass, on purpose:**
-- Non-code copies, the retention reaper, concept temporary rows and the app surfaces are named
-  in "Later" only, with no oracle yet.
+- The app surfaces are named in "Later" only, with no oracle yet. Non-code copies, retention and
+  concept temporary rows now have PROVISIONAL lanes (L17-L19), held on Q4.
 - Per-version uuids (DL-217) are not built here; new tables carry one.
 - Doc→code edge proposal and confirmation are left to the doc-linking plan.
 
@@ -698,3 +865,29 @@ a state of a node that existed on the task but never on your branch.
   registry, which outranks docs (HYLLA §8). Each lane must cite Context7 itself.
 - `graphify query` returned a truncated, mostly unrelated neighbourhood for the overlay question;
   `rg` and the real bytes were used to locate everything above.
+
+---
+
+## Changelog
+
+- **2026-10-04, revision 2 (orchestrator fixes 4-8; Read/Edit only, read-only git, no code run).**
+  - **Fix 4:** an edited or created node re-summarises. 3.2 step 6 and L3 clear `enrichment` on
+    every byte-changed and created node, because `reingest_intersection_changeset` passes it
+    through (`reingest.rs:19-24`) and `dependants_of` excludes the origin (`refutation.rs:245`).
+    L3 oracle "the callee owes a summary"; red mutation "carry the enrichment over". L4 exposes
+    the cut-short list `dependants_of` drops (`refutation.rs:353-355`) and takes a declared
+    `RefutationPolicy` (none is constructed in production today).
+  - **Fix 5:** new 3.2a: format-all (3.5 step 1) and the rebase (3.5 step 5, F3) go through the
+    edit path; marks move to the new parent rows; byte-verify after each. L7 and L10 oracles
+    extended; L10's 3.2a half is wave 6b (L10b).
+  - **Fix 6:** new 3.11: what shares a copy is the user's declared grouping (DL-322 item 2, HYLLA
+    §1); L2 reads it from a declaration, with its own oracle.
+  - **Fix 7:** L2's oracle checks worktree, link, pin and a direct bage write; the through-the-tool
+    edit check moved to L3.
+  - **Fix 8:** section 2 corrected: `reingest_intersection_changeset` has a production caller at
+    `reingest.rs:582`, inside `reingest_intersection_working_set`, called from `gdd.rs:2794`.
+  - Recorded as the orchestrator's reading: closing a replaced row at `S_m` keeps it visible at
+    its last version (`snapshot.rs:194`, `:289`; `search.rs:382`).
+  - Section 7 now mirrors the four OPEN questions on card `4bd57c54`. F4 withdrawn into Q1. L11,
+    L12, L13 wait on Q1 and Q2; L3's second-edit clause on Q3. Provisional lanes L17
+    `non-code-copy`, L18 `task-retention`, L19 `concept-temp-rows` wait on Q4.
