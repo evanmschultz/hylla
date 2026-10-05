@@ -23,6 +23,7 @@ import { cn } from "@/lib/utils";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import {
+  ArrowRight01Icon,
   Cancel01Icon,
   FilterHorizontalIcon,
   Folder01Icon,
@@ -33,6 +34,7 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   forwardRef,
   useEffect,
+  useId,
   useImperativeHandle,
   useRef,
   useState,
@@ -50,23 +52,31 @@ type SearchHit = {
 };
 
 type SearchResult = {
+  /** One page of every match, best first. */
   hits: SearchHit[];
+  /** Every match, across all pages. */
+  total: number;
+  /** The walk stopped at `scan_limit` entries; matches past it went unseen. */
   truncated: boolean;
+  scan_limit: number;
   /** OS privacy-guarded folders the walk declined to enter. */
   skipped_protected: string[];
 };
 
 /**
- * Hits asked of the desktop at most. It returns its best that many, so a list
- * that long may be missing some, and says so.
+ * Hits asked of the desktop at a time. A page, never a cap: the rest come a
+ * page more at each "Show more".
  */
-const LIMIT = 200;
+const PAGE = 200;
 
 /**
  * A line the search says to the reader. It is read, not glanced at, so it is
  * the explorer's body size, a tree row's, never a caption's.
  */
 const SAYS = "px-3 py-2 text-[0.8125rem] text-muted-foreground";
+const SAYS_ERROR = "px-3 py-2 text-[0.8125rem] text-destructive";
+const SAYS_WARNING =
+  "px-3 py-2 text-[0.8125rem] text-amber-700 dark:text-amber-400";
 /** Short enough that the list follows each letter as it is typed. */
 const DEBOUNCE_MS = 150;
 
@@ -164,8 +174,16 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
     const [results, setResults] = useState<SearchHit[]>([]);
     const [selectedIndex, setSelectedIndex] = useState(0);
     const [searching, setSearching] = useState(false);
-    const [truncated, setTruncated] = useState(false);
+    const [total, setTotal] = useState(0);
+    const [loadingMore, setLoadingMore] = useState(false);
+    // The desktop refused a page: said, never shown as "No matches".
+    const [failed, setFailed] = useState(false);
+    // The walk's own bound, when it stopped there: matches past it are unseen.
+    const [stoppedAt, setStoppedAt] = useState<number | null>(null);
     const [skippedProtected, setSkippedProtected] = useState<string[]>([]);
+    // Bumped by every new search, so a page asked for by an older one is
+    // dropped when it lands.
+    const generation = useRef(0);
     const [everywhere, setEverywhere] = useState(false);
     const [kind, setKind] = useState<HitKind>("all");
     const [order, setOrder] = useState<HitOrder>("match");
@@ -191,7 +209,8 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
         setResults([]);
         setSelectedIndex(0);
         setSearching(false);
-        setTruncated(false);
+        setTotal(0);
+        setStoppedAt(null);
         setSkippedProtected([]);
         setEverywhere(false);
         setKind("all");
@@ -199,13 +218,29 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
       }
     }, [open]);
 
+    /** One page of the current search, from `offset`. */
+    const ask = (offset: number) =>
+      invoke<SearchResult>("fs_search", {
+        root: searchRoot,
+        query: searchPattern(query.trim(), match),
+        limit: PAGE,
+        offset,
+        showHidden,
+        workspace: currentWorkspaceEnv(),
+      });
+
+    // biome-ignore lint/correctness/useExhaustiveDependencies: `ask` reads exactly these
     useEffect(() => {
+      generation.current += 1;
+      setLoadingMore(false);
+      setFailed(false);
       const q = query.trim();
       if (q.length === 0) {
         setResults([]);
         setSelectedIndex(0);
         setSearching(false);
-        setTruncated(false);
+        setTotal(0);
+        setStoppedAt(null);
         setSkippedProtected([]);
         return;
       }
@@ -213,16 +248,11 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
       let alive = true;
       const handle = setTimeout(async () => {
         try {
-          const res = await invoke<SearchResult>("fs_search", {
-            root: searchRoot,
-            query: searchPattern(q, match),
-            limit: LIMIT,
-            showHidden,
-            workspace: currentWorkspaceEnv(),
-          });
+          const res = await ask(0);
           if (alive) {
             setResults(res.hits);
-            setTruncated(res.truncated || res.hits.length >= LIMIT);
+            setTotal(res.total);
+            setStoppedAt(res.truncated ? res.scan_limit : null);
             setSkippedProtected(res.skipped_protected);
             setSelectedIndex(0);
           }
@@ -230,9 +260,11 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
           if (alive) {
             console.error("fs_search failed:", e);
             setResults([]);
-            setTruncated(false);
+            setTotal(0);
+            setStoppedAt(null);
             setSkippedProtected([]);
             setSelectedIndex(0);
+            setFailed(true);
           }
         } finally {
           if (alive) setSearching(false);
@@ -244,6 +276,23 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
         clearTimeout(handle);
       };
     }, [query, searchRoot, showHidden, match]);
+
+    const showMore = async () => {
+      const asked = generation.current;
+      setLoadingMore(true);
+      try {
+        const res = await ask(results.length);
+        if (asked !== generation.current) return;
+        setResults((was) => [...was, ...res.hits]);
+        setTotal(res.total);
+        setStoppedAt(res.truncated ? res.scan_limit : null);
+      } catch (e) {
+        console.error("fs_search failed:", e);
+        if (asked === generation.current) setFailed(true);
+      } finally {
+        if (asked === generation.current) setLoadingMore(false);
+      }
+    };
 
     useImperativeHandle(
       ref,
@@ -280,7 +329,9 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
     };
 
     return (
-      <div className="flex flex-col">
+      // With hits on screen the list takes the panel's rest and scrolls in
+      // it, so the box stays put and the last hit and Show more are reached.
+      <div className={cn("flex flex-col", active && "min-h-0 flex-1")}>
         {open ? (
           <div className="flex shrink-0 items-center gap-1 px-2 py-1.5 animate-in fade-in-0 slide-in-from-top-3 duration-200 ease-out">
             <div className="relative min-w-0 flex-1">
@@ -405,6 +456,10 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
             <div className="py-1" ref={scrollRef}>
               {searching && shown.length === 0 ? (
                 <div className={SAYS}>Searching…</div>
+              ) : failed && shown.length === 0 ? (
+                <div role="alert" data-tone="error" className={SAYS_ERROR}>
+                  Search failed
+                </div>
               ) : shown.length === 0 ? (
                 <div className={SAYS}>No matches</div>
               ) : (
@@ -511,17 +566,41 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                   );
                 })
               )}
-              {truncated && results.length > 0 ? (
-                <div className={SAYS}>Some results only. Type more.</div>
+              {results.length < total ? (
+                <div
+                  className="flex items-center justify-between gap-2 pr-2"
+                  data-testid="explorer-search-more"
+                >
+                  <span className={SAYS}>
+                    {`${results.length.toLocaleString()} of ${total.toLocaleString()}`}
+                  </span>
+                  <Button
+                    variant="outline"
+                    size={touch ? "touch" : "sm"}
+                    disabled={loadingMore}
+                    onClick={() => void showMore()}
+                  >
+                    Show more
+                  </Button>
+                </div>
+              ) : null}
+              {failed && shown.length > 0 ? (
+                <div role="alert" data-tone="error" className={SAYS_ERROR}>
+                  More not loaded
+                </div>
+              ) : null}
+              {stoppedAt !== null ? (
+                <div
+                  role="status"
+                  data-tone="warning"
+                  className={SAYS_WARNING}
+                  data-testid="explorer-search-stopped"
+                >
+                  {`Stopped after ${stoppedAt.toLocaleString()} items. Search a smaller folder.`}
+                </div>
               ) : null}
               {skippedProtected.length > 0 ? (
-                <div
-                  className={SAYS}
-                  title={skippedProtected.join("\n")}
-                  data-testid="explorer-search-skipped-protected"
-                >
-                  {`${skippedProtected.length} protected folder${skippedProtected.length === 1 ? "" : "s"} skipped`}
-                </div>
+                <SkippedProtected folders={skippedProtected} touch={touch} />
               ) : null}
             </div>
           </ScrollArea>
@@ -530,6 +609,71 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
     );
   },
 );
+
+/**
+ * The guarded folders a search did not enter: a count, and on a tap, which.
+ * Each is named, with where it is, so the reader can open it on purpose.
+ */
+function SkippedProtected({
+  folders,
+  touch,
+}: {
+  folders: readonly string[];
+  touch: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const listId = useId();
+  const listRef = useRef<HTMLUListElement>(null);
+  const n = folders.length;
+  // The names open under the last hit, below the fold of a long list: they
+  // come into view as they open.
+  useEffect(() => {
+    if (open) listRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [open]);
+  return (
+    <div>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={listId}
+        onClick={() => setOpen((o) => !o)}
+        data-testid="explorer-search-skipped-protected"
+        className={cn(
+          SAYS,
+          "flex w-full items-center gap-1 text-left hover:text-foreground",
+          touch && "min-h-(--touch-target)",
+        )}
+      >
+        <HugeiconsIcon
+          icon={ArrowRight01Icon}
+          size={13}
+          strokeWidth={2}
+          aria-hidden="true"
+          className={cn("shrink-0 transition-transform", open && "rotate-90")}
+        />
+        {`${n} protected folder${n === 1 ? "" : "s"} skipped`}
+      </button>
+      {open ? (
+        <ul id={listId} ref={listRef} className="pb-1">
+          {folders.map((f) => (
+            <li
+              key={f}
+              title={f}
+              className="flex min-w-0 items-center gap-1.5 px-3 py-1 pl-7 text-[0.8125rem]"
+            >
+              <span className="max-w-[75%] shrink-0 truncate">
+                {baseName(f)}
+              </span>
+              <span className="ml-auto min-w-0 truncate text-muted-foreground">
+                {folderOf(f)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
 
 /**
  * Which hits show and in what order, behind one finger-sized button beside

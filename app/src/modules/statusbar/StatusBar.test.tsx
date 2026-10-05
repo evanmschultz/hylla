@@ -87,7 +87,7 @@ describe("compact status bar", () => {
   it("draws no path line when told the screen already names the place", () => {
     render(<StatusBar {...base} compact showPath={false} />);
     expect(screen.queryByTestId("path-line")).toBeNull();
-    expect(screen.getByRole("button", { name: "More status" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Status" })).toBeTruthy();
   });
 
   it("a narrow desktop window keeps its path line", () => {
@@ -156,7 +156,7 @@ describe("compact status bar", () => {
 
   it("overflow menu content is capped to the space Radix measured", () => {
     render(<StatusBar {...base} compact />);
-    fireEvent.click(screen.getByRole("button", { name: "More status" }));
+    fireEvent.click(screen.getByRole("button", { name: "Status" }));
     const content = document.querySelector('[data-slot="popover-content"]');
     expect(content).not.toBeNull();
     const cls = content?.getAttribute("class") ?? "";
@@ -167,7 +167,7 @@ describe("compact status bar", () => {
 
   it("overflow menu never opens as an empty bubble when every pill is idle", () => {
     render(<StatusBar {...base} compact />);
-    fireEvent.click(screen.getByRole("button", { name: "More status" }));
+    fireEvent.click(screen.getByRole("button", { name: "Status" }));
     const note = screen.getByText("No status to report");
     // Shown by `only:` exactly when every sibling rendered nothing.
     expect(note.className).toContain("only:block");

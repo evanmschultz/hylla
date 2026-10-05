@@ -6,6 +6,11 @@ import {
   type TestInfo,
   test,
 } from "@playwright/test";
+import {
+  fakeKeyboard,
+  mountPhoneHandling,
+  showKeyboard,
+} from "./fake-keyboard";
 import { picture } from "./picture";
 import { installTauriStub } from "./tauri-stub";
 
@@ -122,15 +127,54 @@ test.describe("the phone's Files panel", () => {
     ).toEqual(["Up to lib", "Up to src", "More folders above"]);
     // Back is a chevron and a name: no words around it.
     await expect(drawer(page)).not.toContainText("Back to");
+    // One line, not a row of back buttons: one chevron leads it, on back.
+    await expect(path(page).locator("svg")).toHaveCount(1);
+    await expect(page.getByTestId("explorer-back").locator("svg")).toHaveCount(
+      1,
+    );
 
-    // One edge: the header's folder, the path line's chevron and each row's
-    // icon start the same distance in.
-    const [header, chevron, rowIcon] = await lefts([
-      page.getByTestId("explorer-folder-name").locator("img"),
+    // The folder's name is the panel's title: a heading, larger than a row's
+    // name, in the text colour, heavy.
+    const title = page.getByRole("heading", { name: "deep" });
+    await expect(title).toHaveAttribute("data-testid", "explorer-folder-name");
+    const looks = await title.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      const probe = document.createElement("span");
+      probe.className = "text-foreground";
+      document.body.append(probe);
+      const fg = getComputedStyle(probe).color;
+      probe.remove();
+      return {
+        size: Number.parseFloat(cs.fontSize),
+        weight: Number(cs.fontWeight),
+        foreground: cs.color === fg,
+      };
+    });
+    const rowSize = await row(page, "x.ts").evaluate((el) =>
+      Number.parseFloat(getComputedStyle(el).fontSize),
+    );
+    expect(looks.size, "title vs a row's name").toBeGreaterThan(rowSize * 1.2);
+    expect(looks.weight).toBeGreaterThanOrEqual(600);
+    expect(looks.foreground, "the text colour, not a muted grey").toBe(true);
+
+    // One edge, at the phone's margin: the title, the path line's chevron and
+    // each row's icon start the same distance in, and that is 16 px.
+    const panelLeft =
+      (await page.locator('[data-slot="sheet-content"]').boundingBox())?.x ??
+      Number.NaN;
+    const titleLeft = await title.evaluate((el) => {
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      return r.getBoundingClientRect().left;
+    });
+    const [chevron, rowIcon] = await lefts([
       page.getByTestId("explorer-back").locator("svg"),
       row(page, "x.ts").locator("img"),
     ]);
-    expect(Math.abs(header - rowIcon), "header vs rows").toBeLessThanOrEqual(1);
+    expect(rowIcon - panelLeft, "rows' inset").toBeCloseTo(16, 0);
+    expect(Math.abs(titleLeft - rowIcon), "title vs rows").toBeLessThanOrEqual(
+      1,
+    );
     expect(
       Math.abs(chevron - rowIcon),
       "path line vs rows",
@@ -140,7 +184,6 @@ test.describe("the phone's Files panel", () => {
     const scan = await new AxeBuilder({ page })
       .include('[data-slot="sheet-content"]')
       .withTags(WCAG_TAGS)
-      .withRules(["target-size"])
       .analyze();
     expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
 
@@ -268,6 +311,62 @@ test.describe("the phone's Files panel", () => {
     });
   });
 
+  /**
+   * With the keyboard up the panel is the list and the one bar above the
+   * keyboard, as an iPhone's own screens are: no panel tabs floating over the
+   * keyboard, no empty band under the list, and a bar that is the panel's last
+   * row rather than one running on under the dimmed screen beside it.
+   */
+  test("with the keyboard up, the panel ends at a bar of its own width", async ({
+    page,
+  }, info) => {
+    phoneOnly(info);
+    await page.addInitScript(fakeKeyboard);
+    await mount(page, "files");
+    await mountPhoneHandling(page);
+    // The home bar's inset, which a browser reports as none.
+    await page.evaluate(() =>
+      document.documentElement.style.setProperty("--safe-bottom", "34px"),
+    );
+    await into(page, "src");
+    const rail = drawer(page).getByRole("toolbar", { name: "Sidebar panels" });
+    await expect(rail).toBeVisible();
+
+    await drawer(page).getByRole("button", { name: "Search files" }).click();
+    const box = drawer(page).getByRole("textbox", { name: "Search files" });
+    await box.focus();
+    const size = page.viewportSize() ?? { width: 375, height: 667 };
+    await showKeyboard(page, Math.round(size.height * 0.4));
+    const bar = page.getByRole("toolbar", { name: "Keyboard keys" });
+    await expect(bar).toBeVisible();
+
+    // The panel's tabs give way to the keyboard.
+    await expect(rail).toBeHidden();
+    const panel = await page
+      .locator('[data-slot="sheet-content"]')
+      .boundingBox();
+    const barBox = await bar.boundingBox();
+    if (panel === null || barBox === null) throw new Error("not laid out");
+    // The bar spans the panel, not the screen.
+    expect(barBox.x, "bar's left").toBeCloseTo(panel.x, 0);
+    expect(barBox.width, "bar's width").toBeCloseTo(panel.width, 0);
+    expect(barBox.width).toBeLessThan(size.width - 10);
+    // And the panel's content runs down to it: no band between.
+    const contentBottom = await page
+      .locator('[data-slot="sheet-content"] [data-sidebar-group]')
+      .evaluate((el) => el.getBoundingClientRect().bottom);
+    expect(Math.abs(contentBottom - barBox.y), "gap over the bar").toBeLessThan(
+      1.5,
+    );
+    await picture(page, info, "files-keyboard-up");
+
+    // Hide keyboard brings the tabs back.
+    await bar.getByRole("button", { name: "Hide keyboard" }).click();
+    await showKeyboard(page, 0);
+    await expect(bar).toBeHidden();
+    await expect(rail).toBeVisible();
+  });
+
   test("a left-edge swipe goes up a folder, and at the top closes the panel", async ({
     page,
   }, info) => {
@@ -307,6 +406,14 @@ test.describe("the phone's Files panel", () => {
     await box.fill("a");
     const hits = drawer(page).locator("[data-search-hit]");
     await expect(hits.first()).toBeVisible();
+    // A hit is a row, not the ring the Settings search marks its find with.
+    expect(
+      await hits.evaluateAll(
+        (els) =>
+          els.filter((e) => getComputedStyle(e).outlineStyle !== "none").length,
+      ),
+      "hits drawn with an outline",
+    ).toBe(0);
     await expect(drawer(page)).not.toContainText("or more letters");
     // Only what is in zeta: nothing from the folders above it.
     expect(
@@ -335,7 +442,49 @@ test.describe("the phone's Files panel", () => {
     expect(share).toBeLessThanOrEqual(0.75 + 0.01);
     await picture(page, info, "files-3-search-here");
 
+    // A list longer than the panel scrolls inside it: the box stays put and
+    // nothing runs on under the panel's tabs.
     await scope.getByRole("radio", { name: "Everywhere" }).click();
+    await box.fill("t");
+    await expect(
+      drawer(page).locator('[data-search-hit="fxc/zeta/zt-15.txt"]'),
+    ).toBeAttached();
+    const fit = await page.evaluate(() => {
+      const list = document.querySelector(
+        '[data-slot="sheet-content"] [data-slot="scroll-area"]',
+      ) as HTMLElement;
+      const rail = document.querySelector(
+        '[data-slot="sheet-content"] [data-sidebar-rail]',
+      ) as HTMLElement;
+      const viewport = list.querySelector(
+        '[data-slot="scroll-area-viewport"]',
+      ) as HTMLElement;
+      const chain: string[] = [];
+      for (
+        let e: HTMLElement | null = viewport;
+        e && !e.matches('[data-slot="sheet-content"]');
+        e = e.parentElement
+      ) {
+        chain.push(
+          `${e.getAttribute("data-slot") ?? e.tagName} ${Math.round(e.getBoundingClientRect().height)}/${e.scrollHeight}`,
+        );
+      }
+      return {
+        listBottom: list.getBoundingClientRect().bottom,
+        railTop: rail.getBoundingClientRect().top,
+        scrolls: viewport.scrollHeight > viewport.clientHeight,
+        chain,
+      };
+    });
+    expect(fit.listBottom, "list's bottom vs the tabs").toBeLessThanOrEqual(
+      fit.railTop + 0.5,
+    );
+    // Control: the hits are more than the panel holds.
+    expect(fit.scrolls, `the list scrolls in its own box: ${fit.chain}`).toBe(
+      true,
+    );
+    await expect(box).toBeInViewport();
+
     await box.fill("re");
     await expect(
       drawer(page).locator('[data-search-hit="README.md"]'),
@@ -345,7 +494,6 @@ test.describe("the phone's Files panel", () => {
     const scan = await new AxeBuilder({ page })
       .include('[data-slot="sheet-content"]')
       .withTags(WCAG_TAGS)
-      .withRules(["target-size"])
       .analyze();
     expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
 
@@ -404,7 +552,6 @@ test.describe("the phone's file editor", () => {
     const scan = await new AxeBuilder({ page })
       .include('[data-testid="keyboard-bar"]')
       .withTags(WCAG_TAGS)
-      .withRules(["target-size"])
       .analyze();
     expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
 

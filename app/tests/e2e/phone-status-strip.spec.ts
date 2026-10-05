@@ -165,6 +165,41 @@ for (const zoom of [1, 1.55]) {
       expect(cut, `${button} cut`).toBe(false);
     }
     await expect(page.getByTestId("terminal-owner-word")).toHaveText("Yours");
+
+    // Keys and Compose behave alike: one font, and both words or both marks,
+    // whichever this width takes; every mark on the strip one size.
+    const faces = await page.evaluate(() =>
+      ["terminal-keys-open", "terminal-compose-open"].map((id) => {
+        const b = document.querySelector(`[data-testid="${id}"]`) as Element;
+        const shown = (sel: string) => {
+          const el = b.querySelector(sel);
+          return el !== null && el.getBoundingClientRect().width > 1;
+        };
+        return {
+          font: getComputedStyle(b).fontFamily,
+          word: shown("[data-strip-word]"),
+          mark: shown("[data-strip-mark]"),
+        };
+      }),
+    );
+    expect(faces[0]).toEqual(faces[1]);
+    expect(
+      faces[0].word !== faces[0].mark,
+      "a word or a mark, never both",
+    ).toBe(true);
+    // The narrow strip takes marks; at 100% there is room for the words.
+    expect(faces[0].mark).toBe(zoom > 1);
+    const marks = await bar.evaluate((el) =>
+      [...el.querySelectorAll("button svg")]
+        .filter((s) => s.getBoundingClientRect().width > 1)
+        .map((s) => Math.round(s.getBoundingClientRect().width)),
+    );
+    expect(new Set(marks).size, `mark sizes ${marks}`).toBe(1);
+    // The status button is its own mark, never a second "…" beside the
+    // header's menu.
+    await expect(page.getByTestId("status-more")).toHaveAccessibleName(
+      "Status",
+    );
     await picture(page, info, `strip-phone-no-path-${zoom}`);
   });
 }

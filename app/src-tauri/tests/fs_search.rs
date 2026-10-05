@@ -144,7 +144,7 @@ fn search_substring_matches_filename() {
     fx.write("src/lib.rs", "");
     fx.write("docs/main.md", "");
 
-    let res = fs_search(fx.root_str(), "main".into(), None, None, None).expect("search");
+    let res = fs_search(fx.root_str(), "main".into(), None, None, None, None).expect("search");
     let rels: Vec<&str> = res.hits.iter().map(|h| h.rel.as_str()).collect();
     assert!(rels.contains(&"src/main.rs"));
     assert!(rels.contains(&"docs/main.md"));
@@ -155,7 +155,7 @@ fn search_substring_matches_filename() {
 fn search_is_case_insensitive() {
     let fx = FsFixture::new();
     fx.write("README.md", "");
-    let res = fs_search(fx.root_str(), "readme".into(), None, None, None).expect("search");
+    let res = fs_search(fx.root_str(), "readme".into(), None, None, None, None).expect("search");
     assert_eq!(res.hits.len(), 1);
 }
 
@@ -163,7 +163,7 @@ fn search_is_case_insensitive() {
 fn search_empty_query_returns_empty() {
     let fx = FsFixture::new();
     fx.write("a.txt", "");
-    let res = fs_search(fx.root_str(), "   ".into(), None, None, None).expect("search");
+    let res = fs_search(fx.root_str(), "   ".into(), None, None, None, None).expect("search");
     assert!(res.hits.is_empty());
     assert!(!res.truncated);
 }
@@ -174,7 +174,7 @@ fn search_prunes_node_modules() {
     fx.write("node_modules/lodash/index.js", "");
     fx.write("src/index.js", "");
 
-    let res = fs_search(fx.root_str(), "index".into(), None, None, None).expect("search");
+    let res = fs_search(fx.root_str(), "index".into(), None, None, None, None).expect("search");
     let rels: Vec<&str> = res.hits.iter().map(|h| h.rel.as_str()).collect();
     assert!(rels.iter().any(|r| r.starts_with("src/")));
     assert!(!rels.iter().any(|r| r.starts_with("node_modules")));
@@ -186,7 +186,7 @@ fn search_ranks_filename_hits_before_path_hits() {
     fx.write("zeta/inner.txt", "");
     fx.write("beta/zeta.txt", "");
 
-    let res = fs_search(fx.root_str(), "zeta".into(), None, None, None).expect("search");
+    let res = fs_search(fx.root_str(), "zeta".into(), None, None, None, None).expect("search");
     let zeta_file = res
         .hits
         .iter()
@@ -201,6 +201,66 @@ fn search_ranks_filename_hits_before_path_hits() {
         zeta_file < inner_file,
         "filename hit should rank before path-only hit",
     );
+}
+
+/// Every match is reachable: a page asked for is the next slice of one ranked
+/// list, and the total says how many there are in all.
+#[test]
+fn search_pages_through_every_match_with_no_cap() {
+    let fx = FsFixture::new();
+    const N: usize = 1_100;
+    for i in 0..N {
+        fx.write(&format!("f{i:04}.txt"), "");
+    }
+    let all = fs_search(fx.root_str(), "txt".into(), None, None, None, None).expect("search");
+    assert_eq!(all.total, N);
+    assert_eq!(all.hits.len(), N, "no page size asked: every match");
+    assert!(!all.truncated);
+
+    let mut seen = Vec::new();
+    for offset in (0..N).step_by(400) {
+        let page = fs_search(
+            fx.root_str(),
+            "txt".into(),
+            Some(400),
+            Some(offset),
+            None,
+            None,
+        )
+        .expect("search");
+        assert_eq!(page.total, N);
+        assert_eq!(page.hits.len(), 400.min(N - offset));
+        seen.extend(page.hits.into_iter().map(|h| h.rel));
+    }
+    let ranked: Vec<String> = all.hits.into_iter().map(|h| h.rel).collect();
+    assert_eq!(seen, ranked, "pages are slices of the one ranked list");
+
+    let past =
+        fs_search(fx.root_str(), "txt".into(), Some(10), Some(N), None, None).expect("search");
+    assert!(past.hits.is_empty());
+    assert_eq!(past.total, N);
+}
+
+/// A word marked `'` wants its letters side by side; unmarked, in order.
+#[test]
+fn search_reads_a_marked_word_as_consecutive_and_a_plain_one_as_fuzzy() {
+    let fx = FsFixture::new();
+    fx.write("abc.txt", "");
+    fx.write("a_b_c.txt", "");
+    fx.write("cab.txt", "");
+    let rels = |q: &str| {
+        let mut r: Vec<String> = fs_search(fx.root_str(), q.into(), None, None, None, None)
+            .expect("search")
+            .hits
+            .into_iter()
+            .map(|h| h.rel)
+            .collect();
+        r.sort();
+        r
+    };
+    assert_eq!(rels("abc"), vec!["a_b_c.txt", "abc.txt"]);
+    assert_eq!(rels("'abc"), vec!["abc.txt"]);
+    assert_eq!(rels("'b_c txt"), vec!["a_b_c.txt"]);
 }
 
 #[test]

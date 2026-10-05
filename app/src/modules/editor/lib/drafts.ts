@@ -98,6 +98,17 @@ export type EditorDraft = {
   discard: () => void;
 };
 
+/**
+ * Why the browser's storage refused a draft, in words a reader can act on, or
+ * "" when its error names no cause they could change.
+ */
+function notKeptReason(e: unknown): string {
+  const name = e instanceof Error || e instanceof DOMException ? e.name : "";
+  if (name === "QuotaExceededError") return "Storage is full.";
+  if (name === "SecurityError") return "Storage is off.";
+  return "";
+}
+
 export function useEditorDraft({
   enabled,
   path,
@@ -143,10 +154,15 @@ export function useEditorDraft({
     try {
       writeDraft(pathRef.current, buffer, store);
     } catch (e) {
+      // The raw error is for a bug report; the notice says it in words.
+      console.error("draft not kept:", e);
       if (!warnedRef.current) {
         warnedRef.current = true;
+        const why = notKeptReason(e);
         toast.error("Edits not kept", {
-          description: `Save before leaving. ${String(e)}`,
+          description: why
+            ? `Save before leaving. ${why}`
+            : "Save before leaving.",
         });
       }
     }

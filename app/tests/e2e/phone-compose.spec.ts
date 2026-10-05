@@ -146,7 +146,6 @@ for (const sideways of [false, true]) {
       .include('[role="toolbar"][aria-label="Terminal keys"]')
       .include('textarea[aria-label="Compose"]')
       .withTags(WCAG_TAGS)
-      .withRules(["target-size"])
       .analyze();
     expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
 

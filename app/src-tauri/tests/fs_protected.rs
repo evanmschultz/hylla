@@ -99,7 +99,16 @@ fn opening_protected_folder_explicitly_lists_it() {
 fn fuzzy_search_from_home_skips_and_reports_protected() {
     let (fx, set) = home_like();
     let ws = WorkspaceEnv::from_option(None);
-    let res = search_in(&fx.root, &fx.root_str(), &ws, "txt", 100, false, set);
+    let res = search_in(
+        &fx.root,
+        &fx.root_str(),
+        &ws,
+        "txt",
+        0,
+        Some(100),
+        false,
+        set,
+    );
     let rels: Vec<_> = res.hits.iter().map(|h| h.rel.as_str()).collect();
     assert!(rels.is_empty(), "no txt outside protected: {rels:?}");
     let mut want = vec![

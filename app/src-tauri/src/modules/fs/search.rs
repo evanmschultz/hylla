@@ -23,9 +23,15 @@ pub struct SearchHit {
 
 #[derive(Serialize)]
 pub struct SearchResult {
+    /// The page asked for, of every match ranked best first.
     pub hits: Vec<SearchHit>,
-    /// True if the scan stopped early (entry budget or hit cap reached).
+    /// How many matches there are in all, across every page.
+    pub total: usize,
+    /// True if the walk stopped at `scan_limit` entries, so matches past it
+    /// were never seen.
     pub truncated: bool,
+    /// The most entries one walk visits.
+    pub scan_limit: usize,
     /// Declared privacy-guarded folders the walk did not enter.
     pub skipped_protected: Vec<String>,
 }
@@ -63,11 +69,15 @@ const PRUNE_DIRS: &[&str] = &[
     "__pycache__",
 ];
 
+/// One page of the ranked matches: `limit` of them from `offset`, or every
+/// one from `offset` when no `limit` is given. A page size, never a cap: the
+/// next page is the next `offset`.
 #[tauri::command]
 pub fn fs_search(
     root: String,
     query: String,
     limit: Option<usize>,
+    offset: Option<usize>,
     workspace: Option<WorkspaceEnv>,
     show_hidden: Option<bool>,
 ) -> Result<SearchResult, String> {
@@ -75,11 +85,12 @@ pub fn fs_search(
     if q.is_empty() {
         return Ok(SearchResult {
             hits: Vec::new(),
+            total: 0,
             truncated: false,
+            scan_limit: MAX_SCANNED,
             skipped_protected: Vec::new(),
         });
     }
-    let cap = limit.unwrap_or(200).min(1000);
     let show_hidden = show_hidden.unwrap_or(false);
     let workspace = WorkspaceEnv::from_option(workspace);
     let root_path = resolve_path(&root, &workspace);
@@ -92,19 +103,22 @@ pub fn fs_search(
         &root,
         &workspace,
         q,
-        cap,
+        offset.unwrap_or(0),
+        limit,
         show_hidden,
         protected,
     ))
 }
 
 /// [`fs_search`] over a resolved, existing root.
+#[allow(clippy::too_many_arguments)]
 pub fn search_in(
     root_path: &Path,
     root_display: &str,
     workspace: &WorkspaceEnv,
     q: &str,
-    cap: usize,
+    offset: usize,
+    limit: Option<usize>,
     show_hidden: bool,
     protected: Arc<ProtectedSet>,
 ) -> SearchResult {
@@ -152,17 +166,25 @@ pub fn search_in(
         });
     }
 
-    let hits = rank_fuzzy(cands, q, cap);
+    let ranked = rank_fuzzy(cands, q);
+    let total = ranked.len();
+    let hits = ranked
+        .into_iter()
+        .skip(offset)
+        .take(limit.unwrap_or(usize::MAX))
+        .collect();
     SearchResult {
         hits,
+        total,
         truncated,
+        scan_limit: MAX_SCANNED,
         skipped_protected: guard.skipped(),
     }
 }
 
-/// Fuzzy-rank candidates against the query (path-aware, smart-case), keeping
-/// the top `cap`. Ties break toward shorter relative paths.
-fn rank_fuzzy(cands: Vec<SearchHit>, query: &str, cap: usize) -> Vec<SearchHit> {
+/// Every candidate that matches the query (path-aware, smart-case), best
+/// first. Ties break toward shorter relative paths.
+fn rank_fuzzy(cands: Vec<SearchHit>, query: &str) -> Vec<SearchHit> {
     let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
     let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
     let mut buf = Vec::new();
@@ -177,11 +199,7 @@ fn rank_fuzzy(cands: Vec<SearchHit>, query: &str, cap: usize) -> Vec<SearchHit> 
         b.0.cmp(&a.0)
             .then_with(|| cands[a.1].rel.len().cmp(&cands[b.1].rel.len()))
     });
-    scored
-        .into_iter()
-        .take(cap)
-        .map(|(_, i)| cands[i].clone())
-        .collect()
+    scored.into_iter().map(|(_, i)| cands[i].clone()).collect()
 }
 
 #[derive(Serialize)]
@@ -322,7 +340,7 @@ mod tests {
             hit("config.rs"),
             hit("src/main.rs"),
         ];
-        let out = rank_fuzzy(cands, "config", 10);
+        let out = rank_fuzzy(cands, "config");
         assert_eq!(out[0].rel, "config.rs");
         assert!(!out.iter().any(|h| h.rel == "src/main.rs"));
     }
@@ -330,7 +348,7 @@ mod tests {
     #[test]
     fn rank_fuzzy_matches_subsequence() {
         let cands = vec![hit("CommandPalette.tsx"), hit("readme.md")];
-        let out = rank_fuzzy(cands, "cmdp", 10);
+        let out = rank_fuzzy(cands, "cmdp");
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].rel, "CommandPalette.tsx");
     }

@@ -144,7 +144,6 @@ for (const zoom of [1, 1.5, 1.55]) {
       const scan = await new AxeBuilder({ page })
         .include("[data-terminal-keys-sheet]")
         .withTags(WCAG_TAGS)
-        .withRules(["target-size"])
         .analyze();
       await info.attach(`axe-terminal-keys-${info.project.name}.json`, {
         body: JSON.stringify(scan.violations, null, 2),
@@ -435,6 +434,80 @@ for (const zoom of [1, 1.5, 1.55]) {
     });
   });
 }
+
+/** Each element's text, and whether it is drawn in the keys' own font. */
+function inKeysFont(page: Page, selector: string) {
+  return page.evaluate((sel) => {
+    const probe = document.createElement("span");
+    probe.className = "font-keys";
+    document.body.append(probe);
+    const keys = getComputedStyle(probe).fontFamily;
+    probe.remove();
+    return [...document.querySelectorAll<HTMLElement>(sel)].map((el) => ({
+      text: (el.textContent ?? "").replace(/[\s+]/g, ""),
+      keysFont: getComputedStyle(el).fontFamily === keys,
+    }));
+  }, selector);
+}
+
+/**
+ * The marks a keyboard prints (⇧ ⌦ ⌃ ⌥ ⌘ ⎋ ⇥) are drawn in the font that has
+ * them: on their keys and in the line that reads a held combination back (the
+ * strip's Keys button while a hold is armed is `TerminalKeyBar.test.tsx`'s).
+ * The interface and code fonts have none of them, and on the phone the
+ * fallback drew ⇧ and ⌦ at about half a letter's height.
+ *
+ * WHAT THIS CANNOT SEE: the size a glyph is drawn at on the phone. A Mac's
+ * engines fall back to fonts that draw these marks full size either way, so
+ * a measure of the ink here passes with or without the fix; the phone's own
+ * fallback is seen on the simulator. The keys font's first face, the system
+ * font, maps six of the seven and its next, Apple Symbols, the seventh (⇥),
+ * read from the fonts' own character maps.
+ */
+test("every key mark is drawn in the keys font, wherever it shows", async ({
+  page,
+}, info) => {
+  oneProjectPerEngine(info);
+  test.setTimeout(90_000);
+  await mount(page, 1);
+  await page.getByRole("button", { name: "Keys" }).click();
+  const sheet = page.getByRole("dialog", { name: "Keys" });
+  await expect(sheet).toBeVisible();
+  const marks = [
+    "Shift",
+    "Control",
+    "Option",
+    "Command",
+    "Escape",
+    "Tab",
+    "Forward Delete",
+    "Shift Tab",
+  ];
+  const onKeys = await inKeysFont(
+    page,
+    marks.map((m) => `[data-testid="${key(m)}"]`).join(","),
+  );
+  // Control: the instrument read every key it was sent to.
+  expect(onKeys.map((k) => k.text).sort()).toEqual(
+    ["⇧", "⌃", "⌥", "⌘", "⎋", "⇥", "⌦", "⇧⇥"].sort(),
+  );
+  // And it tells the fonts apart: a letter key is in the code font.
+  const letter = await inKeysFont(page, `[data-testid="${key("C")}"]`);
+  expect(letter).toEqual([{ text: "C", keysFont: false }]);
+
+  // A held combination, read back under the keys.
+  await page.getByTestId(key("Shift")).click();
+  await page.getByTestId(key("Control")).click();
+  const preview = await inKeysFont(
+    page,
+    '[data-testid="chord-preview"] [data-key-marks]',
+  );
+  expect(preview.map((p) => p.text)).toEqual(["⌃⇧"]);
+  expect(
+    [...onKeys, ...preview].filter((k) => !k.keysFont),
+    "marks drawn in a font that lacks them",
+  ).toEqual([]);
+});
 
 /**
  * How far a line's text reaches past the line's own box, top and bottom, CSS

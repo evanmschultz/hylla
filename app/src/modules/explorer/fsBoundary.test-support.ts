@@ -7,8 +7,19 @@
  * lane's own desktop app and compares what comes back.
  */
 
-/** One entry as `fs_read_dir` lists it (`DirEntry` in `modules/fs/tree.rs`). */
-export type FakeEntry = { name: string; kind: "dir" | "file" };
+/**
+ * One entry as `fs_read_dir` lists it (`DirEntry` in `modules/fs/tree.rs`).
+ * `protected` marks a folder the desktop's declaration guards: listed, but
+ * never entered by a search.
+ */
+export type FakeEntry = {
+  name: string;
+  kind: "dir" | "file";
+  protected?: boolean;
+};
+
+/** The most entries one desktop search walks (`MAX_SCANNED` in `search.rs`). */
+export const SEARCH_SCAN_LIMIT = 50_000;
 
 /**
  * What `fs_read_dir` rejects with for a folder that is not there: the OS
@@ -19,13 +30,18 @@ export const MISSING_FOLDER = "No such file or directory (os error 2)";
 /**
  * Whether `rel` matches one word of a query as the desktop's matcher reads it:
  * a word marked `'` wants its letters side by side, any other wants them in
- * order. Enough to tell which way a query asked; the ranking is the desktop's.
+ * order; a word with a capital matches case, any other ignores it. Enough to
+ * tell which way a query asked; the ranking is the desktop's.
  */
 function matchesWord(rel: string, word: string): boolean {
-  const hay = rel.toLowerCase();
-  if (word.startsWith("'")) return hay.includes(word.slice(1).toLowerCase());
+  const exact = word.startsWith("'");
+  const letters = exact ? word.slice(1) : word;
+  const caseMatters = letters !== letters.toLowerCase();
+  const hay = caseMatters ? rel : rel.toLowerCase();
+  const needle = caseMatters ? letters : letters.toLowerCase();
+  if (exact) return hay.includes(needle);
   let at = 0;
-  for (const ch of word.toLowerCase()) {
+  for (const ch of needle) {
     at = hay.indexOf(ch, at);
     if (at < 0) return false;
     at += 1;
@@ -64,7 +80,7 @@ export class FakeDisk {
           size: 1,
           mtime: 0,
           gitignored: false,
-          protected: false,
+          protected: e.protected ?? false,
         }));
       }
       case "fs_watch_add":
@@ -119,9 +135,14 @@ export class FakeDisk {
           name: string;
           is_dir: boolean;
         }[] = [];
+        const skipped: string[] = [];
         const walk = (dir: string, rel: string) => {
           for (const e of this.folders[this.alias(dir)] ?? []) {
             const r = rel ? `${rel}/${e.name}` : e.name;
+            if (e.protected) {
+              skipped.push(`${root}/${r}`);
+              continue;
+            }
             if (words.every((w) => matchesWord(r, w))) {
               hits.push({
                 path: `${root}/${r}`,
@@ -133,8 +154,17 @@ export class FakeDisk {
             if (e.kind === "dir") walk(`${dir}/${e.name}`, r);
           }
         };
-        walk(root, "");
-        return { hits, truncated: false, skipped_protected: [] };
+        if (words.length > 0) walk(root, "");
+        // A page of every match: `limit` from `offset`, or all from there.
+        const offset = typeof a.offset === "number" ? a.offset : 0;
+        const end = typeof a.limit === "number" ? offset + a.limit : undefined;
+        return {
+          hits: hits.slice(offset, end),
+          total: hits.length,
+          truncated: false,
+          scan_limit: SEARCH_SCAN_LIMIT,
+          skipped_protected: skipped.sort(),
+        };
       }
       default:
         return undefined;

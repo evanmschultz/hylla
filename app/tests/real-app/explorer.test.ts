@@ -7,6 +7,10 @@ import {
   type FakeEntry,
   MISSING_FOLDER,
 } from "../../src/modules/explorer/fsBoundary.test-support";
+import {
+  type SearchMatch,
+  searchPattern,
+} from "../../src/modules/explorer/lib/searchMatch";
 import { WebDriver } from "./webdriver";
 
 /**
@@ -54,8 +58,29 @@ const TREE: Record<string, FakeEntry[]> = {
   "/src/lib": [],
 };
 
-function makeTree(root: string): void {
-  for (const [folder, entries] of Object.entries(TREE)) {
+/**
+ * The tree the search cases ask of: names that fuzzy and consecutive matching
+ * tell apart, a capital that smart case reads, and a music library the
+ * desktop's declaration guards, holding a file a search must never reach.
+ */
+const SEARCH_TREE: Record<string, FakeEntry[]> = {
+  "": [
+    { name: "deep", kind: "dir" },
+    { name: "Songs.musiclibrary", kind: "dir", protected: true },
+    { name: "a_b_c.txt", kind: "file" },
+    { name: "abc.txt", kind: "file" },
+    { name: "cab.txt", kind: "file" },
+    { name: "Readme.md", kind: "file" },
+  ],
+  "/deep": [{ name: "abc-notes.md", kind: "file" }],
+  "/Songs.musiclibrary": [{ name: "abc.txt", kind: "file" }],
+};
+
+function makeTree(
+  root: string,
+  tree: Record<string, FakeEntry[]> = TREE,
+): void {
+  for (const [folder, entries] of Object.entries(tree)) {
     mkdirSync(path.join(root, folder), { recursive: true });
     for (const e of entries) {
       if (e.kind === "file") {
@@ -205,6 +230,110 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
       rmSync(outside, { force: true });
       rmSync(path.join(root, "src", path.basename(outside)), { force: true });
     }
+  });
+
+  describe("search, as the phone's tests answer it", () => {
+    let sroot = "";
+    const sfake = () =>
+      new FakeDisk(
+        Object.fromEntries(
+          Object.entries(SEARCH_TREE).map(([folder, entries]) => [
+            `${sroot}${folder}`,
+            entries,
+          ]),
+        ),
+      );
+    beforeAll(() => {
+      sroot = path.join(HOME as string, `search-${randomUUID().slice(0, 8)}`);
+      makeTree(sroot, SEARCH_TREE);
+    });
+    afterAll(() => {
+      if (sroot) rmSync(sroot, { recursive: true, force: true });
+    });
+
+    type Reply = {
+      hits: { path: string; rel: string; name: string; is_dir: boolean }[];
+      total: number;
+      truncated: boolean;
+      scan_limit: number;
+      skipped_protected: string[];
+    };
+    /** Everything but the order: the ranking is the desktop's alone. */
+    const unranked = (r: Reply) => ({
+      ...r,
+      hits: [...r.hits].sort((a, b) => a.rel.localeCompare(b.rel)),
+    });
+    const ask = (query: string, page: { limit?: number; offset?: number }) => ({
+      root: sroot,
+      query,
+      ...page,
+      showHidden: false,
+      workspace: { kind: "local" },
+    });
+
+    // What the phone sends for each typed word in each way of matching, and
+    // which files the reader then sees: the case is the contract, the names
+    // its control (a fake and a desktop that both found nothing would agree).
+    const CASES: [string, SearchMatch, string[]][] = [
+      ["abc", "fuzzy", ["a_b_c.txt", "abc.txt", "deep/abc-notes.md"]],
+      ["abc", "consecutive", ["abc.txt", "deep/abc-notes.md"]],
+      ["b_c", "consecutive", ["a_b_c.txt"]],
+      ["abc txt", "consecutive", ["abc.txt"]],
+      ["rdm", "fuzzy", ["Readme.md"]],
+      ["rdm", "consecutive", []],
+      ["readme", "fuzzy", ["Readme.md"]],
+      ["README", "fuzzy", []],
+    ];
+    it.each(
+      CASES,
+    )("%s, %s, finds what the tests assume", async (typed, match, files) => {
+      const args = ask(searchPattern(typed, match), {});
+      const real = await wd.invoke("fs_search", args);
+      expect(real, JSON.stringify(args)).toHaveProperty("ok");
+      const got = unranked((real as { ok: Reply }).ok);
+      expect(got.hits.filter((h) => !h.is_dir).map((h) => h.rel)).toEqual(
+        files,
+      );
+      expect(got).toEqual(unranked(sfake().handle("fs_search", args) as Reply));
+      // The guarded library is reported, never walked.
+      expect(got.skipped_protected).toEqual([`${sroot}/Songs.musiclibrary`]);
+    });
+
+    it("pages through one ranked list, every match reachable", async () => {
+      const query = searchPattern("t", "fuzzy");
+      const all = (
+        (await wd.invoke("fs_search", ask(query, {}))) as { ok: Reply }
+      ).ok;
+      expect(all.total).toBe(all.hits.length);
+      expect(all.total).toBeGreaterThan(3);
+      const pages: Reply[] = [];
+      for (let offset = 0; offset < all.total; offset += 2) {
+        pages.push(
+          (
+            (await wd.invoke(
+              "fs_search",
+              ask(query, { limit: 2, offset }),
+            )) as {
+              ok: Reply;
+            }
+          ).ok,
+        );
+      }
+      expect(pages.map((p) => p.total)).toEqual(pages.map(() => all.total));
+      expect(pages.flatMap((p) => p.hits)).toEqual(all.hits);
+      // The fake pages the same: as many per page, the same total.
+      const fake = sfake();
+      for (const [i, p] of pages.entries()) {
+        const f = fake.handle(
+          "fs_search",
+          ask(query, { limit: 2, offset: i * 2 }),
+        ) as Reply;
+        expect({ n: f.hits.length, total: f.total }).toEqual({
+          n: p.hits.length,
+          total: p.total,
+        });
+      }
+    });
   });
 
   /** The tree the desktop draws, found without its name: phone mode renames it. */
@@ -366,4 +495,87 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
     await shot("desktop-search-no-bar");
     await wd.click(search);
   }, 60_000);
+
+  /**
+   * More matches than one page: the list says how many, every one is reachable
+   * through Show more, and the guarded folders it skipped are named on a tap.
+   * The desktop's own window, its own search, its own walk.
+   */
+  it("a long search says how many, shows the rest on request, and names what it skipped", async () => {
+    const tag = randomUUID().slice(0, 6);
+    const dir = path.join(HOME as string, `pages-${tag}`);
+    const N = 230;
+    mkdirSync(path.join(dir, `Songs-${tag}.musiclibrary`), { recursive: true });
+    for (let i = 0; i < N; i++) {
+      writeFileSync(
+        path.join(dir, `pg${tag}-${String(i).padStart(3, "0")}.txt`),
+        "",
+      );
+    }
+    const search = await wd.until("the Search files button", () =>
+      wd.find('button[aria-label="Search files"]'),
+    );
+    await wd.click(search);
+    try {
+      const field = await wd.until("the search box", () =>
+        wd.find('input[placeholder="Search files…"]'),
+      );
+      await wd.run(
+        `const box = arguments[0];
+         const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+         set.call(box, arguments[1]);
+         box.dispatchEvent(new Event("input", { bubbles: true }));`,
+        { "element-6066-11e4-a52e-4f735466cecf": field },
+        `'pg${tag}`,
+      );
+      const said = () =>
+        wd.run<{ hits: number; count: string | null; skipped: string | null }>(
+          `const more = document.querySelector('[data-testid="explorer-search-more"]');
+           const skipped = document.querySelector('[data-testid="explorer-search-skipped-protected"]');
+           return {
+             hits: document.querySelectorAll("[data-search-hit]").length,
+             count: more ? more.querySelector("span").textContent : null,
+             skipped: skipped ? skipped.textContent : null,
+           };`,
+        );
+      const first = await wd.until("the first page", async () => {
+        const s = await said();
+        return s.hits === 200 ? s : null;
+      });
+      expect(first.count).toBe(`200 of ${N}`);
+      await shot("desktop-search-first-page");
+      const more = await wd.until("Show more", () =>
+        wd.find('[data-testid="explorer-search-more"] button'),
+      );
+      await wd.click(more);
+      const all = await wd.until("every match", async () => {
+        const s = await said();
+        return s.hits === N ? s : null;
+      });
+      expect(all.count).toBeNull();
+      // The guarded library is counted, and named on a tap.
+      expect(all.skipped).toMatch(/protected folders? skipped$/);
+      const detail = await wd.until("the skipped folders' detail", () =>
+        wd.find('[data-testid="explorer-search-skipped-protected"]'),
+      );
+      await wd.click(detail);
+      const named = await wd.until("the skipped folder named", () =>
+        wd.run<boolean | null>(
+          `const b = document.querySelector('[data-testid="explorer-search-skipped-protected"]');
+           const list = document.getElementById(b.getAttribute("aria-controls"));
+           if (!list || !list.textContent.includes(arguments[0])) return null;
+           // Opened into view, not below the fold of the long list.
+           const r = list.getBoundingClientRect();
+           const v = list.closest('[data-slot="scroll-area"]').getBoundingClientRect();
+           return r.top >= v.top - 1 && r.bottom <= v.bottom + 1 ? true : null;`,
+          `Songs-${tag}.musiclibrary`,
+        ),
+      );
+      expect(named).toBe(true);
+      await shot("desktop-search-all-and-skipped");
+    } finally {
+      await wd.click(search);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 90_000);
 });

@@ -120,6 +120,7 @@ export function SidebarRail({
       // tablist with roving tabindex is owed and is its own unit.
       role="toolbar"
       aria-label={label}
+      data-sidebar-rail
       data-labels={iconsOnly ? "hidden" : "shown"}
       className={cn(
         "flex shrink-0 items-stretch gap-1 border-t border-border/60 bg-card/85 px-1.5 py-1 backdrop-blur",

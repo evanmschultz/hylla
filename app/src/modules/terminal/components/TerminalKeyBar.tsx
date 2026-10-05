@@ -11,7 +11,11 @@ import {
 } from "@/mobile/viewport";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { Tab } from "@/modules/tabs";
-import { KeyboardIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
+import {
+  CommandIcon,
+  KeyboardIcon,
+  PencilEdit02Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type RefObject,
@@ -152,9 +156,39 @@ function KeyboardKey({ leafId, up }: { leafId: number; up: boolean }) {
       {up ? (
         <KeyboardDownGlyph />
       ) : (
-        <HugeiconsIcon icon={KeyboardIcon} size={22} strokeWidth={1.6} />
+        <HugeiconsIcon icon={KeyboardIcon} strokeWidth={1.6} />
       )}
     </Button>
+  );
+}
+
+/**
+ * A strip button's face. Keys and Compose behave alike: each is its word, and
+ * on a strip too narrow for the words beside the terminal's name and who holds
+ * it, as under a big text size, each gives way to its mark together, at the
+ * one size every mark on the strip takes (`Button`); the button's name stays
+ * the word.
+ */
+function StripLabel({
+  icon,
+  word,
+}: {
+  icon: typeof CommandIcon;
+  word: string;
+}) {
+  return (
+    <>
+      <HugeiconsIcon
+        icon={icon}
+        strokeWidth={1.6}
+        aria-hidden="true"
+        data-strip-mark
+        className="hidden @max-[22rem]:block"
+      />
+      <span data-strip-word className="@max-[22rem]:sr-only">
+        {word}
+      </span>
+    </>
   );
 }
 
@@ -328,7 +362,6 @@ export function TerminalKeyBar({ leafId }: Props) {
       <Button
         variant={armed.marks ? "default" : "outline"}
         size="touch"
-        className="font-mono"
         data-testid="terminal-keys-open"
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -338,7 +371,18 @@ export function TerminalKeyBar({ leafId }: Props) {
         onMouseDown={keepFocus}
         onClick={() => setSheet(true)}
       >
-        {armed.marks ? `${armed.marks} +` : "Keys"}
+        {/* The strip's one font, as Compose beside it; the marks in the font
+            that has them (`font-keys`). */}
+        {armed.marks ? (
+          <>
+            <span data-key-marks className="font-keys">
+              {armed.marks}
+            </span>{" "}
+            +
+          </>
+        ) : (
+          <StripLabel icon={CommandIcon} word="Keys" />
+        )}
       </Button>
       {/* On the bar itself, not only in the sheet: a longer message is
           written often enough that two taps to reach it were one too many. */}
@@ -354,16 +398,7 @@ export function TerminalKeyBar({ leafId }: Props) {
         // It announces itself as expandable, so a second tap must collapse.
         onClick={composing ? closeCompose : openCompose}
       >
-        {/* On a strip too narrow for the word beside the terminal's name and
-            who holds it, the word gives way to a pen; its name stays. */}
-        <HugeiconsIcon
-          icon={PencilEdit02Icon}
-          size={20}
-          strokeWidth={1.6}
-          aria-hidden="true"
-          className="hidden @max-[22rem]:block"
-        />
-        <span className="@max-[22rem]:sr-only">Compose</span>
+        <StripLabel icon={PencilEdit02Icon} word="Compose" />
       </Button>
       <KeyboardKey leafId={leafId} up={box?.keyboard === true} />
     </div>

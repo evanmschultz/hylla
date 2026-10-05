@@ -49,7 +49,14 @@ const LONG_FOLDER = "a-very-long-folder-name-that-will-not-fit";
 const DISK = new FakeDisk({
   "/walk": [dir("fxc"), dir("src"), file("README.md")],
   "/walk/fxc": [dir("zeta")],
-  "/walk/fxc/zeta": [dir(LONG_FOLDER), file("z.txt")],
+  // More than a phone's panel shows at once, so a search's list must scroll.
+  "/walk/fxc/zeta": [
+    dir(LONG_FOLDER),
+    file("z.txt"),
+    ...Array.from({ length: 16 }, (_, i) =>
+      file(`zt-${String(i).padStart(2, "0")}.txt`),
+    ),
+  ],
   [`/walk/fxc/zeta/${LONG_FOLDER}`]: [file(LONG_FILE)],
   "/walk/src": [dir("lib"), file("main.ts")],
   "/walk/src/lib": [dir("deep"), file("util.ts")],
@@ -159,6 +166,8 @@ function Files() {
           workspace={<div data-testid="phone-screen">screen</div>}
         />
       </main>
+      {/* The phone's shell draws the bar above the keyboard for every field. */}
+      <KeyboardBar />
     </div>
   );
 }

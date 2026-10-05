@@ -30,6 +30,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import {
+  Fragment,
   forwardRef,
   memo,
   useCallback,
@@ -56,7 +57,13 @@ import { useExplorerDnd } from "./lib/useExplorerDnd";
 import { useExplorerFileDrop } from "./lib/useExplorerFileDrop";
 import { joinPath, useFileTree } from "./lib/useFileTree";
 import { useGitStatus } from "./lib/useGitStatus";
-import { EntryRow, PendingRow, type RowActions, StatusRow } from "./TreeRow";
+import {
+  DRILL_ROW_INSET,
+  EntryRow,
+  PendingRow,
+  type RowActions,
+  StatusRow,
+} from "./TreeRow";
 
 export type FileExplorerHandle = {
   focus: () => void;
@@ -84,6 +91,9 @@ type Props = {
 
 /** How many folders above the path line names; the rest are in its menu. */
 const PATH_NEAREST = 2;
+
+/** The phone's margin, where the title, the path line and each row start. */
+const DRILL_INSET_CLASS = "pl-4";
 
 /** One rendered row in the flattened, virtualized explorer tree. */
 export type ExplorerRow =
@@ -159,10 +169,10 @@ function foldersAbove(folder: string, root: string): string[] {
 }
 
 /**
- * The phone's way up: a short line that starts at the folder the reader is in
- * and runs up from there. Each part is a chevron and a folder's name, and one
- * tap goes up to it; the first is back. Past the nearest few, the rest are in
- * one menu, nearest first.
+ * The phone's way up: one short line that starts at the folder the reader is
+ * in and runs up from there. One chevron leads it, on back; the folders above
+ * follow as names, each one tap up to it. Past the nearest few, the rest are
+ * in one menu, nearest first.
  */
 function PathLine({
   above,
@@ -177,37 +187,46 @@ function PathLine({
     <nav
       aria-label="Folders above"
       data-testid="explorer-path"
-      className="flex shrink-0 items-center gap-1 border-b border-border/60 pr-1.5"
+      // Each part's own padding brings its first mark to the rows' inset.
+      className="flex shrink-0 items-center border-b border-border/60 pr-1.5 pl-3 text-[0.8125rem]"
     >
       {near.map((folder, i) => (
-        <Button
-          key={folder}
-          variant="ghost"
-          size="touch"
-          // The first part sits on the rows' own edge.
-          className="min-w-0 max-w-[45%] shrink justify-start gap-1 rounded-none pr-2 pl-1.5 text-xs"
-          aria-label={`Up to ${basename(folder)}`}
-          data-testid={i === 0 ? "explorer-back" : undefined}
-          onClick={(event) => onGo(folder, event)}
-        >
-          <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} />
-          <span className="min-w-0 truncate">{basename(folder)}</span>
-        </Button>
+        <Fragment key={folder}>
+          {i > 0 ? <PathDot /> : null}
+          <Button
+            variant="ghost"
+            size="touch"
+            // Text, not a row of buttons: the parts read as one line. The
+            // chevron's own edge is the rows' edge.
+            className={cn(
+              "min-w-(--touch-target) max-w-[45%] shrink gap-0.5 rounded-md px-1 text-[0.8125rem] font-normal",
+              // A short name sits in the middle of its touch-size box, so the
+              // dots either side of it stay even.
+              i === 0
+                ? "justify-start text-primary"
+                : "justify-center text-muted-foreground",
+            )}
+            aria-label={`Up to ${basename(folder)}`}
+            data-testid={i === 0 ? "explorer-back" : undefined}
+            onClick={(event) => onGo(folder, event)}
+          >
+            {i === 0 ? (
+              <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} />
+            ) : null}
+            <span className="min-w-0 truncate">{basename(folder)}</span>
+          </Button>
+        </Fragment>
       ))}
+      {far.length > 0 ? <PathDot /> : null}
       {far.length > 0 ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
               variant="ghost"
               size="touch"
-              className="shrink-0 gap-1 px-2 text-xs"
+              className="shrink-0 rounded-md px-2 font-normal text-muted-foreground"
               aria-label="More folders above"
             >
-              <HugeiconsIcon
-                icon={ArrowLeft01Icon}
-                strokeWidth={2}
-                data-icon="inline-start"
-              />
               …
             </Button>
           </DropdownMenuTrigger>
@@ -231,6 +250,15 @@ function PathLine({
         </DropdownMenu>
       ) : null}
     </nav>
+  );
+}
+
+/** Between two parts of the path line; nothing a reader or a finger takes. */
+function PathDot() {
+  return (
+    <span aria-hidden="true" className="shrink-0 px-0.5 text-muted-foreground">
+      ·
+    </span>
   );
 }
 
@@ -1062,36 +1090,43 @@ export const FileExplorer = memo(
         <div
           className={cn(
             "flex shrink-0 items-center border-b border-border/60",
-            // The header's folder starts where each row's icon does: one edge
-            // down the panel, nothing set further in.
-            drill ? "h-(--touch-target) pl-1.5" : "h-8 gap-1 px-2",
+            // The title starts where each row's icon does: one inset down the
+            // panel, the phone's own margin.
+            drill
+              ? `h-(--touch-target) ${DRILL_INSET_CLASS}`
+              : "h-8 gap-1 px-2",
           )}
           data-testid="explorer-header"
         >
-          <span
-            className="flex flex-1 items-center truncate text-xs font-medium text-foreground/80"
-            // A pointer hovers for the full path. iOS would take it as the
-            // header's name and read the whole path aloud.
-            title={drill ? undefined : shownPath}
-            // The list changes whole on the phone; this says where it went.
-            aria-live={drill ? "polite" : undefined}
-            data-testid="explorer-folder-name"
-          >
-            <img
-              src={folderIconUrl(basename(shownPath), false, iconMode)}
-              alt=""
-              height={15}
-              width={15}
-              className={drill ? "mr-2 shrink-0" : "mx-1.5"}
-            />
-            {drill ? (
-              // Beside four touch-size tools a name is often cut; it ends in
-              // an ellipsis rather than mid-letter.
-              <span className="min-w-0 truncate">{basename(shownPath)}</span>
-            ) : (
-              basename(shownPath)
-            )}
-          </span>
+          {drill ? (
+            // The screen's title: the folder the list is in, at the size a
+            // phone titles a screen. Beside four touch-size tools a name is
+            // often cut; it ends in an ellipsis rather than mid-letter. The
+            // list changes whole on the phone; this says where it went.
+            <h2
+              className="min-w-0 flex-1 truncate font-semibold text-[1.0625rem] text-foreground"
+              aria-live="polite"
+              data-testid="explorer-folder-name"
+            >
+              {basename(shownPath)}
+            </h2>
+          ) : (
+            <span
+              className="flex flex-1 items-center truncate text-xs font-medium text-foreground/80"
+              // A pointer hovers for the full path.
+              title={shownPath}
+              data-testid="explorer-folder-name"
+            >
+              <img
+                src={folderIconUrl(basename(shownPath), false, iconMode)}
+                alt=""
+                height={15}
+                width={15}
+                className="mx-1.5"
+              />
+              {basename(shownPath)}
+            </span>
+          )}
 
           <Button
             variant="ghost"
@@ -1236,7 +1271,7 @@ export const FileExplorer = memo(
                       "flex w-full min-w-0 items-center gap-2 px-1.5 text-[0.8125rem]",
                       drill ? "py-1" : "h-6",
                     )}
-                    style={{ paddingLeft: 6 }}
+                    style={{ paddingLeft: drill ? DRILL_ROW_INSET : 6 }}
                   >
                     {drill ? null : <span className="size-3.5 shrink-0" />}
                     <img

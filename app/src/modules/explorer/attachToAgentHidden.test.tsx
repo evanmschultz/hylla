@@ -69,7 +69,9 @@ vi.mock("@tauri-apps/api/core", () => ({
               is_dir: false,
             },
           ],
+          total: 1,
           truncated: false,
+          scan_limit: 50_000,
           skipped_protected: [],
         };
       default:

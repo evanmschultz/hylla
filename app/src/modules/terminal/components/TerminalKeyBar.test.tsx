@@ -948,9 +948,14 @@ describe("TerminalKeyBar", () => {
     fireEvent.click(inSheet("Control"));
     fireEvent.click(inSheet("Type the key"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(
-      screen.getByRole("button", { name: /Control held for the next key/ }),
-    ).toBeTruthy();
+    const held = screen.getByRole("button", {
+      name: /Control held for the next key/,
+    });
+    // The mark is drawn in the font that has it; the strip's own word is not.
+    const marks = held.querySelector("[data-key-marks]");
+    expect(marks?.textContent).toBe("⌃");
+    expect(marks?.classList.contains("font-keys")).toBe(true);
+    expect(held.classList.contains("font-mono")).toBe(false);
     // The soft keyboard's letter arrives through xterm's onData.
     act(() => typed(leafId, "c"));
     act(() => typed(leafId, "c"));

@@ -170,15 +170,16 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
 const KEY_BOX = "h-auto min-h-(--touch-target) shrink-0 whitespace-nowrap";
 
 /**
- * How a key's label is drawn. A mark is drawn in the interface font and
- * larger: the code font has none of ⌃ ⌥ ⇧ ⌘ ⎋ ⇥ ⌦, and the fallback it takes
- * them from draws them a fraction of a letter's height. Letters and F-keys
- * keep the code font, as a keyboard's own legends read.
+ * How a key's label is drawn. A mark is drawn in the font that has the
+ * keyboard's marks (`font-keys`), larger: neither the code font nor the
+ * interface font has ⌃ ⌥ ⇧ ⌘ ⎋ ⇥ ⌦, and the fallback they take them from
+ * draws some a fraction of a letter's height. Letters and F-keys keep the
+ * code font, as a keyboard's own legends read.
  */
 function keyFace(label: string): string {
   return /^(?:[A-Z]|F\d{1,2})$/.test(label)
     ? `${KEY_BOX} font-mono`
-    : `${KEY_BOX} text-lg leading-none`;
+    : `${KEY_BOX} font-keys text-lg leading-none`;
 }
 
 /**
@@ -511,10 +512,15 @@ export function TerminalKeySheet({
                 "Tap a key to send it."
               ) : def === null ? (
                 <>
-                  <span className="font-mono">{chord} + …</span> Pick a key.
+                  <span data-key-marks className="font-keys">
+                    {chord}
+                  </span>{" "}
+                  + … Pick a key.
                 </>
               ) : (
-                <span className="font-mono">{chord}</span>
+                <span data-key-marks className="font-keys">
+                  {chord}
+                </span>
               )}
             </p>
             {/* Every line and button below keeps its place whether or not it

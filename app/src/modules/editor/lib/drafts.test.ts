@@ -148,13 +148,24 @@ describe("phone editor drafts: a dirty buffer is never silently lost", () => {
     expect(listDraftPaths(localStorage)).toEqual([]);
   });
 
-  it("a storage failure is surfaced, never swallowed", () => {
-    const full = {
+  it.each([
+    [
+      new DOMException("The quota has been exceeded.", "QuotaExceededError"),
+      "Save before leaving. Storage is full.",
+    ],
+    [
+      new DOMException("The operation is insecure.", "SecurityError"),
+      "Save before leaving. Storage is off.",
+    ],
+    [new TypeError("x is not a function"), "Save before leaving."],
+  ])("a storage failure (%s) is surfaced short, its raw error logged", (thrown, said) => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failing = {
       ...localStorage,
       getItem: () => null,
       removeItem: () => {},
       setItem: () => {
-        throw new Error("QuotaExceededError");
+        throw thrown;
       },
     } as unknown as Storage;
     const { result, rerender } = renderHook(
@@ -166,7 +177,7 @@ describe("phone editor drafts: a dirty buffer is never silently lost", () => {
           diskContent: "d",
           dirty: p.dirty,
           apply: vi.fn(),
-          storage: full,
+          storage: failing,
         }),
       { initialProps: { dirty: false } },
     );
@@ -174,10 +185,15 @@ describe("phone editor drafts: a dirty buffer is never silently lost", () => {
     rerender({ dirty: true });
     act(() => hide());
     expect(toast.error).toHaveBeenCalledTimes(1);
-    // Short: what happened, then what to do.
     const [title, opts] = toast.error.mock.calls[0];
     expect(title).toBe("Edits not kept");
-    expect(opts.description).toMatch(/^Save before leaving\./);
+    // What to do, then why in plain words; never the error's own text.
+    expect(opts.description).toBe(said);
+    expect(opts.description).not.toContain(thrown.message);
+    expect(opts.description).not.toContain(thrown.name);
+    // The raw error goes to the log, where a bug report can find it.
+    expect(logged).toHaveBeenCalledWith(expect.any(String), thrown);
+    logged.mockRestore();
   });
 
   it("boot notice names every file holding a kept draft", () => {

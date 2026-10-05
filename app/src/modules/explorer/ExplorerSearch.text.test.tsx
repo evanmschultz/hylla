@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
   cleanup,
   fireEvent,
@@ -7,11 +8,14 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { ExplorerSearch } from "./ExplorerSearch";
 
-// Only the desktop's command is answered here, in its own reply shape.
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: async (cmd: string) => {
+// Only the desktop's command is answered here, at the Tauri boundary, in its
+// own reply shape: one page of a long list, a walk that stopped at its bound,
+// and a guarded folder left out.
+beforeEach(() => {
+  mockIPC((cmd) => {
     if (cmd !== "fs_search") throw new Error(`unexpected command ${cmd}`);
     return {
       hits: [
@@ -22,13 +26,14 @@ vi.mock("@tauri-apps/api/core", () => ({
           is_dir: false,
         },
       ],
+      total: 450,
       truncated: true,
+      scan_limit: 50_000,
       skipped_protected: ["/w/Library"],
     };
-  },
-}));
-
-import { ExplorerSearch } from "./ExplorerSearch";
+  });
+});
+afterEach(clearMocks);
 
 beforeAll(() => {
   // Radix's scroll area measures itself with this.
@@ -94,7 +99,7 @@ describe("what the file search says reads as body text", () => {
     expect(screen.queryByText(/or more letters/)).toBeNull();
   });
 
-  it("says what it skipped and that results are partial, short, at body size", async () => {
+  it("says what it skipped, how many there are and where the walk stopped, short, at body size", async () => {
     show();
     fireEvent.change(screen.getByPlaceholderText("Search files…"), {
       target: { value: "ma" },
@@ -103,13 +108,36 @@ describe("what the file search says reads as body text", () => {
       screen.getByTestId("explorer-search-skipped-protected"),
     );
     expect(skipped.textContent).toBe("1 protected folder skipped");
-    const partial = screen.getByText("Some results only. Type more.");
-    expect({ skipped: remOf(skipped), partial: remOf(partial) }).toEqual({
-      skipped: expect.any(Number),
-      partial: expect.any(Number),
+    const count = screen.getByText("1 of 450");
+    const stopped = screen.getByTestId("explorer-search-stopped");
+    expect(stopped.textContent).toBe(
+      `Stopped after ${(50_000).toLocaleString()} items. Search a smaller folder.`,
+    );
+    // Nothing reads as if the list were whole, or as a cap with no number.
+    expect(screen.queryByText(/Some results only|Type more/)).toBeNull();
+    for (const said of [skipped, count, stopped]) {
+      expect(remOf(said)).toBeGreaterThanOrEqual(BODY_REM);
+    }
+  });
+
+  it("names each skipped folder on a tap, and folds them away on another", async () => {
+    show();
+    fireEvent.change(screen.getByPlaceholderText("Search files…"), {
+      target: { value: "ma" },
     });
-    expect(remOf(skipped)).toBeGreaterThanOrEqual(BODY_REM);
-    expect(remOf(partial)).toBeGreaterThanOrEqual(BODY_REM);
+    const skipped = await waitFor(() =>
+      screen.getByTestId("explorer-search-skipped-protected"),
+    );
+    expect(skipped.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Library")).toBeNull();
+    fireEvent.click(skipped);
+    expect(skipped.getAttribute("aria-expanded")).toBe("true");
+    const list = document.getElementById(
+      skipped.getAttribute("aria-controls") ?? "",
+    );
+    expect(list?.textContent).toBe("Library/w");
+    fireEvent.click(skipped);
+    expect(screen.queryByText("Library")).toBeNull();
   });
 
   it("gives a hit's path at body size, muted as the rest of what it says", async () => {

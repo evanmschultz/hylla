@@ -24,7 +24,7 @@ import type { WorkspaceEnv } from "@/modules/workspace";
 import {
   FloppyDiskIcon,
   IncognitoIcon,
-  MoreHorizontalIcon,
+  InformationCircleIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { CwdBreadcrumb } from "./CwdBreadcrumb";
@@ -163,18 +163,17 @@ export function StatusBar({
         />
         <Popover>
           <PopoverTrigger asChild>
+            {/* What the desktop is doing: its own mark, never a second "…"
+                beside the header's menu of things to do. */}
             <Button
               variant="ghost"
               size="icon-touch"
               className="text-muted-foreground"
-              aria-label="More status"
+              aria-label="Status"
+              title="Status"
               data-testid="status-more"
             >
-              <HugeiconsIcon
-                icon={MoreHorizontalIcon}
-                size={16}
-                strokeWidth={1.75}
-              />
+              <HugeiconsIcon icon={InformationCircleIcon} strokeWidth={1.75} />
             </Button>
           </PopoverTrigger>
           <PopoverContent
