@@ -2,3 +2,4 @@ c1 b453d6d6e238062285032574abc097cff72381fe feat: initial catalog fixture
 c2 c7c84fcb28941a49e860a9ebc4d763e9308134d8 fix: clamp rounded amounts at zero
 c3 76ab4f140b702e11d481609730ddb22285172c10 feat: add bulk discount and rename formatCents to formatMoney
 c4 30c27ce12724bc91a2df6f18d81b064ff5334604 refactor: move roundHalfUp into tax and remove legacy total
+c5 bd5fcf6369779fd3d5cac84b509cb3478c7aab2a feat: add valid typescript patterns that are not best practice

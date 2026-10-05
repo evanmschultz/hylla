@@ -41,7 +41,9 @@ rule's choice, the key says "a dependency edge" and a test asserts any of them.
 still exists, a new edge opens. Every edge not listed under a commit, between two STAY nodes, STAYs.
 
 **Every ingest:** pass `LICENSE` in the ignore list (no route; it would refuse the whole ingest,
-DL-383 item 3). `package.json` and `jsconfig.json` never change: all their nodes STAY.
+DL-383 item 3). `package.json` and `jsconfig.json` do not change from c1 to c4, so their nodes STAY
+on those re-ingests; at c5 `package.json`'s version moves to `0.2.0` and `jsconfig.json` gains
+`"jsx": "preserve"`.
 
 **Orchestrator rulings for the fixtures (plan §8, "Ruled by the orchestrator (fixtures)").**
 - **R1, qualified spans:** a qualified code span is sent to the server AS the qualified query where
@@ -54,7 +56,9 @@ DL-383 item 3). `package.json` and `jsconfig.json` never change: all their nodes
   as they stood at the BASE snapshot. A link new in this commit is not checked against this
   commit's change; it is judged on its own.
 
-**Versions.** No tags. Every commit is addressed by git hash (and snapshot 1-4).
+**Versions.** c1 to c4 have no tag and are addressed by git hash (and snapshot 1-4). c5 is the first
+tag, `v0.2.0` (snapshot 5), with `package.json` at `0.2.0`. From c1 to c4 `package.json` says
+`0.1.0` with no tag: the same open question as `hylla-fixture-ts` c5 ("A version with no tag").
 
 ---
 
@@ -185,6 +189,93 @@ refund becomes zero; README fixed.
 
 ---
 
+## c5 — valid patterns that are not best practice (snapshot 5, `v0.2.0`)
+
+DL-495 item 1; plan §2 "How we prove it". Each pattern carries a one-line source comment naming the
+best-practice alternative. `tsc --noEmit -p jsconfig.json` is clean (tsc 7.0.2), and
+`import("./src/index.js")` runs in node 26.10.0.
+
+| pattern | where |
+|---|---|
+| `export * as tax from "./tax.js"` | `src/index.js` |
+| default and named re-exports from one module: `export { default as renderBadge, BADGE_KIND } from "./badge.js"` | `src/index.js` |
+| an `export *` barrel: `export * from "./even.js"` | `src/index.js` |
+| a default-exported function, `renderBadge` | `src/badge.js` |
+| JavaScript's declaration merging: `renderBadge.kind = "badge"` merges a property into the function | `src/badge.js` line 15 |
+| JSX in a `.js` file: `<Label text={...} />` | `src/view.js` line 12; `jsconfig.json` gains `"jsx": "preserve"` |
+
+`src/view.js` imports from `./index.js`, so each call goes through one of the re-export forms.
+`index.js` does not re-export `view.js`, so node can still import the package without a JSX step.
+
+Positive control for the type check: a staged copy with `renderBadge("cents", 10)` inside the JSX
+fails `tsc` with TS2345 at `src/view.js(12,38)`; the restored copy passes. So tsc reads inside the
+JSX of a `.js` file.
+
+### Window words
+
+| word | nodes |
+|---|---|
+| OPEN | `module src/badge.js`: `renderBadge`, `BADGE_KIND` (and the statement `renderBadge.kind = ...` if the JavaScript unit rule mints statement nodes) · `module src/view.js`: `Label`, `BadgeView` |
+| REVERSION (re-summarise) | `module src/index.js` (three statements and three comments added; the old lines keep their bytes) · `ARTIFACT` · the version node in `package.json` · the `jsconfig.json` node holding `compilerOptions` |
+| STAY (must NOT re-summarise) | every other c4 node, including `applyTax`, `formatMoney`, `isEven` (they gain callers) · README |
+| SHIFT / CLOSE | none, apart from any `jsconfig.json` node below `compilerOptions` (it moves down one line) |
+
+### Dependency edges (all OPEN)
+
+| from | verb | to |
+|---|---|---|
+| `src/badge.js::renderBadge` | calls | `src/money.js::formatMoney` · `src/tax.js::applyTax` |
+| `src/badge.js::renderBadge`, `src/badge.js::BADGE_KIND` | references | `renderBadge.kind`, defined on `src/badge.js` line 15, a line no declaration covers (see open questions) |
+| `src/view.js::BadgeView` | calls | `src/badge.js::renderBadge` (through the `default as` rename) · `src/tax.js::applyTax` (through `export * as tax`) · `src/even.js::isEven` (through the barrel). Each edge lands on the DEFINITION, never on `src/index.js` |
+| `src/view.js::BadgeView` | a dependency edge (a JSX element calls its component) | `src/view.js::Label` |
+| `module src/badge.js` | imports | `formatMoney`, `applyTax` |
+| `module src/view.js` | imports | `isEven`, `renderBadge`, `tax` from `module src/index.js` (the import rule's choice of target, as in TS) |
+| `module src/index.js` | re_exports | `renderBadge`, `BADGE_KIND` · `isEven` through the barrel · `module src/tax.js` as the namespace `tax` |
+
+### What must NOT appear
+
+- A refusal, a plain-text fallback or a tree-sitter `ERROR` node for `src/view.js`. JSX is valid
+  in a `.js` file; tree-sitter's JavaScript grammar parses it.
+- A `calls` edge from `BadgeView` that ends in `src/index.js`.
+- A second exact-name match for `renderBadge` from the `index.js` re-export (it resolves through to
+  the definition, as for Rust `pub use`).
+
+### Measured (`tsc --lsp`, tsc 7.0.2, on the staged c5 tree)
+
+- From `src/view.js`: `renderBadge` → `src/badge.js` line 10; `tax.applyTax` → `src/tax.js`
+  line 13; `isEven` → `src/even.js` line 7; `Label` → `src/view.js` line 4.
+- `workspace/symbol "renderBadge"`: the function (`src/badge.js` line 10) and the `index.js`
+  re-export (line 2, kind variable). `workspace/symbol "kind"`: a property at `src/badge.js`
+  line 15. The definition of `renderBadge.kind` in `BADGE_KIND` → line 15.
+- `export * from "./even.js"` → `src/even.js`. `export * as tax` → `src/tax.js` line 2 (its
+  first statement, after a JSDoc line; TypeScript answered the module's line 1 for the same form).
+
+### Levels (constraints)
+
+- `level(renderBadge) > level(applyTax)`, `> level(formatMoney)`; `level(BadgeView) >
+  level(renderBadge)`, `> level(isEven)`, `> level(Label)`.
+
+### Expected warnings (plan §2 step 5)
+
+- Shipped rule list: `export * from "./even.js"` → one `export * from` barrel warning.
+- Not in the shipped list yet: `export * as`, the default re-export rename, the default export, the
+  merged property, JSX in `.js`. Whether each gets a rule is for the ingest-pattern-warnings lane
+  (DL-495 item 1).
+
+### Open questions this commit raises (not ruled)
+
+- **An answer on a line no unit covers.** `renderBadge.kind` is defined by an assignment statement.
+  The edge may land on the enclosing `module src/badge.js`, or the answer may be counted as unmapped
+  and reported. It is never dropped silently (no silent caps). A test reports which.
+- **A version with no tag:** as in `hylla-fixture-ts` c5.
+
+### History and version checks (DL-485 item 4)
+
+- No version, snapshot or hash: the c5 view, with `BadgeView`.
+- At `v0.2.0`: same as the open-window view. At c4's hash: no `badge.js` or `view.js` nodes.
+
+---
+
 ## Doc links (answer key seed, DL-485 item 1)
 
 All from `README.md`. Verbs: `documents` (doc → code), `links-to` (doc → doc).
@@ -203,7 +294,7 @@ All from `README.md`. Verbs: `documents` (doc → code), `links-to` (doc → doc
 | `## Totals` | `renderReport` | documents `src/report.js::renderReport` |
 | `## Totals` | `[Tax](#tax)` | links-to `README.md` section `Tax` |
 
-### c4 (README edited)
+### c4 and c5 (README edited at c4; unchanged at c5)
 
 | from section | link or span | expected |
 |---|---|---|
@@ -243,6 +334,9 @@ code can make it stale even when the doc's own sentence still holds.
   against c4's change (R2; c3's README names neither). `## Tax` → `applyTax`: own bytes equal
   (only its JSDoc changed, outside the span). `## Tax` → `src/tax.js::roundHalfUp`: new link at
   c4, not checked against c4's change (R2; its path id is also new).
+- c5: no row. Every README link's end keeps its own bytes; c5 changes only new files, `index.js`
+  and the config files, none of them linked. `workspace/symbol "applyTax"` at c5 still returns one
+  result, `src/tax.js` line 13 (measured).
 
 **Resolution at c4.** The README changed at c4, so each open `drifted` record on it owes a re-check
 against the new section (plan 2d). All three c3 records return `Matches` and move to **`fixed`**,
