@@ -114,6 +114,39 @@ describe("MarkdownText", () => {
     for (const h of placed) expect(h.className).toContain("text-sm");
   });
 
+  it("draws a fenced block with no language as a block, its lines kept", async () => {
+    const { container } = render(
+      <MarkdownText
+        untrusted
+        headingUnder={2}
+        text={
+          "Evidence\n\n```\nembed: provider 503 after 30s\nembed: stopped, 0 rows written\n```\n\nThe end."
+        }
+      />,
+    );
+    await screen.findByText("The end.");
+    const pre = container.querySelector("pre");
+    expect(pre?.textContent).toBe(
+      "embed: provider 503 after 30s\nembed: stopped, 0 rows written",
+    );
+    // Not the inline pill, which runs the lines together.
+    expect(
+      container.querySelector("p code, [data-streamdown='inline-code']"),
+    ).toBeNull();
+    expect(pre?.closest("p")).toBeNull();
+  });
+
+  it("keeps `code` in a line inline", async () => {
+    const { container } = render(
+      <MarkdownText untrusted text={"Run `cargo xtask ci` first."} />,
+    );
+    await screen.findByText("cargo xtask ci");
+    expect(container.querySelector("pre")).toBeNull();
+    expect(container.querySelector("p code")?.textContent).toBe(
+      "cargo xtask ci",
+    );
+  });
+
   it("on its own, keeps a document's headings as written, even from `##`", async () => {
     render(<MarkdownText text={"## Notes\n\nThe end."} />);
     expect(

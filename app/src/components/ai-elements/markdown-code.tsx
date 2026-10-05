@@ -19,8 +19,12 @@ export function markdownCodeText(children?: ReactNode): string {
 
 /**
  * Streamdown `components.code` override. Handles both inline (`code`) and
- * fenced blocks (className "language-X"). Fenced blocks delegate to the
- * Lezer-based renderer; inline stays a plain pill.
+ * fenced blocks. Fenced blocks delegate to the Lezer-based renderer; inline
+ * stays a plain pill.
+ *
+ * A fence is known by Streamdown's `data-block` mark, not by its language:
+ * a fence written with no language has none, and drawn as the pill its lines
+ * ran together into one.
  */
 export function MarkdownCode({
   className,
@@ -33,9 +37,10 @@ export function MarkdownCode({
   className?: string;
   children?: ReactNode;
   node?: unknown;
+  "data-block"?: unknown;
 }) {
   const match = className?.match(/language-(\w+)/);
-  if (!match) {
+  if (!match && !("data-block" in rest)) {
     return (
       <code
         className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[0.6875rem] text-foreground"
@@ -47,5 +52,5 @@ export function MarkdownCode({
   }
 
   const code = markdownCodeText(children).replace(/\n$/, "");
-  return <ChatCodeBlock code={code} lang={match[1] ?? null} />;
+  return <ChatCodeBlock code={code} lang={match?.[1] ?? null} />;
 }

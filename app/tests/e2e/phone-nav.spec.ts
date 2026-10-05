@@ -30,7 +30,11 @@ function oneProjectPerEngine(info: TestInfo): void {
   );
 }
 
-async function mount(page: Page, zoom: number): Promise<void> {
+async function mount(
+  page: Page,
+  zoom: number,
+  { field = false }: { field?: boolean } = {},
+): Promise<void> {
   // The phone lays its page out 1/zoom as wide and scales it up.
   await page.setViewportSize({
     width: Math.round(PHONE.width / zoom),
@@ -44,8 +48,7 @@ async function mount(page: Page, zoom: number): Promise<void> {
   await page.goto("/settings.html?tab=about", { waitUntil: "load" });
   await page.addScriptTag({
     type: "module",
-    content:
-      'import { mountPhoneNav } from "/tests/e2e/mount/phoneNav.tsx"; mountPhoneNav();',
+    content: `import { mountPhoneNav } from "/tests/e2e/mount/phoneNav.tsx"; mountPhoneNav(${JSON.stringify({ field })});`,
   });
   await expect(page.getByTestId("phone-chrome")).toBeVisible({
     timeout: 30_000,
@@ -327,6 +330,48 @@ test("the phone's chrome passes axe, and the keyboard reaches the bar in order",
   await board.focus();
   const ring = await board.evaluate((el) => getComputedStyle(el).boxShadow);
   expect(ring).not.toBe("none");
+});
+
+/**
+ * The bar above the keyboard can stand with the keyboard down: an answer's
+ * Preview holds it, as does a hardware keyboard. It is then the bottom row,
+ * and the tab bar steps aside for it as it does for the keyboard, so neither
+ * sits under the other. Both are the app's own (`mount/phoneNav.tsx`).
+ */
+test("the tab bar steps aside while the bar above the keyboard stands", async ({
+  page,
+}, info) => {
+  oneProjectPerEngine(info);
+  await mount(page, 1, { field: true });
+  await page.setViewportSize({ width: 375, height: 667 });
+  const tabs = page.getByRole("navigation", { name: "Main" });
+  const keys = page.getByRole("toolbar", { name: "Keyboard keys" });
+  await expect(tabs).toBeVisible();
+  await expect(keys).toHaveCount(0);
+
+  await page.getByRole("textbox", { name: "Notes" }).click();
+  await expect(keys).toBeVisible();
+  await expect(tabs).toBeHidden();
+  // The bar is the bottom row, whole, and nothing is drawn over its keys.
+  await expect(keys).toBeInViewport({ ratio: 1 });
+  const hide = keys.getByRole("button", { name: "Hide keyboard" });
+  const onTop = await hide.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const top = document.elementFromPoint(
+      r.left + r.width / 2,
+      r.top + r.height / 2,
+    );
+    return top !== null && el.contains(top);
+  });
+  expect(onTop).toBe(true);
+  await page.screenshot({
+    path: info.outputPath(`bar-without-keyboard-${info.project.name}.png`),
+  });
+
+  // The bar gone, the tab bar is back.
+  await hide.click();
+  await expect(keys).toHaveCount(0);
+  await expect(tabs).toBeVisible();
 });
 
 // The tab bar is phone chrome, keyed to the phone build. A desktop window as

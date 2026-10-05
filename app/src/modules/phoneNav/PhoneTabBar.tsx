@@ -21,8 +21,10 @@ export function PhoneTabBar({ items, onTap }: Props) {
       data-testid="phone-tab-bar"
       // The keyboard covers this bar on every iPhone app; here the page
       // shrinks above the keyboard instead, so the bar steps aside rather than
-      // take rows from what is being typed into.
-      className="flex shrink-0 justify-center border-t border-border/60 bg-card select-none [[data-keyboard=open]_&]:hidden"
+      // take rows from what is being typed into. It steps aside for the bar
+      // above the keyboard too, which can stand with the keyboard down (an
+      // answer's Preview): that bar is the bottom row, never under this one.
+      className="flex shrink-0 justify-center border-t border-border/60 bg-card select-none [[data-keyboard=open]_&]:hidden [[data-keyboard-bar]_&]:hidden"
     >
       {items.map(({ item, state }) => {
         const lit = state.current || state.expanded === true;

@@ -697,6 +697,7 @@ describe("the keyboard shortcut hint", () => {
 describe("a card shows its header and its details once", () => {
   const TITLE = "Phone files and keys: 11 small design choices";
   const BODY = "Eleven choices, one picture each.";
+  const ASKS_THE_CARD = "The card above is the question.";
   function askedInItsOwnWords(): KanbanFreeCard {
     return {
       ...boardCard(),
@@ -736,6 +737,22 @@ describe("a card shows its header and its details once", () => {
     ).toBe(FIRST_Q);
   });
 
+  it("says in its box what it asks, pointing at the card rather than copying it", async () => {
+    renderPanel(vi.fn(), askedInItsOwnWords());
+    const panel = screen.getByRole("region", { name: TITLE });
+    await within(panel).findByText(BODY);
+    const item = screen.getByRole("listitem", { name: TITLE });
+    // Read before the answer box, so the box never stands with no question.
+    const said = within(item).getByText(ASKS_THE_CARD);
+    const box = within(item).getByRole("textbox");
+    expect(
+      said.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // Still one title and one Details on the card.
+    expect(within(panel).getAllByText(TITLE)).toHaveLength(1);
+    expect(within(panel).getAllByText(BODY)).toHaveLength(1);
+  });
+
   it("still shows a question's own words where they differ from the card's", async () => {
     const shown = askedInItsOwnWords();
     shown.questions[0].body = "Pick one per picture.";
@@ -744,6 +761,14 @@ describe("a card shows its header and its details once", () => {
     expect(within(panel).getAllByText(TITLE)).toHaveLength(1);
     expect(within(panel).getByText("Show full question")).toBeTruthy();
     await within(panel).findByText("Pick one per picture.");
+  });
+
+  it("points at the card only when the question has no headline of its own", async () => {
+    const shown = askedInItsOwnWords();
+    shown.questions[0].title = "Which picture first?";
+    renderPanel(vi.fn(), shown);
+    const item = screen.getByRole("listitem", { name: "Which picture first?" });
+    expect(within(item).queryByText(ASKS_THE_CARD)).toBeNull();
   });
 });
 

@@ -140,6 +140,9 @@ export const ANSWER_GROW_MIN_PX = 96;
 /** What the way back to the board says, on its button and to a screen reader. */
 export const BACK_TO_BOARD = "Back to board";
 
+/** What a question asked in its card's own words says in its box. */
+const ASKS_THE_CARD = "The card above is the question.";
+
 /** The bar's Markdown keys over an answer box, in the order they show. */
 const MARKDOWN_KEYS: readonly {
   mark: MarkdownMark;
@@ -1189,7 +1192,7 @@ function QuestionItem({
         linked ? "border-primary" : ""
       }`}
     >
-      {headline !== null && (
+      {headline !== null ? (
         <h4 id={headingId} className="text-base font-medium break-words">
           <CardText
             inline
@@ -1198,6 +1201,10 @@ function QuestionItem({
             under={QUESTION_LEVEL}
           />
         </h4>
+      ) : (
+        // Asked in the card's words, which the header already shows: the box
+        // points there, so it never stands with no question, and copies none.
+        <p className="text-base font-medium">{ASKS_THE_CARD}</p>
       )}
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <p className="text-xs text-muted-foreground">
@@ -1535,7 +1542,10 @@ function CardActions({
                 menu's own resize observer renders whatever is pending, so a
                 quick change resized the button twice in one resize pass,
                 which the engine reports as a "ResizeObserver loop" error. */}
-            <span className="grid justify-items-start">
+            <span
+              data-card-actions-label=""
+              className="grid justify-items-start"
+            >
               {ACTIONS_LABELS.map(([what, text]) => (
                 <span
                   key={text}
@@ -2237,10 +2247,11 @@ export function KanbanCardDetail({
               {BACK_TO_BOARD}
             </Button>
             {/* Only a board card changes state here; a run's card is its
-                run's projection. With the keyboard leaving too little room
-                it gives way, as the status line does (`phoneInputs.css`). */}
+                run's projection. It stays while an answer is typed: with the
+                keyboard leaving little room it keeps Back's row by showing
+                its mark alone (`phoneInputs.css`). */}
             {shownCard !== null && isBoardCard(shownCard) && (
-              <span data-card-head-extra="" className="contents">
+              <span data-card-actions="" className="contents">
                 <CardActions
                   key={shownCard.id}
                   card={shownCard}
