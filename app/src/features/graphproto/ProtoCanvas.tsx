@@ -29,13 +29,15 @@ import {
 import { edgeLit, type Role } from "./chain";
 import type { FlowResult } from "./flowLayout";
 import {
+  type Circle,
   circleRect,
+  leaderRect,
   type NameSite,
+  type NameSpot,
   nameRectAt,
-  nameRects,
+  overlaps,
   pickNames,
   type Rect,
-  type Side,
 } from "./placement";
 import { roomForNames } from "./separate";
 import type { Hue, ProtoColors, Rgba } from "./themeColors";
@@ -173,8 +175,8 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
     const flowOrigin = useRef({ x: 0, y: 0 });
     /** Each circle's drawn radius in screen px, as last painted. */
     const radiusRef = useRef(CIRCLE_D / 2);
-    /** The side of its circle each written name is on, as last painted. */
-    const sideRef = useRef(new Map<number, Side>());
+    /** Where each written name sits by its circle, as last painted in Graph. */
+    const spotRef = useRef(new Map<number, NameSpot>());
     /** Names' measured widths, by font and text. */
     const widthCache = useRef(new Map<string, number>());
     const rootRef = useRef<HTMLDivElement>(null);
@@ -634,6 +636,7 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
           }
         });
         if (p.mode === "graph") nameWithoutOverlap(scr, d / 2);
+        else boxesCovering(scr, k);
         return;
       }
       // Dots: name the best-connected points in view, plus what the user asked for.
@@ -691,7 +694,8 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
     /**
      * Only names that sit on no other name, and on no circle that is drawn
      * strong, are written: what the reader points at, has the cursor on or
-     * pinned first, on whichever side of its circle is clear, then the best
+     * pinned first, on whichever side of its circle is clear (or a little
+     * further out, joined to its circle by a leader line), then the best
      * connected. While a chain is lit only its members compete; otherwise every
      * node does, up to the Graph view's budget.
      */
@@ -701,7 +705,7 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
       const remPx = rootRemPx();
       const font = nameFont(boxRefs.current[0]);
       const sites: NameSite[] = [];
-      const avoid: Rect[] = [];
+      const avoid: Circle[] = [];
       input.indexToId.forEach((id, i) => {
         const [x, y] = scr[i];
         const asked = id === p.cursor || id === p.pinned;
@@ -710,17 +714,13 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
           asked ||
           (lit.preview !== null ? lit.preview.has(id) : lit.members.has(id));
         if (!strong) return;
-        avoid.push(circleRect(x, y, r));
+        const circle = { x, y, r };
+        avoid.push(circle);
         sites.push({
           index: i,
-          rects: nameRects(
-            faces[i].title,
-            x,
-            y,
-            r,
-            remPx,
-            measureText(widthCache.current, font, faces[i].title),
-          ),
+          text: faces[i].title,
+          width: measureText(widthCache.current, font, faces[i].title),
+          circle,
           must: asked || lit?.members.get(id) === "focus",
           rank: input.pointDegrees[i],
         });
@@ -730,6 +730,7 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
         sites,
         avoid,
         lit === null ? LABEL_BUDGET : LIT_LABELS,
+        remPx,
         host === null
           ? undefined
           : {
@@ -739,16 +740,69 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
               bottom: host.clientHeight,
             },
       );
-      sideRef.current = pick.sides;
+      spotRef.current = pick.spots;
       boxRefs.current.forEach((el, i) => {
         if (!el) return;
-        const side = pick.sides.get(i);
-        el.dataset.name = side === undefined ? "off" : "on";
-        el.dataset.side = side ?? "below";
+        const spot = pick.spots.get(i);
+        el.dataset.name = spot === undefined ? "off" : "on";
+        el.dataset.side = spot?.side ?? "below";
+        if (spot !== undefined && spot.out > 0) {
+          el.dataset.out = "true";
+          el.style.setProperty("--gp-out", `${spot.out}px`);
+        } else {
+          delete el.dataset.out;
+          el.style.removeProperty("--gp-out");
+        }
       });
-      // Read by the real-app check: asked-for names that found no clear side.
+      // Read by the real-app check: asked-for names that found no clear spot.
       if (rootRef.current !== null)
         rootRef.current.dataset.namesCovering = String(pick.covering);
+    };
+
+    /**
+     * Flow writes each title inside its own box, so a title covers another
+     * lit node only where the boxes themselves meet: count the asked-for ones
+     * that do, and drop what Graph's names left on the nodes.
+     */
+    const boxesCovering = (scr: [number, number][], k: number) => {
+      const p = propsRef.current;
+      const lit = p.lit;
+      const hw = (BOX_W / 2) * k;
+      const hh = (BOX_H / 2) * k;
+      const box = (i: number): Rect => ({
+        left: scr[i][0] - hw,
+        top: scr[i][1] - hh,
+        right: scr[i][0] + hw,
+        bottom: scr[i][1] + hh,
+      });
+      const strong: number[] = [];
+      const asked: number[] = [];
+      input.indexToId.forEach((id, i) => {
+        const isAsked =
+          id === p.cursor ||
+          id === p.pinned ||
+          lit?.members.get(id) === "focus";
+        if (
+          isAsked ||
+          lit === null ||
+          (lit.preview !== null ? lit.preview.has(id) : lit.members.has(id))
+        )
+          strong.push(i);
+        if (isAsked) asked.push(i);
+      });
+      const covering = asked.filter((a) =>
+        strong.some((s) => s !== a && overlaps(box(a), box(s))),
+      ).length;
+      spotRef.current = new Map();
+      boxRefs.current.forEach((el) => {
+        if (!el) return;
+        delete el.dataset.name;
+        delete el.dataset.side;
+        delete el.dataset.out;
+        el.style.removeProperty("--gp-out");
+      });
+      if (rootRef.current !== null)
+        rootRef.current.dataset.namesCovering = String(covering);
     };
 
     /** The block of nodes linked to nothing gets its name above it, in both views. */
@@ -843,7 +897,11 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
                     (cosmos.getPointRadiusByIndex(i) ?? 0) / 2,
                   );
             out.push(circleRect(x, y, r));
-            if (look === "boxes")
+            if (look === "boxes") {
+              const spot: NameSpot = spotRef.current.get(i) ?? {
+                side: "below",
+                out: 0,
+              };
               out.push(
                 nameRectAt(
                   faces[i].title,
@@ -851,10 +909,14 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
                   y,
                   r,
                   remPx,
-                  sideRef.current.get(i) ?? "below",
+                  spot.side,
                   measureText(widthCache.current, font, faces[i].title),
+                  spot.out,
                 ),
               );
+              if (spot.out > 0)
+                out.push(leaderRect({ x, y, r }, spot.side, spot.out));
+            }
           }
           return out;
         },

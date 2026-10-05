@@ -107,10 +107,15 @@
 }
 
 /* A name the reader asked for moves to whichever side of its circle is clear
-   (placement.ts's nameRectAt measures each). */
+   (placement.ts's nameRectAt measures each), and `--gp-out` further away
+   when no side next to it is. */
+.gp-circle[data-side="below"] .gp-under {
+  top: calc(100% + 6px + var(--gp-out, 0px));
+}
+
 .gp-circle[data-side="above"] .gp-under {
   top: auto;
-  bottom: calc(100% + 6px);
+  bottom: calc(100% + 6px + var(--gp-out, 0px));
 }
 
 .gp-circle[data-side="right"] .gp-under,
@@ -120,14 +125,54 @@
 }
 
 .gp-circle[data-side="right"] .gp-under {
-  left: calc(100% + 6px);
+  left: calc(100% + 6px + var(--gp-out, 0px));
   text-align: left;
 }
 
 .gp-circle[data-side="left"] .gp-under {
   left: auto;
-  right: calc(100% + 6px);
+  right: calc(100% + 6px + var(--gp-out, 0px));
   text-align: right;
+}
+
+/* A name moved further out is joined to its circle by a short leader line,
+   in the lines' own muted colour, from the circle's edge to the name
+   (placement.ts's leaderRect is the box it is checked as). Offsets run from
+   inside the 2px border, as the name's do. */
+.gp-circle[data-out="true"]::after {
+  content: "";
+  position: absolute;
+  background: color-mix(in oklab, var(--muted-foreground) 70%, transparent);
+}
+
+.gp-circle[data-out="true"][data-side="below"]::after,
+.gp-circle[data-out="true"][data-side="above"]::after {
+  left: calc(50% - 0.5px);
+  width: 1px;
+  height: calc(6px + var(--gp-out, 0px));
+}
+
+.gp-circle[data-out="true"][data-side="below"]::after {
+  top: 100%;
+}
+
+.gp-circle[data-out="true"][data-side="above"]::after {
+  bottom: 100%;
+}
+
+.gp-circle[data-out="true"][data-side="right"]::after,
+.gp-circle[data-out="true"][data-side="left"]::after {
+  top: calc(50% - 0.5px);
+  height: 1px;
+  width: calc(6px + var(--gp-out, 0px));
+}
+
+.gp-circle[data-out="true"][data-side="right"]::after {
+  left: 100%;
+}
+
+.gp-circle[data-out="true"][data-side="left"]::after {
+  right: 100%;
 }
 
 .gp-circle[data-name="off"] .gp-under {

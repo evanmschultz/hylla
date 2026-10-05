@@ -22,6 +22,24 @@ export function circleRect(x: number, y: number, r: number): Rect {
   return { left: x - r, top: y - r, right: x + r, bottom: y + r };
 }
 
+/** A circle as drawn: its centre and outer radius, border included. */
+export interface Circle {
+  x: number;
+  y: number;
+  r: number;
+}
+
+/**
+ * Whether a box covers any of a circle. A name tucked into the empty corner of
+ * a circle's square covers nothing, so the square would rule out sides that
+ * are clear.
+ */
+export function coversCircle(c: Circle, b: Rect): boolean {
+  const dx = c.x - Math.min(Math.max(c.x, b.left), b.right);
+  const dy = c.y - Math.min(Math.max(c.y, b.top), b.bottom);
+  return dx * dx + dy * dy < c.r * c.r;
+}
+
 /** The type a name under a circle is set in, in rem: `.gp-under` in graphproto.css must say the same. */
 const NAME_FONT_REM = 0.8125;
 const NAME_LINE = 1.25;
@@ -55,7 +73,18 @@ export type Side = "below" | "above" | "right" | "left";
 /** The sides a name may take, in the order they are tried. */
 export const SIDES: readonly Side[] = ["below", "above", "right", "left"];
 
-/** The box a name takes on one side of a circle of radius `r` at (x, y). */
+/**
+ * How much further out than the usual gap a name may move, in px, step by
+ * step, when no side next to its circle is clear. `.gp-circle[data-out]` in
+ * graphproto.css draws the leader line that joins it back.
+ */
+export const LEADER_STEP_PX = 8;
+export const LEADER_STEPS = 6;
+
+/**
+ * The box a name takes on one side of a circle of radius `r` at (x, y), `out`
+ * px further away than the usual gap.
+ */
 export function nameRectAt(
   text: string,
   x: number,
@@ -64,9 +93,19 @@ export function nameRectAt(
   remPx: number,
   side: Side,
   width?: number,
+  out = 0,
 ): Rect {
-  const { w, h } = nameSize(text, remPx, width);
-  const gap = r + NAME_GAP_PX;
+  return nameBox(nameSize(text, remPx, width), { x, y, r }, side, out);
+}
+
+/** The box a name of this size takes on one side of a circle, `out` px further than the usual gap. */
+function nameBox(
+  { w, h }: { w: number; h: number },
+  { x, y, r }: Circle,
+  side: Side,
+  out: number,
+): Rect {
+  const gap = r + NAME_GAP_PX + out;
   switch (side) {
     case "below":
       return {
@@ -99,7 +138,7 @@ export function nameRectAt(
   }
 }
 
-/** Every side's box for one name, in `SIDES` order. */
+/** Every side's box for one name, in `SIDES` order, at the usual gap. */
 export function nameRects(
   text: string,
   x: number,
@@ -116,38 +155,72 @@ export function nameRects(
   };
 }
 
+/**
+ * The leader line joining a name moved `out` px further away back to its
+ * circle: a hairline box from just past the circle's edge to the name. Its
+ * first pixel is left off so it never counts as touching its own circle.
+ */
+export function leaderRect({ x, y, r }: Circle, side: Side, out: number): Rect {
+  const from = r + 1;
+  const to = r + NAME_GAP_PX + out;
+  switch (side) {
+    case "below":
+      return { left: x - 0.5, top: y + from, right: x + 0.5, bottom: y + to };
+    case "above":
+      return { left: x - 0.5, top: y - to, right: x + 0.5, bottom: y - from };
+    case "right":
+      return { left: x + from, top: y - 0.5, right: x + to, bottom: y + 0.5 };
+    case "left":
+      return { left: x - to, top: y - 0.5, right: x - from, bottom: y + 0.5 };
+  }
+}
+
 export interface NameSite {
   index: number;
-  /** The box the name takes on each side; a name not asked for only ever goes below. */
-  rects: Record<Side, Rect>;
+  /** The text, and its width on one line where it was measured. */
+  text: string;
+  width?: number;
+  /** Its circle: a name not asked for only ever goes below it. */
+  circle: Circle;
   /** The reader asked for this one (focus, cursor, pin): always written, on the clearest side. */
   must: boolean;
   /** Higher is written first among the rest. */
   rank: number;
 }
 
+/** Where a written name sits: a side of its circle, and how far past the usual gap. */
+export interface NameSpot {
+  side: Side;
+  /** Px further out than the usual gap; above zero, a leader line joins it to its circle. */
+  out: number;
+}
+
 export interface NamePick {
-  /** The names written, each with the side it is written on. */
-  sides: Map<number, Side>;
+  /** The names written, each with where it is written. */
+  spots: Map<number, NameSpot>;
   /**
-   * Names the reader asked for that cover a lit circle or another name on
-   * every side, so were written where they cover least. Zero is the goal; a
-   * check reads it.
+   * Names the reader asked for that cover a lit circle or another name
+   * wherever they go, so were written where they cover least. Zero is the
+   * goal; a check reads it.
    */
   covering: number;
 }
 
 /**
  * The names to write. Each `must` takes the first side (below, above, right,
- * left) that covers no circle in `avoid`, no name already written and nothing
- * outside `view`; with no such side, the side that covers least. Then the best
- * ranked of the rest, below their circle only, that cover none of those, until
- * `budget` names are written.
+ * left) whose name covers no circle in `avoid`, no name already written and
+ * nothing outside `view`. With none, it moves out a step at a time
+ * (`LEADER_STEP_PX`, up to `LEADER_STEPS`) and takes the first side clear
+ * there whose leader line also crosses nothing; with none still, the side
+ * next to its circle that covers least, counted in `covering`. Then the best
+ * ranked of the rest, below their circle only, that cover none of those,
+ * until `budget` names are written.
  */
 export function pickNames(
   sites: readonly NameSite[],
-  avoid: readonly Rect[],
+  avoid: readonly Circle[],
   budget: number,
+  remPx: number,
   view?: Rect,
 ): NamePick {
   const order = [...sites].sort(
@@ -155,7 +228,7 @@ export function pickNames(
       Number(b.must) - Number(a.must) || b.rank - a.rank || a.index - b.index,
   );
   const kept: Rect[] = [];
-  const sides = new Map<number, Side>();
+  const spots = new Map<number, NameSpot>();
   let covering = 0;
   const outside = (r: Rect) =>
     view !== undefined &&
@@ -163,37 +236,52 @@ export function pickNames(
       r.top < view.top ||
       r.right > view.right ||
       r.bottom > view.bottom);
+  const hits = (r: Rect) =>
+    avoid.filter((c) => coversCircle(c, r)).length +
+    kept.filter((k) => overlaps(k, r)).length;
   for (const s of order) {
+    const size = nameSize(s.text, remPx, s.width);
     if (s.must) {
-      let best: Side = SIDES[0];
-      let least = Number.POSITIVE_INFINITY;
-      for (const side of SIDES) {
-        const rect = s.rects[side];
-        const hits =
-          avoid.filter((c) => overlaps(c, rect)).length +
-          kept.filter((k) => overlaps(k, rect)).length;
-        // Off screen is worse than any cover: an unread name helps no one.
-        const cost =
-          hits + (outside(rect) ? avoid.length + kept.length + 1 : 0);
-        if (cost < least) {
-          least = cost;
-          best = side;
+      let spot: NameSpot | null = null;
+      for (let step = 0; step <= LEADER_STEPS && spot === null; step += 1) {
+        const out = step * LEADER_STEP_PX;
+        for (const side of SIDES) {
+          const rect = nameBox(size, s.circle, side, out);
+          if (outside(rect) || hits(rect) > 0) continue;
+          if (out > 0 && hits(leaderRect(s.circle, side, out)) > 0) continue;
+          spot = { side, out };
+          kept.push(rect);
+          if (out > 0) kept.push(leaderRect(s.circle, side, out));
+          break;
         }
-        if (cost === 0) break;
       }
-      if (least > 0) covering += 1;
-      kept.push(s.rects[best]);
-      sides.set(s.index, best);
+      if (spot === null) {
+        let best: Side = SIDES[0];
+        let least = Number.POSITIVE_INFINITY;
+        for (const side of SIDES) {
+          const rect = nameBox(size, s.circle, side, 0);
+          // Off screen is worse than any cover: an unread name helps no one.
+          const cost =
+            hits(rect) + (outside(rect) ? avoid.length + kept.length + 1 : 0);
+          if (cost < least) {
+            least = cost;
+            best = side;
+          }
+        }
+        covering += 1;
+        spot = { side: best, out: 0 };
+        kept.push(nameBox(size, s.circle, best, 0));
+      }
+      spots.set(s.index, spot);
       continue;
     }
-    if (sides.size >= budget) break;
-    const rect = s.rects.below;
-    if (kept.some((k) => overlaps(k, rect))) continue;
-    if (avoid.some((c) => overlaps(c, rect))) continue;
+    if (spots.size >= budget) break;
+    const rect = nameBox(size, s.circle, "below", 0);
+    if (hits(rect) > 0) continue;
     kept.push(rect);
-    sides.set(s.index, "below");
+    spots.set(s.index, { side: "below", out: 0 });
   }
-  return { sides, covering };
+  return { spots, covering };
 }
 
 const CARD_GAP = 10;
