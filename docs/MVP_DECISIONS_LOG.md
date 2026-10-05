@@ -17505,3 +17505,19 @@ on me." Recorded so it cannot drift again.
 
 Broken if: the controls sit below the waiting list or scroll away; the waiting list pushes the board
 off screen; a card file opens in a modal.
+
+## DL-518 · A STOPPED INGEST REPORTS ONE PLAIN LINE, FIXED FIELDS, WHAT FAILED AND WHY, AND HOW TO RESUME (settled 2026-10-04 from DL-481 and DL-490; board card 9ad804d0)
+
+The developer: "I just answered this an hour ago ... I spoke at LENGTH about it." His answer on card
+034ce602 (DL-490 item 1): an incomplete ingest "just tells you what isn't ingested properly. And
+points you to the index of what failed and why so you know (as agent or human) if what you are
+looking for is likely in that failed state", with "fail loudly with clear errors and reasoning".
+
+1. Every surface (CLI, MCP, app) reports a stopped or incomplete ingest the same way: one plain line
+   (stopped or incomplete, how much is done, nothing lost, the cause), then fixed fields (stage,
+   done, failed, not started), the failed items each with its reason, and the exact resume command.
+2. A long failure list shows the first items and "and N more", naming where the full index is; the
+   full index of what failed and why is always reachable by agents and people.
+
+Broken if: a stopped ingest reports without its cause, the failed items or a resume command; the
+full failure index cannot be reached; two surfaces report it differently.
