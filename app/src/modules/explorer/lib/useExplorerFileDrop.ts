@@ -1,4 +1,4 @@
-import { dropPointToCss } from "@/lib/dropPoint";
+import { dropPointToCss, NO_PATH_DROP } from "@/lib/dropPoint";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -60,7 +60,11 @@ export function useExplorerFileDrop({ rootPath, isDir, onCopied }: Options) {
         if (p.type === "drop") {
           const dir = dirAt(p.position, rootPath, isDir);
           setTargetDir(null);
-          if (!dir || p.paths.length === 0) return;
+          if (!dir) return;
+          if (p.paths.length === 0) {
+            toast.error(NO_PATH_DROP);
+            return;
+          }
           void invoke("fs_copy", {
             sources: p.paths,
             destDir: dir,

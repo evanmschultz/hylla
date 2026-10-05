@@ -108,6 +108,20 @@ enum Input {
         x: f64,
         y: f64,
         device_pixel_ratio: f64,
+        /// The files are removed the moment the drop is performed, before the
+        /// app's event loop runs again: what the screenshot thumbnail's
+        /// staging folder does once its drag ends.
+        #[serde(default)]
+        removed_on_drop: bool,
+    },
+    /// Files dragged over a point and held there, not yet dropped: entered and
+    /// updated as `DropFiles` hands them, so a following `DropFiles` lands
+    /// after the page has drawn what a held drag shows, as a person's does.
+    HoverFiles {
+        paths: Vec<String>,
+        x: f64,
+        y: f64,
+        device_pixel_ratio: f64,
     },
     /// Plain text dropped at a point given in the page's CSS pixels: a drag
     /// that carries no file path, handed over as `DropFiles` hands its paths.
@@ -117,6 +131,20 @@ enum Input {
         y: f64,
         device_pixel_ratio: f64,
     },
+    /// Every view in the window with the drag types it is registered for, and
+    /// the view AppKit hit-tests at a point given in the page's CSS pixels: a
+    /// person's drag is delivered by the window server to a registered view
+    /// under the pointer, never handed to the web view by name.
+    DragDestinations {
+        x: f64,
+        y: f64,
+        device_pixel_ratio: f64,
+    },
+    /// What the last drag on this Mac carried: each item's types, and the
+    /// file each file URL names with whether it still exists. Read after a
+    /// person drops on the test app, it tells a saved file from a staged one
+    /// from a promise, which the drop event alone cannot.
+    DragPasteboard,
     /// The private pasteboard (`use_private_pasteboard`) now holds `text`.
     PutText { text: String },
     /// The private pasteboard now holds what Finder's Copy of the file at
@@ -393,6 +421,46 @@ unsafe fn view_classes(view: *mut AnyObject, depth: usize, out: &mut Vec<String>
     }
 }
 
+/// Each view under `view` with its frame and the drag types it is registered
+/// for, indented by depth.
+///
+/// # Safety
+/// Main thread only; `view` is a live NSView or null.
+unsafe fn drag_registrations(view: *mut AnyObject, depth: usize, out: &mut Vec<String>) {
+    if view.is_null() {
+        return;
+    }
+    let frame: Rect = msg_send![view, frame];
+    let types: *mut NSArray<NSString> = msg_send![view, registeredDraggedTypes];
+    let types: Vec<String> = if types.is_null() {
+        Vec::new()
+    } else {
+        (*types).iter().map(|t| t.to_string()).collect()
+    };
+    let hidden: Bool = msg_send![view, isHidden];
+    out.push(format!(
+        "{}{} frame=({:.0},{:.0} {:.0}x{:.0}) hidden={} drag_types={}{:?}",
+        "  ".repeat(depth),
+        (*view).class().name().to_string_lossy(),
+        frame.origin.x,
+        frame.origin.y,
+        frame.size.width,
+        frame.size.height,
+        hidden.as_bool(),
+        types.len(),
+        types
+            .iter()
+            .filter(|t| t.contains("file") || t.contains("Filenames"))
+            .collect::<Vec<_>>()
+    ));
+    let subviews: *mut AnyObject = msg_send![view, subviews];
+    let count: usize = msg_send![subviews, count];
+    for i in 0..count {
+        let sub: *mut AnyObject = msg_send![subviews, objectAtIndex: i];
+        drag_registrations(sub, depth + 1, out);
+    }
+}
+
 /// Drops `payload` on the window's web view at (`x`, `y`) in CSS pixels.
 ///
 /// # Safety
@@ -404,6 +472,7 @@ unsafe fn drop_on_webview(
     x: f64,
     y: f64,
     device_pixel_ratio: f64,
+    perform: bool,
 ) -> serde_json::Value {
     let content: *mut AnyObject = msg_send![window, contentView];
     let webview = find_view(content, class(c"WKWebView"));
@@ -452,12 +521,20 @@ unsafe fn drop_on_webview(
     let info: Retained<DragInfo> = msg_send![super(info), init];
     let entered: usize = msg_send![webview, draggingEntered: &*info];
     let updated: usize = msg_send![webview, draggingUpdated: &*info];
-    let performed: Bool = msg_send![webview, performDragOperation: &*info];
+    let performed = if perform {
+        // AppKit asks before it performs; a refusal here ends a person's drop.
+        let prepared: Bool = msg_send![webview, prepareForDragOperation: &*info];
+        let performed: Bool = msg_send![webview, performDragOperation: &*info];
+        Some((prepared.as_bool(), performed.as_bool()))
+    } else {
+        None
+    };
     let _: () = msg_send![&*pasteboard, releaseGlobally];
     serde_json::json!({
         "entered": entered,
         "updated": updated,
-        "performed": performed.as_bool(),
+        "prepared": performed.map(|p| p.0),
+        "performed": performed.map(|p| p.1),
     })
 }
 
@@ -781,6 +858,37 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                 x,
                 y,
                 device_pixel_ratio,
+                removed_on_drop,
+            } => {
+                let Some(mtm) = MainThreadMarker::new() else {
+                    return serde_json::json!({ "error": "not on the main thread" });
+                };
+                let mut answer = drop_on_webview(
+                    mtm,
+                    window,
+                    Payload::Paths(paths),
+                    *x,
+                    *y,
+                    *device_pixel_ratio,
+                    true,
+                );
+                if *removed_on_drop {
+                    let removed: Vec<String> = paths
+                        .iter()
+                        .map(|p| match std::fs::remove_file(p) {
+                            Ok(()) => format!("removed {p}"),
+                            Err(e) => format!("not removed {p}: {e}"),
+                        })
+                        .collect();
+                    answer["removed"] = serde_json::json!(removed);
+                }
+                return answer;
+            }
+            Input::HoverFiles {
+                paths,
+                x,
+                y,
+                device_pixel_ratio,
             } => {
                 let Some(mtm) = MainThreadMarker::new() else {
                     return serde_json::json!({ "error": "not on the main thread" });
@@ -792,6 +900,7 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                     *x,
                     *y,
                     *device_pixel_ratio,
+                    false,
                 );
             }
             Input::DropText {
@@ -810,7 +919,73 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                     *x,
                     *y,
                     *device_pixel_ratio,
+                    true,
                 );
+            }
+            Input::DragPasteboard => {
+                let board: *mut AnyObject = msg_send![
+                    class(c"NSPasteboard"),
+                    pasteboardWithName: &*NSString::from_str("Apple CFPasteboard drag")
+                ];
+                let change: isize = msg_send![board, changeCount];
+                let items: *mut NSArray<AnyObject> = msg_send![board, pasteboardItems];
+                let mut out = Vec::new();
+                if !items.is_null() {
+                    for item in (*items).iter() {
+                        let types: *mut NSArray<NSString> = msg_send![&*item, types];
+                        let types: Vec<String> = if types.is_null() {
+                            Vec::new()
+                        } else {
+                            (*types).iter().map(|t| t.to_string()).collect()
+                        };
+                        let url: *mut NSString = msg_send![
+                            &*item,
+                            stringForType: &*NSString::from_str("public.file-url")
+                        ];
+                        let file = if url.is_null() {
+                            None
+                        } else {
+                            let url: *mut AnyObject =
+                                msg_send![class(c"NSURL"), URLWithString: &*url];
+                            let path: *mut NSString = if url.is_null() {
+                                std::ptr::null_mut()
+                            } else {
+                                msg_send![url, path]
+                            };
+                            (!path.is_null()).then(|| {
+                                let p = (*path).to_string();
+                                let exists = std::path::Path::new(&p).exists();
+                                serde_json::json!({ "path": p, "exists_now": exists })
+                            })
+                        };
+                        out.push(serde_json::json!({ "types": types, "file": file }));
+                    }
+                }
+                return serde_json::json!({ "change_count": change, "items": out });
+            }
+            Input::DragDestinations {
+                x,
+                y,
+                device_pixel_ratio,
+            } => {
+                let content: *mut AnyObject = msg_send![window, contentView];
+                let root: *mut AnyObject = msg_send![content, superview];
+                let root = if root.is_null() { content } else { root };
+                let scale: f64 = msg_send![window, backingScaleFactor];
+                let frame: Rect = msg_send![content, frame];
+                let points = device_pixel_ratio / scale;
+                let at = Point {
+                    x: x * points,
+                    y: frame.size.height - y * points,
+                };
+                let hit: *mut AnyObject = msg_send![root, hitTest: at];
+                let mut tree = Vec::new();
+                drag_registrations(root, 0, &mut tree);
+                return serde_json::json!({
+                    "window_point": [at.x, at.y],
+                    "hit": if hit.is_null() { "none".to_owned() } else { (*hit).class().name().to_string_lossy().into_owned() },
+                    "tree": tree,
+                });
             }
             Input::PutText { text } => {
                 let item: Retained<AnyObject> = msg_send![class(c"NSPasteboardItem"), new];
