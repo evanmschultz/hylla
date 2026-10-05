@@ -3,6 +3,7 @@ import { useSystemTextScale } from "@/mobile/systemTextScale";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { useEffect } from "react";
 import { editorFontSizeCss, rootFontSize, uiFontStack } from "./fontSettings";
+import { textScaleWithin } from "./phoneTextSizeMax";
 import { isPhoneBuild } from "./settingsSheet";
 
 /** Read by the interface's `font-sans`. */
@@ -43,8 +44,12 @@ export function useApplyFonts(): void {
   const uiFontFamily = usePreferencesStore((s) => s.uiFontFamily);
   const codeFontFamily = usePreferencesStore((s) => s.codeFontFamily);
   const editorSize = usePreferencesStore(editorFontSizeCss);
-  // The phone follows iOS Text Size; a desktop window has no such setting.
-  const systemScale = useSystemTextScale(isPhoneBuild());
+  // The phone follows iOS Text Size up to its declared largest size; a
+  // desktop window has no such setting.
+  const phone = isPhoneBuild();
+  const textSizeMax = usePreferencesStore((s) => s.phoneTextSizeMax);
+  const iosScale = useSystemTextScale(phone);
+  const systemScale = phone ? textScaleWithin(iosScale, textSizeMax) : 1;
 
   useEffect(() => {
     applyFonts(document.documentElement, {

@@ -58,6 +58,7 @@ import { SectionHeader } from "../components/SectionHeader";
 import { SettingRow } from "../components/SettingRow";
 import { AttachmentLimitSetting } from "./AttachmentLimitSetting";
 import { NoticesSettings } from "./NoticesSettings";
+import { PhoneTextSizeMaxSetting } from "./PhoneTextSizeMaxSetting";
 import { ReplayRingSetting } from "./ReplayRingSetting";
 import { UpdatesSettings } from "./UpdatesSettings";
 import { ZoomSetting } from "./ZoomSetting";
@@ -590,6 +591,8 @@ function FontSettings() {
           onChange={(v) => void setFontSize(v)}
         />
       </SettingRow>
+      {/* Only the phone follows a system text size. */}
+      {isPhoneBuild() && <PhoneTextSizeMaxSetting />}
       <FontFamilyInput
         title="Interface font"
         description="Menus, board, graph, settings and dialogs. Blank uses Inter."

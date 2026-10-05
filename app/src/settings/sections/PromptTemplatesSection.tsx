@@ -357,10 +357,13 @@ export function PromptTemplatesSection() {
             <li
               key={identity}
               data-testid={`prompt-row-${testId}`}
-              className="flex items-center justify-between gap-3 rounded-2xl border border-border/60 bg-card/40 px-4 py-3"
+              className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-2xl border border-border/60 bg-card/40 px-4 py-3"
             >
-              <div className="flex min-w-0 flex-col gap-1">
-                <span className="text-sm font-medium">
+              {/* As in SettingRow: the actions move below the key once the key
+                  has no room beside them, and a key longer than the row breaks
+                  rather than running under them. */}
+              <div className="flex min-w-0 flex-[1_1_9rem] flex-col gap-1">
+                <span className="text-sm font-medium [overflow-wrap:anywhere]">
                   {/* The profile leads: it is the axis that decides WHICH row a
                       save lands on, so it is never inferable from the rest. */}
                   <span data-testid={`prompt-group-${testId}`}>

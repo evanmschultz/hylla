@@ -66,6 +66,9 @@ export const usePreferencesStore = create<State>((set) => ({
           if (key === "terminalReplayRingBytes") {
             set({ terminalReplayRingFault: null });
           }
+          if (key === "phoneTextSizeMax") {
+            set({ phoneTextSizeMaxFault: null });
+          }
           if (key === "backgroundKind" || key === "backgroundImageId") {
             const s = usePreferencesStore.getState();
             mirrorBgFastPath(s.backgroundKind, s.backgroundImageId);
