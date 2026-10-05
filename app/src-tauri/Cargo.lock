@@ -3923,6 +3923,7 @@ version = "0.0.1"
 dependencies = [
  "bage",
  "camino",
+ "hylla-ingest",
  "hylla-model",
  "hylla-storage",
  "thiserror 2.0.20",

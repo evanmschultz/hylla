@@ -111,8 +111,9 @@ total, not only the ones that misfired — otherwise it is survivorship bias dre
 2. **`count(*)` on a vector-indexed table.** Via external `sqlite3`,
    `SELECT COUNT(*) FROM node_embeddings` is **ANALYZE-state-dependent**: on the same populated rows
    it returns 0 before `ANALYZE` and the correct count after `ANALYZE; PRAGMA optimize;`, with an
-   identical `EXPLAIN QUERY PLAN`. The `libsql_vector_idx(embedding)` EXPRESSION index has an empty
-   b-tree by design and the planner may pick it as a covering index. So the reading is not reliably
+   identical `EXPLAIN QUERY PLAN`. The engine then in use was libsql, since replaced by stock SQLite
+   (DL-363); its `libsql_vector_idx(embedding)` EXPRESSION index had an empty
+   b-tree by design and the planner could pick it as a covering index. So the reading is not reliably
    zero and not reliably right — it is **unpredictable**, which is the reason to ban it rather than
    to memorize a wrong value. `count(node_id)` reads correctly. This produced a near-published "embeddings failed" conclusion when embeddings were
    working — and the same query sat in PRODUCTION code (`vector.rs`) guarding an early

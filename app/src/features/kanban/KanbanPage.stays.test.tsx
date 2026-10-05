@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { movingMark } from "@/lib/boardReader.test-support";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import {
   type HyllaClient,
@@ -105,6 +106,9 @@ function freeCard(): KanbanFreeCard {
     branch: null,
     body: "The next build needs a name.",
     version: "v1",
+    author: "orchestrator",
+    created_seq: 1,
+    updated_seq: 1,
     comments: [],
     questions: [
       {
@@ -137,6 +141,7 @@ async function openAndType() {
   const world = { cards: [freeCard()] };
   const client = {
     kanbanBoard: vi.fn(async () => boardOf(world.cards)),
+    kanbanBoardMark: movingMark(),
     kanbanCardAnswer: vi.fn(),
     kanbanCardDelete: vi.fn(),
     workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
@@ -287,6 +292,37 @@ describe("a card open while somebody else changes the board", () => {
     });
     expect(written).toEqual([TYPED]);
     expect(panel.textContent).toContain("Copied.");
+  });
+
+  it("shows a refused copy as an error alert with the reason", async () => {
+    vi.stubGlobal("navigator", {
+      ...navigator,
+      clipboard: {
+        writeText: async () => {
+          throw new DOMException("Write permission denied.", "NotAllowedError");
+        },
+      },
+    });
+    const { panel, change } = await openAndType();
+    change((c) => ({
+      ...c,
+      questions: [
+        {
+          ...c.questions[0],
+          answers: [{ id: "a1", author: "orchestrator", body: "Withdrawn." }],
+        },
+      ],
+    }));
+    await screen.findByTestId("kanban-answer-closed", undefined, NEXT_READ);
+    await act(async () => {
+      fireEvent.click(
+        within(panel).getByRole("button", { name: "Copy my text" }),
+      );
+    });
+    const alert = within(panel).getByRole("alert");
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(alert.textContent).toContain("Couldn't copy.");
+    expect(alert.textContent).toContain("Write permission denied.");
   });
 
   /**

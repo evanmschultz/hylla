@@ -75,6 +75,21 @@ EVERY LANE GETS ITS OWN GRAPHIFY GRAPH OF ITS OWN BRANCH (`lanegraph.rebuild`), 
 failed `new`.
 
 `seed refresh` and `new` write git state (`worktree add`); only the orchestrator runs them.
+
+THE SETS A REPOSITORY HAS are the ones whose Cargo.lock is committed at the base: `new` and `seed`
+with no --set take exactly those, and a --set the base lacks is refused by name.
+
+ANOTHER REPOSITORY'S LANE (`--repo <bage>`, an owned package): a worktree on `work/<job>` cut from
+--base, default `origin/main` (the package's local `main` lags its remote), and ONE empty build dir,
+`<name>-gate-lane-<job>` (`reap.lane_prefix`), that builds COLD under the lane's CARGO_BUILD_JOBS.
+WHY NO SEED: seeds are this repository's, one per set name; a seed of another resolve shares
+nothing with it, and refreshing one for bage would overwrite Hylla's. WHY ITS OWN PREFIX: the sweep
+judges `hylla-gate-lane-*` by THIS repository's worktrees and would delete a live bage lane's dir.
+The dir carries an owner stamp the sweep asks instead, and appears by one rename only AFTER the
+worktree is registered, so no sweep ever sees it unstamped or unowned. A short disk sweeps with
+THIS repository's lanes, never bage's. `seed`, `cli`, `app`, `sim`, `focus-check` and `release` are
+Hylla's and refuse another repository; land.py `--repo <bage> <job> --reap` and `worktrees.py
+recover --repo <bage>` reap its lanes.
 """
 
 import argparse
@@ -88,6 +103,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -114,6 +130,10 @@ JOBS_VAR = "CARGO_BUILD_JOBS"
 JOBS_SHARE = 3
 # The process a lane is stamped with when no --owner-pid is given.
 OWNER_COMM = "claude"
+# Where another repository's lane is cut from: its pull requests merge there, and its local `main`
+# lags it.
+FOREIGN_BASE = "origin/main"
+MINT_PREFIX = ".hylla-mint-"
 
 SETS = {
     "workspace": {"suffix": "", "manifest": None, "lock": "Cargo.lock"},
@@ -137,7 +157,7 @@ STEPS = {
     ],
     # `app` goes through the tauri CLI itself, never an equivalent `cargo build`: the CLI exports
     # MACOSX_DEPLOYMENT_TARGET and TAURI_ENV_* into the build, and every build script tracking
-    # them (cc, objc2, tauri, libsql-ffi, the tree-sitter grammars) reran on a plain-cargo seed —
+    # them (cc, objc2, tauri, libsqlite3-sys, the tree-sitter grammars) reran on a plain-cargo seed —
     # measured, 65 dependency units recompiled in the lane. `{override}` is the seed's own
     # identity; a lane passes its own.
     "tauri": [
@@ -320,6 +340,22 @@ def read_stamp(target):
         return None
     except (OSError, ValueError) as e:
         raise LaneError(f"{target}/{STAMP} unreadable ({e})") from None
+
+
+def available_sets(repo, base):
+    """The sets whose Cargo.lock is committed at `base`, sorted: what the repository HAS."""
+    _git(repo, "rev-parse", "--verify", f"{base}^{{commit}}")
+    return [s for s in sorted(SETS)
+            if subprocess.run(["git", "-C", repo, "cat-file", "-e", f"{base}:{SETS[s]['lock']}"],
+                              capture_output=True).returncode == 0]
+
+
+def _check_sets(repo, base, sets):
+    have = available_sets(repo, base)
+    missing = [s for s in sets if s not in have]
+    if missing:
+        raise LaneError(f"{repo} at {base} commits no Cargo.lock for set(s) {missing} "
+                        f"({', '.join(SETS[s]['lock'] for s in missing)}); its sets are {have}")
 
 
 def lock_sha_at(repo, base, set_name):
@@ -637,6 +673,88 @@ def new(repo, job, sets, root=None, allow_stale=False, pnpm=True, base="main", o
     return lane, targets
 
 
+def foreign_target(root, job, repo):
+    """Another repository's lane build dir: `<root>/<name>-gate-lane-<job>`."""
+    try:
+        return os.path.join(root, reap.foreign_lane_prefix(repo) + job)
+    except reap.ReapError as e:
+        raise LaneError(str(e)) from None
+
+
+def mint_build_dir(root, target, repo, job):
+    """An empty build dir, cargo-tagged and owner-stamped, appearing at `target` by ONE rename.
+
+    WHY ONE RENAME: an unstamped `<name>-gate-lane-*` dir falls to the sweep's idle arm, which at
+    idle 0 deletes it on sight; built under a dot name no arm deletes, it is never seen unstamped.
+    """
+    tmp = tempfile.mkdtemp(dir=root, prefix=MINT_PREFIX)
+    try:
+        reap._confine(tmp)
+        reap.write_cargo_tag(tmp)
+        reap.write_lane_owner(tmp, repo, job)
+        if os.path.lexists(target):
+            raise LaneError(f"{target} appeared while minting; refusing to replace it")
+        os.rename(tmp, target)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    return target
+
+
+def new_foreign(repo, job, root=None, base=FOREIGN_BASE, owner=None, home=None, free=None,
+                sweep=None):
+    """Another repository's lane (module docstring): worktree on `work/<job>` from `base`, and one
+    empty build dir that builds cold. Returns (lane path, {"workspace": target}).
+
+    `home` is the repository whose lanes a short-disk sweep judges, this one by default: a sweep
+    handed `repo` reads every live Hylla lane's build dir as unowned.
+    """
+    worktrees._check_job(job)
+    reap._check_id("lane", job)
+    lanetest.check_job(job)
+    root = reap._root(root)
+    pid = owner_pid(owner)
+    home = home or reap.REPO
+    target = foreign_target(root, job, repo)
+    _check_sets(repo, base, ["workspace"])
+    lane = _lane_path(repo, job)
+    why = reap.protected_refusal(target)
+    if why:
+        raise LaneError(f"{target}: {why}; pick another job name")
+    if os.path.lexists(target):
+        raise LaneError(f"{target} already exists: another lane of that name, or one not reaped; "
+                        "refusing")
+    if os.path.lexists(lane):
+        raise LaneError(f"{lane} already exists; a job name is never reused while its lane lives")
+    sha = _git(repo, "rev-parse", "--verify", f"{base}^{{commit}}").strip()
+
+    def home_sweep(**kw):
+        return (sweep or reap.sweep)(**{**kw, "repo": home, "hold_worktrees_lock": True})
+
+    with reap.worktrees_lock(repo):
+        try:
+            worktrees._ensure_free(repo, [root, worktrees.common_dir(repo)], None, root,
+                                   free or reap.free_bytes, home_sweep)
+        except OSError as e:
+            raise LaneError(f"free-space check: {e}") from e
+        # From a SHA: a remote-tracking start point would write tracking config.
+        _git(repo, "worktree", "add", "--lock", "--reason", worktrees.lock_reason(job, pid),
+             "--no-track", "-b", worktrees.BRANCH_PREFIX + job, lane, sha)
+        try:
+            mint_build_dir(root, target, repo, job)
+        except BaseException:
+            # Minted a moment ago by this call, holding no work.
+            subprocess.run(["git", "-C", repo, "worktree", "remove", "-f", "-f", lane],
+                           capture_output=True)
+            subprocess.run(["git", "-C", repo, "branch", "-D", worktrees.BRANCH_PREFIX + job],
+                           capture_output=True)
+            raise
+    _say(f"ok workspace: {target} from {base} ({sha[:12]}); no seed, builds cold under "
+         f"{JOBS_VAR}={build_jobs()}")
+    build_graph(lane, job)
+    return lane, {"workspace": target}
+
+
 def build_graph(lane, job):
     """The lane's own graphify graph of its own branch, built before any agent works in it.
 
@@ -652,9 +770,14 @@ def build_graph(lane, job):
     _say(f"ok graph: {nodes} nodes in {secs:.0f}s")
 
 
-def env_lines(job, root=None, repo=None):
+def env_lines(job, root=None, repo=None, foreign=False):
     root = reap._root(root)
     shared = " ".join(f"{k}={v}" for k, v in lane_env().items())
+    if foreign:
+        return [f"export PATH={CARGO_BIN}:$PATH CARGO_TARGET_DIR={foreign_target(root, job, repo)} "
+                f"{shared}",
+                "# cold build: no seed for another repository; the job bound keeps it a share",
+                "# " + lanegraph.query_line(_lane_path(repo, job))]
     lines = [f"export PATH={CARGO_BIN}:$PATH CARGO_TARGET_DIR={lane_target(root, job, 'workspace')} "
              f"{shared}"]
     for s in ("tauri", "mobile"):
@@ -856,7 +979,7 @@ def main(argv):
     n.add_argument("--no-pnpm", action="store_true")
     n.add_argument("--docs", action="store_true",
                    help="a lane that builds nothing: no build dirs, no seed, no node_modules")
-    n.add_argument("--base", default="main")
+    n.add_argument("--base", help=f"default main; {FOREIGN_BASE} for another repository")
     n.add_argument("--owner-pid", type=int)
     for verb in ("env", "cli", "release", "graph"):
         sub.add_parser(verb).add_argument("job")
@@ -882,35 +1005,57 @@ def main(argv):
     f.add_argument("--sim", action="store_true", help="also watch the simulator viewer")
     args = ap.parse_args(argv)
     repo = os.path.realpath(args.repo)
+    try:
+        foreign = repo != os.path.realpath(reap.REPO) and not reap.is_home(repo)
+    except reap.ReapError as e:
+        raise LaneError(f"--repo {repo}: {e}") from None
 
+    if foreign and args.cmd not in ("new", "env", "graph"):
+        raise LaneError(f"`{args.cmd}` is this repository's; a lane of another repository ({repo}) "
+                        "takes only new, env and graph, and builds cold with no seed")
+    if args.cmd == "seed":
+        sets = args.sets or available_sets(repo, args.base)
+        _check_sets(repo, args.base, sets)
     if args.cmd == "seed" and args.action == "status":
-        for set_name in args.sets or sorted(SETS):
+        for set_name in sets:
             state, why = seed_status(reap._root(None), set_name, repo, args.base)
             print(f"{set_name:<9} {state:<7} {why}")
         return 0
     if args.cmd == "seed":
         steps = set(args.steps.split(",")) if args.steps else None
-        times = refresh(repo, args.sets or sorted(SETS), steps=steps, base=args.base)
+        times = refresh(repo, sets, steps=steps, base=args.base)
         for set_name, t in times.items():
             print(f"seed {set_name} refreshed: " + ", ".join(f"{k} {v:.0f}s" for k, v in t.items()))
         return 0
+    if args.cmd == "new" and foreign:
+        if args.sets or args.docs or args.allow_stale_seed:
+            raise LaneError("--set, --docs and --allow-stale-seed do not apply to a lane of "
+                            "another repository: it takes the root workspace, built cold")
+        lane, _ = new_foreign(repo, args.job, base=args.base or FOREIGN_BASE,
+                              owner=args.owner_pid)
+        print(f"lane {lane}")
+        print("\n".join(env_lines(args.job, repo=repo, foreign=True)))
+        return 0
     if args.cmd == "new":
+        base = args.base or "main"
         if args.docs:
             # A lane that compiles nothing shares nothing with a seed, so a seed's state cannot
             # make it slower or fill the volume; the stale-seed refusal has nothing to protect.
             if args.sets or args.allow_stale_seed:
                 ap.error("--docs takes no --set and no --allow-stale-seed")
-            lane, _ = new(repo, args.job, [], pnpm=False, base=args.base, owner=args.owner_pid)
+            lane, _ = new(repo, args.job, [], pnpm=False, base=base, owner=args.owner_pid)
             print(f"lane {lane}")
             print("# docs lane: no build dir; run no cargo and no pnpm here")
             return 0
-        lane, _ = new(repo, args.job, args.sets or sorted(SETS), allow_stale=args.allow_stale_seed,
-                      pnpm=not args.no_pnpm, base=args.base, owner=args.owner_pid)
+        sets = args.sets or available_sets(repo, base)
+        _check_sets(repo, base, sets)
+        lane, _ = new(repo, args.job, sets, allow_stale=args.allow_stale_seed,
+                      pnpm=not args.no_pnpm, base=base, owner=args.owner_pid)
         print(f"lane {lane}")
         print("\n".join(env_lines(args.job, repo=repo)))
         return 0
     if args.cmd == "env":
-        print("\n".join(env_lines(args.job, repo=repo)))
+        print("\n".join(env_lines(args.job, repo=repo, foreign=foreign)))
         return 0
     if args.cmd == "graph":
         lane = _lane_path(repo, args.job)

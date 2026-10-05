@@ -110,7 +110,7 @@ fn embedding_table_columns(conn: &Connection) -> Result<Vec<(String, i64)>, Sqli
 
 /// Column list + key of the faceted table, shared by the fresh create and the
 /// facet migration so the two shapes cannot drift.
-pub(crate) fn faceted_columns_sql(dim: NonZeroU32) -> String {
+fn faceted_columns_sql(dim: NonZeroU32) -> String {
     format!(
         "    scope_kind TEXT NOT NULL,
     artifact_id TEXT NOT NULL,

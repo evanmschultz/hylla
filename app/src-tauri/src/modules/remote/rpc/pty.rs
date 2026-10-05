@@ -356,6 +356,7 @@ async fn stream(
     let size_of = |(cols, rows): (u16, u16)| value!({"size": {"cols": cols, "rows": rows}});
     send_json(&on_data, &size_of(size))?;
     let mut live = send_replay(&on_data, limits, &replay)?;
+    limits.repaint_after(&session, &replay).await;
     drop(replay);
     loop {
         let delivery = tokio::select! {
@@ -375,7 +376,10 @@ async fn stream(
                     on_data.send(Response::new(clean))?;
                 }
             }
-            Some(Delivery::Resync(replay)) => live = send_replay(&on_data, limits, &replay)?,
+            Some(Delivery::Resync(replay)) => {
+                live = send_replay(&on_data, limits, &replay)?;
+                limits.repaint_after(&session, &replay).await;
+            }
             None => return Ok(()),
         }
     }

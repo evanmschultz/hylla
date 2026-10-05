@@ -57,6 +57,9 @@ function card(): KanbanCard {
     run_id: "r1",
     step_key: "draft",
     column: "review",
+    author: "runtime",
+    created_seq: 1,
+    updated_seq: 4,
     comments: [
       {
         id: "hylla.work@main/comment/c1",
@@ -110,6 +113,9 @@ function boardCard(): KanbanFreeCard {
     branch: "work/release",
     body: "The next build needs a name.",
     version: "v-release",
+    author: "orchestrator",
+    created_seq: 1,
+    updated_seq: 3,
     comments: [],
     questions: [
       {

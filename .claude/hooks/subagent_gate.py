@@ -39,6 +39,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sys
 import traceback
 from pathlib import Path
@@ -709,8 +710,59 @@ def _has_file_payload(args):
     return False
 
 
+def _trap_payload(args):
+    """The command string `trap` will run later, or None when it sets none.
+
+    The action is re-parsed when the signal fires, exactly as `eval` re-parses
+    its words, so it faces the same verdicts now. `-` and an empty action
+    reset or ignore; `-l` and `-p` only print.
+    """
+    if args and args[0] == "--":
+        args = args[1:]
+    if not args or args[0] in ("-", ""):
+        return None
+    if args[0] == "(":
+        # `_word_break` split a paren off the action; rejoin the whole group.
+        return " ".join(args[:_paren_span(args, 0)])
+    if args[0].startswith("-") and set(args[0][1:]) <= set("lp"):
+        return None
+    return args[0]
+
+
+# `find` actions that run the words after them, up to `;` or `{} +`. The `dir`
+# forms run from each match's own directory, so a relative path in the command
+# lands somewhere the gate cannot place.
+FIND_EXEC = {"-exec": False, "-ok": False, "-execdir": True, "-okdir": True}
+
+
+def _find_payloads(args):
+    """[(command string, runs elsewhere)] for every exec action of a `find`.
+
+    The words reach the program as argv with no re-parse, so they are rejoined
+    QUOTED: `-exec sh -c 'git push' \\;` must hand the recursion `sh -c` with
+    one script, not two words.
+    """
+    out, k, n = [], 0, len(args)
+    while k < n:
+        moves = FIND_EXEC.get(args[k])
+        k += 1
+        if moves is None:
+            continue
+        words = []
+        while k < n and not (args[k] == ";"
+                             or (args[k] == "+" and words[-1:] == ["{}"])):
+            words.append(args[k])
+            k += 1
+        k += 1
+        if words:
+            out.append((shlex.join(words), moves))
+    return out
+
+
 def _carrier_payloads(tokens):
     """(every payload a carrier in this segment runs, script-not-in-string).
+
+    Each payload is (command string, runs in another directory).
 
     A segment holds several command words whenever it holds a compound
     construct, so reading only the first missed `if true; then eval 'git push';
@@ -726,12 +778,18 @@ def _carrier_payloads(tokens):
         if name in SHELL_CMDS:
             found, shut = _shell_payloads(_pre_operands(tokens, i)
                                           + tokens[i + 1:])
-            payloads += found
+            payloads += [(p, False) for p in found]
             closed = closed or shut
         elif name in EVAL_CMDS:
             body = _eval_payload(tokens[i + 1:])
             if body is not None:
-                payloads.append(body)
+                payloads.append((body, False))
+        elif tokens[i] == "trap":
+            body = _trap_payload(tokens[i + 1:])
+            if body is not None:
+                payloads.append((body, False))
+        elif name == "find":
+            payloads += _find_payloads(tokens[i + 1:])
         elif tokens[i] in FILE_PAYLOAD_CMDS:
             # Unlike `eval` and `-c`, there is no command-string argument to
             # recurse into. Exact resolved words distinguish the shell builtins
@@ -762,7 +820,27 @@ CLOSED_SCRIPT_DENY = (
 
 # git global flags that take a value as the NEXT token
 GIT_FLAG_WITH_ARG = frozenset({"-C", "-c", "--git-dir", "--work-tree",
-                               "--namespace", "--exec-path"})
+                               "--namespace", "--exec-path", "--config-env"})
+
+# Config keys a subagent may set with `git -c`. An ALLOWLIST, because the keys
+# that name a program are an open set — `core.fsmonitor`, `core.pager`,
+# `credential.helper`, `diff.<driver>.command`, `include.path` pulling in a whole
+# config file — and a read-only subcommand runs whichever of them is set. Git
+# compares section and key names case-insensitively, so the match does too.
+_GIT_SAFE_CONFIG = re.compile(
+    r"(?i)(?:color\.[a-z0-9.-]+|core\.quotepath|core\.abbrev|advice\.[a-z0-9]+)"
+    r"(?:=[A-Za-z0-9_.,:+-]*)?")
+
+GIT_PROGRAM_DENY = (
+    "this git invocation can run a program the gate cannot see, so it is "
+    "denied: a `-c`/`--config-env` key outside the short allowlist (color.*, "
+    "core.quotepath, core.abbrev, advice.*) — keys such as core.fsmonitor, "
+    "core.pager, credential.helper and protocol.*.allow make a read-only "
+    "subcommand run a program — `--exec-path=<dir>`, or `git grep -O`. Run the "
+    "read without it. If what you ran is honest and this still refused it, that "
+    "is a defect in the gate: report the exact command and this message to the "
+    "orchestrator, and do not re-spell the command to get past it."
+)
 
 
 # The repository whose files a shell write may not touch. Taken from the hook's
@@ -813,6 +891,7 @@ MUTATING_CMDS = {
     "rm": "ALL", "mkdir": "ALL", "rmdir": "ALL", "touch": "ALL",
     "truncate": "ALL", "chmod": "ALL", "chown": "ALL", "shred": "ALL",
     "dd": "ALL", "patch": "ALL", "tee": "ALL", "unlink": "ALL",
+    "rsync": "LAST", "ditto": "LAST",
 }
 # `mv` REMOVES its source, so a source inside the repo is mutated however the
 # destination reads.
@@ -1283,6 +1362,178 @@ def _sed_script_writes(script: str):
     return out
 
 
+def _ln_sources(args):
+    """Paths whose bytes a new link would expose outside where they live.
+
+    A link to a repo path, made outside the repo, turns every later write
+    through it into a repo write the redirection check reads as scratch — the
+    link does not exist yet when this command is judged. A symbolic source is
+    read relative to the link's own directory, which is the destination or its
+    parent depending on what exists at run time, so every reading is asked.
+    One operand makes the link in the current directory.
+    """
+    operands = [a for a in args if not a.startswith("-")]
+    if len(operands) < 2:
+        return ["."]
+    dest, out = operands[-1], []
+    for src in operands[:-1]:
+        out.append(src)
+        if not os.path.isabs(src):
+            out += [os.path.join(dest, src),
+                    os.path.join(os.path.dirname(dest) or ".", src)]
+    return out
+
+
+# Short tar options whose value is the rest of the cluster or the next word.
+_TAR_VALUE_SHORT = "bCfITXs"
+_TAR_LONG_MODES = {"--extract": "x", "--get": "x", "--create": "c",
+                   "--append": "r", "--update": "u", "--catenate": "A",
+                   "--concatenate": "A"}
+
+
+def _tar_write_targets(args):
+    """(paths tar writes, unprovable).
+
+    Extraction writes under every `-C` directory, or the current one; with
+    `-P` an entry may name any absolute path, which the archive holds and argv
+    does not. The archive itself is written in the create, append and update
+    modes. The traditional first word bundles keys whose values follow it in
+    order.
+    """
+    modes, dirs, files, unprovable = set(), [], [], False
+    i, n = 0, len(args)
+
+    def take(ch, val):
+        if ch == "C":
+            dirs.append(val)
+        elif ch == "f":
+            files.append(val)
+
+    if args and not args[0].startswith("-"):
+        i = 1
+        for ch in args[0]:
+            modes.add(ch)
+            if ch in _TAR_VALUE_SHORT:
+                if i >= n:
+                    unprovable = True
+                    break
+                take(ch, args[i])
+                i += 1
+    while i < n:
+        a = args[i]
+        i += 1
+        if a == "--":
+            break
+        if a.startswith("--"):
+            name, eq, val = a.partition("=")
+            if name in _TAR_LONG_MODES:
+                modes.add(_TAR_LONG_MODES[name])
+            elif name == "--absolute-names":
+                modes.add("P")
+            elif name in ("--directory", "--file"):
+                if not eq:
+                    if i >= n:
+                        unprovable = True
+                        continue
+                    val = args[i]
+                    i += 1
+                take("C" if name == "--directory" else "f", val)
+            continue
+        if a.startswith("-") and len(a) > 1:
+            for k, ch in enumerate(a[1:], 1):
+                if ch in _TAR_VALUE_SHORT:
+                    val = a[k + 1:]
+                    if not val:
+                        if i >= n:
+                            unprovable = True
+                            break
+                        val = args[i]
+                        i += 1
+                    take(ch, val)
+                    break
+                modes.add(ch)
+    targets = []
+    if "x" in modes:
+        unprovable = unprovable or "P" in modes
+        targets += dirs or ["."]
+    if modes & set("cruA"):
+        targets += [f for f in files if f != "-"]
+    return targets, unprovable
+
+
+def _unzip_write_targets(args):
+    """(paths unzip writes, unprovable): the `-d` directory, or the current
+    one, unless a listing, test or stdout mode writes nothing. `-:` lets an
+    entry climb out of that directory, which the archive decides."""
+    dirs, listing, unprovable = [], False, False
+    i, n = 0, len(args)
+    while i < n:
+        a = args[i]
+        i += 1
+        if not a.startswith("-") or len(a) < 2:
+            continue
+        for k, ch in enumerate(a[1:], 1):
+            if ch == "d":
+                val = a[k + 1:]
+                if not val:
+                    if i >= n:
+                        unprovable = True
+                        break
+                    val = args[i]
+                    i += 1
+                dirs.append(val)
+                break
+            if ch in "ltvpcZz":
+                listing = True
+            elif ch == ":":
+                unprovable = True
+    if listing:
+        return [], unprovable
+    return dirs or ["."], unprovable
+
+
+# BSD and GNU options standing before find's starting points; `-f` names one.
+_FIND_LEAD_FLAGS = frozenset({"-H", "-L", "-P", "-E", "-X", "-d", "-s", "-x"})
+_FIND_WRITE_VALUE = frozenset({"-fprint", "-fprint0", "-fprintf", "-fls"})
+
+
+def _find_write_targets(args):
+    """Paths `find` itself writes: `-delete` removes under every starting
+    point, and the `-fprint` family writes the file it names."""
+    starts, k, n = [], 0, len(args)
+    while k < n and (args[k] in _FIND_LEAD_FLAGS or args[k] in ("-f", "-D")
+                     or re.fullmatch(r"-O\d*", args[k])):
+        if args[k] in ("-f", "-D") and k + 1 < n:
+            if args[k] == "-f":
+                starts.append(args[k + 1])
+            k += 1
+        k += 1
+    while k < n and not args[k].startswith("-") and args[k] not in ("(", "!"):
+        starts.append(args[k])
+        k += 1
+    targets = []
+    for j in range(k, n):
+        if args[j] == "-delete":
+            targets += starts or ["."]
+        elif args[j] in _FIND_WRITE_VALUE:
+            targets.append(args[j + 1] if j + 1 < n else "")
+    return targets
+
+
+def _git_output_targets(args):
+    """Files a git read writes through the diff option `--output`."""
+    targets, i, n = [], 0, len(args)
+    while i < n:
+        name, eq, val = args[i].partition("=")
+        i += 1
+        if len(name) >= 4 and "--output".startswith(name):
+            if not eq:
+                val = args[i] if i < n else ""
+                i += 1
+            targets.append(val)
+    return targets
+
+
 def _argv_write_targets(cmd: str, args):
     """(write targets only this command's OWN grammar reveals, unprovable).
 
@@ -1291,6 +1542,16 @@ def _argv_write_targets(cmd: str, args):
     wherever it likes.
     """
     targets, unprovable = [], False
+    if cmd == "tar":
+        found, unprovable = _tar_write_targets(args)
+        targets += found
+    elif cmd == "unzip":
+        found, unprovable = _unzip_write_targets(args)
+        targets += found
+    elif cmd == "ln":
+        targets += _ln_sources(args)
+    elif cmd == "git":
+        targets += _git_output_targets(args)
     opts = VALUE_WRITE_OPTS.get(cmd)
     if opts:
         found, missing = _value_option_targets(args, *opts)
@@ -1545,6 +1806,13 @@ def _write_command_verdict(tokens, i: int, dir_changed: bool) -> str | None:
     targets, unprovable = _argv_write_targets(cmd, args)
     if unprovable:
         return MECHANISM_DENY
+    if cmd == "find":
+        # find's own `\(` groups reach here as paren words; its writes are
+        # read past them.
+        targets += _find_write_targets(tokens[i + 1:])
+    if cmd == "git" and "-C" in args:
+        # `-C` moves git's base, so a relative `--output` lands elsewhere.
+        dir_changed = True
     spec = MUTATING_CMDS.get(cmd)
     if spec:
         mutated = _mutator_operands(cmd, args)
@@ -1611,6 +1879,9 @@ WRAPPER_GRAMMARS = {
     "builtin": _Wrapper("", "", frozenset(), frozenset()),
     "exec": _Wrapper("cl", "a", frozenset(), frozenset()),
     "nohup": _Wrapper("", "", frozenset(), frozenset()),
+    # zsh precommand modifiers: they take no options and run the rest.
+    "noglob": _Wrapper("", "", frozenset(), frozenset()),
+    "nocorrect": _Wrapper("", "", frozenset(), frozenset()),
     "time": _Wrapper("p", "", frozenset({"--portability"}), frozenset()),
     "env": _Wrapper("iv0", "uC",
                     frozenset({"--ignore-environment", "--null", "--debug"}),
@@ -2158,10 +2429,21 @@ def _git_command_verdict(tokens, i: int, marked=None) -> str | None:
         return _gh_verdict(args, None if marked is None else marked[i + 1:])
     if cmd != "git":
         return None
-    # skip git global flags
+    # skip git global flags, refusing the ones that hand git a program
     j = i + 1
     while j < len(tokens):
         t = tokens[j]
+        if t in ("-c", "--config-env"):
+            value = tokens[j + 1] if j + 1 < len(tokens) else ""
+            if not _GIT_SAFE_CONFIG.fullmatch(value):
+                return GIT_PROGRAM_DENY
+        if t.startswith("--config-env=") and not _GIT_SAFE_CONFIG.fullmatch(
+                t[len("--config-env="):].partition("=")[0]):
+            return GIT_PROGRAM_DENY
+        # Only the `=` form sets the path; a bare `--exec-path` prints it and
+        # exits before any subcommand runs.
+        if t.startswith("--exec-path="):
+            return GIT_PROGRAM_DENY
         if t in GIT_FLAG_WITH_ARG:
             j += 2
             continue
@@ -2180,6 +2462,14 @@ def _git_command_verdict(tokens, i: int, marked=None) -> str | None:
     # its place leaves nothing to decide on.
     if _opaque(sub):
         return SUBST_DENY
+    # `-O[<pager>]` opens the matches in a program named by its value. Git
+    # accepts any unambiguous prefix of a long option, so a prefix counts.
+    if sub == "grep" and any(
+            (t.startswith("--") and len(t.partition("=")[0]) >= 4
+             and "--open-files-in-pager".startswith(t.partition("=")[0]))
+            or (t.startswith("-") and not t.startswith("--") and "O" in t)
+            for t in tokens[j + 1:]):
+        return GIT_PROGRAM_DENY
     if sub in GIT_READONLY:
         return None
     # A read-only subcommand stays read-only whatever its arguments expand to,
@@ -2813,6 +3103,10 @@ def command_verdict(command: str, depth: int = 0,
         # word skipped as a redirection.
         marked = (redirect_marked_words(segment) if w_tokens is tokens
                   else None)
+        reason = (_program_env_verdict(tokens) or _program_env_verdict(w_tokens)
+                  or _null_command_verdict(segment, w_tokens))
+        if reason:
+            return reason
         reason = git_segment_verdict(w_tokens, marked)
         if reason:
             return reason
@@ -2828,12 +3122,13 @@ def command_verdict(command: str, depth: int = 0,
             w_payloads, w_closed = _carrier_payloads(w_tokens)
             payloads = payloads + [p for p in w_payloads if p not in payloads]
             closed_script = closed_script or w_closed
-        for payload in payloads:
+        for payload, moves_dir in payloads:
             if depth >= MAX_SHELL_DEPTH:
                 return (f"nested shell payload past depth {MAX_SHELL_DEPTH} — "
                         "denied, because what it runs cannot be shown "
                         "permitted. Report BLOCKED to the orchestrator.")
-            reason = command_verdict(payload, depth + 1, dir_changed)
+            reason = command_verdict(payload, depth + 1,
+                                     dir_changed or moves_dir)
             if reason:
                 return reason
         # After the payloads: a readable one names an actionable cause, and this
@@ -2846,6 +3141,101 @@ def command_verdict(command: str, depth: int = 0,
         # words never show; the expanded reading does.
         dir_changed = (dir_changed or _changes_dir(tokens)
                        or _changes_dir(w_tokens))
+    return None
+
+
+# Variables whose VALUE is a program another program runs: git's pager, editor,
+# diff, ssh and askpass hooks, and the commands zsh runs for a segment that is
+# only a redirection. `GIT_*` is a family git reads as a whole — config
+# parameters, exec path, config files — so it is closed by its prefix and only
+# the named members below are let through.
+_PROGRAM_ENV = frozenset({"PAGER", "EDITOR", "VISUAL", "SSH_ASKPASS",
+                          "LESSOPEN", "LESSCLOSE", "NULLCMD", "READNULLCMD"})
+_GIT_ENV_SAFE = frozenset({"GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT"})
+# A pager of `cat` or none at all runs nothing new.
+_ENV_SAFE_VALUES = {"GIT_PAGER": frozenset({"cat", ""}),
+                    "PAGER": frozenset({"cat", ""})}
+# An assignment word, including the append and subscript forms.
+_ENV_WORD = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(\[[^]]*\])?(\+?=)(.*)$",
+                       re.S)
+_EXPANSION_USE = re.compile(r"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?")
+
+PROGRAM_ENV_DENY = (
+    "setting this variable is denied: its value is a program something else "
+    "runs — git's pager, editor, external diff, ssh or askpass command, any "
+    "other GIT_* variable, or zsh's NULLCMD/READNULLCMD — so what the command "
+    "finally runs cannot be seen here. Allowed: GIT_PAGER=cat, PAGER=cat, "
+    "GIT_OPTIONAL_LOCKS, GIT_TERMINAL_PROMPT. If what you ran is honest and this "
+    "still refused it, that is a defect in the gate: report the exact command "
+    "and this message to the orchestrator, and do not re-spell the command to "
+    "get past it."
+)
+
+
+def _program_env(name: str) -> bool:
+    return name in _PROGRAM_ENV or (name.startswith("GIT_")
+                                    and name not in _GIT_ENV_SAFE
+                                    and name not in _ENV_SAFE_VALUES)
+
+
+def _program_env_verdict(tokens) -> str | None:
+    """Deny reason when this segment sets a program-naming variable, or None.
+
+    Read in EVERY word, not only before a command word: `env`, `export`, a
+    standalone assignment under `set -a` and a prefix all set it, and an
+    over-read refuses at most a word that only looks like an assignment.
+    A builtin that assigns by a bare name (`read`, `export NAME`) is caught by
+    the name itself.
+    """
+    for t in tokens:
+        m = _ENV_WORD.match(t)
+        if not m:
+            continue
+        name, _, op, value = m.groups()
+        safe = _ENV_SAFE_VALUES.get(name)
+        if safe is not None:
+            if op != "=" or value not in safe:
+                return PROGRAM_ENV_DENY
+        elif _program_env(name):
+            return PROGRAM_ENV_DENY
+    if _shell_set_side_effects(tokens):
+        for t in tokens:
+            for name in re.findall(r"[A-Za-z_][A-Za-z0-9_]*",
+                                   _EXPANSION_USE.sub("", t)):
+                if _program_env(name) or name in _ENV_SAFE_VALUES:
+                    return PROGRAM_ENV_DENY
+    return None
+
+
+NULL_COMMAND_DENY = (
+    "a segment that reads input but names no command is denied: zsh runs "
+    "$READNULLCMD (or $NULLCMD) for it, a program the gate cannot see. Name "
+    "the reader, for example `cat < file`. If what you ran is honest and this "
+    "still refused it, that is a defect in the gate: report the exact command "
+    "and this message to the orchestrator, and do not re-spell the command to "
+    "get past it."
+)
+
+
+def _null_command_verdict(segment: str, tokens) -> str | None:
+    """Deny reason when a segment has an input redirection and no command word.
+
+    Only an operator the shell sees counts, so a quoted `<` stays data; when
+    the quoting cannot be shown, any `<` word counts. A redirection after a
+    construct's terminator (`done < f`, `} < f`) belongs to that construct,
+    whose commands stood in earlier segments.
+    """
+    tokens = _word_break(tokens)
+    if any(True for _ in command_word_indices(tokens)):
+        return None
+    marked = redirect_marked_words(segment)
+    words = marked if marked is not None else tokens
+    for k in range(len(words)):
+        if words[k] in KEYWORDS_AFTER_COMMAND or words[k] == ")":
+            return None
+        if (_redirection_span(words, k) is not None
+                and words[k].lstrip("0123456789").startswith("<")):
+            return NULL_COMMAND_DENY
     return None
 
 

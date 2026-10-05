@@ -12,6 +12,8 @@ pub mod refusal;
 pub mod settings_cmds;
 pub mod settings_groups;
 pub mod trust;
+#[cfg(all(feature = "wdio", target_os = "macos"))]
+mod wdio_native;
 
 use modules::{agent, fs, git, history, lsp, pty, remote, shell, theme, workspace};
 use std::path::{Path, PathBuf};
@@ -1448,6 +1450,9 @@ pub fn run() {
         }
     }
 
+    #[cfg(all(feature = "wdio", target_os = "macos"))]
+    wdio_native::use_private_pasteboard();
+
     // `tauri_plugin_log` below is a `log` backend, not a `tracing` subscriber:
     // without this the graph backend's events reach `NoSubscriber` and vanish.
     // It keeps `log`; contesting it makes plugin setup fail and Tauri panic.
@@ -1491,11 +1496,13 @@ pub fn run() {
     };
     let remote_settings = hylla_state.settings().clone();
     let kept_edits = hylla_state.kept_edits().to_vec();
-    let remote_root = match hylla_config::resolve_data_dirs(&locating_cascade(), None) {
-        Ok(dirs) => dirs.root.path,
+    let data_dirs = match hylla_config::resolve_data_dirs(&locating_cascade(), None) {
+        Ok(dirs) => dirs,
         Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
     };
+    let remote_root = data_dirs.root.path.clone();
     pty::ids::install(remote_root.as_std_path());
+    pty::shell_init::install(data_dirs.shell_integration().path.as_std_path());
     // Not a refusal: the app runs without it, and each terminal says why it
     // cannot open.
     #[cfg(unix)]
@@ -1515,9 +1522,8 @@ pub fn run() {
     // an off-by-default feature so it cannot reach a shipped binary.
     #[cfg(feature = "wdio")]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
-    #[cfg(target_os = "linux")]
-    let builder = builder.plugin(tauri_plugin_clipboard_manager::init());
     builder
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_process::init())
         // Skip restoring VISIBLE — frontend calls window.show() after first
         // paint so the user never sees a transparent window-shadow flash on
@@ -1544,6 +1550,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(move |_app| {
+            #[cfg(all(feature = "wdio", target_os = "macos"))]
+            wdio_native::install(_app.handle());
             // Here, not in the seed: the seed runs before the log plugin exists.
             log_kept_edits(&kept_edits);
             // Not a refusal: the hooks live in the agents' own config files, and
@@ -1839,6 +1847,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_ui_layout_reset,
         settings_cmds::hylla_workflow_events,
         settings_cmds::hylla_kanban_board,
+        settings_cmds::hylla_kanban_board_mark,
+        settings_cmds::hylla_kanban_card,
         attachments::hylla_attachment_read,
         attachments::hylla_attachment_trust_set,
         attachments::hylla_file_trust_list,
@@ -1901,6 +1911,7 @@ mod remote_host_tests {
                 ("HYLLA_REMOTE_TERMINAL__TYPING_HOLD_MS", "400"),
                 ("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "10000"),
                 ("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "256"),
+                ("HYLLA_REMOTE_TERMINAL__REPAINT_HOLD_MS", "100"),
                 ("HYLLA_REMOTE_TERMINAL__COMMANDS", "pty_list_shells"),
                 ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256"),
                 ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),

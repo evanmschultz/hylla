@@ -133,7 +133,9 @@ its subsystem.**
   cross-artifact polysemy claim before E8.
 - **Summary enforcement**: ready-NOW per-node feed (`hylla_enrichment_ready`,
   `hylla_enrichment_context`, `hylla_submit_summary`), child-completeness gate. **ALL summary and
-  concept GENERATION runs as spawned harness agents — never `ChatModel`; MCP sampling is neither
+  concept GENERATION, and doc-link edge work (DL-476), runs on the direct OpenAI-compatible API route, with Hylla's graph tools
+  in-process and nothing else by default, as the RECOMMENDED route; Claude Code stays available and
+  is the route for GDD (DL-478, amending DL-193 and DL-384 item 3); MCP sampling is neither
   default nor fast path (DL-193).**
 - **Storage = ONE trait, ONE adapter. RULED: stock SQLite only, the conversion complete before MVP
   (DL-363).** The engine in the tree today is what `Cargo.toml` says. Committed band writes only via
@@ -144,9 +146,13 @@ its subsystem.**
     assumes one engine's FTS5 or free-transaction semantics (SPEC INV-030). Production corpus
     adapters MUST expose vectors; ingest rejects a vector-less adapter before mutation.
 - **Versioning = REAL time-travel**: atomic window-closing `apply()`, typed temporal predicates,
-  forward-only ingest. `Snapshot` (ingest count) ≠ `Version` (release: semver bit-pack or git
-  first-parent ordinal, fail-loud) + a persisted mapping. `ArtifactRef{artifact_id,branch}` is
-  mandatory; one db, branch filterable, never a copy per branch.
+  forward-only ingest. `Snapshot` (one local ingest or merge) ≠ `Version` (the project's semver
+  release, bit-packed, fail-loud; many projects have none) ≠ git hash (the commit, compared by
+  first-parent ordinal), joined by a persisted mapping (DL-496 item 2). **"AT VERSION X" OF CODE IS
+  THE EARLIEST GIT HASH CARRYING X**; later hashes with X are drafts. A reconciliation tool keeps
+  version, git-hash and snapshot windows true against bytes and git history (DL-496 item 3).
+  `ArtifactRef{artifact_id,branch}` is mandatory; one db, branch filterable, never a copy per
+  branch.
   - **A QUERY CARRYING NO VERSION, SNAPSHOT OR GIT INFORMATION RETURNS ONLY OPEN WINDOWS** — on
     every surface.
   - **A DELETED NODE'S EMBEDDING WINDOW CLOSES WITH IT**, in the same write, after the node legs, on
@@ -167,11 +173,14 @@ its subsystem.**
   - **GDD IS FOR DEVELOPING ANYTHING**: MVP = code AND Markdown (a directory of Markdown is
     first-class); other bage formats ship with no correctness promise, limits stated; a gap is named
     roadmap, never a scope boundary (DL-258).
-  - **GDD HAPPENS ON A COPY, NEVER ON LIVE STATE (DL-322, SPEC DES-160)**: a new branch plus paired
-    files (worktree or temp copies); agents act only on the copy; grouping is user-declared. Merge is
-    files first, git fails loud on conflict, then ingest carries a summary over only where neither the
-    node nor anything it depends on changed — a dependant of a changed node re-summarises (DL-348
-    item 3).
+  - **GDD HAPPENS ON A COPY, NEVER ON LIVE STATE (DL-322, DL-474, DL-477, DL-489, DL-491)**: a
+    database branch that links to its parent (copy-on-write) plus a git worktree; grouping is
+    user-declared. GDD agents have NO file or git tools: the system edits files through bage,
+    formats and lints, builds edges from the language server and tree-sitter, and writes a new node
+    per edit; summaries come from another agent. Merge: user checks green → byte-verify structural
+    ingest → fast-forward git merge through Hylla (conflicts loud, fixed with GDD) → enrichment of
+    changed nodes, everything above them and their dependents → promotion into the parent branch,
+    replaced nodes' windows closing at merge → automatic cleanup. A GDD merge never re-ingests.
   - Today's shipped mechanism edits live state in place — a defect; DL-323 item 4 lists what is KEPT
     and what is REPLACED. **Contained-arm ambiguity returns a typed fail-loud error (SPEC INV-179)**;
     an unmapped git HEAD fails loud with zero mutation.
@@ -212,9 +221,10 @@ its subsystem.**
   `work.db` (the WORK graph — its own file so no corpus query can return a work node, DL-336, DL-348
   item 18). All under the platform `app_data_dir` via hylla-config; a corpus `storage.db_path`
   override never moves the other three. Dev = `-dev` suffix + `HYLLA_DATA_DIR`.
-- **Crash recovery is universal; all three legs are REQUIRED and MET**: GDD WAL resume/abandon;
-  ingest journal wipe+redo; enrichment completion is a persisted node field, so a restart re-offers
-  only unsummarized nodes. A keyword grep is not a conformance oracle.
+- **Crash recovery is universal; all three legs are REQUIRED**: GDD WAL resume/abandon; ingest
+  keeps finished work and reruns only what failed (DL-481 item 4, DL-486 item 2); enrichment
+  completion is a persisted node field, so a restart re-offers only unsummarized nodes. Whether a
+  leg is met is state, proven by its restart test. A keyword grep is not a conformance oracle.
 - **Prompts**: per node-TYPE × ACTION × PROFILE templates; **NO generic fallback, and a profile never
   falls back to another's body** (DL-253); coverage over user-declared kinds (DL-195). Untrusted
   content is fenced ⟪HYLLA_DATA⟫ in the template body, and rendering FAILS LOUD without the fence.
@@ -376,6 +386,12 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
 - **A fork the orchestrator can recommend on is the orchestrator's to rule**, recorded (DL-337 item
   10). **A fork touching the SCOPE of a ruled requirement is NEVER the orchestrator's to rule**
   (DL-348 item 11); silence is never consent.
+- **KEEP WORK MOVING; NEVER BUILD ON AN ASSUMPTION (DL-496, DL-499).** A question only the
+  developer can answer goes on the board AT ONCE; only the dependent part waits. If he is away or
+  slow to answer, a short DELIBERATE stopgap may ship, but only as a CLEAR warning or error he
+  cannot mistake for the real thing. Its card names the code, the question and the candidate
+  fixes; re-prompt him; after his answer, finish and remove the stopgap. No silent stopgaps, no
+  trash left behind.
 - **NO AGENT WORKS AROUND TOOLING (DL-455).** A refused action is never redone another way: no
   script written to carry it, no other spelling, no other tool to the same effect. A refusal of
   honest work is a defect in the tooling: report the exact command and refusal, and the tool is

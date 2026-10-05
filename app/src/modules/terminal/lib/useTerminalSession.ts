@@ -143,6 +143,10 @@ type Session = {
   replyMute: number;
   // The replay went to the dormant ring, so the next bind parses it.
   replayInRing: boolean;
+  // The last replay was the desktop's newest part only: older output is there.
+  replayCut: boolean;
+  // A mirrored replay has begun and not yet ended; its answers are muted.
+  remoteReplaying: boolean;
   // The write failure last said in the pane, until a write lands again: one
   // line per fault, never one per keystroke.
   writeFault: string | null;
@@ -531,6 +535,36 @@ export function subscribePtyId(leafId: number, cb: () => void): () => void {
   };
 }
 
+const replayCutListeners = new Map<number, Set<() => void>>();
+
+/**
+ * Whether the desktop sent `leafId` only the newest part of its terminal, so
+ * the top of this phone's history is not the top of the terminal's.
+ */
+export function leafReplayCut(leafId: number): boolean {
+  return sessions.get(leafId)?.replayCut ?? false;
+}
+
+export function subscribeReplayCut(leafId: number, cb: () => void): () => void {
+  let set = replayCutListeners.get(leafId);
+  if (!set) {
+    set = new Set();
+    replayCutListeners.set(leafId, set);
+  }
+  set.add(cb);
+  return () => {
+    const live = replayCutListeners.get(leafId);
+    live?.delete(cb);
+    if (live && live.size === 0) replayCutListeners.delete(leafId);
+  };
+}
+
+function setReplayCut(leafId: number, s: Session, cut: boolean): void {
+  if (s.replayCut === cut) return;
+  s.replayCut = cut;
+  for (const cb of replayCutListeners.get(leafId) ?? []) cb();
+}
+
 function leafBusy(s: Session): boolean {
   return s.commandRunning || (s.pty !== null && isAgentActivePty(s.pty.id));
 }
@@ -730,6 +764,8 @@ function ensureSession(
     ownerWatch: null,
     replyMute: 0,
     replayInRing: false,
+    replayCut: false,
+    remoteReplaying: false,
     writeFault: null,
   };
   sessions.set(leafId, session);
@@ -926,6 +962,32 @@ function resetForReplay(leafId: number, s: Session): void {
   s.altScreenAtRelease = false;
   const term = getLiveSlotForLeaf(leafId)?.term;
   term?.write(QUEUE_MARK, () => term.reset());
+}
+
+/**
+ * A mirrored replay is muted as a reattach's is: it opens with the desktop
+ * terminal's modes and repeats its queries, and xterm answers both as if
+ * typed. Once per replay however many begin, since a link that drops
+ * mid-replay begins another and never ends the first.
+ */
+function muteRemoteReplay(s: Session): void {
+  if (s.remoteReplaying) return;
+  s.remoteReplaying = true;
+  s.replyMute++;
+}
+
+// Lifted once the replay parses: a grid draws it now, a ring when it binds.
+function unmuteRemoteReplay(leafId: number, s: Session): void {
+  if (!s.remoteReplaying) return;
+  s.remoteReplaying = false;
+  const term = getLiveSlotForLeaf(leafId)?.term;
+  if (!term) {
+    s.replayInRing = true;
+    return;
+  }
+  term.write(QUEUE_MARK, () => {
+    s.replyMute = Math.max(0, s.replyMute - 1);
+  });
 }
 
 function applyRemoteSize(
@@ -1165,10 +1227,13 @@ async function openPtyForSession(
     return attachRemote(s.remote, {
       onData: (bytes) => deliverPtyBytes(leafId, bytes),
       onSize: (cols, rows) => applyRemoteSize(leafId, s, cols, rows),
-      onReplayBegin: () => {
+      onReplayBegin: (truncated) => {
         resetForReplay(leafId, s);
+        muteRemoteReplay(s);
+        setReplayCut(leafId, s, truncated);
         sayScreen(leafId, s);
       },
+      onReplayEnd: () => unmuteRemoteReplay(leafId, s),
       onClose: (info, error) => endRemoteSession(leafId, s, info, error),
     });
   }

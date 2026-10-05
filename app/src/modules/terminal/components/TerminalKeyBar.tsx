@@ -35,6 +35,7 @@ import {
   wordAt,
 } from "../lib/keyBar";
 import { KEYS_OPEN_FLAG, useTerminalKeysSlot } from "../lib/keysSlot";
+import { noteTypedInto } from "../lib/mirrorFit";
 import { clampZoom, MAGNIFY_MIN, trackPinch } from "../lib/pinchGesture";
 import { focusSlot, getSlotForLeaf } from "../lib/rendererPool";
 import {
@@ -46,8 +47,10 @@ import {
 } from "../lib/softKeyboard";
 import {
   readTerminalClipboard,
+  reportPasteFailure,
   writeTerminalClipboard,
 } from "../lib/terminalClipboard";
+import { useTap } from "../lib/useTap";
 import { writeToSession } from "../lib/useTerminalSession";
 import { NerdFontNotice } from "./NerdFontNotice";
 import { modifierNames, TerminalKeySheet } from "./TerminalKeySheet";
@@ -70,10 +73,23 @@ function sendPaste(leafId: number, text: string, enter = false): boolean {
   if (text.length === 0) return true;
   const bracketed =
     getSlotForLeaf(leafId)?.term.modes.bracketedPasteMode ?? false;
-  return writeToSession(
+  const sent = writeToSession(
     leafId,
     pasteBytes(text, bracketed) + (enter ? "\r" : ""),
   );
+  if (sent) noteTypedInto(leafId);
+  return sent;
+}
+
+/**
+ * A failed read is shown by the clipboard module; text read for a terminal
+ * whose shell is gone is shown the same way, never dropped unseen.
+ */
+async function pasteClipboard(leafId: number): Promise<void> {
+  const text = await readTerminalClipboard();
+  if (text !== null && !sendPaste(leafId, text)) {
+    reportPasteFailure("this terminal's shell is not running");
+  }
 }
 
 function useKeyboardBox(): ViewportBox | null {
@@ -248,9 +264,9 @@ export function TerminalKeyBar({ leafId }: Props) {
 
   const act = (action: Exclude<ChordAction, { kind: "none" }>) => {
     if (action.kind === "bytes") {
-      writeToSession(leafId, action.data);
+      if (writeToSession(leafId, action.data)) noteTypedInto(leafId);
     } else if (action.kind === "paste") {
-      void readTerminalClipboard().then((t) => sendPaste(leafId, t));
+      void pasteClipboard(leafId);
     } else {
       const term = getSlotForLeaf(leafId)?.term;
       const text = term?.getSelection() ?? "";
@@ -431,9 +447,7 @@ export function TerminalKeyBar({ leafId }: Props) {
         macKeyNames={macKeyNames}
         onAction={act}
         onArm={(mods) => armModifiers(mods, context)}
-        onPaste={() =>
-          void readTerminalClipboard().then((t) => sendPaste(leafId, t))
-        }
+        onPaste={() => void pasteClipboard(leafId)}
         onCompose={openCompose}
         onRedraw={() => writeToSession(leafId, REDRAW)}
         onHeight={setSheetHeight}
@@ -445,7 +459,9 @@ export function TerminalKeyBar({ leafId }: Props) {
 /**
  * xterm 6.0.0 owns no touch gesture (pinch, long-press select), so the phone
  * gets them here: pinch magnifies the pixels for as long as the fingers are
- * down, a long-press selects the word under the finger and offers Copy.
+ * down, a long-press opens the edit menu a text field's long-press opens:
+ * Copy for the word under the finger, and Paste wherever it lands. The grid
+ * is no text field, so the system's own menu never comes for it.
  *
  * The magnifier is deliberately not a font change: the font is what the grid
  * is measured from, so writing it would refit, resize the pty, and reflow the
@@ -455,8 +471,8 @@ export function TerminalKeyBar({ leafId }: Props) {
 function useTerminalGestures(
   surface: RefObject<HTMLElement | null> | undefined,
   leafId: number,
-): { at: { x: number; y: number } | null; dismiss: () => void } {
-  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+): { at: PressedAt | null; dismiss: () => void } {
+  const [at, setAt] = useState<PressedAt | null>(null);
   useEffect(() => {
     const el = surface?.current;
     if (!el) return;
@@ -492,23 +508,32 @@ function useTerminalGestures(
       if (press) clearTimeout(press.timer);
       press = null;
     };
-    const selectWord = (x: number, y: number) => {
+    /** Selects the word under (x, y); false where there is none. */
+    const selectWord = (x: number, y: number): boolean => {
       const term = getSlotForLeaf(leafId)?.term;
       const screen = term?.element?.querySelector(".xterm-screen");
-      if (!term || !screen) return;
+      if (!term || !screen) return false;
       const r = screen.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) return;
+      if (r.width <= 0 || r.height <= 0) return false;
       const col = Math.floor((x - r.left) / (r.width / term.cols));
       const row = Math.floor((y - r.top) / (r.height / term.rows));
-      if (col < 0 || col >= term.cols || row < 0 || row >= term.rows) return;
+      if (col < 0 || col >= term.cols || row < 0 || row >= term.rows) {
+        return false;
+      }
       const bufRow = term.buffer.active.viewportY + row;
       const line =
         term.buffer.active.getLine(bufRow)?.translateToString(false) ?? "";
       const word = wordAt(line, col);
-      if (!word) return;
+      if (!word) return false;
       term.select(word.start, bufRow, word.length);
+      return true;
+    };
+    const openMenu = (x: number, y: number) => {
+      // A selection left from an earlier press is not what this one is for.
+      getSlotForLeaf(leafId)?.term.clearSelection();
+      const word = selectWord(x, y);
       pressed = true;
-      setAt({ x, y });
+      setAt({ x, y, word });
     };
     const onStart = (e: TouchEvent) => {
       setAt(null);
@@ -520,7 +545,7 @@ function useTerminalGestures(
         y,
         timer: setTimeout(() => {
           press = null;
-          selectWord(x, y);
+          openMenu(x, y);
         }, LONG_PRESS_MS),
       };
     };
@@ -563,31 +588,88 @@ function useTerminalGestures(
   return { at, dismiss: () => setAt(null) };
 }
 
-function CopyWord({
+/** Where a long-press landed, and whether it selected a word there. */
+type PressedAt = { x: number; y: number; word: boolean };
+
+/** Space kept between the menu and the screen's edge, and the finger. */
+const MENU_GAP_PX = 12;
+
+/** One item of the edit menu: it acts on the finger's tap, as the Keys sheet's do. */
+function EditMenuItem({ label, onTap }: { label: string; onTap: () => void }) {
+  const tap = useTap(onTap);
+  return (
+    <Button size="touch" variant="ghost" onMouseDown={keepFocus} {...tap}>
+      {label}
+    </Button>
+  );
+}
+
+/**
+ * The terminal's edit menu, above the finger as iOS puts a text field's.
+ * Paste goes the Keys sheet's way, one paste the program sees whole; a
+ * clipboard filled by another app is first offered to the person by iOS's
+ * own Paste, which is the system's consent and not Hylla's to skip.
+ */
+function TerminalEditMenu({
   leafId,
   at,
   dismiss,
 }: {
   leafId: number;
-  at: { x: number; y: number };
+  at: PressedAt;
   dismiss: () => void;
 }) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState<{ left: number; top: number } | null>(
+    null,
+  );
+  // Measured, so a press near an edge leaves the whole menu on screen.
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!el) return;
+    const { width, height } = el.getBoundingClientRect();
+    const maxLeft = window.innerWidth - width - MENU_GAP_PX;
+    const left = Math.max(MENU_GAP_PX, Math.min(at.x - width / 2, maxLeft));
+    const above = at.y - MENU_GAP_PX - height;
+    setPlace({
+      left,
+      top: above >= MENU_GAP_PX ? above : at.y + MENU_GAP_PX * 2,
+    });
+  }, [at]);
+  const term = () => getSlotForLeaf(leafId)?.term;
   return (
-    <Button
-      size="touch"
-      className="fixed z-50 -translate-x-1/2 -translate-y-full shadow-md"
-      style={{ left: at.x, top: at.y - 12 }}
-      onMouseDown={keepFocus}
-      onClick={() => {
-        const term = getSlotForLeaf(leafId)?.term;
-        const text = term?.getSelection() ?? "";
-        if (text) void writeTerminalClipboard(text);
-        term?.clearSelection();
-        dismiss();
-      }}
+    <div
+      ref={menuRef}
+      role="toolbar"
+      aria-label="Edit"
+      data-testid="terminal-edit-menu"
+      className="fixed z-50 flex gap-1 rounded-full border bg-background p-1 shadow-md"
+      style={
+        place
+          ? { left: place.left, top: place.top }
+          : { left: at.x, top: at.y, visibility: "hidden" }
+      }
     >
-      Copy
-    </Button>
+      {at.word ? (
+        <EditMenuItem
+          label="Copy"
+          onTap={() => {
+            const text = term()?.getSelection() ?? "";
+            if (text) void writeTerminalClipboard(text);
+            term()?.clearSelection();
+            dismiss();
+          }}
+        />
+      ) : null}
+      <EditMenuItem
+        label="Paste"
+        onTap={() => {
+          term()?.clearSelection();
+          dismiss();
+          void pasteClipboard(leafId);
+        }}
+      />
+    </div>
   );
 }
 
@@ -603,7 +685,9 @@ function PhoneTerminalControls({
     <>
       <NerdFontNotice />
       <TerminalKeyBar leafId={leafId} />
-      {at ? <CopyWord leafId={leafId} at={at} dismiss={dismiss} /> : null}
+      {at ? (
+        <TerminalEditMenu leafId={leafId} at={at} dismiss={dismiss} />
+      ) : null}
     </>
   );
 }

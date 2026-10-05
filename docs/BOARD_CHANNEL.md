@@ -46,13 +46,16 @@ still holds the answer.
 ```
 <channel source="<name>" kind="answer" card_id="…" question_id="…" answer_id="…">
 evan answered: <question title>
-<first line of the answer>
+<the whole answer>
 </channel>
 ```
 
+- The reply arrives in full, every line of it.
 - `kind="follow_up"` when the developer asks a follow-up instead
-  (`follow_up_id` replaces `answer_id`).
-- Full thread: `hylla_board_get` (pinned serve: `hylla_card_get`).
+  (`follow_up_id` replaces `answer_id`). It carries the whole follow-up.
+- The rest of the card: `hylla_card_get` with the event's `card_id`.
+  The orchestrator may also give the start of a key, or use
+  `hylla_board_get` with `card_ids`.
 
 ## Limits
 

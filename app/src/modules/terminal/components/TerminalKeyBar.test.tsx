@@ -454,6 +454,160 @@ describe("pinch zoom on the terminal surface", () => {
   });
 });
 
+/**
+ * A long-press on the phone's terminal opens its edit menu, as a long-press in
+ * any text field does: Copy for the word under the finger, and Paste always.
+ * Paste goes the way the Keys sheet's Paste goes, one bracketed paste where
+ * the program asked for it.
+ */
+describe("long-press on the terminal", () => {
+  /** What this view's own clipboard holds; jsdom's, never the machine's. */
+  let clipboardText: string | Error = "";
+
+  beforeEach(() => {
+    vi.stubEnv("MODE", "mobile");
+    clipboardText = "";
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        readText: async () => {
+          if (clipboardText instanceof Error) throw clipboardText;
+          return clipboardText;
+        },
+        writeText: async (text: string) => {
+          clipboardText = text;
+        },
+      },
+    });
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    Reflect.deleteProperty(navigator, "clipboard");
+  });
+
+  async function surfaceFor(leafId: number): Promise<HTMLElement> {
+    const { ActiveTerminalKeyBar } = await import("./TerminalKeyBar");
+    const column = document.createElement("div");
+    const el = document.createElement("div");
+    column.append(el);
+    document.body.append(column);
+    hosts.push(column);
+    render(
+      <ActiveTerminalKeyBar
+        tabs={tabsFor(leafId)}
+        activeId={1}
+        compact
+        surface={{ current: el }}
+      />,
+    );
+    return el;
+  }
+
+  /** Lays the grid out at 10 x 20 px a cell from the page's top left. */
+  function layOutGrid(leafId: number): void {
+    const term = termOf(leafId);
+    const screenEl = term.element?.querySelector(".xterm-screen");
+    if (!(screenEl instanceof HTMLElement)) throw new Error("no xterm screen");
+    screenEl.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        top: 0,
+        right: term.cols * 10,
+        bottom: term.rows * 20,
+        width: term.cols * 10,
+        height: term.rows * 20,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+  }
+
+  /** A finger held still for `ms` at (x, y), then lifted. */
+  function press(el: HTMLElement, x: number, y: number, ms: number): void {
+    vi.useFakeTimers();
+    try {
+      const finger = [{ clientX: x, clientY: y }];
+      fireEvent.touchStart(el, { touches: finger, changedTouches: finger });
+      act(() => {
+        vi.advanceTimersByTime(ms);
+      });
+      fireEvent.touchEnd(el, { touches: [], changedTouches: finger });
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  const bracketedOn = (leafId: number) =>
+    new Promise<void>((done) => termOf(leafId).write("\x1b[?2004h", done));
+
+  it("on empty space offers Paste, which sends the clipboard as one bracketed paste", async () => {
+    const leafId = await liveLeaf();
+    await bracketedOn(leafId);
+    const el = await surfaceFor(leafId);
+    clipboardText = "echo one\necho two";
+
+    press(el, 400, 300, 500);
+    const menu = screen.getByRole("toolbar", { name: "Edit" });
+    expect(
+      within(menu)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Paste"]);
+
+    fireEvent.click(within(menu).getByRole("button", { name: "Paste" }));
+    await waitFor(() =>
+      expect(writes).toEqual(["\x1b[200~echo one\recho two\x1b[201~"]),
+    );
+    expect(screen.queryByRole("toolbar", { name: "Edit" })).toBeNull();
+  });
+
+  it("on a word selects it and offers Copy beside Paste", async () => {
+    const leafId = await liveLeaf();
+    await new Promise<void>((done) =>
+      termOf(leafId).write("hello world", done),
+    );
+    layOutGrid(leafId);
+    const el = await surfaceFor(leafId);
+
+    press(el, 5, 5, 500);
+    expect(termOf(leafId).getSelection()).toBe("hello");
+    const menu = screen.getByRole("toolbar", { name: "Edit" });
+    expect(
+      within(menu)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Copy", "Paste"]);
+
+    fireEvent.click(within(menu).getByRole("button", { name: "Copy" }));
+    await waitFor(() => expect(clipboardText).toBe("hello"));
+    expect(termOf(leafId).getSelection()).toBe("");
+    expect(writes).toEqual([]);
+  });
+
+  it("a short tap opens no menu", async () => {
+    const leafId = await liveLeaf();
+    const el = await surfaceFor(leafId);
+    press(el, 40, 40, 200);
+    expect(screen.queryByRole("toolbar", { name: "Edit" })).toBeNull();
+  });
+
+  it("a paste the shell is not there to take says so", async () => {
+    const leafId = await failedLeaf();
+    const el = await surfaceFor(leafId);
+    clipboardText = "ls";
+    press(el, 40, 40, 500);
+    fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+    const { clipboardFailure } = await import("../lib/terminalClipboard");
+    await waitFor(() =>
+      expect(clipboardFailure()).toEqual({
+        action: "paste",
+        reason: "this terminal's shell is not running",
+      }),
+    );
+    expect(writes).toEqual([]);
+  });
+});
+
 describe("TerminalKeyBar", () => {
   const openKeys = () =>
     fireEvent.click(screen.getByRole("button", { name: "Keys" }));
@@ -563,6 +717,130 @@ describe("TerminalKeyBar", () => {
     fireEvent.click(inSheet("Control"));
     fireEvent.click(inSheet("C"));
     expect(names()).toEqual(before);
+  });
+
+  /**
+   * A finger's tap as iOS WebKit delivers it: touch and pointer events while
+   * the finger is down, the pointer leaving as it lifts, then the mouse
+   * events and the click a tap is turned into.
+   */
+  const tap = (el: HTMLElement) => {
+    const touch = { pointerType: "touch", isPrimary: true, pointerId: 7 };
+    const finger = [{ clientX: 1, clientY: 1 }];
+    fireEvent.touchStart(el, { touches: finger, changedTouches: finger });
+    fireEvent.pointerDown(el, touch);
+    fireEvent.touchEnd(el, { touches: [], changedTouches: finger });
+    fireEvent.pointerUp(el, touch);
+    fireEvent.pointerOut(el, touch);
+    fireEvent.pointerLeave(el, touch);
+    fireEvent.mouseDown(el);
+    fireEvent.mouseUp(el);
+    fireEvent.click(el);
+  };
+
+  it("a finger's tap sends a key once, held or plain", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    tap(inSheet("Escape"));
+    tap(inSheet("Tab"));
+    tap(inSheet("Up"));
+    expect(writes).toEqual(["\x1b", "\t", "\x1b[A"]);
+  });
+
+  /**
+   * A finger's tap as iOS WebKit delivered it in the keys sheet: the press
+   * and the lift, and no click after them. Arrows, which send on the press,
+   * worked; everything that waited for the click did nothing.
+   * Returns whether the lift's `touchend` went uncancelled.
+   */
+  const tapNoClick = (el: HTMLElement, lift = { clientX: 20, clientY: 20 }) => {
+    const touch = { pointerType: "touch", isPrimary: true, pointerId: 9 };
+    const down = { clientX: 20, clientY: 20 };
+    fireEvent.pointerDown(el, { ...touch, ...down });
+    fireEvent.touchStart(el, { touches: [down], changedTouches: [down] });
+    fireEvent.pointerUp(el, { ...touch, ...lift });
+    const uncancelled = fireEvent.touchEnd(el, {
+      touches: [],
+      changedTouches: [lift],
+    });
+    fireEvent.pointerOut(el, touch);
+    fireEvent.pointerLeave(el, touch);
+    return uncancelled;
+  };
+
+  it("acts on a finger's tap that no click follows: a key, a modifier, Send", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    // The tap's own click, should WebKit still send one, is cancelled.
+    expect(tapNoClick(inSheet("Escape"))).toBe(false);
+    expect(writes).toEqual(["\x1b"]);
+
+    expect(tapNoClick(inSheet("Control"))).toBe(false);
+    expect(inSheet("Control").getAttribute("aria-pressed")).toBe("true");
+    tapNoClick(inSheet("C"));
+    expect(inSheet("C").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("chord-preview").textContent).toBe("Control + C");
+    expect(writes).toEqual(["\x1b"]);
+
+    tapNoClick(inSheet("Send"));
+    expect(writes).toEqual(["\x1b", "\x03"]);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("a modifier tapped once is held once, when the click does follow", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    tap(inSheet("Control"));
+    expect(inSheet("Control").getAttribute("aria-pressed")).toBe("true");
+    tap(inSheet("C"));
+    tap(inSheet("Send"));
+    expect(writes).toEqual(["\x03"]);
+  });
+
+  it("a finger that drags across a key scrolls, and sends nothing", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    tapNoClick(inSheet("Escape"), { clientX: 20, clientY: 60 });
+    tapNoClick(inSheet("Control"), { clientX: 20, clientY: 60 });
+    expect(writes).toEqual([]);
+    expect(inSheet("Control").getAttribute("aria-pressed")).toBe("false");
+  });
+
+  /**
+   * A modifier held on the sheet makes every key a pick, sent only by Send.
+   * Held past the sheet closing, the sheet opened later took every tap as a
+   * pick: Esc, Tab and the arrows sent nothing, and only the highlight moved.
+   */
+  it("lets a held modifier go when the sheet closes, however it closes", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+
+    openKeys();
+    tap(inSheet("Control"));
+    tap(inSheet("C"));
+    tap(inSheet("Close"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    openKeys();
+    tap(inSheet("Escape"));
+    expect(writes).toEqual(["\x1b"]);
+    expect(inSheet("Control").getAttribute("aria-pressed")).toBe("false");
+
+    tap(inSheet("Shift"));
+    // The keyboard's own Escape, which Radix reads as a dismiss.
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    openKeys();
+    tap(inSheet("Tab"));
+    expect(writes).toEqual(["\x1b", "\t"]);
+    expect(screen.getByTestId("chord-preview").textContent).toBe(
+      "Tap a key to send it.",
+    );
   });
 
   it("an arrow repeats while held: first at 0.5 s, then every 0.1 s", async () => {

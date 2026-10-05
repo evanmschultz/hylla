@@ -368,7 +368,7 @@ use hylla_config::EMBED_CONTENT_ALGO;
 ///
 /// The width resolves from the SAME cascade BEFORE any `create_dir_all` or db
 /// open, and is configured on BOTH branches BEFORE `ensure_schema` renders the
-/// `F32_BLOB(n)` DDL (dim is a parameter, never a hardcoded constant) — so a
+/// vector column's DDL (dim is a parameter, never a hardcoded constant) — so a
 /// missing/invalid width fails loud before THIS CALL creates or opens the
 /// corpus parent directory or file (state from an earlier run is untouched),
 /// and an existing corpus reopened at the wrong width fails loud before

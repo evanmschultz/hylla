@@ -1327,3 +1327,56 @@ describe("kanbanCardDelete client seam (offline)", () => {
     });
   });
 });
+
+/**
+ * The board's change signal and the one-card read: the HTTP legs GET
+ * `/kanban_board_mark` and `/kanban_card?id=`, the Tauri legs invoke the
+ * commands of the same names with the card id as `cardId`.
+ */
+describe("kanbanBoardMark and kanbanCard client seams (offline)", () => {
+  const invokeMock = vi.mocked(invoke);
+  afterEach(() => {
+    vi.restoreAllMocks();
+    invokeMock.mockReset();
+  });
+  const id = "hylla.work@main/card/k:1";
+  const read = { card: null, free_card: null };
+
+  it("http arms GET the mark and the card by id", async () => {
+    const asked: URL[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      asked.push(url);
+      const body =
+        url.pathname === "/kanban_board_mark" ? { mark: "7:ab" } : read;
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+
+    await expect(client.kanbanBoardMark()).resolves.toEqual({ mark: "7:ab" });
+    await expect(client.kanbanCard(id)).resolves.toEqual(read);
+    expect(asked.map((u) => u.pathname)).toEqual([
+      "/kanban_board_mark",
+      "/kanban_card",
+    ]);
+    expect(asked[1].searchParams.get("id")).toBe(id);
+  });
+
+  it("tauri arms invoke the mark and the card commands", async () => {
+    invokeMock.mockResolvedValueOnce({ mark: "7:ab" });
+    invokeMock.mockResolvedValueOnce(read);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+
+    await expect(client.kanbanBoardMark()).resolves.toEqual({ mark: "7:ab" });
+    await expect(client.kanbanCard(id)).resolves.toEqual(read);
+    expect(invokeMock.mock.calls[0][0]).toBe("hylla_kanban_board_mark");
+    expect(invokeMock).toHaveBeenCalledWith("hylla_kanban_card", {
+      cardId: id,
+    });
+  });
+});

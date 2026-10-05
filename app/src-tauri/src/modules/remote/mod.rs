@@ -34,7 +34,8 @@ pub use server::{
 pub(crate) use share::{desktop_resize_held, is_interaction, typed_locally};
 pub use share::{
     on_owner_change as on_terminal_owner_change, owner_of as terminal_owner, take as terminal_take,
-    Holder, Ownership, TYPING_HOLD_KEY, TYPING_QUEUE_MAX_KEY, TYPING_WAIT_LIMIT_KEY,
+    Holder, Ownership, REPAINT_HOLD_KEY, TYPING_HOLD_KEY, TYPING_QUEUE_MAX_KEY,
+    TYPING_WAIT_LIMIT_KEY,
 };
 
 /// A handle over no window, so a test serves real calls without a display.

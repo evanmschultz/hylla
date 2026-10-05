@@ -20,7 +20,7 @@ doesn't fit the roadmap.
   Hylla is a local fix with global blast radius — storage `apply()`/versioning, GDD region
   anchors, MCP tool contract, enrichment gates, slug registry. Review alone does not catch
   these. A test does.
-- **No behavioral mocks.** Storage paths test against real embedded libsql; parsing against real
+- **No behavioral mocks.** Storage paths test against real embedded SQLite; parsing against real
   bage; fixtures are real data. Fakes only as real-data providers or observation-only spies.
 - **Docstrings are mandatory and dense.** Every public item gets rustdoc (TSDoc in `app/`):
   telegraphic, why > what, zero filler. Missing or padded docstrings both fail review.

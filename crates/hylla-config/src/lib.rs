@@ -384,7 +384,7 @@ pub enum ConfigError {
     /// A `models.<algo_id>.embedding_dim` resolved OUTSIDE `1..=u32::MAX`.
     /// The vector index width is a hard, fixed dimensionality wired straight into
     /// the storage adapter as a [`NonZeroU32`](core::num::NonZeroU32)
-    /// (`configure_embedding_dim`, `F32_BLOB(n)`), so a value ≤ 0 OR > `u32::MAX`
+    /// (`configure_embedding_dim`, the vector column's width), so a value ≤ 0 OR > `u32::MAX`
     /// is UNREPRESENTABLE downstream — accepting it would validate + persist +
     /// resolve a width that then panics/fails at `configure_embedding_dim` (S5).
     /// Rejected LOUD at the config boundary (both `validate` and

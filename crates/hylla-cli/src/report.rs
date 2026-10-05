@@ -11,7 +11,6 @@ use hylla_workflow::RunStatus;
 use serde::Serialize;
 
 use crate::cmd::config::ConfigReport;
-use crate::cmd::data::MigrateReport;
 use crate::cmd::ingest::IngestRunReport;
 use crate::cmd::lsp::LspReport;
 use crate::cmd::retraction::RetractionReport;
@@ -35,8 +34,6 @@ pub enum Report {
     Skill(SkillReport),
     /// `hylla config show`'s result.
     Config(ConfigReport),
-    /// `hylla data migrate`'s result — source→target paths + copied counts.
-    Migrate(MigrateReport),
     /// `hylla trust {list,add,revoke}`'s result.
     Trust(TrustReport),
     /// `hylla lsp {list,add,remove}`'s result.
@@ -442,16 +439,6 @@ impl Report {
                 }
                 out
             }
-            Report::Migrate(r) => format!(
-                "migrated corpus db {} -> {} ({} bytes); {} blob(s) ({} bytes) {} -> {}; source left intact",
-                r.corpus_db_from,
-                r.corpus_db_to,
-                r.corpus_db_bytes,
-                r.blobs_copied,
-                r.blob_bytes,
-                r.blobs_from,
-                r.blobs_to,
-            ),
             Report::Retraction(r) => {
                 // L4: counts for ALL outcome vectors ALWAYS appear (a `0` is a
                 // truthful "none", never an omission), then every non-empty
@@ -644,36 +631,6 @@ mod tests {
         insta::assert_snapshot!(json);
     }
 
-    fn migrate_report() -> Report {
-        Report::Migrate(crate::cmd::data::MigrateReport {
-            corpus_db_from: "/proj/.hylla/db.sqlite3".to_string(),
-            corpus_db_to: "/data/io.hylla.app/hylla.db".to_string(),
-            corpus_db_bytes: 4096,
-            blobs_from: "/proj/.hylla/blobs".to_string(),
-            blobs_to: "/data/io.hylla.app/blobs".to_string(),
-            blobs_copied: 3,
-            blob_bytes: 512,
-        })
-    }
-
-    /// (d) Snapshot of `hylla data migrate --json` — the migration report shape
-    /// a scripting harness relies on; a field rename shows as a snapshot diff.
-    #[test]
-    fn migrate_report_json_shape_snapshot() {
-        let json = serde_json::to_string_pretty(&migrate_report()).unwrap();
-        insta::assert_snapshot!(json);
-    }
-
-    #[test]
-    fn migrate_human_output_names_both_ends_and_source_intact() {
-        assert_eq!(
-            migrate_report().human(),
-            "migrated corpus db /proj/.hylla/db.sqlite3 -> /data/io.hylla.app/hylla.db \
-             (4096 bytes); 3 blob(s) (512 bytes) /proj/.hylla/blobs -> \
-             /data/io.hylla.app/blobs; source left intact"
-        );
-    }
-
     fn trust_added_report() -> Report {
         Report::Trust(TrustReport::Added {
             path: "/w/proj".to_string(),
@@ -702,7 +659,7 @@ mod tests {
         assert_eq!(v["decision"], "trusted");
     }
 
-    /// Snapshot of `hylla trust add --json` (like Config/Migrate) — a field
+    /// Snapshot of `hylla trust add --json` (like Config) — a field
     /// rename or a reintroduced `kind` collision shows as a reviewable diff.
     #[test]
     fn trust_added_report_json_shape_snapshot() {

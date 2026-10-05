@@ -178,6 +178,9 @@ impl IntoResponse for FeError {
             FeError::Storage(StorageError::IngestPayloadVersionUnsupported { .. }) => {
                 StatusCode::CONFLICT
             }
+            // The same contract: an open edit session is the artifact's state,
+            // and the message names the two acts that end it.
+            FeError::EditSessionOpen(_) => StatusCode::CONFLICT,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         (status, Json(self.wire_body())).into_response()
@@ -213,6 +216,10 @@ impl FeError {
             }
             FeError::PlainTextNeedsSplitSize(refusal) => {
                 body["plain_text_needs_split_size"] =
+                    serde_json::to_value(refusal).expect("refusal serializes");
+            }
+            FeError::EditSessionOpen(refusal) => {
+                body["edit_session_open"] =
                     serde_json::to_value(refusal).expect("refusal serializes");
             }
             _ => {}
@@ -360,6 +367,7 @@ fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
         IngestError::UnsupportedLanguage(refusal) => FeError::UnsupportedLanguage(refusal),
         IngestError::TypeDoesNotCover(refusal) => FeError::TypeDoesNotCover(refusal),
         IngestError::TypeSplitMismatch(refusal) => FeError::TypeSplitMismatch(refusal),
+        IngestError::EditSessionOpen(refusal) => FeError::EditSessionOpen(refusal),
         IngestError::TextRoute(refusal) => FeError::TextRoute(refusal),
         IngestError::PlainTextNeedsSplitSize(refusal) => FeError::PlainTextNeedsSplitSize(refusal),
         IngestError::Split(refusal) => FeError::Split(refusal),
@@ -3693,6 +3701,89 @@ mod tests {
             )),
             "body carries the pasteable remedy, got {message}"
         );
+    }
+
+    /// An open GDD edit session refuses the desktop and devserver ingest with
+    /// the pipeline's own typed object, answered as a 409 whose body carries it
+    /// as data, and the edit stays open (DL-234).
+    #[tokio::test]
+    async fn ingest_over_an_open_edit_session_is_a_conflict_carrying_the_session() {
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone());
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("README.md"), "# Notes\n\nIntro.\n").expect("write");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        let artifact = ArtifactRef::new("github.com/hylla-io/fe-edit-session", "main").unwrap();
+        let request = |version: &str| IngestRequest {
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
+            repo: repo.clone(),
+            artifact: artifact.clone(),
+            version: version.into(),
+        };
+        api.ingest_start(request("0.0.1"))
+            .await
+            .expect("first ingest");
+
+        let original = storage
+            .nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            })
+            .map(|row| row.expect("node row"))
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .find(|n| n.core.locator.is_some())
+            .expect("a located node to edit");
+        let mut edited = original.clone();
+        edited.core.content = Some("EDITED".into());
+        storage
+            .advance_working(WorkingAdvance {
+                node: edited,
+                expected_snapshot: original.version.version_start,
+                expected_region_hash: original.core.locator.clone().unwrap().region_hash,
+            })
+            .await
+            .expect("open an edit session");
+
+        let error = api
+            .ingest_start(request("0.0.2"))
+            .await
+            .expect_err("an open edit session must refuse the ingest");
+        let FeError::EditSessionOpen(refusal) = &error else {
+            panic!("expected FeError::EditSessionOpen, got {error:?}");
+        };
+        assert_eq!(
+            refusal,
+            &hylla_ingest::EditSessionOpen {
+                artifact: artifact.clone(),
+                band: 1,
+                row_count: 2,
+            }
+        );
+        let data = serde_json::to_value(refusal).expect("serializes");
+
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let json: serde_json::Value = serde_json::from_slice(&body).expect("json envelope");
+        assert_eq!(json["edit_session_open"], data, "{json}");
+        assert!(
+            json["error"]
+                .as_str()
+                .is_some_and(|m| m.contains("has unsaved edits")),
+            "{json}"
+        );
+
+        let head = storage
+            .get_node(&Scope::Artifact(artifact), &original.core.id)
+            .await
+            .expect("the edited row is open");
+        assert_eq!(head.core.content.as_deref(), Some("EDITED"));
     }
 
     /// A text-route, missing-size or split refusal is fixed by the caller —

@@ -16426,3 +16426,1199 @@ the time hover is good!"
 Broken if: a decision shows options without their meaning; an option's explanation is reachable
 only by reading another section; hovering a graph node does anything.
 
+## DL-472 · FLOW DEFAULTS TO LEFT-TO-RIGHT ON EVERY SCREEN, WITH A DIRECTION SWITCH; SUPERSEDES DL-470 ITEMS 1 AND "BROKEN IF" (dev-ruled 2026-10-04, board card ab6b8f47)
+
+The developer, after using the prototype on his phone: "The phone version of the graph is hard to
+use. It spreads to much width wise. Maybe it should keep the same landscape view horizontal thing as
+the default." Then, on the card: "Do C: switch the default thing to left-to-right for the graph".
+
+1. A flow layout runs left to right by default on every screen, phone portrait included.
+2. A one-tap Direction switch (left-to-right / top-to-bottom) sits in the view's menu and is
+   remembered.
+3. DL-470 item 2 (free pan and zoom) and item 3 (up is the start of the flow, the arrow keys follow
+   its direction) still hold.
+
+Broken if: a phone held upright opens a flow top to bottom without the user choosing it; the switch
+is missing or forgotten.
+
+## DL-473 · A NEW ATTACHMENT IS SAVED IN THE REPO, AND THE BOARD ALWAYS LINKS TO IT (dev-ruled 2026-10-04, board card 68ca3282)
+
+The developer: "it goes to the repo and gets saved in a default Hylla attachments directory ...
+Users can configure where it goes for that project as they want, and each individual image or
+attachment can go to a different location ... through the hylla file browser ... The board
+basically always treats it as 'link' like we do now."
+
+1. An attachment can be a URL, an existing file picked with the Mac or iOS file browser, or
+   something new: pasted, or taken from the phone's camera, photos or files. It can hang on a card,
+   a graph node or a repo file.
+2. Something new is saved inside the project's repo, in a default attachments folder that is a
+   per-project setting (HARDCODES-NOTHING). Each attachment may be saved elsewhere, chosen through
+   Hylla's own file browser for that project. Hylla never edits `.gitignore`: the user decides
+   whether attachments are tracked.
+3. The board stores only a reference (where the file is, its size and content hash), as it does
+   today; it never keeps a copy. A phone capture is sent over the link and saved on the desktop.
+
+Broken if: the board stores attachment bytes; a pasted item lands outside the declared folder
+without the user choosing it; Hylla changes `.gitignore`.
+
+## DL-474 · GDD COPY IS A GIT WORKTREE; A MERGE PROMOTES THE COPY'S GRAPH, ENRICHES ONLY WHAT CHANGED, AND CLEANS UP AUTOMATICALLY; REFINES DL-322 ITEM 3 (dev-ruled 2026-09-28, board answer cd38ad9c on card a99c6cab)
+
+The developer: "the nodes get built the same time as the code through the same action by the
+agent! only enrichment needs to happen after git is green! ... the db needs to move the artifact
+branch into the main artifact after git is green and enrichment is done and clean up (delete) the
+branch that was created for the gdd, also the system needs to clean up the git stuff after merge
+... this stuff is meant to be automatic!" On the foundation tests: "an absolute requirement to know
+that it is actually working".
+
+1. The copy is a git worktree. DL-329 item 2's bar on worktrees is limited to review lanes.
+2. GDD builds the graph nodes in the same action as the code edit, so a merge never re-ingests.
+   The automatic sequence: git merges the copy's files and a conflict fails loudly; once git is
+   green, enrichment runs only for changed nodes and everything that contains or depends on them,
+   up to the artifact; the copy branch's nodes are promoted into the main artifact branch in the
+   database; the GDD branch is deleted; the worktree and git branch are cleaned up. This refines
+   DL-322 item 3 (ingest of the merged commit).
+3. The two GDD foundation tests address the copy branch; that is required.
+
+Broken if: a GDD merge runs ingest; any step of the sequence needs a manual action; a promoted
+graph leaves the copy branch, its worktree or its git branch behind.
+
+## DL-475 · LLM-MADE LINKS BETWEEN TWO DOCS IN ONE REPO ARE ALLOWED, FLAG-ONLY; AMENDS SPEC INV-063 (3) (dev-ruled 2026-10-04, board card c014d95c)
+
+The developer chose option a on "Doc-to-doc links: allow LLM-made links between two docs in the same
+repo?": "A".
+
+1. An LLM may make a link between two non-code nodes in the same artifact (e.g. paragraph →
+   paragraph), labelled `Inferred`.
+2. Such a link only flags (a change marks the other side "review due" and bubbles); it never
+   schedules or re-summarises.
+3. It is switchable per project, and is built only after the doc-link benchmark against graphify
+   (DL-348 item 9) that card 7c3ad31e describes.
+
+Broken if: an `Inferred` doc-to-doc link changes summary order; it cannot be switched off; it ships
+without the benchmark.
+
+## DL-476 · ALL OF DOC LINKING IS MVP: SURE LINKS AND THE LLM PASS, DOC-TO-CODE AND DOC-TO-DOC, EVERY DOC FORMAT IN A REPO, TIED TO CONCEPT NODES (dev-ruled 2026-10-04, board card 7c3ad31e)
+
+The developer chose a, "All of it", and added: "docs-to-docs is needed inside of code repos too.
+Also, there could be things like PDFs and stuff like that inside of a repo, and they need edges and
+everything. The same. We'll use best practices for things like GraphRAG and other known systems for
+docs-to-docs edge creation, and refine and iterate ... We need it linked with the concept node stuff
+too that we are adding that is unique to Hylla."
+
+1. MVP includes both halves: deterministic links (Markdown links, code names resolved by the
+   language server) and the LLM edge pass. This keeps DL-360 item 6 whole.
+2. Doc-to-doc links are needed inside code repos too, beyond Markdown links.
+3. Every document format Hylla ingests inside a repo (PDF included) gets the same edges.
+4. The method starts from published best practice (GraphRAG and similar systems) and is refined by
+   measurement; every claim is benchmarked against graphify (DL-348 item 9).
+5. Doc links connect to Hylla's concept nodes (cross-domain concept groups).
+
+Broken if: a doc format in a repo gets no edges; doc links stand apart from concept nodes; the LLM
+pass ships without its benchmark.
+
+## DL-477 · A GDD MERGE IS ONLY EVER A FAST-FORWARD; IF MAIN MOVED, IT REFUSES AND THE COPY IS BROUGHT UP TO DATE FIRST (dev-ruled 2026-10-04, board card 51f5ecda)
+
+The developer chose option a on "GDD merge: what if main moved while the agent worked on its copy?":
+"A".
+
+1. A GDD merge into main is only ever a fast-forward. If main moved since the copy was made, the
+   merge refuses loudly and names why.
+2. The agent then brings the copy up to date with the new main, on the copy; checks pass again;
+   then the fast-forward and the DL-474 sequence run.
+3. So promoting the copy's graph into main is always exact; there is one merge path.
+
+Broken if: a GDD merge creates a merge commit; a moved main is merged without the copy being
+brought up to date; the refusal is silent.
+
+## DL-478 · INGEST AND CONCEPT WORK RECOMMEND THE DIRECT OPENAI-COMPATIBLE API ROUTE, WITH HYLLA'S GRAPH TOOLS INSIDE IT; AMENDS DL-384 ITEM 3 AND DL-193 (dev-ruled 2026-10-04, chat)
+
+The developer, after the model research: "it probably is better if we wire up an API-only ingestion
+and concept-to-concept system instead of relying on Claude Code for those ... you can much more
+easily control the prompt bloat and prevent it from getting tools it shouldn't have. It shouldn't be
+searching the internet while ingesting our stuff, but we should allow it to do things like wire up
+to Context7 ... That probably shouldn't be on by default ... wire up the raw API, OpenAI-compat
+version, for ingestion and suggest that people do that. We will likely want to use open models that
+are better than the flash versions, unless it's a really small, simple thing and we have the tiers
+set up right ... hooked back up and have certain things set up so that it can call the tools
+internally. It can get the other nodes' information that it needs to be able to create edges for
+docs-to-code, docs-to-doc, and so on, and concept mapping".
+
+1. Summaries, concept extraction and verdicts, and doc-link edge work (DL-476) run through the
+   direct OpenAI-compatible API route (DL-384 item 3). This is the route Hylla's docs and shipped
+   definitions RECOMMEND for ingestion. The Claude Code route stays available, and stays the route
+   for GDD and other agentic work. Amends DL-384 item 3, whose default was Claude Code, and the
+   "never `ChatModel`" line of DL-193 for this work.
+2. On that route the model calls Hylla's own graph tools in-process: read the nodes, neighbours and
+   summaries it needs, and submit its result. It gets no other tool by default: no web search, no
+   file access.
+3. Extra tools such as Context7 are declarable per route and OFF by default.
+4. Models are declared per task tier (DL-161 style, Hylla chooses none in code). Shipped definitions
+   recommend open models stronger than the "flash" class, with a small model only where a tier is
+   simple enough to show no loss.
+5. Proof per DL-384 item 4: each kind of work run at least twice through the developer's OpenRouter
+   key, recorded and read back as rows, with per-model thresholds.
+
+Broken if: ingest work cannot be declared onto the direct route; the direct route can reach the web
+or files by default; a tool beyond Hylla's graph tools is on without the user declaring it.
+
+## DL-479 · DOC DRIFT: A CODE CHANGE CHECKS EVERY LINKED DOC; A MATCHING DOC IS RE-SUMMARISED, A DRIFTED ONE IS FLAGGED AND REPORTED; DOC-TO-DOC CHECKS ARE OPT-IN; SUPERSEDES DL-475 ITEM 2 (dev-ruled 2026-10-04, board card edee35e4)
+
+The developer: "docs to code are supposed to redo summaries so we can do the same thing we do with
+docstrings where we make sure things are accurate. this is needed to make sure docs don't drift from
+code. Doc-docs ... maybe we have a small llm confirm nothing changed and only have that llm run on
+that stuff when user configured it ... the summary is redone only if the old summary is stale
+because of the change and the docs didn't drift ... if it did drift it flags it and adds that to the
+metadata ... the list of those ones goes in the ingestion report". On the orchestrator's four
+additions: "Yes! good adds!"
+
+1. Doc → code, always on: when code changes, every doc linked to it gets a drift check, as a
+   docstring is checked against its function. A doc that still matches is re-summarised only if the
+   change made its summary stale. A drifted doc is not rewritten: the drift is recorded in its
+   metadata, naming the change that caused it, and the doc is listed in the ingest report for the
+   user or orchestrator to act on.
+2. Doc → doc: the same check runs only when the user turns it on, globally, per project, or per
+   ingest call (same power in the app and over MCP). The outcome rule is the same.
+3. Links found by an LLM also get the check; the report marks them "inferred link".
+4. The check is a declared task tier on the direct API route (DL-478) with a declared prompt the
+   developer reviews before it ships (DL-423 item 5).
+5. Its cost counts toward the ingest's declared spend, and the report states how many checks ran.
+6. A drift flag stays until resolved, by fixing the doc or by the user marking it accepted; it is
+   never cleared silently, and every report lists what is still open.
+
+This supersedes DL-475 item 2 ("only flags; never re-summarises").
+
+Broken if: a code change leaves a linked doc unchecked; a drifted doc is rewritten or its flag
+cleared silently; a doc-to-doc check runs without being turned on; the ingest report omits open
+drift.
+
+## DL-480 · THE DIRECT API ROUTE: SUMMARY MODELS SEE ONLY THEIR PROMPT; FULL CALLS AUDITED WITH DECLARED RETENTION; MCP CHANGES NEED THE USER'S APPROVAL; SPEND CAP BUMPS AND RESUMES (dev-ruled 2026-10-04, board card 4ed80513)
+
+The developer, answering the five DL-478 questions and on the route's tools: "I don't think the
+agent should necessarily get the lagom limited mcp, we would have to build more to use the mcp
+right? Unless it is trivial and better ... as far as for mvp flexibility on this, it is more prompts
+and certain on off settings, unless the great flexibility is trivial and we can do it with
+confidence!"
+
+1. A summary model gets ONLY the submit tool. "They are ONLY supposed to know what we give them to
+   make their summaries." Reading other nodes is for concept and doc-link work only. DL-387 holds.
+2. The route's tools are Hylla's own, called in-process; it does not get the lagom-gated MCP server
+   unless that is trivial and better (to be measured, and reported before it is chosen). MVP
+   flexibility on this route is prompts and declared on/off settings.
+3. Full request and response bodies go into audit.db. Retention is declared in settings.db: after a
+   declared age (default 7 days) a call is compacted to its counts and digests; after a second
+   declared age (default 30 days) it is deleted. Only old rows go; the database is never wiped. The
+   orchestrator may request a cleanup over MCP; it runs only after the user approves it in the app.
+4. Shipped API routes carry no model until the user chooses one (DL-161). Once settings.db holds a
+   choice it runs automatically, and can be overridden at ingest time.
+5. The route is chosen in the first-launch tutorial and can be changed globally, per project or per
+   ingest. A change or a different run requested over MCP needs the user's approval in the app
+   first; the user may opt to require approval for every MCP change to these settings.
+6. Every approval prompt in Hylla follows one pattern: approve, or deny with details that go back
+   to the calling agent.
+7. A declared spend cap is required per ingest. When a run hits it, the user is prompted to raise it
+   and finish the run. Nothing is wiped: an ingest that fails after its structural pass is never
+   discarded, and enrichment resumes from where it stopped.
+
+Broken if: a summary model can read any node; an MCP-requested settings change or cleanup runs
+without the user's approval; retention wipes recent rows or the whole database; hitting the cap
+loses completed enrichment or forces a re-run from the start.
+
+## DL-481 · INGEST IS AS FAST AS THE ENDPOINT ALLOWS: NO FIXED CONCURRENCY DEFAULT, NO WAVES, ADAPTIVE BACKOFF ONLY WHEN THE ENDPOINT SAYS SO, AND NO WORK IS EVER LOST TO A FAILURE (dev-ruled 2026-10-04, board card 9d7ab8ae)
+
+The developer, on the ingest-flow page: "4 is just an absurdly small amount. We should only have a
+limit if the user wants. The default is: if the API gets overloaded, we exponentially back off and
+adjust ... We send out however much we can and adjust as needed. It should be fast, fast." "what the
+fuck is the wave thing? ... That completely directly contradicts the 'summarize and enrich as soon
+as you can.'" "how the hell would a fucking embeddings failure make it so that you have to do
+structure all over again?" "we should be sending out lots of API requests as soon as they come in
+... We just back it off a little based on what the end API endpoint tells us, and we only do that
+when it tells us ... there are known best practices for this type of thing. We should be following
+them, and no fucking waves. No waiting for the slowest agent. No losing work because something
+failed. Go through and fix all this shit, and then send it to me again."
+
+1. No fixed concurrency default for model and embedding calls. Work is sent as soon as it is ready.
+   A concurrency limit exists only if the user declares one (global, per project, per route).
+2. The default control is adaptive: when the endpoint signals overload (429, 503, a `Retry-After`
+   or rate-limit headers), Hylla backs off exponentially with jitter and lowers its in-flight rate,
+   then raises it again as calls succeed (published best practice, e.g. additive-increase /
+   multiplicative-decrease). It backs off only when the endpoint says so. When declared retries
+   run out it still fails loud (the 2026-09-10 ruling holds for exhaustion, not for overload).
+3. No waves: a node starts the moment it is ready and a slot is free; nothing waits for the
+   slowest sibling ("summarise and enrich as soon as you can", DL-351).
+4. No work is lost to a failure: the structural pass is persisted before any model or embedding
+   work, embeddings and summaries are resumable per item, and a failed item is retried or owed,
+   never a reason to redo completed work (extends DL-480 item 7).
+5. Batching is used where the endpoint and best practice favour it (e.g. many embedding inputs per
+   request), sized by declared budgets, sent concurrently; it never delays a ready item to fill a
+   batch beyond a declared short wait.
+6. HYLLA.md §3 "bounded concurrency" is met by the adaptive control plus any user cap; a compiled
+   small fixed limit is a defect.
+
+Broken if: a compiled default caps in-flight calls; any drive waits for a whole group to finish
+before starting ready work; a failure discards completed structural, embedding or summary work;
+Hylla backs off without an endpoint signal; retries run out silently.
+
+## DL-482 · THE BOARD CHANNEL'S MESSAGE SHAPE IS A SETTING: FULL ANSWER BY DEFAULT, PREVIEW FOR BATCHES; THE ORCHESTRATOR MAY CHANGE IT OVER MCP, ALSO FOR A SHORT TIME (dev-ruled 2026-10-04, chat)
+
+The developer: "whichever way, as far as the channel goes, saves tokens, that's what we should do.
+The only first line and the second call are great for when we have the batch send from user stuff
+working. We need a sensible default: whichever one uses the least amount of tokens for how we've
+been using it. Have it in settings DB ... to have it change and be able to be changed for a short
+time. Have the orch be able to change how it works for them through the MCP so they can adjust as
+needed on the fly."
+
+1. How a board reply reaches the orchestrator over the channel (full answer text, or a first-line
+   preview with an id to read the rest) is a settings.db row, readable and writable in the app and
+   over MCP.
+2. The shipped default is the one that costs the fewest tokens for how the board is used today:
+   one answer at a time, so the full answer text. The preview mode is for batch sends from the user.
+3. The orchestrator may change it over MCP without an approval prompt, permanently or for a
+   declared short time after which it reverts by itself; the change is recorded.
+4. A preview always names a one-call way to read the rest of that one item, never the whole board.
+
+Broken if: the channel's shape is compiled in; a preview forces a whole-board read; a timed
+change does not revert.
+
+## DL-483 · EVERY SETTING HAS GLOBAL, PER-PROJECT AND TEMPORARY SCOPES; ANY CHANGE MADE OVER MCP NEEDS THE USER'S APPROVAL, EXCEPT THE BOARD CHANNEL SHAPE (dev-ruled 2026-10-04, chat)
+
+The developer: "When the orch changes the channel ... they should be allowed to do it for a set
+period of time. They could say, 'For these next 5 hours, send me the full thing' ... For all the
+other setting stuff, it's global, per project, or temporary, and the user gets prompted and has to
+approve and can deny, with details, of course, like every other MCP-based setting change."
+
+1. The board channel shape (DL-482) may be changed by the orchestrator over MCP for a stated period
+   (e.g. "the next 5 hours"), with no approval prompt; it reverts by itself when the period ends.
+2. Every other setting can be set globally, per project, or temporarily (for a stated period),
+   with the same power in the app and over MCP.
+3. Any setting change requested over MCP prompts the user, who approves or denies; a denial may
+   carry details, which go back to the calling agent (DL-480 item 6).
+
+Broken if: a setting lacks a temporary or per-project scope; an MCP change other than the channel
+shape takes effect without the user's approval; a temporary change outlives its period.
+
+## DL-484 · DOC-LINKING ANSWERS: EXTERNAL IDS AS IF INGESTED, PROMPTS REVIEWED AFTER A FULL REPORT, ON AT GRAPHIFY PARITY WITH APPROVAL, PER-LANGUAGE FIXTURE REPOS PROVE VERSIONING BEFORE DOGFOOD (dev-ruled 2026-10-04, board card c698d68e)
+
+The developer, on the doc-linking plan's questions (his numbering 1-5 = Q3-Q7):
+
+1. (Q3) Links pointing outside the repo are kept as data on the doc node for MVP, and every
+   standard-library or third-party target carries the id it would have "as if we were ingesting it
+   into Hylla itself", taken from the language server, so later cross-artifact and cross-repo
+   mapping is fast and exact.
+2. (Q4) After the benchmark, a full report with all numbers; the developer then reads every prompt
+   as its template before it ships.
+3. (Q5) The LLM link pass turns on by default, with the developer's approval, once it is at parity
+   with graphify (it need not beat it yet). graphify is kept up to date in every lane and on main and
+   is always used for planning, building and review until Hylla replaces it.
+4. (Q7) Test fixtures are their own repos, built so their contents are exactly known: one per MVP
+   language (TS, JS, Rust, Python, Go) plus at least one mixed-language repo; some versioned
+   (releases), some by git hash; several commits each. Tests ingest, commit, re-ingest and prove
+   that version and snapshot and git-hash windows close correctly, new ones open, nothing is lost,
+   and only what changed is re-summarised, before Hylla itself is ingested (dogfood), because a
+   full Hylla ingest is costly and must never be repeated from scratch.
+5. (Q12) Community-detection weight is separate from a found connection's weight: LLM-found links
+   may carry community weight 0.
+6. Q6, Q8, Q9, Q10 and Q11 are to be re-explained more simply on a new card.
+
+Broken if: an external target's id differs from the id Hylla would mint ingesting it; a prompt ships
+before the developer reads it; the link pass turns on without his approval; Hylla is dogfooded
+before the per-language fixtures prove versioning and incremental re-ingest.
+
+## DL-485 · DOC LINKING IS BUILT ALL AT ONCE; NO INGEST WITHOUT A SPEND CAP; A REMOVED DOC'S HISTORY IS NEVER DELETED; SUPERSEDES DL-475 ITEM 3 (dev-ruled 2026-10-04, board card defbfc5f)
+
+The developer: "Q6: A, you grade them and have me spot-check them ... we can set up a key, you and
+I together." "Q8. I don't see any reason to wait ... Why don't we build and do it all at once? ...
+Why don't we build the drift checker at the same time?" "Q10: We refuse the whole ingest until the
+cap is set ... proven that the caps work and that, if a cap is hit and then raised with dev
+approval, ingest doesn't redo the work that was already done." "Q11: ... that node_end metadata
+just gets closed ... It doesn't go away. The whole point of HYLLA is that we can filter on
+versions, Git hash, and snapshot history ... Make sure that we're not getting rid of nodes ... not
+... having to ingest the whole repo as if it's wholly new and then losing all the history".
+
+1. (Q6) The orchestrator's agents propose the answer key for the doc-link benchmark and grade it; the
+   developer spot-checks. Fixtures are small and fast, and include docs-only and PDF fixtures as well
+   as code.
+2. (Q8) Doc-to-code links, LLM doc-to-doc links and the drift checker are built together, not in
+   sequence. Only switching the LLM pass ON by default waits for graphify parity and the developer's
+   approval (DL-484 item 3). Supersedes DL-475 item 3 ("built only after the benchmark").
+3. (Q10) An ingest with no declared spend cap is refused before it starts. Caps are built, proven and
+   hardened: hitting a cap, then raising it with the developer's approval, finishes the run without
+   redoing completed work.
+4. (Q11) Nothing is ever deleted from the graph by a removal: a removed doc's node and edges have
+   their window closed at the removing version, git hash and snapshot, and stay queryable in
+   history. An open drift record on that doc closes with the doc's window, at the same point, and
+   stays in history too.
+5. Re-ingest is always incremental: only what changed is re-done; history is never thrown away.
+
+Broken if: a removal deletes a node, edge or drift record; an ingest runs without a cap; raising a
+hit cap redoes completed work; the drift checker or LLM doc links are deferred behind another lane.
+
+## DL-486 · INGEST WRITES STRAIGHT TO THE DATABASE IN BATCHES; AN ARTIFACT IS NOT QUERYABLE UNTIL ITS DECLARED INGEST IS COMPLETE (dev-ruled 2026-10-04, board card 24ae5ad1)
+
+The developer, rejecting a staging-file design: "You do structural, build the graph in batches, and
+then you do enrichment and update the DB batch by batch, and you keep going. If something breaks in a
+batch ... You store those things that did succeed from memory straight into the database, and then
+you send the error saying it stopped." "A partially ingested database shouldn't be queryable unless
+the user specifically asks for that to be allowed. Default is no." "If you specifically said you
+wanted full enrichment ... if not every single embedding and summary is in there, you don't allow a
+query, and you request finishing the ingestion." "go and look at the Go era model for handling this
+... It's no new temporary file. It goes straight to the database. We do it in batches so we don't
+overload with thousands of calls." "just a Wi-Fi outage could kill an ingest."
+
+1. No staging file. Structural results are written straight to the database in batches; enrichment
+   (embeddings and summaries) updates the database batch by batch.
+2. When a batch fails after retries run out, everything that succeeded is written before the run
+   stops loudly; what failed is known and recorded, and a rerun picks up only that.
+3. An artifact whose declared ingest (e.g. full enrichment: every embedding and summary) is not
+   complete is not queryable. A query is refused and asks to finish the ingest. A user may allow
+   querying a partial artifact; the default is no.
+4. Calls go out in batches under the adaptive control of DL-481, so a large ingest never floods the
+   endpoint with thousands of single calls.
+5. The Go-era ingest is the reference model for this behaviour; it is studied before the plan is
+   finalised.
+
+Broken if: an ingest writes to a temporary store instead of the database; a failure loses work that
+succeeded; a partial artifact answers a query without the user's opt-in; a rerun redoes completed
+work.
+
+## DL-487 · DURING A RE-INGEST, QUERIES SEE THE LAST COMPLETE VERSION (dev-ruled 2026-10-04, board card 9872636b)
+
+The developer chose option a: while a re-ingest of an already complete artifact is unfinished,
+queries are served from the last complete version, as in the Go era; the new version becomes
+queryable the moment it is complete. Nothing half-finished is shown. A first-ever ingest refuses
+queries until complete (DL-486 item 3).
+
+Broken if: a query during a re-ingest sees any row of the unfinished run; the previous complete
+version stops answering before the new one is complete.
+
+## DL-488 · SCROLLING A TERMINAL FROM THE PHONE NEVER TAKES CONTROL; THE PHONE'S REPLAY KEEPS THE TERMINAL'S MODES (dev-ruled 2026-10-04, board card cc8b35e4)
+
+The developer accepted the recommendations ("your recs look good though. Just make sure the
+connection is FAST and smooth!").
+
+1. Wheel or drag scrolling sent from the phone to a fullscreen program (e.g. Claude Code) is not
+   typing: it never takes control of the terminal and never resizes it to the phone.
+2. Every replay the desktop sends carries the terminal's current modes (alternate screen, mouse
+   tracking and encoding, bracketed paste, cursor keys and visibility) at its front, so a cut replay
+   still scrolls the way the desktop does; after a cut alternate-screen replay the phone gets a full
+   repaint.
+3. The phone link stays fast: the fix adds no round trips to typing or scrolling.
+
+Broken if: a phone scroll takes control or resizes the desktop terminal; a reconnected phone cannot
+scroll a fullscreen program's history; the fix slows the link.
+
+## DL-489 · HOW GDD WORKS: AGENTS ACT ONLY THROUGH GDD TOOLS; THE SYSTEM WRITES FILES, EDGES AND THE DB BRANCH; OTHERS SUMMARISE; VERIFY, THEN MERGE INTO THE USER'S BRANCH (dev-ruled 2026-10-04, board card 1f855907)
+
+The developer's words are kept in full with the card's answer; this entry states the rules.
+
+1. A GDD agent has no harness read or write tools; it acts only through Hylla's GDD MCP tools. The
+   system edits the files on the branch checkout (through bage), runs formatting and linting, and in
+   the same step updates the artifact's branch in the database, which links to its parent branch
+   instead of copying it (copy-on-write).
+2. The writing agent never writes its own edges or summaries. Edges are built by the system from the
+   language server and tree-sitter as files are created, edited and deleted, so agents and reviewers
+   can navigate during the work. Doc-to-code edges are proposed by one agent and confirmed by a
+   second. Summaries are written by a separate agent by default (configurable).
+3. When a node changes, every node that contains it or depends on it has its old window closed (version,
+   snapshot, git hash) and a new one opened with a new summary; a new node linking to existing ones
+   does the same.
+4. Formatting and linting never run while bage holds a file: they queue and run file by file, then
+   on the whole project before any git step. A building agent runs only its own tests and stays alive
+   until they are green, escalating on the board if it cannot. The system orders writes so agents
+   never fail because another agent's write is in flight, and a busy file gets a clear "wait, then
+   retry" message.
+5. Before merge, a full structural ingest of the branch byte-verifies that nodes and edges match the
+   code (no drift); then the user-defined tests, full CI and linting run; then Hylla fires the merge
+   by itself, per the user's (or the repo's) settings.
+6. A merge targets the user's checked-out branch, not necessarily main. Work branches nest: an
+   agent's or small group's branch merges into a feature branch, which merges into the checked-out
+   branch. Every git step runs through Hylla, so it is tracked and nothing drifts; a git conflict
+   stops loudly and is fixed with GDD, with the graph showing what is affected and why.
+7. Enrichment is local in MVP (not shared). Content embeddings run when the user chooses; summaries
+   run at merge by default, configurable to run at each successful merge into the checked-out
+   branch. Maintainers run a full ingest with enrichment to evaluate a pull request.
+8. Open for discussion (board card): the names for the nested branches; where repo-shared defaults
+   live (the developer mentioned a repo `.hylla/` with a local override, against DL-390); and the
+   shipped defaults that make Hylla good, fast and moderately priced from the first use.
+
+Broken if: a GDD agent edits a file or writes an edge or its own summary; linting runs while bage
+holds a file; a merge runs before the byte-verify ingest and the user's checks pass; a git conflict
+is silent.
+
+## DL-490 · STRUCTURE IS GO/NO-GO, ENRICHMENT GAPS NEVER BLOCK QUERIES; FAST-INGEST ANSWERS; AMENDS DL-486 ITEM 3 (dev-ruled 2026-10-04, board card 034ce602)
+
+The developer: "It should always be queryable. It just tells you what isn't ingested properly. And
+points you to the index of what failed and why ... Graph nav and keyword always work because
+structural is a go no go!!" On the four questions: "Q3: ok, but we keep comparing ... we should have
+an index of concepts ... (make sure this is in the prerelease card)"; "Q4: your rec of time sounds
+good, that is configurable, and users can configure auto retries at a set time"; "Q5 yes. If they
+are proven best, stable and active! ... You pass judgment ... and only ask me again if it is
+different than what you just recommended"; "Q7: user configures what happens there and we have
+sensible defaults erring on fail loudly with clear errors and reasoning ... Auto split should only be
+an option the user picks and we prompt with a warning".
+
+1. The structural pass is go/no-go: a version becomes queryable only once its structure is fully
+   written. Before that, the previous structurally complete version is served (DL-487).
+2. Missing enrichment (summaries, embeddings) never blocks a query. Graph navigation and keyword
+   search always work; every response that touches incomplete enrichment says what is not fully
+   ingested and points to the index of what failed and why, so an agent or a person can tell
+   whether what they seek is likely in the failed set. Amends DL-486 item 3 (refuse until complete)
+   and its opt-in.
+3. (Q3) Concept extraction starts per subtree as soon as that subtree is summarised; results keep
+   being compared, and if quality drops the wait-for-everything mode or a new design returns. The
+   prerelease checklist carries a corpus-wide concept index so concepts inside and outside the
+   artifact map at the same time; under GDD, concept mappings to nodes being edited are temporary
+   rows that stay if the node ends byte-unchanged, or are re-checked after enrichment if it changed.
+4. (Q4) Waiting on an overloaded endpoint fails after a declared total wait time; users may also
+   declare automatic retries at a set time, since providers do go down briefly.
+5. (Q5) `httpdate` and `fastrand` may be added once confirmed best, stable and active under the
+   dependency rules; the orchestrator judges and asks again only if the finding differs from its
+   recommendation.
+6. (Q7) What happens when a provider refuses a piece as too long is the user's setting; the default
+   fails loud with a clear error and reasoning and notifies the user so they can fix the provider
+   setting. Automatic splitting is an opt-in the user confirms after a warning that it is likely not
+   best practice for their results.
+
+Broken if: a query is refused because enrichment is incomplete; a response hides missing enrichment;
+an unfinished structural pass is served; automatic splitting runs without the user's confirmation.
+
+## DL-491 · GDD CONFIRMED (DL-489) WITH MERGE-TIME CLOSING; BRANCH NAMES; .hylla/ PROJECT DEFAULTS; SHIPPED DEFAULTS ARE A STARTING POINT PROVEN ON FIXTURES (dev-ruled 2026-10-04, board card d769b84b)
+
+The developer confirmed the DL-489 understanding ("It looks like you pretty much grasped it this
+time") and added:
+
+1. A GDD create or edit always makes a NEW node in the working branch and marks the node it
+   replaces. At the database merge (after every user-defined check is green and the git merge
+   succeeds), each replaced node's window closes at the git hash, version and snapshot it belonged to
+   before the edit. Structural ingest and edge checks run throughout GDD and once more at merge as a
+   byte, language-server and tree-sitter correctness test. This is why GDD agents have no file, git
+   or other ordinary tools.
+2. A user may turn GDD off or customise it; the docs recommend not customising, because its checks
+   and balances are what is tested and harness changes are too fast to test every variant.
+3. (A) Nested branch names: task branch → feature branch → base branch (the user's checked-out
+   branch).
+4. (B) A project's tracked `.hylla/` folder (DL-465) is the place for what a team or open-source
+   project must share in MVP, since databases do not sync and boards are not shared: workflows,
+   skills, agent definitions, prompt groups, taxonomies, lagom policies, and project defaults such as
+   when enrichment runs and the lint, format and test commands. It is imported into settings.db for
+   that project with the person's approval (DL-465); local settings win. Any doc that still says
+   "settings.db only, no files" is wrong and is corrected.
+5. (C) Shipped defaults start as recommended (direct API route; tiered open models; embeddings
+   3-small; estimated cost and a cap before the first ingest; summaries at merge) and are tuned by
+   testing: answer keys for the fixture repos are built with OAuth Claude (Sonnet and/or Opus) and
+   spot-checked; the smallest models that meet them, the real cost and the scaling are measured on
+   the fixtures, then on Hylla itself, and refined while dogfooding.
+
+Broken if: a GDD edit overwrites a node in place; a replaced node's window closes before the merge
+or at the wrong point; a doc tells users a project cannot share these declarations; shipped model
+defaults are not backed by fixture measurements.
+
+## DL-492 · THE PHONE LINK USES THE HOME NETWORK WHEN IT ANSWERS AND TAILSCALE OTHERWISE, SWITCHING BY ITSELF (dev-ruled 2026-10-04, board card e6f9fa47)
+
+The developer chose option a ("A"): build it now.
+
+1. At pairing the desktop offers every address it can be reached on (home network, Tailscale), each
+   labelled.
+2. The phone uses the home network when it answers, otherwise Tailscale, and switches by itself
+   when the network changes; the link dot shows which route is in use.
+3. Route order and on/off per route are settings with global, per-device and temporary scopes
+   (DL-483); this order is the default.
+4. One paired key covers every route; no new open ports.
+
+Broken if: a phone on the home network goes over Tailscale; a phone away from home cannot connect
+while Tailscale is up; a route change needs re-pairing.
+
+## DL-493 · SUMMARY REQUESTS ARE BATCHED FOR SPEED; SHIPPED DEFAULTS USE ONLY US-HOSTED PROVIDERS; SPEED RUN ON GPT-OSS-120B WITH A $5 CAP (dev-ruled 2026-10-04, board card 6157ae7a)
+
+The developer: "Q6: your recs for now." "Q9: your rec isn't right. We need it FAST so if not
+batching it makes it slow, we need to batch it. Also, we only want providers through open router
+that are us based. They can be Chinese models, but hosted on us servers by us companies (together ai)
+is an example. Users can do what they want."
+
+1. (Q6) The fixture speed run uses `openai/gpt-oss-120b` through OpenRouter on a US host, with a
+   $5 spend cap per run, for now.
+2. (Q9) Summary requests carry several ready nodes per request, sized by a declared budget, so
+   ingest is fast. Each node keeps its own fenced context and gets its own structured result; a
+   node never receives another node's content as its own input (DL-480 item 1 holds per node), and a
+   failed or malformed result fails only that node, which is retried. Quality is compared with
+   one-node requests on the fixtures before the default is fixed.
+3. Shipped defaults route OpenRouter only to US-based providers hosting the model on US servers (e.g.
+   Together AI); the model's origin does not matter. The provider allow-list is a setting; users may
+   choose any provider.
+
+Broken if: summaries go out one node per request by default; a batched node's summary uses another
+node's content; a shipped default routes to a non-US host.
+
+## DL-494 · HYLLA IS NOT INGESTED UNTIL THE FIXTURES ARE PROVEN IN STABLE; STRUCTURAL INGEST MUST BE NEAR-INSTANT; LOCK FILES ARE READ-ONLY NODES; THE API-CALL WATCHER IS BUILT INTO HYLLA (dev-ruled 2026-10-04, board card 3d20cf45)
+
+The developer: "we are NOT supposed to ingest hylla until we have done it and proved it on fixtures
+and those are in stable so I can see the graph"; "As soon as we have parity on graph stuff with
+graphify in fixtures, we should structural and enrich (embeddings only) of hylla and confirm it is
+good and better than our current tools ... we could start dogfooding just on the structural and
+embeddings stuff for hylla, as long as our _ends work right"; "structural, even for hylla shouldn't
+take longer than 2 seconds and NEVER longer than 10. There is a flaw or a serialization problem in
+our design"; lock files "can split and read, but NEVER allow edit ... Certain nodes and things need
+to be marked as read only"; "The Matt pocock should be a hardcoded part of hylla itself. It is a
+part of our audit tooling and is meant to be available to users."
+
+1. Order: prove ingest on the fixture repos and ship it in the stable app so the developer can see
+   and navigate their graphs; reach graphify parity on the fixtures; then a structural +
+   embeddings-only ingest of Hylla, confirmed better than current tools by the developer's own
+   search and navigation; then dogfood Hylla on structure and embeddings, with windows closing
+   correctly on every change. Full GDD dogfooding comes after that. Measurement ingests in scratch
+   data folders are allowed and are not dogfooding.
+2. Structural ingest of a repo the size of Hylla targets about 2 seconds and must never exceed 10
+   seconds on this machine; the current ~33 minutes is a design defect (serialisation), to be found
+   and fixed with measured before/after numbers. This target is the developer's ruling.
+3. Lock files are split and readable but never summarised, and their nodes are READ-ONLY in GDD:
+   agents may not edit them; the system or orchestrator runs the owning tool's command and checks
+   the result. "Read-only" is a declared property per node type, so other system-owned files can be
+   marked the same way.
+4. The API-call watcher (the capture proxy) is built into Hylla as audit tooling and offered to
+   users: it is a ruled exception to HARDCODES-NOTHING for the channel itself, with a good default
+   and room for users to customise. Its implementation language and extension model are an open
+   question.
+
+Broken if: Hylla is ingested for dogfooding before the fixtures are proven and seen in stable; a
+Hylla-sized structural ingest takes over 10 seconds once fixed; an agent edits a lock file; the
+watcher lives only outside Hylla.
+
+## DL-495 · INGEST TAKES EVERY VALID REPO, A MONOREPO IS ONE ARTIFACT INGESTED IN PARALLEL; THE CARD HEADER IS ONE ELEMENT; THE API WATCHER IS RUST WITH TS CUSTOMISATION (dev-ruled 2026-10-04, board card 72a7a38a)
+
+The developer, on the four ingest problems, the watcher and the card header:
+
+1. Ingest must handle every valid program, including code that is allowed but not best practice
+   (e.g. `use std::fmt::Write as _;`). Such patterns go into the fixtures so we know Rust repos
+   ingest. When code is valid but poor practice, the ingest report and the agent (over MCP) get a
+   warning naming the pattern, why it is slower or weaker, and a best-practice reference. A research
+   and debate team finds what Hylla is doing wrong with the language server or tree-sitter.
+2. Unparsable files mean Hylla is wrong or the code is wrong: both are fixed, in separate branches
+   within the lane (our code, and the fixture or repo code), with clear errors and warnings to the
+   agent and the user at ingest.
+3. A monorepo is ONE artifact. Every package in it ingests, including those in a separate build
+   workspace (e.g. a Tauri app crate). Structural ingest of all packages runs in parallel; the
+   language server gives the path id of every target (in or out of the workspace, stdlib and third
+   party included), stored on the node, so edges are connected in a fast, parallel clean-up step.
+   It works the same for every language and for mixed-language repos. A neutral name for the parts
+   of a monorepo, clear in every language, is chosen and explained in the docs.
+4. The fixes come from research and debate, then the orchestrator explains and recommends simply
+   and the developer agrees: the simplest, safest, fastest best-practice solution, refactoring where
+   needed, never a hack.
+5. The API watcher (which also counts OAuth/subscription use) is built in Rust inside Hylla; any
+   customisation is TypeScript.
+6. Board card on the phone: the card's header and the sticky header are ONE element (no repeat).
+   The first upward swipe, or an up-arrow button, hides it at once (no waiting, no jump); a
+   down-arrow shows it and keeps it open. The keyboard closes only on a touch outside the header,
+   the text box and the keyboard button — tapping the details text closes it, as in normal apps.
+   This is fixed in the next front-end lane.
+
+Broken if: a valid repo cannot be ingested; a monorepo part is left out or made a separate artifact;
+structural ingest of parts runs serially; the card header is rendered twice; the down arrow closes
+the keyboard or tapping text outside the box leaves it open.
+
+## DL-496 · GDD MERGE ORDER IS CONFIGURABLE; VERSION MEANS SEMVER AND A RECONCILIATION TOOL KEEPS WINDOWS TRUE; GDD ITERATIONS ARE CLAIMS AND COUNTS, NOT HISTORY; CORE TENET: PAUSE ONLY WHAT DEPENDS ON AN OPEN QUESTION (dev-ruled 2026-10-04, board card 4bd57c54)
+
+The developer, on the GDD copy plan's questions:
+
+1. (Q1) The merge order is a setting: default enrich on the task branch, then promote (DL-474);
+   promoting first and enriching after is an option, so nobody is forced to wait.
+2. (Version) "Version" means the project's semver release, which changes only when the project
+   bumps it; many personal projects have none. A snapshot is a local ingestion (each ingest or
+   merge). A git hash is the commit. A query "at version X" of code resolves to the EARLIEST git hash
+   carrying X — the released code; later hashes with the same version are drafts. For non-code
+   artifacts with no semver, versions are drafts and releases, with "draft" as the middle step;
+   whether that needs new database fields or extends the existing ones is an open question.
+3. A reconciliation tool sweeps the version, git-hash and snapshot windows of an existing artifact
+   against the real bytes and git history and corrects them: it runs on every new ingest of an
+   existing artifact, on pull-request review, and on demand; the user is prompted with what changed
+   and may send the result to the project's running agents so they query the right thing. The
+   database may drift only momentarily. Git-hash ordinals compare with <, <=, >, >= and =; an open
+   end is effectively infinity.
+4. (Q2/Q3) GDD iterations are not kept as node history: each edit an agent makes records a
+   one-sentence claim of what and why, with a count, in audit.db, linked to that edit's tool calls.
+   Git runs only once checks are green. A configurable GDD try limit escalates to the board (and the
+   user, per settings) when reached. Whether a short optional retention of intermediate versions is
+   worth having is decided after a small debate.
+5. CORE TENET (HYLLA.md §4): never build on an assumption. A lane that needs the developer's answer
+   sends a board notice, pauses only the parts that depend on it, and keeps doing the rest.
+
+Broken if: the merge order is fixed; a version query of code returns a later draft instead of the
+first release commit; windows disagree with git and nothing corrects them; GDD keeps every
+intermediate version; a lane builds on a guess instead of pausing that part.
+
+## DL-497 · ONE SEND ON A CARD; THE CARD KEYBOARD BAR HELPS WRITE MARKDOWN; MACOS FIRST-CLICK STAYS DEFAULT (dev-ruled 2026-10-04, board card e77bf9ad; item 2 is the orchestrator's call, delegated)
+
+1. The card's "Send answer" button is the only Send. The keyboard bar above the phone keyboard
+   carries no Send ("No need to duplicate"). The Mac window keeps macOS's default first-click
+   behaviour; the double press was phone-only.
+2. The developer delegated the Markdown keyboard bar. Ruled: the bar carries fast-Markdown keys
+   (bold, italic, heading, list, checkbox, code, link, quote) acting on the selection, plus a
+   Write / Preview switch, as on GitHub's comment box. Typing straight into rendered Markdown
+   (WYSIWYG) is not built: it is a second editor with worse undo, selection and paste behaviour on
+   a phone, for little gain over Preview.
+
+Broken if: a card shows two Sends; the bar's Markdown keys change text outside the selection;
+Preview shows something the posted card would not.
+
+## DL-498 · INGEST SPEED TARGETS, FIXED IN OUR CODE AND IN BAGE; MONOREPO "PART"; FAST FILTER FIELDS; BINARIES SKIPPED AND DOCUMENTED (dev-ruled 2026-10-04, board card 7c394965)
+
+The developer, on the ingest research card: "Rust is faster than go, figure out the time waste!!!
+Make sure our solution still gets shit right!!!"; "Iterate until it is right and fast"; "If we start
+getting close and it is fixes start looking dangerous or require a weird hack, stop and discuss".
+
+1. Targets, mean times on this machine for a Hylla-sized repo, under moderate load:
+   - structural ingest with language servers already warm: near-instant (DL-494 item 2);
+   - structural ingest from cold: never over one minute;
+   - full enrichment: mean under ten minutes, endpoint permitting;
+   - a first full ingest: mean never over forty minutes.
+   Warm-up time is measured and logged in the ingest metrics, separately, so the numbers are honest.
+   Keeping servers warm is a user setting after MVP (pre-release list); MVP keeps none warm.
+2. Hylla owns bage: defects and slowness found in bage are fixed in bage, parallelised there too,
+   released and bumped in Hylla, with the old workarounds removed. The `_` name handling is fixed
+   in bage.
+3. The monorepo piece is called a "part" (explained in the docs). A monorepo ingests every part in
+   parallel and never misses anything.
+4. Rows: the slot anchor may become a field of its declaration (DL-217 ids kept). Fields used for
+   filtering are top-level columns, because database filtering is the most important fast path
+   (database first, then server, then a minimal client). No field is culled or moved to metadata
+   without the developer approving each one; a schema document listing every field goes into the
+   prototype (a separate Markdown file) for his review. Data files (JSON) do not get per-key nodes
+   by default; the orchestrator explains which fields JSON nodes carry and why.
+5. `LICENSE`, `NOTICE` and `.txt` take a shipped, editable plain-text rule (yes to decision 3).
+6. Binary files (images, sound, databases, pickles and the like) are not parsed: they are skipped,
+   counted and named in the ingest report, and the docs say which kinds Hylla does not read. PDF
+   is parsed. Skipping them must not cost parse time.
+7. A file whose code would not compile or run is flagged, built as a node so GDD can work on it,
+   reported, and the ingest moves on (decision 5). This reverses DL-433 item 2 (a syntax error stops
+   the ingest) only if the developer confirms it; until then DL-433 stands.
+8. In-repo package links (`node_modules/<name>`) are rebuilt in the language server's copy by a
+   declared rule read from the workspace file (yes to decision 6).
+
+Broken if: a Hylla-sized cold structural ingest takes over a minute once fixed; warm-up time is
+hidden inside or left out of the metrics; a bage defect is worked around in Hylla; a monorepo part
+is missed; a field is culled without approval; a binary file is parsed or skipped silently.
+
+## DL-499 · A LANE ASKS AT ONCE; IT FINISHES PROVISIONALLY ONLY WHEN THE DEVELOPER IS AWAY, WITH THE PROVISIONAL CODE NAMED ON THE BOARD; NO SILENT STOPGAP (dev-ruled 2026-10-04, in chat after the phone scroll-back stopgap)
+
+Refines DL-496 item 5. The developer: lanes "don't necessarily stop and wait for me, things can
+finish partial like that, as long as the code blocks and things done are noted in the hylla board
+and I am IMMEDIATELY notified on the board and it is ONLY after I say I need to step away for a bit,
+or haven't responded in a reasonable time ... we know exactly what code to fix change or otherwise
+to get it right after my decision so we don't leave trash code!"
+
+1. A question only the developer can answer goes on the board at once, with a notification.
+2. The lane pauses only the dependent part and keeps the rest moving while it waits.
+3. If he has said he is stepping away, or has not answered in a reasonable time, the lane may finish
+   with that part provisional. The board card names the exact provisional code (files, functions)
+   and what changes for each possible answer.
+4. After his answer the provisional code is corrected or removed; none stays as trash.
+5. A cap, fallback or note admitting a limitation is never shipped as if it were the decided
+   behaviour. Clarified the same day ("short snub stop gaps, more as CLEAR warnings and errors, are
+   deliberately built in that I can't mistake and the board notes the code for that and the
+   questions and solutions and you prompt me again"): a deliberate stopgap is allowed while he is
+   away or slow to answer, but only as a clear warning or error he cannot mistake. Its card names
+   the code, the question and the candidate fixes; the orchestrator prompts him again; once he
+   answers, the work is finished and the stopgap removed.
+
+Broken if: a lane guesses instead of asking; a lane idles on an answer while unaffected work waits;
+provisional code is not named on the board; a limitation ships looking like the decided behaviour;
+a stopgap outlives his answer.
+
+
+## DL-500 · iPAD AND APPLE PENCIL ARE MVP; THE ORCHESTRATOR WRITES THE UPDATER JUSTIFICATION; AMENDS DL-403 ITEM 9 (dev-ruled 2026-09-28, board card 80b5d1ce, answer 435f3eb5)
+
+The developer: "ipad is ABSOLUTELY mvp. I thought we were building for that the whole time. has the
+mobile work NOT been doing the iPad as well? also, we NEED apple pencil to work in ipad so applets
+can accept drawing and handwriting and stuff! we NEED that for mvp!!!" On the updater: "Yes!!"
+
+1. iPad is an MVP platform, beside macOS and iPhone. This amends DL-403 item 9 ("MVP platforms:
+   macOS and iPhone").
+2. Apple Pencil works on iPad for MVP, so applets can accept drawing and handwriting.
+3. The orchestrator writes the written justification for the Tauri signed updater as a new
+   dependency (DL-382) and brings it to the developer for approval. Signing still waits on the EIN
+   (DL-403 item 9).
+
+Broken if: MVP ships without iPad support; an applet on iPad cannot take Apple Pencil drawing or
+handwriting; a doc lists MVP platforms as macOS and iPhone only.
+
+---
+
+## DL-501 · HYLLA AGENTS MESSAGE ONLY THROUGH THE BOARD; NO SESSION-TO-SESSION MESSAGING FOR SUBAGENTS (dev-ruled 2026-09-27/28, board card eee044f8, answer bb22a270)
+
+The developer: "No, in hylla agents ONLY message through the board. There is ALWAYS a clear and easy
+trace. NO strange weird get session id. That should be cut off in the settings by user for best
+practice. No session to session communication for subagents. Agent to agent communication should be
+through the board, even the prompt that launches them. Hylla workflows needs that to work that way. A
+clear audit trail is meant to be hardcoded, how users define what agents and when and what they do is
+their choice, but communication is meant to be through the mcp and hylla board so it can be tracked
+and audited!"
+
+1. In Hylla, agents message only through the board, over MCP. Every message leaves a clear, easy
+   trace.
+2. No messaging by session id or socket address. A harness's own session-to-session messaging is cut
+   off in the agent's settings, as the shipped best-practice default.
+3. Subagents get no session-to-session communication. Agent-to-agent communication goes through the
+   board, including the prompt that launches an agent.
+4. The audit trail is Hylla's own and fixed. Which agents run, when, and what they do is the user's
+   declaration.
+
+Broken if: a Hylla-launched agent reaches another session by session id or socket with the shipped
+settings; an agent-to-agent message leaves no board record; a launch prompt is passed outside the
+board.
+
+---
+
+## DL-502 · MAC EDITING KEYS WORK IN THE TERMINAL ON DESKTOP AND PHONE (dev-ruled 2026-09-30, board card 4d54bca9, answers d500114d and 130d21e3)
+
+The developer, 2026-09-30 evening: on desktop AND phone, Cmd+Backspace deletes the whole line,
+Option+Backspace a word, "and all other normal things like that". Asked whether it fails on the Mac:
+"Yes. I tried it on my MacBook, the one you are running from. It doesn't work on my desktop. And I
+want it to work from phone as well!" Later on the same card: it works in Ghostty with the same zsh,
+and "cmd delete didn't work on my Mac in Hylla even with normal zsh and not Claude Code". "Find the
+real simplest solution then we harden."
+
+1. In a Hylla terminal, the standard Mac editing chords work as they do in a normal Mac terminal:
+   Cmd+Backspace deletes the line, Option+Backspace deletes a word, and the other usual chords
+   (word and line movement, forward delete) behave the same.
+2. They work at a plain shell prompt and inside a full-screen program such as Claude Code.
+3. The same set can be sent from the phone, through its Keys sheet.
+4. A failure is traced to its real cause before it is fixed, then hardened; "the user's shell
+   config" is not accepted as the cause when the same keys work in Ghostty with the same shell.
+
+Broken if: a chord that works in Ghostty with the same zsh does nothing in a Hylla terminal; a
+chord works at the prompt but not in Claude Code, or the reverse; the phone cannot send it.
+
+---
+
+## DL-503 · EVERY CONNECTION STORES A COUNT AND A WEIGHT FROM DAY ONE; NO MANUAL NODE-SPLIT TOOL (dev-ruled 2026-09-28, board card 2bfd9d95, answers 5d1a8faf and 8c5e559e)
+
+On "what does every connection store from day one?" (A weight, B observation count, C both) the
+developer answered "C". On a manual split tool: "What we are supposed to be doing is splitting nodes
+on a sensible token default, but that's configurable in the settings and can also be passed in as an
+arg at call for ingestion. We have sensible smaller defaults when we auto-split. The users can
+configure it on artifact and node type, and if need be, they can do it by artifact and node type at
+ingestion."
+
+1. Every connection stores, from day one, both an observation count (times found or confirmed) and a
+   weight that starts neutral and is moved by later reviews, never to zero (DL-360 item 4). The
+   algorithm that moves it stays roadmap (RM42).
+2. There is no manual node-split tool. Oversized nodes split automatically at a sensible default
+   size.
+3. The split size is configurable in settings, per artifact type and per node type, and can be
+   passed per ingest call, again by artifact type and node type.
+
+Broken if: a connection row with no count or no weight; a weight that can reach zero; a split size
+that cannot be set per node type or per ingest call.
+
+---
+
+## DL-504 · STOCK-SQLITE PLAN ANSWERS: SIBLING CRATE PER BACKEND, OLD DOCS RETIRED NOT REWRITTEN, INDEX TABLES EXEMPT FROM UUIDS, SCHEMA PORTABLE TO A SERVER DATABASE (dev-ruled 2026-09-28, board card 2da2a493, answer 7d5fa7ad)
+
+The developer: "1. Rename to the obvious and simplest. Considering we will have our org server on
+something other than SQLite, maybe just db, but, considering some logic will be different maybe those
+are different crates? 2. We are supposed to have gotten rid of old MDs just made sure they were fit
+tracked. We are working toward using hylla for all records and communication remember!? So do what
+is best for that! 3. Your rec sounds but as soon as we have proven everything is there and safe and
+will still be there going forward we remove the backup!! 4. Your rec! But remember we are going to
+need things to convert to a real db for our org servers so do what is best to make that easy! 5.
+Your rec sounds just keep me informed!"
+
+1. The backend-neutral storage trait stays in `hylla-storage`; each backend is its own sibling crate
+   (the stock-SQLite one is `hylla-storage-sqlite`, DL-413 item 1), so a future org-server database
+   gets its own crate for its own logic.
+2. Old documents that name libsql are not rewritten; superseded ones are retired from the tree
+   (git keeps them). Records move into Hylla.
+3. SQLite-internal tables and FTS index tables are exempt from DL-321's per-row UUID; they are index
+   structures, not records.
+4. The schema stays easy to convert to a real server database for the org servers.
+5. The orchestrator proposes when the stable app and CLI are swapped together, and keeps the
+   developer informed.
+
+Broken if: a server-database backend added inside the SQLite crate; an evidence or archive record
+rewritten to remove a name; the data model depends on a SQLite-only feature with no plan to convert.
+
+---
+
+## DL-505 · PER-STEP RETRY WAITS FOR THE WORKFLOWS REDESIGN TALK (dev-ruled 2026-09-28, board card 4625b009, answer 14ffc520)
+
+Asked "build per-step retry now (A), or wait for the redesign talk (B)?", the developer answered "B".
+
+1. Per-step retry (MEDIUM-4.1) is not built until the developer and the orchestrator have had the
+   Hylla workflows redesign talk.
+2. Until then only the already-landed fusion removal and audit wiring stand.
+
+Broken if: per-step retry is built into the engine before the redesign talk.
+
+---
+
+## DL-506 · SHIPPED DENY SETS: SUMMARY AND CONCEPT AGENTS GET NO LANGUAGE-SERVER TOOLS; EDITOR AND WORKFLOW AGENTS KEEP THEM (dev-ruled 2026-09-28, board card 4c8d091c, answer 73cdb955)
+
+Asked whether the default deny sets differ by role (A: summary and concept agents get no
+language-server tools, GDD editors and workflow agents keep them, as defaults users can change), the
+developer answered "A".
+
+1. In the shipped default deny sets, summary and concept agents get no language-server tools; they
+   work only from what they are handed.
+2. GDD editor agents and workflow agents keep language-server tools.
+3. These are shipped defaults in settings.db that users can change, never compiled rules.
+
+Broken if: a shipped summary or concept agent can call a language-server tool; a shipped GDD editor
+cannot; the split is enforced by compiled code a user cannot change.
+
+---
+
+## DL-507 · EVERY AGENT BUILDING HYLLA HAS WORKING RUST AND TYPESCRIPT LANGUAGE SERVERS IN ITS OWN LANE (dev-ruled 2026-09-28 and 2026-10-02, board cards 4fa4e451 answer 3a95e2c6, 8ce90cbc, aa6181c4 answer 734a3d72)
+
+The developer: "aren't we supposed to have lsp's the agents use for rust, and TS and so on right now
+... those lsp's the agents use for developing hylla right now would be localized to that branch, so
+it shouldn't conflict with other lanes. we NEED that and it needs to be noted as a necessity and used
+in our hylla md! we need that to develop hylla." On the built plugin: "Land".
+
+1. Every agent developing Hylla has working Rust and TypeScript language servers.
+2. Each lane's servers are rooted at that lane, with that lane's own build folder, so lanes never
+   conflict.
+3. This is a stated necessity in HYLLA.md and is used in agent work.
+4. The built project plugin (lane devlsp) lands, after its test gaps are closed and it is re-checked.
+
+Broken if: an agent in a lane gets no working Rust or TypeScript server; a lane's server reads or
+builds into another lane's folder; HYLLA.md does not state the requirement.
+
+---
+
+## DL-508 · BUILDING HYLLA: ONLY THE ORCHESTRATOR WRITES THE BOARD; AGENTS READ THEIR TASK FROM THE CARD; SUPERSEDED MARKDOWN IS RETIRED; CODEX IS GONE (dev-ruled ~2026-09-28, board card 4eb59a33)
+
+The developer answered "Yes!" to blocking board write tools for every agent but the orchestrator;
+"Yes, until we have the system better built out!" to agents reading their task from the card; "Yes"
+to the markdown clean-up and "Yes!" to retiring 352 old files; "Yes! Also make sure bare (../) is
+clean of png, any scratch code, all cascade stuff (main too for the cascade stuff and PNGs) and the
+MDs need cleaning in bare as well!"; "Codex isn't used"; and on his own notes: "Those should stay in
+the repo, they are clearly open questions right? We will forget them if we move out and we aren't
+super certain that hylla db is stable. Also, you have been making a smaller commits and messages
+that are clear for what docs are being deleted from machine so we can find them easily if needs be
+right?"
+
+1. While Hylla is built with Claude Code workflows, only the orchestrator writes to the board.
+   Workflow agents may read cards, never write them.
+2. Until the system is better built out, a workflow points an agent at its card; the agent reads
+   its task there, reports back to the orchestrator, and the orchestrator posts the outcome.
+3. Superseded markdown is retired from the tree; git keeps it. Retirement commits are small, and
+   their messages name the files removed.
+4. The bare root and `main/` hold no stray PNGs, scratch code or cascade remnants.
+5. Codex is not used; its project state is removed.
+6. The still-open questions from his notes stay with the repo, so they are not forgotten while the
+   Hylla database is not yet proven stable.
+
+Broken if: a workflow agent writes a card or comment; a retirement commit that does not name what it
+removed; a cascade remnant or stray screenshot in the bare root or `main/`.
+
+---
+
+## DL-509 · THE PROMPT SYSTEM: AN INGEST NAMES A PROFILE; TAXONOMY KEYED ON LANGUAGE AND RAW KIND; VISIBLE FENCE; TYPE AND PROMPT SET ARE COLUMNS; SUPERSEDES DL-298 (dev-ruled 2026-09-28, board card 64540e10, answer ee55a18d)
+
+The developer: "Q1: your recs! Q2: a q3: a q4: your recs q5:a of course!! That was always my
+intention the old orch must have misunderstood me! Your thoughts are right and aligned with mine!
+Q6: your recs look good! Q7: a of course!!! You've got it right!"
+
+1. (Q1) The prompt set an ingest names is a PROFILE, with inline composition; the profile declares
+   which types it serves. Components and profiles share one namespace.
+2. (Q2) The prompt taxonomy is keyed on (language, raw kind). The shipped default maps every
+   language to the same keys; users split them by declaration.
+3. (Q3) Every chat body carries its fence visibly; a body with no content slot is refused (DL-253).
+4. (Q4) The declared taxonomy supersedes DL-298 (ingest minting semantic kinds).
+5. (Q5) Artifact type and prompt set are real columns in the corpus artifact table, written in the
+   publication write, and searchable as filters (DL-297 items 6-7).
+6. (Q6) Shipped definitions sit beneath the settings rows; only edits are rows (DL-390 item 2).
+7. (Q7) Shipped prompts are modular: one component per format or language, plus a `default`
+   profile composing them.
+
+Broken if: an ingest resolves its prompt set as a single component; a Rust and a Python function
+cannot get different bodies by declaration; a chat body with no visible fence renders; artifact type
+or prompt set is not filterable.
+
+---
+
+## DL-510 · pdf.js IS APPROVED AS HYLLA'S PDF VIEWER, ON FOUR CONDITIONS (dev-ruled 2026-09-28, board card 76cd1d70, answers d4f7072e and 0f0baadf)
+
+The developer: "Option a seems best, but if opt as long as it is active and trusted!!! Note, we want
+only ts!!!and it needs to work with the newest ts!!! Option b if it actually works and is simplest."
+Then, on pdf.js with four conditions: "A".
+
+1. pdf.js is approved as a new dependency (DL-382) and is the one PDF viewer on desktop and phone.
+2. Condition: pinned to one exact current version, with age, yanks and advisories checked.
+3. Condition: script evaluation off (`isEvalSupported: false`).
+4. Condition: our code stays TypeScript only, and pdf.js is proven to type-check with the current
+   TypeScript before it lands.
+5. Condition: the PDF opens from the linked file, never a copy.
+
+Broken if: a PDF viewer other than pdf.js; pdf.js unpinned or with eval on; a PDF copied to view
+it.
+
+---
+
+## DL-511 · A MODEL'S CONTEXT SIZE IS A PLAIN INTEGER SETTING; HYLLA KEEPS NO TABLE; NOT AN MVP ITEM (dev-ruled ~2026-09-28, board card 9fd7daa5, answers 4ac86b1e and b6060781)
+
+The developer: "is this an mvp thing at all? We can't get it all perfect right now. Let's get it
+working and working right. But if Claude code doesn't recognize a model, so be it. The user should
+know the model and set the settings and so on for that model to what they want!" Then: "Settings can
+take that. If shit is wrong we fail loudly, but not in user input. We don't keep track of anything.
+If the put in a billion, fine, it is an int, the api screams, so we scream (error loudly). What is
+complicated here?"
+
+1. Not an MVP item. Hylla does not work around Claude Code's model catalog; the user knows their
+   model and sets its settings.
+2. A model's context size is a plain integer the user may declare in settings. Hylla keeps no table
+   of sizes and does not guess.
+3. Hylla passes the value on as given. If it is wrong, the API errors and Hylla fails loudly; Hylla
+   does not reject the user's input.
+4. A declared, typed, non-secret integer setting is not barred by DL-164.
+
+Broken if: Hylla ships a table of model context sizes; Hylla refuses a declared integer as too large;
+an API error from a wrong size is swallowed.
+
+---
+
+## DL-512 · AUTO MODE IS A DOCUMENTED BEST PRACTICE, NEVER CODE: OUR EXAMPLES DO NOT USE IT (dev-ruled ~2026-09-28, board card bfd9af8b, answers f2bfc4cf and 19474288)
+
+The developer, first: "we NEED to test and know before we make a decision!!!" After the measured
+test: "We can't hardcoded Turning off auto mode. But we can document it as best practice until the
+time that things change for Claude code! ... default is no auto mode, but, users can do what they
+want and we document it with reasoning ... in docs and tools and tutorial ... I meant our examples
+that we put in our repo. Those don't use Claude code auto mode. We suggest people don't use auto mode
+for subagents. But we don't code any stops or checks for it. Nothing. It is a doc only suggestion and
+we personally adhere to it when using hylla for dogfooding and contributors should have that as their
+starting setup, but can do prototypes and with auto mode until shit has changed with anthropic so our
+rules can change!"
+
+1. Hylla has no code that stops, checks or turns off Claude Code's auto mode.
+2. The example agent definitions in the repo do not use auto mode. Docs, tool docs and the tutorial
+   recommend not using it for subagents, with the measured reasons.
+3. We follow it when dogfooding; contributors start from that setup and may prototype with auto
+   mode.
+4. Hylla's workflow agents have their own isolated instructions and tools; when they cannot do
+   something with them, they say so through the board.
+5. Revisited when Anthropic changes how auto mode works.
+
+Broken if: compiled code blocks, checks or rewrites a user's auto-mode choice; a shipped example
+definition uses auto mode; the docs give no reason.
+
+---
+
+## DL-513 · GRAPH ANSWERS: CONCEPT COMMUNITIES ARE POST-MVP BUT PLANNED; ONE FIXED LIST OF PLUMBING KINDS; FIXTURE REPOS IN THE hylla-io ORG; QUERY WEIGHTS TUNED WITH OVERRIDE; DOUBLE-CLICK NAVIGATES (dev-ruled 2026-09-28, board card c032783d answers 7441bca2 and 8f012796; board card 9293c326)
+
+The developer: "u1: a, i don't think communities are for concepts at all, but maybe in the future
+they would be useful ... either way, communites for concepts will be post mvp. we just can't forget
+them. make sure we plan it and discuss it premvp release!" "U3: a, but also b… we were already
+supposed to make those fixtures their own repos in the Hylla-io org ... so we can get git for them so
+we can make sure ingestion works on multiple commits and versions and everything! U4: yes we need to
+make them their own repos. U5: your rec. ... U6: your recs U7: your recs". On U2 re-asked: "B". On
+where the fixture repos live: "Go b!!" (the hylla-io org).
+
+1. (U1) Communities are structural parity for MVP. Concept communities are post-MVP, and are planned
+   and discussed with the developer before release.
+2. (U2) Hylla's own plumbing kinds (e.g. slot anchors) are one fixed list in code, in one place.
+   Whether a real code kind is included follows the user-declared per-language rules. The
+   import-target stub leaves the fixed list after checking nothing needs it.
+3. (U3, U4) The graphify head-to-head runs once on the pinned Hylla commit now, and moves to fixture
+   repos. The fixture repos, including `hylla-fixture-scale`, are their own repos in the hylla-io
+   org, with several commits and versions; the Cosmos baseline is re-captured on the scale fixture.
+4. (U5) Foundation test U14g is rewritten to go through the GDD copy model when that lands.
+5. (U6) Query weights are a tuned default with an optional override, each marked "untuned" until the
+   benchmark run exists (extends DL-403 item 7).
+6. (U7) Double-click navigates (rule G3); fold moves to the existing button.
+
+Broken if: concept communities reach release without a plan discussed with him; two lists of
+plumbing kinds; a fixture repo outside the hylla-io org; a query weight presented as tuned before
+the benchmark; double-click folds.
+
+---
+
+## DL-514 · THE BOARD-CHANNEL LAUNCH FLAG IS REQUIRED SETUP UNTIL AN APPROVED PLUGIN; THE PLUGIN WAITS UNTIL MVP IS DONE (dev-ruled 2026-09-27, board card d976a741, answers 90db8f07 and 85c9753e)
+
+On making `--dangerously-load-development-channels server:hylla_board` required setup: "Yes until we
+get the official plugin approved or anthropic opens it!" On packaging the channel as a plugin and
+asking Anthropic to approve it: "Yes we will, but only after we have finished all mvp stuff and are
+ready for release."
+
+1. The development-channel launch flag is required setup for every user, and for contributors
+   working on the board or agent communication, until the official plugin is approved or Anthropic
+   opens channels.
+2. Docs, the tutorial and launch templates carry it so nobody types it, with a one-line plain
+   explanation of "dangerously"; Hylla detects a session started without it and says so.
+3. The board channel is packaged as a Claude Code plugin and submitted for Anthropic's approval only
+   after all MVP work is finished and release is ready.
+
+Broken if: a documented launch line without the flag before the plugin is approved; a session
+without the channel that Hylla does not flag; the plugin request sent before MVP is done.
+
+---
+
+## DL-515 · VERSION WINDOWS: BUILD BOTH SHAPES, BENCHMARK, HE PICKS; FAILED TASK COPIES KEPT FOR A SET TIME; NON-CODE DRAFTS EXTEND THE VERSION COLUMN; L17-L19 STAY MVP (dev-ruled 2026-10-04, board card c251b115)
+
+The developer, on the version audit's four questions:
+
+1. (windows on rows, or a lookup per snapshot) "for dgraph (our go version of hylla) top level
+   fields were for fast lookup and only things that could be indexed ... those start end fields were
+   needed on the nodes and edges ... We don't want extra time on filtering server side. We will
+   sacrifice the extra data for the speed, but we should test and benchmark and decide based on real
+   fixtures and how they would scale with full data science charts and explanations ... all options
+   tested (temp built) and we pick and cleanup!" Both shapes are built temporarily, benchmarked on
+   the real fixtures with scaling charts and explanations, and he picks; the loser is removed.
+2. No separate store of intermediate GDD edits; a failed or abandoned task's copy is kept for a
+   configurable number of hours (default 24), then cleaned up automatically.
+3. Non-code artifacts with no semver use a `release_draft` scheme in the existing version column
+   (no new columns); every snapshot after a release is that release's next draft, automatically.
+   The scale assumed for items 1 and 2 is released use, not internal, local or team builds.
+4. L17 (GDD on Markdown and data), L18 (task-copy retention) and L19 (concept links on edited nodes
+   temporary until re-checked) are MVP.
+
+Broken if: one shape is chosen before both are benchmarked on the fixtures; the losing shape stays
+in the code; intermediate edits are stored; a failed task copy is never cleaned up; L17-L19 are
+deferred.
+
+## DL-516 · DAEMON HANDOVER IS PROVEN; THE ORCHESTRATOR RUNS OWNED-PACKAGE GIT AS NEEDED; THE COMPOSE DRAFT QUESTION IS CLOSED (dev-ruled 2026-10-04, board card b666d9cb; settles cards 207e344d, 8af33520, f285f1cb)
+
+1. The sessions-daemon handover is proven in use: "you personally have updated and restarted things
+   multiple times today and kept running. I think it is proven!" The old "stay in Ghostty until
+   then" instruction is stale and removed; he works in Hylla's terminal.
+2. The orchestrator pushes, tags, merges and cleans up branches of the owned packages (bage, lagom)
+   as needed, with the developer's git, without asking: "you do it as you need. If it is simple and
+   doesn't need me deciding for overall picture you do it!" A choice that shapes the overall picture
+   still goes to him.
+3. Compose drafts survived a phone update in his use; DL-422 item 3 stands unchanged and no change is
+   made. The card is closed and archived, findable with archived cards.
+
+Broken if: a handover drops a running session; an owned-package release waits on him for a routine
+step; a phone update loses typed text.
+
+## DL-517 · THE BOARD'S SEARCH, SORT AND FILTERS SIT AT THE TOP AND STAY VISIBLE; "WAITING ON YOU" CANNOT PUSH THEM AWAY (dev-ruled 2026-10-04, board card 65c443d7; decided in talk days earlier)
+
+The developer: "we talked about and decided this days ago so there was NO chance this was waiting
+on me." Recorded so it cannot drift again.
+
+1. Search, sort and filters sit directly under the board's heading, above "Waiting on you", and stay
+   pinned while the board scrolls, on desktop and phone.
+2. "Waiting on you" shows its first three cards and a "+N more" control, so it never pushes the
+   board off screen.
+3. The controls say what they do: "Sort: <order>" with an icon, a Filters button with an icon and a
+   pressed state while open, and active filters as removable chips.
+4. Files opened from a card follow DL-456 (the app's own viewer, back and close return to where the
+   person was); a modal viewer is a defect.
+
+Broken if: the controls sit below the waiting list or scroll away; the waiting list pushes the board
+off screen; a card file opens in a modal.
+
+## DL-518 · A STOPPED INGEST REPORTS ONE PLAIN LINE, FIXED FIELDS, WHAT FAILED AND WHY, AND HOW TO RESUME (settled 2026-10-04 from DL-481 and DL-490; board card 9ad804d0)
+
+The developer: "I just answered this an hour ago ... I spoke at LENGTH about it." His answer on card
+034ce602 (DL-490 item 1): an incomplete ingest "just tells you what isn't ingested properly. And
+points you to the index of what failed and why so you know (as agent or human) if what you are
+looking for is likely in that failed state", with "fail loudly with clear errors and reasoning".
+
+1. Every surface (CLI, MCP, app) reports a stopped or incomplete ingest the same way: one plain line
+   (stopped or incomplete, how much is done, nothing lost, the cause), then fixed fields (stage,
+   done, failed, not started), the failed items each with its reason, and the exact resume command.
+2. A long failure list shows the first items and "and N more", naming where the full index is; the
+   full index of what failed and why is always reachable by agents and people.
+
+Broken if: a stopped ingest reports without its cause, the failed items or a resume command; the
+full failure index cannot be reached; two surfaces report it differently.
+
+## DL-519 · PHONE TEXT FOLLOWS iOS TEXT SIZE UP TO EXTRA-EXTRA-EXTRA-LARGE; A LAYOUT PASS LIFTS THE CAP SCREEN BY SCREEN (dev-ruled 2026-10-04, board card 87f4cb01: "Your rec!")
+
+1. Hylla's phone text follows the iOS Text Size setting live, up to extra-extra-extra-large (about
+   1.25×), the largest size at which no screen breaks.
+2. A layout pass makes every screen reflow at the larger accessibility sizes; the cap is lifted for
+   each screen once it is seen to work there, until none remains.
+3. The cap is a declared value, not a hidden constant.
+
+Broken if: a screen breaks at or below extra-extra-extra-large; the cap stays after every screen is
+proven at the largest size; the cap is compiled.
+
+## DL-520 · ATTACHMENT FOLDER DEFAULT AND THE NO-REPO CASE; TERMINAL ATTACHMENTS FOLLOW DL-473 (orchestrator ruling 2026-10-04 under DL-473, recommendable per DL-337 item 10)
+
+1. The per-project attachments folder (DL-473 item 2) defaults to `.hylla/attachments/` under the
+   project's git root, as a per-project setting the user can change.
+2. When the target folder is not inside a git repository, Hylla asks the person to pick a folder
+   through its own file browser, and remembers it for that project; it never saves silently
+   somewhere else.
+3. A file attached from the phone's terminal Compose sheet follows DL-473: sent over the link, saved
+   on the desktop in that folder, and its desktop path inserted into the Compose text. The existing
+   attachment size-limit setting covers it; a refused file says why.
+4. Desktop and phone can both attach new files to a card and to a card answer, through the same
+   component.
+
+Broken if: an attachment lands outside the declared or chosen folder; the phone has a path the
+desktop lacks; a refused attachment is silent.
+
+## DL-521 · PHONE FILES, KEYS AND EDITOR BAR: ONE BAR, NO DUPLICATES, SEARCH SCOPED TO WHERE YOU ARE AND FILTERING FROM ONE LETTER; CARDS NEVER REPEAT THEIR HEADER OR DETAILS (dev-ruled 2026-10-04, board card ea294022)
+
+The developer, on the eleven phone files and keys choices: "Think like an Apple designer"; "Why do we
+keep duplicating shit?"
+
+1. The Keys sheet has no path line (it adds nothing and is clipped). The Files panel shows a short
+   path line starting at the level you are at; tapping a part goes up deliberately.
+2. A left-edge swipe in the Files panel goes up one folder; at the top it closes the panel.
+3. Back is a "<" chevron.
+4. Search covers the branch or folder you are in by default; the person can widen, filter and sort
+   it. Going up a level is always deliberate.
+5. Search filters from the first letter and is fuzzy by default; a setting chooses consecutive or
+   fuzzy matching (as yazi does).
+6. Key buttons never clip or overlap; key labels are the short symbols the keyboard uses (e.g. ⌥),
+   no extra words.
+7. A file name keeps at most 75% of a search hit's width.
+8. The editor has ONE bar above the keyboard: Save (disk icon), Undo and Redo (curved arrows) and
+   close-keyboard together. No second Save, and no file name or path on the bar (they are already
+   at the top).
+9. The sidebar's odd left padding is removed; header tool size stays.
+10. Every notice is painfully short and clear (e.g. "Not inserted", "Not sent").
+11. A card shows its header and its details ONCE: no nested outlined copy of the header or "About
+    this card" around the answer box; "About this card" is the card's Details.
+12. Pictures attached to a question card appear in the order of the questions, and each picture's
+    name and label match the question it illustrates.
+
+Broken if: any control, header or details block appears twice on one screen; search starts in a
+wider scope than where the person is; a key label carries words where a symbol fits; a question's
+picture does not match its number and label.
+
+## DL-522 · THE PHONE APP USES THE DESKTOP'S CLIPBOARD PLUGIN; NO TEST TOUCHES THIS MAC'S REAL CLIPBOARD; ONE-TAP NATIVE PASTE IS A PRE-RELEASE QUESTION (dev-ruled 2026-10-04, board cards 7824d994 "Your recs!" and 0d36e184)
+
+1. `tauri-plugin-clipboard-manager =2.3.2`, the crate and version the desktop already ships, is
+   approved for the phone app (DL-382), so the Keys sheet's Paste reads the clipboard natively.
+2. Clipboard tests never run against this Mac's real clipboard: paste is proven through the app's
+   own read path, plus the developer's own hands-on check on the dev build.
+3. MVP keeps iOS's own Paste confirmation for text copied in another app, explained in the user
+   docs; whether to build a native one-tap edit menu is asked before release.
+
+Broken if: a test writes or empties the Mac clipboard; the phone's Paste key fails while the desktop
+plugin works; the docs do not explain the confirmation.
+
+## DL-523 · GRAPH VIEW PROTOTYPE: BOARD DEFAULTS TO LINEAGE FLOW, CODE TO A FORCE GRAPH, BOTH SWITCHABLE, ALL MUCH BETTER STYLED; BUILT IN THE APP ON REAL CODE AND ITERATED (dev-ruled 2026-10-05, board card 103ce9ea)
+
+The developer: "09 for board 'default' switchable to something more like 01/02, code more 01/02,
+but all our graphs look BETTER PLEASE!! (08), ok for code and option for board, but again much much
+better styling!!" And: "I saw the agents working in playwright with our graphs a week or so ago and
+they looked great (code graph) then they went back to a bland gross version ... So we DO need
+prototype to actually use our code and we NEED to iterate over it and see how it looks with our
+themes".
+
+1. The board's graph defaults to a left-to-right lineage flow (picture 09), switchable to a force
+   graph; code defaults to a force graph (01/02, styled like 08). Every graph is styled much better
+   than today, in our themes.
+2. The prototype is a test page inside the app, in a lane, using the real graph code (cosmos.gl,
+   graphology) and themes, with the ruled cosmos.gl 3.4.1 bump; a second tab shows this repo's real
+   code graph at scale. It is iterated and looked at, with screenshots read each round.
+3. Hover lights the chain with a small popover; click pins it with a docked side panel; Esc unpins.
+4. The whole chain lights by default, with a 1 / 2 / all steps control and counts.
+5. Left and right arrows move a level (foundations on the left); up and down step through the nodes
+   at that level.
+6. Clicking an option previews what it touches; "Choose" records it.
+7. His words go under each item in the Markdown; each is posted to the board through the MCP; a card
+   is made only when a decision needs discussing.
+8. Names: Graph (free) and Flow (layered); a decision tree is Flow on a planning board.
+9. Both a hand-written Flow layout and a layout library (elkjs) are built in the prototype so he can
+   compare; the library comes with the full dependency report (weight and resources, repo,
+   stability, contributor activity, usage, alternatives) before any adoption (DL-382).
+10. The code tab is view-only; comment and edit boxes are decided after use.
+11. Mac only for now.
+
+Broken if: the prototype uses stand-in graph code; a graph ships unstyled or off-theme; a layout
+library is adopted without its report and his yes.

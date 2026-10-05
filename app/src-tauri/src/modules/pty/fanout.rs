@@ -2,11 +2,12 @@
 //! Channel: a bounded replay ring plus a broadcast, so a remote viewer can
 //! attach at any moment without a second PTY reader.
 
-use std::collections::VecDeque;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use hylla_config::{Cascade, ConfigError};
+use hylla_sessions::modes::Modes;
+use hylla_sessions::ring::Ring as KeptOutput;
 use tokio::sync::broadcast::{self, error::RecvError};
 
 /// Replay ring bound in bytes; absent = no fanout for new sessions.
@@ -102,14 +103,10 @@ pub enum Delivery {
     Resync(Replay),
 }
 
-/// The newest output, byte for byte, up to a byte bound. Not synchronised:
-/// every holder wraps it in the lock that orders its publishes against its
-/// snapshots.
-pub struct ReplayRing {
-    bytes: VecDeque<u8>,
-    cap: usize,
-    truncated: bool,
-}
+/// The newest output, byte for byte, up to a byte bound: the session daemon's
+/// own ring, cut for a viewer. Not synchronised: every holder wraps it in the
+/// lock that orders its publishes against its snapshots.
+pub struct ReplayRing(KeptOutput);
 
 /// Longest line-start search at the front of a truncated replay. A cut lands
 /// mid-line; skipping to the next line feed drops at most this much, one
@@ -122,51 +119,63 @@ const UTF8_CONTINUATION_MAX: usize = 3;
 
 impl ReplayRing {
     pub fn new(cap: usize) -> Self {
-        Self {
-            bytes: VecDeque::new(),
-            cap,
-            truncated: false,
-        }
+        Self(KeptOutput::new(cap))
     }
 
     /// Afterwards the ring holds exactly the newest `min(written, cap)` bytes.
     pub fn push(&mut self, chunk: &[u8]) {
-        if self.bytes.len() + chunk.len() > self.cap {
-            self.truncated = true;
-        }
-        if chunk.len() >= self.cap {
-            self.bytes.clear();
-            self.bytes.extend(&chunk[chunk.len() - self.cap..]);
-            return;
-        }
-        let excess = (self.bytes.len() + chunk.len()).saturating_sub(self.cap);
-        self.bytes.drain(..excess);
-        self.bytes.extend(chunk);
+        self.0.push(chunk);
     }
 
     /// Starts from a replay another holder kept. A replay that holder had
     /// already cut stays marked cut, so the next snapshot opens at a clean
-    /// start and says older output is gone.
+    /// start and says older output is gone; the modes its header names are
+    /// read like any other bytes, so they come through however this ring
+    /// cuts them again.
     pub fn seed(&mut self, replay: &[u8], truncated: bool) {
-        self.push(replay);
-        self.truncated |= truncated;
+        self.0.push(replay);
+        if truncated {
+            self.0.mark_truncated();
+        }
     }
 
-    /// A truncated replay opens at [`clean_start`]; an untruncated one is
-    /// everything written, as written.
+    /// An untruncated replay is everything written, as written. A truncated
+    /// one opens at [`clean_start`], after the modes in force there and any
+    /// sequence the cut left open, so a viewer reading it from a reset
+    /// terminal scrolls and types as the session does.
     pub fn snapshot(&self) -> Replay {
-        let (front, back) = self.bytes.as_slices();
-        let mut bytes = Vec::with_capacity(self.bytes.len());
-        bytes.extend_from_slice(front);
-        bytes.extend_from_slice(back);
-        if self.truncated {
-            let start = clean_start(&bytes);
-            bytes.drain(..start);
+        let (front, back) = self.0.as_slices();
+        let mut kept = Vec::with_capacity(front.len() + back.len());
+        kept.extend_from_slice(front);
+        kept.extend_from_slice(back);
+        if !self.0.truncated() {
+            return Replay {
+                bytes: kept,
+                truncated: false,
+            };
         }
+        let start = clean_start(&kept);
+        let mut modes = self.0.front().clone();
+        modes.feed(&kept[..start]);
+        let mut bytes = modes.header();
+        bytes.extend_from_slice(&kept[start..]);
         Replay {
             bytes,
-            truncated: self.truncated,
+            truncated: true,
         }
+    }
+}
+
+impl Replay {
+    /// A cut replay of a full-screen program shows only the program's newest
+    /// changes to its screen, not the screen itself.
+    pub fn cut_on_alternate_screen(&self) -> bool {
+        if !self.truncated {
+            return false;
+        }
+        let mut modes = Modes::default();
+        modes.feed(&self.bytes);
+        modes.alternate_screen()
     }
 }
 
@@ -280,7 +289,10 @@ impl Subscriber {
 #[cfg(test)]
 pub(crate) mod model {
     use super::Replay;
+    use hylla_sessions::modes::{Modes, HEADER_MAX};
 
+    /// A truncated replay opens with the modes everything before its start
+    /// left in force, read from that whole prefix at once.
     pub(crate) fn replay(written: &[u8], cap: usize) -> Replay {
         let kept = &written[written.len().saturating_sub(cap)..];
         if written.len() <= cap {
@@ -297,19 +309,26 @@ pub(crate) mod model {
                 .find(|&i| !(0x80..=0xBF).contains(&kept[i]))
                 .unwrap_or(0),
         };
+        let mut modes = Modes::default();
+        modes.feed(&written[..written.len() - kept.len() + start]);
         Replay {
-            bytes: kept[start..].to_vec(),
+            bytes: [modes.header(), kept[start..].to_vec()].concat(),
             truncated: true,
         }
     }
 
-    /// Stated bounds any replay must meet, independent of the exact start.
+    /// Stated bounds any replay must meet, independent of the exact start:
+    /// a header of at most [`HEADER_MAX`] bytes, then the newest output.
     pub(crate) fn assert_bounds(got: &Replay, written: &[u8], cap: usize, at: &str) {
         let kept = written.len().min(cap);
-        assert!(got.bytes.len() <= cap, "{at}: over cap");
         assert_eq!(got.bytes.is_empty(), written.is_empty(), "{at}: emptiness");
-        assert!(written.ends_with(&got.bytes), "{at}: not a suffix");
-        let dropped = kept - got.bytes.len();
+        assert!(got.bytes.len() <= cap + HEADER_MAX, "{at}: over cap");
+        // The shortest header that leaves a suffix: a sequence the cut left
+        // open ends the header with bytes the output also holds.
+        let header = (0..=HEADER_MAX.min(got.bytes.len()))
+            .find(|&h| written.ends_with(&got.bytes[h..]))
+            .unwrap_or_else(|| panic!("{at}: no header then a suffix"));
+        let dropped = kept.saturating_sub(got.bytes.len() - header);
         let allowed = (kept / 16).clamp(3, 1024);
         assert!(dropped <= allowed, "{at}: dropped {dropped} > {allowed}");
     }
@@ -369,6 +388,7 @@ pub(crate) mod model {
 mod tests {
     use super::*;
     use hylla_config::Layer;
+    use hylla_sessions::modes::HEADER_MAX;
 
     const MIB: usize = 1024 * 1024;
 
@@ -606,6 +626,155 @@ mod tests {
         assert!(got.bytes.starts_with(b"\x1b[31mred"), "cut at a line start");
     }
 
+    /// What Claude Code switches on as it starts in fullscreen mode.
+    const FULLSCREEN_START: &[u8] =
+        b"\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[?1004h\x1b[?25l";
+    /// The same modes as a reset viewer must read them, in the header's order.
+    const FULLSCREEN_HEADER: &[u8] =
+        b"\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[?1004h\x1b[?2004h\x1b[?25l";
+
+    fn modes_after(bytes: &[u8]) -> Vec<u8> {
+        let mut modes = Modes::default();
+        modes.feed(bytes);
+        modes.header()
+    }
+
+    /// The phone's cut replay of a fullscreen program: the switches that put
+    /// the terminal in the alternate screen with the mouse on are long gone
+    /// from the ring, and without them a drag scrolled only what the phone saw.
+    #[test]
+    fn a_cut_replay_opens_in_the_modes_its_lost_start_switched_on() {
+        let cap = 16 * 1024;
+        let body = burst(4 * cap, b"\x1b[2K\x1b[38;5;245mhistory line\x1b[0m\r\n");
+        let written = [&b"$ claude\r\n"[..], FULLSCREEN_START, &body].concat();
+        let fanout = Fanout::new(limits(cap, 8));
+        for chunk in [&b"$ claude\r\n"[..], FULLSCREEN_START, &body] {
+            fanout.publish(chunk);
+        }
+        let replays = [
+            (
+                "ring",
+                pushed(cap, &[b"$ claude\r\n", FULLSCREEN_START, &body]),
+            ),
+            ("fanout", fanout.attach().0),
+        ];
+        for (name, replay) in replays {
+            let body = &replay.bytes[FULLSCREEN_HEADER.len().min(replay.bytes.len())..];
+            assert_eq!(
+                (
+                    replay.truncated,
+                    replay.bytes.starts_with(FULLSCREEN_HEADER),
+                    written.ends_with(body),
+                    modes_after(&replay.bytes),
+                ),
+                (true, true, true, modes_after(&written)),
+                "{name}: {:?}",
+                String::from_utf8_lossy(&replay.bytes[..64.min(replay.bytes.len())]),
+            );
+        }
+    }
+
+    /// Only a cut replay that leaves the viewer on the alternate screen is
+    /// missing the program's screen: a whole replay drew it, and a shell's
+    /// cut replay is its own newest lines.
+    #[test]
+    fn only_a_cut_replay_of_a_full_screen_program_needs_a_repaint() {
+        let cut = |bytes: &[u8]| {
+            Replay {
+                bytes: bytes.to_vec(),
+                truncated: true,
+            }
+            .cut_on_alternate_screen()
+        };
+        let whole = Replay {
+            bytes: FULLSCREEN_START.to_vec(),
+            truncated: false,
+        };
+        assert_eq!(
+            (
+                cut(FULLSCREEN_START),
+                whole.cut_on_alternate_screen(),
+                cut(b"$ ls\r\n"),
+                cut(&[FULLSCREEN_START, b"\x1b[?1049l$ "].concat()),
+            ),
+            (true, false, false, false)
+        );
+    }
+
+    /// A ring started from another holder's cut replay, as the desktop's
+    /// rings start from the daemon's: whether that replay's header is cut
+    /// off again, skipped to a line start, or kept, the modes come through.
+    #[test]
+    fn a_ring_seeded_from_a_cut_replay_keeps_its_modes_however_it_is_cut_again() {
+        let tail = burst(8 * 1024, b"line\r\n");
+        let from_daemon = [FULLSCREEN_HEADER, &tail].concat();
+        for cap in [4 * 1024, from_daemon.len(), 64 * 1024] {
+            let mut ring = ReplayRing::new(cap);
+            ring.seed(&from_daemon, true);
+            let replay = ring.snapshot();
+            assert_eq!(
+                (replay.truncated, modes_after(&replay.bytes)),
+                (true, FULLSCREEN_HEADER.to_vec()),
+                "cap {cap}"
+            );
+        }
+    }
+
+    /// Mode switches on and off at every distance from the cut, in random
+    /// chunks: a viewer reading the replay from a reset terminal ends in the
+    /// modes the session is in, and the bytes after the header are the
+    /// session's own newest ones.
+    #[test]
+    fn every_replay_leaves_a_reset_viewer_in_the_sessions_modes() {
+        const PIECES: [&[u8]; 10] = [
+            FULLSCREEN_START,
+            b"\x1b[?1049l\x1b[?1002l",
+            b"\x1b[?1000h",
+            b"\x1b[?1006l\x1b[?25h",
+            b"\x1b[?1h\x1b[?2004l",
+            b"\x1bc",
+            b"\x1b[!p",
+            b"plain text\r\n",
+            b"\x1b[?1049;1003;1016h",
+            b"\x1b[?47h",
+        ];
+        let mut rng = model::Seeded::new(0x5EED_0488);
+        for cap in [64, 1024, 16 * 1024] {
+            let mut ring = ReplayRing::new(cap);
+            let fanout = Fanout::new(limits(cap, 64));
+            let mut written = Vec::new();
+            for step in 0..300 {
+                let mut chunk = Vec::new();
+                for _ in 0..rng.below(6) {
+                    chunk.extend_from_slice(PIECES[rng.below(PIECES.len())]);
+                    let filler = rng.below(cap / 2 + 1);
+                    chunk.extend(rng.bytes(filler, 32));
+                }
+                // Cut anywhere, mid-sequence included.
+                let at = rng.below(chunk.len() + 1);
+                for part in [&chunk[..at], &chunk[at..]] {
+                    ring.push(part);
+                    fanout.publish(part);
+                }
+                written.extend_from_slice(&chunk);
+                let want = modes_after(&written);
+                for (name, got) in [("ring", ring.snapshot()), ("fanout", fanout.attach().0)] {
+                    let at = format!("cap {cap} step {step} {name}");
+                    if !got.truncated {
+                        assert_eq!(got.bytes, written, "{at}: whole, as written");
+                    }
+                    let header = (0..=HEADER_MAX.min(got.bytes.len()))
+                        .find(|&h| written.ends_with(&got.bytes[h..]));
+                    assert!(
+                        got.bytes.len() <= cap + HEADER_MAX && header.is_some(),
+                        "{at}: not a header of at most {HEADER_MAX} bytes and then the newest output"
+                    );
+                    assert_eq!(modes_after(&got.bytes), want, "{at}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn ring_full_plus_one_byte_drops_only_the_oldest_byte() {
         let got = pushed(16, &[b"0123456789abcdef", b"!"]);
@@ -660,14 +829,22 @@ mod tests {
                 ring.push(&chunk);
                 written.extend_from_slice(&chunk);
                 let keep = written.len().min(cap);
-                assert_eq!(ring.bytes.len(), keep, "cap {cap} step {step}");
+                let (front, back) = ring.0.as_slices();
+                assert_eq!(front.len() + back.len(), keep, "cap {cap} step {step}");
                 assert!(
-                    ring.bytes.iter().eq(written[written.len() - keep..].iter()),
+                    front
+                        .iter()
+                        .chain(back)
+                        .eq(written[written.len() - keep..].iter()),
                     "cap {cap} step {step}"
                 );
-                assert_eq!(ring.truncated, written.len() > cap, "cap {cap} step {step}");
+                assert_eq!(
+                    ring.0.truncated(),
+                    written.len() > cap,
+                    "cap {cap} step {step}"
+                );
                 let replay = ring.snapshot();
-                assert!(replay.bytes.len() <= cap);
+                assert!(replay.bytes.len() <= cap + HEADER_MAX);
                 assert_eq!(replay.bytes.is_empty(), written.is_empty());
                 if !replay.truncated {
                     assert_eq!(replay.bytes, written, "cap {cap} step {step}");

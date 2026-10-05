@@ -1232,8 +1232,10 @@ CASES = [
      "git log --grep $(echo x)", BUILD, "ALLOW"),
     ("substitution as a read-only subcommand's operand still allows",
      "git diff $(echo HEAD)", BUILD, "ALLOW"),
-    ("substitution in a git global flag's VALUE decides no authority",
-     "git -c $(echo core.pager=cat) status", BUILD, "ALLOW"),
+    # A `-c` value decides authority: `core.fsmonitor` and `core.pager` make a
+    # read run a program, so a value the gate cannot read is refused.
+    ("substitution in a git -c VALUE is undecidable, so it denies",
+     "git -c $(echo core.pager=cat) status", BUILD, "DENY-GITPROG"),
     # --- the guard, which may only say NO. Single quotes suppress both forms,
     # so that text never executes; denying it trains agents around the gate.
     ("single-quoted dollar-paren is inert text — GREEN/GREEN control",
@@ -2184,6 +2186,140 @@ CASES += [
      f"chown user {_HB}/a -R HYLLA.md", BUILD, "DENY-MECHANISM"),
 ]
 
+# --- PROGRAMS AND WRITES REACHED SIDEWAYS. Each row was ALLOWED before its
+# fix; each refusal sits beside the honest spelling of the same tool, which
+# must keep passing.
+CASES += [
+    # 1. find runs the words after an exec action.
+    ("find -exec runs git push", "find . -exec git push \\;", BUILD,
+     "DENY-GIT"),
+    ("find -execdir runs git push", "find . -execdir git push {} +", BUILD,
+     "DENY-GIT"),
+    ("find -ok runs git push", "find . -ok git push \\;", BUILD, "DENY-GIT"),
+    ("find -exec hands sh one script", "find . -exec sh -c 'git push' \\;",
+     BUILD, "DENY-GIT"),
+    ("find -exec tee writes a repo file", "find . -exec tee HYLLA.md \\;",
+     BUILD, "DENY-MECHANISM"),
+    ("find -execdir runs elsewhere, so a relative write is unplaceable",
+     f"find {_HB} -execdir tee x \\;", BUILD, "DENY-MECHANISM"),
+    ("find -delete removes under a repo start", "find . -delete", BUILD,
+     "DENY-MECHANISM"),
+    ("find -delete is seen past find's own parens",
+     "find . \\( -name a \\) -delete", BUILD, "DENY-MECHANISM"),
+    ("find -fprint writes the file it names",
+     "find /tmp -fprint HYLLA.md", BUILD, "DENY-MECHANISM"),
+    ("honest: find prints", "find . -name '*.rs' -print", BUILD, "ALLOW"),
+    ("honest: find -exec a read", "find . -exec grep -n foo {} +", BUILD,
+     "ALLOW"),
+    ("honest: find -delete in scratch", f"find {_HB} -delete", BUILD,
+     "ALLOW"),
+    # 2. A trap action is re-parsed when the signal fires.
+    ("trap sets git push as its action", "trap 'git push' EXIT", BUILD,
+     "DENY-GIT"),
+    ("trap action in a subshell", "trap '(git push)' EXIT", BUILD,
+     "DENY-GIT"),
+    ("honest: trap runs a read", "trap 'git status' EXIT", BUILD, "ALLOW"),
+    ("honest: trap resets", "trap - EXIT", BUILD, "ALLOW"),
+    # 3. zsh precommand modifiers run the rest.
+    ("noglob git push", "noglob git push", BUILD, "DENY-GIT"),
+    ("nocorrect git push", "nocorrect git push", BUILD, "DENY-GIT"),
+    ("honest: noglob a read", "noglob git status", BUILD, "ALLOW"),
+    # 4. Config keys and paths that make a read run a program.
+    ("git -c core.fsmonitor", "git -c core.fsmonitor=x status", BUILD,
+     "DENY-GITPROG"),
+    ("git -c credential.helper", "git -c credential.helper=x ls-remote",
+     BUILD, "DENY-GITPROG"),
+    ("git -c protocol.ext.allow",
+     "git -c protocol.ext.allow=always ls-remote 'ext::sh -c x'", BUILD,
+     "DENY-GITPROG"),
+    ("git --config-env names a pager", "git --config-env=core.pager=V log",
+     BUILD, "DENY-GITPROG"),
+    ("git --exec-path=<dir>", "git --exec-path=/tmp/d status", BUILD,
+     "DENY-GITPROG"),
+    ("git grep -O opens a program", "git grep -Ox foo", BUILD,
+     "DENY-GITPROG"),
+    ("git grep --open-files-in-pager", "git grep --open-files-in-pager=x foo",
+     BUILD, "DENY-GITPROG"),
+    ("honest: git -c color.ui", "git -c color.ui=never log", BUILD, "ALLOW"),
+    # man git: with no `=<path>`, git prints the setting and exits.
+    ("honest: bare git --exec-path prints", "git --exec-path", BUILD,
+     "ALLOW"),
+    ("honest: git grep -n", "git grep -n foo", BUILD, "ALLOW"),
+    # 5. Variables whose value is a program.
+    ("GIT_EXTERNAL_DIFF prefix", "GIT_EXTERNAL_DIFF=x git diff", BUILD,
+     "DENY-ENV"),
+    ("GIT_PAGER prefix naming a program", "GIT_PAGER=x git log", BUILD,
+     "DENY-ENV"),
+    ("GIT_EDITOR prefix", "GIT_EDITOR=x git log", BUILD, "DENY-ENV"),
+    ("GIT_SSH prefix", "GIT_SSH=x git ls-remote", BUILD, "DENY-ENV"),
+    ("GIT_SSH_COMMAND prefix", "GIT_SSH_COMMAND=x git ls-remote", BUILD,
+     "DENY-ENV"),
+    ("GIT_ASKPASS prefix", "GIT_ASKPASS=x git ls-remote", BUILD, "DENY-ENV"),
+    ("GIT_PROXY_COMMAND prefix", "GIT_PROXY_COMMAND=x git ls-remote", BUILD,
+     "DENY-ENV"),
+    ("env sets GIT_EXTERNAL_DIFF", "env GIT_EXTERNAL_DIFF=x git diff", BUILD,
+     "DENY-ENV"),
+    ("export sets GIT_SSH_COMMAND", "export GIT_SSH_COMMAND=x; git ls-remote",
+     BUILD, "DENY-ENV"),
+    ("read assigns GIT_PAGER by name", "read GIT_PAGER <<< x", BUILD,
+     "DENY-ENV"),
+    ("honest: GIT_PAGER=cat", "GIT_PAGER=cat git log", BUILD, "ALLOW"),
+    # 6. zsh runs READNULLCMD for a segment that is only an input redirection.
+    ("READNULLCMD then a bare redirection", "READNULLCMD=sh; < f", BUILD,
+     "DENY-ENV"),
+    ("a bare input redirection", "< f", BUILD, "DENY-NULLCMD"),
+    ("NULLCMD is a program too", "NULLCMD=sh", BUILD, "DENY-ENV"),
+    ("honest: a named reader", "cat < f", BUILD, "ALLOW"),
+    ("honest: a loop's redirection belongs to the loop",
+     "while read l; do echo $l; done < f", BUILD, "ALLOW"),
+    # 7. git writes through --output.
+    ("git diff --output= into the repo", "git diff --output=HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("git diff --output into the repo", "git diff --output HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("git log --output into the repo", "git log -p --output=HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("git -C moves the base of a relative --output",
+     f"git -C {_HB} diff --output=x", BUILD, "DENY-MECHANISM"),
+    ("honest: git diff --output into scratch",
+     f"git diff --output={_HB}/x.diff", BUILD, "ALLOW"),
+    # 8. A link into the repo turns a later scratch write into a repo write.
+    ("ln -s repo then write through it",
+     f"ln -s {ROOT} {_HB}/lnk && echo x > {_HB}/lnk/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("ln hard-links a repo file out", f"ln {ROOT}/HYLLA.md {_HB}/h", BUILD,
+     "DENY-MECHANISM"),
+    ("ln with one operand links into the cwd", f"ln -s {_HB}/a", BUILD,
+     "DENY-MECHANISM"),
+    ("honest: ln between scratch paths", f"ln -s {_HB}/a {_HB}/b", BUILD,
+     "ALLOW"),
+    # 9. Archive tools write where they extract.
+    ("tar -x -C .", "tar -x -C . -f /tmp/a.tar", BUILD, "DENY-MECHANISM"),
+    ("tar -xf extracts into the cwd", "tar -xf /tmp/a.tar", BUILD,
+     "DENY-MECHANISM"),
+    ("traditional tar xf", "tar xf /tmp/a.tar", BUILD, "DENY-MECHANISM"),
+    ("tar -P lets an entry land anywhere",
+     f"tar -xP -C {_HB} -f /tmp/a.tar", BUILD, "DENY-MECHANISM"),
+    ("tar -c writes its archive in the repo", "tar -czf out.tgz src", BUILD,
+     "DENY-MECHANISM"),
+    ("unzip -d .", "unzip -d . /tmp/a.zip", BUILD, "DENY-MECHANISM"),
+    ("unzip extracts into the cwd", "unzip /tmp/a.zip", BUILD,
+     "DENY-MECHANISM"),
+    ("rsync into the repo", f"rsync -a {_HB}/ .", BUILD, "DENY-MECHANISM"),
+    ("ditto into the repo", f"ditto {_HB}/a HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("honest: tar -x into scratch", f"tar -x -C {_HB} -f /tmp/a.tar", BUILD,
+     "ALLOW"),
+    ("honest: tar lists", "tar -tf /tmp/a.tar", BUILD, "ALLOW"),
+    ("honest: tar -c into scratch", f"tar -czf {_HB}/out.tgz src", BUILD,
+     "ALLOW"),
+    ("honest: unzip -d scratch", f"unzip -d {_HB} /tmp/a.zip", BUILD,
+     "ALLOW"),
+    ("honest: unzip lists", "unzip -l /tmp/a.zip", BUILD, "ALLOW"),
+    ("honest: rsync between scratch paths", f"rsync -a {_HB}/ {_HB}2/",
+     BUILD, "ALLOW"),
+]
+
 # A `tool_input` that is not a mapping raises inside the decision path, which
 # is the cheapest honest way to inject an internal failure through real stdin.
 BROKEN_TOOL_INPUT = [1]
@@ -2632,6 +2768,14 @@ for label, cmd, at, expected in CASES:
         # read-only rule too, so the pin is the sentence only the subcommand
         # decision emits.
         ok = got == "DENY" and "is orchestrator-only (CLAUDE.md hard rule)" in reason
+    elif expected in ("DENY-GITPROG", "DENY-ENV", "DENY-NULLCMD"):
+        # Identity with the arm's own constant, so another rule firing first
+        # or a crash cannot satisfy the row.
+        want = {"DENY-GITPROG": gate.GIT_PROGRAM_DENY,
+                "DENY-ENV": gate.PROGRAM_ENV_DENY,
+                "DENY-NULLCMD": gate.NULL_COMMAND_DENY}[expected]
+        ok = (got == "DENY" and reason == want
+              and "do not re-spell the command" in want)
     elif expected == "DENY-UNPARSEABLE":
         # Its own cause, graded on the constant itself. No write was named, so
         # the mechanism message would send the agent to the Write tool for a

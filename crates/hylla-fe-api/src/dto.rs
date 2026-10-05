@@ -163,6 +163,12 @@ pub enum FeError {
     /// Caller's to fix, the type or the size; zero nodes published.
     #[error(transparent)]
     TypeSplitMismatch(hylla_ingest::TypeSplitMismatch),
+    /// The artifact holds an open GDD edit session, so the ingest refused with
+    /// nothing written. The request is sound and the server healthy; the
+    /// conflict is with the artifact's own state, which the user ends by
+    /// saving or dropping the edits.
+    #[error(transparent)]
+    EditSessionOpen(hylla_ingest::EditSessionOpen),
     /// Files a text route reached are not what the route says: not UTF-8, a
     /// `.jsonl` line that is not one JSON value, or a character longer than
     /// the declared size. Caller's to fix, the file or the ignore list; zero
@@ -963,6 +969,15 @@ pub struct KanbanFreeCard {
     pub attachments: Vec<KanbanAttachment>,
     /// The card version this read saw; a new one on every change to the card.
     pub version: String,
+    /// Who created the card.
+    pub author: String,
+    /// The `work.db` write that created the card, counted from the first. It
+    /// orders cards by age and is not a clock time: `work.db` records none.
+    pub created_seq: i64,
+    /// The latest `work.db` write to the card or to its thread: an edit, a
+    /// move, a comment, a question, an answer or an outcome. Files attached
+    /// later do not count.
+    pub updated_seq: i64,
     /// Comments on the card, in id order.
     pub comments: Vec<KanbanEntry>,
     /// Every question on the card, answered or open, in id order.
@@ -1030,6 +1045,12 @@ pub struct KanbanCard {
     /// Files attached to the card itself, in id order.
     #[serde(default)]
     pub attachments: Vec<KanbanAttachment>,
+    /// Who created the card.
+    pub author: String,
+    /// As [`KanbanFreeCard::created_seq`].
+    pub created_seq: i64,
+    /// As [`KanbanFreeCard::updated_seq`].
+    pub updated_seq: i64,
     /// Comments on the card, in id order.
     pub comments: Vec<KanbanEntry>,
     /// Every question on the card, answered or open, in id order.
@@ -1110,6 +1131,25 @@ pub struct CardDeleteRequest {
     /// comments and outcomes. A thread that has changed since is refused, so
     /// nothing is deleted unseen.
     pub thread: Vec<String>,
+}
+
+/// What a board reader polls instead of the board. Two marks that differ mean
+/// the board may read differently; two that match mean it reads the same.
+/// Opaque: a reader compares it and never takes it apart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanBoardMark {
+    /// The latest `work.db` write and the declared columns, as one token.
+    pub mark: String,
+}
+
+/// One card as the board shows it. At most one half is set; both are empty
+/// when the card is not on the board.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanCardRead {
+    /// The card, when it is a run's step.
+    pub card: Option<KanbanCard>,
+    /// The card, when it is tied to no run.
+    pub free_card: Option<KanbanFreeCard>,
 }
 
 /// What a delete closed.

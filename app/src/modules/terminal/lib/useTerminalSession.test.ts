@@ -326,6 +326,65 @@ describe("useTerminalSession remote leaf", () => {
     expect(statsOf(mod, leafId)?.ringBytes).toBe(5);
   });
 
+  /**
+   * A cut replay is all the phone has of what scrolled away on the computer.
+   * The pane says so beside the grid (`historyTop.ts`); written into the grid
+   * it sat at the program's cursor and the program's next redraw wrote over it.
+   */
+  it("a cut replay marks the leaf cut and writes nothing into the grid", async () => {
+    const { mod, leafId, conn } = await mountRemote();
+    const term = termOf(leafId);
+    term.flush();
+    term.events.length = 0;
+    let heard = 0;
+    const off = mod.subscribeReplayCut(leafId, () => {
+      heard += 1;
+    });
+    conn.emit("frame", { kind: "replay-begin", truncated: true });
+    conn.emit("frame", { kind: "output", data: bytes("replayed") });
+    conn.emit("frame", { kind: "replay-end" });
+    term.flush();
+    expect(mod.leafReplayCut(leafId)).toBe(true);
+    expect(heard).toBe(1);
+    expect(term.events).toEqual(["reset", "write:replayed"]);
+
+    // A later whole replay has the computer's every line again.
+    conn.emit("frame", { kind: "replay-begin", truncated: false });
+    conn.emit("frame", { kind: "replay-end" });
+    expect(mod.leafReplayCut(leafId)).toBe(false);
+    expect(heard).toBe(2);
+    off();
+  });
+
+  /**
+   * A replay opens with the modes the desktop's terminal is in, focus
+   * reporting among them, and xterm answers a mode switch or a query as if
+   * typed. Sent on, every reconnect told the program its terminal lost focus.
+   */
+  it("a replay's own answers reach nobody, and typing after it does", async () => {
+    const { leafId, conn } = await mountRemote();
+    const term = termOf(leafId);
+    term.flush();
+    const bridge = pool.state.adapter?.resolveLeaf(leafId);
+    conn.emit("frame", { kind: "replay-begin", truncated: true });
+    conn.emit("frame", { kind: "output", data: bytes("\x1b[?1004h\x1b[c") });
+    conn.emit("frame", { kind: "replay-end" });
+    // xterm's answers while it parses the replay.
+    bridge?.writeToPty("\x1b[O\x1b[?1;2c");
+    term.flush();
+    bridge?.writeToPty("k");
+    // A second replay, cut short by a dropped link, then a whole one: one
+    // end releases the mute however many began.
+    conn.emit("frame", { kind: "replay-begin", truncated: true });
+    conn.emit("frame", { kind: "replay-begin", truncated: false });
+    conn.emit("frame", { kind: "replay-end" });
+    term.flush();
+    bridge?.writeToPty("j");
+    await waitFor(() =>
+      expect(conn.sendInput.mock.calls.map(([d]) => d)).toEqual(["k", "j"]),
+    );
+  });
+
   it("incoming Size sets the phone's cols/rows and grid, sending nothing", async () => {
     const { mod, leafId, conn } = await mountRemote();
     const term = termOf(leafId);
