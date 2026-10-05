@@ -14,11 +14,11 @@
 //! would make a module depend on its own parent. The rule decides which names
 //! those are, so every answer is kept.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use bage::lsp::{Client, LspError, SymbolLocation, byte_offset, position_at};
+use bage::lsp::{Client, LspError, SymbolLocation};
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeId, RE_EXPORTS_VERB, Scope, Snapshot,
@@ -27,11 +27,12 @@ use hylla_model::{
 use thiserror::Error;
 
 use crate::embedding::EmbeddingUnits;
+use crate::lsp::documents::{Document, Documents};
+use crate::lsp::ready::{Probe, ReadyGates};
 use crate::lsp::session::LspSessions;
 use crate::lsp::symbols::{self, ContainmentDepth, Symbol, SymbolError};
 use crate::parser::FileFacts;
 use crate::report::{ReExportGap, ReExportGapReason};
-use crate::source::SourceTree;
 
 /// Provenance of every edge this pass builds: the server's go-to-definition.
 pub const LSP_RE_EXPORTS_PROVENANCE: &str = "lsp.definition@0.1.0";
@@ -87,6 +88,7 @@ pub struct ReExportEdges {
 struct Site {
     from: NodeId,
     path: Utf8PathBuf,
+    document: Arc<Document>,
     span: (u64, u64),
     names: Vec<Name>,
 }
@@ -102,7 +104,6 @@ struct Name {
 /// One language's work.
 #[derive(Debug, Default)]
 struct Plan {
-    probe: Option<(Utf8PathBuf, u32, u32)>,
     sites: Vec<Site>,
 }
 
@@ -110,7 +111,9 @@ struct Plan {
 /// forward is defined, and links each statement's holder to what it exposes.
 ///
 /// `root` is the absolute directory the servers were opened at, holding the
-/// same bytes `source` reads.
+/// same bytes `documents` reads. Each server first passes its readiness gate
+/// (`ready`), which never asks at a re-exported name: such a name may be
+/// defined nowhere.
 ///
 /// # Errors
 /// [`ReExportError`] naming the file or server that failed.
@@ -120,9 +123,10 @@ pub async fn build(
     root: &Utf8Path,
     parallelism: NonZeroUsize,
     units: &EmbeddingUnits,
-    source: &SourceTree,
+    documents: &Documents,
+    ready: &Arc<ReadyGates>,
+    names: &HashMap<NodeId, u64>,
     facts: &[FileFacts],
-    import_uses: &BTreeMap<Utf8PathBuf, usize>,
     artifact: &ArtifactRef,
     version: Snapshot,
     nodes: &[Node],
@@ -132,7 +136,8 @@ pub async fn build(
     let mut declared = symbols::collect(
         &served,
         units,
-        source,
+        documents,
+        names,
         nodes,
         depth,
         EmbeddingUnits::is_named_declaration as symbols::Select,
@@ -149,7 +154,6 @@ pub async fn build(
         .map(|n| n.core.name.as_str())
         .collect();
 
-    let mut texts: BTreeMap<Utf8PathBuf, String> = BTreeMap::new();
     let mut plans: BTreeMap<String, Plan> = BTreeMap::new();
     let mut gaps = Vec::new();
     for file in facts.iter().filter(|f| !f.re_exports.is_empty()) {
@@ -158,7 +162,7 @@ pub async fn build(
         if !served.contains(language) || !files.contains(path.as_str()) {
             continue;
         }
-        let text = text_of(&mut texts, source, path)?;
+        let document = documents.get(path)?;
         let file_id = crate::builder::code::file_node_id(artifact, path.as_str());
         let held = declared
             .get(language)
@@ -169,7 +173,7 @@ pub async fn build(
             let from = symbols::innermost(held, site.start_byte as u64)
                 .map_or_else(|| file_id.clone(), |s| s.id.clone());
             if site.names.is_empty() {
-                let (line, _) = position(language, path, text, site.start_byte)?;
+                let (line, _) = position(language, path, &document, site.start_byte)?;
                 gaps.push(gap(
                     &from,
                     path,
@@ -183,70 +187,39 @@ pub async fn build(
                 .names
                 .iter()
                 .map(|span| {
-                    let (line, character) = position(language, path, text, span.start)?;
+                    let (line, character) = position(language, path, &document, span.start)?;
                     Ok(Name {
                         line,
                         character,
-                        text: text.get(span.clone()).unwrap_or_default().to_owned(),
+                        text: document
+                            .text()
+                            .get(span.clone())
+                            .unwrap_or_default()
+                            .to_owned(),
                     })
                 })
                 .collect::<Result<Vec<_>, ReExportError>>()?;
             plan.sites.push(Site {
                 from,
                 path: path.clone(),
+                document: Arc::clone(&document),
                 span: (site.start_byte as u64, site.end_byte as u64),
                 names,
             });
         }
     }
-    // The probe must resolve once the project is loaded, so it is never a
-    // re-exported name, which may be defined nowhere: a use of an imported
-    // name first, then a declaration's own name, as the other passes gate.
-    for (language, plan) in &mut plans {
-        let first_use = plan.sites.iter().find_map(|site| {
-            let byte = *import_uses.get(&site.path)?;
-            let (line, character) = position_at(texts[&site.path].as_bytes(), byte).ok()?;
-            Some((site.path.clone(), line, character))
-        });
-        let own_name = || {
-            declared
-                .get(language)?
-                .files
-                .iter()
-                .find_map(|(path, (text, held))| {
-                    held.iter().find_map(|symbol| {
-                        let byte = symbols::name_offset(text, symbol)?;
-                        let (line, character) = position_at(text.as_bytes(), byte).ok()?;
-                        Some((path.clone(), line, character))
-                    })
-                })
-        };
-        plan.probe = first_use.or_else(own_name).or_else(|| {
-            let site = plan.sites.first()?;
-            let name = site.names.first()?;
-            Some((site.path.clone(), name.line, name.character))
-        });
-    }
-    let probes: Vec<Utf8PathBuf> = plans
-        .values()
-        .filter_map(|plan| plan.probe.as_ref().map(|(path, _, _)| path.clone()))
-        .collect();
-    for path in probes {
-        text_of(&mut texts, source, &path)?;
-    }
 
     let plans = Arc::new(plans);
-    let shared_texts = Arc::new(texts.clone());
     let absolute = root.to_owned();
     let answers = {
         let plans = Arc::clone(&plans);
-        let texts = Arc::clone(&shared_texts);
+        let ready = Arc::clone(ready);
         sessions
             .run_each(parallelism, move |language, client| {
                 let Some(plan) = plans.get(language) else {
                     return Ok(Vec::new());
                 };
-                definitions(client, &absolute, language, plan, &texts)
+                definitions(client, &absolute, language, plan, &ready)
             })
             .await
     };
@@ -277,10 +250,15 @@ pub async fn build(
                         placed = true;
                         continue;
                     };
-                    let text = text_of(&mut texts, source, &path)?;
-                    let start =
-                        offset(&answer.language, &path, text, at.start_line, at.start_char)?;
-                    let end = offset(&answer.language, &path, text, at.end_line, at.end_char)?;
+                    let document = documents.get(&path)?;
+                    let start = offset(
+                        &answer.language,
+                        &path,
+                        &document,
+                        at.start_line,
+                        at.start_char,
+                    )?;
+                    let end = offset(&answer.language, &path, &document, at.end_line, at.end_char)?;
                     // The statement itself is where a server puts a name it
                     // cannot follow; the same file elsewhere is a real target.
                     if path == site.path && site.span.0 <= start && end <= site.span.1 {
@@ -289,7 +267,7 @@ pub async fn build(
                     let file_symbols = held
                         .and_then(|d| d.files.get(&path))
                         .map_or(&[][..], |(_, s)| s.as_slice());
-                    let to = resolve(artifact, &path, text, file_symbols, start, end);
+                    let to = resolve(artifact, &path, document.text(), file_symbols, start, end);
                     if to == site.from {
                         itself = true;
                         continue;
@@ -336,23 +314,24 @@ fn definitions(
     root: &Utf8Path,
     language: &str,
     plan: &Plan,
-    texts: &BTreeMap<Utf8PathBuf, String>,
+    ready: &ReadyGates,
 ) -> Result<Vec<Vec<Vec<SymbolLocation>>>, LspError> {
-    let text = |path: &Utf8Path| {
-        texts
-            .get(path)
-            .map(String::as_str)
-            .expect("every site's file text is held")
-    };
-    let Some((probe_path, probe_line, probe_char)) = plan.probe.clone() else {
+    let Some((site, name)) = plan
+        .sites
+        .first()
+        .and_then(|site| Some((site, site.names.first()?)))
+    else {
         return Ok(Vec::new());
     };
-    client.await_ready(
-        root.join(&probe_path).as_str(),
-        text(&probe_path),
-        probe_line,
-        probe_char,
-    )?;
+    let fallback = Probe {
+        path: site.path.clone(),
+        document: Arc::clone(&site.document),
+        line: name.line,
+        character: name.character,
+    };
+    ready
+        .wait(language, client, root, Some(&fallback))
+        .map_err(|not_ready| *not_ready.source)?;
     let mut per_site = Vec::with_capacity(plan.sites.len());
     let mut progress = symbols::QueryProgress::new("re-exports", language, plan.sites.len());
     for site in &plan.sites {
@@ -362,7 +341,7 @@ fn definitions(
         for name in &site.names {
             per_name.push(client.definition(
                 absolute.as_str(),
-                text(&site.path),
+                site.document.text(),
                 name.line,
                 name.character,
             )?);
@@ -391,40 +370,32 @@ fn resolve(
     symbols::innermost(file_symbols, start).map_or_else(whole, |s| s.id.clone())
 }
 
-fn text_of<'a>(
-    texts: &'a mut BTreeMap<Utf8PathBuf, String>,
-    source: &SourceTree,
-    path: &Utf8Path,
-) -> Result<&'a str, ReExportError> {
-    if !texts.contains_key(path) {
-        texts.insert(path.to_owned(), symbols::read_text(source, path)?);
-    }
-    Ok(texts[path].as_str())
-}
-
 fn position(
     language: &str,
     path: &Utf8Path,
-    text: &str,
+    document: &Document,
     byte: usize,
 ) -> Result<(u32, u32), ReExportError> {
-    position_at(text.as_bytes(), byte).map_err(|e| ReExportError::Position {
-        language: language.to_owned(),
-        path: path.to_owned(),
-        line: 0,
-        character: 0,
-        cause: format!("byte {byte}: {e}"),
-    })
+    document
+        .position_at(byte)
+        .map_err(|e| ReExportError::Position {
+            language: language.to_owned(),
+            path: path.to_owned(),
+            line: 0,
+            character: 0,
+            cause: format!("byte {byte}: {e}"),
+        })
 }
 
 fn offset(
     language: &str,
     path: &Utf8Path,
-    text: &str,
+    document: &Document,
     line: u32,
     character: u32,
 ) -> Result<u64, ReExportError> {
-    byte_offset(text.as_bytes(), line, character)
+    document
+        .byte_offset(line, character)
         .map(|b| b as u64)
         .map_err(|e| ReExportError::Position {
             language: language.to_owned(),
@@ -490,9 +461,9 @@ mod tests {
         let text = "def first():\n    pass\n";
         let first = Symbol {
             id: id("first"),
-            name: "first".into(),
             start: 0,
             end: text.trim_end().len() as u64,
+            name_at: Some(4),
             depth: 1,
             queryable: true,
         };

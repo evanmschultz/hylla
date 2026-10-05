@@ -18,10 +18,12 @@ pub mod lsp {
     pub mod bodies;
     pub mod calls;
     pub mod detect;
+    pub mod documents;
     pub mod implements;
     pub mod imports;
     pub mod pool;
     pub mod re_exports;
+    pub mod ready;
     pub mod session;
     pub mod symbols;
     pub mod workspace;

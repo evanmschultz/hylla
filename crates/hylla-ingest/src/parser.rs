@@ -1,27 +1,27 @@
-//! Parser port: wraps `bage::parser::Adapter` + `bage::inspect::read_blocks`
-//! so every other `hylla-ingest` module consumes one typed [`ParsedFile`]
-//! shape instead of re-deriving locators from raw `bage::inspect::Block`s.
+//! Parser port: one tree-sitter parse per file through
+//! `bage::inspect::open_bytes`, read into the typed [`ParsedFile`] and
+//! [`FileFacts`] every other `hylla-ingest` module consumes.
 //!
-//! `bage::inspect::outline` deliberately is NOT used directly here — it
-//! returns `Vec<Symbol>` with no `region_hash`, so it cannot ground a
-//! [`hylla_model::Locator`] (the OCC anchor the GDD edit leg needs later).
-//! `read_blocks` is the thin wrapper that already computes `region_hash` per
-//! block via `bage::region::hash_region`; this module only adds the
-//! whole-file raw/normalized hashes and the byte-column derivation that
-//! `bage::inspect::Block` does not carry (it exposes byte offsets + lines,
-//! not columns).
+//! Every surface — placed blocks, tier-2 sites, import/export facts, scopes,
+//! re-export sites — reads the SAME tree, so a file is never parsed twice and
+//! node content and cross-file facts can never come from different bytes.
+//! Block positions come from the tree's own points; the positions bage does
+//! not place (sites, the runs between blocks) come from one
+//! `bage::region::LineIndex` per file, so no position costs a scan of the
+//! text.
 //!
 //! `Lang::for_path` is TOTAL (anything without a registered grammar resolves
-//! to `Lang::Text`), so [`ParserPort::parse_file`] never fails because of an
+//! to `Lang::Text`), so [`FileParser::parse_bytes`] never fails because of an
 //! unrecognized extension — every byte-addressable file parses, worst case
 //! into the line-per-block text fallback.
 
 use bage::hashing::{XxHasher, norm_hash, raw_hash};
 use bage::inspect::{
-    self, ExportFact, Facts, ImportFact, OpenedFile, ScopeTree, Scopes, Tier2Family,
+    self, ExportFact, Facts, ImportFact, InspectError, OpenedFile, PlacedBlock, ScopeTree, Scopes,
+    Tier2Family,
 };
-use bage::parser::{Adapter, Lang, Node as SyntaxNode, ParseError, ParserPort as BageParserPort};
-use bage::region::hash_region;
+use bage::parser::{Lang, Node as SyntaxNode, ParseError};
+use bage::region::{LineIndex, hash_region};
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{HashHex, Locator, LocatorError, ReExportRule};
 use thiserror::Error;
@@ -44,6 +44,13 @@ pub enum ParseFileError {
         lang: Lang,
         #[source]
         source: ParseError,
+    },
+    /// bage refused to open the bytes for a reason other than the parse.
+    #[error("open {path}: {source}")]
+    Open {
+        path: Utf8PathBuf,
+        #[source]
+        source: Box<InspectError>,
     },
     /// A block's byte/line range from bage was internally inconsistent
     /// (`end < start`) — this would indicate a bage regression, not bad
@@ -68,30 +75,6 @@ pub enum ParseFileError {
         start_byte: usize,
         end_byte: usize,
     },
-    /// The file changed on disk BETWEEN the first parse (node content/hashes)
-    /// and the linkage re-read (a second `std::fs::read`): a concurrent editor
-    /// save inside the ingest window. The two passes would otherwise ground
-    /// node content on `expected` bytes and `imports` edges on `actual` bytes in
-    /// the SAME atomic apply — a silent content/edge divergence. Fail loud so
-    /// the run journal wipes+redoes (SPEC §1.1.22 NO SILENT CAPS) rather than
-    /// commit a split-brain file. Removed once the single-parse widening lands.
-    #[error("file {path} changed between parse and linkage re-read (raw hash {} -> {})", .expected.as_str(), .actual.as_str())]
-    ContentChanged {
-        path: Utf8PathBuf,
-        expected: HashHex,
-        actual: HashHex,
-    },
-    /// The linkage re-read's raw digest string from bage failed [`HashHex::parse`]
-    /// (not a fixed 16-hex value) — a bage regression, not a content change. Kept
-    /// DISTINCT from [`ContentChanged`] so the error never asserts a false
-    /// `expected != actual` divergence with a self-contradictory identical pair;
-    /// the malformed digest is carried verbatim for diagnosis. Practically
-    /// unreachable (bage `raw_hash` is a fixed 16-hex digest), surfaced not
-    /// panicked (SPEC §1.1.22 NO SILENT CAPS).
-    ///
-    /// [`ContentChanged`]: ParseFileError::ContentChanged
-    #[error("malformed raw digest {digest:?} from bage on re-read of {path}")]
-    MalformedDigest { path: Utf8PathBuf, digest: String },
     /// Two blocks under one container overlap, or a block runs past its
     /// container's end, so no ordered cut of the container's bytes exists.
     #[error(
@@ -126,6 +109,10 @@ pub struct ParsedBlock {
     /// file is not valid UTF-8 (bage still hashes/parses raw bytes, but no
     /// lossless `String` slice exists — absence, NOT a lossy substitution).
     pub content: Option<String>,
+    /// First byte of the grammar node the name was read from — where a
+    /// language server is asked about this declaration. `None` when the name
+    /// is empty or no single node spells it.
+    pub name_start: Option<u64>,
 }
 
 /// One tier-2 analysis-substrate site (bage `tier2_sites`, DL-45 / SPEC
@@ -246,8 +233,8 @@ pub struct FileLinkage {
 /// FACTS the XH2 `imports` pass joins into edges, PLUS the lexical
 /// [`ScopeTree`] (occurrences + typed resolutions) the XH3 `references` pass
 /// joins into decl→decl edges. Both are DISPOSABLE bage surfaces re-derived per
-/// parse (never anchored); grouped so the SINGLE re-parse in
-/// [`FileParser::extract_linkage`] yields both without a third parse. `scopes`
+/// parse (never anchored), read off the same tree as the file's [`ParsedFile`]
+/// by [`FileParser::parse_with_facts`]. `scopes`
 /// is `None` for a language bage has no scope model for (`Scopes::Unsupported`)
 /// — a typed absence the reference pass branches on, never an empty tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -345,14 +332,98 @@ fn exposed(node: &SyntaxNode, rule: &ReExportRule) -> Vec<std::ops::Range<usize>
     }
 }
 
-/// Wraps a `bage::parser::Adapter` behind the one call `hylla-ingest` needs:
-/// read a file, route its language, parse, and emit a [`ParsedFile`].
+/// The one door to bage's grammars: every tree a [`FileParser`] builds passes
+/// through it, counted where bage asks for it, so a second parse of a file
+/// cannot hide behind a path that skips [`FileParser::open`]. Its own module so
+/// nothing else in this file can reach the grammars around it.
+mod port {
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+    use bage::parser::{Adapter, ByteRange, InputEdit, Lang, ParseError, ParserPort, Tree};
+
+    pub(super) struct CountingPort {
+        adapter: Adapter,
+        parses: AtomicU64,
+        in_flight: AtomicUsize,
+        peak: AtomicUsize,
+        #[cfg(test)]
+        hold: Option<std::time::Duration>,
+    }
+
+    impl CountingPort {
+        pub(super) fn new() -> Self {
+            Self {
+                adapter: Adapter::new(),
+                parses: AtomicU64::new(0),
+                in_flight: AtomicUsize::new(0),
+                peak: AtomicUsize::new(0),
+                #[cfg(test)]
+                hold: None,
+            }
+        }
+
+        #[cfg(test)]
+        pub(super) fn holding(hold: std::time::Duration) -> Self {
+            Self {
+                hold: Some(hold),
+                ..Self::new()
+            }
+        }
+
+        pub(super) fn parses(&self) -> u64 {
+            self.parses.load(Ordering::Relaxed)
+        }
+
+        pub(super) fn peak_in_flight(&self) -> usize {
+            self.peak.load(Ordering::Relaxed)
+        }
+
+        /// Runs one parse, counted and tracked in flight for its duration.
+        fn counted<T>(&self, parse: impl FnOnce() -> T) -> T {
+            self.parses.fetch_add(1, Ordering::Relaxed);
+            let now = self.in_flight.fetch_add(1, Ordering::AcqRel) + 1;
+            self.peak.fetch_max(now, Ordering::AcqRel);
+            #[cfg(test)]
+            if let Some(hold) = self.hold {
+                std::thread::sleep(hold);
+            }
+            let tree = parse();
+            self.in_flight.fetch_sub(1, Ordering::AcqRel);
+            tree
+        }
+    }
+
+    impl ParserPort for CountingPort {
+        fn parse(&self, lang: Lang, src: &[u8]) -> Result<Tree, ParseError> {
+            self.counted(|| self.adapter.parse(lang, src))
+        }
+
+        fn parse_incremental(
+            &self,
+            lang: Lang,
+            src: &[u8],
+            old: &mut Tree,
+            edit: InputEdit,
+        ) -> Result<Tree, ParseError> {
+            self.counted(|| self.adapter.parse_incremental(lang, src, old, edit))
+        }
+
+        fn changed_ranges(&self, old: &Tree, new: &Tree) -> Vec<ByteRange> {
+            self.adapter.changed_ranges(old, new)
+        }
+    }
+}
+
+/// Wraps a `bage::parser::Adapter` behind the calls `hylla-ingest` needs:
+/// route a file's language, parse it once, and read a [`ParsedFile`] (and,
+/// for an ingest, its [`FileFacts`]) off that one tree.
 ///
 /// A thin newtype rather than calling `bage` free functions inline so the
 /// `Adapter` (which owns the registered tree-sitter grammars) is constructed
-/// once and reused across a whole ingest run instead of per file.
+/// once and reused across a whole ingest run instead of per file. `Sync`, so
+/// one parser serves every worker of a parallel ingest.
 pub struct FileParser {
-    adapter: Adapter,
+    port: port::CountingPort,
     hasher: XxHasher,
 }
 
@@ -366,9 +437,47 @@ impl FileParser {
     /// Builds a parser with every bage grammar registered.
     pub fn new() -> Self {
         Self {
-            adapter: Adapter::new(),
+            port: port::CountingPort::new(),
             hasher: XxHasher,
         }
+    }
+
+    /// How many trees this parser has built. An ingest builds one per file it
+    /// parses, and the count is how that is checked.
+    #[must_use]
+    pub fn parses(&self) -> u64 {
+        self.port.parses()
+    }
+
+    /// The most parses this parser has had running at once.
+    #[must_use]
+    pub fn peak_parses_in_flight(&self) -> usize {
+        self.port.peak_in_flight()
+    }
+
+    /// A parser whose every parse stays in flight for at least `hold`, so a
+    /// test can watch how many run at once.
+    #[cfg(test)]
+    pub(crate) fn holding(hold: std::time::Duration) -> Self {
+        Self {
+            port: port::CountingPort::holding(hold),
+            hasher: XxHasher,
+        }
+    }
+
+    /// The one parse of `src` as the bytes of `file_path`.
+    fn open(&self, file_path: &Utf8Path, src: &[u8]) -> Result<OpenedFile, ParseFileError> {
+        inspect::open_bytes(&self.port, file_path.as_str(), src).map_err(|error| match error {
+            InspectError::Parse { lang, source, .. } => ParseFileError::Parse {
+                path: file_path.to_owned(),
+                lang,
+                source,
+            },
+            source => ParseFileError::Open {
+                path: file_path.to_owned(),
+                source: Box::new(source),
+            },
+        })
     }
 
     /// Parses `file_path` (read fresh from disk) into a [`ParsedFile`].
@@ -405,6 +514,38 @@ impl FileParser {
         file_path: &Utf8Path,
         src: &[u8],
     ) -> Result<ParsedFile, ParseFileError> {
+        let opened = self.open(file_path, src)?;
+        self.read_tree(file_path, src, &opened)
+    }
+
+    /// [`Self::parse_bytes`] and the file's cross-file [`FileFacts`], both
+    /// read off the one parse. `re_exports` is looked up by the language's
+    /// name, so which statements re-export is never decided here.
+    ///
+    /// The facts are `None` for a language bage reads no facts for and no
+    /// rule declares re-exports in — a typed absence, never a guessed fact.
+    ///
+    /// # Errors
+    /// As [`Self::parse_bytes`].
+    pub fn parse_with_facts<'r>(
+        &self,
+        file_path: &Utf8Path,
+        src: &[u8],
+        re_exports: impl FnOnce(&str) -> Option<&'r ReExportRule>,
+    ) -> Result<(ParsedFile, Option<FileFacts>), ParseFileError> {
+        let opened = self.open(file_path, src)?;
+        let parsed = self.read_tree(file_path, src, &opened)?;
+        let facts = facts_of(file_path, &opened, re_exports);
+        Ok((parsed, facts))
+    }
+
+    /// Reads every piece of `opened`, the tree of `src`.
+    fn read_tree(
+        &self,
+        file_path: &Utf8Path,
+        src: &[u8],
+        opened: &OpenedFile,
+    ) -> Result<ParsedFile, ParseFileError> {
         // Content grounding (SPEC §6.2) needs a lossless `str` view of the
         // exact bytes. bage still parses/hashes raw bytes, so a non-UTF-8
         // file is NOT a parse failure (would regress ingest of odd-encoding
@@ -412,20 +553,9 @@ impl FileParser {
         // is `None` — honest absence, never a lossy `from_utf8_lossy`
         // substitution that would break "content == EXACT source slice".
         let text: Option<&str> = std::str::from_utf8(src).ok();
-        let lang = Lang::for_path(file_path.as_str());
-        let tree = self
-            .adapter
-            .parse(lang, src)
-            .map_err(|source| ParseFileError::Parse {
-                path: file_path.to_owned(),
-                lang,
-                source,
-            })?;
-        let opened = OpenedFile {
-            path: file_path.as_str().to_owned(),
-            lang,
-            tree,
-        };
+        let lang = opened.lang;
+        let lines = LineIndex::new(src);
+        let col = |byte: usize| lines.position_for_byte(byte).1 as u32;
 
         // bage's XxHasher always emits a 16-char lowercase-hex xxh64 digest
         // (format!("{:016x}", ...)) — HashHex::parse cannot reject it, so an
@@ -436,11 +566,15 @@ impl FileParser {
         let file_norm_hash = HashHex::parse(norm_hash(&self.hasher, src))
             .expect("bage XxHasher always emits a well-formed 16-char hex digest");
 
-        let blocks = inspect::read_blocks(&opened, false)
+        let blocks = inspect::read_placed_blocks(opened, false)
             .into_iter()
-            .map(|block| {
-                let start_col = byte_col(src, block.start_byte);
-                let end_col = byte_col(src, block.end_byte);
+            .map(|placed| {
+                let PlacedBlock {
+                    block,
+                    start_point,
+                    end_point,
+                    name_range,
+                } = placed;
                 let region_hash = HashHex::parse(block.region_hash.clone())
                     .expect("bage region_hash is always a well-formed 16-char hex digest");
                 let locator = Locator {
@@ -448,9 +582,9 @@ impl FileParser {
                     start_byte: block.start_byte as u64,
                     end_byte: block.end_byte as u64,
                     start_line: block.start_line as u32,
-                    start_col,
+                    start_col: start_point.col as u32,
                     end_line: block.end_line as u32,
-                    end_col,
+                    end_col: end_point.col as u32,
                     region_hash,
                     file_raw_hash: file_raw_hash.clone(),
                     file_norm_hash: file_norm_hash.clone(),
@@ -481,11 +615,18 @@ impl FileParser {
                     ),
                     None => None,
                 };
+                // Only a node that spells the declared name names it: a trait
+                // impl is named `<Type as Trait>`, and the type node bage
+                // reads that from would ask a server about the TYPE.
+                let name_start = name_range
+                    .filter(|range| src.get(range.start..range.end) == Some(block.name.as_bytes()))
+                    .map(|range| range.start as u64);
                 Ok(ParsedBlock {
                     kind: block.kind,
                     name: block.name,
                     locator,
                     content,
+                    name_start,
                 })
             })
             .collect::<Result<Vec<_>, ParseFileError>>()?;
@@ -496,11 +637,11 @@ impl FileParser {
         // UTF-8 (OOB/non-UTF-8 sites skipped wholesale), so `content` is
         // always the lossless source slice; the locator only adds the columns
         // + file hashes bage's `Site` does not carry.
-        let sites = inspect::tier2_sites(&opened)
+        let sites = inspect::tier2_sites(opened)
             .into_iter()
             .map(|site| {
-                let start_col = byte_col(src, site.start_byte);
-                let end_col = byte_col(src, site.end_byte);
+                let start_col = col(site.start_byte);
+                let end_col = col(site.end_byte);
                 let region_hash = HashHex::parse(site.region_hash.clone())
                     .expect("bage region_hash is always a well-formed 16-char hex digest");
                 let locator = Locator {
@@ -537,23 +678,27 @@ impl FileParser {
             file_path,
             src,
             text,
+            &lines,
             &blocks,
             &file_raw_hash,
             &file_norm_hash,
         )?;
 
-        let locator = text.map(|_| Locator {
-            file_path: file_path.to_owned(),
-            start_byte: 0,
-            end_byte: src.len() as u64,
-            start_line: 1,
-            start_col: 0,
-            end_line: line_count(src),
-            end_col: byte_col(src, src.len()),
-            region_hash: HashHex::parse(hash_region(src, 0, src.len()))
-                .expect("bage region_hash is always a well-formed 16-char hex digest"),
-            file_raw_hash: file_raw_hash.clone(),
-            file_norm_hash: file_norm_hash.clone(),
+        let locator = text.map(|_| {
+            let (end_line, end_col) = lines.position_for_byte(src.len());
+            Locator {
+                file_path: file_path.to_owned(),
+                start_byte: 0,
+                end_byte: src.len() as u64,
+                start_line: 1,
+                start_col: 0,
+                end_line: end_line as u32,
+                end_col: end_col as u32,
+                region_hash: HashHex::parse(hash_region(src, 0, src.len()))
+                    .expect("bage region_hash is always a well-formed 16-char hex digest"),
+                file_raw_hash: file_raw_hash.clone(),
+                file_norm_hash: file_norm_hash.clone(),
+            }
         });
 
         Ok(ParsedFile {
@@ -582,6 +727,7 @@ fn gaps_between_blocks(
     file_path: &Utf8Path,
     src: &[u8],
     text: Option<&str>,
+    lines: &LineIndex,
     blocks: &[ParsedBlock],
     file_raw_hash: &HashHex,
     file_norm_hash: &HashHex,
@@ -595,15 +741,6 @@ fn gaps_between_blocks(
     for (i, pos) in positions.iter().enumerate() {
         children[pos.parent.map_or(0, |p| p + 1)].push(i);
     }
-    let line_starts: Vec<usize> = std::iter::once(0)
-        .chain(
-            src.iter()
-                .enumerate()
-                .filter(|(_, b)| **b == b'\n')
-                .map(|(i, _)| i + 1),
-        )
-        .collect();
-    let line_of = |offset: usize| line_starts.partition_point(|&s| s <= offset) as u32;
 
     let mut out = Vec::new();
     for (slot, kids) in children.iter().enumerate() {
@@ -663,16 +800,18 @@ fn gaps_between_blocks(
                 ),
                 None => None,
             };
+            let (start_line, start_col) = lines.position_for_byte(s);
+            let (end_line, end_col) = lines.position_for_byte(e);
             out.push(ParsedGap {
                 parent,
                 locator: Locator {
                     file_path: file_path.to_owned(),
                     start_byte: s as u64,
                     end_byte: e as u64,
-                    start_line: line_of(s),
-                    start_col: byte_col(src, s),
-                    end_line: line_of(e),
-                    end_col: byte_col(src, e),
+                    start_line: start_line as u32,
+                    start_col: start_col as u32,
+                    end_line: end_line as u32,
+                    end_col: end_col as u32,
                     region_hash: HashHex::parse(hash_region(src, s, e))
                         .expect("bage region_hash is always a well-formed 16-char hex digest"),
                     file_raw_hash: file_raw_hash.clone(),
@@ -685,182 +824,54 @@ fn gaps_between_blocks(
     Ok(out)
 }
 
-impl FileParser {
-    /// Extracts the cross-file [`FileFacts`] for `file_path` — the bage
-    /// import/export FACTS (§8c) the corpus-level XH2 `imports` pass joins into
-    /// edges, PLUS the lexical scope tree (§8d) the XH3 `references` pass joins
-    /// into decl→decl edges. Both come off the SAME re-parse (no third parse).
-    ///
-    /// A SEPARATE, lighter pass than [`Self::parse_file`]: it reads + parses the
-    /// file and runs `extract_facts` + `extract_scopes` only (no outline/tier-2/
-    /// hashing/content).
-    /// The XH2 resolution pass runs AFTER the parallel build fan-out (the
-    /// single-writer seam), where the worker's `ParsedFile` is already dropped,
-    /// so facts are re-derived here rather than threaded through the runner's
-    /// `Send`-safe output (a future unit widening that output removes the second
-    /// parse). `Facts::Unsupported` (a language with no bage query set, or the
-    /// text fallback) yields `None` — a typed absence, never a guessed fact.
-    ///
-    /// `expected_raw_hash` = the raw-byte hash the FIRST parse ([`Self::parse_file`]
-    /// via `run_bage_file`) computed for the same file; this re-read's raw hash
-    /// is cross-checked against it and a mismatch is fail-loud
-    /// [`ParseFileError::ContentChanged`] — closing the TOCTOU window where an
-    /// editor save between the two reads would ground node content and `imports`
-    /// edges on DIFFERENT bytes inside one atomic apply. `None` skips the check
-    /// (the markdown route yields no linkage and computes no first-parse hash).
-    ///
-    /// # Errors
-    /// [`ParseFileError::Read`]/[`ParseFileError::Parse`] on I/O or a parse
-    /// failure — surfaced (never a silent empty linkage that would drop real
-    /// cross-file edges); [`ParseFileError::ContentChanged`] on a mid-ingest edit.
-    pub fn extract_linkage(
-        &self,
-        file_path: &Utf8Path,
-        expected_raw_hash: Option<&HashHex>,
-    ) -> Result<Option<FileFacts>, ParseFileError> {
-        self.extract_linkage_in(Utf8Path::new(""), file_path, expected_raw_hash)
-    }
-
-    /// [`Self::extract_linkage`] reading `root/file_path` and keying the facts
-    /// on root-relative `file_path`, like [`Self::parse_file_in`].
-    ///
-    /// # Errors
-    /// As [`Self::extract_linkage`].
-    pub fn extract_linkage_in(
-        &self,
-        root: &Utf8Path,
-        file_path: &Utf8Path,
-        expected_raw_hash: Option<&HashHex>,
-    ) -> Result<Option<FileFacts>, ParseFileError> {
-        let read_path = root.join(file_path);
-        let src = std::fs::read(&read_path).map_err(|source| ParseFileError::Read {
-            path: read_path.clone(),
-            source,
-        })?;
-        self.extract_linkage_bytes(file_path, &src, expected_raw_hash)
-    }
-
-    /// [`Self::extract_linkage`] over `src`, the bytes of root-relative
-    /// `file_path`.
-    ///
-    /// # Errors
-    /// As [`Self::extract_linkage`], minus the read.
-    pub fn extract_linkage_bytes(
-        &self,
-        file_path: &Utf8Path,
-        src: &[u8],
-        expected_raw_hash: Option<&HashHex>,
-    ) -> Result<Option<FileFacts>, ParseFileError> {
-        self.extract_linkage_declared(file_path, src, expected_raw_hash, |_| None)
-    }
-
-    /// [`Self::extract_linkage_bytes`], also reading the re-exports `re_exports`
-    /// declares for the file's language — the rule is looked up by the
-    /// language's name, so which statements re-export is never decided here.
-    ///
-    /// # Errors
-    /// As [`Self::extract_linkage_bytes`].
-    pub fn extract_linkage_declared<'r>(
-        &self,
-        file_path: &Utf8Path,
-        src: &[u8],
-        expected_raw_hash: Option<&HashHex>,
-        re_exports: impl FnOnce(&str) -> Option<&'r ReExportRule>,
-    ) -> Result<Option<FileFacts>, ParseFileError> {
-        if let Some(expected) = expected_raw_hash {
-            let digest = raw_hash(&self.hasher, src);
-            // bage's raw_hash is a fixed 16-hex-char digest, so parse cannot fail
-            // on well-formed output; a malformed digest is a bage regression, NOT
-            // a content change — surface it as its OWN typed variant carrying the
-            // raw string (never a self-contradictory ContentChanged{expected==actual}).
-            let actual =
-                HashHex::parse(digest.clone()).map_err(|_| ParseFileError::MalformedDigest {
-                    path: file_path.to_owned(),
-                    digest,
-                })?;
-            if &actual != expected {
-                return Err(ParseFileError::ContentChanged {
-                    path: file_path.to_owned(),
-                    expected: expected.clone(),
-                    actual,
-                });
-            }
-        }
-        let lang = Lang::for_path(file_path.as_str());
-        let tree = self
-            .adapter
-            .parse(lang, src)
-            .map_err(|source| ParseFileError::Parse {
-                path: file_path.to_owned(),
-                lang,
-                source,
-            })?;
-        let opened = OpenedFile {
-            path: file_path.as_str().to_owned(),
-            lang,
-            tree,
-        };
-        let re_exports = re_exports(lang.name())
-            .map(|rule| re_export_sites(file_path, &opened.tree.root, rule))
-            .unwrap_or_default();
-        match inspect::extract_facts(&opened) {
-            Facts::Supported { imports, exports } => {
-                // Scopes come off the SAME `opened` tree (§8d occurrence
-                // resolution): a language with facts but no scope model yields
-                // `None` (never an empty tree the reference pass would misread
-                // as "resolved, zero occurrences").
-                let scopes = match inspect::extract_scopes(&opened) {
-                    Scopes::Supported(tree) => Some(tree),
-                    Scopes::Unsupported { .. } => None,
-                };
-                Ok(Some(FileFacts {
-                    linkage: FileLinkage {
-                        file_path: file_path.to_owned(),
-                        lang,
-                        imports,
-                        exports,
-                    },
-                    scopes,
-                    re_exports,
-                }))
-            }
-            // A declared rule is honoured whether or not bage models the
-            // language's imports: dropping its sites would read as "nothing
-            // re-exported".
-            Facts::Unsupported { .. } if !re_exports.is_empty() => Ok(Some(FileFacts {
+/// The cross-file [`FileFacts`] of `opened`: the bage import/export FACTS
+/// (§8c) the `imports` pass joins into edges, the lexical scope tree (§8d) its
+/// occurrence positions come from, and the re-export sites `re_exports`
+/// declares. `Facts::Unsupported` (a language with no bage query set, or the
+/// text fallback) yields `None` unless a declared rule found re-exports.
+fn facts_of<'r>(
+    file_path: &Utf8Path,
+    opened: &OpenedFile,
+    re_exports: impl FnOnce(&str) -> Option<&'r ReExportRule>,
+) -> Option<FileFacts> {
+    let lang = opened.lang;
+    let re_exports = re_exports(lang.name())
+        .map(|rule| re_export_sites(file_path, &opened.tree.root, rule))
+        .unwrap_or_default();
+    match inspect::extract_facts(opened) {
+        Facts::Supported { imports, exports } => {
+            // A language with facts but no scope model yields `None`, never an
+            // empty tree a pass would misread as "resolved, zero occurrences".
+            let scopes = match inspect::extract_scopes(opened) {
+                Scopes::Supported(tree) => Some(tree),
+                Scopes::Unsupported { .. } => None,
+            };
+            Some(FileFacts {
                 linkage: FileLinkage {
                     file_path: file_path.to_owned(),
                     lang,
-                    imports: Vec::new(),
-                    exports: Vec::new(),
+                    imports,
+                    exports,
                 },
-                scopes: None,
+                scopes,
                 re_exports,
-            })),
-            Facts::Unsupported { .. } => Ok(None),
+            })
         }
+        // A declared rule is honoured whether or not bage models the
+        // language's imports: dropping its sites would read as "nothing
+        // re-exported".
+        Facts::Unsupported { .. } if !re_exports.is_empty() => Some(FileFacts {
+            linkage: FileLinkage {
+                file_path: file_path.to_owned(),
+                lang,
+                imports: Vec::new(),
+                exports: Vec::new(),
+            },
+            scopes: None,
+            re_exports,
+        }),
+        Facts::Unsupported { .. } => None,
     }
-}
-
-/// The 0-based UTF-8 byte offset of `byte_offset` within its line: the
-/// distance back to the previous `\n` (or the start of `src` if there is
-/// none). `bage::inspect::Block` only carries byte offsets and 1-based line
-/// numbers, not columns, so this derives the convenience field
-/// [`hylla_model::Locator`] carries alongside the authoritative byte range.
-fn byte_col(src: &[u8], byte_offset: usize) -> u32 {
-    let bound = byte_offset.min(src.len());
-    let line_start = src[..bound]
-        .iter()
-        .rposition(|&b| b == b'\n')
-        .map(|i| i + 1)
-        .unwrap_or(0);
-    (bound - line_start) as u32
-}
-
-/// 1-based line number of the position one past the last byte of `src` —
-/// the `end_line` of a locator covering the whole file.
-fn line_count(src: &[u8]) -> u32 {
-    (1 + src.iter().filter(|b| **b == b'\n').count()) as u32
 }
 
 #[cfg(test)]
@@ -1153,15 +1164,15 @@ mod tests {
     /// language, each as (statement text, name texts).
     fn shipped_sites(path: &str, src: &str) -> Vec<(String, Vec<String>)> {
         let rules = hylla_settings::shipped_unit_rules().expect("shipped seed parses");
-        let facts = FileParser::new()
-            .extract_linkage_declared(Utf8Path::new(path), src.as_bytes(), None, |language| {
+        let (_, facts) = FileParser::new()
+            .parse_with_facts(Utf8Path::new(path), src.as_bytes(), |language| {
                 rules
                     .iter()
                     .find(|r| r.language() == language)
                     .and_then(hylla_model::UnitRules::re_exports)
             })
-            .expect("parse")
-            .expect("a declared language has facts");
+            .expect("parse");
+        let facts = facts.expect("a declared language has facts");
         let word = |at: &std::ops::Range<usize>| src[at.clone()].to_owned();
         facts
             .re_exports
@@ -1255,87 +1266,204 @@ mod tests {
     /// No declared rule reads no re-export, whatever the file holds.
     #[test]
     fn an_undeclared_language_reads_no_re_export() {
-        let facts = FileParser::new()
-            .extract_linkage_bytes(Utf8Path::new("lib.rs"), b"pub use a::B;\n", None)
-            .expect("parse")
-            .expect("rust facts");
+        let (_, facts) = FileParser::new()
+            .parse_with_facts(Utf8Path::new("lib.rs"), b"pub use a::B;\n", |_| None)
+            .expect("parse");
+        let facts = facts.expect("rust facts");
         assert!(facts.re_exports.is_empty(), "{:?}", facts.re_exports);
     }
 
-    /// Q5 TOCTOU: the matching first-parse hash lets the linkage re-read through;
-    /// a STALE expected hash (file edited between the two reads) is fail-loud
-    /// [`ParseFileError::ContentChanged`], never a silent content/edge split.
+    /// Blocks, sites, facts, scopes and re-exports all come off ONE tree:
+    /// reading every surface of a file costs exactly one parse.
     #[test]
-    fn extract_linkage_cross_checks_first_parse_hash() {
-        let dir = TempDir::new().expect("create temp dir");
-        let path = write_fixture(&dir, "lib.rs", "use crate::api::Thing;\n\nfn work() {}\n");
+    fn every_surface_of_a_file_is_read_off_one_parse() {
         let parser = FileParser::new();
-        let parsed = parser.parse_file(&path).expect("parse fixture");
+        let src = "use std::fs::File;\npub use crate::a::Shown;\n\npub fn work() {\n    File::open(\"x\").ok();\n    helper(1);\n}\n";
+        let rules = hylla_settings::shipped_unit_rules().expect("shipped seed parses");
+        let (parsed, facts) = parser
+            .parse_with_facts(Utf8Path::new("src/lib.rs"), src.as_bytes(), |language| {
+                rules
+                    .iter()
+                    .find(|r| r.language() == language)
+                    .and_then(hylla_model::UnitRules::re_exports)
+            })
+            .expect("parse");
+        assert_eq!(parser.parses(), 1, "one file, one parse");
 
-        // Correct hash → re-read agrees, facts returned (linkage + scopes).
-        let facts = parser
-            .extract_linkage(&path, Some(&parsed.file_raw_hash))
-            .expect("matching hash passes")
-            .expect("rust `use` yields Supported facts");
-        assert!(
-            !facts.linkage.imports.is_empty(),
-            "the `use crate::api::Thing` import is extracted"
-        );
-        assert!(
-            facts.scopes.is_some(),
-            "rust has a scope model → Supported scope tree"
-        );
+        let facts = facts.expect("rust has facts");
+        assert!(!parsed.blocks.is_empty() && !parsed.sites.is_empty());
+        assert!(!facts.linkage.imports.is_empty(), "the `use` is a fact");
+        assert!(facts.scopes.is_some(), "rust has a scope model");
+        assert_eq!(facts.re_exports.len(), 1, "the `pub use` re-exports");
 
-        // Stale/mismatched hash → the mid-ingest edit is surfaced, not clobbered.
-        let stale = HashHex::parse("0000000000000000").expect("valid 16-hex");
-        let err = parser
-            .extract_linkage(&path, Some(&stale))
-            .expect_err("stale hash must fail loud");
-        assert!(
-            matches!(err, ParseFileError::ContentChanged { .. }),
-            "expected ContentChanged, got {err:?}"
-        );
-
-        // `None` skips the check entirely (markdown/doc route).
-        assert!(
-            parser.extract_linkage(&path, None).is_ok(),
-            "None expected-hash skips the cross-check"
-        );
+        parser
+            .parse_bytes(Utf8Path::new("src/other.rs"), b"fn f() {}\n")
+            .expect("parse");
+        assert_eq!(parser.parses(), 2, "a second file is the second parse");
     }
 
-    /// R2 NIT: the malformed-digest fallback is its OWN variant, never a
-    /// self-contradictory `ContentChanged{expected == actual}`. A real content
-    /// change carries DISTINCT expected/actual; the (unreachable) malformed digest
-    /// carries the raw string and does not assert a hash transition at all.
+    /// Every column the parser hands out — block, site, run between blocks,
+    /// whole file — is the byte column a line table gives for the same byte,
+    /// on LF, CRLF and multi-byte text alike.
     #[test]
-    fn malformed_digest_variant_is_distinct_from_content_changed() {
-        let path = Utf8PathBuf::from("m.rs");
-        let malformed = ParseFileError::MalformedDigest {
-            path: path.clone(),
-            digest: "not-hex".to_string(),
-        };
-        let msg = malformed.to_string();
-        assert!(
-            msg.contains("malformed") && msg.contains("not-hex"),
-            "MalformedDigest must surface the raw digest, got {msg:?}"
-        );
-        assert!(
-            !msg.contains("->"),
-            "MalformedDigest must NOT claim a hash transition, got {msg:?}"
-        );
+    fn every_column_is_the_line_tables_column_for_its_byte() {
+        let cases = [
+            (
+                "lib.rs",
+                "//! doc\nuse std::fs::File;\n\nfn één() {\n    File::open(\"é\").ok();\n}\n\nstruct S { a: u8 }\n",
+            ),
+            (
+                "crlf.rs",
+                "fn a() {\r\n    drop(1);\r\n}\r\n\r\nfn b() {}\r\n",
+            ),
+            (
+                "m.py",
+                "import os\n\nclass K:\n    def f(self):\n        open('x')\n",
+            ),
+            ("data.json", "{\"a\": {\"b\": 1}, \"ü\": [1, 2]}"),
+            ("notes.txt", "one\n\ntwo"),
+        ];
+        for (name, src) in cases {
+            let parsed = FileParser::new()
+                .parse_bytes(Utf8Path::new(name), src.as_bytes())
+                .expect("parse");
+            let lines = LineIndex::new(src.as_bytes());
+            let check = |what: &str, locator: &Locator| {
+                let at = |byte: u64| {
+                    let (line, col) = lines.position_for_byte(byte as usize);
+                    (line as u32, col as u32)
+                };
+                assert_eq!(
+                    (locator.start_line, locator.start_col),
+                    at(locator.start_byte),
+                    "{name} {what} start"
+                );
+                assert_eq!(
+                    (locator.end_line, locator.end_col),
+                    at(locator.end_byte),
+                    "{name} {what} end"
+                );
+            };
+            for block in &parsed.blocks {
+                check(&format!("block {}", block.name), &block.locator);
+            }
+            for site in &parsed.sites {
+                check(&format!("site {}", site.name), &site.locator);
+            }
+            for gap in &parsed.gaps {
+                check("gap", &gap.locator);
+            }
+            check("file", parsed.locator.as_ref().expect("utf-8 file"));
+        }
+    }
 
-        let a = HashHex::parse("0000000000000000").expect("16-hex");
-        let b = HashHex::parse("1111111111111111").expect("16-hex");
-        let changed = ParseFileError::ContentChanged {
-            path,
-            expected: a.clone(),
-            actual: b.clone(),
+    /// A declaration's name start is the name the grammar read, never the
+    /// first match of its text: a decorator spelling the name comes first in a
+    /// Python definition, and a Go method shares its receiver's type name.
+    #[test]
+    fn a_name_start_points_at_the_declared_name() {
+        let python = "@register(\"handle\")\ndef handle():\n    pass\n";
+        let go = "package m\n\ntype Area struct{}\n\nfunc (Area Area) Area() int { return 1 }\n";
+        let cases = [
+            (
+                "m.py",
+                python,
+                "handle",
+                ["decorated_definition", "function_definition"].as_slice(),
+                python.find("def handle").expect("def") + "def ".len(),
+            ),
+            (
+                "m.go",
+                go,
+                "Area",
+                ["method_declaration"].as_slice(),
+                go.find(") Area()").expect("method") + ") ".len(),
+            ),
+        ];
+        for (name, src, declared, kinds, expected) in cases {
+            let parsed = FileParser::new()
+                .parse_bytes(Utf8Path::new(name), src.as_bytes())
+                .expect("parse");
+            let mut checked = 0;
+            for block in parsed
+                .blocks
+                .iter()
+                .filter(|b| b.name == declared && kinds.contains(&b.kind.as_str()))
+            {
+                let at = block.name_start.expect("a named block has a name start") as usize;
+                assert_eq!(
+                    at, expected,
+                    "{name} {}: the name the grammar read",
+                    block.kind
+                );
+                checked += 1;
+            }
+            assert_eq!(checked, kinds.len(), "{name}: {:?}", parsed.blocks);
+        }
+    }
+
+    /// A trait impl is named `<Type as Trait>`, which no node of the source
+    /// spells, so it has no name start: asked at its type, a server would
+    /// answer about the type and every impl of it. An inherent impl is named
+    /// by its type, which it spells.
+    #[test]
+    fn a_name_no_node_spells_has_no_name_start() {
+        let src = "struct BlobRef;\nimpl BlobRef { fn new() {} }\nimpl Validate for BlobRef {}\n";
+        let parsed = FileParser::new()
+            .parse_bytes(Utf8Path::new("lib.rs"), src.as_bytes())
+            .expect("parse");
+        let start = |name: &str| {
+            parsed
+                .blocks
+                .iter()
+                .find(|b| b.kind == "impl_item" && b.name == name)
+                .unwrap_or_else(|| panic!("no impl named {name}: {:?}", parsed.blocks))
+                .name_start
         };
-        assert_ne!(
-            a.as_str(),
-            b.as_str(),
-            "a genuine ContentChanged carries distinct expected/actual"
+        assert_eq!(
+            start("BlobRef"),
+            Some(src.find("impl BlobRef").expect("inherent") as u64 + 5)
         );
-        assert!(changed.to_string().contains("->"));
+        assert_eq!(start("<BlobRef as Validate>"), None);
+    }
+
+    /// Placing every position must cost one pass over the text, never one per
+    /// position: a minified file holds hundreds of thousands of blocks on ONE
+    /// line, where a scan back to the line start per position is quadratic.
+    /// Both shapes finish far inside the bound a quadratic placement (minutes)
+    /// cannot meet.
+    #[test]
+    fn a_one_line_5_mb_json_and_a_200k_line_file_parse_in_linear_time() {
+        let mut minified = String::from("{\"items\":[");
+        let mut n = 0;
+        while minified.len() < 5 * 1024 * 1024 {
+            if n > 0 {
+                minified.push(',');
+            }
+            minified.push_str(&format!(
+                "{{\"id\":{n},\"name\":\"n{n}\",\"tags\":[\"a\",\"b\"],\"meta\":{{\"k\":\"v{n}\"}}}}"
+            ));
+            n += 1;
+        }
+        minified.push_str("]}");
+        let tall: String = (0..200_000).map(|i| format!("line {i}\n")).collect();
+
+        for (name, src) in [("big.json", minified), ("tall.txt", tall)] {
+            let started = std::time::Instant::now();
+            let parsed = FileParser::new()
+                .parse_bytes(Utf8Path::new(name), src.as_bytes())
+                .expect("parse");
+            let took = started.elapsed();
+            assert!(
+                parsed.blocks.len() > 100_000,
+                "{name}: {}",
+                parsed.blocks.len()
+            );
+            assert!(
+                took < std::time::Duration::from_secs(30),
+                "{name}: {} blocks placed in {took:?}",
+                parsed.blocks.len()
+            );
+        }
     }
 }

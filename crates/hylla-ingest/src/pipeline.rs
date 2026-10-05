@@ -20,7 +20,7 @@
 //! (never completion order), so the emitted `ChangeSet` and [`IngestReport`]
 //! are byte-identical to a serial run regardless of how tasks interleave.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 #[cfg(test)]
@@ -58,20 +58,22 @@ use crate::lsp::calls::{self as lsp_calls, CallEdgeError};
 use crate::lsp::detect::{
     self as lsp_detect, DetectedServer, LanguageServerMissing, LanguageServers,
 };
+use crate::lsp::documents::Documents;
 use crate::lsp::implements::{self as lsp_implements, ImplementsEdgeError};
 use crate::lsp::imports::{self as lsp_imports, ImportEdgeError};
 use crate::lsp::pool::{LspSessionPool, SessionKey, SessionLease, warn_close_failures};
 use crate::lsp::re_exports::{self as lsp_re_exports, ReExportError};
+use crate::lsp::ready::ReadyGates;
 use crate::lsp::session::LanguageServerSessionError;
-use crate::lsp::symbols::{ContainmentDepth, first_import_uses};
+use crate::lsp::symbols::ContainmentDepth;
 use crate::parser::{FileFacts, FileParser};
-use crate::plan::{PlanGate, PlanRefusal, plan_kinds};
+use crate::plan::{MintedKinds, PlanGate, PlanRefusal, plan_of};
 use crate::report::{
     ContentSplitReport, EmbeddingReceiptSeed, EmbeddingRuleProvenance, EmbeddingRunReportError,
     IngestReport, ServerWithoutReadySignal, UnservedLanguage,
 };
 use crate::runner::{
-    self, BageBuildError, FileBuildOutput, FileOutcome, RunFileError, run_bage_file,
+    self, BageBuildError, FileBuildOutput, FileOutcome, RunFileError, build_bage_file,
 };
 use crate::skiplist::{SkipList, SkipListReport};
 use crate::source::SourceTree;
@@ -1225,12 +1227,22 @@ where
     {
         let mut lease = None;
         let mut left_out = LeftOut::default();
+        let timings = Timings::default();
         let outcome = self
-            .ingest_in_sessions(repo, artifact, version, options, &mut lease, &mut left_out)
+            .ingest_in_sessions(
+                repo,
+                artifact.clone(),
+                version,
+                options,
+                &mut lease,
+                &mut left_out,
+                &timings,
+            )
             .await;
         if let Some(lease) = lease {
             warn_close_failures(lease.release().await);
         }
+        timings.log(&artifact, outcome.is_ok());
         outcome.map(|mut report| {
             report.ignore_patterns = self.call_ignore.patterns().to_vec();
             report.files_ignored_by_call = left_out.ignored_by_call;
@@ -1243,6 +1255,7 @@ where
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn ingest_in_sessions(
         &self,
         repo: &Utf8Path,
@@ -1251,6 +1264,7 @@ where
         options: IngestRunOptions<'_>,
         lease: &mut Option<SessionLease>,
         left_out: &mut LeftOut,
+        timings: &Timings,
     ) -> Result<IngestReport, IngestError<L::Error>>
     where
         S: 'static,
@@ -1499,7 +1513,7 @@ where
         }
 
         // Every refusal about what the walk found leaves the store untouched.
-        let phase = PhaseClock::start(&artifact, "walk");
+        let phase = PhaseClock::start(timings, &artifact, "walk");
         let walk = walker::walk_source_routed(
             &source,
             &self.skip_list,
@@ -1586,79 +1600,7 @@ where
                     .chain(surfaces.kinds.iter().map(|(p, k)| (p, (*k).to_owned()))),
             )?;
         }
-        // Ahead of the server probe too: the plan is a parse, and an ingest it
-        // refuses should buy no process spawn.
-        if let Some(gate) = &self.plan_gate {
-            let plan = plan_kinds(
-                &self.parser,
-                &walked,
-                &|path| source.read(path),
-                &self.embedding_units,
-                &self.language_containers,
-            )
-            .map_err(IngestError::from_bage)?;
-            gate.check(&plan).map_err(IngestError::PlanRefused)?;
-        }
-        let detected = lsp_detect::detect(
-            walked.iter().filter_map(|file| match file.route {
-                Route::Bage(lang) => Some(lang.name()),
-                Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
-            }),
-            &self.language_servers,
-        )?;
-        lsp_detect::unserved_layout(
-            walked.iter().filter_map(|file| match file.route {
-                Route::Bage(lang) => Some((lang.name(), file.path.as_path())),
-                Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
-            }),
-            &detected,
-            &self.language_servers,
-            source.is_committed_tree(),
-            |path| source.has_file(path),
-        )?;
         phase.finish(walked.len());
-        if let Some(first) = detected.first() {
-            let phase = PhaseClock::start(&artifact, "lsp.start");
-            let bounds = self.language_servers.session_bounds().ok_or_else(|| {
-                LanguageServerSessionError::BoundsUndeclared {
-                    language: first.language.clone(),
-                }
-            })?;
-            let workspace_root = self.language_servers.workspace_root().ok_or_else(|| {
-                LanguageServerSessionError::WorkspaceRootUndeclared {
-                    language: first.language.clone(),
-                }
-            })?;
-            let policy = self.language_servers.session_pool_policy().ok_or_else(|| {
-                LanguageServerSessionError::PoolPolicyUndeclared {
-                    language: first.language.clone(),
-                }
-            })?;
-            let source_root = std::fs::canonicalize(repo)
-                .map_err(|e| e.to_string())
-                .and_then(|p| Utf8PathBuf::from_path_buf(p).map_err(|p| format!("non-UTF-8 {p:?}")))
-                .map_err(|cause| LanguageServerSessionError::Root {
-                    root: repo.to_owned(),
-                    cause,
-                })?;
-            let key = SessionKey {
-                artifact: artifact.clone(),
-                source_root,
-            };
-            *lease = Some(
-                self.session_pool
-                    .acquire(
-                        key,
-                        &source,
-                        workspace_root,
-                        &detected,
-                        bounds.clone(),
-                        policy,
-                    )
-                    .await?,
-            );
-            phase.finish(detected.len());
-        }
 
         // Ingest never sweeps working rows (SPEC INV-077): the check above has no
         // lock, so an edit can still land before the candidate applies, and a
@@ -1714,7 +1656,178 @@ where
         // AFTER every worker finishes.
         let mut per_file_facts: Vec<Option<FileFacts>> = (0..walked.len()).map(|_| None).collect();
 
-        let phase = PhaseClock::start(&artifact, "parse");
+        // Each file's minted kinds, keyed by walk index: what the plan gate
+        // reads, taken from the one parse rather than a parse of its own.
+        let mut minted: Vec<Option<MintedKinds>> = (0..walked.len()).map(|_| None).collect();
+        // Every declaration's name start, where the server passes ask about it.
+        let mut name_starts: HashMap<NodeId, u64> = HashMap::new();
+
+        let phase = PhaseClock::start(timings, &artifact, "parse");
+        // `Route::Bage` (code/markdown) fans out: `workers` tasks pull from a
+        // shared index-tagged queue, each parsing on the blocking pool — so at
+        // most `workers` parses run at once — then building. Workers PRODUCE
+        // nodes/edges only and never write; the single `apply` below is the
+        // sole writer.
+        let bage: Vec<(usize, WalkedFile)> = walked
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| matches!(f.route, Route::Bage(_)))
+            .map(|(idx, f)| (idx, f.clone()))
+            .collect();
+
+        if !bage.is_empty() {
+            let workers = concurrency.max(1).min(bage.len());
+            let queue = Arc::new(std::sync::Mutex::new(bage.into_iter()));
+            let units = Arc::new(self.embedding_units.clone());
+            let mut set: JoinSet<Vec<BageWorkerItem>> = JoinSet::new();
+            for _ in 0..workers {
+                let queue = Arc::clone(&queue);
+                let reader = Arc::clone(&reader);
+                let parser = Arc::clone(&self.parser);
+                let units = Arc::clone(&units);
+                let artifact = artifact.clone();
+                let cancel = cancel.clone();
+                let source = Arc::clone(&source);
+                set.spawn(async move {
+                    let mut out = Vec::new();
+                    loop {
+                        if cancel.is_cancelled() {
+                            break;
+                        }
+                        // Lock held only to pop the next unit — never across
+                        // the `.await` below (std `Mutex`, no async guard).
+                        let next = queue.lock().expect("ingest work queue poisoned").next();
+                        let Some((idx, file)) = next else { break };
+                        let parsed = {
+                            let (parser, source, units, file) = (
+                                Arc::clone(&parser),
+                                Arc::clone(&source),
+                                Arc::clone(&units),
+                                file.clone(),
+                            );
+                            tokio::task::spawn_blocking(move || {
+                                runner::parse_bage_file(&parser, &source, &file, |language| {
+                                    units.re_export_rule(language)
+                                })
+                            })
+                            .await
+                            .expect("ingest parse worker panicked")
+                        };
+                        let res = match parsed {
+                            Ok(parsed) => {
+                                build_bage_file(reader.as_ref(), &artifact, version, &file, &parsed)
+                                    .await
+                                    .map(|built| {
+                                        let kinds = parsed.minted_kinds(&built);
+                                        (built, kinds, parsed.into_facts())
+                                    })
+                            }
+                            Err(e) => Err(e),
+                        };
+                        out.push((idx, file.path, res));
+                    }
+                    out
+                });
+            }
+
+            while let Some(joined) = set.join_next().await {
+                // A worker panic is a real bug (parse/build invariant break),
+                // not an ingest input error — surface it loudly rather than
+                // masking it as a skipped file. Dropping `set` on this return
+                // aborts any still-running siblings.
+                let batch = joined.expect("ingest build worker panicked");
+                for (idx, path, res) in batch {
+                    let (mut out, kinds, facts) = res.map_err(IngestError::from_bage)?;
+                    name_starts.extend(std::mem::take(&mut out.name_starts));
+                    minted[idx] = Some(kinds);
+                    per_file[idx] = Some(FileWork::Built { path, out });
+                    per_file_facts[idx] = facts;
+                }
+            }
+        }
+        if cancel.is_cancelled() {
+            return Err(IngestError::CancelledAfterReconcile { reconcile });
+        }
+        phase.finish(walked.len());
+
+        // On what the parse found, and before the first write or server spawn:
+        // the page builder below stores blobs.
+        if let Some(gate) = &self.plan_gate {
+            let phase = PhaseClock::start(timings, &artifact, "gate");
+            let read = |path: &Utf8Path| source.read(path);
+            let plan = plan_of(
+                walked.iter().zip(minted).map(|(file, kinds)| match kinds {
+                    Some(kinds) => Ok((file, kinds)),
+                    None => runner::minted_kinds(&self.parser, &read, file).map(|k| (file, k)),
+                }),
+                &self.embedding_units,
+                &self.language_containers,
+            )
+            .map_err(IngestError::from_bage)?;
+            gate.check(&plan).map_err(IngestError::PlanRefused)?;
+            phase.finish(walked.len());
+        }
+
+        let detected = lsp_detect::detect(
+            walked.iter().filter_map(|file| match file.route {
+                Route::Bage(lang) => Some(lang.name()),
+                Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
+            }),
+            &self.language_servers,
+        )?;
+        lsp_detect::unserved_layout(
+            walked.iter().filter_map(|file| match file.route {
+                Route::Bage(lang) => Some((lang.name(), file.path.as_path())),
+                Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
+            }),
+            &detected,
+            &self.language_servers,
+            source.is_committed_tree(),
+            |path| source.has_file(path),
+        )?;
+        // Every declaration a server session needs is checked before the first
+        // write and the first spawn, so an ingest that cannot start its servers
+        // refuses having changed nothing.
+        let session_plan = match detected.first() {
+            None => None,
+            Some(first) => {
+                let bounds = self.language_servers.session_bounds().ok_or_else(|| {
+                    LanguageServerSessionError::BoundsUndeclared {
+                        language: first.language.clone(),
+                    }
+                })?;
+                let workspace_root = self.language_servers.workspace_root().ok_or_else(|| {
+                    LanguageServerSessionError::WorkspaceRootUndeclared {
+                        language: first.language.clone(),
+                    }
+                })?;
+                let policy = self.language_servers.session_pool_policy().ok_or_else(|| {
+                    LanguageServerSessionError::PoolPolicyUndeclared {
+                        language: first.language.clone(),
+                    }
+                })?;
+                let source_root = std::fs::canonicalize(repo)
+                    .map_err(|e| e.to_string())
+                    .and_then(|p| {
+                        Utf8PathBuf::from_path_buf(p).map_err(|p| format!("non-UTF-8 {p:?}"))
+                    })
+                    .map_err(|cause| LanguageServerSessionError::Root {
+                        root: repo.to_owned(),
+                        cause,
+                    })?;
+                Some((
+                    SessionKey {
+                        artifact: artifact.clone(),
+                        source_root,
+                    },
+                    workspace_root.to_owned(),
+                    bounds.clone(),
+                    policy,
+                ))
+            }
+        };
+
+        let phase = PhaseClock::start(timings, &artifact, "documents");
         // Pages and plain text chunk at the same declared size, from the same
         // cap-checked source, as the content split below; pages under the
         // type's splitter, plain text under its own route's rule.
@@ -1748,107 +1861,27 @@ where
             per_file[idx] = Some(FileWork::from_outcome(&file.path, outcome));
         }
 
-        // `Route::Bage` (code/markdown) fans out over a bounded worker pool.
-        // Workers pull from a shared index-tagged queue, PRODUCE nodes/edges
-        // only, and never write — the single `apply` below is the sole writer.
-        let bage: Vec<(usize, WalkedFile)> = walked
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| matches!(f.route, Route::Bage(_)))
-            .map(|(idx, f)| (idx, f.clone()))
-            .collect();
-
-        if !bage.is_empty() {
-            let workers = concurrency.max(1).min(bage.len());
-            let queue = Arc::new(std::sync::Mutex::new(bage.into_iter()));
-            let units = Arc::new(self.embedding_units.clone());
-            let mut set: JoinSet<Vec<BageWorkerItem>> = JoinSet::new();
-            for _ in 0..workers {
-                let queue = Arc::clone(&queue);
-                let reader = Arc::clone(&reader);
-                let parser = Arc::clone(&self.parser);
-                let units = Arc::clone(&units);
-                let artifact = artifact.clone();
-                let cancel = cancel.clone();
-                let source = Arc::clone(&source);
-                set.spawn(async move {
-                    let mut out = Vec::new();
-                    loop {
-                        if cancel.is_cancelled() {
-                            break;
-                        }
-                        // Lock held only to pop the next unit — never across
-                        // the `.await` below (std `Mutex`, no async guard).
-                        let next = queue.lock().expect("ingest work queue poisoned").next();
-                        let Some((idx, file)) = next else { break };
-                        let res = run_bage_file(
-                            &parser,
-                            reader.as_ref(),
-                            &artifact,
-                            version,
-                            &source,
-                            &file,
-                        )
-                        .await;
-                        // Cross-file FACTS (§8c imports/exports + §8d scopes)
-                        // extracted in the SAME parallel worker (a second parse
-                        // over the same bytes — the runner's `Send`-safe output
-                        // does not carry facts). Only for a successful build; a
-                        // parse failure here is fail-loud (never a silent empty
-                        // linkage). The first parse's raw hash is threaded so the
-                        // re-read is cross-checked (mid-ingest edit = fail-loud,
-                        // not a content/edge split-brain).
-                        let facts = match &res {
-                            Ok(out) => source
-                                .read(&file.path)
-                                .map_err(|source| crate::parser::ParseFileError::Read {
-                                    path: file.path.clone(),
-                                    source,
-                                })
-                                .and_then(|src| {
-                                    parser.extract_linkage_declared(
-                                        &file.path,
-                                        &src,
-                                        out.file_raw_hash.as_ref(),
-                                        |language| units.re_export_rule(language),
-                                    )
-                                }),
-                            Err(_) => Ok(None),
-                        };
-                        out.push((idx, file.path, res, facts));
-                    }
-                    out
-                });
-            }
-
-            while let Some(joined) = set.join_next().await {
-                // A worker panic is a real bug (parse/build invariant break),
-                // not an ingest input error — surface it loudly rather than
-                // masking it as a skipped file. Dropping `set` on this return
-                // aborts any still-running siblings.
-                let batch = joined.expect("ingest build worker panicked");
-                for (idx, path, res, facts) in batch {
-                    let out = res.map_err(IngestError::from_bage)?;
-                    let facts = facts.map_err(|source| {
-                        IngestError::Build(RunFileError::Parse {
-                            path: path.clone(),
-                            source,
-                        })
-                    })?;
-                    per_file[idx] = Some(FileWork::Built { path, out });
-                    per_file_facts[idx] = facts;
-                }
-            }
-        }
-
         // Cooperative cancellation may have left some slots unbuilt; do not
         // apply a partial batch.
         if cancel.is_cancelled() {
             return Err(IngestError::CancelledAfterReconcile { reconcile });
         }
-
         phase.finish(walked.len());
-        let phase = PhaseClock::start(&artifact, "assemble");
+
+        // Spawned only now that the plan has passed, so a refused ingest buys
+        // no process; the servers load their projects while the graph is
+        // assembled below.
+        if let Some((key, workspace_root, bounds, policy)) = session_plan {
+            let phase = PhaseClock::start(timings, &artifact, "lsp.start");
+            *lease = Some(
+                self.session_pool
+                    .acquire(key, &source, &workspace_root, &detected, bounds, policy)
+                    .await?,
+            );
+            phase.finish(detected.len());
+        }
+
+        let phase = PhaseClock::start(timings, &artifact, "assemble");
         // Fold per-file results in walk order — identical accumulation order
         // to the original serial for-loop.
         let scope = Scope::Artifact(artifact.clone());
@@ -1993,6 +2026,38 @@ where
                     "content over the declared split size; split into enumerated pieces"
                 );
             }
+            // A split unit's name belongs to the piece whose bytes hold it: that
+            // piece is the one a server is asked about, and the others name
+            // nothing.
+            let named: Vec<(u64, &[NodeId])> = split
+                .units
+                .iter()
+                .filter_map(|unit| Some((*name_starts.get(&unit.original)?, &unit.pieces[..])))
+                .collect();
+            if !named.is_empty() {
+                let pieces: HashSet<&NodeId> =
+                    named.iter().flat_map(|(_, pieces)| pieces.iter()).collect();
+                let spans: HashMap<&NodeId, (u64, u64)> = nodes
+                    .iter()
+                    .filter(|node| pieces.contains(&node.core.id))
+                    .filter_map(|node| {
+                        let locator = node.core.locator.as_ref()?;
+                        Some((&node.core.id, (locator.start_byte, locator.end_byte)))
+                    })
+                    .collect();
+                let moved: Vec<(NodeId, u64)> = named
+                    .iter()
+                    .filter_map(|(at, pieces)| {
+                        let holder = pieces.iter().find(|piece| {
+                            spans
+                                .get(piece)
+                                .is_some_and(|(start, end)| (*start..*end).contains(at))
+                        })?;
+                        Some((holder.clone(), *at))
+                    })
+                    .collect();
+                name_starts.extend(moved);
+            }
             // The user declared a size and the system acted on it, so the
             // report says so: a unit that silently became eleven nodes is the
             // class NO SILENT CAPS exists for (SPEC §1.1.22).
@@ -2051,7 +2116,7 @@ where
         // Provider-independent preparation completes before the request digest.
         // A matching durable checkpoint can therefore be authenticated without
         // contacting a nondeterministic or costly provider again.
-        let phase = PhaseClock::start(&artifact, "embedding.plan");
+        let phase = PhaseClock::start(timings, &artifact, "embedding.plan");
         let prepared = match self.content_embedding.as_ref() {
             None => None,
             Some(runtime) => {
@@ -2107,18 +2172,33 @@ where
         if let Some(lease) = lease.as_mut() {
             let root = lease.checkout_root().to_owned();
             let parallelism = lease.policy().query_parallelism;
-            let import_uses = first_import_uses(per_file_facts.iter().flatten());
+            let facts: Vec<FileFacts> = per_file_facts.into_iter().flatten().collect();
             // Read once, before the passes add edges of their own: only
             // `contains` feeds it, and no pass emits one.
             let depth = ContainmentDepth::of(&cs.edges);
-            let phase = PhaseClock::start(&artifact, "lsp.calls");
+            // Every pass reads its files from here, each read and indexed once.
+            let documents = Documents::new(Arc::clone(&source));
+            let served: HashSet<String> = lease.sessions().languages().map(str::to_owned).collect();
+            let ready = Arc::new(
+                ReadyGates::plan(&served, &facts, &cs.nodes, &name_starts, &documents)
+                    .map_err(CallEdgeError::from)?,
+            );
+            // The servers' warm-up, timed apart from the queries: each waits
+            // here until it has loaded its project, and every pass below
+            // passes the same gate at once.
+            let phase = PhaseClock::start(timings, &artifact, "lsp.warmup");
+            lsp_calls::warm_up(lease.sessions(), &root, parallelism, &ready).await?;
+            phase.finish(served.len());
+
+            let phase = PhaseClock::start(timings, &artifact, "lsp.calls");
             let calls = lsp_calls::build(
                 lease.sessions(),
                 &root,
                 parallelism,
                 &self.embedding_units,
-                &source,
-                &import_uses,
+                &documents,
+                &ready,
+                &name_starts,
                 &artifact,
                 version,
                 &cs.nodes,
@@ -2145,14 +2225,14 @@ where
             );
             cs.edges.extend(calls.edges);
 
-            let facts: Vec<FileFacts> = per_file_facts.iter().flatten().cloned().collect();
-            let phase = PhaseClock::start(&artifact, "lsp.imports");
+            let phase = PhaseClock::start(timings, &artifact, "lsp.imports");
             let imports = lsp_imports::build(
                 lease.sessions(),
                 &root,
                 parallelism,
                 &self.embedding_units,
-                &source,
+                &documents,
+                &ready,
                 &facts,
                 &artifact,
                 version,
@@ -2170,14 +2250,15 @@ where
             }
             cs.edges.extend(imports.edges);
 
-            let phase = PhaseClock::start(&artifact, "lsp.implements");
+            let phase = PhaseClock::start(timings, &artifact, "lsp.implements");
             let implements = lsp_implements::build(
                 lease.sessions(),
                 &root,
                 parallelism,
                 &self.embedding_units,
-                &source,
-                &import_uses,
+                &documents,
+                &ready,
+                &name_starts,
                 &artifact,
                 version,
                 &cs.nodes,
@@ -2213,15 +2294,16 @@ where
             implements_gaps = implements.gaps();
             cs.edges.extend(implements.edges);
 
-            let phase = PhaseClock::start(&artifact, "lsp.re_exports");
+            let phase = PhaseClock::start(timings, &artifact, "lsp.re_exports");
             let re_exports = lsp_re_exports::build(
                 lease.sessions(),
                 &root,
                 parallelism,
                 &self.embedding_units,
-                &source,
+                &documents,
+                &ready,
+                &name_starts,
                 &facts,
-                &import_uses,
                 &artifact,
                 version,
                 &cs.nodes,
@@ -2248,14 +2330,15 @@ where
             re_export_gaps = re_exports.gaps;
             cs.edges.extend(re_exports.edges);
 
-            let phase = PhaseClock::start(&artifact, "lsp.declared_bodies");
+            let phase = PhaseClock::start(timings, &artifact, "lsp.declared_bodies");
             let bodies = lsp_bodies::build(
                 lease.sessions(),
                 &root,
                 parallelism,
                 &self.embedding_units,
-                &source,
-                &import_uses,
+                &documents,
+                &ready,
+                &name_starts,
                 &artifact,
                 version,
                 &cs.nodes,
@@ -2384,7 +2467,7 @@ where
             (Some(runtime), Some(prepared)) => {
                 let inputs: Vec<&str> =
                     prepared.inputs().iter().map(|input| input.text()).collect();
-                let phase = PhaseClock::start(&artifact, "embed");
+                let phase = PhaseClock::start(timings, &artifact, "embed");
                 let outcomes = hylla_llm::guard_embed(
                     runtime.embedder().as_ref(),
                     &inputs,
@@ -2431,7 +2514,7 @@ where
                 let carried = carried_vectors;
                 if !carried.is_empty() {
                     let texts: Vec<&str> = carried.iter().map(|c| c.text()).collect();
-                    let phase = PhaseClock::start(&artifact, "embed.carried");
+                    let phase = PhaseClock::start(timings, &artifact, "embed.carried");
                     let outcomes = hylla_llm::guard_embed(
                         runtime.embedder().as_ref(),
                         &texts,
@@ -2517,7 +2600,7 @@ where
         #[cfg(test)]
         self.run_test_injection(TestInjectAt::BeforeCandidateApply)
             .await;
-        let phase = PhaseClock::start(&artifact, "apply");
+        let phase = PhaseClock::start(timings, &artifact, "apply");
         let outcome = self
             .storage
             .apply_ingest_candidate(IngestCandidateApply {
@@ -2647,17 +2730,19 @@ where
 /// Logs one ingest phase at its start and its end. A large ingest spends
 /// minutes to hours in single phases, and with no signal a long phase reads
 /// exactly like a hang, so a stall report could never name where the time went.
-struct PhaseClock {
+struct PhaseClock<'t> {
+    timings: &'t Timings,
     artifact: String,
     phase: &'static str,
     started: std::time::Instant,
 }
 
-impl PhaseClock {
-    fn start(artifact: &ArtifactRef, phase: &'static str) -> Self {
+impl<'t> PhaseClock<'t> {
+    fn start(timings: &'t Timings, artifact: &ArtifactRef, phase: &'static str) -> Self {
         let artifact = artifact.to_string();
         tracing::info!(artifact = %artifact, phase, "ingest phase started");
         Self {
+            timings,
             artifact,
             phase,
             started: std::time::Instant::now(),
@@ -2667,14 +2752,88 @@ impl PhaseClock {
     /// `items` is the phase's own output count, so a finished phase can be
     /// told from one that finished having done nothing.
     fn finish(self, items: usize) {
+        let elapsed_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.timings.record(self.phase, elapsed_ms);
         tracing::info!(
             artifact = %self.artifact,
             phase = self.phase,
             items,
-            elapsed_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            elapsed_ms,
             "ingest phase finished"
         );
     }
+}
+
+/// Every phase one ingest finished, and how long each took.
+///
+/// Language-server time is reported apart from the structural work: a cold
+/// server's start and warm-up is the server loading its own project, not
+/// Hylla building the graph, and a total that hid it in one number would make
+/// neither honest (DL-498 item 1).
+#[derive(Default)]
+struct Timings(std::sync::Mutex<Vec<(&'static str, u64)>>);
+
+impl Timings {
+    fn record(&self, phase: &'static str, elapsed_ms: u64) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((phase, elapsed_ms));
+    }
+
+    /// The phases summed into what they spent time on.
+    fn summary(&self) -> TimingSummary {
+        let phases = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut summary = TimingSummary::default();
+        for &(phase, ms) in &phases {
+            let bucket = match phase {
+                "lsp.start" => &mut summary.lsp_start_ms,
+                "lsp.warmup" => &mut summary.lsp_warmup_ms,
+                p if p.starts_with("lsp.") => &mut summary.lsp_queries_ms,
+                p if p.starts_with("embed") && p != "embedding.plan" => &mut summary.embedding_ms,
+                _ => &mut summary.structural_ms,
+            };
+            *bucket += ms;
+        }
+        summary.phases = phases;
+        summary
+    }
+
+    fn log(&self, artifact: &ArtifactRef, succeeded: bool) {
+        let summary = self.summary();
+        tracing::info!(
+            artifact = %artifact,
+            succeeded,
+            structural_ms = summary.structural_ms,
+            lsp_start_ms = summary.lsp_start_ms,
+            lsp_warmup_ms = summary.lsp_warmup_ms,
+            lsp_queries_ms = summary.lsp_queries_ms,
+            embedding_ms = summary.embedding_ms,
+            phases = ?summary.phases,
+            "ingest timings"
+        );
+    }
+}
+
+/// [`Timings`] summed by what the time went to.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct TimingSummary {
+    /// Walk, parse, gate, assembly and apply: Hylla's own work.
+    structural_ms: u64,
+    /// Starting each server and completing its handshake.
+    lsp_start_ms: u64,
+    /// Waiting for each server to load its project.
+    lsp_warmup_ms: u64,
+    /// Every server pass's questions, once the servers were ready.
+    lsp_queries_ms: u64,
+    /// Embedding provider calls.
+    embedding_ms: u64,
+    /// Every phase, in the order it finished.
+    phases: Vec<(&'static str, u64)>,
 }
 
 /// What the walk kept out of the build, for the report.
@@ -2731,18 +2890,17 @@ impl FileWork {
     }
 }
 
-/// The `Send`-safe result a bage build worker sends back across the task
-/// boundary (concrete `StorageError`, no `DocLoader` type param).
-type BageResult = Result<FileBuildOutput, BageBuildError<StorageError>>;
+/// What one bage file's parse and build yield: its graph content, the kinds
+/// the plan gate checks, and the cross-file facts the server passes read.
+type BageBuilt = (FileBuildOutput, MintedKinds, Option<FileFacts>);
 
-/// One bage worker's per-file result: walk index, walked path, the build
-/// result, and the cross-file linkage extraction result (both `Send`-safe,
-/// reassembled in walk order on the single-writer edge).
+/// One bage worker's per-file result: walk index, walked path and the
+/// `Send`-safe outcome (concrete `StorageError`, no `DocLoader` type param),
+/// reassembled in walk order on the single-writer edge.
 type BageWorkerItem = (
     usize,
     Utf8PathBuf,
-    BageResult,
-    Result<Option<FileFacts>, crate::parser::ParseFileError>,
+    Result<BageBuilt, BageBuildError<StorageError>>,
 );
 
 /// Reads one freshly assembled locator without depending on process CWD.
@@ -6831,6 +6989,103 @@ while True:
             self.0.fetch_add(1, Ordering::Relaxed);
             Ok(())
         }
+    }
+
+    /// A server's start and warm-up are reported apart from Hylla's own
+    /// structural work and from the queries that follow them, so no total
+    /// hides where the time went.
+    #[test]
+    fn warm_up_is_timed_apart_from_structural_work_and_queries() {
+        let timings = Timings::default();
+        for (phase, ms) in [
+            ("walk", 1),
+            ("parse", 2),
+            ("gate", 3),
+            ("lsp.start", 10),
+            ("assemble", 4),
+            ("embedding.plan", 5),
+            ("lsp.warmup", 20),
+            ("lsp.calls", 100),
+            ("lsp.imports", 200),
+            ("embed", 1000),
+            ("apply", 6),
+        ] {
+            timings.record(phase, ms);
+        }
+        let s = timings.summary();
+        assert_eq!(
+            (
+                s.structural_ms,
+                s.lsp_start_ms,
+                s.lsp_warmup_ms,
+                s.lsp_queries_ms,
+                s.embedding_ms
+            ),
+            (21, 10, 20, 300, 1000)
+        );
+        assert_eq!(s.phases.len(), 11);
+    }
+
+    /// A code file is parsed ONCE per ingest: its nodes, its cross-file facts
+    /// and the kinds the plan gate checks all come off that one tree.
+    #[tokio::test]
+    async fn every_code_file_is_parsed_once_for_build_facts_and_gate() {
+        let repo = fixture_repo();
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let gate = Arc::new(CountingGate(AtomicUsize::new(0)));
+        let pl = embedding_pipeline(storage, blobs).with_plan_gate(gate.clone());
+        pl.ingest(
+            &utf8_root(&repo),
+            ArtifactRef::new("github.com/me/parse-once", "main").unwrap(),
+            Snapshot::committed(1).unwrap(),
+        )
+        .await
+        .expect("ingest");
+        assert_eq!(gate.0.load(Ordering::Relaxed), 1, "the gate ran");
+        assert_eq!(
+            pl.parser.parses(),
+            9,
+            "eight Rust files and one JSON file, each parsed once"
+        );
+    }
+
+    /// Parses run on the blocking pool, never more at once than the declared
+    /// concurrency. Each parse is held long enough that an unbounded pool would
+    /// run them all together, and the peak must reach the bound, so the count
+    /// is seen to watch real overlap.
+    #[tokio::test]
+    async fn parses_in_flight_never_exceed_the_declared_concurrency() {
+        const BOUND: usize = 2;
+        let repo = fixture_repo();
+        let cancel = CancelToken::new();
+        let (blobs, _bd) = blob_store();
+        let mut pl = embedding_pipeline(embedding_store().await, blobs);
+        pl.parser = Arc::new(FileParser::holding(std::time::Duration::from_millis(40)));
+        let report = pl
+            .ingest_inner(
+                &utf8_root(&repo),
+                ArtifactRef::new("github.com/me/parse-bound", "main").unwrap(),
+                Snapshot::committed(1).unwrap(),
+                IngestRunOptions {
+                    cancel: &cancel,
+                    concurrency: BOUND,
+                    allow_dirty: false,
+                    publication_mapping: None,
+                    operation_identity: None,
+                },
+            )
+            .await
+            .expect("ingest");
+        assert!(
+            report.files_ingested > 2 * BOUND as u64,
+            "more files than the bound"
+        );
+        assert_eq!(
+            pl.parser.peak_parses_in_flight(),
+            BOUND,
+            "parses overlap up to the bound and never past it"
+        );
     }
 
     /// No declaration can make an unparseable file parse, so that refusal comes

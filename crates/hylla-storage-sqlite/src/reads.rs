@@ -873,13 +873,15 @@ struct SnapshotIdentity {
     identity_cols: &'static [&'static str],
 }
 
-/// Node temporal identity (scope triple + `node_id`) = `idx_nodes_identity`.
+/// Node temporal identity (scope triple + `node_id`): the leading columns of
+/// the `nodes` primary key.
 const NODE_IDENTITY: SnapshotIdentity = SnapshotIdentity {
     table: "nodes",
     identity_cols: &["scope_kind", "artifact_id", "branch", "node_id"],
 };
 
-/// Edge temporal identity (scope triple + edge quad) = `idx_edges_identity`.
+/// Edge temporal identity (scope triple + edge quad): the leading columns of
+/// the `edges` primary key.
 const EDGE_IDENTITY: SnapshotIdentity = SnapshotIdentity {
     table: "edges",
     identity_cols: &[
