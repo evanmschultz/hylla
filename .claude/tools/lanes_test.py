@@ -647,6 +647,130 @@ def sweep_keeps_seeds():
         fail("sweep deleted the warm seeds")
 
 
+def make_foreign_case(name):
+    """(bage, home, root): a bare clone named `bage` holding a root workspace and nothing else, its
+    `main` worktree, and `origin/main` one commit AHEAD of `main` (the package repository's local
+    main lags its remote); `home` is the case's own repository standing in for Hylla."""
+    home, root = make_case(name)
+    bage = os.path.join(os.path.dirname(home), "bage")
+    git("clone", "-q", "--bare", home, bage, cwd=os.path.dirname(home))
+    ahead = os.path.join(os.path.dirname(home), "ahead")
+    git("worktree", "add", "-q", "-b", "ahead", ahead, "main", cwd=bage)
+    git("config", "user.email", "t@t", cwd=ahead)
+    git("config", "user.name", "t", cwd=ahead)
+    write(f"{ahead}/util/src/lib.rs", "pub fn v() -> u32 { 3 }\n")
+    git("commit", "-q", "-am", "feat(x): three", cwd=ahead)
+    git("update-ref", "refs/remotes/origin/main", "ahead", cwd=bage)
+    git("worktree", "remove", "--force", ahead, cwd=bage)
+    git("branch", "-D", "ahead", cwd=bage)
+    git("worktree", "add", "-q", os.path.join(bage, "main"), "main", cwd=bage)
+    return bage, home, root
+
+
+def cli(argv):
+    """(exit code or the error raised, stdout) of `lanes.main(argv)`."""
+    import io
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc, err = attempt(lambda: lanes.main(argv))
+    return (rc if err is None else err), out.getvalue()
+
+
+def foreign_lane_builds_cold_on_its_own_base():
+    """`lanes.py --repo <bage> new <job>`: the sets are what the repository HAS (a root workspace
+    only), so nothing asks for a Tauri or mobile lock; no seed is read or written; the lane is a
+    branch from origin/main and ONE empty build dir under the repository's own prefix, stamped with
+    its owner before the sweep can see it, and cargo builds the lane's code there, cold."""
+    bage, home, root = make_foreign_case("foreign")
+    saved_min = os.environ.get(reap.MIN_FREE_VAR)
+    os.environ[reap.MIN_FREE_VAR] = "0"
+    try:
+        _foreign_lane_case(bage, home, root)
+    finally:
+        if saved_min is None:
+            os.environ.pop(reap.MIN_FREE_VAR, None)
+        else:
+            os.environ[reap.MIN_FREE_VAR] = saved_min
+
+
+def _foreign_lane_case(bage, home, root):
+    if lanes.available_sets(bage, "origin/main") != ["workspace"]:
+        fail(f"a root-workspace repository reports sets {lanes.available_sets(bage, 'origin/main')}")
+    git("checkout", "-q", "-b", "withtauri", cwd=home)
+    write(f"{home}/app/src-tauri/Cargo.lock", "# stand-in\n")
+    git("add", "-A", cwd=home)
+    git("commit", "-q", "-m", "feat(x): tauri lock", cwd=home)
+    git("checkout", "-q", "main", cwd=home)
+    if lanes.available_sets(home, "withtauri") != ["tauri", "workspace"]:
+        fail(f"control: a committed tauri lock is not a set: {lanes.available_sets(home, 'withtauri')}")
+
+    pid = str(os.getpid())
+    rc, out = cli(["--repo", bage, "new", "speed", "--no-pnpm", "--owner-pid", pid])
+    if rc != 0:
+        return fail(f"lanes.py --repo <bage> new failed: {rc!r}\n{out}")
+    lane = lanes._lane_path(bage, "speed")
+    target = os.path.join(root, "bage-gate-lane-speed")
+    want = git("rev-parse", "origin/main", cwd=bage).strip()
+    if git("rev-parse", "HEAD", cwd=lane).strip() != want:
+        fail("the lane was not cut from origin/main")
+    if f"pid={pid}" not in (lane_lock(bage, lane) or ""):
+        fail(f"the lane is not locked to its owner: {lane_lock(bage, lane)!r}")
+    if cargo_tag_bytes(target) != reap.CARGO_TAG_BODY:
+        fail(f"the lane's build dir carries no cargo tag: {cargo_tag_bytes(target)!r}")
+    owner, why = reap.read_lane_owner(target)
+    if why or owner != {"repo": os.path.realpath(bage), "job": "speed"}:
+        fail(f"the lane's build dir is not stamped with its owner: {owner} {why}")
+    left = sorted(n for n in os.listdir(root) if n != reap.MARKER)
+    if left != ["bage-gate-lane-speed"]:
+        fail(f"a foreign lane left more than its one build dir in the root (no seed, no mint): {left}")
+    if "bage-gate-lane-speed" not in out or "cold" not in out or "-tauri" in out \
+            or "HYLLA_DATA_DIR" in out:
+        fail(f"the env lines do not name the one cold build dir alone: {out}")
+    p = subprocess.run(["cargo", "build", "--locked", "--offline"], cwd=lane,
+                       env=lanes.cargo_env(target), capture_output=True, text=True)
+    if p.returncode:
+        return fail(f"the foreign lane does not build: {p.stderr[-800:]}")
+    got = subprocess.run([os.path.join(target, "debug", "app")], capture_output=True,
+                         text=True).stdout.strip()
+    if got != "3":
+        fail(f"the foreign lane ran {got!r}, not origin/main's 3")
+    rep = reap.sweep(root=root, repo=home, env=dict(os.environ, **{reap.IDLE_VAR: "0"}), now=4e9,
+                     lsof=lambda: "p1\nn/nowhere\n", registry=os.path.join(root, "nope.json"),
+                     session_scratch=None)
+    if not os.path.isdir(target) or any(x == target for x, _, _ in rep["deleted"]):
+        fail("a sweep at idle 0 deleted a live foreign lane's build dir")
+
+    for argv, what in ((["seed", "refresh"], "a seed refresh"), (["seed", "status"], "seed status"),
+                       (["new", "x", "--set", "tauri", "--no-pnpm", "--owner-pid", pid], "--set"),
+                       (["cli", "speed"], "cli"), (["release", "speed"], "release")):
+        rc, _ = cli(["--repo", bage, *argv])
+        if not isinstance(rc, lanes.LaneError):
+            fail(f"{what} for another repository was not refused ({rc!r})")
+    if os.path.lexists(lanes.seeds_dir(root)):
+        fail("a command for another repository wrote the seeds dir")
+    rc, _ = cli(["--repo", bage, "new", "speed", "--no-pnpm", "--owner-pid", pid])
+    if not isinstance(rc, lanes.LaneError):
+        fail(f"a second lane of the same name was minted ({rc!r})")
+
+    # A short disk sweeps with THIS repository's lanes, holding its lock: a sweep handed `bage`
+    # reads every live Hylla lane's build dir as unowned.
+    calls = []
+
+    def sweep(**kw):
+        calls.append(kw)
+        return {"deleted": [], "kept": [], "notes": [], "failed": []}
+
+    os.environ[reap.MIN_FREE_VAR] = "10"
+    _, err = attempt(lambda: lanes.new_foreign(bage, "short", root, owner=os.getpid(), home=home,
+                                               free=lambda p: 0, sweep=sweep))
+    if not isinstance(err, reap.DiskGuardError) or not calls \
+            or calls[0].get("repo") != home or calls[0].get("hold_worktrees_lock") is not True:
+        fail(f"a short disk did not sweep with the home repository under its lock: {err!r} {calls}")
+    if os.path.lexists(lanes._lane_path(bage, "short")) \
+            or os.path.lexists(os.path.join(root, "bage-gate-lane-short")):
+        fail("a foreign lane refused for disk still left its worktree or build dir")
+
+
 HUB_ID = "com.apple.dt.Devices"
 FRONT_ASN = "ASN:0x0-0xd33d33:"
 
@@ -793,7 +917,7 @@ def main():
                  seed_child_symlink_refused, locked_lane_is_recoverable, owner_is_never_guessed,
                  short_disk_refused_before_any_write, lane_env_matches_the_seed,
                  lane_dirs_carry_cargos_tag, lane_has_its_own_graph,
-                 baked_paths_are_rebuilt_in_every_clone):
+                 baked_paths_are_rebuilt_in_every_clone, foreign_lane_builds_cold_on_its_own_base):
         try:
             case()
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
