@@ -7427,6 +7427,119 @@ while True:
         );
     }
 
+    const ALPHA2: &str = "pub fn alpha2() -> i32 {\n    1\n}\n";
+    const ALPHA3: &str = "pub fn alpha3() -> i32 {\n    1\n}\n";
+    const ALPHA4: &str = "pub fn alpha4() -> i32 {\n    1\n}\n";
+
+    /// Alias edges from `from` to each of `to`. A re-ingest keeps an alias
+    /// open, so every name a declaration has carried stays one.
+    fn aliases(from: &str, to: &[&str]) -> BTreeSet<(String, String)> {
+        to.iter()
+            .map(|to| (from.to_string(), (*to).to_string()))
+            .collect()
+    }
+
+    /// A declaration keeps its first id however many times it is renamed, and
+    /// every alias edge runs from that id to a name it carried.
+    #[tokio::test]
+    async fn three_renames_in_a_row_keep_the_first_id() {
+        let (functions, renames) =
+            rename_history("three-renames", &[ALPHA, ALPHA2, ALPHA3, ALPHA4]).await;
+        assert_eq!(functions, slugs(&["alpha"]));
+        assert_eq!(renames, aliases("alpha", &["alpha2", "alpha3", "alpha4"]));
+    }
+
+    /// An unchanged ingest between two renames keeps the first id too: the
+    /// slot it carries forward still names the id it owns.
+    #[tokio::test]
+    async fn a_second_rename_after_an_unchanged_reingest_keeps_the_first_id() {
+        let (functions, renames) =
+            rename_history("rename-pause-rename", &[ALPHA, ALPHA2, ALPHA2, ALPHA3]).await;
+        assert_eq!(functions, slugs(&["alpha"]));
+        assert_eq!(renames, aliases("alpha", &["alpha2", "alpha3"]));
+    }
+
+    /// Renamed back to its original name, a declaration keeps the first id and
+    /// gains no alias to itself.
+    #[tokio::test]
+    async fn a_rename_back_to_the_original_name_keeps_the_first_id() {
+        let (functions, renames) = rename_history("rename-back", &[ALPHA, ALPHA2, ALPHA]).await;
+        assert_eq!(functions, slugs(&["alpha"]));
+        assert_eq!(renames, renamed("alpha", "alpha2"));
+    }
+
+    /// Renamed back and then renamed again, a declaration still keeps the
+    /// first id: the slot it wrote under its original name owns that id.
+    #[tokio::test]
+    async fn a_rename_after_a_rename_back_keeps_the_first_id() {
+        let (functions, renames) =
+            rename_history("rename-back-again", &[ALPHA, ALPHA2, ALPHA, ALPHA3]).await;
+        assert_eq!(functions, slugs(&["alpha"]));
+        assert_eq!(renames, aliases("alpha", &["alpha2", "alpha3"]));
+    }
+
+    /// A renamed declaration that is then deleted takes its slot with it: a
+    /// function added afterwards is new, neither the deleted one nor renamed.
+    #[tokio::test]
+    async fn a_function_added_after_a_renamed_one_is_deleted_is_new() {
+        let (functions, renames) = rename_history(
+            "rename-delete-add",
+            &[
+                &format!("{ALPHA}\n{BETA}"),
+                &format!("{ALPHA2}\n{BETA}"),
+                BETA,
+                &format!("{BETA}\n{ZED}"),
+            ],
+        )
+        .await;
+        assert_eq!(functions, slugs(&["beta", "zed"]));
+        assert!(renames.is_empty(), "{renames:?}");
+    }
+
+    /// A deleted renamed declaration's record of the id it owned goes with it:
+    /// the sibling whose slot moves into its place, renamed later, keeps its
+    /// own id rather than the deleted one's.
+    #[tokio::test]
+    async fn a_slot_freed_by_a_deleted_rename_does_not_hand_on_its_id() {
+        let (functions, renames) = rename_history(
+            "freed-renamed-slot",
+            &[
+                &format!("{ALPHA}\n{BETA}"),
+                &format!("{ALPHA2}\n{BETA}"),
+                BETA,
+                BETA2,
+            ],
+        )
+        .await;
+        assert_eq!(functions, slugs(&["beta"]));
+        assert_eq!(renames, renamed("beta", "beta2"));
+    }
+
+    /// A new declaration that takes a renamed one's original name is stepped
+    /// to `alpha-2` by the clash, and its slot must own `alpha-2`, not the
+    /// plain name: renamed later, it keeps `alpha-2`, and the first
+    /// declaration keeps `alpha` through its own next rename.
+    #[tokio::test]
+    async fn a_block_stepped_to_a_dash_n_slug_by_a_clash_owns_that_slug() {
+        const NEW_ALPHA: &str = "pub fn alpha() -> i32 {\n    7\n}\n";
+        const ALPHA9: &str = "pub fn alpha9() -> i32 {\n    7\n}\n";
+        let (functions, renames) = rename_history(
+            "clash-stepped-slot",
+            &[
+                ALPHA,
+                ALPHA2,
+                &format!("{ALPHA2}\n{NEW_ALPHA}"),
+                &format!("{ALPHA2}\n{ALPHA9}"),
+                &format!("{ALPHA3}\n{ALPHA9}"),
+            ],
+        )
+        .await;
+        assert_eq!(functions, slugs(&["alpha", "alpha-2"]));
+        let mut expected = aliases("alpha", &["alpha2", "alpha3"]);
+        expected.extend(aliases("alpha-2", &["alpha9"]));
+        assert_eq!(renames, expected);
+    }
+
     /// Parses run on the blocking pool, never more at once than the declared
     /// concurrency. Each parse is held long enough that an unbounded pool would
     /// run them all together, and the peak must reach the bound, so the count
