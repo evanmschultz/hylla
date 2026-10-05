@@ -17097,3 +17097,23 @@ Broken if: a Hylla-sized cold structural ingest takes over a minute once fixed; 
 hidden inside or left out of the metrics; a bage defect is worked around in Hylla; a monorepo part
 is missed; a field is culled without approval; a binary file is parsed or skipped silently.
 
+## DL-499 · A LANE ASKS AT ONCE; IT FINISHES PROVISIONALLY ONLY WHEN THE DEVELOPER IS AWAY, WITH THE PROVISIONAL CODE NAMED ON THE BOARD; NO SILENT STOPGAP (dev-ruled 2026-10-04, in chat after the phone scroll-back stopgap)
+
+Refines DL-496 item 5. The developer: lanes "don't necessarily stop and wait for me, things can
+finish partial like that, as long as the code blocks and things done are noted in the hylla board
+and I am IMMEDIATELY notified on the board and it is ONLY after I say I need to step away for a bit,
+or haven't responded in a reasonable time ... we know exactly what code to fix change or otherwise
+to get it right after my decision so we don't leave trash code!"
+
+1. A question only the developer can answer goes on the board at once, with a notification.
+2. The lane pauses only the dependent part and keeps the rest moving while it waits.
+3. If he has said he is stepping away, or has not answered in a reasonable time, the lane may finish
+   with that part provisional. The board card names the exact provisional code (files, functions)
+   and what changes for each possible answer.
+4. After his answer the provisional code is corrected or removed; none stays as trash.
+5. A cap, fallback or note admitting a limitation is never shipped as if it were the decided
+   behaviour.
+
+Broken if: a lane guesses instead of asking; a lane idles on an answer while unaffected work waits;
+provisional code is not named on the board; a limitation ships as the decided behaviour.
+
