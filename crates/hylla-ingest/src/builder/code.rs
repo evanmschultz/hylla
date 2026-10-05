@@ -264,7 +264,7 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
                 let mut kinds: Vec<&str> = Vec::new();
                 for &j in siblings {
                     let kind = parsed.blocks[j].kind.as_str();
-                    if content_matches[j].is_none() && !kinds.contains(&kind) {
+                    if !kinds.contains(&kind) {
                         kinds.push(kind);
                     }
                 }
@@ -275,20 +275,35 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
                         .filter(|&&j| parsed.blocks[j].kind == kind && content_matches[j].is_none())
                         .map(|&j| (j, candidate_slugs[&j].clone()))
                         .collect();
-                    let (group, anchor_nodes) = resolve_unmatched_group(
-                        self.reader,
-                        &scope,
-                        artifact,
-                        &parent_segments,
-                        kind,
-                        &members,
-                        &consumed_slugs,
-                        version,
-                    )
-                    .await
-                    .map_err(BuildError::Registry)?;
-                    out.nodes.extend(anchor_nodes);
-                    decisions.extend(group);
+                    if !members.is_empty() {
+                        let (group, anchor_nodes) = resolve_unmatched_group(
+                            self.reader,
+                            &scope,
+                            artifact,
+                            &parent_segments,
+                            kind,
+                            &members,
+                            &consumed_slugs,
+                            version,
+                        )
+                        .await
+                        .map_err(BuildError::Registry)?;
+                        out.nodes.extend(anchor_nodes);
+                        decisions.extend(group);
+                    }
+                    out.nodes.extend(
+                        carry_slot_anchors(
+                            self.reader,
+                            &scope,
+                            artifact,
+                            &parent_segments,
+                            kind,
+                            members.len(),
+                            version,
+                        )
+                        .await
+                        .map_err(BuildError::Registry)?,
+                    );
                 }
 
                 slot_decisions.extend(settle_sibling_slugs(
@@ -662,9 +677,7 @@ async fn resolve_unmatched_group<R: NodeLookup>(
     let mut own_anchor_ids = Vec::with_capacity(members.len());
     let mut prior_slugs: Vec<Option<String>> = Vec::with_capacity(members.len());
     for ordinal in 0..members.len() {
-        let mut anchor_segments = parent_segments.to_vec();
-        anchor_segments.push(format!("#{kind}-{ordinal}"));
-        let anchor_id = ids::build_id(artifact, &anchor_segments);
+        let anchor_id = slot_anchor_id(artifact, parent_segments, kind, ordinal);
         let prior = probe_prior_slug(reader, scope, &anchor_id)
             .await?
             .filter(|slug| !consumed_slugs.contains(slug));
@@ -776,6 +789,51 @@ async fn resolve_unmatched_group<R: NodeLookup>(
     }
 
     Ok((decisions, anchor_nodes))
+}
+
+/// The name-independent slot key of the `ordinal`-th `kind` block under one
+/// parent: what [`resolve_unmatched_group`] reads and writes.
+fn slot_anchor_id(
+    artifact: &ArtifactRef,
+    parent_segments: &[String],
+    kind: &str,
+    ordinal: usize,
+) -> NodeId {
+    let mut anchor_segments = parent_segments.to_vec();
+    anchor_segments.push(format!("#{kind}-{ordinal}"));
+    ids::build_id(artifact, &anchor_segments)
+}
+
+/// Re-states every slot anchor a prior ingest recorded for one `(parent,
+/// kind)` group at `from` and above, unchanged. The first `from` slots are the
+/// ones this ingest wrote; the rest record slugs no block this ingest touched
+/// has replaced, and a re-ingest closes every row of a file it does not
+/// re-state. Without this, an unchanged re-ingest — every block a content match,
+/// none written — would close the whole registry, and a rename on the ingest
+/// after it would find no slot and mint a new identity.
+async fn carry_slot_anchors<R: NodeLookup>(
+    reader: &R,
+    scope: &Scope,
+    artifact: &ArtifactRef,
+    parent_segments: &[String],
+    kind: &str,
+    from: usize,
+    version: Snapshot,
+) -> Result<Vec<Node>, R::Error> {
+    let mut carried = Vec::new();
+    for ordinal in from.. {
+        let anchor_id = slot_anchor_id(artifact, parent_segments, kind, ordinal);
+        let Some(prior) = reader.lookup(scope, &anchor_id).await? else {
+            break;
+        };
+        carried.push(anchor_node(
+            &anchor_id,
+            scope,
+            prior.core.name.as_str(),
+            version,
+        ));
+    }
+    Ok(carried)
 }
 
 /// Builds the per-file holder node: the root of the file's ordered piece

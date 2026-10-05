@@ -480,6 +480,18 @@ impl FileParser {
         })
     }
 
+    /// Every heading section of the Markdown `src`, read off one parse through
+    /// this parser, so a Markdown file's tree is counted like any other.
+    ///
+    /// # Errors
+    /// bage's parse failure.
+    pub fn markdown_sections(
+        &self,
+        src: &[u8],
+    ) -> Result<Vec<crate::builder::MarkdownSection>, ParseError> {
+        crate::builder::doc::sections_in(&self.port, src)
+    }
+
     /// Parses `file_path` (read fresh from disk) into a [`ParsedFile`].
     ///
     /// Reads the whole file exactly once so the raw bytes both feed the
