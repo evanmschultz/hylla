@@ -169,11 +169,14 @@ its subsystem.**
   - **GDD IS FOR DEVELOPING ANYTHING**: MVP = code AND Markdown (a directory of Markdown is
     first-class); other bage formats ship with no correctness promise, limits stated; a gap is named
     roadmap, never a scope boundary (DL-258).
-  - **GDD HAPPENS ON A COPY, NEVER ON LIVE STATE (DL-322, SPEC DES-160)**: a new branch plus paired
-    files (worktree or temp copies); agents act only on the copy; grouping is user-declared. Merge is
-    files first, git fails loud on conflict, then ingest carries a summary over only where neither the
-    node nor anything it depends on changed — a dependant of a changed node re-summarises (DL-348
-    item 3).
+  - **GDD HAPPENS ON A COPY, NEVER ON LIVE STATE (DL-322, DL-474, DL-477, DL-489, DL-491)**: a
+    database branch that links to its parent (copy-on-write) plus a git worktree; grouping is
+    user-declared. GDD agents have NO file or git tools: the system edits files through bage,
+    formats and lints, builds edges from the language server and tree-sitter, and writes a new node
+    per edit; summaries come from another agent. Merge: user checks green → byte-verify structural
+    ingest → fast-forward git merge through Hylla (conflicts loud, fixed with GDD) → enrichment of
+    changed nodes, everything above them and their dependents → promotion into the parent branch,
+    replaced nodes' windows closing at merge → automatic cleanup. A GDD merge never re-ingests.
   - Today's shipped mechanism edits live state in place — a defect; DL-323 item 4 lists what is KEPT
     and what is REPLACED. **Contained-arm ambiguity returns a typed fail-loud error (SPEC INV-179)**;
     an unmapped git HEAD fails loud with zero mutation.
