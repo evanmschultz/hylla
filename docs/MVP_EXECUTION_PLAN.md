@@ -17,6 +17,11 @@
 This overlay is the execution authority inside this unit-spec document. Older wave prose below
 is retained as design history and must not be used to infer current completion.
 
+**Precondition for any Hylla dogfood ingest (DL-494 item 1):** ingest is first proven on the fixture
+repos and shipped in the stable app, so the developer can see and navigate their graphs; then
+graphify parity on the fixtures; then a structural + embeddings-only ingest of Hylla. Measurement
+ingests in scratch data folders are allowed and are not dogfooding.
+
 ```toon
 active_units[36]{unit,status,dependency_or_gate}:
   MCPID,PENDING,"DL-137: crates/hylla-mcp never overrides rmcp's default get_info/server_info (rmcp handler/server.rs:389-391 returns ServerInfo::default(), name/version from CARGO_CRATE_NAME/CARGO_PKG_VERSION), so Hylla's MCP server advertises itself to EVERY client as `rmcp` 2.1.0 instead of `hylla`. Byte-confirmed: no get_info/server_info/ServerInfo in hylla-mcp/src. Small bounded fix; affects client-visible identity and any harness/telemetry keyed on serverInfo. Not protocol-version related — 2025-11-25 is rmcp LATEST in both 2.1.0 and 2.2.0"
@@ -147,7 +152,9 @@ RESOLVED this session: React-19 terax hard-fork (SolidJS dropped) · tillsyn mer
 layer (SPEC §1.1.20 amended: provider purity = CORE-crate invariant) · settings.db relational ·
 omp = omp.sh (example harness; generic tuple; after MVP, DL-417) · fusion BOTH paths user-selectable ·
 **R1 (biggest lever) RESOLVED**: thinking/summary = external harnesses headless; embeddings = own
-openai-compat adapter, user-configured (terax has zero embeddings — verified).
+openai-compat adapter, user-configured (terax has zero embeddings — verified). **Amended
+(DL-478, DL-491 item 5):** summaries default to the direct OpenAI-compatible API route; Claude Code
+stays available and is the GDD route.
 
 ALSO RATIFIED 2026-07-12 (same session): workflow format = hybrid DAG + rquickjs JS hooks
 (RUSTSEC sweep before pin) · terax = vendor snapshot into `app/` w/ LICENSE+attribution, local
@@ -261,8 +268,8 @@ em_units[5]{id,unit,detail}:
 
 ```toon
 hs_units[2]{id,unit,detail}:
-  Hs1,"agent usage skill + RunDir seeding","Agent-Skill wrapper teaching Hylla protocol (search-first, scoped-query-then-drill, enrichment trio/ready feed, GDD on a declared paired copy only → file-first merge → graph published by ingest of the merged commit (SPEC DES-160), with current in-place limitations labelled, skills, temporal predicates, provider-not-decider); SPAWN-FILTERED render from lagom-gated visible registry (never names a tool absent from that spawn's tools/list); per-harness destination matrix (claude skills dir; AFTER MVP, DL-417: CODEX_HOME instruction surface / omp profile) in §14.1 spawn contract + discovery test per harness; explicit consumer emit/install op (concrete command/API, idempotent update + removal) shared w/ §6.13 wrapper emission; content = protected generated blocks (byte-parity w/ registry, CI-checked) + editable prose; canonical store settings.db, RunDir copies = projections"
-  Hs2,"user onboarding skill","teaches human workflow: FULL ingest by default = structure + embeddings + harness-generated summaries, with the narrower modes as explicit choices (DL-296, DL-320; in the enrichment mode a function-level code unit embeds its content, DL-328 and DL-348 item 6, while what a container embeds there is an open developer ruling) → concept-map → navigate → paired-copy GDD → workflows + customization surfaces (tiering, caps, character split size, prompts); installed via Hs1 emit op (discovery acceptance test); settings.db canonical, editable FE + orch surface, not compiled-in"
+  Hs1,"agent usage skill + RunDir seeding","Agent-Skill wrapper teaching Hylla protocol (search-first, scoped-query-then-drill, enrichment trio/ready feed, GDD on a declared paired copy only → fast-forward merge → the copy branch's graph promoted, never re-ingested (DL-474, DL-491; SPEC DES-160), with current in-place limitations labelled, skills, temporal predicates, provider-not-decider); SPAWN-FILTERED render from lagom-gated visible registry (never names a tool absent from that spawn's tools/list); per-harness destination matrix (claude skills dir; AFTER MVP, DL-417: CODEX_HOME instruction surface / omp profile) in §14.1 spawn contract + discovery test per harness; explicit consumer emit/install op (concrete command/API, idempotent update + removal) shared w/ §6.13 wrapper emission; content = protected generated blocks (byte-parity w/ registry, CI-checked) + editable prose; canonical store settings.db, RunDir copies = projections"
+  Hs2,"user onboarding skill","teaches human workflow: FULL ingest by default = structure + embeddings + summaries on the direct OpenAI-compatible API route by default (Claude Code stays available and is the GDD route; DL-478, DL-491 item 5), with the narrower modes as explicit choices (DL-296, DL-320; in the enrichment mode a function-level code unit embeds its content, DL-328 and DL-348 item 6, while what a container embeds there is an open developer ruling) → concept-map → navigate → paired-copy GDD → workflows + customization surfaces (tiering, caps, character split size, prompts); installed via Hs1 emit op (discovery acceptance test); settings.db canonical, editable FE + orch surface, not compiled-in"
 ```
 
 ### Track V — versioning redesign Phase A (RATIFIED 2026-07-12/13; lane/core-remediation, PRE-MERGE wave-1 close)
@@ -271,7 +278,7 @@ hs_units[2]{id,unit,detail}:
 v_units[7]{id,unit,detail}:
   V1,"snapshot/version rename + version axis","code Version(i64)→Snapshot repo-wide; NEW Version = release identity i64: semver bit-pack major<<42|minor<<21|patch fail-loud overflow, prerelease label-only; git-hash→first-parent commit ordinal per (artifact,branch), raw hash kept as provenance, fail-loud on shallow clone; persisted snapshot↔version mapping table"
   V2,"GDD scaled-i64 working states (LANDED; NOT the GDD design target)","the shipped in-place working band: working = N*SCALE+seq (SCALE~10^6), committed = integer*SCALE, working rows UPDATEd in place, CAS/ABA on advancing working seq + region_hash. GDD is re-planned against SPEC DES-160 (DL-322: edits on a paired copy only); DL-323 item 4 ruled this machinery OUT of the copy (KEEP-PART): the band lifecycle and promote_working publication are replaced by ordinary versioned close/insert, while bage anchor parity, the file-first coordinator (only with its cleanup and partial-write reporting corrected), reingest classification and CAS validation are kept and extracted"
-  V3,"hylla_gdd_commit MCP tool (LANDED; NOT the GDD merge target)","the shipped promotion: git commit THROUGH Hylla recording git-hash PROVENANCE only (never an ordinal — SPEC INV-178), pre-session rows close at (N+1)*SCALE, working residue deleted, ONE atomic apply; abandon = delete working rows + git restore. The DL-322 target replaces this completion path: file-first git merge (fail loud on conflict), then ingest of the merged commit carrying unchanged summaries by path id + content hash, obeying the declared copy-history retention (SPEC INV-177, DES-160)"
+  V3,"hylla_gdd_commit MCP tool (LANDED; NOT the GDD merge target)","the shipped promotion: git commit THROUGH Hylla recording git-hash PROVENANCE only (never an ordinal — SPEC INV-178), pre-session rows close at (N+1)*SCALE, working residue deleted, ONE atomic apply; abandon = delete working rows + git restore. The DL-322 target replaces this completion path (DL-474, DL-477, DL-489, DL-491): user checks green, a byte-verify structural ingest of the copy, a fast-forward git merge through Hylla (fail loud on conflict or a moved target), enrichment of only what changed, what sits above it and its dependents (DL-474 item 2), then promotion of the copy branch with replaced rows' windows closing at merge; a GDD merge never re-ingests; the declared copy-history retention applies (SPEC INV-177, DES-160)"
   V4,"typed query predicates","as_of_version→comparison predicates (snapshot =/<=/>=/</>, version ranges, git-hash-range→ordinal range); as_of = sugar; consumer scenario: time-travel deps context (query dep version project actually uses, replaces context7-style lookups)"
   V5,"contained-arm ambiguity","contained-arm ambiguity = typed fail-loud error (SPEC INV-179). GDD edits act only on the paired copy (DL-322); a live-graph edit leg is a conformance defect, not an interim design"
   V6,"CLI snapshot default","ingest-count semantics; snapshots are never wall-clock (SPEC INV-041)"
@@ -327,7 +334,7 @@ g_units[3]{id,unit,wave,detail}:
   IngestRunId/IngestStatus break at fork swap) → GV3 CI hygiene.
 - **Wave 2 (5 lanes parallel):** core-remediation R2-wave ∥ workflow-engine ∥ weights ∥ fe-terax
   panes ∥ gdd-e2e G-units ∥ crash-recovery units (ratified): GDD session WAL + stale-seq detect
-  → resume/abandon (gdd-e2e lane); structural-ingest run journal → wipe+redo on crash (weights
+  → resume/abandon (gdd-e2e lane); structural-ingest run journal → on crash keep finished work, rerun only what failed (DL-481 item 4, DL-486 item 2) (weights
   lane, owns hylla-ingest); enrichment per-node durable completion → ready feed re-emits ONLY
   incomplete nodes on restart, never re-spend tokens on done summaries, + crash-recovery test
   locking it (core-remediation lane).
@@ -382,8 +389,8 @@ artifacts reviewed.
   routing with DOI/revision/edition labels; pin settings, effective prompt
   source/body/hash/version, models, and graph/output provenance after PR1a/b/c prove real
   production call paths.
-- Crash recovery: kill-mid-run tests for GDD sessions (WAL resume/abandon), ingest (journal
-  wipe+redo), enrichment (incomplete-only re-emit) — universal per ruling.
+- Crash recovery: kill-mid-run tests for GDD sessions (WAL resume/abandon), ingest (keep finished
+  work, rerun only what failed; DL-481 item 4, DL-486 item 2), enrichment (incomplete-only re-emit) — universal per ruling.
 - GDD invariant: e2e proving agents complete edit tasks with GDD tools ONLY (builtin file tools
   gated).
 
@@ -393,5 +400,10 @@ Roadmap 9–13 (drill-down, sharding — indexing redesign documented as future 
 nebula adapter, concept refinement loop, mobile). Nebula seam = one guard only (no
 SQLite-FTS5/transaction assumptions in callers). Ratified roadmap adds (DEFERRED.md RM14–16):
 fuller semver-ordering algorithm (community input invited) · back-in-time ingest of older
-versions writ large · external-commit detection/reconcile · optional `hylla gdd install-hooks`
+versions writ large · optional `hylla gdd install-hooks`
 pre-commit guard (defense-in-depth).
+
+External-commit reconcile is MVP, not roadmap (DL-496 item 3): a reconciliation tool sweeps an
+existing artifact's version, git-hash and snapshot windows against the real bytes and git history
+and corrects them, on every new ingest of an existing artifact, on pull-request review and on
+demand, prompting the user with what changed.
