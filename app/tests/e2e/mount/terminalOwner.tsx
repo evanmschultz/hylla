@@ -32,6 +32,8 @@ export function mountTerminalOwner(
     saveDirty?: boolean;
     /** No status strip: the terminal's buttons take a strip of their own. */
     ownStrip?: boolean;
+    /** The phone's strip, which draws no path (`App` says so on the phone). */
+    phone?: boolean;
   } = {},
 ): void {
   const internals = (
@@ -80,6 +82,7 @@ export function mountTerminalOwner(
             privateActive={false}
             saveDirty={options.saveDirty ?? false}
             onSave={() => {}}
+            showPath={options.phone !== true}
           />
         </div>
       )}

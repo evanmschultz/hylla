@@ -1,11 +1,17 @@
+import type { IconSvgElement } from "@hugeicons/react";
 import { isTypingField } from "./viewport";
 
 /** One key on the bar above the keyboard. */
 export type KeyboardBarKey = {
   /** Stable within its screen; the key's test id ends in it. */
   id: string;
-  /** The word on the key, which is also its accessible name. */
+  /**
+   * The key's accessible name. The word on the key, unless it shows `icon`,
+   * where it is its tooltip too.
+   */
   label: string;
+  /** Drawn instead of the word: the mark a keyboard bar uses for it. */
+  icon?: IconSvgElement;
   /** Says more than the label, for a pointer's tooltip. */
   title?: string;
   disabled?: boolean;

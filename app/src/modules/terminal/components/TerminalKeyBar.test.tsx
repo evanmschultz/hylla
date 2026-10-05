@@ -678,7 +678,7 @@ describe("TerminalKeyBar", () => {
     fireEvent.click(inSheet("C"));
     expect(ctrl.getAttribute("aria-pressed")).toBe("true");
     expect(inSheet("C").getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByTestId("chord-preview").textContent).toBe("Control + C");
+    expect(screen.getByTestId("chord-preview").textContent).toBe("⌃ + C");
     // Picking sends nothing: the chord goes when the reader says so.
     expect(writes).toEqual([]);
     fireEvent.click(inSheet("Send"));
@@ -781,7 +781,7 @@ describe("TerminalKeyBar", () => {
     expect(inSheet("Control").getAttribute("aria-pressed")).toBe("true");
     tapNoClick(inSheet("C"));
     expect(inSheet("C").getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByTestId("chord-preview").textContent).toBe("Control + C");
+    expect(screen.getByTestId("chord-preview").textContent).toBe("⌃ + C");
     expect(writes).toEqual(["\x1b"]);
 
     tapNoClick(inSheet("Send"));
@@ -948,9 +948,14 @@ describe("TerminalKeyBar", () => {
     fireEvent.click(inSheet("Control"));
     fireEvent.click(inSheet("Type the key"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(
-      screen.getByRole("button", { name: /Control held for the next key/ }),
-    ).toBeTruthy();
+    const held = screen.getByRole("button", {
+      name: /Control held for the next key/,
+    });
+    // The mark is drawn in the font that has it; the strip's own word is not.
+    const marks = held.querySelector("[data-key-marks]");
+    expect(marks?.textContent).toBe("⌃");
+    expect(marks?.classList.contains("font-keys")).toBe(true);
+    expect(held.classList.contains("font-mono")).toBe(false);
     // The soft keyboard's letter arrives through xterm's onData.
     act(() => typed(leafId, "c"));
     act(() => typed(leafId, "c"));
@@ -1006,14 +1011,18 @@ describe("TerminalKeyBar", () => {
     expect(writes).toEqual(["\x1b[5~", "\x1b[1;5F", "\x1b[15~", "\x1b[3~"]);
   });
 
-  /** A Mac's keys say Option, never Alt; only a desktop that is not one shows Alt. */
-  it("names the modifiers as the desktop's own keyboard does", async () => {
+  /**
+   * A key shows the short mark the keyboard itself prints, never words: a
+   * Mac's are its symbols; a desktop that is not one prints Ctrl and Alt.
+   * Each key's name, which a screen reader says, stays the word.
+   */
+  it("labels the modifiers with the desktop keyboard's own marks", async () => {
     const leafId = await liveLeaf();
     const { forgetDesktopPlatform } = await import("../lib/desktopPlatform");
     for (const [answer, labels] of [
-      ["macos", ["Control", "Option", "Shift", "Command"]],
-      [null, ["Control", "Option", "Shift"]],
-      ["linux", ["Ctrl", "Alt", "Shift"]],
+      ["macos", ["⌃", "⌥", "⇧", "⌘"]],
+      [null, ["⌃", "⌥", "⇧"]],
+      ["linux", ["Ctrl", "Alt", "⇧"]],
     ] as const) {
       desktopOs = answer;
       forgetDesktopPlatform();
@@ -1026,11 +1035,116 @@ describe("TerminalKeyBar", () => {
           .getAllByRole("button")
           .map((b) => b.textContent),
       ).toEqual(labels);
+      expect(
+        within(hold)
+          .getAllByRole("button")
+          .map((b) => b.getAttribute("aria-label")),
+      ).toEqual(
+        answer === "linux"
+          ? ["Control", "Alt", "Shift"]
+          : ["Control", "Option", "Shift", "Command"].slice(0, labels.length),
+      );
       if (answer !== "linux") {
         expect(sheet().textContent).not.toMatch(/\bAlt\b|\bCtrl\b|\bCmd\b/);
       }
       view.unmount();
     }
+  });
+
+  it("labels every key with a mark, and keeps the word as its name", async () => {
+    desktopOs = "macos";
+    const { forgetDesktopPlatform } = await import("../lib/desktopPlatform");
+    forgetDesktopPlatform();
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    await waitFor(() => expect(inSheet("Command")).toBeTruthy());
+    const group = (name: string) =>
+      within(within(sheet()).getByRole("region", { name }))
+        .getAllByRole("button")
+        .map((b) => [b.textContent, b.getAttribute("aria-label")]);
+    expect(group("Key")).toEqual([
+      ["⎋", "Escape"],
+      // ⇥ is an icon, not a character (the test above).
+      ["", "Tab"],
+      ["⇧", "Shift Tab"],
+      ["←", "Left"],
+      ["↓", "Down"],
+      ["↑", "Up"],
+      ["→", "Right"],
+      ["⌦", "Forward Delete"],
+      ...["C", "D", "Z", "L", "R", "A", "E", "U", "W", "K"].map((c) => [c, c]),
+    ]);
+    expect(group("Move")).toEqual([
+      ["↖︎", "Home"],
+      ["↘︎", "End"],
+      ["⇞", "Page Up"],
+      ["⇟", "Page Down"],
+      ["⌃↖︎", "Control Home"],
+      ["⌃↘︎", "Control End"],
+    ]);
+    // No key carries a word where its mark fits.
+    const words = within(sheet())
+      .getAllByRole("button")
+      .filter((b) => b.closest("[data-keys-hold], section") !== null)
+      .map((b) => b.textContent ?? "")
+      .filter((t) => /[a-z]{2,}/i.test(t) && !/^F\d+$/.test(t));
+    expect(
+      words.filter((w) => !["Paste", "Compose", "Redraw"].includes(w)),
+    ).toEqual([]);
+  });
+
+  /**
+   * ⇥ drew at about half a letter's height on the phone: no font iOS falls
+   * back to draws it larger. Tab's mark is an icon sized by the text, as the
+   * marks beside it are; Shift Tab keeps Shift's own mark before it.
+   */
+  it("draws Tab's mark as an icon that grows with the text", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    await waitFor(() => expect(inSheet("Tab")).toBeTruthy());
+    for (const [name, text] of [
+      ["Tab", ""],
+      ["Shift Tab", "⇧"],
+    ]) {
+      const button = inSheet(name);
+      const icons = button.querySelectorAll('svg[data-key-mark="tab"]');
+      expect({ name, text: button.textContent, icons: icons.length }).toEqual({
+        name,
+        text,
+        icons: 1,
+      });
+      const icon = icons[0];
+      // Read out by the key's name, never as a picture of its own.
+      expect(icon.getAttribute("aria-hidden")).toBe("true");
+      // Sized in em, so the largest text size draws it larger too.
+      expect(icon.getAttribute("class") ?? "").toMatch(/\bsize-\[[\d.]+em\]/);
+    }
+  });
+
+  /**
+   * iOS draws a mark that has an emoji form, such as Home's ↖, as a coloured
+   * picture unless the text asks for the plain form (U+FE0E). Seen on the
+   * simulator: Home and End were blue tiles among the drawn marks.
+   */
+  it("asks for the plain form of every mark that has an emoji form", async () => {
+    desktopOs = "macos";
+    const { forgetDesktopPlatform } = await import("../lib/desktopPlatform");
+    forgetDesktopPlatform();
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    await waitFor(() => expect(inSheet("Command")).toBeTruthy());
+    const marks = within(sheet())
+      .getAllByRole("button")
+      .map((b) => b.textContent ?? "");
+    const pictures = marks.filter((t) =>
+      /\p{Extended_Pictographic}(?!︎)/u.test(t),
+    );
+    // Control: the sheet does hold marks that have an emoji form.
+    expect(marks.some((t) => /\p{Extended_Pictographic}/u.test(t))).toBe(true);
+    expect(pictures).toEqual([]);
   });
 
   /**
@@ -1125,15 +1239,13 @@ describe("TerminalKeyBar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Insert" }));
     expect(writes).toEqual([]);
     const box = screen.getByRole("textbox", { name: "Compose" });
-    const note = screen.getByText("Nothing to insert. The box is empty.");
+    const note = screen.getByText("Nothing to insert");
     expect(note.getAttribute("role")).toBe("status");
     // The note is part of the box's description, so a screen reader hears it.
     expect(box.getAttribute("aria-describedby")).toBe(note.id);
     // Text arriving by any route clears it.
     fireEvent.input(box, { target: { value: "a" } });
-    expect(screen.queryByText("Nothing to insert. The box is empty.")).toBe(
-      null,
-    );
+    expect(screen.queryByText("Nothing to insert")).toBe(null);
   });
 
   it("compose_send_with_an_empty_box_says_so_and_stays_open", async () => {
@@ -1143,7 +1255,7 @@ describe("TerminalKeyBar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(writes).toEqual([]);
     const box = screen.getByRole("textbox", { name: "Compose" });
-    const note = screen.getByText("Nothing to send. The box is empty.");
+    const note = screen.getByText("Nothing to send");
     expect(note.getAttribute("role")).toBe("status");
     expect(box.getAttribute("aria-describedby")).toBe(note.id);
     expect(document.activeElement).toBe(box);
@@ -1199,9 +1311,7 @@ describe("TerminalKeyBar", () => {
       expect(still.value).toBe("keep this");
       const note = screen.getByRole("status");
       expect(note.textContent).toBe(
-        enter
-          ? "Not sent. This terminal's shell is not running."
-          : "Not inserted. This terminal's shell is not running.",
+        enter ? "Not sent: no shell" : "Not inserted: no shell",
       );
       expect(still.getAttribute("aria-describedby")).toBe(note.id);
     });

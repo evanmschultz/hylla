@@ -7,6 +7,12 @@ import { explorerGitTextClass } from "./lib/gitStatusColor";
 import type { GitStatusCode } from "./lib/gitStatusUtils";
 import { fileIconUrl, folderIconUrl, useIconMode } from "./lib/iconResolver";
 
+/**
+ * The phone list's left margin, the same `pl-4` the panel's title and path
+ * line take, so all three start on one edge at any text size.
+ */
+export const DRILL_ROW_INSET = "calc(var(--spacing) * 4)";
+
 export type RowActions = {
   toggle: (path: string) => void;
   beginRename: (path: string) => void;
@@ -62,7 +68,8 @@ function EntryRowImpl(props: EntryRowProps) {
   const iconUrl = isDir
     ? folderIconUrl(name, isExpanded, iconMode)
     : fileIconUrl(name, iconMode);
-  const paddingLeft = 6 + depth * 12;
+  // The phone lists one folder, so every row starts at the panel's margin.
+  const paddingLeft = drill ? DRILL_ROW_INSET : 6 + depth * 12;
   const expands = isDir && !drill ? isExpanded : undefined;
   const height = drill ? "h-full" : "h-6";
 

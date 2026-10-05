@@ -63,6 +63,7 @@ import { AttachmentLimitSetting } from "./AttachmentLimitSetting";
 import { NoticesSettings } from "./NoticesSettings";
 import { PhoneTextSizeMaxSetting } from "./PhoneTextSizeMaxSetting";
 import { ReplayRingSetting } from "./ReplayRingSetting";
+import { SearchMatchSetting } from "./SearchMatchSetting";
 import { UpdatesSettings } from "./UpdatesSettings";
 import { ZoomSetting } from "./ZoomSetting";
 
@@ -216,6 +217,7 @@ export function GeneralSection() {
             onCheckedChange={(v) => void setExplorerGitDecorations(v)}
           />
         </SettingRow>
+        <SearchMatchSetting />
       </div>
 
       <div className="flex flex-col gap-2">

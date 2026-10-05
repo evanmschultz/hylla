@@ -69,7 +69,7 @@ const said = (root: Locator) =>
 /** The marked row, and whether focus is inside it. */
 async function hit(page: Page) {
   return page.evaluate(() => {
-    const marked = [...document.querySelectorAll("[data-search-hit]")];
+    const marked = [...document.querySelectorAll("[data-setting-found]")];
     const el = marked[0] as HTMLElement | undefined;
     return {
       count: marked.length,
