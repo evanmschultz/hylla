@@ -6,6 +6,13 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { nextBackOrder, pushBack } from "@/lib/back";
 import { cn } from "@/lib/utils";
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import type { GitStatusSnapshot } from "@/modules/ai/lib/native";
@@ -67,7 +74,16 @@ type Props = {
   /** Offered only on a build with the in-app AI chat, which it feeds. */
   onAttachToAgent?: (path: string) => void;
   gitStatus?: GitStatusSnapshot | null;
+  /**
+   * One folder at a time, moved through by a finger, as on the phone. The
+   * phone build's own default; a page showing the phone's list elsewhere says
+   * so.
+   */
+  drill?: boolean;
 };
+
+/** How many folders above the path line names; the rest are in its menu. */
+const PATH_NEAREST = 2;
 
 /** One rendered row in the flattened, virtualized explorer tree. */
 export type ExplorerRow =
@@ -130,6 +146,96 @@ function parentOf(path: string, fallback: string): string {
   const i = path.lastIndexOf("/");
   return i > 0 ? path.slice(0, i) : fallback;
 }
+
+/** The folders above `folder` up to and including `root`, nearest first. */
+function foldersAbove(folder: string, root: string): string[] {
+  const out: string[] = [];
+  let at = folder;
+  while (at !== root && at.startsWith(`${root}/`)) {
+    at = parentOf(at, root);
+    out.push(at);
+  }
+  return out;
+}
+
+/**
+ * The phone's way up: a short line that starts at the folder the reader is in
+ * and runs up from there. Each part is a chevron and a folder's name, and one
+ * tap goes up to it; the first is back. Past the nearest few, the rest are in
+ * one menu, nearest first.
+ */
+function PathLine({
+  above,
+  onGo,
+}: {
+  above: readonly string[];
+  onGo: (folder: string, event: React.MouseEvent) => void;
+}) {
+  const near = above.slice(0, PATH_NEAREST);
+  const far = above.slice(PATH_NEAREST);
+  return (
+    <nav
+      aria-label="Folders above"
+      data-testid="explorer-path"
+      className="flex shrink-0 items-center gap-1 border-b border-border/60 pr-1.5"
+    >
+      {near.map((folder, i) => (
+        <Button
+          key={folder}
+          variant="ghost"
+          size="touch"
+          // The first part sits on the rows' own edge.
+          className="min-w-0 max-w-[45%] shrink justify-start gap-1 rounded-none pr-2 pl-1.5 text-xs"
+          aria-label={`Up to ${basename(folder)}`}
+          data-testid={i === 0 ? "explorer-back" : undefined}
+          onClick={(event) => onGo(folder, event)}
+        >
+          <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} />
+          <span className="min-w-0 truncate">{basename(folder)}</span>
+        </Button>
+      ))}
+      {far.length > 0 ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="touch"
+              className="shrink-0 gap-1 px-2 text-xs"
+              aria-label="More folders above"
+            >
+              <HugeiconsIcon
+                icon={ArrowLeft01Icon}
+                strokeWidth={2}
+                data-icon="inline-start"
+              />
+              …
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="min-w-44">
+            {far.map((folder) => (
+              <DropdownMenuItem
+                key={folder}
+                // A name too long for the menu wraps; it is never cut.
+                className="wrap-anywhere"
+                onSelect={() => onGo(folder, NO_TAP)}
+              >
+                <HugeiconsIcon
+                  icon={Folder01Icon}
+                  className="size-3.5 text-muted-foreground"
+                  strokeWidth={1.75}
+                />
+                {basename(folder)}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : null}
+    </nav>
+  );
+}
+
+/** A pick from a menu: no tap point that could be the stray half of one. */
+const NO_TAP = { detail: 0 } as React.MouseEvent;
 
 /** Stable DOM identity joining the owning tree and exact filesystem path. */
 export function explorerTreeItemId(treeId: string, path: string): string {
@@ -338,6 +444,7 @@ export const FileExplorer = memo(
       onRevealInTerminal,
       onAttachToAgent: attachWhenChatOn,
       gitStatus,
+      drill = isPhoneBuild(),
     },
     ref,
   ) {
@@ -368,7 +475,6 @@ export const FileExplorer = memo(
     // On the phone a folder is a place you move into: the list is one folder's
     // direct children. `listRoot` is that folder; on the desktop it is the
     // root, and everything below reads the same either way.
-    const drill = isPhoneBuild();
     const listRoot = useMemo(
       () =>
         drill && rootPath ? drillFolder(rootPath, tree.expanded) : rootPath,
@@ -584,17 +690,79 @@ export const FileExplorer = memo(
       }
     }, [drill, listRoot]);
 
+    // Up to a folder above the one on screen. The folder the reader came down
+    // through is the one marked, so they keep their place.
+    const goTo = useCallback(
+      (above: string) => {
+        if (!rootPath || !listRoot || listRoot === rootPath) return;
+        if (!listRoot.startsWith(`${above}/`)) return;
+        const rest = listRoot.slice(above.length + 1);
+        const slash = rest.indexOf("/");
+        const through = joinPath(
+          above,
+          slash < 0 ? rest : rest.slice(0, slash),
+        );
+        beginMove(true);
+        setSelectedPath(through);
+        tree.collapse(through);
+        // At the top folder the path line leaves the screen; the list takes
+        // focus rather than the page losing it.
+        if (above === rootPath) {
+          scrollRef.current?.focus({ preventScroll: true });
+        }
+      },
+      [beginMove, listRoot, rootPath, tree.collapse],
+    );
     const goUp = useCallback(() => {
       if (!rootPath || !listRoot || listRoot === rootPath) return;
-      beginMove(true);
-      setSelectedPath(listRoot);
-      tree.collapse(listRoot);
-      // At the top folder the back control leaves the screen; the list takes
-      // focus rather than the page losing it.
-      if (parentOf(listRoot, rootPath) === rootPath) {
-        scrollRef.current?.focus({ preventScroll: true });
-      }
-    }, [beginMove, listRoot, rootPath, tree.collapse]);
+      goTo(parentOf(listRoot, rootPath));
+    }, [goTo, listRoot, rootPath]);
+
+    // Back, and the left-edge swipe that is back, goes up one folder. Taken
+    // when the list leaves the top, so it is above the drawer that holds the
+    // list, which was drawn first; at the top the list holds no step and back
+    // closes the drawer.
+    const inAFolder =
+      drill && !!rootPath && !!listRoot && listRoot !== rootPath;
+    const goUpRef = useRef(goUp);
+    goUpRef.current = goUp;
+    useEffect(() => {
+      if (!inAFolder) return;
+      return pushBack(nextBackOrder(), () => goUpRef.current());
+    }, [inAFolder]);
+
+    // A folder found by search: the list's one chain of open folders becomes
+    // the chain down to it, keeping the part the two share.
+    const openFoundFolder = useCallback(
+      (target: string) => {
+        if (!rootPath || !listRoot || !target.startsWith(`${rootPath}/`)) {
+          return;
+        }
+        const segs = (p: string) =>
+          p === rootPath ? [] : p.slice(rootPath.length + 1).split("/");
+        const want = segs(target);
+        const have = segs(listRoot);
+        let shared = 0;
+        let at = rootPath;
+        while (
+          shared < want.length &&
+          shared < have.length &&
+          want[shared] === have[shared]
+        ) {
+          at = joinPath(at, want[shared]);
+          shared += 1;
+        }
+        if (shared < have.length) tree.collapse(joinPath(at, have[shared]));
+        beginMove(false);
+        for (const seg of want.slice(shared)) {
+          at = joinPath(at, seg);
+          refresh(at);
+          expand(at);
+        }
+        setIsSearchOpen(false);
+      },
+      [beginMove, expand, listRoot, refresh, rootPath, tree.collapse],
+    );
 
     // Refresh reads the folder on screen. On the phone that folder may be gone,
     // so the folders above are read first, nearest first: the first that
@@ -894,8 +1062,11 @@ export const FileExplorer = memo(
         <div
           className={cn(
             "flex shrink-0 items-center border-b border-border/60",
-            drill ? "h-(--touch-target) pl-2" : "h-8 gap-1 px-2",
+            // The header's folder starts where each row's icon does: one edge
+            // down the panel, nothing set further in.
+            drill ? "h-(--touch-target) pl-1.5" : "h-8 gap-1 px-2",
           )}
+          data-testid="explorer-header"
         >
           <span
             className="flex flex-1 items-center truncate text-xs font-medium text-foreground/80"
@@ -911,7 +1082,7 @@ export const FileExplorer = memo(
               alt=""
               height={15}
               width={15}
-              className="mx-1.5"
+              className={drill ? "mr-2 shrink-0" : "mx-1.5"}
             />
             {drill ? (
               // Beside four touch-size tools a name is often cut; it ends in
@@ -961,12 +1132,14 @@ export const FileExplorer = memo(
           </Button>
         </div>
 
-        {/* Above the back control: the box stays where it opened when the
-            first typed letter takes the back control away. */}
+        {/* Above the path line: the box stays where it opened when the first
+            typed letter takes the path line away. */}
         <ExplorerSearch
           ref={searchRef}
           rootPath={rootPath}
+          folder={shownPath}
           onOpenFile={onOpenFile}
+          onOpenFolder={drill ? openFoundFolder : undefined}
           open={isSearchOpen}
           onRequestClose={() => setIsSearchOpen(false)}
           onActiveChange={setIsSearchActive}
@@ -976,28 +1149,16 @@ export const FileExplorer = memo(
         />
 
         {drill && inFolder && !isSearchActive ? (
-          <Button
-            variant="ghost"
-            size="touch"
-            // One line under it, and no box: the colour is set on that side
-            // alone, so the other three keep the button's clear border.
-            className="w-full shrink-0 justify-start rounded-none border-b-border/60 text-xs"
-            onClick={(event) => {
+          <PathLine
+            above={foldersAbove(shownPath, rootPath)}
+            onGo={(folder, event) => {
+              // Going up leaves the line's first control under the finger,
+              // and a second tap there is the reader going up again.
               if (isStrayTap(event) && !movedUpRef.current) return;
               noteTap(event);
-              goUp();
+              goTo(folder);
             }}
-            data-testid="explorer-back"
-          >
-            <HugeiconsIcon
-              icon={ArrowLeft01Icon}
-              strokeWidth={2}
-              data-icon="inline-start"
-            />
-            <span className="min-w-0 truncate">
-              Back to {basename(parentOf(shownPath, rootPath))}
-            </span>
-          </Button>
+          />
         ) : null}
         {drill ? (
           <div
@@ -1125,7 +1286,7 @@ export const FileExplorer = memo(
                     role="status"
                     className="px-3 py-2 text-xs text-muted-foreground"
                   >
-                    No files to show
+                    Empty folder
                   </div>
                 ) : null}
                 {shown?.status === "loaded" ? (

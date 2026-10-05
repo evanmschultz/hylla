@@ -1,0 +1,328 @@
+import AxeBuilder from "@axe-core/playwright";
+import {
+  expect,
+  type Locator,
+  type Page,
+  type TestInfo,
+  test,
+} from "@playwright/test";
+import { picture } from "./picture";
+import { installTauriStub } from "./tauri-stub";
+
+/**
+ * THE PHONE'S FILES PANEL AND FILE EDITOR (DL-521 items 1-10, DL-454), in a
+ * real browser at a phone's width, in Chromium and WebKit:
+ *
+ * - the path line starts where the reader is and goes up one tap at a time;
+ *   back is a chevron and a folder's name; the panel's left edge is one edge;
+ * - the left-edge swipe goes up a folder, and at the top closes the panel;
+ * - search starts in the folder the reader is in, from the first letter, and
+ *   widens only when asked; a hit's name keeps at most 75% of its row;
+ * - the editor has one bar above the keyboard: Save, Undo, Redo and Hide
+ *   keyboard as marks, and no second Save, file name or path.
+ *
+ * The phone build's own page needs a paired desktop, so this mounts the app's
+ * own drawer, list, editor, strip and bar (`mount/phoneFiles.tsx`), with the
+ * desktop's file commands answered at that boundary. The swipe here is the
+ * touch events the app listens for, sent by the page; the finger's own swipe
+ * is seen on the simulator.
+ */
+
+const WCAG_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
+
+function phoneOnly(info: TestInfo): void {
+  test.skip(
+    !["mobile-375x667", "webkit-375x667"].includes(info.project.name),
+    "judged at a phone's width, once per engine",
+  );
+}
+
+async function mount(page: Page, what: "files" | "editor"): Promise<void> {
+  await installTauriStub(page);
+  await page.goto("/kanban.html", { waitUntil: "load" });
+  await page.addScriptTag({
+    type: "module",
+    content: `import { mountPhoneFiles } from "/tests/e2e/mount/phoneFiles.tsx"; mountPhoneFiles(${JSON.stringify(what)});`,
+  });
+  await expect(page.getByTestId(`phone-${what}`)).toBeVisible({
+    timeout: 30_000,
+  });
+  await page.evaluate(() => document.fonts.ready);
+}
+
+const drawer = (page: Page) => page.getByRole("dialog", { name: "Sidebar" });
+const folderName = (page: Page) => page.getByTestId("explorer-folder-name");
+const path = (page: Page) =>
+  page.getByRole("navigation", { name: "Folders above" });
+const row = (page: Page, name: string) =>
+  drawer(page).getByRole("treeitem", { name: new RegExp(`^${name}`) });
+
+/** Taps a folder and waits for the list to settle in it. */
+async function into(page: Page, name: string): Promise<void> {
+  await row(page, name).click();
+  await expect(folderName(page)).toHaveText(name);
+  await expect(page.locator("[data-moving]")).toHaveCount(0);
+}
+
+/** What the page sent the app: touches from `from` to `to`, one finger. */
+async function swipe(
+  page: Page,
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+): Promise<void> {
+  await page.evaluate(
+    ([a, b]) => {
+      const send = (type: string, touches: object[], changed: object[]) => {
+        const e = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(e, "touches", { value: touches });
+        Object.defineProperty(e, "changedTouches", { value: changed });
+        document.elementFromPoint(a.x, a.y)?.dispatchEvent(e);
+      };
+      const start = { clientX: a.x, clientY: a.y };
+      const end = { clientX: b.x, clientY: b.y };
+      send("touchstart", [start], [start]);
+      send("touchend", [], [end]);
+    },
+    [from, to] as const,
+  );
+}
+
+/** The left edge of each element, in CSS px. */
+async function lefts(locators: Locator[]): Promise<number[]> {
+  return Promise.all(
+    locators.map(async (l) => (await l.boundingBox())?.x ?? Number.NaN),
+  );
+}
+
+test.describe("the phone's Files panel", () => {
+  test.describe.configure({ timeout: 90_000 });
+
+  test("the path line goes up from where the reader is, and the panel keeps one left edge", async ({
+    page,
+  }, info) => {
+    phoneOnly(info);
+    await mount(page, "files");
+    await expect(drawer(page)).toBeVisible();
+    // At the top there is nowhere to go up to, so no path line.
+    await expect(path(page)).toHaveCount(0);
+    await into(page, "src");
+    await into(page, "lib");
+    await into(page, "deep");
+
+    // Short: the two nearest folders, then the rest behind one control.
+    await expect(path(page).getByRole("button")).toHaveText([
+      "lib",
+      "src",
+      "…",
+    ]);
+    expect(
+      await path(page)
+        .getByRole("button")
+        .evaluateAll((bs) => bs.map((b) => b.getAttribute("aria-label"))),
+    ).toEqual(["Up to lib", "Up to src", "More folders above"]);
+    // Back is a chevron and a name: no words around it.
+    await expect(drawer(page)).not.toContainText("Back to");
+
+    // One edge: the header's folder, the path line's chevron and each row's
+    // icon start the same distance in.
+    const [header, chevron, rowIcon] = await lefts([
+      page.getByTestId("explorer-folder-name").locator("img"),
+      page.getByTestId("explorer-back").locator("svg"),
+      row(page, "x.ts").locator("img"),
+    ]);
+    expect(Math.abs(header - rowIcon), "header vs rows").toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(chevron - rowIcon),
+      "path line vs rows",
+    ).toBeLessThanOrEqual(1);
+
+    await picture(page, info, "files-1-deep");
+    const scan = await new AxeBuilder({ page })
+      .include('[data-slot="sheet-content"]')
+      .withTags(WCAG_TAGS)
+      .withRules(["target-size"])
+      .analyze();
+    expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+
+    // Every control a finger takes is the touch size.
+    const small = await drawer(page)
+      .getByRole("button")
+      .evaluateAll((bs) =>
+        bs
+          .filter((b) => b.getClientRects().length > 0)
+          .map((b) => ({ b, r: b.getBoundingClientRect() }))
+          .filter(({ r }) => r.width < 43.5 || r.height < 43.5)
+          .map(
+            ({ b, r }) =>
+              `${b.getAttribute("aria-label") ?? b.textContent} ${r.width}x${r.height}`,
+          ),
+      );
+    expect(small).toEqual([]);
+
+    // A far folder is one tap, from the menu.
+    await path(page)
+      .getByRole("button", { name: "More folders above" })
+      .click();
+    await page.getByRole("menuitem", { name: "walk" }).click();
+    await expect(folderName(page)).toHaveText("walk");
+    await expect(path(page)).toHaveCount(0);
+
+    // And a near one from the line itself.
+    await into(page, "src");
+    await into(page, "lib");
+    await path(page).getByRole("button", { name: "Up to src" }).click();
+    await expect(folderName(page)).toHaveText("src");
+    await picture(page, info, "files-2-up-to-src");
+  });
+
+  test("a left-edge swipe goes up a folder, and at the top closes the panel", async ({
+    page,
+  }, info) => {
+    phoneOnly(info);
+    await mount(page, "files");
+    await into(page, "src");
+    await into(page, "lib");
+    const edge = { x: 4, y: 400 };
+    const across = { x: 200, y: 410 };
+
+    await swipe(page, edge, across);
+    await expect(folderName(page)).toHaveText("src");
+    await expect(drawer(page)).toBeVisible();
+    await swipe(page, edge, across);
+    await expect(folderName(page)).toHaveText("walk");
+    await expect(drawer(page)).toBeVisible();
+    // Control: a swipe that starts away from the edge is no swipe back.
+    await swipe(page, { x: 120, y: 400 }, { x: 330, y: 410 });
+    await expect(drawer(page)).toBeVisible();
+    // At the top it closes the panel.
+    await swipe(page, edge, across);
+    await expect(drawer(page)).toBeHidden();
+    expect(await page.evaluate(() => window.__phoneFiles)).toEqual([
+      "drawer shut",
+    ]);
+  });
+
+  test("search starts where the reader is, from the first letter, and widens on request", async ({
+    page,
+  }, info) => {
+    phoneOnly(info);
+    await mount(page, "files");
+    await into(page, "fxc");
+    await into(page, "zeta");
+    await drawer(page).getByRole("button", { name: "Search files" }).click();
+    const box = drawer(page).getByRole("textbox", { name: "Search files" });
+    await box.fill("a");
+    const hits = drawer(page).locator("[data-search-hit]");
+    await expect(hits.first()).toBeVisible();
+    await expect(drawer(page)).not.toContainText("or more letters");
+    // Only what is in zeta: nothing from the folders above it.
+    expect(
+      await hits.evaluateAll((els) =>
+        els.map((e) => e.getAttribute("data-search-hit")),
+      ),
+    ).not.toContain("README.md");
+    const scope = drawer(page).getByRole("radiogroup", { name: "Search in" });
+    await expect(scope.getByRole("radio", { name: "zeta" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+
+    // A name keeps at most 75% of its row; the path gives way first.
+    const hit = drawer(page).locator(
+      `[data-search-hit$="a-rather-long-file-name-for-search-hits.txt"]`,
+    );
+    const share = await hit.evaluate((el) => {
+      const name = el.querySelector("span");
+      return (
+        (name?.getBoundingClientRect().width ?? 0) /
+        el.getBoundingClientRect().width
+      );
+    });
+    expect(share).toBeGreaterThan(0.3);
+    expect(share).toBeLessThanOrEqual(0.75 + 0.01);
+    await picture(page, info, "files-3-search-here");
+
+    await scope.getByRole("radio", { name: "Everywhere" }).click();
+    await box.fill("re");
+    await expect(
+      drawer(page).locator('[data-search-hit="README.md"]'),
+    ).toBeVisible();
+    await picture(page, info, "files-4-search-everywhere");
+
+    const scan = await new AxeBuilder({ page })
+      .include('[data-slot="sheet-content"]')
+      .withTags(WCAG_TAGS)
+      .withRules(["target-size"])
+      .analyze();
+    expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+
+    // Filter: folders only.
+    await drawer(page).getByTestId("explorer-search-filter").click();
+    await page.getByRole("menuitemradio", { name: "Folders" }).click();
+    await expect(
+      drawer(page).locator('[data-search-hit="README.md"]'),
+    ).toHaveCount(0);
+    await expect(
+      drawer(page).getByTestId("explorer-search-filter"),
+    ).toHaveAttribute("aria-label", "Filter and sort, changed");
+    await picture(page, info, "files-5-search-folders");
+  });
+});
+
+test.describe("the phone's file editor", () => {
+  test.describe.configure({ timeout: 90_000 });
+
+  test("has one bar above the keyboard: Save, Undo, Redo and Hide keyboard", async ({
+    page,
+  }, info) => {
+    phoneOnly(info);
+    await mount(page, "editor");
+    const strip = page.getByTestId("phone-status-strip");
+    await expect(strip).toBeVisible();
+    // The strip names no file and no folder: the screen does, at the top.
+    await expect(strip).not.toContainText("notes.txt");
+    await expect(strip).not.toContainText("walk");
+
+    const content = page.locator(".cm-content");
+    await expect(content).toContainText("deep file");
+    await content.click();
+    const bar = page.getByRole("toolbar", { name: "Keyboard keys" });
+    await expect(bar).toBeVisible();
+    expect(
+      await bar
+        .getByRole("button")
+        .evaluateAll((bs) => bs.map((b) => b.getAttribute("aria-label"))),
+    ).toEqual(["Save", "Undo", "Redo", "Hide keyboard"]);
+    // Nothing to save or undo before an edit, and each key says so.
+    for (const name of ["Save", "Undo", "Redo"]) {
+      await expect(bar.getByRole("button", { name })).toBeDisabled();
+    }
+    // One bar: the strip gives way while the bar stands.
+    await expect(strip).toBeHidden();
+    await expect(bar).not.toContainText("notes.txt");
+
+    await page.keyboard.type("X");
+    await expect(bar.getByRole("button", { name: "Undo" })).toBeEnabled();
+    await expect(bar.getByRole("button", { name: "Save" })).toBeEnabled();
+    // One Save on the screen, the bar's.
+    await expect(page.getByRole("button", { name: /^Save/ })).toHaveCount(1);
+    await picture(page, info, "editor-1-bar");
+
+    const scan = await new AxeBuilder({ page })
+      .include('[data-testid="keyboard-bar"]')
+      .withTags(WCAG_TAGS)
+      .withRules(["target-size"])
+      .analyze();
+    expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+
+    await bar.getByRole("button", { name: "Save" }).click();
+    await expect
+      .poll(() => page.evaluate(() => window.__phoneFiles))
+      .toEqual(["saved /walk/notes.txt"]);
+
+    await bar.getByRole("button", { name: "Hide keyboard" }).click();
+    await expect(bar).toBeHidden();
+    await expect(strip).toBeVisible();
+    await picture(page, info, "editor-2-keyboard-away");
+  });
+});

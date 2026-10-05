@@ -678,7 +678,7 @@ describe("TerminalKeyBar", () => {
     fireEvent.click(inSheet("C"));
     expect(ctrl.getAttribute("aria-pressed")).toBe("true");
     expect(inSheet("C").getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByTestId("chord-preview").textContent).toBe("Control + C");
+    expect(screen.getByTestId("chord-preview").textContent).toBe("⌃ + C");
     // Picking sends nothing: the chord goes when the reader says so.
     expect(writes).toEqual([]);
     fireEvent.click(inSheet("Send"));
@@ -781,7 +781,7 @@ describe("TerminalKeyBar", () => {
     expect(inSheet("Control").getAttribute("aria-pressed")).toBe("true");
     tapNoClick(inSheet("C"));
     expect(inSheet("C").getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByTestId("chord-preview").textContent).toBe("Control + C");
+    expect(screen.getByTestId("chord-preview").textContent).toBe("⌃ + C");
     expect(writes).toEqual(["\x1b"]);
 
     tapNoClick(inSheet("Send"));
@@ -1006,14 +1006,18 @@ describe("TerminalKeyBar", () => {
     expect(writes).toEqual(["\x1b[5~", "\x1b[1;5F", "\x1b[15~", "\x1b[3~"]);
   });
 
-  /** A Mac's keys say Option, never Alt; only a desktop that is not one shows Alt. */
-  it("names the modifiers as the desktop's own keyboard does", async () => {
+  /**
+   * A key shows the short mark the keyboard itself prints, never words: a
+   * Mac's are its symbols; a desktop that is not one prints Ctrl and Alt.
+   * Each key's name, which a screen reader says, stays the word.
+   */
+  it("labels the modifiers with the desktop keyboard's own marks", async () => {
     const leafId = await liveLeaf();
     const { forgetDesktopPlatform } = await import("../lib/desktopPlatform");
     for (const [answer, labels] of [
-      ["macos", ["Control", "Option", "Shift", "Command"]],
-      [null, ["Control", "Option", "Shift"]],
-      ["linux", ["Ctrl", "Alt", "Shift"]],
+      ["macos", ["⌃", "⌥", "⇧", "⌘"]],
+      [null, ["⌃", "⌥", "⇧"]],
+      ["linux", ["Ctrl", "Alt", "⇧"]],
     ] as const) {
       desktopOs = answer;
       forgetDesktopPlatform();
@@ -1026,11 +1030,62 @@ describe("TerminalKeyBar", () => {
           .getAllByRole("button")
           .map((b) => b.textContent),
       ).toEqual(labels);
+      expect(
+        within(hold)
+          .getAllByRole("button")
+          .map((b) => b.getAttribute("aria-label")),
+      ).toEqual(
+        answer === "linux"
+          ? ["Control", "Alt", "Shift"]
+          : ["Control", "Option", "Shift", "Command"].slice(0, labels.length),
+      );
       if (answer !== "linux") {
         expect(sheet().textContent).not.toMatch(/\bAlt\b|\bCtrl\b|\bCmd\b/);
       }
       view.unmount();
     }
+  });
+
+  it("labels every key with a mark, and keeps the word as its name", async () => {
+    desktopOs = "macos";
+    const { forgetDesktopPlatform } = await import("../lib/desktopPlatform");
+    forgetDesktopPlatform();
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    await waitFor(() => expect(inSheet("Command")).toBeTruthy());
+    const group = (name: string) =>
+      within(within(sheet()).getByRole("region", { name }))
+        .getAllByRole("button")
+        .map((b) => [b.textContent, b.getAttribute("aria-label")]);
+    expect(group("Key")).toEqual([
+      ["⎋", "Escape"],
+      ["⇥", "Tab"],
+      ["⇧⇥", "Shift Tab"],
+      ["←", "Left"],
+      ["↓", "Down"],
+      ["↑", "Up"],
+      ["→", "Right"],
+      ["⌦", "Forward Delete"],
+      ...["C", "D", "Z", "L", "R", "A", "E", "U", "W", "K"].map((c) => [c, c]),
+    ]);
+    expect(group("Move")).toEqual([
+      ["↖", "Home"],
+      ["↘", "End"],
+      ["⇞", "Page Up"],
+      ["⇟", "Page Down"],
+      ["⌃↖", "Control Home"],
+      ["⌃↘", "Control End"],
+    ]);
+    // No key carries a word where its mark fits.
+    const words = within(sheet())
+      .getAllByRole("button")
+      .filter((b) => b.closest("[data-keys-hold], section") !== null)
+      .map((b) => b.textContent ?? "")
+      .filter((t) => /[a-z]{2,}/i.test(t) && !/^F\d+$/.test(t));
+    expect(
+      words.filter((w) => !["Paste", "Compose", "Redraw"].includes(w)),
+    ).toEqual([]);
   });
 
   /**
@@ -1125,15 +1180,13 @@ describe("TerminalKeyBar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Insert" }));
     expect(writes).toEqual([]);
     const box = screen.getByRole("textbox", { name: "Compose" });
-    const note = screen.getByText("Nothing to insert. The box is empty.");
+    const note = screen.getByText("Nothing to insert");
     expect(note.getAttribute("role")).toBe("status");
     // The note is part of the box's description, so a screen reader hears it.
     expect(box.getAttribute("aria-describedby")).toBe(note.id);
     // Text arriving by any route clears it.
     fireEvent.input(box, { target: { value: "a" } });
-    expect(screen.queryByText("Nothing to insert. The box is empty.")).toBe(
-      null,
-    );
+    expect(screen.queryByText("Nothing to insert")).toBe(null);
   });
 
   it("compose_send_with_an_empty_box_says_so_and_stays_open", async () => {
@@ -1143,7 +1196,7 @@ describe("TerminalKeyBar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(writes).toEqual([]);
     const box = screen.getByRole("textbox", { name: "Compose" });
-    const note = screen.getByText("Nothing to send. The box is empty.");
+    const note = screen.getByText("Nothing to send");
     expect(note.getAttribute("role")).toBe("status");
     expect(box.getAttribute("aria-describedby")).toBe(note.id);
     expect(document.activeElement).toBe(box);
@@ -1199,9 +1252,7 @@ describe("TerminalKeyBar", () => {
       expect(still.value).toBe("keep this");
       const note = screen.getByRole("status");
       expect(note.textContent).toBe(
-        enter
-          ? "Not sent. This terminal's shell is not running."
-          : "Not inserted. This terminal's shell is not running.",
+        enter ? "Not sent: no shell" : "Not inserted: no shell",
       );
       expect(still.getAttribute("aria-describedby")).toBe(note.id);
     });

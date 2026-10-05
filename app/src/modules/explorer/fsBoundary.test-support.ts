@@ -16,9 +16,28 @@ export type FakeEntry = { name: string; kind: "dir" | "file" };
  */
 export const MISSING_FOLDER = "No such file or directory (os error 2)";
 
+/**
+ * Whether `rel` matches one word of a query as the desktop's matcher reads it:
+ * a word marked `'` wants its letters side by side, any other wants them in
+ * order. Enough to tell which way a query asked; the ranking is the desktop's.
+ */
+function matchesWord(rel: string, word: string): boolean {
+  const hay = rel.toLowerCase();
+  if (word.startsWith("'")) return hay.includes(word.slice(1).toLowerCase());
+  let at = 0;
+  for (const ch of word.toLowerCase()) {
+    at = hay.indexOf(ch, at);
+    if (at < 0) return false;
+    at += 1;
+  }
+  return true;
+}
+
 export class FakeDisk {
   /** Every `fs_copy` asked for: where dropped files were sent. */
   readonly copies: { sources: string[]; destDir: string }[] = [];
+  /** Every `fs_search` asked for, in order: where, and the query sent. */
+  readonly searches: { root: string; query: string }[] = [];
   /** Each held lease's folder, which its release names again. */
   private readonly leases = new Map<string, string>();
 
@@ -89,6 +108,34 @@ export class FakeDisk {
           destDir: a.destDir as string,
         });
         return null;
+      case "fs_search": {
+        const root = String(a.root);
+        const query = String(a.query);
+        this.searches.push({ root, query });
+        const words = query.split(/\s+/).filter(Boolean);
+        const hits: {
+          path: string;
+          rel: string;
+          name: string;
+          is_dir: boolean;
+        }[] = [];
+        const walk = (dir: string, rel: string) => {
+          for (const e of this.folders[this.alias(dir)] ?? []) {
+            const r = rel ? `${rel}/${e.name}` : e.name;
+            if (words.every((w) => matchesWord(r, w))) {
+              hits.push({
+                path: `${root}/${r}`,
+                rel: r,
+                name: e.name,
+                is_dir: e.kind === "dir",
+              });
+            }
+            if (e.kind === "dir") walk(`${dir}/${e.name}`, r);
+          }
+        };
+        walk(root, "");
+        return { hits, truncated: false, skipped_protected: [] };
+      }
       default:
         return undefined;
     }

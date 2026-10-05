@@ -1,4 +1,5 @@
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import { picture } from "./picture";
 import { expectInsidePadding, insetsWithin } from "./steady";
 import { installTauriStub } from "./tauri-stub";
 
@@ -41,7 +42,12 @@ async function strip(
   page: Page,
   screen: { width: number; height: number },
   zoom: number,
-  options: { name?: string; saveDirty?: boolean; ownStrip?: boolean } = {},
+  options: {
+    name?: string;
+    saveDirty?: boolean;
+    ownStrip?: boolean;
+    phone?: boolean;
+  } = {},
 ): Promise<void> {
   await installTauriStub(page);
   // The phone lays its page out 1/zoom as wide and scales it up.
@@ -131,6 +137,36 @@ for (const [device, screen] of Object.entries(SCREENS)) {
       });
     }
   }
+}
+
+/**
+ * DL-521 item 1: on the phone the strip under the terminal draws no path. The
+ * header names the terminal; a path squeezed beside Keys and Compose was cut
+ * to a few letters and said nothing new.
+ */
+for (const zoom of [1, 1.55]) {
+  test(`the phone's strip at ${zoom * 100}% draws no path, and every button is whole`, async ({
+    page,
+  }, info) => {
+    oneProjectPerEngine(info);
+    await strip(page, SCREENS.phone, zoom, { phone: true });
+    const bar = page.getByTestId("phone-status-strip");
+    await expect(
+      bar.getByRole("navigation", { name: "breadcrumb" }),
+    ).toHaveCount(0);
+    await expect(bar).not.toContainText("desktop 6");
+    const target = await touchTarget(page);
+    for (const button of BUTTONS) {
+      const box = await page.getByTestId(button).boundingBox();
+      expect(box?.height, `${button} height`).toBeCloseTo(target, 1);
+      const cut = await page
+        .getByTestId(button)
+        .evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+      expect(cut, `${button} cut`).toBe(false);
+    }
+    await expect(page.getByTestId("terminal-owner-word")).toHaveText("Yours");
+    await picture(page, info, `strip-phone-no-path-${zoom}`);
+  });
 }
 
 test("an editor's Save sits inside the strip's padding too", async ({

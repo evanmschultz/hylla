@@ -1,5 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { KeyboardDownGlyph } from "@/components/ui/keyboard-down-glyph";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ReactElement,
   useCallback,
@@ -163,14 +164,24 @@ function Bar({
           <Button
             key={key.id}
             variant="outline"
-            size="touch"
+            size={key.icon ? "icon-touch" : "touch"}
             data-testid={`keyboard-bar-${key.id}`}
-            title={key.title}
+            aria-label={key.icon ? key.label : undefined}
+            title={key.title ?? (key.icon ? key.label : undefined)}
             disabled={key.disabled}
             onMouseDown={keepFocus}
             onClick={key.run}
+            className="shrink-0"
           >
-            {key.label}
+            {key.icon ? (
+              <HugeiconsIcon
+                icon={key.icon}
+                strokeWidth={2}
+                aria-hidden="true"
+              />
+            ) : (
+              key.label
+            )}
           </Button>
         ))}
       </div>

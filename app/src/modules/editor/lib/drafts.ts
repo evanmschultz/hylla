@@ -145,8 +145,8 @@ export function useEditorDraft({
     } catch (e) {
       if (!warnedRef.current) {
         warnedRef.current = true;
-        toast.error("Unsaved changes are not being kept on this phone", {
-          description: `${String(e)}. Save before leaving the app.`,
+        toast.error("Edits not kept", {
+          description: `Save before leaving. ${String(e)}`,
         });
       }
     }
@@ -234,11 +234,11 @@ export function useDraftNotice(
     );
     if (paths.length === 0) return;
     const names = paths.map((p) => p.split(/[\\/]/).pop() ?? p);
-    toast.warning("Unsaved changes kept on this phone", {
+    toast.warning("Unsaved edits kept", {
       id: NOTICE_ID,
       duration: NOTICE_MS,
       closeButton: true,
-      description: `${names.join(", ")}. Open the file to restore or discard them.`,
+      description: names.join(", "),
       action: { label: "Open", onClick: () => openRef.current(paths[0]) },
     });
   }, [enabled, storage]);

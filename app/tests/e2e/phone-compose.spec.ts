@@ -1,6 +1,3 @@
-import { copyFileSync, mkdirSync } from "node:fs";
-import path from "node:path";
-
 import AxeBuilder from "@axe-core/playwright";
 import {
   expect,
@@ -10,7 +7,8 @@ import {
   test,
 } from "@playwright/test";
 
-import { BACKEND, SETTINGS_ROUTES, transitionsDone } from "./a11y-ipc";
+import { BACKEND, SETTINGS_ROUTES } from "./a11y-ipc";
+import { picture } from "./picture";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 
 /**
@@ -22,31 +20,12 @@ import { installTauriShellBridge } from "./tauri-shell-bridge";
  * The bar is the app's own, mounted for a terminal with no shell behind it
  * (`mount/compose.tsx`); nothing answers in place of the desktop. So what a
  * box holds is read back from what the box SAYS: a box read as empty says
- * "Nothing to insert", a box read as holding text says the shell is not
- * running and keeps the text. Bytes reaching a live shell are proven in
+ * "Nothing to insert", a box read as holding text says there is no shell
+ * and keeps the text. Bytes reaching a live shell are proven in
  * `TerminalKeyBar.test.tsx`, and on the paired simulator.
  */
 
 const WCAG_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
-
-/**
- * A screenshot a person reads: kept with the run, and copied to the evidence
- * folder when one is declared, since a passing run's output is swept.
- */
-async function picture(
-  page: Page,
-  info: TestInfo,
-  name: string,
-): Promise<void> {
-  const file = info.outputPath(`${name}.png`);
-  await transitionsDone(page);
-  await page.screenshot({ path: file });
-  const evidence = process.env.HYLLA_E2E_EVIDENCE_DIR;
-  if (evidence) {
-    mkdirSync(evidence, { recursive: true });
-    copyFileSync(file, path.join(evidence, `${info.project.name}-${name}.png`));
-  }
-}
 
 /**
  * How tall a band a press lands on `target` in, through its centre: the hit
@@ -215,13 +194,11 @@ test("Insert reads text an input event brought with no key", async ({
   });
   expect(pressed).toEqual([]);
   const note = page.getByRole("status").filter({
-    hasText: "Not inserted. This terminal's shell is not running.",
+    hasText: "Not inserted: no shell",
   });
   await expect(note).toBeVisible();
   await expect(box).toHaveValue("Dictated words");
-  await expect(box).toHaveAccessibleDescription(
-    "Not inserted. This terminal's shell is not running.",
-  );
+  await expect(box).toHaveAccessibleDescription("Not inserted: no shell");
   await picture(page, info, "compose-not-running");
 });
 
@@ -242,15 +219,15 @@ test("Send reads text the box shows that no event reported", async ({
   await send(page).click();
   await expect(
     page.getByRole("status").filter({
-      hasText: "Not sent. This terminal's shell is not running.",
+      hasText: "Not sent: no shell",
     }),
   ).toBeVisible();
   await expect(box).toHaveValue("words with no event");
 });
 
 for (const [button, said] of [
-  ["Insert", "Nothing to insert. The box is empty."],
-  ["Send", "Nothing to send. The box is empty."],
+  ["Insert", "Nothing to insert"],
+  ["Send", "Nothing to send"],
 ] as const) {
   test(`${button} with nothing in the box says so and keeps it open`, async ({
     page,

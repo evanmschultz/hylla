@@ -174,6 +174,10 @@ describe("phone editor drafts: a dirty buffer is never silently lost", () => {
     rerender({ dirty: true });
     act(() => hide());
     expect(toast.error).toHaveBeenCalledTimes(1);
+    // Short: what happened, then what to do.
+    const [title, opts] = toast.error.mock.calls[0];
+    expect(title).toBe("Edits not kept");
+    expect(opts.description).toMatch(/^Save before leaving\./);
   });
 
   it("boot notice names every file holding a kept draft", () => {
@@ -182,8 +186,9 @@ describe("phone editor drafts: a dirty buffer is never silently lost", () => {
     const open = vi.fn();
     renderHook(() => useDraftNotice(true, open, localStorage));
     expect(toast.warning).toHaveBeenCalledTimes(1);
-    const [, opts] = toast.warning.mock.calls[0];
-    expect(opts.description).toContain("a.txt, b.md");
+    const [title, opts] = toast.warning.mock.calls[0];
+    expect(title).toBe("Unsaved edits kept");
+    expect(opts.description).toBe("a.txt, b.md");
     opts.action.onClick();
     expect(open).toHaveBeenCalledWith("/w/a.txt");
     // It sits over the footer's Save button, so it must not stay forever.

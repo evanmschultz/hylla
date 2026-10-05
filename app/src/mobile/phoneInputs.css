@@ -251,6 +251,16 @@ html[data-keyboard="open"] [data-card-tight] [data-card-head-extra] {
 }
 
 /*
+ * One bar above the keyboard. While Hylla's bar stands there for a field
+ * (`KeyboardBar`), the strip under the screen gives way to it: the bar holds
+ * the screen's keys, Save among them, and the strip would be a second row of
+ * them. The terminal draws its own keys and raises no bar, so its strip stays.
+ */
+html[data-keyboard-bar] [data-phone-status] {
+  display: none;
+}
+
+/*
  * Sideways, a phone's screen is about twenty terminal rows tall before
  * anything else is drawn. The notice about prompt icons waits for the phone
  * to be turned back. With the keyboard up the header goes too: it costs two

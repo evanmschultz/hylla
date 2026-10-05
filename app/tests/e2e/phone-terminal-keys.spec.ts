@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
+import { picture } from "./picture";
 import { expectInsideScroller, expectNoOverlap, expectSteady } from "./steady";
 import { installTauriStub } from "./tauri-stub";
 
@@ -198,9 +199,7 @@ for (const zoom of [1, 1.5, 1.55]) {
       await sheet.getByRole("button", { name: "Control", exact: true }).click();
       const c = sheet.getByRole("button", { name: "C", exact: true });
       await c.click();
-      await expect(sheet.getByTestId("chord-preview")).toHaveText(
-        "Control + C",
-      );
+      await expect(sheet.getByTestId("chord-preview")).toHaveText("⌃ + C");
       // Picked, not sent: the combination is read first.
       expect(await sent(page)).toEqual([]);
 
@@ -321,6 +320,74 @@ for (const zoom of [1, 1.5, 1.55]) {
         ),
       });
     });
+
+    /**
+     * DL-521 item 6: a key shows the mark the keyboard prints, whole, and no
+     * two keys meet. Measured on every key in the sheet, upright and sideways.
+     */
+    for (const sideways of [false, true]) {
+      test(`${sideways ? "sideways" : "upright"}, every key's mark is whole and no two keys meet`, async ({
+        page,
+      }, info) => {
+        oneProjectPerEngine(info);
+        await mount(page, zoom, sideways);
+        await page.getByRole("button", { name: "Keys" }).click();
+        const sheet = page.getByRole("dialog", { name: "Keys" });
+        await expect(sheet).toBeVisible();
+        await expect
+          .poll(() =>
+            sheet.evaluate((el) =>
+              el.getAnimations().every((a) => a.playState === "finished"),
+            ),
+          )
+          .toBe(true);
+
+        const found = await sheet.evaluate((root) => {
+          const keys = [
+            ...root.querySelectorAll<HTMLElement>(
+              '[data-testid^="terminal-key-"]',
+            ),
+          ];
+          const cut = keys
+            .filter(
+              (k) =>
+                k.scrollWidth > k.clientWidth + 1 ||
+                k.scrollHeight > k.clientHeight + 1,
+            )
+            .map((k) => k.getAttribute("aria-label"));
+          const boxes = keys.map((k) => ({
+            name: k.getAttribute("aria-label"),
+            r: k.getBoundingClientRect(),
+          }));
+          const meet: string[] = [];
+          for (let i = 0; i < boxes.length; i++) {
+            for (let j = i + 1; j < boxes.length; j++) {
+              const a = boxes[i].r;
+              const b = boxes[j].r;
+              const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+              const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+              if (w > 0.5 && h > 0.5)
+                meet.push(`${boxes[i].name}|${boxes[j].name}`);
+            }
+          }
+          const labels = keys.map((k) => k.textContent ?? "");
+          return { count: keys.length, cut, meet, labels };
+        });
+        // Control: the instrument read the whole sheet.
+        expect(found.count).toBeGreaterThan(35);
+        expect(found.cut, "keys whose mark is cut").toEqual([]);
+        expect(found.meet, "keys that meet").toEqual([]);
+        // Marks, not words: only the letter keys and F-keys are letters.
+        expect(
+          found.labels.filter((l) => /[a-z]{2,}/i.test(l) && !/^F\d+$/.test(l)),
+        ).toEqual([]);
+        await picture(
+          page,
+          info,
+          `terminal-keys-marks-${sideways ? "sideways" : "upright"}-${zoom}`,
+        );
+      });
+    }
 
     /**
      * The mark that says this device holds the terminal sat over the

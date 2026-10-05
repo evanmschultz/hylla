@@ -158,15 +158,25 @@ function KeyboardKey({ leafId, up }: { leafId: number; up: boolean }) {
   );
 }
 
-/** "Control" or "Control Option" while held for the next typed key; else nothing. */
-function useArmed(macKeyNames: boolean): string {
-  return useSyncExternalStore(subscribeModifiers, () => {
+/**
+ * What is held for the next typed key, as its marks ("⌃⌥") and in words
+ * ("Control Option"); both empty while nothing is.
+ */
+function useArmed(macKeyNames: boolean): { marks: string; words: string } {
+  const held = useSyncExternalStore(subscribeModifiers, () => {
     const mods = getModifiers();
     return modifierNames(macKeyNames)
       .filter((m) => m.mod !== "cmd" && mods[m.mod] !== "off")
-      .map((m) => m.label)
+      .map((m) => m.mod)
       .join(" ");
   });
+  const defs = modifierNames(macKeyNames).filter((m) =>
+    held.split(" ").includes(m.mod),
+  );
+  return {
+    marks: defs.map((m) => m.label).join(""),
+    words: defs.map((m) => m.name).join(" "),
+  };
 }
 
 type Props = { leafId: number };
@@ -293,22 +303,14 @@ export function TerminalKeyBar({ leafId }: Props) {
     // arrive after this tap or not at all.
     const text = composeRef.current?.value ?? draft;
     if (text.length === 0) {
-      setComposeNote(
-        enter
-          ? "Nothing to send. The box is empty."
-          : "Nothing to insert. The box is empty.",
-      );
+      setComposeNote(enter ? "Nothing to send" : "Nothing to insert");
       composeRef.current?.focus();
       return;
     }
     if (!sendPaste(leafId, text, enter)) {
       // The reader's message outlives a shell that is not there to take it.
       setDraft(text);
-      setComposeNote(
-        enter
-          ? "Not sent. This terminal's shell is not running."
-          : "Not inserted. This terminal's shell is not running.",
-      );
+      setComposeNote(enter ? "Not sent: no shell" : "Not inserted: no shell");
       composeRef.current?.focus();
       return;
     }
@@ -324,17 +326,19 @@ export function TerminalKeyBar({ leafId }: Props) {
       className="flex shrink-0 items-center gap-1"
     >
       <Button
-        variant={armed ? "default" : "outline"}
+        variant={armed.marks ? "default" : "outline"}
         size="touch"
         className="font-mono"
         data-testid="terminal-keys-open"
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={armed ? `Keys. ${armed} held for the next key.` : "Keys"}
+        aria-label={
+          armed.words ? `Keys. ${armed.words} held for the next key.` : "Keys"
+        }
         onMouseDown={keepFocus}
         onClick={() => setSheet(true)}
       >
-        {armed ? `${armed} +` : "Keys"}
+        {armed.marks ? `${armed.marks} +` : "Keys"}
       </Button>
       {/* On the bar itself, not only in the sheet: a longer message is
           written often enough that two taps to reach it were one too many. */}
