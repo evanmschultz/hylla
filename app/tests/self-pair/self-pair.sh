@@ -35,9 +35,11 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 usage="usage: self-pair.sh [--declare full-app] <agent-tag>"
 declare_list=""
+declaring=0
 if [[ ${1-} == --declare ]]; then
   (( $# >= 2 )) || { echo "$usage" >&2; exit 2; }
   declare_list=$2
+  declaring=1
   shift 2
 fi
 tag=${1:?$usage}
@@ -59,7 +61,7 @@ hold=${SELFPAIR_HOLD_SECONDS:-0}
 repo=$(cd "$here/../../.." && pwd)
 tools="$repo/.claude/tools"
 # Before minutes of building: a list that does not ship refuses now.
-[[ -z "$declare_list" ]] ||
+(( declaring == 0 )) ||
   python3 -B "$tools/lanes.py" declare "$tag" "$declare_list" --check >/dev/null
 # The tag is the lane test job, which a bundle identifier carries verbatim.
 python3 -B -c '
@@ -242,7 +244,7 @@ say "paired: $(grep 'admitted' "$work/desktop.log" | tail -1)"
 # 9. The declared list, on the paired desktop only. `lanes.py declare` checks
 #    which data the process on the port holds and asks the app who it is, and
 #    refuses anything but this tag's lane test app.
-[[ -z "$declare_list" ]] ||
+(( declaring == 0 )) ||
   python3 -B "$tools/lanes.py" declare "$tag" "$declare_list" --port "$wd_port"
 
 # 10. The hold. Everything a walkthrough needs is printed; removing the marker
