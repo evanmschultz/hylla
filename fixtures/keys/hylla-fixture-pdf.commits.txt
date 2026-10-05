@@ -1,0 +1,3 @@
+     1 cc4f1307 docs: add paper and appendix
+     2 ccb90fbc docs: revise results page and add errata
+     3 c004afaa docs: remove the appendix
