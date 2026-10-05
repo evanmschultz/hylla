@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it } from "vitest";
 const here = dirname(fileURLToPath(import.meta.url));
 const harness = join(here, "self-pair.sh");
 const declareSuite = join(here, "../../../.claude/tools/lanes_declare_test.py");
+const pairSuite = join(here, "../../../.claude/tools/lanes_pair_test.py");
 
 const roots: string[] = [];
 afterEach(() => {
@@ -25,7 +26,7 @@ afterEach(() => {
 
 /** The scratch-root declaration, never the developer's real one. */
 function scratchEnv(root: string): NodeJS.ProcessEnv {
-  const env = { ...process.env, CASCADE_SCRATCH_ROOT: root };
+  const env: NodeJS.ProcessEnv = { ...process.env, CASCADE_SCRATCH_ROOT: root };
   delete env.CASCADE_SCRATCH_REQUIRE_MOUNT;
   return env;
 }
@@ -137,7 +138,27 @@ describe("lanes.py declare", () => {
     });
     expect({ status: run.status, out: run.stdout + run.stderr }).toEqual({
       status: 0,
-      out: expect.stringMatching(/lanes_declare: \d+ case\(s\), 0 failure\(s\)/),
+      out: expect.stringMatching(
+        /lanes_declare: \d+ case\(s\), 0 failure\(s\)/,
+      ),
+    });
+    expect(run.stdout).not.toContain("SKIP");
+  }, 300_000);
+});
+
+// `lanes.py pair` is the pairing self-pair.sh calls; its suite drives it
+// against a fake desktop, the real lsof, and stand-in idb and xcrun.
+describe("lanes.py pair", () => {
+  it("passes its suite against a fake desktop and stand-in device tools", () => {
+    const env = { ...process.env };
+    delete env.CASCADE_SCRATCH_ROOT;
+    const run = spawnSync("python3", ["-B", pairSuite], {
+      encoding: "utf8",
+      env,
+    });
+    expect({ status: run.status, out: run.stdout + run.stderr }).toEqual({
+      status: 0,
+      out: expect.stringMatching(/lanes_pair: \d+ case\(s\), 0 failure\(s\)/),
     });
     expect(run.stdout).not.toContain("SKIP");
   }, 300_000);
