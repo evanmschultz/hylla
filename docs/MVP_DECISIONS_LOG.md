@@ -17059,3 +17059,41 @@ intermediate version; a lane builds on a guess instead of pausing that part.
 Broken if: a card shows two Sends; the bar's Markdown keys change text outside the selection;
 Preview shows something the posted card would not.
 
+## DL-498 · INGEST SPEED TARGETS, FIXED IN OUR CODE AND IN BAGE; MONOREPO "PART"; FAST FILTER FIELDS; BINARIES SKIPPED AND DOCUMENTED (dev-ruled 2026-10-04, board card 7c394965)
+
+The developer, on the ingest research card: "Rust is faster than go, figure out the time waste!!!
+Make sure our solution still gets shit right!!!"; "Iterate until it is right and fast"; "If we start
+getting close and it is fixes start looking dangerous or require a weird hack, stop and discuss".
+
+1. Targets, mean times on this machine for a Hylla-sized repo, under moderate load:
+   - structural ingest with language servers already warm: near-instant (DL-494 item 2);
+   - structural ingest from cold: never over one minute;
+   - full enrichment: mean under ten minutes, endpoint permitting;
+   - a first full ingest: mean never over forty minutes.
+   Warm-up time is measured and logged in the ingest metrics, separately, so the numbers are honest.
+   Keeping servers warm is a user setting after MVP (pre-release list); MVP keeps none warm.
+2. Hylla owns bage: defects and slowness found in bage are fixed in bage, parallelised there too,
+   released and bumped in Hylla, with the old workarounds removed. The `_` name handling is fixed
+   in bage.
+3. The monorepo piece is called a "part" (explained in the docs). A monorepo ingests every part in
+   parallel and never misses anything.
+4. Rows: the slot anchor may become a field of its declaration (DL-217 ids kept). Fields used for
+   filtering are top-level columns, because database filtering is the most important fast path
+   (database first, then server, then a minimal client). No field is culled or moved to metadata
+   without the developer approving each one; a schema document listing every field goes into the
+   prototype (a separate Markdown file) for his review. Data files (JSON) do not get per-key nodes
+   by default; the orchestrator explains which fields JSON nodes carry and why.
+5. `LICENSE`, `NOTICE` and `.txt` take a shipped, editable plain-text rule (yes to decision 3).
+6. Binary files (images, sound, databases, pickles and the like) are not parsed: they are skipped,
+   counted and named in the ingest report, and the docs say which kinds Hylla does not read. PDF
+   is parsed. Skipping them must not cost parse time.
+7. A file whose code would not compile or run is flagged, built as a node so GDD can work on it,
+   reported, and the ingest moves on (decision 5). This reverses DL-433 item 2 (a syntax error stops
+   the ingest) only if the developer confirms it; until then DL-433 stands.
+8. In-repo package links (`node_modules/<name>`) are rebuilt in the language server's copy by a
+   declared rule read from the workspace file (yes to decision 6).
+
+Broken if: a Hylla-sized cold structural ingest takes over a minute once fixed; warm-up time is
+hidden inside or left out of the metrics; a bage defect is worked around in Hylla; a monorepo part
+is missed; a field is culled without approval; a binary file is parsed or skipped silently.
+
