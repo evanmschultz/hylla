@@ -7284,6 +7284,149 @@ while True:
         );
     }
 
+    /// Ingests `lib.rs` once per step, in order, and returns the open function
+    /// slugs and the open `renamed-to` edges as `(from slug, to slug)`.
+    async fn rename_history(
+        name: &str,
+        steps: &[&str],
+    ) -> (BTreeSet<String>, BTreeSet<(String, String)>) {
+        let artifact = ArtifactRef::new(format!("github.com/me/{name}"), "main").unwrap();
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let pl = embedding_pipeline(storage.clone(), blobs);
+        let repo = repo_with(&[("lib.rs", steps[0])]);
+        let root = utf8_root(&repo);
+        for (n, text) in steps.iter().enumerate() {
+            std::fs::write(repo.path().join("lib.rs"), text).expect("write lib.rs");
+            pl.ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(n as i64 + 1).unwrap(),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("ingest {}: {e}", n + 1));
+        }
+        let slug = |id: &NodeId| -> String {
+            let id = id.as_str();
+            id.rsplit_once("lib.rs/")
+                .map_or(id, |(_, slug)| slug)
+                .to_string()
+        };
+        let scope = Scope::Artifact(artifact);
+        let functions: BTreeSet<String> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            })
+            .filter_map(|node| async move {
+                let node = node.expect("node row");
+                (node.core.kind == "code.function_item").then_some(node.core.id)
+            })
+            .map(|id| slug(&id))
+            .collect()
+            .await;
+        let renames: BTreeSet<(String, String)> = storage
+            .edges(hylla_model::EdgeQuery {
+                scope: Some(scope),
+                ..Default::default()
+            })
+            .filter_map(|edge| async move {
+                let edge = edge.expect("edge row");
+                (edge.relation_kind.as_deref() == Some("renamed-to")).then_some(edge)
+            })
+            .map(|edge| (slug(&edge.from), slug(&edge.to)))
+            .collect()
+            .await;
+        (functions, renames)
+    }
+
+    const ALPHA: &str = "pub fn alpha() -> i32 {\n    1\n}\n";
+    const BETA: &str = "pub fn beta() -> i32 {\n    2\n}\n";
+    const BETA2: &str = "pub fn beta2() -> i32 {\n    2\n}\n";
+    const ZED: &str = "pub fn zed() -> i32 {\n    3\n}\n";
+
+    fn slugs(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    fn renamed(from: &str, to: &str) -> BTreeSet<(String, String)> {
+        BTreeSet::from([(from.to_string(), to.to_string())])
+    }
+
+    /// A deleted declaration's slot does not outlive it: a function added two
+    /// ingests later is new, not the deleted one renamed.
+    #[tokio::test]
+    async fn a_function_added_after_a_delete_is_not_the_deleted_one() {
+        let (functions, renames) = rename_history(
+            "added-after-delete",
+            &[&format!("{ALPHA}\n{BETA}"), BETA, &format!("{BETA}\n{ZED}")],
+        )
+        .await;
+        assert_eq!(functions, slugs(&["beta", "zed"]));
+        assert!(renames.is_empty(), "{renames:?}");
+    }
+
+    /// A rename on one ingest keeps the id of the sibling renamed, not the
+    /// id of an unchanged sibling ahead of it.
+    #[tokio::test]
+    async fn a_rename_of_a_later_sibling_keeps_its_id() {
+        let (functions, renames) = rename_history(
+            "rename-later-sibling",
+            &[&format!("{ALPHA}\n{BETA}"), &format!("{ALPHA}\n{BETA2}")],
+        )
+        .await;
+        assert_eq!(functions, slugs(&["alpha", "beta"]));
+        assert_eq!(renames, renamed("beta", "beta2"));
+    }
+
+    /// A rename on the ingest after a sibling's deletion keeps its id.
+    #[tokio::test]
+    async fn a_rename_after_a_sibling_is_deleted_keeps_its_id() {
+        let (functions, renames) = rename_history(
+            "rename-after-delete",
+            &[&format!("{ALPHA}\n{BETA}"), BETA, BETA2],
+        )
+        .await;
+        assert_eq!(functions, slugs(&["beta"]));
+        assert_eq!(renames, renamed("beta", "beta2"));
+    }
+
+    /// A rename in the same ingest as a sibling's deletion keeps the renamed
+    /// declaration's id, never the deleted sibling's.
+    #[tokio::test]
+    async fn a_rename_beside_a_deletion_keeps_its_own_id() {
+        let (functions, renames) = rename_history(
+            "rename-beside-delete",
+            &[&format!("{ALPHA}\n{BETA}"), BETA2],
+        )
+        .await;
+        assert_eq!(functions, slugs(&["beta"]));
+        assert_eq!(renames, renamed("beta", "beta2"));
+    }
+
+    /// A renamed declaration's slot stays its own after an unchanged
+    /// re-ingest: a function added later is new, not the renamed one renamed
+    /// again.
+    #[tokio::test]
+    async fn a_function_added_after_a_rename_is_not_the_renamed_one() {
+        let renamed_pair = format!("{ALPHA}\n{BETA2}");
+        let (functions, renames) = rename_history(
+            "added-after-rename",
+            &[
+                &format!("{ALPHA}\n{BETA}"),
+                &renamed_pair,
+                &renamed_pair,
+                &format!("{renamed_pair}\n{ZED}"),
+            ],
+        )
+        .await;
+        assert_eq!(functions, slugs(&["alpha", "beta", "zed"]));
+        assert!(
+            renames.iter().all(|(_, to)| to == "beta2"),
+            "only beta was ever renamed: {renames:?}"
+        );
+    }
+
     /// Parses run on the blocking pool, never more at once than the declared
     /// concurrency. Each parse is held long enough that an unbounded pool would
     /// run them all together, and the peak must reach the bound, so the count
