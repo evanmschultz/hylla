@@ -90,6 +90,12 @@ export type TouchScrollTarget = {
   term: () => Terminal | null | undefined;
   /** Height of one row as drawn, in CSS px. */
   rowHeight: () => number;
+  /**
+   * True from the moment a touch becomes a drag until the view stops moving,
+   * its glide included: a cover over the grid gives way to the rows while
+   * they are being read (DL-526).
+   */
+  onDrag?: (dragging: boolean) => void;
 };
 
 /**
@@ -106,6 +112,13 @@ export function trackTouchScroll(
   let carry = 0;
   let speed = 0;
   let glide = 0;
+  let moving = false;
+
+  const report = (next: boolean) => {
+    if (next === moving) return;
+    moving = next;
+    target.onDrag?.(next);
+  };
 
   const move = (dx: number, dy: number, at: { x: number; y: number }) => {
     const pane = target.scroller?.() ?? null;
@@ -134,6 +147,7 @@ export function trackTouchScroll(
 
   const onStart = (e: TouchEvent) => {
     stopGlide();
+    report(false);
     if (e.touches.length !== 1) {
       // A second finger is a pinch, which has its own handler.
       last = null;
@@ -157,6 +171,7 @@ export function trackTouchScroll(
         return;
       }
       dragging = true;
+      report(true);
     }
     if (e.cancelable) e.preventDefault();
     const dx = t.clientX - last.x;
@@ -177,8 +192,15 @@ export function trackTouchScroll(
     // A drag is not a tap: left alone, the browser makes a click of its lift,
     // and a click on the "has control" cover takes the terminal.
     if (was && e.cancelable) e.preventDefault();
-    if (!was || !from || e.touches.length !== 0) return;
-    if (Math.abs(speed) < FLING_MIN) return;
+    if (
+      !was ||
+      !from ||
+      e.touches.length !== 0 ||
+      Math.abs(speed) < FLING_MIN
+    ) {
+      report(false);
+      return;
+    }
     let v = speed;
     let then = performance.now();
     const at = { x: from.x, y: from.y };
@@ -188,6 +210,7 @@ export function trackTouchScroll(
       move(0, v * dt, at);
       v *= FLING_KEEP ** (dt / 16);
       glide = Math.abs(v) < FLING_STOP ? 0 : requestAnimationFrame(step);
+      if (glide === 0) report(false);
     };
     glide = requestAnimationFrame(step);
   };
@@ -200,6 +223,7 @@ export function trackTouchScroll(
   el.addEventListener("touchcancel", onEnd, opts);
   return () => {
     stopGlide();
+    report(false);
     el.removeAttribute(OWN_DRAG_ATTR);
     el.removeEventListener("touchstart", onStart);
     el.removeEventListener("touchmove", onMove);

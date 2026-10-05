@@ -218,6 +218,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "mount/phoneDrawer.tsx": "not-readiness",
   "mount/phoneNav.tsx": "not-readiness",
   "mount/settingsSheet.tsx": "not-readiness",
+  "mount/terminalCover.tsx": "not-readiness",
   "mount/terminalKeys.tsx": "not-readiness",
   "mount/terminalOwner.tsx": "not-readiness",
   "palette-focus.spec.ts": "not-readiness",
@@ -228,6 +229,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "phone-nav.spec.ts": "not-readiness",
   "phone-select-copy.spec.ts": "not-readiness",
   "phone-status-strip.spec.ts": "not-readiness",
+  "phone-terminal-cover.spec.ts": "not-readiness",
   "phone-terminal-keys.spec.ts": "not-readiness",
   "phone-terminal-typing.spec.ts": "not-readiness",
   // The anchored entry is a readiness literal the bound check cannot reach. It is

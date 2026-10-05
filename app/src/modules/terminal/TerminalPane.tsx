@@ -7,11 +7,14 @@ import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
+  useState,
 } from "react";
 import { BlockOverlay } from "./block/BlockOverlay";
 import { BlockWatermark } from "./block/BlockWatermark";
 import { TerminalClipboardMenu } from "./components/TerminalClipboardMenu";
+import { HistoryTopNote, useCoverClearsNote } from "./HistoryTopNote";
 import {
   drawnRowHeight,
   HELD_GRID_HEIGHT,
@@ -21,13 +24,14 @@ import {
 import type { RemoteTarget } from "./lib/remote-bridge";
 import { getLiveSlotForLeaf } from "./lib/rendererPool";
 import { trackTouchScroll } from "./lib/touchScroll";
-import { useHistoryTop } from "./lib/useHistoryTop";
+import { useHistoryView } from "./lib/useHistoryTop";
 import {
   focusLeafInput,
   submitToLeaf,
   useTerminalSession,
 } from "./lib/useTerminalSession";
 import { LinkLiveCover, MirrorLiveCover } from "./MirrorNotLive";
+import { CoverOnTouch, type CoverTouch } from "./TerminalCover";
 import { LeafOwnerCursor, TerminalOwnerCursor } from "./TerminalOwnerCursor";
 
 export type TerminalPaneHandle = {
@@ -86,18 +90,33 @@ export const TerminalPane = memo(
     // rises (DL-458): its own grid ran on under the keys with nothing to
     // scroll it.
     const slides = mirrored || touch;
+    const [paneBack, setPaneBack] = useState(false);
     useMirrorFit(
       leafId,
       slides && visible,
       scrollRef,
       mirrored ? "mirror" : "own",
       surfaceRef,
+      setPaneBack,
     );
-    const historyTop = useHistoryTop(
-      leafId,
-      remote !== undefined && visible,
-      surfaceRef,
+    const history = useHistoryView(leafId, touch && visible, surfaceRef);
+    const historyTop = mirrored && history.top;
+    const [dragging, setDragging] = useState(false);
+    // The rows under a cover are being read: it gives way to them. Read back
+    // by either scroller: the pane over a grid taller than it, or the grid's
+    // own history.
+    const reading = touch && (dragging || history.back || paneBack);
+    const coverTouch = useMemo<CoverTouch | null>(
+      () => (touch ? { reading } : null),
+      [touch, reading],
     );
+    // Control gone to another device: the phone's keyboard goes down with it,
+    // and only if it was up for this terminal.
+    const letGo = () => {
+      const typing = document.activeElement;
+      if (typing instanceof HTMLElement && surfaceRef.current?.contains(typing))
+        typing.blur();
+    };
 
     // The note sits in the scroll above the grid, so taking it away would lift
     // every row by its height under the reader's finger. Measured before the
@@ -118,6 +137,7 @@ export const TerminalPane = memo(
       if (historyTop || !gone || !view) return;
       view.scrollTop = Math.max(0, gone.top - gone.height);
     }, [historyTop]);
+    useCoverClearsNote(historyTop, surfaceRef, scrollRef, noteRef);
 
     useEffect(() => {
       if (!touch || !visible) return;
@@ -142,6 +162,7 @@ export const TerminalPane = memo(
         },
         term,
         rowHeight: () => drawnRowHeight(term()),
+        onDrag: setDragging,
       });
     }, [leafId, visible, touch]);
 
@@ -254,21 +275,7 @@ export const TerminalPane = memo(
               clipPath: `inset(var(${ROW_CUT_VAR}, 0px) 0 0 0)`,
             }}
           >
-            {/* Above the grid's first row, never over it: every row it would
-                cover is one the reader came to the top to read. Outside the
-                grid, so no program's redraw can write over it. */}
-            {historyTop ? (
-              <p
-                ref={noteRef}
-                role="status"
-                data-testid="history-top-note"
-                className="sticky left-0 border-b border-border/60 bg-background px-3 py-2 text-sm text-foreground"
-              >
-                Older output is on the computer.
-                <br />
-                This phone keeps only the newest part.
-              </p>
-            ) : null}
+            {historyTop ? <HistoryTopNote ref={noteRef} /> : null}
             <div
               ref={containerRef}
               className="w-full"
@@ -277,13 +284,16 @@ export const TerminalPane = memo(
           </div>
           {/* Who has control is said only of a live screen: one that is not
               the terminal as it is now has no control to take. */}
-          <MirrorLiveCover connection={remote.connection}>
-            <TerminalOwnerCursor
-              pty={remote.sessionId}
-              onTap={() => session.focus()}
-              inStrip={visible}
-            />
-          </MirrorLiveCover>
+          <CoverOnTouch.Provider value={coverTouch}>
+            <MirrorLiveCover connection={remote.connection}>
+              <TerminalOwnerCursor
+                pty={remote.sessionId}
+                onTap={() => session.focus()}
+                onLose={letGo}
+                inStrip={visible}
+              />
+            </MirrorLiveCover>
+          </CoverOnTouch.Provider>
         </div>
       );
     }
@@ -319,13 +329,16 @@ export const TerminalPane = memo(
           </TerminalClipboardMenu>
         )}
         {isPhoneBuild() ? (
-          <LinkLiveCover>
-            <LeafOwnerCursor
-              leafId={leafId}
-              onTap={() => session.focus()}
-              inStrip={visible && focused}
-            />
-          </LinkLiveCover>
+          <CoverOnTouch.Provider value={coverTouch}>
+            <LinkLiveCover>
+              <LeafOwnerCursor
+                leafId={leafId}
+                onTap={() => session.focus()}
+                onLose={letGo}
+                inStrip={visible && focused}
+              />
+            </LinkLiveCover>
+          </CoverOnTouch.Provider>
         ) : (
           <LeafOwnerCursor
             leafId={leafId}

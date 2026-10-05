@@ -323,7 +323,8 @@ describe("the ownership blur, for assistive tech", () => {
 
   it("is announced politely, saying who has it and how to take it", async () => {
     const blur = await blurShown();
-    const lines = Array.from(blur.children, (c) => c.textContent ?? "");
+    const words = blur.querySelector('[data-testid="terminal-cover-words"]');
+    const lines = Array.from(words?.children ?? [], (c) => c.textContent ?? "");
 
     expect([
       blur.getAttribute("role"),
@@ -346,6 +347,22 @@ describe("the ownership blur, for assistive tech", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  // A finger driving the grid decides the word, not which build drew it.
+  it("tells a reader on a touch-driven terminal to tap, in any build", async () => {
+    const mod = await import("./TerminalOwnerCursor");
+    const { CoverOnTouch } = await import("./TerminalCover");
+    render(
+      <CoverOnTouch.Provider value={{ reading: false }}>
+        <mod.TerminalOwnerCursor pty={PTY} />
+      </CoverOnTouch.Provider>,
+    );
+    await vi.waitFor(() => expect(typeof emit).toBe("function"));
+    emit({ payload: word(3) });
+
+    const blur = await screen.findByTestId("terminal-owner-blur");
+    expect(blur.textContent).toBe("iPhone has control.Tap to take control.");
   });
 
   // The mouse press is cancelled, which is what keeps focus off the blur. The

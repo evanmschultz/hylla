@@ -125,7 +125,11 @@ describe("TerminalPane says when its screen is not the terminal now", () => {
     expect(cover?.parentElement).toBe(pane);
     expect(grid?.contains(cover as Node)).toBe(false);
     expect(cover?.className).toMatch(/\babsolute\b/);
-    expect(cover?.className).toMatch(/\binset-0\b/);
+    expect(cover?.className).toMatch(/\binset-x-0\b/);
+    expect(cover?.className).toMatch(/\bbottom-0\b/);
+    // From the pane's top, where nothing stands over the view.
+    expect(cover?.style.top).toBe("var(--terminal-cover-top, 0px)");
+    expect(pane.style.getPropertyValue("--terminal-cover-top")).toBe("");
     // Who has control is not said of a screen that is not the terminal now.
     expect(pane.querySelector('[data-testid="owner-mark"]')).toBeNull();
 
