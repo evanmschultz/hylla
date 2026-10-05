@@ -179,11 +179,12 @@ def create(repo, job, base="HEAD", pid=None, tmp_root=None, env=None, free=None,
     return path
 
 
-def remove(repo, job, delete_branch=True, tmp_root=None):
+def remove(repo, job, delete_branch=True, tmp_root=None, prefix=None):
     """Remove the job's worktree, then its cargo target dirs; delete its branch only if fully merged.
 
     The target dirs go only once git no longer lists the worktree, and inside the lock, so a
-    concurrent `create` of the same name cannot have its fresh build dir reaped. Returns what it did.
+    concurrent `create` of the same name cannot have its fresh build dir reaped. `prefix` names
+    another repository's build dirs (`reap.lane_prefix`). Returns what it did.
     """
     _check_job(job)
     path = os.path.join(lanes_root(repo), PREFIX + job)
@@ -199,7 +200,7 @@ def remove(repo, job, delete_branch=True, tmp_root=None):
             done.append(f"KEPT target dirs of {job}: worktree still present")
         else:
             try:
-                report = reap.reap_lane(job, root=tmp_root, repo=repo)
+                report = reap.reap_lane(job, root=tmp_root, repo=repo, prefix=prefix)
                 done += [f"deleted {p}" for p in report["deleted"]]
                 done += [f"REFUSED {p}: {why}" for p, why in report["refused"]]
             except reap.ReapError as e:
@@ -257,8 +258,11 @@ def list_lanes(repo):
             if w.get("worktree", "").rsplit("/", 1)[-1].startswith(PREFIX)]
 
 
-def recover(repo, remove=False):
+def recover(repo, remove=False, prefix=None):
     """Clean up after crashed jobs: a lane goes only when its owner is PROVABLY gone and it is clean.
+
+    `prefix` names the build dirs of another repository's lanes (`reap.lane_prefix`); left out,
+    they are this repository's.
 
     THE KILLED-JOB CASE IS THE ONLY ONE THAT MATTERS HERE — a killed agent runs no handler, so the
     lock reason's pid is the single piece of evidence left. FOUR REFUSALS, each standing alone:
@@ -315,7 +319,7 @@ def recover(repo, remove=False):
             # The lane's cargo target dir is the disk; the worktree is a rounding error beside it.
             job = os.path.basename(path)[len(PREFIX):]
             try:
-                lane_report = reap.reap_lane(job, repo=repo)
+                lane_report = reap.reap_lane(job, repo=repo, prefix=prefix)
                 report["removed"] += lane_report["deleted"]
                 # A refusal here is the point, not noise: the worktree is gone and something still
                 # holds the target dir. Reporting it is what stops the next reader assuming it went.
@@ -941,7 +945,15 @@ def main(argv):
             else:
                 print(USAGE, file=sys.stderr)
                 return 2
-        print(format_recover(recover(kw.pop("repo", reap.REPO), **kw)))
+        repo = kw.pop("repo", reap.REPO)
+        # Another repository's lanes build into its own prefix; reaping them under this
+        # repository's would hand every same-named Hylla build dir to the deleter.
+        if kw.get("remove") and os.path.realpath(repo) != os.path.realpath(reap.REPO):
+            try:
+                kw["prefix"] = reap.lane_prefix(repo)
+            except reap.ReapError as e:
+                raise WorktreeError(str(e)) from e
+        print(format_recover(recover(repo, **kw)))
         return 0
     if not argv or argv[0] != "stale":
         print(USAGE, file=sys.stderr)

@@ -9,6 +9,15 @@ with "would be overwritten". This refuses that case up front instead.
     python3 -B land.py <lane> -m "type(scope): subject"
     python3 -B land.py <lane> --check      # report readiness, change nothing
     python3 -B land.py <lane> --reap       # already-merged lane: delete it only
+    python3 -B land.py --repo <bage> <lane> --reap [--base origin/main]
+                                           # another repository's lane (`lanes.py --repo`)
+
+ANOTHER REPOSITORY'S LANE (an owned package such as bage) is merged by its own pull request, so
+only --reap is offered. It must be merged into --base, default `origin/main`: the branch it was cut
+from, which a package repository's local `main` lags. Its branch goes by compare-and-delete at the
+tip that was checked, since `branch -d` asks the lagging `main`. Its one build dir is
+`<name>-gate-lane-<lane>` (`reap.lane_prefix`), cleaned from that repository's own checkout; a
+same-named Hylla lane's build dirs and test runtime are not its to touch.
 
 REFUSES rather than guesses:
   · a lane with nothing to commit
@@ -353,7 +362,28 @@ def remove_worktree(lane: Path) -> int:
     return 1
 
 
-def reap(lane: Path, branch: str) -> int:
+def delete_branch(branch: str, tip: str | None) -> int:
+    """`branch -d`, or for another repository's lane a compare-and-delete at `tip`, the commit the
+    merge check passed: `branch -d` asks HEAD, which there is a `main` lagging the remote."""
+    if tip is None:
+        done = run(["git", "branch", "-d", branch], REPO)
+    elif not run(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], REPO).stdout:
+        done = subprocess.CompletedProcess([], 1, "", "not found")
+    else:
+        done = run(["git", "update-ref", "-d", f"refs/heads/{branch}", tip], REPO)
+    if done.returncode == 0:
+        print("ok reap branch")
+    elif "not found" in (done.stderr + done.stdout):
+        print("ok reap branch (already gone)")
+    else:
+        print(f"FAILED at reap branch: {(done.stderr or done.stdout).strip()}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def reap(lane: Path, branch: str, prefix: str | None = None, tip: str | None = None) -> int:
+    """`prefix` and `tip` are set for another repository's lane: its build-dir prefix, and the
+    branch tip the merge check passed."""
     running = settle(lane)
     generated = lane / GENERATED
     if generated.is_dir():
@@ -362,14 +392,8 @@ def reap(lane: Path, branch: str) -> int:
 
     if rc := remove_worktree(lane):
         return rc
-    done = run(["git", "branch", "-d", branch], REPO)
-    if done.returncode == 0:
-        print("ok reap branch")
-    elif "not found" in (done.stderr + done.stdout):
-        print("ok reap branch (already gone)")
-    else:
-        print(f"FAILED at reap branch: {(done.stderr or done.stdout).strip()}", file=sys.stderr)
-        return 1
+    if rc := delete_branch(branch, tip if prefix else None):
+        return rc
 
     # A writer that outlived the settle bound can recreate the folder after the remove.
     deadline = time.monotonic() + (SETTLE_S if running else 0)
@@ -389,6 +413,10 @@ def reap(lane: Path, branch: str) -> int:
     root = scratch_root()
     if root is None:
         return 1
+    if prefix:
+        # lanes.py mints no test runtime for another repository's lane; one of this name is a
+        # Hylla lane's.
+        return clean_build_dirs(job, root, prefix)
     return clean_build_dirs(job, root) or release_test_runtime(job, root)
 
 
@@ -416,13 +444,25 @@ def release_test_runtime(job: str, root: Path) -> int:
     return 1 if report["failed"] else 0
 
 
-def clean_build_dirs(job: str, root: Path | None = None) -> int:
+def manifest_checkout(repo: Path) -> Path | None:
+    """The first checkout of `repo` holding a Cargo.toml: `cargo clean` needs a manifest to run
+    from, and another repository's lane is gone by now while its bare root holds none."""
+    done = run(["git", "worktree", "list", "--porcelain"], repo)
+    for line in done.stdout.splitlines() if done.returncode == 0 else []:
+        path = Path(line.partition(" ")[2])
+        if line.startswith("worktree ") and (path / "Cargo.toml").is_file():
+            return path
+    return None
+
+
+def clean_build_dirs(job: str, root: Path | None = None, prefix: str | None = None) -> int:
     """`cargo clean` every build dir this lane owned, as `reaptool.lane_build_dirs` names them.
 
     Which names are this lane's, and which another live lane or the Dev app owns,
     is decided there for `reap_lane` too. `reaptool.cargo_clean` refuses a held
     build lock and a dir cargo did not make. A kept dir is reported, not a
-    failure; an ownership listing that cannot be trusted is a failure.
+    failure; an ownership listing that cannot be trusted is a failure. `prefix`
+    names another repository's build dir (`reaptool.lane_prefix`).
     """
     if root is None:
         found = run([sys.executable, "-B", str(Path(__file__).with_name("reap.py")), "root"], REPO)
@@ -430,9 +470,18 @@ def clean_build_dirs(job: str, root: Path | None = None) -> int:
             print(f"FAILED at clean build dirs: no declared scratch root: {found.stderr.strip()}", file=sys.stderr)
             return 1
         root = Path(found.stdout.strip())
-    dirs, undecidable = reaptool.lane_build_dirs(job, REPO)
+    try:
+        dirs, undecidable = reaptool.lane_build_dirs(job, REPO, prefix, str(root))
+    except reaptool.ReapError as e:
+        print(f"FAILED at clean build dirs: {e}; cleaned nothing", file=sys.stderr)
+        return 1
     if undecidable:
         print(f"FAILED at clean build dirs: {undecidable}; cleaned nothing", file=sys.stderr)
+        return 1
+    cwd = REPO if prefix is None else manifest_checkout(REPO)
+    if cwd is None:
+        print(f"FAILED at clean build dirs: no checkout of {REPO} holds a Cargo.toml to run "
+              "`cargo clean` from; cleaned nothing", file=sys.stderr)
         return 1
     for name, why in dirs:
         target = root / name
@@ -441,7 +490,7 @@ def clean_build_dirs(job: str, root: Path | None = None) -> int:
         if why:
             print(f"kept {name}: {why}")
             continue
-        status, detail = reaptool.cargo_clean(str(target), REPO)
+        status, detail = reaptool.cargo_clean(str(target), cwd)
         if status == "failed":
             print(f"FAILED at clean {target.name}: {detail}", file=sys.stderr)
             return 1
@@ -456,19 +505,42 @@ def main() -> int:
     ap.add_argument("-m", "--message")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--reap", action="store_true", help="delete an already-merged lane")
+    ap.add_argument("--repo", help="another repository whose lane this is (`lanes.py --repo`); "
+                                   "only --reap is offered for it")
+    ap.add_argument("--base", help="the branch --reap requires the lane merged into: main here, "
+                                   "origin/main for another repository")
     args = ap.parse_args()
+
+    global REPO, LANES
+    prefix = None
+    if args.repo:
+        try:
+            if not reaptool.is_home(args.repo):
+                prefix = reaptool.lane_prefix(args.repo)
+        except reaptool.ReapError as e:
+            print(f"REFUSE: --repo {args.repo}: {e}", file=sys.stderr)
+            return 1
+    if prefix:
+        if not args.reap:
+            print("REFUSE: another repository's lane is merged by its own pull request; only "
+                  "--reap is offered for it", file=sys.stderr)
+            return 1
+        REPO = Path(os.path.realpath(args.repo))
+        LANES = Path(worktrees.lanes_root(str(REPO)))
+    base = args.base or ("origin/main" if prefix else "main")
 
     lane_dir = LANES / f"{PREFIX}{args.lane}"
     branch_name = f"{BRANCH_PREFIX}{args.lane}"
 
     try:
-        return _main(args, lane_dir, branch_name)
+        return _main(args, lane_dir, branch_name, base, prefix)
     except Refusal as e:
         print(f"REFUSE: {e}", file=sys.stderr)
         return 1
 
 
-def _main(args, lane_dir: Path, branch_name: str) -> int:
+def _main(args, lane_dir: Path, branch_name: str, base: str = "main",
+          prefix: str | None = None) -> int:
     if args.reap:
         refusals = []
         # A checkout (`.git` present) must prove itself clean. A folder git already deregistered
@@ -478,17 +550,24 @@ def _main(args, lane_dir: Path, branch_name: str) -> int:
             refusals.append("lane holds uncommitted work; land it instead of reaping it")
         if owned := owner_refusal(lane_dir):
             refusals.append(owned)
+        # The tip is read BEFORE the merge check, so a commit landing in between makes the
+        # compare-and-delete fail instead of deleting a commit nobody checked.
+        tip = run(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch_name}"],
+                  REPO).stdout.strip() or None
         exists = run(["git", "branch", "--list", branch_name], REPO).stdout.strip()
-        merged = run(["git", "branch", "--merged", "main", "--list", branch_name], REPO)
+        merged = run(["git", "branch", "--merged", base, "--list", branch_name], REPO)
         # A branch that is GONE was already reaped; what is left is the
         # directory a half-failed remove stranded, which is exactly this case.
-        if exists and branch_name not in merged.stdout:
-            refusals.append(f"{branch_name} is not merged into main")
+        if merged.returncode != 0:
+            refusals.append(f"cannot tell whether {branch_name} is merged into {base}: "
+                            f"{(merged.stderr or merged.stdout).strip()}")
+        elif exists and branch_name not in merged.stdout:
+            refusals.append(f"{branch_name} is not merged into {base}")
         if refusals:
             for r in refusals:
                 print(f"REFUSE: {r}", file=sys.stderr)
             return 1
-        return reap(lane_dir, branch_name)
+        return reap(lane_dir, branch_name, prefix, tip)
 
     problems, _ = readiness(args.lane)
     if args.check:
