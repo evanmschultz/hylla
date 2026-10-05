@@ -17,16 +17,17 @@ It replaces `docs/evidence/GDD_COPY_MODEL_PLAN_2026-09-22.md`; that plan's paths
   worktree through bage, formats and lints, writes NEW node rows into a DB branch that LINKS to
   its parent, rebuilds edges from the language server; at merge Hylla verifies, fast-forwards git,
   closes the replaced rows, promotes the branch, has a separate agent summarise, and cleans up.
-- **17 lanes (L0-L16), one seam each, three PROVISIONAL lanes (L17-L19)** for the Q4 items,
+- **17 lanes (L0-L16), one seam each, three MVP lanes (L17-L19, DL-515 item 4)** for the Q4 items,
   **plus DL-496 lanes L20-L28** (section 4a). Each starts with an oracle seen failing, and each
   names the code mutation a verify agent applies to prove the oracle fires (HYLLA §4).
 - **At most two Rust lanes run at once (DL-431).** The hot file is
   `crates/hylla-mcp/src/tools/gdd.rs`; only one lane touches it at a time.
 - **DL-496 answered Q1, Q2 and Q3.** Q1: merge order is a setting, default enrich-then-promote.
   Q2/Q3: GDD iterations are not node history; each edit is a one-sentence claim plus a count in
-  audit.db. **Q4 (the three deferrals) is still OPEN.** Two new items wait on the developer:
-  P1 short retention of a failed task's copy, P2 draft/release storage for non-code (section 7).
-  Per DL-496 item 5, only the parts that depend on an open item pause.
+  audit.db. **DL-515 answered P1, P2 and Q4:** a failed or abandoned task's copy is kept for a
+  configurable number of hours (default 24), then cleaned up; non-code drafts use a
+  `release_draft` scheme in the existing version column; L17-L19 are MVP. L23's windows question
+  becomes a benchmark of both shapes; the developer picks (section 7).
 - **An edited or created node always owes a fresh summary** (3.2 step 6): today's fold carries
   enrichment over, so L3 clears it.
 - **Every whole-project write (format-all, the rebase) goes through the same path as an edit**
@@ -347,8 +348,8 @@ gaps labelled (DL-490). An undeclared order refuses the merge, naming the settin
   "N nodes edited on this task have no summary yet; summaries run at merge", and how many have no
   vector.
 - **Concept mappings** to nodes being edited become temporary rows: kept if the node ends
-  byte-unchanged, re-checked after enrichment if it changed (DL-490 item 3). Provisional lane L19,
-  held on Q4.
+  byte-unchanged, re-checked after enrichment if it changed (DL-490 item 3). Lane L19 (MVP,
+  DL-515 item 4).
 
 ### 3.8 The foundation tests on the copy (DL-474 item 3)
 
@@ -626,8 +627,9 @@ gaps labelled (DL-490). An undeclared order refuses the merge, naming the settin
 
 ### L12 `merge-pipeline` — Hylla fires the whole merge, enriches only what changed, cleans up
 
-- **Builds the merge-order setting** (DL-496 item 1). Only its cleanup of a FAILED or abandoned
-  task waits on P1 (section 7); the merged-task path does not.
+- **Builds the merge-order setting** (DL-496 item 1). Cleanup of a FAILED or abandoned task
+  follows P1 (DL-515 item 2): its copy is kept for the declared hours (default 24), then L18's
+  reaper removes it.
 - **Seam:** the orchestration of 3.5 steps 1-8 behind `hylla_gdd_done`.
 - **Oracle (fixture repo, real enrichment route with a declared model):** after one callee edit
   and `hylla_gdd_done`:
@@ -682,12 +684,11 @@ gaps labelled (DL-490). An undeclared order refuses the merge, naming the settin
 - **Red mutation:** re-add one `advance_working_set` call on any leg. The behaviour check fires.
 - **Last.** Touches many files; runs alone.
 
-### Provisional lanes for Q4 (dispatch only on "Q4 a"; dropped only by the developer)
+### MVP lanes for Q4 (DL-515 item 4)
 
-These are ruled requirements. Only the developer defers one (DL-348 item 11), so each has a lane
-now and **all three WAIT ON Q4**.
+These are ruled requirements, and DL-515 item 4 keeps all three in MVP.
 
-### L17 `non-code-copy` — GDD on Markdown and data files (DL-322 items 1 and 3) · PROVISIONAL
+### L17 `non-code-copy` — GDD on Markdown and data files (DL-322 items 1 and 3)
 
 - **Seam:** a task over a non-code artifact: a temp dir of file copies (location per OS, from
   hylla-config) paired with a linked DB branch; the original hashes recorded at copy.
@@ -697,21 +698,21 @@ now and **all three WAIT ON Q4**.
 - **Red mutation:** skip the original-hash check. The changed original is overwritten; the oracle
   fires.
 - **Files:** `crates/hylla-gdd/src/task.rs`; `crates/hylla-config/src/data_dir.rs`.
-- **Waits on Q4, L2, L11.**
+- **Waits on L2, L11.**
 
-### L18 `task-retention` — the retention setting and its reaper (DL-322 item 4) · PROVISIONAL
+### L18 `task-retention` — the retention setting and its reaper (DL-322 item 4, DL-515 item 2)
 
-- **Seam:** a settings.db retention row (project scope, Tauri and MCP, default 30 days, "forever"
-  allowed, documented) and the reaper that applies it to task history.
-- **Oracle:** with retention 0, a merged or abandoned task's history rows are gone after one reap,
-  and every base row is byte-identical; with "forever", nothing is reaped; the setting round-trips
-  through MCP; an abandoned task is reaped the same way.
+- **Seam:** a settings.db retention row in hours (project scope, Tauri and MCP, default 24,
+  documented) and the reaper that removes a FAILED or abandoned task's copy (worktree, git branch,
+  db branch) once it is older than that. DL-496 item 4 and DL-515 item 2 leave no in-between edit
+  store, so the copy is the only task history.
+- **Oracle:** with retention 0, a failed or abandoned task's copy is gone after one reap, and every
+  base row is byte-identical; at the default, a copy younger than 24 h is kept and an older one is
+  reaped; the setting round-trips through MCP.
 - **Red mutation:** reap base rows too. A base row disappears; the oracle fires.
 - **Files:** `crates/hylla-settings`; `crates/hylla-storage-sqlite/src/branch_link.rs`.
-- **Waits on Q4 and P1.** DL-496 item 4 leaves no in-between node rows, so "task history" is at
-  most a failed or abandoned task's copy; P1 decides whether that is kept for N hours.
 
-### L19 `concept-temp-rows` — concept mappings to edited nodes are temporary (DL-490 item 3) · PROVISIONAL
+### L19 `concept-temp-rows` — concept mappings to edited nodes are temporary (DL-490 item 3)
 
 - **Seam:** concept membership rows on a task branch.
 - **Oracle:** a node in a concept group is edited on a task: its mapping becomes a temporary row
@@ -720,7 +721,7 @@ now and **all three WAIT ON Q4**.
 - **Red mutation:** carry the mapping over as confirmed. The changed node's mapping is served as
   confirmed before re-check; the oracle fires.
 - **Files:** the concept-group storage ops; `crates/hylla-storage-sqlite/src/branch_link.rs`.
-- **Waits on Q4 and L11** (the re-check runs after the merge-time enrichment, in either order).
+- **Waits on L11** (the re-check runs after the merge-time enrichment, in either order).
 
 ### 4a. DL-496 lanes (L20-L28)
 
@@ -740,10 +741,24 @@ Same lane rules as section 4. Each oracle is seen failing first.
   to `snapshot_start`/`snapshot_end` (incl. the edges index, `schema.rs:189`). Oracle: a
   dependency change gives the dependant a new uuid, same path id; the old names are absent
   (census with positive control). Runs ALONE: touches most storage files.
-- **L23 `version-axis`** — **WAITS ON THE DEVELOPER (audit gap 1):** version and git ordinal as
-  windows on rows, or kept as a per-snapshot lookup. Either way a mapping row holds semver AND
-  ordinal together (today `--release-version` drops the ordinal, `ingest.rs:842-846`); that part
-  proceeds now.
+- **L23 `version-axis`** — a BENCHMARK LANE (DL-515 item 1, audit gap 1). A mapping row holds
+  semver AND ordinal together in both shapes (today `--release-version` drops the ordinal,
+  `ingest.rs:842-846`); that part is kept whatever he picks.
+  - **Builds BOTH shapes, temporarily:** (A) version and git-hash ordinal start/end columns on
+    node AND edge rows, top-level and indexed (dgraph-style); (B) the per-snapshot lookup
+    (`snapshot_versions`, `schema.rs:191-200`) joined at query time.
+  - **Benchmarks:** filter and point-lookup latency, write cost (ingest and merge) and on-disk
+    size, on the real fixture repos (DL-513) and a scaled synthetic set sized for released use, not
+    internal builds (DL-515 item 3).
+  - **Delivers:** scaling charts plus a plain explanation for the developer; he picks; the losing
+    shape is deleted from the code in this lane.
+  - **Oracle:** both shapes return the same rows for the same version and git-hash range on every
+    fixture and the synthetic set (a row-set diff, with a positive control: one hand-shifted window
+    makes the diff non-empty); after the pick, a name census (positive control first) finds no
+    trace of the loser.
+  - **Red mutation:** shift shape A's `version_end` by one on edges only. The row-set diff fires.
+  - **Files:** `crates/hylla-storage-sqlite/src/schema.rs`, `apply.rs`; `crates/hylla-model/src/release.rs`;
+    a bench target under `crates/hylla-storage-sqlite/benches/`.
 - **L24 `version-comparators`** — `< <= > >= =` over git ordinal and version that FILTER ROWS on
   MCP, CLI and Tauri; an `ordinal:` pin spelling; open end = infinity. Today `version_range` is a
   ceiling check only (`authority_gate.rs:71-74`). Oracle: the same range on all three surfaces
@@ -756,7 +771,8 @@ Same lane rules as section 4. Each oracle is seen failing first.
   re-ingest of an existing artifact, PR review, on demand); **L28** the user prompt naming what
   changed and the handoff to the project's running agents. Oracle (L26): hand-corrupt a window →
   sweep restores it, naming the row. Needs L22.
-- **Non-code draft/release (audit gap 7)** waits on P2; no lane until answered.
+- **Non-code draft/release (audit gap 7)** follows P2 (DL-515 item 3): a `release_draft` scheme in
+  the existing version column, every snapshot after a release its next draft. Lane to be written.
 
 ### Later, named so they are not lost
 
@@ -778,19 +794,19 @@ Each line is one wave. At most two Rust lanes. Only one lane per wave edits `gdd
 | 6 | L6 `file-lease` (gdd.rs, lease.rs) | L15 `foundation-on-copy` | L15 needs L2, L3, L4 |
 | 6b | L10b (3.2a clauses of L10: rebase through the edit path) | — | needs L3, L5, L9 |
 | 7 | L7 `format-lint-queue` (gdd.rs) | L14 `task-queries` | L14 needs fast-ingest L1q |
-| 8 | L8 `own-tests` (new tool file) | L17 `non-code-copy` (PROVISIONAL) | L17 needs Q4, L2, L11 |
-| 9 | L12 `merge-pipeline` (gdd.rs) | L18 `task-retention` (PROVISIONAL) | L12 needs L7-L11; L18 needs Q4, P1 |
-| 9b | L19 `concept-temp-rows` (PROVISIONAL) | L20 `edit-claims` (audit) | L19 needs Q4, L11; L20 needs L3 |
+| 8 | L8 `own-tests` (new tool file) | L17 `non-code-copy` | L17 needs L2, L11 |
+| 9 | L12 `merge-pipeline` (gdd.rs) | L18 `task-retention` | L12 needs L7-L11 |
+| 9b | L19 `concept-temp-rows` | L20 `edit-claims` (audit) | L19 needs L11; L20 needs L3 |
 | 9c | L21 `try-limit` | L25 `earliest-release` (ingest, resolve) | L21 needs L8, L20 |
 | 10 | L16 `retire-band` | — | alone |
 | 11 | L22 `uuid-and-rename` | — | alone: touches most storage files |
-| 12 | L23 `version-axis` (lookup half; windows half on the developer) | L24 `version-comparators` | L24 needs L23 |
+| 12 | L23 `version-axis` (both shapes, benchmark, he picks) | L24 `version-comparators` | L24 needs L23 |
 | 13 | L26 → L27 → L28 `reconcile` | — | need L22, L23 |
 | then | dogfood (3.9) | | not a code lane |
 
-- **Question gates.** L17-L19 dispatch only on "Q4 a". L18 and L12's failed-task cleanup wait on
-  P1; non-code draft/release waits on P2; L23's windows half waits on the developer. Every other
-  part proceeds (DL-496 item 5). A held slot goes to the next unblocked lane.
+- **Question gates.** DL-515 cleared P1, P2 and Q4. Only L23's final pick waits on the developer,
+  after the benchmark; every other part proceeds (DL-496 item 5). A held slot goes to the next
+  unblocked lane.
 - The fast-ingest plan's Rust lanes compete for the same two slots. The orchestrator interleaves;
   this table fixes only the order inside GDD.
 - Shared files beyond `gdd.rs`: `crates/hylla-gdd/src/lib.rs` (one `mod` line per lane, L2 → L6 →
@@ -835,7 +851,11 @@ L23 windows question are asked on card "Version audit: most of DL-496 is NOT bui
 - **Q2, Q3 · ANSWERED (DL-496 item 4):** iterations are not node history; claim + count in
   audit.db, linked to tool calls (L20); configurable try limit escalates to the board (L21).
 
-### P1 · Keep a failed task's copy for a few hours? — PENDING THE DEVELOPER
+### P1 · Keep a failed task's copy for a few hours? — ANSWERED (DL-515 item 2)
+
+- **Ruled:** no store of intermediate edits; a failed or abandoned task's copy is kept for a
+  configurable number of hours (default 24), then cleaned up automatically (L18).
+
 
 - **Debate rec:** no store of intermediate versions (DL-496 item 4 stands). Debugging uses
   audit.db, which already keeps edit arguments verbatim for its retention (default 30 days,
@@ -844,25 +864,29 @@ L23 windows question are asked on card "Version audit: most of DL-496 is NOT bui
   say audit.db holds edit payloads; its retention is the privacy control.
 - **Not proven:** that stored arguments rebuild each intermediate file exactly (format and lint run
   after each edit). A test shows it first if a case needs it.
-- **Waits:** L18; L12's failed-task cleanup.
+- **Unblocked:** L18; L12's failed-task cleanup.
 
-### P2 · Non-code draft/release: new fields or existing ones? — PENDING THE DEVELOPER
+### P2 · Non-code draft/release: new fields or existing ones? — ANSWERED (DL-515 item 3)
+
+- **Ruled:** the debate rec below, no new columns; every snapshot after a release is that
+  release's next draft, automatically (answers the sub-question).
+
 
 - **Debate rec:** no new columns. Add a `release_draft` scheme to `VersionScheme`
   (`crates/hylla-model/src/release.rs`), packed `release << 21 | draft`, `draft == 0` = the
   release; the earliest snapshot carrying a value is the release. No migration.
 - **Sub-question:** is every snapshot a draft, or only one the user marks? It changes only who
   writes the draft number.
-- **Waits:** the non-code half of DL-496 item 2.
+- **Unblocked:** the non-code half of DL-496 item 2.
 
-### Q4 · Three ruled items with no lane — OPEN
+### Q4 · Three ruled items with no lane — ANSWERED (DL-515 item 4: a, all three are MVP)
 
 - **Asked:** only the developer defers a ruled requirement (DL-348 item 11). Three had no lane:
   (1) GDD copies of non-code files (DL-322 items 1, 3); (2) the retention setting itself (DL-322
   item 4); (3) temporary concept rows under GDD (DL-490 item 3).
 - **a) (Rec) Give each a lane now** (they are small): provisional L17, L18, L19 (section 4).
 - **b)** Defer one or more, naming which.
-- **Waits:** L17, L18, L19.
+- **Unblocked:** L17, L18, L19.
 
 ---
 
@@ -880,7 +904,7 @@ L23 windows question are asked on card "Version audit: most of DL-496 is NOT bui
 
 **Dropped from this pass, on purpose:**
 - The app surfaces are named in "Later" only, with no oracle yet. Non-code copies, retention and
-  concept temporary rows now have PROVISIONAL lanes (L17-L19), held on Q4.
+  concept temporary rows have MVP lanes (L17-L19, DL-515 item 4).
 - Per-version uuids (DL-217) are not built in L0-L16; L22 (section 4a) builds them. New tables
   carry one.
 - Doc→code edge proposal and confirmation are left to the doc-linking plan.
@@ -906,6 +930,11 @@ L23 windows question are asked on card "Version audit: most of DL-496 is NOT bui
 ---
 
 ## Changelog
+
+- **2026-10-04, revision 4 (DL-515 folded in; Read/Edit only, read-only git).** P1, P2, Q4
+  answered: L17-L19 are MVP, no longer provisional; L18 reaps failed or abandoned task copies after
+  a declared number of hours (default 24); non-code drafts use `release_draft`. L23 becomes a
+  benchmark lane building both version shapes; the developer picks and the loser is deleted.
 
 - **2026-10-04, revision 3 (DL-496 folded in; Read/Edit only, read-only git).** Q1-Q3 answered
   (merge-order setting in 3.5 and L12; Q3 = a second edit replaces the task-only row, recorded as
