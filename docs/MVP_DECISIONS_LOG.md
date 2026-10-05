@@ -16752,3 +16752,31 @@ versions, Git hash, and snapshot history ... Make sure that we're not getting ri
 Broken if: a removal deletes a node, edge or drift record; an ingest runs without a cap; raising a
 hit cap redoes completed work; the drift checker or LLM doc links are deferred behind another lane.
 
+## DL-486 · INGEST WRITES STRAIGHT TO THE DATABASE IN BATCHES; AN ARTIFACT IS NOT QUERYABLE UNTIL ITS DECLARED INGEST IS COMPLETE (dev-ruled 2026-10-04, board card 24ae5ad1)
+
+The developer, rejecting a staging-file design: "You do structural, build the graph in batches, and
+then you do enrichment and update the DB batch by batch, and you keep going. If something breaks in a
+batch ... You store those things that did succeed from memory straight into the database, and then
+you send the error saying it stopped." "A partially ingested database shouldn't be queryable unless
+the user specifically asks for that to be allowed. Default is no." "If you specifically said you
+wanted full enrichment ... if not every single embedding and summary is in there, you don't allow a
+query, and you request finishing the ingestion." "go and look at the Go era model for handling this
+... It's no new temporary file. It goes straight to the database. We do it in batches so we don't
+overload with thousands of calls." "just a Wi-Fi outage could kill an ingest."
+
+1. No staging file. Structural results are written straight to the database in batches; enrichment
+   (embeddings and summaries) updates the database batch by batch.
+2. When a batch fails after retries run out, everything that succeeded is written before the run
+   stops loudly; what failed is known and recorded, and a rerun picks up only that.
+3. An artifact whose declared ingest (e.g. full enrichment: every embedding and summary) is not
+   complete is not queryable. A query is refused and asks to finish the ingest. A user may allow
+   querying a partial artifact; the default is no.
+4. Calls go out in batches under the adaptive control of DL-481, so a large ingest never floods the
+   endpoint with thousands of single calls.
+5. The Go-era ingest is the reference model for this behaviour; it is studied before the plan is
+   finalised.
+
+Broken if: an ingest writes to a temporary store instead of the database; a failure loses work that
+succeeded; a partial artifact answers a query without the user's opt-in; a rerun redoes completed
+work.
+
