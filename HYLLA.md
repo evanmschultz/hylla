@@ -179,7 +179,8 @@ its subsystem.**
     formats and lints, builds edges from the language server and tree-sitter, and writes a new node
     per edit; summaries come from another agent. Merge: user checks green → byte-verify structural
     ingest → fast-forward git merge through Hylla (conflicts loud, fixed with GDD) → enrichment of
-    changed nodes, everything above them and their dependents → promotion into the parent branch,
+    changed nodes, everything above them and their dependents (a dependant of a changed node
+    re-summarises (DL-348 item 3)) → promotion into the parent branch,
     replaced nodes' windows closing at merge → automatic cleanup. A GDD merge never re-ingests.
   - Today's shipped mechanism edits live state in place — a defect; DL-323 item 4 lists what is KEPT
     and what is REPLACED. **Contained-arm ambiguity returns a typed fail-loud error (SPEC INV-179)**;
