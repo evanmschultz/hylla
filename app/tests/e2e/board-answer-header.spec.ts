@@ -567,57 +567,40 @@ test.describe("answering a board question (live devserver)", () => {
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 
-  test("Delete sits closed at the end of the card, away from Back, and one tap deletes nothing", async ({
+  test("Delete lives in the one card actions control, never beside Back, and one tap deletes nothing", async ({
     page,
   }, testInfo) => {
     const errors = collectBrowserErrors(page);
     const card = await longCard(page, testInfo);
     const { detail } = await open(page, card, false);
-    const del = detail.getByRole("button", { name: "Delete card" });
-    const close = detail.getByRole("button", { name: "Back to board" });
 
-    // Not in the header, which holds only Back and its own arrow, and the
-    // last control of the card's own content.
+    // The header holds Back, its own arrow, and the one control that
+    // changes the card's state (DL-434 item 2); no lone Delete or Archive.
     const headerKeys = detail
       .locator('[data-slot="card-header"]')
       .getByRole("button");
-    await expect(headerKeys).toHaveCount(2);
+    await expect(headerKeys).toHaveCount(3);
     await expect(headerKeys.nth(0)).toHaveAccessibleName("Back to board");
-    await expect(headerKeys.nth(1)).toHaveAccessibleName("Hide header");
-    const order = await detail.evaluate((panel) => {
-      const body = panel.querySelector('[data-testid="kanban-card-body"]');
-      const controls = [
-        ...(body?.querySelectorAll("button, a, summary, textarea") ?? []),
-      ];
-      return controls[controls.length - 1]?.textContent?.trim() ?? null;
-    });
-    expect(order).toBe("Delete card");
-
-    // Closed until asked for: the button is not on screen to be hit.
-    await expect(del).toBeHidden();
-    const more = detail.getByText("Delete this card", { exact: true });
-    await more.scrollIntoViewIfNeeded();
+    await expect(headerKeys.nth(1)).toHaveAccessibleName("Card actions");
+    await expect(headerKeys.nth(2)).toHaveAccessibleName("Hide header");
+    await expect(
+      detail.getByRole("button", { name: /delete|archive/i }),
+    ).toHaveCount(0);
+    const actions = headerKeys.nth(1);
     expect(
-      (await more.boundingBox())?.height ?? 0,
+      (await actions.boundingBox())?.height ?? 0,
       "a 44pt target",
     ).toBeGreaterThanOrEqual(44);
-    await more.click();
-    await del.scrollIntoViewIfNeeded();
-    await expect(del).toBeVisible();
-    const d = await del.boundingBox();
-    const c = await close.boundingBox();
-    if (d === null || c === null) throw new Error("Delete or Back has no box");
-    // A finger aimed at Back cannot land on Delete: a clear gap between them.
-    const gapY = Math.max(d.y - (c.y + c.height), c.y - (d.y + d.height));
-    const gapX = Math.max(d.x - (c.x + c.width), c.x - (d.x + d.width));
-    expect(Math.max(gapX, gapY)).toBeGreaterThanOrEqual(44);
-    expect(d.height, "a 44pt target").toBeGreaterThanOrEqual(44);
+
+    await actions.click();
+    const menu = page.getByRole("menu");
+    await expect(menu).toBeVisible();
     await page.screenshot({
       path: testInfo.outputPath(`delete-place-${testInfo.project.name}.png`),
     });
 
     // One tap asks; it deletes nothing.
-    await del.click();
+    await menu.getByRole("menuitem", { name: "Delete…" }).click();
     const ask = page.getByRole("alertdialog", {
       name: `Delete “${card.title}”?`,
     });

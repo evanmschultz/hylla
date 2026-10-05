@@ -1,23 +1,28 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { BACKEND_URL } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 import { expectInsideScroller } from "./steady";
 
 /**
- * Files a board card links to, opened from its panel against the LIVE
- * devserver: the bytes come from `/attachment` reading the linked file on
- * disk, never a copy. The phone app renders this same screen, so every
- * viewport runs it.
+ * Files a board card links to, from its panel against the LIVE devserver:
+ * thumbnails are the linked file's own bytes from `/attachment`, never a
+ * copy, and every file opens where every file in the app opens (DL-456). The
+ * phone app renders this same screen, so every viewport runs it.
+ *
+ * This page is the board alone, with no file viewer of its own to open in:
+ * what it can show is the question asked first, the answer kept, and that the
+ * file opens in the app. The file opening in the app's own viewer is the
+ * real-app tier's (`tests/real-app/board.test.ts`).
  *
  * SEED CONTRACT — `fixtures/e2e-seed-board.json` writes one card per viewport
  * project keyed `e2e-attach-<project>`, linking a PNG, a Markdown file and a
  * twelve-page PDF, and one keyed `e2e-trust-<project>`, linking one PDF that
  * only that project uses.
  *
- * TRUST — the backend holds a file's bytes back until the person has said
- * they trust that file, and keeps the answer per file. The three shared files
- * are answered "trusted" over the backend's own route before the page loads,
+ * TRUST — the backend holds a file back until the person has said they trust
+ * that file, and keeps the answer per file. The three shared files are
+ * answered "trusted" over the backend's own route before the page loads,
  * which every project may do at once since none ever answers otherwise. The
  * asking itself is driven through the page, on the per-project file, which is
  * put back to "not asked" first so a retry starts where the first try did.
@@ -26,9 +31,11 @@ import { expectInsideScroller } from "./steady";
 const KANBAN_URL = "/kanban.html";
 const IMAGE = "128x128.png";
 const TEXT = "README.md";
-/** Written by `fixtures/make-twelve-pages.py`; its font is not embedded. */
 const PDF = "twelve-pages.pdf";
-const PDF_PAGES = 12;
+
+/** Said where the board runs alone, with no file viewer to open in. */
+const NOWHERE =
+  "This page shows the board alone. Open the card in the Hylla app to open its files.";
 
 interface FreeCard {
   id: string;
@@ -76,17 +83,16 @@ async function attachCard(page: Page, project: string): Promise<FreeCard> {
   return card;
 }
 
-/** What the backend says when asked for a file's bytes. */
-async function backendRead(
+/** What the backend says about a file, as the page reads it before opening. */
+async function backendFacts(
   page: Page,
   attachmentId: string,
 ): Promise<{ status: number; state?: string }> {
-  const res = await page.request.get(`${BACKEND_URL}/attachment`, {
+  const res = await page.request.get(`${BACKEND_URL}/attachment_trust`, {
     params: { id: attachmentId },
   });
-  if (res.ok()) return { status: res.status() };
-  const body = (await res.json()) as { trust?: { state?: string } };
-  return { status: res.status(), state: body.trust?.state };
+  const body = (await res.json()) as { state?: string };
+  return { status: res.status(), state: body.state };
 }
 
 async function openPanel(page: Page, card: FreeCard) {
@@ -170,7 +176,7 @@ async function pinChanges(
 }
 
 test.describe("board card linked files (live devserver)", () => {
-  test("shows the card's files, opens each in the viewer, and closes back to the card", async ({
+  test("shows the card's files from their own bytes, and opens a trusted one with no viewer of the card's own", async ({
     page,
   }, testInfo) => {
     const project = testInfo.project.name;
@@ -205,196 +211,42 @@ test.describe("board card linked files (live devserver)", () => {
       path: testInfo.outputPath(`board-attachments-card-${project}.png`),
     });
 
-    // Image: the viewer shows it; Back returns to the card, focus on the file.
-    await thumb.click();
-    const viewer = page.getByTestId("attachment-viewer");
-    await expect(viewer).toBeVisible();
-    const shown = viewer.getByRole("img", { name: IMAGE });
-    await expect
-      .poll(() =>
-        shown.evaluate(
-          (img: HTMLImageElement) => img.complete && img.naturalWidth,
-        ),
-      )
-      .toBe(128);
-    const axe = await new AxeBuilder({ page })
-      .include('[data-testid="attachment-viewer"]')
-      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
-      .analyze();
-    expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
+    // Every kind opens the same way: no viewer, no PDF engine, no frame of
+    // the card's own; this page says where the file opens instead.
+    for (const name of [IMAGE, TEXT, PDF]) {
+      const control = files.getByRole("button", {
+        name: new RegExp(`^Open linked file ${name.replace(".", "\\.")}`),
+      });
+      await control.click();
+      const open = page.getByTestId("card-file-open");
+      await expect(open).toHaveAttribute("data-step", "nowhere");
+      await expect(open.getByTestId("card-file-nowhere")).toHaveText(NOWHERE);
+      await expect(page.locator("canvas, iframe, embed, object")).toHaveCount(
+        0,
+      );
+      await expect(page.getByText("Back to card")).toHaveCount(0);
+      const axe = await new AxeBuilder({ page })
+        .include('[data-testid="card-file-open"]')
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+        .analyze();
+      expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual(
+        [],
+      );
+      // Close returns to the card, focus on the file that asked.
+      await open.getByRole("button", { name: "Close" }).click();
+      await expect(open).toBeHidden();
+      await expect(detail).toBeVisible();
+      await expect(control).toBeFocused();
+    }
     await page.screenshot({
-      path: testInfo.outputPath(`board-attachments-image-${project}.png`),
+      path: testInfo.outputPath(`board-attachments-nowhere-${project}.png`),
     });
-    await viewer.getByRole("button", { name: "Back to card" }).click();
-    await expect(viewer).toBeHidden();
-    await expect(detail).toBeVisible();
-    await expect(thumb).toBeFocused();
-
-    // Text: shown as text, and Escape is the same way back.
-    const chip = files.getByRole("button", {
-      name: new RegExp(`^Open linked file ${TEXT.replace(".", "\\.")}, `),
-    });
-    await chip.click();
-    await expect(viewer).toBeVisible();
-    await expect(viewer.getByTestId("attachment-text")).toContainText(
-      "--seed-board",
-    );
-    await page.screenshot({
-      path: testInfo.outputPath(`board-attachments-text-${project}.png`),
-    });
-    await page.keyboard.press("Escape");
-    await expect(viewer).toBeHidden();
-    await expect(detail).toBeVisible();
-    await expect(chip).toBeFocused();
 
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 
-  test("shows a PDF in Hylla's viewer: pages drawn as they come near, zoom, keys, and back to the card", async ({
-    page,
-  }, testInfo) => {
-    const project = testInfo.project.name;
-    const errors = collectBrowserErrors(page);
-    const card = await attachCard(page, project);
-    const { detail } = await openPanel(page, card);
-    const files = detail.getByRole("region", { name: "Linked files (3)" });
-    const chip = files.getByRole("button", {
-      name: new RegExp(`^Open linked file ${PDF.replace(".", "\\.")}, `),
-    });
-
-    // Everything pdf.js loads must come from the app or its backend: the
-    // viewer has to work offline and under the shipped CSP.
-    const requested: string[] = [];
-    page.on("request", (r) => requested.push(r.url()));
-    await chip.click();
-
-    const viewer = page.getByTestId("attachment-viewer");
-    const pdf = viewer.getByTestId("attachment-pdf");
-    const count = viewer.getByTestId("pdf-page-count");
-    const zoom = viewer.getByTestId("pdf-zoom");
-    await expect(count).toHaveText(`Page 1 of ${PDF_PAGES}`);
-    const pageN = (n: number) => pdf.locator(`[data-pdf-page="${n}"]`);
-    await expect(pageN(1)).toHaveAttribute("data-drawn", "drawn");
-    // The page's own words, from the file: selectable, and read aloud.
-    await expect(pageN(1).locator(".hylla-pdf-text")).toContainText(
-      `Hylla PDF fixture page 1 of ${PDF_PAGES}`,
-    );
-    // The picture is real ink, not a blank canvas.
-    expect(await inkOn(pageN(1))).toBeGreaterThan(500);
-    // A page well below the part on screen holds its place, undrawn.
-    await expect(pageN(PDF_PAGES)).toHaveAttribute("data-drawn", "waiting");
-    expect(await pdf.locator("canvas").count()).toBeLessThan(PDF_PAGES);
-
-    const origins = new Set(requested.map((u) => new URL(u).origin));
-    const allowed = new Set([
-      new URL(page.url()).origin,
-      new URL(BACKEND_URL).origin,
-    ]);
-    expect([...origins].filter((o) => !allowed.has(o))).toEqual([]);
-    expect(requested.some((u) => /pdf\.worker/.test(u))).toBe(true);
-    // The fixture embeds no font. Its ZapfDingbats line has no device font
-    // to fall back on, so the app's own copy is fetched; its Helvetica is
-    // the device's, and the GPL stand-in pdf.js carries is never asked for.
-    const pdfjsData = () =>
-      requested
-        .map((u) => new URL(u).pathname)
-        .filter((p) => p.startsWith("/pdfjs/"));
-    await expect
-      .poll(pdfjsData)
-      .toContain("/pdfjs/standard_fonts/FoxitDingbats.pfb");
-    expect(pdfjsData().filter((p) => /Liberation|\.ttf$/.test(p))).toEqual([]);
-
-    const axe = await new AxeBuilder({ page })
-      .include('[data-testid="attachment-viewer"]')
-      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
-      .analyze();
-    expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
-    await page.screenshot({
-      path: testInfo.outputPath(`board-attachments-pdf-first-${project}.png`),
-    });
-
-    // Scrolling brings a later page in and lets the first one go.
-    await pageN(9).scrollIntoViewIfNeeded();
-    await expect(pageN(9)).toHaveAttribute("data-drawn", "drawn");
-    await expect(pageN(9).locator(".hylla-pdf-text")).toContainText(
-      `Hylla PDF fixture page 9 of ${PDF_PAGES}`,
-    );
-    expect(await inkOn(pageN(9))).toBeGreaterThan(500);
-    await expect(count).toHaveText(new RegExp(`^Page [89] of ${PDF_PAGES}$`));
-    await expect(pageN(1)).toHaveAttribute("data-drawn", "waiting");
-    expect(await pageAboveControls(viewer)).toBe(0);
-    expect(await inkAboveControls(page, viewer)).toBe(0);
-    await page.screenshot({
-      path: testInfo.outputPath(`board-attachments-pdf-later-${project}.png`),
-    });
-
-    // Zoom: the page grows at once and is drawn again, sharper, when it rests.
-    const widthOf = (n: number) =>
-      pageN(n).evaluate((el) => el.getBoundingClientRect().width);
-    const pixelsOf = (n: number) =>
-      pageN(n)
-        .locator("canvas")
-        .evaluate((c: HTMLCanvasElement) => c.width);
-    const fitWidth = await widthOf(9);
-    const fitPixels = await pixelsOf(9);
-    await viewer.getByRole("button", { name: "Zoom in" }).click();
-    await expect(zoom).toHaveText("125%");
-    expect(await widthOf(9)).toBeCloseTo(fitWidth * 1.25, 0);
-    await expect.poll(() => pixelsOf(9)).toBeGreaterThan(fitPixels);
-    // The controls stay in view while the wider page scrolls.
-    await expect(viewer.getByRole("toolbar")).toBeInViewport({ ratio: 1 });
-
-    // A two-finger spread on the page zooms it further.
-    await pageN(9).evaluate((el) => {
-      const box = el.getBoundingClientRect();
-      const y = box.top + 40;
-      const finger = (type: string, pointerId: number, x: number) =>
-        el.dispatchEvent(
-          new PointerEvent(type, {
-            pointerId,
-            pointerType: "touch",
-            clientX: x,
-            clientY: y,
-            bubbles: true,
-          }),
-        );
-      finger("pointerdown", 1, box.left + 100);
-      finger("pointerdown", 2, box.left + 150);
-      finger("pointermove", 2, box.left + 200);
-      finger("pointerup", 2, box.left + 200);
-      finger("pointerup", 1, box.left + 100);
-    });
-    await expect(zoom).toHaveText("250%");
-    // Drawn again at the new size, not the old picture stretched.
-    await expect.poll(() => pixelsOf(9)).toBeGreaterThan(fitPixels * 2.4);
-    // Taken first, so a strip the checks below refuse can be looked at.
-    await page.screenshot({
-      path: testInfo.outputPath(`board-attachments-pdf-zoomed-${project}.png`),
-    });
-    expect(await pageAboveControls(viewer)).toBe(0);
-    expect(await inkAboveControls(page, viewer)).toBe(0);
-    await viewer.getByRole("button", { name: "Fit width" }).click();
-    await expect(zoom).toHaveText("100%");
-    expect(await widthOf(9)).toBeCloseTo(fitWidth, 0);
-
-    // Keyboard: the file region takes focus and End reaches the last page.
-    const body = viewer.getByTestId("attachment-viewer-body");
-    await body.focus();
-    await page.keyboard.press("End");
-    await expect(count).toHaveText(`Page ${PDF_PAGES} of ${PDF_PAGES}`);
-    await expect(pageN(PDF_PAGES)).toHaveAttribute("data-drawn", "drawn");
-
-    await viewer.getByRole("button", { name: "Back to card" }).click();
-    await expect(viewer).toBeHidden();
-    await expect(detail).toBeVisible();
-    await expect(chip).toBeFocused();
-
-    await expect(page.locator('[role="alert"]')).toHaveCount(0);
-    expect(errors, errors.join("\n")).toHaveLength(0);
-  });
-
-  test("asks before it opens a file, keeps the answer, and shows nothing of the file until trusted", async ({
+  test("asks before it opens a file, keeps the answer, and reads nothing of the file until trusted", async ({
     page,
   }, testInfo) => {
     const project = testInfo.project.name;
@@ -415,8 +267,8 @@ test.describe("board card linked files (live devserver)", () => {
       data: { path },
     });
     expect(await undone.json()).toBe(true);
-    expect(await backendRead(page, attachment.attachment_id)).toEqual({
-      status: 403,
+    expect(await backendFacts(page, attachment.attachment_id)).toEqual({
+      status: 200,
       state: "unknown",
     });
 
@@ -429,13 +281,13 @@ test.describe("board card linked files (live devserver)", () => {
     });
     await chip.click();
 
-    // The question, in the viewer's own window, with what Hylla knows.
-    const viewer = page.getByTestId("attachment-viewer");
-    const prompt = viewer.getByTestId("file-trust-prompt");
+    // The question, in a small window of its own, with what Hylla knows.
+    const open = page.getByTestId("card-file-open");
+    const prompt = open.getByTestId("file-trust-prompt");
     await expect(prompt).toBeVisible();
-    await expect(viewer).toHaveAttribute("data-mode", "ask");
+    await expect(open).toHaveAttribute("data-step", "ask");
     await expect(
-      viewer.getByRole("heading", { name: "Trust this file?" }),
+      open.getByRole("heading", { name: "Trust this file?" }),
     ).toBeVisible();
     await expect(prompt).toHaveAttribute("data-trust-state", "unknown");
     await expect(prompt.getByTestId("file-trust-path")).toHaveText(path);
@@ -446,25 +298,20 @@ test.describe("board card linked files (live devserver)", () => {
     await expect(facts).toContainText("e2e-orchestrator");
     await expect(facts).toContainText(`the card “${card.title}”`);
 
-    // Nothing of the file is on the page, and nothing that draws one loaded.
-    await expect(viewer.getByTestId("attachment-pdf")).toHaveCount(0);
-    await expect(viewer.getByTestId("attachment-viewer-body")).toHaveCount(0);
-    await expect(viewer.locator("canvas, iframe, embed, object")).toHaveCount(
-      0,
-    );
-    // The page imports the worker's address (`?url`) at load; the worker
-    // itself is fetched only when a PDF is opened.
-    const drawing = () =>
-      requested.filter(
-        (u) =>
-          /\/pdfjs\//.test(u) || (/pdf\.worker/.test(u) && !u.endsWith("?url")),
+    // Nothing of the file is on the page, and nothing read its bytes.
+    await expect(open.locator("canvas, iframe, embed, object")).toHaveCount(0);
+    const bytesRead = () =>
+      requested.filter((u) =>
+        u.includes(
+          `/attachment?id=${encodeURIComponent(attachment.attachment_id)}`,
+        ),
       );
-    expect(drawing()).toEqual([]);
+    expect(bytesRead()).toEqual([]);
 
     // The safe answer holds focus; both answers and the explanation are
     // large enough to press.
-    const deny = viewer.getByRole("button", { name: "Don't open" });
-    const allow = viewer.getByRole("button", { name: "Trust and open" });
+    const deny = open.getByRole("button", { name: "Don't open" });
+    const allow = open.getByRole("button", { name: "Trust and open" });
     const why = prompt.getByTestId("file-trust-why");
     await expect(deny).toBeFocused();
     for (const target of [deny, allow, why.locator("summary")]) {
@@ -484,7 +331,7 @@ test.describe("board card linked files (live devserver)", () => {
         Promise.all(document.getAnimations().map((a) => a.finished)),
       );
       return new AxeBuilder({ page })
-        .include('[data-testid="attachment-viewer"]')
+        .include('[data-testid="card-file-open"]')
         .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
         .analyze();
     };
@@ -503,12 +350,12 @@ test.describe("board card linked files (live devserver)", () => {
       height: Math.round(full.height / 1.5),
     };
     const fits = async () => {
-      const title = viewer.getByRole("heading", { name: "Trust this file?" });
+      const title = open.getByRole("heading", { name: "Trust this file?" });
       for (const part of [title, deny, allow]) {
         await expect(part).toBeInViewport({ ratio: 1 });
       }
       // Nothing runs off the side, in the window or in the part that scrolls.
-      for (const box of [viewer, prompt]) {
+      for (const box of [open, prompt]) {
         expect(
           await box.evaluate((el) => el.scrollWidth - el.clientWidth),
         ).toBeLessThanOrEqual(0);
@@ -528,6 +375,9 @@ test.describe("board card linked files (live devserver)", () => {
     await expect(why).toHaveAttribute("open", "");
     await expect(why.locator("li").first()).toHaveText(
       "A file can carry code that attacks the program that opens it.",
+    );
+    await expect(why.locator("li").nth(1)).toHaveText(
+      "Hylla opens it in its own file viewer, where every file opens.",
     );
     await expect(why.locator("li").first()).toBeInViewport({ ratio: 1 });
     await fits();
@@ -630,26 +480,24 @@ test.describe("board card linked files (live devserver)", () => {
 
     // Escape answers nothing.
     await page.keyboard.press("Escape");
-    await expect(viewer).toBeHidden();
+    await expect(open).toBeHidden();
     await expect(chip).toBeFocused();
-    expect((await backendRead(page, attachment.attachment_id)).state).toBe(
+    expect((await backendFacts(page, attachment.attachment_id)).state).toBe(
       "unknown",
     );
 
     // "Don't open" is kept, on the backend, and the file says so calmly.
     await chip.click();
-    await viewer.getByRole("button", { name: "Don't open" }).click();
-    await expect(viewer).toBeHidden();
+    await open.getByRole("button", { name: "Don't open" }).click();
+    await expect(open).toBeHidden();
     await expect(chip).toBeFocused();
-    expect(await backendRead(page, attachment.attachment_id)).toEqual({
-      status: 403,
-      state: "denied",
-    });
+    expect((await backendFacts(page, attachment.attachment_id)).state).toBe(
+      "denied",
+    );
     await chip.click();
-    const calm = viewer.getByTestId("file-trust-denied");
+    const calm = open.getByTestId("file-trust-denied");
     await expect(calm).toContainText("You chose not to open this file.");
-    await expect(viewer.getByTestId("file-trust-prompt")).toHaveCount(0);
-    await expect(viewer.locator("canvas")).toHaveCount(0);
+    await expect(open.getByTestId("file-trust-prompt")).toHaveCount(0);
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
     axe = await scan();
     expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
@@ -657,51 +505,29 @@ test.describe("board card linked files (live devserver)", () => {
       path: testInfo.outputPath(`trust-denied-${project}.png`),
     });
 
-    // Still nothing that draws a PDF has been fetched.
-    expect(drawing()).toEqual([]);
-
-    // The way back: decide again, trust it, and the file is drawn.
+    // The way back: decide again, trust it, and it is told where it opens.
     await calm.getByRole("button", { name: "Decide again" }).click();
-    await expect(viewer.getByTestId("file-trust-prompt")).toHaveAttribute(
+    await expect(open.getByTestId("file-trust-prompt")).toHaveAttribute(
       "data-trust-state",
       "denied",
     );
     await expect(
-      viewer.getByRole("button", { name: "Don't open" }),
+      open.getByRole("button", { name: "Don't open" }),
     ).toBeFocused();
-    await viewer.getByRole("button", { name: "Trust and open" }).click();
-    const pdf = viewer.getByTestId("attachment-pdf");
-    await expect(viewer.getByTestId("pdf-page-count")).toHaveText(
-      "Page 1 of 1",
+    await open.getByRole("button", { name: "Trust and open" }).click();
+    await expect(open.getByTestId("card-file-nowhere")).toHaveText(NOWHERE);
+    expect((await backendFacts(page, attachment.attachment_id)).state).toBe(
+      "trusted",
     );
-    const first = pdf.locator('[data-pdf-page="1"]');
-    await expect(first).toHaveAttribute("data-drawn", "drawn");
-    await expect(first.locator(".hylla-pdf-text")).toContainText(
-      `Ask-first fixture for ${project}.`,
-    );
-    // Two lines of words: fewer dark pixels than a full page, never none.
-    expect(await inkOn(first)).toBeGreaterThan(100);
-    // What the checks above looked for is what a drawn PDF does fetch.
-    expect(drawing().some((u) => /pdf\.worker/.test(u))).toBe(true);
-    expect((await backendRead(page, attachment.attachment_id)).status).toBe(
-      200,
-    );
-    await viewer.getByRole("button", { name: "Back to card" }).click();
-    await expect(viewer).toBeHidden();
+    await open.getByRole("button", { name: "Close" }).click();
+    await expect(open).toBeHidden();
 
-    // Trusted: the next open goes straight to the file.
+    // Trusted: the next open asks nothing.
     await chip.click();
-    await expect(first).toHaveAttribute("data-drawn", "drawn");
-    await expect(viewer.getByTestId("file-trust-prompt")).toHaveCount(0);
+    await expect(open.getByTestId("card-file-nowhere")).toBeVisible();
+    await expect(open.getByTestId("file-trust-prompt")).toHaveCount(0);
 
-    // The only errors are the browser reporting the reads the backend
-    // held back, and there were some: the page did ask.
-    const heldBack = errors.filter(
-      (e) => /\/attachment\?id=/.test(e) && /\b403\b/.test(e),
-    );
-    expect(heldBack.length).toBeGreaterThan(0);
-    const other = errors.filter((e) => !heldBack.includes(e));
-    expect(other, other.join("\n")).toHaveLength(0);
+    expect(errors, errors.join("\n")).toHaveLength(0);
   });
 });
 
@@ -740,102 +566,3 @@ test("serves pdf.js its data files from the app, and never the GPL font it carri
   const outside = await head("/pdfjs/wasm/..%2Fpackage.json");
   expect(outside.start).not.toBe('{\n  "');
 });
-
-/**
- * How far the part of any page that can be seen reaches above the bottom of
- * the PDF controls, in CSS pixels; zero when no page shows over or above
- * them. A page showing there reads as a stray strip of text by the page
- * count.
- */
-function pageAboveControls(viewer: Locator): Promise<number> {
-  return viewer.evaluate((root) => {
-    const body = root
-      .querySelector('[data-testid="attachment-viewer-body"]')
-      ?.getBoundingClientRect();
-    const bar = root.querySelector('[role="toolbar"]')?.getBoundingClientRect();
-    if (!body || !bar) return Number.NaN;
-    let worst = 0;
-    let seen = 0;
-    for (const page of root.querySelectorAll("[data-pdf-page]")) {
-      const box = page.getBoundingClientRect();
-      // Only the part the file region does not clip can be seen.
-      const top = Math.max(box.top, body.top);
-      if (Math.min(box.bottom, body.bottom) <= top) continue;
-      seen += 1;
-      worst = Math.max(worst, bar.bottom - top);
-    }
-    // No page on screen would make the answer empty, not clean.
-    return seen === 0 ? Number.NaN : worst;
-  });
-}
-
-/**
- * How many pixels in the first rows of the PDF controls are not the viewer's
- * own background. Boxes cannot see this: when the viewer sits on a part
- * pixel, a page can paint into the row the controls start in while every box
- * still says they touch.
- */
-async function inkAboveControls(page: Page, viewer: Locator): Promise<number> {
-  const strip = await viewer.evaluate((root) => {
-    const bar = root.querySelector('[role="toolbar"]')?.getBoundingClientRect();
-    if (!bar) return null;
-    return {
-      // Clear of rounded corners; the rows sit in the controls' padding,
-      // above anything they draw.
-      x: Math.ceil(bar.left) + 8,
-      y: Math.floor(bar.top),
-      width: Math.floor(bar.width) - 16,
-      height: 3,
-      background: getComputedStyle(root).backgroundColor,
-    };
-  });
-  if (strip === null) return Number.NaN;
-  const { background, ...clip } = strip;
-  const shot = (await page.screenshot({ clip })).toString("base64");
-  return page.evaluate(
-    async ({ shot, background }) => {
-      const image = new Image();
-      image.src = `data:image/png;base64,${shot}`;
-      await image.decode();
-      const canvas = document.createElement("canvas");
-      canvas.width = image.naturalWidth;
-      canvas.height = image.naturalHeight;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return Number.NaN;
-      // The same canvas turns the CSS colour into the bytes to compare with.
-      ctx.fillStyle = background;
-      ctx.fillRect(0, 0, 1, 1);
-      const want = ctx.getImageData(0, 0, 1, 1).data;
-      ctx.drawImage(image, 0, 0);
-      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      let off = 0;
-      for (let i = 0; i < data.length; i += 4) {
-        if (
-          Math.abs(data[i] - want[0]) > 3 ||
-          Math.abs(data[i + 1] - want[1]) > 3 ||
-          Math.abs(data[i + 2] - want[2]) > 3
-        ) {
-          off += 1;
-        }
-      }
-      return off;
-    },
-    { shot, background },
-  );
-}
-
-/** How many clearly dark pixels the page's picture holds. */
-function inkOn(pdfPage: Locator): Promise<number> {
-  return pdfPage.locator("canvas").evaluate((canvas: HTMLCanvasElement) => {
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return 0;
-    const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    let dark = 0;
-    for (let i = 0; i < data.length; i += 4) {
-      if (data[i + 3] > 200 && data[i] + data[i + 1] + data[i + 2] < 200) {
-        dark += 1;
-      }
-    }
-    return dark;
-  });
-}

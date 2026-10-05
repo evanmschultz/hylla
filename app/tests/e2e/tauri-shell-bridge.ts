@@ -80,6 +80,8 @@ export const KANBAN_ROUTES: Record<string, string> = {
   hylla_workflow_events: "GET /workflow_events",
   hylla_card_answer: "POST /card_answer",
   hylla_card_delete: "POST /card_delete",
+  hylla_card_move: "POST /card_move",
+  hylla_card_archive: "POST /card_archive",
 };
 
 /**

@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { BACKEND_URL, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 
@@ -47,15 +47,25 @@ async function openPanel(page: Page, card: FreeCard) {
   await page.keyboard.press("Enter");
   const detail = page.getByTestId("kanban-card-detail");
   await expect(detail).toBeVisible();
-  // Delete ends the card, closed until asked for; opened by keyboard, as a
-  // person without a pointer would.
-  const more = detail.getByText("Delete this card", { exact: true });
-  await expect(
-    detail.getByRole("button", { name: "Delete card" }),
-  ).toBeHidden();
-  await more.focus();
-  await page.keyboard.press("Enter");
+  // No lone Delete button anywhere on the card (DL-434 item 2).
+  await expect(detail.getByRole("button", { name: /delete/i })).toHaveCount(0);
   return { button, detail };
+}
+
+/**
+ * Asks to delete from the card's one actions control, by keyboard, as a
+ * person without a pointer would: the control, then the last row, Delete….
+ */
+async function askToDelete(page: Page, detail: Locator) {
+  const actions = detail.getByRole("button", { name: "Card actions" });
+  await actions.focus();
+  await page.keyboard.press("Enter");
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("End");
+  await expect(menu.getByRole("menuitem", { name: "Delete…" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  return actions;
 }
 
 test.describe("board card delete (live devserver)", () => {
@@ -84,11 +94,11 @@ test.describe("board card delete (live devserver)", () => {
         }),
       });
     });
-    await detail.getByRole("button", { name: "Delete card" }).click();
+    await askToDelete(page, detail);
     const ask = page.getByRole("alertdialog", {
       name: `Delete “${card.title}”?`,
     });
-    await ask.getByRole("button", { name: "Delete" }).click();
+    await ask.getByRole("button", { name: "Delete card" }).click();
 
     const alert = detail.getByRole("alert");
     await expect(alert).toBeVisible();
@@ -117,16 +127,15 @@ test.describe("board card delete (live devserver)", () => {
       );
     const { detail } = await openPanel(page, card);
 
-    const del = detail.getByRole("button", { name: "Delete card" });
-    await del.scrollIntoViewIfNeeded();
-    await expect(del).toBeVisible();
+    await expect(
+      detail.getByRole("button", { name: "Card actions" }),
+    ).toBeVisible();
     await page.screenshot({
       path: testInfo.outputPath(`board-card-delete-panel-${project}.png`),
     });
 
     // Cancel first: nothing changes.
-    await del.focus();
-    await page.keyboard.press("Enter");
+    const actions = await askToDelete(page, detail);
     const ask = page.getByRole("alertdialog", {
       name: `Delete “${card.title}”?`,
     });
@@ -170,17 +179,20 @@ test.describe("board card delete (live devserver)", () => {
     });
     await page.keyboard.press("Enter");
     await expect(ask).toBeHidden();
+    // Back where the person was: the control that asked.
+    await expect(actions).toBeFocused();
     expect(await deleteTarget(page, project), "Cancel deletes nothing").toEqual(
       card,
     );
 
     // Now for real, by keyboard: Tab from Cancel to Delete.
-    await del.focus();
-    await page.keyboard.press("Enter");
+    await askToDelete(page, detail);
     await expect(ask).toBeVisible();
     await expect(cancel).toBeFocused();
     await page.keyboard.press("Tab");
-    await expect(ask.getByRole("button", { name: "Delete" })).toBeFocused();
+    await expect(
+      ask.getByRole("button", { name: "Delete card" }),
+    ).toBeFocused();
     await page.keyboard.press("Enter");
 
     await expect(detail).toBeHidden();

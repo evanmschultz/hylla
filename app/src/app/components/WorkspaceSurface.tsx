@@ -39,6 +39,8 @@ type Props = {
   onSetMarkdownView: EditorStackProps["onSetMarkdownView"];
   onOpenGraph: () => void;
   onOpenTerminal: () => void;
+  /** Opens a file where every file opens; the board's card files go there. */
+  onOpenFile: (path: string) => void;
 };
 
 /**
@@ -67,6 +69,7 @@ export function WorkspaceSurface({
   onSetMarkdownView,
   onOpenGraph,
   onOpenTerminal,
+  onOpenFile,
 }: Props) {
   const compact = useCompactLayout();
   const kind = activeTab?.kind;
@@ -204,7 +207,12 @@ export function WorkspaceSurface({
             )}
             aria-hidden={!shown}
           >
-            <FeatureSurface kind={feature} focusKey={shown ? 1 : null} />
+            <FeatureSurface
+              kind={feature}
+              focusKey={shown ? 1 : null}
+              onOpenFile={onOpenFile}
+              shown={shown}
+            />
           </div>
         );
       })}

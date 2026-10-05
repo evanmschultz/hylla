@@ -543,4 +543,215 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       await wd.until("Back", () => wd.find('[data-testid="kanban-card-back"]')),
     );
   }, 120_000);
+
+  /**
+   * DL-517: search, sort and filters sit under the heading, above what waits
+   * on the person. DL-434 item 2: one control moves and archives a card.
+   */
+  it("keeps the finder above what waits on you, and moves and archives a card from its one actions control", async () => {
+    await showBoard();
+    const q = mint("actions", "Plain text.", "Move me?");
+    await wd.until(
+      "the card",
+      () => wd.find(`[data-board-card-id="${q.cardId}"]`),
+      30_000,
+    );
+    const order = await wd.run<{ bar: number; waiting: number } | null>(
+      `const bar = document.querySelector('[data-testid="kanban-finder-bar"]');
+       const waiting = document.querySelector('[data-testid="kanban-waiting"]');
+       if (!bar || !waiting) return null;
+       return { bar: bar.getBoundingClientRect().bottom, waiting: waiting.getBoundingClientRect().top };`,
+    );
+    expect(order).not.toBeNull();
+    expect(order?.bar ?? 0).toBeLessThanOrEqual((order?.waiting ?? 0) + 1);
+    await shot("board-17-finder-above-waiting");
+
+    await wd.click(
+      await wd.until("the card", () =>
+        wd.find(`[data-board-card-id="${q.cardId}"]`),
+      ),
+    );
+    await wd.until("Card actions", () =>
+      wd.find('[data-testid="kanban-card-actions"]'),
+    );
+    const pick = async (words: string) => {
+      // Opened from the keyboard: the in-app driver's click is the
+      // element's own, which a menu opened on a press never sees.
+      await wd.run(
+        `document.querySelector('[data-testid="kanban-card-actions"]')?.focus();`,
+      );
+      await wd.press("");
+      await wd.click(
+        await wd.until(words, () =>
+          wd
+            .run<boolean>(
+              `const row = [...document.querySelectorAll('[role="menu"] [role^="menuitem"]')]
+                 .find((r) => (r.textContent ?? "") === arguments[0]);
+               row?.setAttribute("data-realapp-row", "");
+               return row !== undefined;`,
+              words,
+            )
+            .then((found) => (found ? wd.find("[data-realapp-row]") : null)),
+        ),
+      );
+      await wd.run(
+        `document.querySelector("[data-realapp-row]")?.removeAttribute("data-realapp-row");`,
+      );
+    };
+    await pick("Move right to Ready");
+    await wd.until("moved", async () =>
+      (await wd.run<string | null>(
+        `return document.querySelector('[data-testid="kanban-card-detail"] [data-slot="card-description"]')?.textContent ?? null;`,
+      )) === "In Ready"
+        ? true
+        : null,
+    );
+    const board = workWrite("hylla_board_get", {}) as {
+      cards: { card_id: string; column: string }[];
+    };
+    expect(board.cards.find((c) => c.card_id === q.key)?.column).toBe("ready");
+    await shot("board-18-moved");
+
+    await pick("Archive…");
+    const confirm = await wd.until("Archive card", () =>
+      wd
+        .run<boolean>(
+          `const b = [...document.querySelectorAll('[role="alertdialog"] button')]
+             .find((x) => x.textContent === "Archive card");
+           b?.setAttribute("data-realapp-archive", "");
+           return b !== undefined;`,
+        )
+        .then((found) => (found ? wd.find("[data-realapp-archive]") : null)),
+    );
+    await shot("board-19-archive-ask");
+    await wd.click(confirm);
+    const notice = await wd.until("the archive said", () =>
+      wd.run<string | null>(
+        `return document.querySelector('[data-testid="kanban-card-detail"]') ? null
+           : document.querySelector('[data-testid="kanban-notice"]')?.textContent ?? null;`,
+      ),
+    );
+    expect(notice).toBe("Archived “Real app actions”.");
+    await shot("board-20-archived");
+  }, 120_000);
+
+  /**
+   * DL-456: a file a card links opens where every file opens, the app's own
+   * editor, with no viewer of the card's own; closing it with changes asks
+   * to save or revert, and the card is where the person left it.
+   */
+  it("opens a card's file in the app's own editor, asks first, and closing with changes asks to save", async () => {
+    await showBoard();
+    const q = mint("file", "Plain text.", "Read the notes?");
+    const dir = path.join(path.dirname(DATA as string), "realapp-files");
+    mkdirSync(dir, { recursive: true });
+    const name = `notes-${stamp}.txt`;
+    const file = path.join(dir, name);
+    writeFileSync(file, "first line\n");
+    workWrite("hylla_card_attach", {
+      card_key: q.key,
+      author: ORCH,
+      paths: [file],
+    });
+    const opener = await wd.until(
+      "the card",
+      () => wd.find(`[data-board-card-id="${q.cardId}"]`),
+      30_000,
+    );
+    await wd.click(opener);
+    const chip = await wd.until(
+      "the file on the card",
+      () =>
+        wd.find(
+          `[data-testid="kanban-card-detail"] button[aria-label^="Open linked file ${name}"]`,
+        ),
+      30_000,
+    );
+    await wd.click(chip);
+
+    // Never opened before: asked first, in words, before anything opens.
+    const allow = await wd.until("the trust question", () =>
+      wd.find(
+        '[data-testid="card-file-open"] [data-testid="file-trust-allow"]',
+      ),
+    );
+    await shot("board-13-file-ask");
+    await wd.click(allow);
+
+    // Where every file opens: the editor, with the file's own words, and the
+    // card still open in the board where the person left it.
+    const opened = await wd.until("the file in the editor", () =>
+      wd.run<{ text: string; card: boolean; viewer: number } | null>(
+        `const text = [...document.querySelectorAll(".cm-content")]
+           .map((c) => c.textContent ?? "")
+           .find((t) => t.includes("first line"));
+         if (text === undefined) return null;
+         return {
+           text,
+           card: document.querySelector('[data-testid="kanban-card-detail"]') !== null,
+           viewer: document.querySelectorAll('[data-testid="card-file-open"], [data-testid="attachment-viewer"]').length,
+         };`,
+      ),
+    );
+    expect(opened).toMatchObject({ card: true, viewer: 0 });
+    await shot("board-14-file-in-editor");
+
+    // Changed, then closed: asked to save or revert; Save writes the file.
+    const editor = await wd.until("the editor's text", () =>
+      wd.find(".cm-content"),
+    );
+    await wd.type(editor, "second line ");
+    const close = await wd.until("the file's tab close", () =>
+      wd
+        .run<boolean>(
+          `const tab = [...document.querySelectorAll("button")]
+             .find((b) => (b.textContent ?? "").includes(arguments[0]) && b.parentElement?.querySelector('button[aria-label="Close tab"]'));
+           tab?.parentElement?.querySelector('button[aria-label="Close tab"]')?.setAttribute("data-realapp-close", "");
+           return tab !== undefined;`,
+          name,
+        )
+        .then((found) => (found ? wd.find("[data-realapp-close]") : null)),
+    );
+    await wd.click(close);
+    const ask = await wd.until("save or revert", () =>
+      wd.run<string[] | null>(
+        `const d = document.querySelector('[data-testid="close-unsaved-ask"]');
+         return d ? [...d.querySelectorAll("button")].filter((b) => !b.hidden).map((b) => b.textContent ?? "") : null;`,
+      ),
+    );
+    expect(ask).toEqual(["Cancel", "Revert", "Save"]);
+    await shot("board-15-file-save-or-revert");
+    await wd.click(
+      await wd.until("Save", () =>
+        wd
+          .run<boolean>(
+            `const save = [...document.querySelectorAll('[data-testid="close-unsaved-ask"] button')]
+               .find((b) => b.textContent === "Save");
+             save?.setAttribute("data-realapp-save", "");
+             return save !== undefined;`,
+          )
+          .then((found) => (found ? wd.find("[data-realapp-save]") : null)),
+      ),
+    );
+    await wd.until("the file saved", async () => {
+      if (readFileSync(file, "utf8").includes("second line")) return true;
+      // Said with the failure: what the app put on screen about the save.
+      throw new Error(
+        await wd.run<string>(
+          `return [...document.querySelectorAll("[data-sonner-toast], [role='alert'], [data-testid='close-unsaved-ask']")]
+             .map((t) => t.textContent ?? "").join(" | ");`,
+        ),
+      );
+    });
+    await wd.until("the question gone once saved", async () =>
+      (await wd.find('[data-testid="close-unsaved-ask"]')) ? null : true,
+    );
+    await wd.until("the card where it was", async () =>
+      (await wd.find('[data-testid="kanban-card-detail"]')) ? true : null,
+    );
+    await shot("board-16-file-saved-card-kept");
+    await wd.click(
+      await wd.until("Back", () => wd.find('[data-testid="kanban-card-back"]')),
+    );
+  }, 180_000);
 });

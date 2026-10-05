@@ -2447,6 +2447,40 @@ impl WorkGraph {
             })??;
         Ok((node, bytes))
     }
+
+    /// The attachment `id` with its file as it is on disk NOW: sized and
+    /// hashed afresh under `policy`, whatever was recorded when it was
+    /// attached. A link is followed to the file as it stands, so a decision
+    /// about it must be about these bytes, not the ones attached.
+    ///
+    /// # Errors
+    /// [`WorkError::UnknownAttachment`], or what
+    /// [`AttachmentFile::probe`] refuses for the file as it is now.
+    pub async fn attachment_now(
+        &self,
+        id: &NodeId,
+        policy: &AttachPolicy,
+    ) -> Result<(WorkNode, AttachmentFile), WorkError> {
+        let node = self.attachment(id).await?;
+        let file = node
+            .attachment
+            .clone()
+            .ok_or_else(|| WorkError::UnknownAttachment {
+                id: id.as_str().to_owned(),
+            })?;
+        let policy = self.attach_policy(policy.clone());
+        let path = std::path::PathBuf::from(file.path());
+        let media_type = file.media_type().to_owned();
+        let now = tokio::task::spawn_blocking(move || {
+            AttachmentFile::probe(&path, Some(&media_type), &policy)
+        })
+        .await
+        .map_err(|e| WorkError::AttachmentGone {
+            path: node.body.clone(),
+            reason: format!("read task failed: {e}"),
+        })??;
+        Ok((node, now))
+    }
 }
 
 #[cfg(test)]

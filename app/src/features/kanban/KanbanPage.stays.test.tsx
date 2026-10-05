@@ -19,6 +19,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { pickCardAction } from "./cardActions.test-support";
 import { wordsOf } from "./CardText.test-support";
 import { answerDraftKey } from "./KanbanCardDetail";
 import KanbanPage from "./KanbanPage";
@@ -1170,8 +1171,7 @@ describe("a card open while somebody else changes the board", () => {
         await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS * 1.5));
       },
     );
-    fireEvent.click(within(panel).getByText("Delete this card"));
-    fireEvent.click(within(panel).getByRole("button", { name: "Delete card" }));
+    await pickCardAction("Delete…", panel);
     const confirm = await screen.findByRole("alertdialog");
     fireEvent.click(
       within(confirm).getByRole("button", { name: "Delete card" }),

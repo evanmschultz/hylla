@@ -123,6 +123,12 @@ function StatusBadge({ status }: { status: RunStatus }): ReactElement {
   );
 }
 
+/**
+ * How many cards "Waiting on you" lists before "+N more" (DL-517 item 2): a
+ * long list would push the board itself off screen.
+ */
+export const WAITING_SHOWN = 3;
+
 /** A card's own button in the board's columns, by the card's id. */
 function cardOnBoard(root: HTMLElement, cardId: string): HTMLElement | null {
   for (const el of root.querySelectorAll<HTMLElement>(
@@ -169,13 +175,21 @@ function selectorRuns(
  *   transport (HTTP devserver in a plain browser, Tauri `invoke` in the shell).
  * @param actions what the app offers for this view (expand, minimize, move),
  *   beside the heading so the view is named once.
+ * @param onOpenFile opens a file where every file in the app opens (DL-456);
+ *   absent where the board runs alone, which then says it cannot open one
+ * @param shown whether the board is on screen now. A board kept behind
+ *   another tab takes no back gesture: back belongs to what is in front.
  */
 export default function KanbanPage({
   client,
   actions,
+  onOpenFile,
+  shown = true,
 }: {
   client?: HyllaClient;
   actions?: ReactNode;
+  onOpenFile?: (path: string) => void;
+  shown?: boolean;
 } = {}): ReactElement {
   // One seam for the feeds and the answer box, so all three reach one backend.
   const [seam] = useState(() => client ?? createHyllaClient());
@@ -201,7 +215,7 @@ export default function KanbanPage({
   const [notice, setNotice] = useState<string | null>(null);
   const noticeRef = useRef<HTMLParagraphElement | null>(null);
   // The card the panel closed on is gone, so focus cannot return to it.
-  const closedOnDelete = useRef(false);
+  const closedOnTakeOff = useRef(false);
   const linked = useLinkedQuestion();
   // The board on screen when the tap arrived, which may predate the question.
   const boardAtTap = useRef<{ seq: number; board: KanbanBoard | null } | null>(
@@ -271,8 +285,8 @@ export default function KanbanPage({
     restoreScroll.current?.(onBoard);
     restoreScroll.current = null;
     // The card the view closed on is gone, so focus goes where that is said.
-    if (closedOnDelete.current) {
-      closedOnDelete.current = false;
+    if (closedOnTakeOff.current) {
+      closedOnTakeOff.current = false;
       noticeRef.current?.focus({ preventScroll: true });
       return;
     }
@@ -310,6 +324,9 @@ export default function KanbanPage({
     }))
     .filter(({ open }) => open > 0)
     .sort((a, b) => compareCards(sort)(a.card, b.card));
+  const [allWaiting, setAllWaiting] = useState(false);
+  const waitingShown = allWaiting ? waiting : waiting.slice(0, WAITING_SHOWN);
+  const waitingMore = waiting.length - WAITING_SHOWN;
 
   // Newest-first (recency = `lastTsMs`) — the selector lists the freshest run at
   // the top and drives the default selection.
@@ -382,7 +399,10 @@ export default function KanbanPage({
       // On a phone with the keyboard up, the page gives way to a card as the
       // card's own header does (`phoneInputs.css`).
       data-board-page=""
-      className={`flex ${cardShown ? "h-dvh" : "min-h-dvh"} flex-col gap-4 overflow-x-hidden p-4 @min-[48rem]:p-6`}
+      // Clip, not hidden: a hidden overflow makes this box a scroller of its
+      // own, which never scrolls, and the finder would stick to it instead
+      // of to the view that does.
+      className={`flex ${cardShown ? "h-dvh" : "min-h-dvh"} flex-col gap-4 overflow-x-clip p-4 @min-[48rem]:p-6`}
     >
       <header className="flex flex-wrap items-center gap-3">
         {actions ? (
@@ -446,6 +466,28 @@ export default function KanbanPage({
           </>
         )}
       </header>
+
+      {/* Under the heading, above what waits on the developer, and held at
+          the top while the board scrolls under it (DL-517). Opaque, so no
+          card shows through it. */}
+      {board !== null && view !== null && view.total > 0 && (
+        <div
+          hidden={cardShown}
+          data-testid="kanban-finder-bar"
+          className="sticky top-0 z-10 -mx-4 border-b bg-background px-4 py-2 @min-[48rem]:-mx-6 @min-[48rem]:px-6"
+        >
+          <BoardFinder
+            sort={sort}
+            onSort={setSort}
+            filter={filter}
+            onFilter={setFilter}
+            columns={board.columns}
+            authors={authors}
+            shown={view.shown}
+            total={view.total}
+          />
+        </div>
+      )}
 
       {/* Always mounted: a live region inserted with its text is not announced. */}
       <p
@@ -540,8 +582,8 @@ export default function KanbanPage({
           <h2 id="kanban-waiting-title" className="text-base font-medium">
             Waiting on you
           </h2>
-          <ul className="flex flex-wrap gap-2">
-            {waiting.map(({ card, open }) => {
+          <ul id="kanban-waiting-list" className="flex flex-wrap gap-2">
+            {waitingShown.map(({ card, open }) => {
               const unseen = unseenOn(card, seen);
               return (
                 <li key={card.id}>
@@ -565,6 +607,20 @@ export default function KanbanPage({
                 </li>
               );
             })}
+            {waitingMore > 0 && (
+              <li>
+                <Button
+                  variant="ghost"
+                  size="touch"
+                  aria-expanded={allWaiting}
+                  aria-controls="kanban-waiting-list"
+                  data-testid="kanban-waiting-more"
+                  onClick={() => setAllWaiting((v) => !v)}
+                >
+                  {allWaiting ? "Show fewer" : `+${waitingMore} more`}
+                </Button>
+              </li>
+            )}
           </ul>
         </section>
       )}
@@ -590,18 +646,6 @@ export default function KanbanPage({
             className="flex min-h-0 flex-1 flex-col gap-3"
             data-testid="kanban-board"
           >
-            {view !== null && view.total > 0 && (
-              <BoardFinder
-                sort={sort}
-                onSort={setSort}
-                filter={filter}
-                onFilter={setFilter}
-                columns={board.columns}
-                authors={authors}
-                shown={view.shown}
-                total={view.total}
-              />
-            )}
             <KanbanBoardView
               board={board}
               shown={view?.board}
@@ -653,12 +697,22 @@ export default function KanbanPage({
         }}
         onAnswered={refresh}
         onDeleted={(title) => {
-          closedOnDelete.current = true;
+          closedOnTakeOff.current = true;
           setNotice(`Deleted “${title}”.`);
           setOpenCardId(null);
           setFocusQuestionId(null);
           refresh();
         }}
+        onArchived={(title) => {
+          closedOnTakeOff.current = true;
+          setNotice(`Archived “${title}”.`);
+          setOpenCardId(null);
+          setFocusQuestionId(null);
+          refresh();
+        }}
+        onMoved={refresh}
+        onOpenFile={onOpenFile}
+        shown={shown}
         onStale={refresh}
         reads={reads}
         misses={misses}

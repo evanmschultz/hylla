@@ -993,6 +993,20 @@ export interface CardAnswerOutcome {
   run_status: string | null;
 }
 
+/**
+ * A board card as a move or an archive left it — mirror of
+ * `hylla_fe_api::CardChangeOutcome`.
+ */
+export interface CardChangeOutcome {
+  card_id: string;
+  /** The card's version now. */
+  version: string;
+  /** The column it is in now. */
+  column: string;
+  /** Whether it is off the board. */
+  archived: boolean;
+}
+
 /** What a card delete closed — mirror of `hylla_fe_api::CardDeleteOutcome`. */
 export interface CardDeleteOutcome {
   card_id: string;

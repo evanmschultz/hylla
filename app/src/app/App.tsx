@@ -34,7 +34,7 @@ import {
   NewEditorDialog,
   useEditorFileSync,
 } from "@/modules/editor";
-import { useDraftNotice } from "@/modules/editor/lib/drafts";
+import { clearDraft, useDraftNotice } from "@/modules/editor/lib/drafts";
 import {
   saveActiveEditor,
   useSaveShortcut,
@@ -757,6 +757,22 @@ export default function App() {
   const { pendingAppClose, confirmAppClose, cancelAppClose } =
     useAppCloseGuard(tabsRef);
 
+  // A file closed with unsaved changes is saved, or reverted (DL-456 item
+  // 4). Revert drops the copy the phone keeps until a save or a revert.
+  const revertAndClose = useCallback(() => {
+    const closing = tabsRef.current.find((t) => t.id === pendingCloseTab);
+    if (closing?.kind === "editor") clearDraft(closing.path);
+    confirmClose();
+  }, [pendingCloseTab, confirmClose]);
+  const saveAndClose = useCallback(async () => {
+    if (pendingCloseTab === null) return;
+    const saved = await saveActiveEditor(
+      editorRefs.current.get(pendingCloseTab),
+    );
+    // A failed save says why where saves always do, and the file stays open.
+    if (saved === true) confirmClose();
+  }, [pendingCloseTab, confirmClose]);
+
   useEffect(() => {
     const live = new Set<number>();
     for (const t of tabs) {
@@ -933,6 +949,12 @@ export default function App() {
       else openFileTab(path, pin ?? false);
     },
     [openFileTab, newMarkdownTab],
+  );
+  // A file a board card links opens where every file opens (DL-456), kept
+  // open as an explicit open is.
+  const openCardFile = useCallback(
+    (path: string) => handleOpenFile(path, true),
+    [handleOpenFile],
   );
 
   const handlePathRenamed = useCallback(
@@ -1651,6 +1673,7 @@ export default function App() {
               kind={kind}
               actions={actions}
               focusKey={focusKeyFor(view, "view")}
+              onOpenFile={openCardFile}
             />
           </KeptView>
         );
@@ -1812,6 +1835,7 @@ export default function App() {
                       onSetMarkdownView={setMarkdownView}
                       onOpenGraph={openGraphFeature}
                       onOpenTerminal={focusTerminalTab}
+                      onOpenFile={openCardFile}
                     />
                   </div>
 
@@ -1944,7 +1968,8 @@ export default function App() {
             tabs={tabs}
             pendingCloseTab={pendingCloseTab}
             onCancelClose={cancelClose}
-            onConfirmClose={confirmClose}
+            onConfirmClose={revertAndClose}
+            onSaveClose={saveAndClose}
             pendingTerminalCloseTab={pendingTerminalCloseTab}
             onCancelTerminalClose={cancelTerminalClose}
             onConfirmTerminalClose={confirmTerminalClose}

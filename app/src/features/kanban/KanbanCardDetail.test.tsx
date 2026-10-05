@@ -22,6 +22,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { questionText } from "./board";
+import { pickCardAction } from "./cardActions.test-support";
 import { wordsOf } from "./CardText.test-support";
 import {
   answerDraftKey,
@@ -185,6 +186,8 @@ function renderPanel(
       onAnswered={onAnswered}
       onClose={onClose}
       onDeleted={onDeleted}
+      onArchived={vi.fn()}
+      onMoved={vi.fn()}
     />,
   );
   return { onAnswered, onClose, onDeleted };
@@ -255,16 +258,22 @@ describe("the header gives its room to the question", () => {
     const { panel, head, header } = opened();
     const box = screen.getByLabelText(Q_BOX);
     const back = within(header).getByRole("button", { name: "Back to board" });
+    // Back's row, which the card actions control shares on a board card.
+    const top = back.closest<HTMLElement>("[data-card-head-top]");
+    if (top === null) throw new Error("Back sits in no top row");
     // Focused on opening, no keyboard: the header stays.
     await waitFor(() => expect(document.activeElement).toBe(box));
     expect(head()).toBe("shown");
-    expect(back.style.position).toBe("");
+    expect(top.style.position).toBe("");
 
     await keyboard("open");
     expect(head()).toBe("hidden");
     // Back takes no room and is not drawn, but nothing is removed.
-    expect(back.style.position).toBe("absolute");
-    expect(back.style.height).toBe("1px");
+    expect(top.style.position).toBe("absolute");
+    expect(top.style.height).toBe("1px");
+    expect(within(top).getByRole("button", { name: "Back to board" })).toBe(
+      back,
+    );
     expect(header.getAttribute("aria-hidden")).toBeNull();
     expect(within(header).getByText("Release name")).toBeTruthy();
     expect(screen.getByRole("region", { name: "Release name" })).toBe(panel);
@@ -708,6 +717,8 @@ describe("KanbanCardDetail on a board card", () => {
       onAnswered: vi.fn(),
       onClose: vi.fn(),
       onDeleted: vi.fn(),
+      onArchived: vi.fn(),
+      onMoved: vi.fn(),
       columns,
     };
     const { rerender } = render(
@@ -933,10 +944,10 @@ describe("deleting a card", () => {
 
   it("is offered on a board card and never on a run's card", () => {
     renderPanel(vi.fn());
-    expect(screen.queryByRole("button", { name: DELETE })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Card actions" })).toBeNull();
     cleanup();
     renderPanel(vi.fn(), boardCard());
-    expect(screen.getByRole("button", { name: DELETE })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Card actions" })).toBeTruthy();
   });
 
   it("never takes focus when the panel opens", async () => {
@@ -948,37 +959,37 @@ describe("deleting a card", () => {
     await waitFor(() => expect(document.activeElement).toBe(panel));
   });
 
-  // Beside Back, a finger aimed at Back could land on it.
-  it("is the last control of the card's body, and the header holds only Back and its arrow", () => {
+  // DL-434 item 2: no lone Archive or Delete button anywhere on the card.
+  it("lives only in the one card actions control, with no lone delete or archive button", async () => {
     renderPanel(vi.fn(), boardCard());
     const panel = screen.getByRole("region", { name: "Release name" });
-    const body = screen.getByTestId("kanban-card-body");
-    const del = screen.getByRole("button", { name: DELETE });
-    expect(body.contains(del)).toBe(true);
-    const controls = [...body.querySelectorAll("button, a, summary, textarea")];
-    expect(controls[controls.length - 1]).toBe(del);
+    expect(
+      [...panel.querySelectorAll("button, summary")]
+        .map((b) => b.getAttribute("aria-label") ?? b.textContent ?? "")
+        .filter((name) => /delete|archive/i.test(name)),
+    ).toEqual([]);
     expect(
       [
         ...(panel
           .querySelector('[data-slot="card-header"]')
           ?.querySelectorAll("button") ?? []),
       ].map((b) => b.getAttribute("aria-label") ?? b.textContent),
-    ).toEqual(["Back to board", "Hide header"]);
-    // Closed until asked for, and saying what it does before it is pressed.
-    const part = within(panel).getByTestId("kanban-card-delete");
-    expect(part.tagName).toBe("DETAILS");
-    expect((part as HTMLDetailsElement).open).toBe(false);
-    expect(part.querySelector("summary")?.textContent).toBe("Delete this card");
-    expect(part.contains(del)).toBe(true);
-    expect(part.textContent).toContain(
-      "You are asked before anything is deleted.",
-    );
+    ).toEqual(["Back to board", "Card actions", "Hide header"]);
+    fireEvent.keyDown(screen.getByRole("button", { name: "Card actions" }), {
+      key: "Enter",
+    });
+    const menu = await screen.findByRole("menu");
+    expect(
+      [...menu.querySelectorAll('[role^="menuitem"]')].map(
+        (row) => row.textContent,
+      ),
+    ).toEqual(["Move left", "Move right", "Move to…", "Archive…", "Delete…"]);
   });
 
   it("one press deletes nothing: it asks, and Escape cancels", async () => {
     const remove = vi.fn();
     const { onDeleted, onClose } = renderPanel(vi.fn(), boardCard(), remove);
-    fireEvent.click(screen.getByRole("button", { name: DELETE }));
+    await pickCardAction("Delete…");
     const ask = await screen.findByRole("alertdialog", { name: CONFIRM });
     expect(remove).not.toHaveBeenCalled();
     expect(onDeleted).not.toHaveBeenCalled();
@@ -995,7 +1006,7 @@ describe("deleting a card", () => {
   it("asks first, and Cancel deletes nothing", async () => {
     const remove = vi.fn();
     const { onDeleted } = renderPanel(vi.fn(), boardCard(), remove);
-    fireEvent.click(screen.getByRole("button", { name: DELETE }));
+    await pickCardAction("Delete…");
 
     const ask = await screen.findByRole("alertdialog", { name: CONFIRM });
     expect(ask.textContent).toContain("You lose the card.");
@@ -1043,7 +1054,7 @@ describe("deleting a card", () => {
       .fn()
       .mockResolvedValue({ card_id: BOARD_ID, nodes_closed: 4 });
     const { onDeleted } = renderPanel(vi.fn(), boardCard(), remove);
-    fireEvent.click(screen.getByRole("button", { name: DELETE }));
+    await pickCardAction("Delete…");
     const ask = await screen.findByRole("alertdialog", { name: CONFIRM });
     await act(async () => {
       fireEvent.click(within(ask).getByRole("button", { name: DELETE }));
@@ -1068,11 +1079,13 @@ describe("deleting a card", () => {
       onAnswered: vi.fn(),
       onClose: vi.fn(),
       onDeleted: vi.fn(),
+      onArchived: vi.fn(),
+      onMoved: vi.fn(),
     };
     const { rerender } = render(
       <KanbanCardDetail card={boardCard()} {...props} />,
     );
-    fireEvent.click(screen.getByRole("button", { name: DELETE }));
+    await pickCardAction("Delete…");
     const ask = await screen.findByRole("alertdialog", { name: CONFIRM });
 
     // A poll lands a comment and a new card version while the question is open.
@@ -1108,7 +1121,7 @@ describe("deleting a card", () => {
         ),
       );
     const { onDeleted } = renderPanel(vi.fn(), boardCard(), remove);
-    fireEvent.click(screen.getByRole("button", { name: DELETE }));
+    await pickCardAction("Delete…");
     const ask = await screen.findByRole("alertdialog", { name: CONFIRM });
     await act(async () => {
       fireEvent.click(within(ask).getByRole("button", { name: DELETE }));
@@ -1138,7 +1151,7 @@ describe("threadSummary", () => {
 
   it("an empty card's question still says what a delete takes", async () => {
     renderPanel(vi.fn(), empty());
-    fireEvent.click(screen.getByRole("button", { name: "Delete card" }));
+    await pickCardAction("Delete…");
     const ask = await screen.findByRole("alertdialog");
     expect(ask.textContent).toContain(
       "Its questions, answers, comments and outcomes go with it.",
@@ -1242,6 +1255,8 @@ describe("an answer that fails", () => {
       onAnswered: vi.fn(),
       onClose: vi.fn(),
       onDeleted: vi.fn(),
+      onArchived: vi.fn(),
+      onMoved: vi.fn(),
       onStale,
     };
     let reads = 3;
@@ -1587,6 +1602,8 @@ describe("an answer just sent", () => {
       onAnswered: vi.fn(),
       onClose: vi.fn(),
       onDeleted: vi.fn(),
+      onArchived: vi.fn(),
+      onMoved: vi.fn(),
     };
     const view = render(<KanbanCardDetail card={boardCard()} {...props} />);
     const name = "Which name should the release use?";
@@ -1720,6 +1737,8 @@ describe("opening a card on the phone build", () => {
         onAnswered={vi.fn()}
         onClose={vi.fn()}
         onDeleted={vi.fn()}
+        onArchived={vi.fn()}
+        onMoved={vi.fn()}
         focusQuestionId={focusQuestionId}
       />,
     );

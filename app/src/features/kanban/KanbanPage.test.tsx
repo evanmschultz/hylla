@@ -19,6 +19,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { pickCardAction } from "./cardActions.test-support";
 import KanbanPage from "./KanbanPage";
 import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
 
@@ -421,7 +422,7 @@ describe("KanbanPage board card", () => {
       }),
     );
     const panel = await screen.findByRole("region", { name: "Release name" });
-    fireEvent.click(within(panel).getByRole("button", { name: "Delete card" }));
+    await pickCardAction("Delete…", panel);
     const ask = await screen.findByRole("alertdialog", {
       name: "Delete “Release name”?",
     });
@@ -481,7 +482,7 @@ describe("KanbanPage board card", () => {
       }),
     );
     const panel = await screen.findByRole("region", { name: "Release name" });
-    fireEvent.click(within(panel).getByRole("button", { name: "Delete card" }));
+    await pickCardAction("Delete…", panel);
     const ask = await screen.findByRole("alertdialog", {
       name: "Delete “Release name”?",
     });
@@ -599,7 +600,7 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
       }),
     );
     const card = await screen.findByRole("region", { name: "Release name" });
-    fireEvent.click(within(card).getByRole("button", { name: "Delete card" }));
+    await pickCardAction("Delete…", card);
     const ask = await screen.findByRole("alertdialog");
     fireEvent.keyDown(ask, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());

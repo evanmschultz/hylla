@@ -79,6 +79,10 @@ type Props = {
    * must not take focus from the terminal at startup.
    */
   focusKey?: number | null;
+  /** Opens a file where every file opens; a board card's files go there. */
+  onOpenFile?: (path: string) => void;
+  /** Whether the view is on screen now, rather than kept behind a tab. */
+  shown?: boolean;
 };
 
 /**
@@ -87,7 +91,13 @@ type Props = {
  * the height overrides keep its viewport-tall roots inside the box instead of
  * under the header and status bar.
  */
-export function FeatureSurface({ kind, actions, focusKey = null }: Props) {
+export function FeatureSurface({
+  kind,
+  actions,
+  focusKey = null,
+  onOpenFile,
+  shown = true,
+}: Props) {
   const title = FEATURE_TITLE[kind];
   const ref = React.useRef<HTMLElement>(null);
   React.useEffect(() => {
@@ -105,7 +115,11 @@ export function FeatureSurface({ kind, actions, focusKey = null }: Props) {
     </div>
   );
   const page =
-    kind === "kanban" ? <PAGES.kanban actions={actions} /> : <PAGES.graph />;
+    kind === "kanban" ? (
+      <PAGES.kanban actions={actions} onOpenFile={onOpenFile} shown={shown} />
+    ) : (
+      <PAGES.graph />
+    );
   const body = (
     <FeatureCrash kind={kind}>
       <React.Suspense fallback={loading}>{page}</React.Suspense>

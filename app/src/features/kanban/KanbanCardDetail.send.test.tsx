@@ -81,6 +81,8 @@ function open(answer: HyllaClient["kanbanCardAnswer"], withBar = false) {
         onAnswered={vi.fn()}
         onClose={vi.fn()}
         onDeleted={vi.fn()}
+        onArchived={vi.fn()}
+        onMoved={vi.fn()}
       />
     </>,
   );

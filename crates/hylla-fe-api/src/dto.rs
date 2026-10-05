@@ -1152,6 +1152,43 @@ pub struct KanbanCardRead {
     pub free_card: Option<KanbanFreeCard>,
 }
 
+/// The person moves one board card to another declared column.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardMoveRequest {
+    /// Work-graph node id of the card, as [`KanbanFreeCard::id`].
+    pub card_id: String,
+    /// The card version the person was shown. A card changed since is
+    /// refused, so a move never lands on a card the person did not see.
+    pub card_version: String,
+    /// The declared column it goes to, by id.
+    pub column: String,
+}
+
+/// The person archives one board card: it leaves the board, and nothing on it
+/// is deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardArchiveRequest {
+    /// Work-graph node id of the card, as [`KanbanFreeCard::id`].
+    pub card_id: String,
+    /// The card version the person was shown. A card changed since is refused.
+    pub card_version: String,
+}
+
+/// A board card as a move or an archive left it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardChangeOutcome {
+    /// Work-graph node id of the card.
+    pub card_id: String,
+    /// The card's version now, as [`KanbanFreeCard::version`].
+    pub version: String,
+    /// The column it is in now.
+    pub column: String,
+    /// Whether it is off the board.
+    pub archived: bool,
+}
+
 /// What a delete closed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardDeleteOutcome {

@@ -1,7 +1,10 @@
 /**
- * Search, sort and filters for the board. Search and sort are always in
- * view; the filters open on request, so the board leads on a phone. The count
- * says how many cards show, and Clear puts every card back.
+ * Search, sort and filters for the board (DL-517). They sit under the
+ * board's heading and stay in view while the board scrolls under them. Each
+ * says what it does: "Sort: <order>", and a Filters button that looks pressed
+ * while its filters are open. Every filter that is on shows as a chip that
+ * takes it off again, so what narrows the board is always on screen. The
+ * count says how many cards show.
  *
  * Select values carry a prefix because Radix keeps "" for "nothing chosen",
  * and a declared column or author may be named anything.
@@ -19,7 +22,12 @@ import {
 } from "@/components/ui/select";
 import { Toggle } from "@/components/ui/toggle";
 import type { KanbanColumn } from "@/lib/hylla";
-import { Cancel01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
+import {
+  Cancel01Icon,
+  FilterHorizontalIcon,
+  Sorting05Icon,
+  Tick02Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, type ReactNode, useId, useState } from "react";
 import { columnLabel } from "./board";
@@ -70,6 +78,42 @@ function FilterToggle({
   );
 }
 
+/** One filter that is on, as the chip that takes it off. */
+interface OnFilter {
+  key: string;
+  words: string;
+  off: Partial<BoardFilter>;
+}
+
+/** Every filter under "Filters" that is on, in the order they are offered. */
+function onFilters(
+  filter: BoardFilter,
+  columns: readonly KanbanColumn[],
+): OnFilter[] {
+  const on: OnFilter[] = [];
+  if (filter.column !== null)
+    on.push({
+      key: "column",
+      words: `Column: ${columnLabel(columns, filter.column)}`,
+      off: { column: null },
+    });
+  if (filter.author !== null)
+    on.push({
+      key: "author",
+      words: `Created by: ${filter.author}`,
+      off: { author: null },
+    });
+  if (filter.waiting)
+    on.push({
+      key: "waiting",
+      words: "Waiting on you",
+      off: { waiting: false },
+    });
+  if (filter.files)
+    on.push({ key: "files", words: "Has files", off: { files: false } });
+  return on;
+}
+
 export function BoardFinder({
   sort,
   onSort,
@@ -93,7 +137,9 @@ export function BoardFinder({
 }): ReactElement {
   const [open, setOpen] = useState(false);
   const filtersId = useId();
+  const sortId = useId();
   const on = filtersOn(filter);
+  const chips = onFilters(filter, columns);
   const set = (part: Partial<BoardFilter>) => onFilter({ ...filter, ...part });
 
   return (
@@ -141,12 +187,18 @@ export function BoardFinder({
             if (isBoardSort(v)) onSort(v);
           }}
         >
+          {/* Named by the word it shows, so the words seen are the words
+              heard; the order chosen is its value. A combobox takes no
+              name from its content. */}
           <SelectTrigger
-            aria-label="Sort cards"
             data-testid="kanban-sort"
+            aria-labelledby={sortId}
             className={TALL_SELECT}
           >
-            <SelectValue />
+            <HugeiconsIcon icon={Sorting05Icon} aria-hidden="true" />
+            <span className="truncate">
+              <span id={sortId}>Sort:</span> <SelectValue />
+            </span>
           </SelectTrigger>
           <SelectContent>
             {BOARD_SORTS.map((s) => (
@@ -163,7 +215,10 @@ export function BoardFinder({
           aria-controls={filtersId}
           data-testid="kanban-filters-toggle"
           onClick={() => setOpen((v) => !v)}
+          // Pressed while open: filled and bordered, never by shade alone.
+          className="aria-expanded:border-primary aria-expanded:bg-accent aria-expanded:text-accent-foreground"
         >
+          <HugeiconsIcon icon={FilterHorizontalIcon} aria-hidden="true" />
           Filters
           {on > 0 && (
             <Badge variant="secondary" aria-label={`${on} on`}>
@@ -244,7 +299,35 @@ export function BoardFinder({
         </FilterToggle>
       </fieldset>
 
-      <div className="flex flex-wrap items-center gap-x-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        {chips.length > 0 && (
+          <ul
+            aria-label="Filters on"
+            data-testid="kanban-filter-chips"
+            className="flex flex-wrap items-center gap-2"
+          >
+            {chips.map((chip) => (
+              <li key={chip.key}>
+                <button
+                  type="button"
+                  data-filter-chip={chip.key}
+                  aria-label={`Remove filter ${chip.words}`}
+                  onClick={() => set(chip.off)}
+                  className={`${TALL} flex max-w-full items-center gap-1.5 rounded-full border border-primary/60 bg-secondary px-3 text-sm text-secondary-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring`}
+                >
+                  <span className="truncate">{chip.words}</span>
+                  <HugeiconsIcon
+                    icon={Cancel01Icon}
+                    size={14}
+                    strokeWidth={2}
+                    aria-hidden="true"
+                    className="shrink-0"
+                  />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
         <p
           role="status"
           data-testid="kanban-shown"

@@ -35,10 +35,14 @@ use std::collections::BTreeMap;
 
 use camino::Utf8PathBuf;
 use hylla_config::{AlgoModelSetting, ProviderSetting};
-use hylla_fe_api::work_board::{kanban_board, kanban_board_mark, kanban_card, kanban_card_delete};
+use hylla_fe_api::work_board::{
+    kanban_board, kanban_board_mark, kanban_card, kanban_card_archive, kanban_card_delete,
+    kanban_card_move,
+};
 use hylla_fe_api::{
-    CardDeleteOutcome, CardDeleteRequest, KanbanBoard, KanbanBoardMark, KanbanCardRead,
-    WorkflowEvent, WorkflowEventPage,
+    Author, CardArchiveRequest, CardChangeOutcome, CardDeleteOutcome, CardDeleteRequest,
+    CardMoveRequest, KanbanBoard, KanbanBoardMark, KanbanCardRead, WorkflowEvent,
+    WorkflowEventPage,
 };
 use hylla_settings::{
     model_setting_key, provider_setting_key, strip_model_setting_prefix,
@@ -507,6 +511,47 @@ pub async fn hylla_card_delete(
         &request.card_id,
         &request.card_version,
         &request.thread,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// The person a board change typed into this shell is written as.
+fn board_person() -> Result<Author, String> {
+    Author::new(crate::hylla::DEVELOPER).map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /card_move`: moves a board card to
+/// a declared column.
+#[tauri::command]
+pub async fn hylla_card_move(
+    state: State<'_, HyllaState>,
+    request: CardMoveRequest,
+) -> Result<CardChangeOutcome, String> {
+    kanban_card_move(
+        state.work(),
+        state.settings(),
+        &request.card_id,
+        &request.card_version,
+        &request.column,
+        board_person()?,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /card_archive`: takes a board card
+/// off the board, deleting nothing on it.
+#[tauri::command]
+pub async fn hylla_card_archive(
+    state: State<'_, HyllaState>,
+    request: CardArchiveRequest,
+) -> Result<CardChangeOutcome, String> {
+    kanban_card_archive(
+        state.work(),
+        &request.card_id,
+        &request.card_version,
+        board_person()?,
     )
     .await
     .map_err(|e| e.to_string())

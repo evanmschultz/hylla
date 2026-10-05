@@ -482,22 +482,21 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
       ),
     });
 
-    // Put away, everything the header held is back: the whole title and the
-    // column. Delete was never in it: it ends the card's body.
+    // Put away, everything the header held is back: the whole title, the
+    // column and the one card actions control. No lone Delete is anywhere.
     await box.blur();
     await showKeyboard(page, 0);
     await expect(detail).toHaveAttribute("data-card-head", "shown");
     await expect(detail.getByText(/^In /)).toBeVisible();
     await expect.poll(titleLines).toBeGreaterThanOrEqual(1.9);
-    await expect(
-      detail.locator(
-        '[data-testid="kanban-card-body"] [data-testid="kanban-card-delete"]',
-      ),
-    ).toBeAttached();
+    await expect(detail.getByRole("button", { name: /delete/i })).toHaveCount(
+      0,
+    );
     const headerKeys = detail.locator('[data-slot="card-header"] button');
-    await expect(headerKeys).toHaveCount(2);
+    await expect(headerKeys).toHaveCount(3);
     await expect(headerKeys.nth(0)).toHaveAccessibleName("Back to board");
-    await expect(headerKeys.nth(1)).toHaveAccessibleName("Hide header");
+    await expect(headerKeys.nth(1)).toHaveAccessibleName("Card actions");
+    await expect(headerKeys.nth(2)).toHaveAccessibleName("Hide header");
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
@@ -562,6 +561,16 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
         .poll(layout, { timeout: 3_000 })
         .toBe("full width, Send under");
       await expectLineShown(page, "on opening the keyboard");
+      // Nothing in the card reaches past it: a label placed out of sight
+      // against the card, far down a long question, made the whole board
+      // page scroll, and the keyboard's reveal then scrolled the card off.
+      expect(
+        await page.evaluate(() => {
+          const root = document.querySelector("[data-board-page]");
+          return root === null ? -1 : root.scrollHeight - root.clientHeight;
+        }),
+        "the board page holding a card has nothing to scroll",
+      ).toBeLessThanOrEqual(1);
       await expectSendShown(page, "Send on opening the keyboard");
       await page.keyboard.type("Fjord");
       await expect
