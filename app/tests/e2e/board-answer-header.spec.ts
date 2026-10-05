@@ -302,6 +302,34 @@ test.describe("answering a board question (live devserver)", () => {
       await expect(title).toBeVisible();
       await expect(arrow).toHaveAccessibleName("Hide header");
 
+      // Card actions stays while an answer is typed, a finger's size, and
+      // still named in words. Where the keyboard leaves the card tight, it
+      // keeps Back's row, so the open header is no taller for it.
+      const actions = detail.getByRole("button", { name: "Card actions" });
+      await expect(actions).toBeVisible();
+      await expect(actions).toBeInViewport({ ratio: 1 });
+      const actionsBox = await actions.boundingBox();
+      expect(actionsBox?.width ?? 0).toBeGreaterThanOrEqual(44);
+      expect(actionsBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+      const tight = await detail.evaluate(
+        (el) => (el as HTMLElement).dataset.cardTight !== undefined,
+      );
+      // The smaller phone is the tight one, so the case is never skipped.
+      expect(tight, "a 375x667 card is tight with the keyboard up").toBe(
+        phone.name === "375x667",
+      );
+      if (tight) {
+        const backBox = await detail
+          .getByRole("button", { name: "Back to board" })
+          .boundingBox();
+        const middle = (b: typeof backBox) => (b ? b.y + b.height / 2 : NaN);
+        expect(
+          Math.abs(middle(actionsBox) - middle(backBox)),
+          "on Back's row",
+        ).toBeLessThanOrEqual(1);
+      }
+      await shot("4c-card-actions-typing");
+
       // Kept open: the next key typed leaves it, and is typed.
       await page.keyboard.type(" More.");
       await expect(box).toHaveValue(
@@ -703,6 +731,66 @@ test.describe("answering a board question (live devserver)", () => {
       path: testInfo.outputPath(
         `column-label-card-${testInfo.project.name}.png`,
       ),
+    });
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  /**
+   * A card entering a column that needs the developer asks him in its own
+   * title and text (`card_question_text`). Those show once, in the header and
+   * its Details (DL-521 item 11), so the box says the card is the question.
+   * The card is this case's own and is never answered.
+   */
+  test("a question asked in the card's own words says the card is the question", async ({
+    page,
+  }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const project = testInfo.project.name;
+    const key = `e2e-own-words-${project}-${Date.now().toString(36)}`;
+    const TITLE = `Pick the retry policy ${project}`;
+    const BODY = "The embedding step fails loud when the provider is down.";
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: "e2e-orchestrator",
+      column: "backlog",
+      title: TITLE,
+      body: BODY,
+    }) as { node_id: string };
+    // The shape a needs-you column raises: the card's title, the card's text.
+    workWrite("hylla_question_ask", {
+      card_id: key,
+      author: "e2e-orchestrator",
+      title: TITLE,
+      body: BODY,
+    });
+
+    await page.goto(KANBAN_URL);
+    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    await expect(opener).toBeAttached({ timeout: 30_000 });
+    await opener.scrollIntoViewIfNeeded();
+    await opener.click();
+    const detail = page.getByTestId("kanban-card-detail");
+    const question = detail.getByRole("listitem", { name: TITLE });
+    const said = question.getByText("The card above is the question.");
+    await expect(said).toBeVisible();
+    const box = question.getByRole("textbox", {
+      name: `Your answer to: ${TITLE}`,
+    });
+    const saidAt = await said.boundingBox();
+    const boxAt = await box.boundingBox();
+    expect(saidAt?.y ?? 1e9, "said above the box").toBeLessThan(boxAt?.y ?? 0);
+    // Nothing copied: one title, one Details.
+    await expect(detail.getByText(TITLE, { exact: true })).toHaveCount(1);
+    await detail.getByText("About this card").click();
+    await expect(detail.getByText(BODY, { exact: true })).toHaveCount(1);
+    const axe = await new AxeBuilder({ page })
+      .include('[data-testid="kanban-card-detail"]')
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+      .analyze();
+    expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
+    await question.scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: testInfo.outputPath(`own-words-${project}.png`),
     });
     expect(errors, errors.join("\n")).toHaveLength(0);
   });

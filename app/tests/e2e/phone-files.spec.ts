@@ -42,7 +42,10 @@ function phoneOnly(info: TestInfo): void {
   );
 }
 
-async function mount(page: Page, what: "files" | "editor"): Promise<void> {
+async function mount(
+  page: Page,
+  what: "files" | "editor" | "pdf",
+): Promise<void> {
   await installTauriStub(page);
   await page.goto("/kanban.html", { waitUntil: "load" });
   await page.addScriptTag({
@@ -760,5 +763,72 @@ test.describe("the phone's file editor", () => {
     await expect(bar).toBeHidden();
     await expect(strip).toBeVisible();
     await picture(page, info, "editor-2-keyboard-away");
+  });
+});
+
+test.describe("a linked PDF", () => {
+  test.describe.configure({ timeout: 90_000 });
+
+  test("every control in its toolbar sits whole inside the pane's rounded edge", async ({
+    page,
+  }, info) => {
+    test.skip(
+      /768x1024/.test(info.project.name),
+      "judged at a phone's width and the desktop's, once per engine",
+    );
+    await mount(page, "pdf");
+    const toolbar = page.getByRole("toolbar", { name: "PDF controls" });
+    await expect(toolbar.getByTestId("pdf-page-count")).toHaveText(
+      "Page 1 of 12",
+      { timeout: 30_000 },
+    );
+    const fit = toolbar.getByRole("button", { name: "Fit width" });
+    await expect(fit).toBeVisible();
+
+    // The pane clips at its rounded edge: a control within a corner's
+    // radius of its side is cut there, as Fit was on a phone.
+    const placed = await toolbar.evaluate((bar) => {
+      const pane = bar.closest<HTMLElement>(".overflow-hidden");
+      if (pane === null) throw new Error("no clipping pane round the PDF");
+      const p = pane.getBoundingClientRect();
+      const radius = Number.parseFloat(
+        getComputedStyle(pane).borderTopRightRadius,
+      );
+      const border = Number.parseFloat(getComputedStyle(pane).borderRightWidth);
+      return [
+        ...bar.querySelectorAll<HTMLElement>("button, p, [data-testid]"),
+      ].map((el) => {
+        const r = el.getBoundingClientRect();
+        return {
+          what: el.getAttribute("aria-label") ?? el.textContent?.trim() ?? "",
+          fromLeft: r.left - (p.left + border),
+          fromRight: p.right - border - r.right,
+          radius,
+        };
+      });
+    });
+    for (const at of placed) {
+      expect(
+        at.fromLeft,
+        `${at.what} clear of the left edge`,
+      ).toBeGreaterThanOrEqual(at.radius);
+      expect(
+        at.fromRight,
+        `${at.what} clear of the right edge`,
+      ).toBeGreaterThanOrEqual(at.radius);
+    }
+    // Every control a finger's size, and nothing drawn over it.
+    for (const control of await toolbar.getByRole("button").all()) {
+      const box = await control.boundingBox();
+      expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
+      expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+      await expect(control).toBeInViewport({ ratio: 1 });
+    }
+    const scan = await new AxeBuilder({ page })
+      .include('[role="toolbar"][aria-label="PDF controls"]')
+      .withTags(WCAG_TAGS)
+      .analyze();
+    expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+    await picture(page, info, "pdf-1-toolbar");
   });
 });

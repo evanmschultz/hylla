@@ -17,12 +17,15 @@ const KANBAN_URL = "/kanban.html";
 const ORCH = "e2e-orchestrator";
 const EVIL = "evil.example";
 
+/** A fence with no language, as agents paste a log. */
+const FENCED = ["embed: provider 503 after 30s", "embed: stopped, 0 rows"];
 const BODY = [
   "# Plan",
   "The strip needs **padding** on a phone.",
   "## Steps",
   "- one column at a time",
   "- `snap-x` stays",
+  ["```", ...FENCED, "```"].join("\n"),
   `![a chart](https://${EVIL}/pixel.png)`,
   `<img src="https://${EVIL}/raw.png" alt="raw image">`,
 ].join("\n\n");
@@ -133,6 +136,33 @@ test.describe("card text as Markdown (live devserver)", () => {
     });
     expect(shown).not.toContain("**");
     expect(shown).not.toContain("# Plan");
+
+    // A fence is a block, one line per line, never the inline pill that ran
+    // its lines together; and `code` in a line stays in the line.
+    const fence = detail.locator('[data-card-text="rendered"] pre', {
+      hasText: FENCED[0],
+    });
+    await expect(fence).toBeVisible();
+    expect(await fence.evaluate((el) => (el as HTMLElement).innerText)).toBe(
+      FENCED.join("\n"),
+    );
+    const lines = await fence.evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return new Set([...range.getClientRects()].map((r) => Math.round(r.top)))
+        .size;
+    });
+    expect(lines).toBeGreaterThanOrEqual(FENCED.length);
+    await expect(
+      detail.locator('[data-card-text="rendered"] li code', {
+        hasText: "snap-x",
+      }),
+    ).toBeVisible();
+    await fence.scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: testInfo.outputPath(`markdown-1b-fence-${project}.png`),
+      animations: "disabled",
+    });
 
     // Untrusted: named, not loaded.
     await expect(detail.locator("[data-unloaded-image]")).toHaveText([

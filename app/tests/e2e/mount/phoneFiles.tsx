@@ -14,6 +14,8 @@ import { WorkspaceLayout } from "@/app/WorkspaceLayout";
 import { useBackSwipe } from "@/lib/back";
 import { KeyboardBar } from "@/mobile/KeyboardKeysBar";
 import { EditorPane } from "@/modules/editor/EditorPane";
+import { EditorStack } from "@/modules/editor/EditorStack";
+import { linkFile } from "@/modules/editor/lib/linkedFiles";
 import { FileExplorer } from "@/modules/explorer/FileExplorer";
 import {
   FakeDisk,
@@ -209,10 +211,57 @@ function Editor() {
   );
 }
 
-/** Mounts the Files drawer, open, or the editor, over the whole page. */
-export function mountPhoneFiles(what: "files" | "editor"): void {
+const PDF = `${ROOT}/twelve-pages.pdf`;
+
+/**
+ * A PDF a card links, open in the app's own editor stack, as a tap on it
+ * opens one on the phone: its bytes come by the link, here the fixture file.
+ */
+function Pdf() {
+  return (
+    <div
+      data-testid="phone-pdf"
+      style={{ display: "flex", flexDirection: "column", height: "100%" }}
+    >
+      <header className="flex h-11 shrink-0 items-center px-3 text-sm">
+        twelve-pages.pdf
+      </header>
+      <div className="min-h-0 flex-1">
+        <EditorStack
+          tabs={[
+            {
+              id: 1,
+              kind: "editor",
+              spaceId: "s",
+              title: "twelve-pages.pdf",
+              path: PDF,
+              dirty: false,
+              preview: false,
+            },
+          ]}
+          activeId={1}
+          onDirtyChange={() => {}}
+          registerHandle={() => {}}
+          onCloseTab={() => {}}
+          onSetMarkdownView={() => {}}
+        />
+      </div>
+    </div>
+  );
+}
+
+/** Mounts the Files drawer, open, the editor, or a linked PDF, over the page. */
+export function mountPhoneFiles(what: "files" | "editor" | "pdf"): void {
   window.__phoneFiles = [];
   answerDesktopFiles();
+  linkFile(PDF, {
+    mediaType: "application/pdf",
+    read: () =>
+      fetch("/tests/e2e/fixtures/twelve-pages.pdf").then((r) => {
+        if (!r.ok) throw new Error(`fixture: ${r.status}`);
+        return r.arrayBuffer();
+      }),
+  });
   const host = document.createElement("div");
   Object.assign(host.style, {
     position: "fixed",
@@ -222,6 +271,8 @@ export function mountPhoneFiles(what: "files" | "editor"): void {
   });
   document.body.append(host);
   createRoot(host).render(
-    <ThemeProvider>{what === "files" ? <Files /> : <Editor />}</ThemeProvider>,
+    <ThemeProvider>
+      {what === "files" ? <Files /> : what === "editor" ? <Editor /> : <Pdf />}
+    </ThemeProvider>,
   );
 }
