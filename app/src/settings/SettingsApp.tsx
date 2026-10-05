@@ -1,3 +1,5 @@
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { WindowControls } from "@/components/WindowControls";
 import { PairingPanel } from "@/features/pairing/PairingPanel";
@@ -5,7 +7,10 @@ import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/lib/platform";
 import { useSecondaryWindowZoom } from "@/lib/useZoom";
 import type { SettingsTab } from "@/modules/settings/openSettingsWindow";
 import { usePreferencesStore } from "@/modules/settings/preferences";
-import { visibleSettingsTabs } from "@/modules/settings/settingsSheet";
+import {
+  isPhoneBuild,
+  visibleSettingsTabs,
+} from "@/modules/settings/settingsSheet";
 import { useApplyFonts } from "@/modules/settings/useApplyFonts";
 import {
   AiScanIcon,
@@ -27,10 +32,17 @@ import {
   lazy,
   type ReactNode,
   Suspense,
+  useCallback,
   useEffect,
   useId,
+  useRef,
   useState,
 } from "react";
+import {
+  clearSearchHit,
+  SettingsSearch,
+  useSettingJump,
+} from "./components/SettingsSearch";
 import { ShippedDefaultsNotice } from "./components/ShippedDefaultsNotice";
 import { AboutSection } from "./sections/AboutSection";
 import { AgentsSection } from "./sections/AgentsSection";
@@ -163,14 +175,39 @@ export function SettingsApp({
     () => initialTab ?? readInitialTab(),
   );
   const init = usePreferencesStore((s) => s.init);
+  const hydrated = usePreferencesStore((s) => s.hydrated);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const load = useCallback(() => {
+    setLoadError(null);
+    init().catch((e: unknown) =>
+      setLoadError(e instanceof Error ? e.message : String(e)),
+    );
+  }, [init]);
   const ActiveSection = VISIBLE_TABS.find((t) => t.id === active)?.component;
   const ids = useId();
   const panelId = `${ids}-panel`;
   const tabId = (tab: SettingsTab) => `${ids}-tab-${tab}`;
+  // A ref, not the panel's id: the phone's sheet and a page behind it can
+  // each hold a settings app, and React may give both the same ids.
+  const panelRef = useRef<HTMLDivElement>(null);
+  const { jump, said } = useSettingJump(panelRef, setActive);
+  // A tab chosen by hand leaves whatever a search marked.
+  const chooseTab = (v: string) => {
+    clearSearchHit();
+    setActive(v as SettingsTab);
+  };
+  const search = (
+    <SettingsSearch
+      tabs={VALID_TABS}
+      phone={isPhoneBuild()}
+      said={said}
+      onPick={jump}
+    />
+  );
 
   useEffect(() => {
-    void init();
-  }, [init]);
+    load();
+  }, [load]);
 
   // The settings window is its own webview; an embedded sheet shares the
   // main window's, which already zooms and owns the keys.
@@ -212,12 +249,35 @@ export function SettingsApp({
   // would point each tab at a panel of its own, and only the open one exists.
   const panel = (
     <TabsContent
+      ref={panelRef}
       value={active}
       id={panelId}
       aria-labelledby={tabId(active)}
       className={PANEL_CLASS}
     >
-      {ActiveSection && <ActiveSection />}
+      {/* A row drawn before the saved settings arrive would show the
+          defaults as if they were the person's own. */}
+      {loadError !== null ? (
+        <Alert variant="destructive" data-tone="error">
+          <AlertTitle>Settings could not load</AlertTitle>
+          <AlertDescription>
+            <p>{loadError}</p>
+            <Button size="sm" variant="outline" onClick={load}>
+              Try again
+            </Button>
+          </AlertDescription>
+        </Alert>
+      ) : !hydrated ? (
+        <p
+          role="status"
+          aria-label="Settings"
+          className="text-[0.75rem] text-muted-foreground"
+        >
+          Loading settings…
+        </p>
+      ) : (
+        ActiveSection && <ActiveSection />
+      )}
     </TabsContent>
   );
 
@@ -225,7 +285,7 @@ export function SettingsApp({
     return (
       <Tabs
         value={active}
-        onValueChange={(v) => setActive(v as SettingsTab)}
+        onValueChange={chooseTab}
         orientation="horizontal"
         className="flex h-full min-h-0 flex-col gap-0 overflow-hidden bg-background text-foreground select-none"
       >
@@ -250,6 +310,7 @@ export function SettingsApp({
           {headerEnd}
         </header>
         <main className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-[max(1.75rem,var(--safe-bottom))]">
+          {search}
           <ShippedDefaultsNotice />
           {panel}
         </main>
@@ -260,7 +321,7 @@ export function SettingsApp({
   return (
     <Tabs
       value={active}
-      onValueChange={(v) => setActive(v as SettingsTab)}
+      onValueChange={chooseTab}
       orientation="horizontal"
       className="flex h-screen flex-col gap-0 overflow-hidden bg-background text-foreground select-none"
     >
@@ -296,6 +357,7 @@ export function SettingsApp({
 
       <main className="min-h-0 flex-1 overflow-y-auto px-8 pt-6 pb-7 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <div className="mx-auto w-full max-w-160">
+          {search}
           <ShippedDefaultsNotice />
           {panel}
         </div>

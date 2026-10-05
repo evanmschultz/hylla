@@ -1,3 +1,4 @@
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   Select,
   SelectContent,
@@ -19,9 +20,12 @@ import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import type { ThemePref } from "@/modules/settings/store";
 import {
+  clearTerminalFontNotice,
+  FONT_WEIGHTS,
   setAgentNotifications,
   setAutostart,
   setCodeFontFamily,
+  setCodeFontWeight,
   setDefaultWorkspaceEnv,
   setExplorerGitDecorations,
   setFontSize,
@@ -40,7 +44,6 @@ import {
   setTerminalWebglEnabled,
   setUiFontFamily,
   TERMINAL_FONT_SIZES,
-  TERMINAL_FONT_WEIGHTS,
   TERMINAL_SCROLLBACK_PRESETS,
   terminalOwnFontSize,
 } from "@/modules/settings/store";
@@ -154,7 +157,7 @@ export function GeneralSection() {
         description="Mode, fonts, terminal, and startup."
       />
 
-      <div className="flex flex-col gap-2">
+      <div className="flex flex-col gap-2" data-setting-title="Appearance">
         <Label>Appearance</Label>
         <div className="grid grid-cols-3 gap-2">
           {APPEARANCE.map((o) => (
@@ -218,6 +221,7 @@ export function GeneralSection() {
       <div className="flex flex-col gap-2">
         <Label>Terminal</Label>
         <SettingRow
+          searchTitle="Use WebGL renderer"
           title={
             <span className="inline-flex items-center gap-1.5">
               Use WebGL renderer
@@ -347,12 +351,13 @@ export function GeneralSection() {
             </Select>
           </SettingRow>
         )}
+        <TerminalFontNotice />
         <SettingRow
           title="Own font for the terminal"
           description={
             terminalFontOverride
               ? "On: the terminal uses the four settings below."
-              : "Off: the terminal uses Font size and Code font from Fonts above."
+              : "Off: the terminal uses Font size, Code font and Code font weight from Fonts above."
           }
         >
           <Switch
@@ -396,29 +401,11 @@ export function GeneralSection() {
               title="Terminal font weight"
               description="How thick terminal letters are."
             >
-              <Select
+              <WeightSelect
+                label="Terminal font weight"
                 value={terminalFontWeight}
-                onValueChange={(v) => void setTerminalFontWeight(v)}
-              >
-                <SelectTrigger
-                  aria-label="Terminal font weight"
-                  value={terminalFontWeight}
-                  className="h-8 w-28 text-[0.75rem]"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {TERMINAL_FONT_WEIGHTS.map((w) => (
-                    <SelectItem
-                      key={w.value}
-                      value={w.value}
-                      className="text-[0.75rem]"
-                    >
-                      {w.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                onChange={(v) => void setTerminalFontWeight(v)}
+              />
             </SettingRow>
             <SettingRow
               title="Terminal letter spacing"
@@ -576,6 +563,7 @@ function FontSettings() {
   const fontSize = usePreferencesStore((s) => s.fontSize);
   const uiFontFamily = usePreferencesStore((s) => s.uiFontFamily);
   const codeFontFamily = usePreferencesStore((s) => s.codeFontFamily);
+  const codeFontWeight = usePreferencesStore((s) => s.codeFontWeight);
   return (
     <div className="flex flex-col gap-2">
       <Label>Fonts</Label>
@@ -609,11 +597,78 @@ function FontSettings() {
         value={codeFontFamily}
         onCommit={(v) => void setCodeFontFamily(v)}
       />
+      <SettingRow
+        title="Code font weight"
+        description="How thick code letters are, in the editor and the terminal."
+      >
+        <WeightSelect
+          label="Code font weight"
+          value={codeFontWeight}
+          onChange={(v) => void setCodeFontWeight(v)}
+        />
+      </SettingRow>
       <p className="text-[0.6875rem] text-muted-foreground">
         Own font for one area: the switch under Terminal, below, or in the
         Editor tab.
       </p>
     </div>
+  );
+}
+
+/**
+ * Says, once, that the font update turned the terminal's own font on so the
+ * terminal kept its look, and how to follow General instead. Cleared as soon
+ * as it shows, so the next visit to Settings is quiet.
+ */
+function TerminalFontNotice() {
+  const pending = usePreferencesStore((s) => s.terminalFontNotice);
+  const on = usePreferencesStore((s) => s.terminalFontOverride);
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (!pending) return;
+    setShown(true);
+    void clearTerminalFontNotice();
+  }, [pending]);
+  if (!shown || !on) return null;
+  return (
+    <Alert role="status" aria-label="Font update">
+      <AlertTitle className="text-[0.78125rem]">
+        The font update turned on Own font for the terminal
+      </AlertTitle>
+      <AlertDescription className="text-[0.71875rem]">
+        It kept your terminal's font as it was. To use Font size and Code font
+        above, turn it off.
+      </AlertDescription>
+    </Alert>
+  );
+}
+
+function WeightSelect({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  return (
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger
+        aria-label={label}
+        value={value}
+        className="h-8 w-28 text-[0.75rem]"
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {FONT_WEIGHTS.map((w) => (
+          <SelectItem key={w.value} value={w.value} className="text-[0.75rem]">
+            {w.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }
 

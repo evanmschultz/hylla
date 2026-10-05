@@ -17675,3 +17675,24 @@ DL-433, he answered: "I answered this already". This confirms DL-498 item 7.
 
 Broken if: a syntax error stops an ingest; a flagged file's nodes are missing or unflagged; the
 report omits the file.
+
+## DL-528 · BAGE SPEED LANE FORKS (orchestrator ruling 2026-10-05 under DL-337 item 10 and DL-498 item 2)
+
+1. A language with no import-use readiness candidate is ready on the server's own ready signal plus
+   one non-empty answer; it is never refused for lacking a candidate (DL-495 item 1).
+2. bage's single-position `position_at` and `byte_offset` are removed once Hylla uses `TextIndex`.
+3. Making a tree node's `kind` a static string is deferred until measured as a top cost after the
+   Hylla-side parse-once change.
+4. The anonymous-import marker stays `alias: "_"` in facts; no contract change now.
+
+Broken if: an ingest refuses a language only for lacking a readiness candidate; both position APIs
+remain after Hylla moves.
+
+## DL-529 · THE PHONE'S "OLDER OUTPUT IS ON THE COMPUTER" NOTE SHOWS ONLY WHEN IT IS TRUE (orchestrator ruling 2026-10-05 under DL-337 item 10, DL-524)
+
+1. The note shows only when older output was dropped from the replay AND nothing afterwards cleared
+   both the normal screen and its scroll history (a full reset, `clear`, a program's full redraw).
+   After such a clear the computer holds nothing older either, so the note would be false.
+2. Clears made while a full-screen program holds the alternate screen do not count.
+
+Broken if: the note shows after a full clear; it hides when older lines were really dropped.

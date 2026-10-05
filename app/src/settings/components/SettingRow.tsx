@@ -3,6 +3,8 @@ import type { ReactNode } from "react";
 
 type Props = {
   title: ReactNode;
+  /** The title Settings search finds this row by, when `title` is not text. */
+  searchTitle?: string;
   description?: string;
   children: React.ReactNode;
   className?: string;
@@ -13,10 +15,19 @@ type Props = {
  * below the words once they do not. Zoom narrows every row in CSS px, and a
  * control held beside words with no room left draws over them.
  */
-export function SettingRow({ title, description, children, className }: Props) {
+export function SettingRow({
+  title,
+  searchTitle,
+  description,
+  children,
+  className,
+}: Props) {
   return (
     <div
       data-slot="setting-row"
+      data-setting-title={
+        searchTitle ?? (typeof title === "string" ? title : undefined)
+      }
       className={cn(
         "flex flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-lg border border-border/60 bg-card/60 px-3 py-2.5",
         className,
