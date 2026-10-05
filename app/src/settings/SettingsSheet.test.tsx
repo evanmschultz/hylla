@@ -33,7 +33,12 @@ afterEach(async () => {
 describe("the settings sheet", () => {
   // A close floating over the header covers whichever tab scrolls under it;
   // in the header's own row it takes its room and the tabs get the rest.
-  it("puts Close in the tab strip's row, never over it", async () => {
+  // The sheet loads the settings app lazily, so the first find pays for
+  // transforming it; under load that alone passes vitest's 5 s default. The
+  // test's budget sits above the find's own wait, so the find decides.
+  it("puts Close in the tab strip's row, never over it", {
+    timeout: 15_000,
+  }, async () => {
     render(<SettingsSheet />);
     act(() => useSettingsSheet.getState().show("shortcuts"));
     const tabs = await screen.findByRole("tablist", {}, { timeout: 10_000 });

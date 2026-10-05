@@ -16,8 +16,11 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: async () => () => {},
 }));
 
-const { coerceFontWeight, loadPreferences, TERMINAL_FONT_WEIGHTS } =
-  await import("./store");
+const {
+  coerceFontWeight,
+  loadPreferences,
+  FONT_WEIGHTS: TERMINAL_FONT_WEIGHTS,
+} = await import("./store");
 
 beforeEach(() => {
   stored.entries = [];
@@ -56,5 +59,14 @@ describe("coerceFontWeight", () => {
     stored.entries = [["terminalFontWeight", "200"]];
     const prefs = await loadPreferences();
     expect(prefs.terminalFontWeight).toBe("200");
+  });
+
+  it("the General code weight is read through the same list, normal when unset", async () => {
+    stored.entries = [["codeFontWeight", "100"]];
+    expect((await loadPreferences()).codeFontWeight).toBe("100");
+    stored.entries = [["codeFontWeight", "900"]];
+    expect((await loadPreferences()).codeFontWeight).toBe("normal");
+    stored.entries = [];
+    expect((await loadPreferences()).codeFontWeight).toBe("normal");
   });
 });

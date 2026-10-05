@@ -1362,7 +1362,11 @@ export function ThemesSection() {
         </div>
       ) : null}
 
-      <div className="flex flex-col gap-2" aria-busy={themePendingCount > 0}>
+      <div
+        className="flex flex-col gap-2"
+        aria-busy={themePendingCount > 0}
+        data-setting-title="Theme"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Label>Theme</Label>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1559,7 +1563,7 @@ export function ThemesSection() {
         </div>
       </div>
 
-      <div className="flex flex-col gap-2">
+      <div className="flex flex-col gap-2" data-setting-title="Editor theme">
         {/* The picker moves below its words once both do not fit one line. */}
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           <div className="flex min-w-0 flex-[1_1_9rem] flex-col">
@@ -1608,6 +1612,7 @@ export function ThemesSection() {
       <div
         className="flex flex-col gap-2"
         aria-busy={backgroundPendingCount > 0}
+        data-setting-title="Background"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Label>Background</Label>
