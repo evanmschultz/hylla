@@ -17696,3 +17696,22 @@ remain after Hylla moves.
 2. Clears made while a full-screen program holds the alternate screen do not count.
 
 Broken if: the note shows after a full clear; it hides when older lines were really dropped.
+
+## DL-530 · INGEST SPEED ROUND 2: STORAGE CHANGES AND THE SKIPPED SINGLE SWEEP (orchestrator ruling 2026-10-05 under DL-337 item 10 and DL-498)
+
+1. `idx_nodes_identity` and `idx_edges_identity` are dropped: each repeated the leading columns of
+   its table's primary key. Opening a store drops them. Every identity, range and eviction query
+   uses the primary-key index (checked with EXPLAIN). This amends DL-228 FK-1's statement that the
+   eviction query reuses `idx_nodes_identity`; the four id arms stay.
+2. The per-file eviction query is `UNION ALL`, with duplicates removed in Rust. `UNION` made SQLite
+   read the whole scope once per file (860 s on a second ingest of Hylla).
+3. A fresh scope's nodes are written 500 rows per statement, with all keyword-index triggers live.
+   Dropping the triggers and rebuilding the index was tried and rejected: it lost a two-handle
+   lock race 7 times in 1,000.
+4. DL-498's single LSP sweep and single `tsc` are NOT built now. rust-analyzer is the slowest
+   server in every pass, so they save about 1 s. Reopen if rust-analyzer stops dominating.
+5. The cold 60 s target is still unmet (162 s). The next levers: several requests in flight per
+   language server (in bage), and a persistent rust-analyzer target dir per artifact.
+
+Broken if: the graph from a cold or second ingest differs from the pre-change binary's; an eviction
+arm reads the whole scope; a duplicate identity index comes back.
