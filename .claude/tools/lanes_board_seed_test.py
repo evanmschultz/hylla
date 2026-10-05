@@ -19,6 +19,7 @@ import glob
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -47,9 +48,15 @@ os.environ.pop(reap.SESSION_ROOT_VAR, None)
 failures = []
 ran = []
 
+# hylla-settings' UnsupportedSchemaVersion, verbatim: what a CLI built before the lane app's newest
+# settings migration says on opening the settings.db that app wrote.
+SCHEMA_REFUSAL = ("This settings file is from a newer Hylla. Update Hylla to open it. "
+                  "(settings.db schema version 47; this Hylla reads up to 45)")
+
 STUB = r'''#!{python} -B
 import json, os, sys
 here = os.path.dirname(os.path.abspath(__file__))
+SCHEMA_REFUSAL = {schema!r}
 mode_file = os.path.join(here, "mode")
 mode = open(mode_file).read().strip() if os.path.exists(mode_file) else "ok"
 lines = sys.stdin.read().splitlines()
@@ -59,6 +66,9 @@ with open(os.path.join(here, "record.json"), "w") as fh:
 if mode == "die":
     print("fatal: cannot open work.db", file=sys.stderr)
     sys.exit(2)
+if mode == "schema-exit":
+    print("Error: " + SCHEMA_REFUSAL, file=sys.stderr)
+    sys.exit(1)
 TOOLS = {{"create": "hylla_card_create", "move": "hylla_card_move", "attach": "hylla_card_attach",
          "comment": "hylla_card_comment"}}
 for line in lines:
@@ -68,6 +78,8 @@ for line in lines:
     if msg["method"] == "initialize":
         if mode == "init-error":
             out = {{"error": {{"code": -32603, "message": "settings.db is locked"}}}}
+        elif mode == "schema-rpc":
+            out = {{"error": {{"code": -32603, "message": SCHEMA_REFUSAL}}}}
         else:
             out = {{"result": {{"protocolVersion": msg["params"]["protocolVersion"],
                               "capabilities": {{"tools": {{}}}},
@@ -116,7 +128,7 @@ def lane(job="x", minted=True, marker=None, cli="stub", mode="ok"):
     exe = os.path.join(bindir, "hylla")
     if cli == "stub":
         with open(exe, "w", encoding="utf-8") as fh:
-            fh.write(STUB.format(python=sys.executable))
+            fh.write(STUB.format(python=sys.executable, schema=SCHEMA_REFUSAL))
         os.chmod(exe, 0o755)
         with open(os.path.join(bindir, "mode"), "w", encoding="utf-8") as fh:
             fh.write(mode)
@@ -319,6 +331,19 @@ def reports_every_server_failure_with_its_message():
 
 
 @case
+def names_a_lane_cli_older_than_the_lane_data_and_says_how_to_fix_it():
+    """The settings.db schema refusal, at startup or as an answer: refused (exit 3), saying the
+    lane CLI is older than the data and to run `lanes.py cli <job>` first, with both versions."""
+    for mode in ("schema-exit", "schema-rpc"):
+        with lane(mode=mode):
+            got = seed("x", batch_file(ONE_CARD))
+            expect(f"server {mode}", got, 3, "run `lanes.py cli x` first", "schema version 47",
+                   "reads up to 45")
+            if "card " in got[1]:
+                fail(f"server {mode}: printed a card anyway: {got[1]}")
+
+
+@case
 def refuses_a_malformed_batch_before_running_the_cli():
     for content, needle in (("not json", "not JSON"), ([], "no items"), ({"items": []}, "no items"),
                             ([1], "item 0"), ({"items": {}}, "list"),
@@ -428,6 +453,15 @@ def the_real_cli_lands_the_batch_in_the_lane_data_and_reports_its_refusals():
         expect("real CLI, the refused batch wrote nothing",
                seed("x", batch_file([{"op": "move", "card_key": "seed-d",
                                       "column": "ready"}])), 1, "card-not-found")
+    # Data a newer build wrote: the real refusal, in the real wording, names the fix.
+    with lane(cli=exe) as (root, _):
+        db = os.path.join(root, lanetest.TESTDIR_PREFIX + "x", lanetest.DATA, "settings.db")
+        conn = sqlite3.connect(db)
+        conn.execute("PRAGMA user_version = 9999")
+        conn.commit()
+        conn.close()
+        expect("real CLI, settings.db from a newer build", seed("x", batch_file(batch)), 3,
+               "run `lanes.py cli x` first", "schema version 9999")
 
 
 def main():
