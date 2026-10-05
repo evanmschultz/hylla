@@ -135,6 +135,34 @@ function viewport(page: Page): Promise<{ y: number; base: number }> {
   });
 }
 
+/**
+ * Starts recording every node or text the cover's live region gains, loses or
+ * rewrites. A screen reader announces those, and only those: a class or an
+ * attribute changing is silent.
+ */
+function watchWords(page: Page, testId: string): Promise<void> {
+  return page.evaluate((id) => {
+    const cover = document.querySelector(`[data-testid="${id}"]`);
+    if (cover === null) throw new Error(`no ${id}`);
+    const seen: string[] = [];
+    (window as unknown as { __words: string[] }).__words = seen;
+    new MutationObserver((records) => {
+      for (const r of records) {
+        const what = (n: Node) => n.textContent ?? n.nodeName;
+        for (const n of r.addedNodes) seen.push(`added ${what(n)}`);
+        for (const n of r.removedNodes) seen.push(`removed ${what(n)}`);
+        if (r.type === "characterData") seen.push(`text ${what(r.target)}`);
+      }
+    }).observe(cover, { childList: true, characterData: true, subtree: true });
+  }, testId);
+}
+
+function wordsChanged(page: Page): Promise<string[]> {
+  return page.evaluate(
+    () => (window as unknown as { __words: string[] }).__words,
+  );
+}
+
 function expectWhole(seen: Look, label: string): void {
   expect(seen.reading, label).toBe("false");
   expect(seen.backdrop, `${label}: blurred`).not.toBe("none");
@@ -167,7 +195,11 @@ test.describe("a phone terminal's history under a cover", () => {
     const rest = await look(page, id);
     expectWhole(rest, "at rest");
     expect(rest.text).toContain("iPhone has control.");
+    // A finger drives this grid: it is told to tap, never to click.
+    expect(rest.text).toContain("Tap to take control.");
+    expect(rest.text).not.toContain("Click");
     await picture(page, info, "cover-owner-rest");
+    await watchWords(page, id);
 
     // A finger down and dragging, not yet lifted.
     await touch(page, id, "touchstart", 200, 0);
@@ -177,7 +209,7 @@ test.describe("a phone terminal's history under a cover", () => {
     const dragging = await look(page, id);
     expectBar(dragging, "dragging");
     expect(dragging.text).toContain("iPhone has control.");
-    expect(dragging.text).toContain("to take control.");
+    expect(dragging.text).toContain("Tap to take control.");
     await picture(page, info, "cover-owner-dragging");
 
     // Lifted, and back in the history: still a bar.
@@ -192,6 +224,16 @@ test.describe("a phone terminal's history under a cover", () => {
     );
     await picture(page, info, "cover-owner-back");
 
+    // The bar still takes control, as the whole cover does.
+    await page.getByTestId("terminal-cover-bar").click();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => (window as unknown as { __takes?: number }).__takes,
+        ),
+      )
+      .toBe(1);
+
     // At the live bottom the whole cover returns.
     await page.evaluate(() =>
       (
@@ -201,6 +243,11 @@ test.describe("a phone terminal's history under a cover", () => {
     await expect(page.getByTestId(id)).toHaveAttribute("data-reading", "false");
     expectWhole(await look(page, id), "at the bottom again");
     await picture(page, info, "cover-owner-bottom");
+    // Nothing about who has control changed, so nothing was said again.
+    expect(
+      await wordsChanged(page),
+      "words put back into the live region",
+    ).toEqual([]);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 
@@ -214,6 +261,7 @@ test.describe("a phone terminal's history under a cover", () => {
     await expect(page.getByTestId(id)).toBeVisible();
     expectWhole(await look(page, id), "at rest");
     await picture(page, info, "cover-notlive-rest");
+    await watchWords(page, id);
 
     await page.evaluate(() =>
       (
@@ -246,6 +294,10 @@ test.describe("a phone terminal's history under a cover", () => {
     );
     await expect(page.getByTestId(id)).toHaveAttribute("data-reading", "false");
     expectWhole(await look(page, id), "at the bottom again");
+    expect(
+      await wordsChanged(page),
+      "words put back into the live region",
+    ).toEqual([]);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 });

@@ -3,8 +3,9 @@
  * real engine: a real xterm holding 400 lines, the real "has control" or
  * "Not live" cover over it, and the phone's own drag handler on the surface.
  * The phone build's page needs a paired desktop to hold a terminal at all, so
- * the pieces `TerminalPane` puts together are put together here: a drag, or
- * a view back in the history, means the rows are being read (DL-526).
+ * the pieces `TerminalPane` puts together are put together here: the covers
+ * are told a finger drives the grid, and a drag, or a view back in the
+ * history, means the rows are being read (DL-526).
  *
  * Served by Vite as source, as `terminalOwner.tsx` is.
  */
@@ -12,10 +13,10 @@ import "@xterm/xterm/css/xterm.css";
 import { readingBack } from "@/modules/terminal/lib/useHistoryTop";
 import { trackTouchScroll } from "@/modules/terminal/lib/touchScroll";
 import { MirrorNotLive } from "@/modules/terminal/MirrorNotLive";
-import { CoverReading } from "@/modules/terminal/TerminalCover";
+import { CoverOnTouch } from "@/modules/terminal/TerminalCover";
 import { TerminalOwnerCursor } from "@/modules/terminal/TerminalOwnerCursor";
 import { Terminal } from "@xterm/xterm";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 
 const PTY = 1;
@@ -35,6 +36,7 @@ function Pane({ cover }: { cover: "owner" | "not-live" }) {
   const host = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
   const [back, setBack] = useState(false);
+  const touch = useMemo(() => ({ reading: dragging || back }), [dragging, back]);
 
   useEffect(() => {
     const el = surface.current;
@@ -76,9 +78,9 @@ function Pane({ cover }: { cover: "owner" | "not-live" }) {
       style={{ touchAction: "none" }}
     >
       <div ref={host} className="h-full w-full" />
-      <CoverReading.Provider value={dragging || back}>
+      <CoverOnTouch.Provider value={touch}>
         {cover === "owner" ? <TerminalOwnerCursor pty={PTY} /> : <MirrorNotLive />}
-      </CoverReading.Provider>
+      </CoverOnTouch.Provider>
     </div>
   );
 }
@@ -91,6 +93,12 @@ export function mountTerminalCover(cover: "owner" | "not-live"): void {
   internals.invoke = async (cmd, args) => {
     if (cmd === "terminal_owner")
       return { pty: PTY, holdMs: 400, holder: null, owner: PHONE };
+    // Counted for the spec: a tap on the cover asks for the terminal.
+    if (cmd === "terminal_take") {
+      const w = window as unknown as { __takes?: number };
+      w.__takes = (w.__takes ?? 0) + 1;
+      return null;
+    }
     if (cmd === "desktop_name") return "Evans-MacBook-Pro";
     return rest(cmd, args);
   };

@@ -7,6 +7,7 @@ import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -29,7 +30,7 @@ import {
   useTerminalSession,
 } from "./lib/useTerminalSession";
 import { LinkLiveCover, MirrorLiveCover } from "./MirrorNotLive";
-import { CoverReading } from "./TerminalCover";
+import { CoverOnTouch, type CoverTouch } from "./TerminalCover";
 import { LeafOwnerCursor, TerminalOwnerCursor } from "./TerminalOwnerCursor";
 
 export type TerminalPaneHandle = {
@@ -100,6 +101,10 @@ export const TerminalPane = memo(
     const [dragging, setDragging] = useState(false);
     // The rows under a cover are being read: it gives way to them.
     const reading = touch && (dragging || history.back);
+    const coverTouch = useMemo<CoverTouch | null>(
+      () => (touch ? { reading } : null),
+      [touch, reading],
+    );
 
     // The note sits in the scroll above the grid, so taking it away would lift
     // every row by its height under the reader's finger. Measured before the
@@ -280,7 +285,7 @@ export const TerminalPane = memo(
           </div>
           {/* Who has control is said only of a live screen: one that is not
               the terminal as it is now has no control to take. */}
-          <CoverReading.Provider value={reading}>
+          <CoverOnTouch.Provider value={coverTouch}>
             <MirrorLiveCover connection={remote.connection}>
               <TerminalOwnerCursor
                 pty={remote.sessionId}
@@ -288,7 +293,7 @@ export const TerminalPane = memo(
                 inStrip={visible}
               />
             </MirrorLiveCover>
-          </CoverReading.Provider>
+          </CoverOnTouch.Provider>
         </div>
       );
     }
@@ -324,7 +329,7 @@ export const TerminalPane = memo(
           </TerminalClipboardMenu>
         )}
         {isPhoneBuild() ? (
-          <CoverReading.Provider value={reading}>
+          <CoverOnTouch.Provider value={coverTouch}>
             <LinkLiveCover>
               <LeafOwnerCursor
                 leafId={leafId}
@@ -332,7 +337,7 @@ export const TerminalPane = memo(
                 inStrip={visible && focused}
               />
             </LinkLiveCover>
-          </CoverReading.Provider>
+          </CoverOnTouch.Provider>
         ) : (
           <LeafOwnerCursor
             leafId={leafId}

@@ -1,13 +1,22 @@
 import { cn } from "@/lib/utils";
 import * as React from "react";
 
+/** What a cover over a touch-driven terminal is told about its rows. */
+export type CoverTouch = {
+  /**
+   * True while the rows under the cover are being read: a finger is dragging
+   * them, or the view is back in the history. A cover then gives the rows its
+   * whole area and keeps only its words, as a bar along the top (DL-526).
+   */
+  reading: boolean;
+};
+
 /**
- * True while the rows under a phone terminal's cover are being read: a finger
- * is dragging them, or the view is back in the history. A cover then gives
- * the rows its whole area and keeps only its words, as a bar along the top
- * (DL-526). Nothing provides it on the desktop, whose covers stay whole.
+ * Provided only where a finger drives the terminal: the phone's own terminals
+ * and a mirror. Nothing provides it on the desktop, whose covers stay whole
+ * and speak of clicking.
  */
-export const CoverReading = React.createContext(false);
+export const CoverOnTouch = React.createContext<CoverTouch | null>(null);
 
 /**
  * What every notice drawn over a terminal's grid is made of: "has control"
@@ -17,6 +26,10 @@ export const CoverReading = React.createContext(false);
  *
  * Never focusable: the keyboard stays with the terminal beneath, where typing
  * goes, and a focus change here would leave it typing into nothing.
+ *
+ * At rest and as a bar it is the same elements with other classes. The cover
+ * is a live region, and words put back into one are announced again: a reader
+ * would hear who has control at every drag, though nothing had changed.
  */
 export function TerminalCover({
   testId,
@@ -39,7 +52,7 @@ export function TerminalCover({
   /** One idea per line, each its own element. */
   children: React.ReactNode;
 }): React.ReactElement {
-  const reading = React.useContext(CoverReading);
+  const reading = React.useContext(CoverOnTouch)?.reading ?? false;
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: never a tab stop by design; a keyboard acts by typing into the terminal beneath.
     <div
@@ -57,27 +70,33 @@ export function TerminalCover({
         reading
           ? "justify-start"
           : cn(
-              "items-center justify-center gap-1.5 px-4 text-center backdrop-blur-[2px]",
+              "items-center justify-center px-4 text-center backdrop-blur-[2px]",
               wash,
             ),
       )}
     >
-      {reading ? (
+      <div
+        data-testid={reading ? "terminal-cover-bar" : undefined}
+        className={
+          reading
+            ? "flex items-center gap-3 border-b border-border/60 bg-background px-3 py-1 text-left"
+            : "flex flex-col items-center gap-1.5"
+        }
+      >
         <div
-          data-testid="terminal-cover-bar"
-          className="flex items-center gap-3 border-b border-border/60 bg-background px-3 py-1 text-left"
+          data-testid="terminal-cover-words"
+          className={
+            reading
+              ? "flex min-w-0 flex-1 flex-col [&>*]:text-xs"
+              : "flex flex-col items-center gap-1.5"
+          }
         >
-          <div className="flex min-w-0 flex-1 flex-col [&>*]:text-xs">
-            {children}
-          </div>
-          {action}
-        </div>
-      ) : (
-        <>
           {children}
-          {action !== undefined && <div className="mt-1">{action}</div>}
-        </>
-      )}
+        </div>
+        {action !== undefined && (
+          <div className={reading ? undefined : "mt-1"}>{action}</div>
+        )}
+      </div>
     </div>
   );
 }

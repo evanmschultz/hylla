@@ -132,6 +132,10 @@ async function heldElsewhere(): Promise<HTMLElement> {
 
 const finger = (y: number) => ({ touches: [{ clientX: 200, clientY: y }] });
 
+function takes(): unknown[][] {
+  return invoke.mock.calls.filter((c) => c[0] === "terminal_take");
+}
+
 beforeAll(async () => {
   // jsdom lays nothing out, so it has no observer of layout to offer.
   vi.stubGlobal(
@@ -288,7 +292,7 @@ describe("a cover over history being read", () => {
 
     await vi.waitFor(() => expect(washed(cover)).toBe(false));
     expect(cover.textContent).toContain("has control.");
-    expect(cover.textContent).toContain("to take control.");
+    expect(cover.textContent).toContain("Tap to take control.");
 
     slow(cover, "touchEnd", null, 1000);
     // At the live bottom with the finger gone, the cover is whole again.
@@ -314,6 +318,81 @@ describe("a cover over history being read", () => {
     const term = world.term;
     act(() => term.scrollToBottom());
     await vi.waitFor(() => expect(washed(cover)).toBe(true));
+  });
+
+  it("takes control from a tap on the bar while the view is back", async () => {
+    world.term = await terminalWith(200);
+    await mirrored();
+    const cover = await heldElsewhere();
+    slow(cover, "touchStart", 100, 0);
+    slow(cover, "touchMove", 150, 1000);
+    slow(cover, "touchMove", 100 + 5 * ROW, 2000);
+    slow(cover, "touchEnd", null, 2000);
+    const bar = await screen.findByTestId("terminal-cover-bar");
+    const afterDrag = takes().length;
+
+    // A tap: down and up in place, then the click the browser makes of it.
+    const lifted = [
+      slow(bar, "touchStart", 300, 3000),
+      slow(bar, "touchEnd", null, 3100),
+    ];
+    fireEvent.click(bar);
+
+    await vi.waitFor(() =>
+      expect(takes()).toEqual([["terminal_take", { id: PTY }]]),
+    );
+    expect([afterDrag, lifted]).toEqual([0, [true, true]]);
+    expect(world.term.buffer.active.viewportY).toBeLessThan(
+      world.term.buffer.active.baseY,
+    );
+  });
+
+  /**
+   * The cover is a live region, and words put back into one are said again. A
+   * drag starting or ending changes how the cover is drawn, never what it says,
+   * so a screen reader hears nothing; another device taking control is news.
+   */
+  it("says nothing again when a drag starts or ends, and speaks on a real change", async () => {
+    world.term = await terminalWith(5);
+    await mirrored();
+    const cover = await heldElsewhere();
+    const said: string[] = [];
+    const watch = new MutationObserver((records) => {
+      for (const r of records) {
+        for (const n of r.addedNodes) said.push(`added ${n.textContent}`);
+        for (const n of r.removedNodes) said.push(`removed ${n.textContent}`);
+        if (r.type === "characterData")
+          said.push(`text ${r.target.textContent}`);
+      }
+    });
+    watch.observe(cover, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+
+    slow(cover, "touchStart", 100, 0);
+    slow(cover, "touchMove", 160, 1000);
+    await vi.waitFor(() => expect(washed(cover)).toBe(false));
+    slow(cover, "touchEnd", null, 1000);
+    await vi.waitFor(() => expect(washed(cover)).toBe(true));
+    const overTheDrag = [...said];
+
+    act(() => {
+      emit({
+        payload: {
+          pty: PTY,
+          holder: null,
+          holdMs: 400,
+          owner: { device: "iPad", connection: 4 },
+        },
+      });
+    });
+    await vi.waitFor(() => expect(cover.textContent).toContain("iPad"));
+    await vi.waitFor(() => expect(said.length).toBeGreaterThan(0));
+    watch.disconnect();
+
+    expect(overTheDrag).toEqual([]);
   });
 
   it("does the same for the Not live cover of a mirrored terminal", async () => {

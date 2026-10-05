@@ -20,7 +20,7 @@ import {
   watchTerminalOwner,
 } from "./lib/terminalOwner";
 import { ptyIdForLeaf, subscribePtyId } from "./lib/useTerminalSession";
-import { TerminalCover } from "./TerminalCover";
+import { CoverOnTouch, TerminalCover } from "./TerminalCover";
 
 /**
  * What a refused take says: short, and never silent. Named only where the name
@@ -61,6 +61,7 @@ export function TerminalOwnerCursor({
   inStrip?: boolean;
 }): React.ReactElement | null {
   const strip = useTerminalOwnerSlot();
+  const touch = React.useContext(CoverOnTouch) !== null;
   const [state, setState] = React.useState<OwnerState>({ held: "nobody" });
   const [refused, setRefused] = React.useState<string | null>(null);
 
@@ -120,11 +121,12 @@ export function TerminalOwnerCursor({
     );
   }
 
-  // The phone has no pointer to click with, and telling it to click is the
+  // A finger has no pointer to click with, and telling it to click is the
   // kind of wrong word a reader has to stop and translate.
-  const how = isPhoneBuild()
-    ? "Tap to take control."
-    : "Click or type to take control.";
+  const how =
+    touch || isPhoneBuild()
+      ? "Tap to take control."
+      : "Click or type to take control.";
 
   return (
     // Keyboard focus stays in the terminal beneath, where typing takes
