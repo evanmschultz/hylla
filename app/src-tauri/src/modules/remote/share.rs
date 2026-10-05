@@ -1174,6 +1174,33 @@ pub(crate) mod tests {
         SessionLimits::declared(&cascade).expect("a whole declaration")
     }
 
+    /// DL-529: the phone's note tells its reader older output is still on the
+    /// computer, so a replay is marked cut only while that is true. One that
+    /// dropped output and then had the screen and its history cleared is not:
+    /// the computer holds nothing older either.
+    #[cfg(unix)]
+    #[test]
+    fn a_replay_is_marked_cut_only_while_the_computer_holds_older_output() {
+        let limits = holding_repaints_for("1");
+        let marked = |bytes: &[u8], truncated: bool| {
+            limits
+                .replay(&Replay {
+                    bytes: bytes.to_vec(),
+                    truncated,
+                })
+                .truncated
+        };
+
+        assert_eq!(
+            (
+                marked(b"line 9000\r\nline 9001\r\n", true),
+                marked(b"line 9000\r\n\x1b[H\x1b[2J\x1b[3J% ", true),
+                marked(b"line 1\r\n", false),
+            ),
+            (true, false, false),
+        );
+    }
+
     /// A viewer whose stream is dropped while its repaint holds the terminal a
     /// row taller (the phone hung up): the terminal still comes back to its
     /// size, and the program redraws at it.

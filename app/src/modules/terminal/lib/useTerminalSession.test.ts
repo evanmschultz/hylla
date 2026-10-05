@@ -1659,6 +1659,48 @@ describe("useTerminalSession own terminal across a dropped link", () => {
     );
   });
 
+  /**
+   * DL-524: the desktop sends back up to its declared 2 MiB. A tab out of
+   * sight parks the replay until it binds, and must not cut it to a smaller
+   * size of its own.
+   */
+  it("a 2 MiB replay to its own tab out of sight comes back whole when it binds", async () => {
+    const line = `${"replayed line ".padEnd(62, ".")}\r\n`;
+    const replay = bytes(
+      `first-line\r\n${line.repeat(32 * 1024)}last-line\r\n`,
+    );
+    const sent = replay.length;
+    expect(sent).toBeGreaterThan(2 * 1024 * 1024);
+    const { mod, leafId, hook } = await mountOwn((onData) => {
+      (onData as Sent).onmessage(replay.buffer as ArrayBuffer);
+      return {
+        cols: 80,
+        rows: 24,
+        replayed: "full",
+        replayBytes: sent,
+        exited: null,
+        lost: null,
+      };
+    });
+    hook.unmount();
+    expect(pool.state.bound.has(leafId)).toBe(false);
+
+    relink();
+    await waitFor(() => expect(reattaches()).toContain(41));
+    await waitFor(() => expect(statsOf(mod, leafId)?.ringBytes).toBe(sent));
+
+    const container = { current: document.createElement("div") };
+    renderHook(() =>
+      mod.useTerminalSession({ leafId, container, visible: true }),
+    );
+    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+    const term = termOf(leafId);
+    term.flush();
+    const drawn = term.events.join("");
+    expect(drawn).toContain("first-line");
+    expect(drawn).toContain("last-line");
+  });
+
   it("says a terminal the desktop no longer has, and never takes back a mirrored one", async () => {
     const { mod, leafId } = await mountOwn(() => {
       throw GONE;
