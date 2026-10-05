@@ -47,10 +47,6 @@ vi.mock("@xterm/addon-serialize", () => ({ SerializeAddon: class {} }));
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
 vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class {} }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: async () => {} }));
-vi.mock("./terminalClipboard", () => ({
-  readTerminalClipboard: async () => "",
-  writeTerminalClipboard: async () => {},
-}));
 vi.mock("@/lib/fonts", () => ({ resolveFontFamily: (f: string) => f }));
 vi.mock("@/styles/terminalTheme", () => ({ buildTerminalTheme: () => ({}) }));
 vi.mock("@/modules/settings/store", () => ({
