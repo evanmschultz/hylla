@@ -77,6 +77,11 @@ const SAYS = "px-3 py-2 text-[0.8125rem] text-muted-foreground";
 const SAYS_ERROR = "px-3 py-2 text-[0.8125rem] text-destructive";
 const SAYS_WARNING =
   "px-3 py-2 text-[0.8125rem] text-amber-700 dark:text-amber-400";
+/**
+ * The phone panel's one left edge, the `pl-4` its title, path line and tree
+ * rows take: with a finger, the box, the hits and every line said start there.
+ */
+const TOUCH_EDGE = "pl-4";
 /** Short enough that the list follows each letter as it is typed. */
 const DEBOUNCE_MS = 150;
 
@@ -280,6 +285,8 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
     const showMore = async () => {
       const asked = generation.current;
       setLoadingMore(true);
+      // Asking again withdraws the last refusal; a new one says so again.
+      setFailed(false);
       try {
         const res = await ask(results.length);
         if (asked !== generation.current) return;
@@ -333,7 +340,12 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
       // it, so the box stays put and the last hit and Show more are reached.
       <div className={cn("flex flex-col", active && "min-h-0 flex-1")}>
         {open ? (
-          <div className="flex shrink-0 items-center gap-1 px-2 py-1.5 animate-in fade-in-0 slide-in-from-top-3 duration-200 ease-out">
+          <div
+            className={cn(
+              "flex shrink-0 items-center gap-1 px-2 py-1.5 animate-in fade-in-0 slide-in-from-top-3 duration-200 ease-out",
+              touch && TOUCH_EDGE,
+            )}
+          >
             <div className="relative min-w-0 flex-1">
               <HugeiconsIcon
                 icon={Search01Icon}
@@ -427,7 +439,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
               if (v === "here" || v === "everywhere")
                 setEverywhere(v === "everywhere");
             }}
-            className="mx-2 mb-1.5 w-auto shrink-0"
+            className={cn("mx-2 mb-1.5 w-auto shrink-0", touch && "ml-4")}
           >
             <ToggleGroupItem
               value="here"
@@ -455,13 +467,17 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
           <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!">
             <div className="py-1" ref={scrollRef}>
               {searching && shown.length === 0 ? (
-                <div className={SAYS}>Searching…</div>
+                <div className={cn(SAYS, touch && TOUCH_EDGE)}>Searching…</div>
               ) : failed && shown.length === 0 ? (
-                <div role="alert" data-tone="error" className={SAYS_ERROR}>
+                <div
+                  role="alert"
+                  data-tone="error"
+                  className={cn(SAYS_ERROR, touch && TOUCH_EDGE)}
+                >
                   Search failed
                 </div>
               ) : shown.length === 0 ? (
-                <div className={SAYS}>No matches</div>
+                <div className={cn(SAYS, touch && TOUCH_EDGE)}>No matches</div>
               ) : (
                 shown.map((hit, index) => {
                   const url = hit.is_dir
@@ -485,7 +501,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                             // Body size, as a tree row's name: the name searched
                             // for is never smaller than the path beside it.
                             "flex w-full items-center gap-1.5 px-2 py-1 text-left text-[0.8125rem] transition-colors",
-                            touch && "min-h-(--touch-target)",
+                            touch && ["min-h-(--touch-target)", TOUCH_EDGE],
                             isSelected
                               ? "bg-accent text-foreground"
                               : "hover:bg-accent/50 text-foreground/80",
@@ -571,7 +587,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                   className="flex items-center justify-between gap-2 pr-2"
                   data-testid="explorer-search-more"
                 >
-                  <span className={SAYS}>
+                  <span className={cn(SAYS, touch && TOUCH_EDGE)}>
                     {`${results.length.toLocaleString()} of ${total.toLocaleString()}`}
                   </span>
                   <Button
@@ -585,7 +601,11 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                 </div>
               ) : null}
               {failed && shown.length > 0 ? (
-                <div role="alert" data-tone="error" className={SAYS_ERROR}>
+                <div
+                  role="alert"
+                  data-tone="error"
+                  className={cn(SAYS_ERROR, touch && TOUCH_EDGE)}
+                >
                   More not loaded
                 </div>
               ) : null}
@@ -593,7 +613,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                 <div
                   role="status"
                   data-tone="warning"
-                  className={SAYS_WARNING}
+                  className={cn(SAYS_WARNING, touch && TOUCH_EDGE)}
                   data-testid="explorer-search-stopped"
                 >
                   {`Stopped after ${stoppedAt.toLocaleString()} items. Search a smaller folder.`}
@@ -641,7 +661,7 @@ function SkippedProtected({
         className={cn(
           SAYS,
           "flex w-full items-center gap-1 text-left hover:text-foreground",
-          touch && "min-h-(--touch-target)",
+          touch && ["min-h-(--touch-target)", TOUCH_EDGE],
         )}
       >
         <HugeiconsIcon
@@ -659,7 +679,11 @@ function SkippedProtected({
             <li
               key={f}
               title={f}
-              className="flex min-w-0 items-center gap-1.5 px-3 py-1 pl-7 text-[0.8125rem]"
+              // Under the line's words, past its arrow.
+              className={cn(
+                "flex min-w-0 items-center gap-1.5 px-3 py-1 pl-7 text-[0.8125rem]",
+                touch && "pl-8",
+              )}
             >
               <span className="max-w-[75%] shrink-0 truncate">
                 {baseName(f)}

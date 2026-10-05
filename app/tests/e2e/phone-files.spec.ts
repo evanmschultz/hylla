@@ -394,6 +394,71 @@ test.describe("the phone's Files panel", () => {
     ]);
   });
 
+  test("search keeps the panel's one left edge: box, scope, hits and what it says", async ({
+    page,
+  }, info) => {
+    phoneOnly(info);
+    await mount(page, "files");
+    await into(page, "fxc");
+    await into(page, "zeta");
+    const panelLeft =
+      (await page.locator('[data-slot="sheet-content"]').boundingBox())?.x ??
+      Number.NaN;
+    const textLeft = (l: Locator) =>
+      l.evaluate((el) => {
+        const r = document.createRange();
+        r.selectNodeContents(el);
+        return r.getBoundingClientRect().left;
+      });
+    // The edge the panel already keeps, read before searching.
+    const titleLeft = await textLeft(
+      page.getByRole("heading", { name: "zeta" }),
+    );
+    const [chevron, rowIcon] = await lefts([
+      page.getByTestId("explorer-back").locator("svg"),
+      drawer(page).getByRole("treeitem").first().locator("img, svg").first(),
+    ]);
+    expect(rowIcon - panelLeft, "rows' inset").toBeCloseTo(16, 0);
+    expect(Math.abs(titleLeft - rowIcon), "title vs rows").toBeLessThanOrEqual(
+      1,
+    );
+    expect(Math.abs(chevron - rowIcon), "path vs rows").toBeLessThanOrEqual(1);
+
+    await drawer(page).getByRole("button", { name: "Search files" }).click();
+    const box = drawer(page).getByRole("textbox", { name: "Search files" });
+    await box.fill("a");
+    const hit = drawer(page)
+      .locator("[data-search-hit]")
+      .filter({ has: page.locator("img") })
+      .first();
+    await expect(hit).toBeVisible();
+    const scope = drawer(page).getByRole("radiogroup", { name: "Search in" });
+    const [boxLeft, scopeLeft, hitIcon] = await lefts([
+      box,
+      scope,
+      hit.locator("img"),
+    ]);
+    const edges = {
+      box: boxLeft - panelLeft,
+      scope: scopeLeft - panelLeft,
+      hit: hitIcon - panelLeft,
+    };
+    // Soft, so one run names every part off the edge, not only the first.
+    expect.soft(edges.box, "search box's inset").toBeCloseTo(16, 0);
+    expect.soft(edges.scope, "scope's inset").toBeCloseTo(16, 0);
+    expect.soft(edges.hit, "a hit's icon inset").toBeCloseTo(16, 0);
+    await picture(page, info, "files-6-search-one-edge");
+
+    // What the search says starts there too.
+    await box.fill("no-such-name-anywhere");
+    const none = drawer(page).getByText("No matches", { exact: true });
+    await expect(none).toBeVisible();
+    expect
+      .soft((await textLeft(none)) - panelLeft, "a line said")
+      .toBeCloseTo(16, 0);
+    await picture(page, info, "files-7-search-no-matches");
+  });
+
   test("search starts where the reader is, from the first letter, and widens on request", async ({
     page,
   }, info) => {
