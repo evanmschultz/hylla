@@ -17578,3 +17578,15 @@ keep duplicating shit?"
 Broken if: any control, header or details block appears twice on one screen; search starts in a
 wider scope than where the person is; a key label carries words where a symbol fits; a question's
 picture does not match its number and label.
+
+## DL-522 · THE PHONE APP USES THE DESKTOP'S CLIPBOARD PLUGIN; NO TEST TOUCHES THIS MAC'S REAL CLIPBOARD; ONE-TAP NATIVE PASTE IS A PRE-RELEASE QUESTION (dev-ruled 2026-10-04, board cards 7824d994 "Your recs!" and 0d36e184)
+
+1. `tauri-plugin-clipboard-manager =2.3.2`, the crate and version the desktop already ships, is
+   approved for the phone app (DL-382), so the Keys sheet's Paste reads the clipboard natively.
+2. Clipboard tests never run against this Mac's real clipboard: paste is proven through the app's
+   own read path, plus the developer's own hands-on check on the dev build.
+3. MVP keeps iOS's own Paste confirmation for text copied in another app, explained in the user
+   docs; whether to build a native one-tap edit menu is asked before release.
+
+Broken if: a test writes or empties the Mac clipboard; the phone's Paste key fails while the desktop
+plugin works; the docs do not explain the confirmation.
