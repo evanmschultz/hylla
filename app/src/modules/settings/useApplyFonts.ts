@@ -1,7 +1,10 @@
 import { resolveFontFamily } from "@/lib/fonts";
+import { useSystemTextScale } from "@/mobile/systemTextScale";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { useEffect } from "react";
 import { editorFontSizeCss, rootFontSize, uiFontStack } from "./fontSettings";
+import { textScaleWithin } from "./phoneTextSizeMax";
+import { isPhoneBuild } from "./settingsSheet";
 
 /** Read by the interface's `font-sans`. */
 export const UI_FONT_VAR = "--ui-font-family";
@@ -22,10 +25,12 @@ export function applyFonts(
     codeFontFamily: string;
     /** Already resolved by `editorFontSizeCss`, override rule included. */
     editorSize: string;
+    /** The system text size over its default; see `rootFontSize`. */
+    systemScale?: number;
   },
 ): void {
   // Every text size in the app is rem, so this one value sizes all of it.
-  root.style.fontSize = rootFontSize(fonts);
+  root.style.fontSize = rootFontSize(fonts, fonts.systemScale);
   root.style.setProperty(UI_FONT_VAR, uiFontStack(fonts.uiFontFamily));
   root.style.setProperty(
     CODE_FONT_VAR,
@@ -39,6 +44,12 @@ export function useApplyFonts(): void {
   const uiFontFamily = usePreferencesStore((s) => s.uiFontFamily);
   const codeFontFamily = usePreferencesStore((s) => s.codeFontFamily);
   const editorSize = usePreferencesStore(editorFontSizeCss);
+  // The phone follows iOS Text Size up to its declared largest size; a
+  // desktop window has no such setting.
+  const phone = isPhoneBuild();
+  const textSizeMax = usePreferencesStore((s) => s.phoneTextSizeMax);
+  const iosScale = useSystemTextScale(phone);
+  const systemScale = phone ? textScaleWithin(iosScale, textSizeMax) : 1;
 
   useEffect(() => {
     applyFonts(document.documentElement, {
@@ -46,6 +57,7 @@ export function useApplyFonts(): void {
       uiFontFamily,
       codeFontFamily,
       editorSize,
+      systemScale,
     });
-  }, [fontSize, uiFontFamily, codeFontFamily, editorSize]);
+  }, [fontSize, uiFontFamily, codeFontFamily, editorSize, systemScale]);
 }

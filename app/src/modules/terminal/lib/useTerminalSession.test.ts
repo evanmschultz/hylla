@@ -1507,7 +1507,11 @@ describe("useTerminalSession writes that fail", () => {
     bridge?.writeToPty("l");
     bridge?.writeToPty("s");
     const shown = await shownIn(leafId);
-    expect(shown.split("Not sent").length).toBe(2);
+    expect(shown.split("not sent").length).toBe(2);
+    // The same words the cover over this terminal says.
+    expect(shown).toContain(
+      "Typing is not sent. Type it again once it is back.",
+    );
   });
 
   it("a write the desktop took before the link paused never says Not sent", async () => {
@@ -1517,7 +1521,7 @@ describe("useTerminalSession writes that fail", () => {
     );
     pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("ls\r");
     const shown = await shownIn(leafId);
-    expect(shown).not.toContain("Not sent");
+    expect(shown.toLowerCase()).not.toContain("not sent");
     expect(shown).not.toContain("[hylla]");
   });
 
@@ -1534,7 +1538,7 @@ describe("useTerminalSession writes that fail", () => {
     );
     pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("ls\r");
     const shown = await shownIn(leafId);
-    expect(shown.split("Not sent").length).toBe(2);
+    expect(shown.split("not sent").length).toBe(2);
   });
 });
 

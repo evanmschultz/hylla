@@ -30,6 +30,13 @@ import {
   terminalFont,
 } from "@/modules/settings/fontSettings";
 import {
+  checkPhoneTextSizeMax,
+  type IosTextSize,
+  PHONE_TEXT_SIZE_MAX_DEFAULT,
+  PHONE_TEXT_SIZE_MAX_KEY,
+  readPhoneTextSizeMax,
+} from "@/modules/settings/phoneTextSizeMax";
+import {
   checkReplayRing,
   REPLAY_RING_DEFAULT,
   REPLAY_RING_KEY,
@@ -200,6 +207,10 @@ export type Preferences = {
    * — `terminalBaseFontSize` is its only reader and it branches on the build.
    */
   phoneTerminalFontSize: number;
+  /** The largest iOS Text Size the phone's text follows; the phone's own. */
+  phoneTextSizeMax: IosTextSize;
+  /** A stored largest size no step of iOS has; never written, only shown. */
+  phoneTextSizeMaxFault: string | null;
   terminalScrollback: number;
   /**
    * Compose is where a person writes prose, so the phone keyboard fixes
@@ -407,6 +418,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   terminalLetterSpacing: 0,
   terminalFontSize: TERMINAL_FONT_SIZE_DEFAULT,
   phoneTerminalFontSize: PHONE_TERMINAL_FONT_SIZE_DEFAULT,
+  phoneTextSizeMax: PHONE_TEXT_SIZE_MAX_DEFAULT,
+  phoneTextSizeMaxFault: null,
   terminalScrollback: TERMINAL_SCROLLBACK_DEFAULT,
   terminalComposeAutocorrect: true,
   terminalReplayRingBytes: REPLAY_RING_DEFAULT,
@@ -452,12 +465,16 @@ export async function loadPreferences(): Promise<Preferences> {
   }
   const ring = readReplayRing(map.get(REPLAY_RING_KEY));
   if (ring.fault) console.error(`[hylla] ${ring.fault}`);
+  const textMax = readPhoneTextSizeMax(map.get(PHONE_TEXT_SIZE_MAX_KEY));
+  if (textMax.fault) console.error(`[hylla] ${textMax.fault}`);
   await migrateFonts(map);
   return {
     ...updates.prefs,
     updateFaults: updates.faults,
     terminalReplayRingBytes: ring.bytes,
     terminalReplayRingFault: ring.fault,
+    phoneTextSizeMax: textMax.size,
+    phoneTextSizeMaxFault: textMax.fault,
     theme: get<ThemePref>(KEY_THEME) ?? DEFAULT_PREFERENCES.theme,
     themeId: get<string>(KEY_THEME_ID) ?? DEFAULT_PREFERENCES.themeId,
     backgroundKind:
@@ -960,6 +977,11 @@ export async function setPhoneTerminalFontSize(value: number): Promise<void> {
   );
 }
 
+/** Refuses, and stores nothing, for a size no step of iOS has. */
+export async function setPhoneTextSizeMax(value: IosTextSize): Promise<void> {
+  await writePref(PHONE_TEXT_SIZE_MAX_KEY, checkPhoneTextSizeMax(value));
+}
+
 type TerminalFontPrefs = Parameters<typeof terminalFont>[0];
 
 /**
@@ -1169,6 +1191,7 @@ export async function onPreferencesChange(
     [KEY_TERMINAL_LETTER_SPACING]: "terminalLetterSpacing",
     [KEY_TERMINAL_FONT_SIZE]: "terminalFontSize",
     [KEY_PHONE_TERMINAL_FONT_SIZE]: "phoneTerminalFontSize",
+    [PHONE_TEXT_SIZE_MAX_KEY]: "phoneTextSizeMax",
     [KEY_TERMINAL_SCROLLBACK]: "terminalScrollback",
     [KEY_TERMINAL_COMPOSE_AUTOCORRECT]: "terminalComposeAutocorrect",
     [REPLAY_RING_KEY]: "terminalReplayRingBytes",

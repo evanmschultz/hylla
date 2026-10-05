@@ -1,0 +1,155 @@
+// @vitest-environment jsdom
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PHONE_TEXT_SIZE_MAX_DEFAULT } from "./phoneTextSizeMax";
+import { usePreferencesStore } from "./preferences";
+import { useApplyFonts } from "./useApplyFonts";
+
+/**
+ * jsdom resolves no system font, so the iOS body size the probe would be
+ * drawn at is the one thing stood in for: what WebKit reports for an element
+ * set to `font: -apple-system-body`, and the resize WebKit gives that element
+ * when the reader changes Text Size.
+ */
+let systemBodyPx = "17px";
+const observed = new Set<() => void>();
+
+beforeEach(() => {
+  systemBodyPx = "17px";
+  observed.clear();
+  const real = window.getComputedStyle.bind(window);
+  vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+    const style = real(el, pseudo);
+    if (!(el as HTMLElement).hasAttribute("data-system-text-probe")) {
+      return style;
+    }
+    return { ...style, fontSize: systemBodyPx } as CSSStyleDeclaration;
+  });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      private readonly cb: () => void;
+      constructor(cb: () => void) {
+        this.cb = cb;
+      }
+      observe() {
+        observed.add(this.cb);
+      }
+      unobserve() {}
+      disconnect() {
+        observed.delete(this.cb);
+      }
+    },
+  );
+  usePreferencesStore.setState({
+    fontSize: 14,
+    phoneTextSizeMax: PHONE_TEXT_SIZE_MAX_DEFAULT,
+  });
+  document.documentElement.style.fontSize = "";
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+const rootSize = () =>
+  Number.parseFloat(document.documentElement.style.fontSize);
+
+describe("on the phone, the app's text follows the iOS text size", () => {
+  beforeEach(() => vi.stubEnv("MODE", "mobile"));
+
+  it("at the default iOS size, text draws at its design size", () => {
+    renderHook(() => useApplyFonts());
+    expect(rootSize()).toBeCloseTo(100);
+  });
+
+  it("a larger iOS size grows every rem by the same ratio", () => {
+    // Extra Large: body text at 19 pt.
+    systemBodyPx = "19px";
+    renderHook(() => useApplyFonts());
+    expect(rootSize()).toBeCloseTo((19 / 17) * 100);
+  });
+
+  it("at extra-extra-extra-large, text follows all the way", () => {
+    systemBodyPx = "23px";
+    renderHook(() => useApplyFonts());
+    expect(rootSize()).toBeCloseTo((23 / 17) * 100);
+  });
+
+  it("above extra-extra-extra-large, text stays at it", () => {
+    // The largest accessibility size: body text at 53 pt.
+    systemBodyPx = "53px";
+    renderHook(() => useApplyFonts());
+    expect(rootSize()).toBeCloseTo((23 / 17) * 100);
+  });
+
+  it("the declared largest size is the cap, not a fixed one", () => {
+    systemBodyPx = "53px";
+    usePreferencesStore.setState({
+      phoneTextSizeMax: "accessibility-extra-extra-extra-large",
+    });
+    renderHook(() => useApplyFonts());
+    expect(rootSize()).toBeCloseTo((53 / 17) * 100);
+  });
+
+  it("changing the declared size moves text with no relaunch", () => {
+    systemBodyPx = "53px";
+    renderHook(() => useApplyFonts());
+    expect(rootSize()).toBeCloseTo((23 / 17) * 100);
+    act(() => {
+      usePreferencesStore.setState({
+        phoneTextSizeMax: "accessibility-medium",
+      });
+    });
+    expect(rootSize()).toBeCloseTo((28 / 17) * 100);
+  });
+
+  it("the app's own General size still applies on top", () => {
+    systemBodyPx = "21px";
+    usePreferencesStore.setState({ fontSize: 21 });
+    renderHook(() => useApplyFonts());
+    expect(rootSize()).toBeCloseTo((21 / 17) * (21 / 14) * 100);
+  });
+
+  it("the General size applies on top of the capped size too", () => {
+    systemBodyPx = "53px";
+    usePreferencesStore.setState({ fontSize: 21 });
+    renderHook(() => useApplyFonts());
+    expect(rootSize()).toBeCloseTo((23 / 17) * (21 / 14) * 100);
+  });
+
+  it("a change made while the app is open is followed, with no relaunch", () => {
+    renderHook(() => useApplyFonts());
+    expect(rootSize()).toBeCloseTo(100);
+    systemBodyPx = "23px";
+    act(() => {
+      for (const cb of observed) cb();
+    });
+    expect(rootSize()).toBeCloseTo((23 / 17) * 100);
+  });
+
+  it("leaves no probe behind when it goes", () => {
+    const { unmount } = renderHook(() => useApplyFonts());
+    unmount();
+    expect(document.querySelector("[data-system-text-probe]")).toBeNull();
+    expect(observed.size).toBe(0);
+  });
+});
+
+describe("on the desktop, nothing changes", () => {
+  it("adds no probe and keeps the General size alone", () => {
+    systemBodyPx = "53px";
+    renderHook(() => useApplyFonts());
+    expect(document.querySelector("[data-system-text-probe]")).toBeNull();
+    expect(rootSize()).toBeCloseTo(100);
+  });
+
+  it("the phone's largest text size never moves desktop text", () => {
+    usePreferencesStore.setState({ phoneTextSizeMax: "extra-small" });
+    renderHook(() => useApplyFonts());
+    expect(rootSize()).toBeCloseTo(100);
+  });
+});
