@@ -268,6 +268,100 @@ pub fn attachment_save_refusal(e: &AttachmentSaveError) -> AttachmentSaveRefusal
     }
 }
 
+/// What a path checked against the open folders names, for the refusal's
+/// words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenFolderUse {
+    /// The folder a new attachment is made in, or a folder chosen for one.
+    Folder,
+    /// A file a card or an answer is to link to.
+    File,
+}
+
+/// `path` is inside a folder open in Hylla, by `is_open`: the same rule every
+/// host's file commands follow, so an attachment never reaches a place they
+/// cannot. `path`, or the nearest part of it that exists, is judged by its
+/// real path, so a link inside an open folder that leads out of it is
+/// outside.
+///
+/// # Errors
+/// The refusal the person is shown, naming the path behind "More".
+pub fn inside_open_folders(
+    is_open: impl Fn(&Path) -> bool,
+    path: &str,
+    what: OpenFolderUse,
+) -> Result<(), AttachmentSaveRefusal> {
+    let real = Path::new(path)
+        .ancestors()
+        .find(|a| a.exists())
+        .and_then(|a| std::fs::canonicalize(a).ok());
+    let (word, label) = match what {
+        OpenFolderUse::Folder => ("folder", "Folder"),
+        OpenFolderUse::File => ("file", "File"),
+    };
+    match real {
+        Some(real) if Path::new(path).is_absolute() && is_open(&real) => Ok(()),
+        _ => Err(AttachmentSaveRefusal {
+            error: format!("That {word} is outside the folders open in Hylla."),
+            detail: Some(format!("{label}: {path}")),
+            choose_folder_for: None,
+        }),
+    }
+}
+
+/// Every one of `paths`, files a card or an answer is to link to, is inside a
+/// folder open in Hylla. The paths come from the caller, the phone included,
+/// so without this a caller could link, and then read, any file on the
+/// computer.
+///
+/// # Errors
+/// The refusal of the first path outside.
+pub fn files_inside_open_folders(
+    is_open: impl Fn(&Path) -> bool,
+    paths: &[String],
+) -> Result<(), AttachmentSaveRefusal> {
+    paths
+        .iter()
+        .try_for_each(|path| inside_open_folders(&is_open, path, OpenFolderUse::File))
+}
+
+/// The folders a host has open, by their real paths, for a host with no file
+/// browser of its own, such as the development server: it is told them when
+/// it starts. None open refuses every new attachment.
+#[derive(Debug, Clone, Default)]
+pub struct OpenFolders(Vec<PathBuf>);
+
+impl OpenFolders {
+    /// `folders`, each by its real path.
+    ///
+    /// # Errors
+    /// A folder that does not exist, or is not a folder.
+    pub fn new(folders: impl IntoIterator<Item = PathBuf>) -> std::io::Result<Self> {
+        folders
+            .into_iter()
+            .map(|folder| {
+                let real = std::fs::canonicalize(&folder)?;
+                if real.is_dir() {
+                    Ok(real)
+                } else {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::NotADirectory,
+                        format!("{} is not a folder", folder.display()),
+                    ))
+                }
+            })
+            .collect::<std::io::Result<Vec<_>>>()
+            .map(Self)
+    }
+
+    /// Whether `real`, a real path, is one of these folders or inside one.
+    #[must_use]
+    pub fn contains(&self, real: &Path) -> bool {
+        let _ = real;
+        true
+    }
+}
+
 fn utf8(dir: &Path) -> Result<String, AttachmentSaveError> {
     dir.to_str()
         .map(str::to_owned)

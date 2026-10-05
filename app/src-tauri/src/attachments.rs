@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 
 use hylla_fe_api::attachment_save::{
     attachment_place, attachment_place_choose, attachment_save_refusal, card_attach, copy_in,
-    AttachmentPlace, AttachmentSaveError, AttachmentSaveRefusal, SavedAttachment, UploadPart,
-    UploadStep,
+    files_inside_open_folders, inside_open_folders, AttachmentPlace, AttachmentSaveError,
+    AttachmentSaveRefusal, OpenFolderUse, SavedAttachment, UploadPart, UploadStep,
 };
 use hylla_fe_api::work_board::{
     attachment_read, attachment_refusal, attachment_trust_set, file_trust_rows, owner_decision,
@@ -312,44 +312,18 @@ pub(crate) fn clear_copies(dir: &Path) {
 /// where it starts: an [`UploadPart`] as JSON, kept to ASCII by the sender.
 pub(crate) const PART_HEADER: &str = "x-hylla-part";
 
-/// `path`, or the nearest part of it that exists, by its real path, is inside
-/// a folder this desktop opened: the same rule its file commands follow, so
-/// an attachment never reaches a place they cannot. The real path follows
-/// links, so a link inside an open folder that leads out of it is outside.
-fn inside_open_folders(
-    registry: &WorkspaceRegistry,
-    path: &str,
-    (what, label): (&str, &str),
-) -> Result<(), AttachmentSaveRefusal> {
-    let real = Path::new(path)
-        .ancestors()
-        .find(|a| a.exists())
-        .and_then(|a| std::fs::canonicalize(a).ok());
-    match real {
-        Some(real) if registry.is_authorized(&real) => Ok(()),
-        _ => Err(AttachmentSaveRefusal {
-            error: format!("That {what} is outside the folders open in Hylla."),
-            detail: Some(format!("{label}: {path}")),
-            choose_folder_for: None,
-        }),
-    }
-}
-
 /// A new attachment's folder is inside a folder this desktop opened.
 fn authorized(registry: &WorkspaceRegistry, dir: &str) -> Result<(), AttachmentSaveRefusal> {
-    inside_open_folders(registry, dir, ("folder", "Folder"))
+    inside_open_folders(|real| registry.is_authorized(real), dir, OpenFolderUse::Folder)
 }
 
 /// Every file a card or an answer is to link to is inside a folder this
-/// desktop opened. The paths come from the caller, the phone included, so
-/// without this a caller could link, and then read, any file on the computer.
+/// desktop opened.
 pub(crate) fn files_authorized(
     registry: &WorkspaceRegistry,
     paths: &[String],
 ) -> Result<(), AttachmentSaveRefusal> {
-    paths
-        .iter()
-        .try_for_each(|path| inside_open_folders(registry, path, ("file", "File")))
+    files_inside_open_folders(|real| registry.is_authorized(real), paths)
 }
 
 fn refused(e: &AttachmentSaveError) -> AttachmentSaveRefusal {
