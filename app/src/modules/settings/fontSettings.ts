@@ -26,6 +26,7 @@ export type FontPrefs = {
   fontSize: number;
   uiFontFamily: string;
   codeFontFamily: string;
+  codeFontWeight: string;
   terminalFontOverride: boolean;
   terminalFontSize: number;
   phoneTerminalFontSize: number;
@@ -70,15 +71,17 @@ export type TerminalFont = {
 };
 
 /**
- * The terminal's font on this build. Off, it is the General size and code
- * font exactly. On, the terminal's own four settings apply, and a blank face
- * still means the General code font rather than a second, hidden default.
+ * The terminal's font on this build. Off, it is the General size, code font
+ * and code weight exactly. On, the terminal's own four settings apply, and a
+ * blank face still means the General code font rather than a second, hidden
+ * default.
  */
 export function terminalFont(
   p: Pick<
     FontPrefs,
     | "fontSize"
     | "codeFontFamily"
+    | "codeFontWeight"
     | "terminalFontOverride"
     | "terminalFontSize"
     | "phoneTerminalFontSize"
@@ -92,7 +95,7 @@ export function terminalFont(
     return {
       size: clampFontSize(p.fontSize),
       family: p.codeFontFamily,
-      weight: "normal",
+      weight: p.codeFontWeight,
       letterSpacing: 0,
     };
   }

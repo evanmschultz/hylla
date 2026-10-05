@@ -130,7 +130,7 @@ async function settingsApp() {
   const { DEFAULT_PREFERENCES } = await import("@/modules/settings/store");
   vi.doMock("@/modules/settings/preferences", () => ({
     usePreferencesStore: (select: (s: object) => unknown) =>
-      select({ ...DEFAULT_PREFERENCES, init: () => {} }),
+      select({ ...DEFAULT_PREFERENCES, hydrated: true, init: async () => {} }),
   }));
   vi.doMock("@/settings/components/ShippedDefaultsNotice", () => ({
     ShippedDefaultsNotice: () => null,

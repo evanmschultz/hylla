@@ -19,6 +19,7 @@ const BASE: FontPrefs = {
   fontSize: FONT_SIZE_DEFAULT,
   uiFontFamily: "",
   codeFontFamily: "",
+  codeFontWeight: "normal",
   terminalFontOverride: false,
   terminalFontSize: 14,
   phoneTerminalFontSize: 14,
@@ -69,6 +70,22 @@ describe("the General size decides every area while no override is on", () => {
       letterSpacing: 0,
     });
     expect(editorFontSize(p)).toBeCloseTo((13 * 12) / 14);
+  });
+
+  it("the terminal draws with the General code weight, not a fixed one", () => {
+    const p: FontPrefs = {
+      ...BASE,
+      fontSize: 16,
+      codeFontFamily: "Fira Code",
+      codeFontWeight: "300",
+      terminalFontWeight: "bold",
+    };
+    expect(terminalFont(p, false)).toEqual({
+      size: 16,
+      family: "Fira Code",
+      weight: "300",
+      letterSpacing: 0,
+    });
   });
 
   it("a stored General size outside the range is clamped, never trusted", () => {
