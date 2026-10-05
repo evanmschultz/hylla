@@ -16696,3 +16696,30 @@ approve and can deny, with details, of course, like every other MCP-based settin
 Broken if: a setting lacks a temporary or per-project scope; an MCP change other than the channel
 shape takes effect without the user's approval; a temporary change outlives its period.
 
+## DL-484 · DOC-LINKING ANSWERS: EXTERNAL IDS AS IF INGESTED, PROMPTS REVIEWED AFTER A FULL REPORT, ON AT GRAPHIFY PARITY WITH APPROVAL, PER-LANGUAGE FIXTURE REPOS PROVE VERSIONING BEFORE DOGFOOD (dev-ruled 2026-10-04, board card c698d68e)
+
+The developer, on the doc-linking plan's questions (his numbering 1-5 = Q3-Q7):
+
+1. (Q3) Links pointing outside the repo are kept as data on the doc node for MVP, and every
+   standard-library or third-party target carries the id it would have "as if we were ingesting it
+   into Hylla itself", taken from the language server, so later cross-artifact and cross-repo
+   mapping is fast and exact.
+2. (Q4) After the benchmark, a full report with all numbers; the developer then reads every prompt
+   as its template before it ships.
+3. (Q5) The LLM link pass turns on by default, with the developer's approval, once it is at parity
+   with graphify (it need not beat it yet). graphify is kept up to date in every lane and on main and
+   is always used for planning, building and review until Hylla replaces it.
+4. (Q7) Test fixtures are their own repos, built so their contents are exactly known: one per MVP
+   language (TS, JS, Rust, Python, Go) plus at least one mixed-language repo; some versioned
+   (releases), some by git hash; several commits each. Tests ingest, commit, re-ingest and prove
+   that version and snapshot and git-hash windows close correctly, new ones open, nothing is lost,
+   and only what changed is re-summarised, before Hylla itself is ingested (dogfood), because a
+   full Hylla ingest is costly and must never be repeated from scratch.
+5. (Q12) Community-detection weight is separate from a found connection's weight: LLM-found links
+   may carry community weight 0.
+6. Q6, Q8, Q9, Q10 and Q11 are to be re-explained more simply on a new card.
+
+Broken if: an external target's id differs from the id Hylla would mint ingesting it; a prompt ships
+before the developer reads it; the link pass turns on without his approval; Hylla is dogfooded
+before the per-language fixtures prove versioning and incremental re-ingest.
+
