@@ -40,6 +40,12 @@ pub const TYPING_WAIT_LIMIT_KEY: &str = "remote_terminal.typing_wait_limit_ms";
 /// pasting grows it without limit; only the person who knows their own sessions
 /// knows how much typing-ahead is theirs to keep.
 pub const TYPING_QUEUE_MAX_KEY: &str = "remote_terminal.typing_queue_max";
+/// Milliseconds a full-screen program is kept one row taller when it is made
+/// to redraw. A Node program (ink, so Claude Code) redraws only when the size
+/// it reads on SIGWINCH differs from the last it saw, so it must read the
+/// taller size before the size comes back. How long a busy program takes to
+/// get to that read depends on the program, so it is declared.
+pub const REPAINT_HOLD_KEY: &str = "remote_terminal.repaint_hold_ms";
 
 /// The declared filters every remote view of a desktop session runs through.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +55,7 @@ pub(super) struct SessionLimits {
     typing_hold: Duration,
     typing_wait_limit: Duration,
     typing_queue_max: usize,
+    repaint_hold: Duration,
 }
 
 #[derive(serde::Deserialize)]
@@ -104,6 +111,36 @@ impl SessionLimits {
                 positive(cascade, TYPING_WAIT_LIMIT_KEY)? as u64
             ),
             typing_queue_max: positive(cascade, TYPING_QUEUE_MAX_KEY)?,
+            repaint_hold: Duration::from_millis(positive(cascade, REPAINT_HOLD_KEY)? as u64),
+        })
+    }
+
+    /// After a viewer was sent `replay`: a cut replay of a full-screen program
+    /// holds only the program's newest changes to its screen, so the program
+    /// draws the whole of it again (DL-488). The desktop knows the replay was
+    /// cut, so the viewer never has to ask.
+    ///
+    /// The terminal is one row taller for the declared hold, then back, so the
+    /// program reads two sizes that differ from the one before. The calling
+    /// stream waits out the hold and reads no output meanwhile, so its own
+    /// viewer is never told of the passing taller size. The repaint runs as
+    /// its own task, so a stream dropped mid-hold still has the size restored.
+    pub(super) async fn repaint_after(&self, session: &RemoteSession, replay: &Replay) {
+        if let Some(mut repaint) = self.repaint(session, replay) {
+            repaint.finished().await;
+        }
+    }
+
+    /// [`Self::repaint_after`] for a stream that must keep taking its viewer's
+    /// typing during the hold: `None` when `replay` needs no repaint,
+    /// otherwise the repaint under way, which the stream reads no output until.
+    pub(super) fn repaint(&self, session: &RemoteSession, replay: &Replay) -> Option<Repaint> {
+        if !replay.cut_on_alternate_screen() {
+            return None;
+        }
+        Some(Repaint {
+            id: session.id(),
+            task: tokio::spawn(repaint(session.clone(), self.repaint_hold)),
         })
     }
 
@@ -152,6 +189,76 @@ impl SessionLimits {
         tokio::task::spawn_blocking(move || session.write(&typed))
             .await
             .unwrap_or_else(|e| Err(RemoteWriteError::Io(std::io::Error::other(e))))
+    }
+}
+
+/// A repaint under way for one viewer's replay. Dropping it leaves the repaint
+/// running, so the size is still restored.
+pub(super) struct Repaint {
+    id: u32,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Repaint {
+    /// Once the size is back. Cancel-safe: a `select!` that drops this
+    /// future keeps the repaint for the next poll. Never awaited again once
+    /// it has finished: the task's handle is spent.
+    pub(super) async fn finished(&mut self) {
+        if let Err(e) = (&mut self.task).await {
+            log::warn!("remote: pty {} repaint did not finish: {e}", self.id);
+        }
+    }
+}
+
+/// One row taller for `hold`, then back. A failure is said and the stream goes
+/// on: the viewer keeps the replay it has, and the program's next change still
+/// reaches it.
+async fn repaint(session: RemoteSession, hold: Duration) {
+    let id = session.id();
+    // A repaint already under way restores the size after this viewer's replay
+    // was taken, so the program's redraw reaches this viewer too. Two at once
+    // would each take the other's taller size for the size to restore, and
+    // leave the terminal a row too tall.
+    let Some(_turn) = Repainting::start(id) else {
+        log::debug!("remote: pty {id} is already redrawing for another viewer");
+        return;
+    };
+    let grow = session.clone();
+    let grown = match tokio::task::spawn_blocking(move || grow.grow()).await {
+        Ok(Ok(grown)) => grown,
+        Ok(Err(e)) => return log::warn!("remote: pty {id} not repainted after a cut replay: {e}"),
+        Err(e) => return log::warn!("remote: pty {id} repaint did not run: {e}"),
+    };
+    tokio::time::sleep(hold).await;
+    match tokio::task::spawn_blocking(move || session.restore(grown)).await {
+        Ok(Ok(())) => log::debug!("remote: pty {id} repainted after a cut full-screen replay"),
+        Ok(Err(e)) => log::warn!("remote: pty {id} left a row taller after a repaint: {e}"),
+        Err(e) => log::warn!("remote: pty {id} size not restored after a repaint: {e}"),
+    }
+}
+
+/// The sessions a repaint is under way on. Ids never repeat, so an entry
+/// outliving its session names nothing.
+static REPAINTING: LazyLock<Mutex<std::collections::HashSet<u32>>> = LazyLock::new(Mutex::default);
+
+/// One session's repaint, ended when dropped.
+struct Repainting(u32);
+
+impl Repainting {
+    /// `None` while another is under way on `id`.
+    fn start(id: u32) -> Option<Self> {
+        let mut under_way = REPAINTING.lock().unwrap_or_else(PoisonError::into_inner);
+        // Lazily: a turn built and dropped here would take the lock again.
+        under_way.insert(id).then(|| Self(id))
+    }
+}
+
+impl Drop for Repainting {
+    fn drop(&mut self) {
+        REPAINTING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
     }
 }
 
@@ -434,6 +541,8 @@ fn owner_of_at(id: u32, now: Instant) -> Option<Ownership> {
 /// a query, and the focus reports a window switch sends, are sent unasked by
 /// BOTH apps' terminals; counting them would hand the terminal to whichever
 /// answered last, and to a side that only clicked somewhere else in its app.
+/// A wheel step is someone reading (DL-488): scrolling a full-screen program
+/// from the phone must neither take the terminal nor resize it.
 pub(crate) fn is_interaction(bytes: &[u8]) -> bool {
     let mut typed = Vec::with_capacity(bytes.len());
     // A bound as long as the input: this only classifies, so nothing is held.
@@ -442,10 +551,34 @@ pub(crate) fn is_interaction(bytes: &[u8]) -> bool {
     while let Some(after) = rest
         .strip_prefix(b"\x1b[I")
         .or_else(|| rest.strip_prefix(b"\x1b[O"))
+        .or_else(|| after_wheel_step(rest))
     {
         rest = after;
     }
     !rest.is_empty()
+}
+
+/// The bytes after one wheel step at the front of `input`, in either encoding
+/// xterm.js reports the mouse in: SGR (`CSI < b ; x ; y M`) or the default
+/// (`CSI M` and three bytes, each 32 past its value). A wheel step carries 64
+/// in `b`; the modifiers add 4, 8 and 16, motion adds 32, and 128 marks the
+/// buttons past the wheel.
+fn after_wheel_step(input: &[u8]) -> Option<&[u8]> {
+    let wheel = |b: u32| b & 64 != 0 && b & (32 | 128) == 0;
+    if let Some(sgr) = input.strip_prefix(b"\x1b[<") {
+        let end = sgr.iter().position(|&b| b == b'M')?;
+        let fields: Vec<&[u8]> = sgr[..end].split(|&b| b == b';').collect();
+        let numbers = fields.len() == 3
+            && fields
+                .iter()
+                .all(|f| !f.is_empty() && f.iter().all(u8::is_ascii_digit));
+        let button: u32 = std::str::from_utf8(fields[0]).ok()?.parse().ok()?;
+        return (numbers && wheel(button)).then(|| &sgr[end + 1..]);
+    }
+    match input.strip_prefix(b"\x1b[M")? {
+        [cb, _, _, rest @ ..] => wheel(u32::from(*cb).checked_sub(32)?).then_some(rest),
+        _ => None,
+    }
 }
 
 /// The machine's own keystrokes, which never travel through `claim` because
@@ -946,6 +1079,268 @@ pub(crate) mod tests {
         assert_eq!(
             cases.map(is_interaction),
             [true, true, true, false, false, false, false, true],
+        );
+    }
+
+    /// Scrolling reads; it is not typing (DL-488). A wheel step in either
+    /// encoding xterm.js sends, with or without a modifier, moves nothing,
+    /// while a click, a drag with a button held, or a key beside a wheel
+    /// step is a person using the terminal.
+    #[test]
+    fn a_wheel_step_is_not_using_the_terminal_and_a_click_is() {
+        let scrolls: [&[u8]; 8] = [
+            b"\x1b[<64;10;5M",
+            b"\x1b[<65;80;24M",
+            b"\x1b[<68;1;1M",
+            b"\x1b[<80;12;7M",
+            b"\x1b[<64;10;5M\x1b[<64;10;5M\x1b[<64;10;5M",
+            b"\x1b[M`*%",
+            b"\x1b[Ma!!",
+            b"\x1b[I\x1b[<65;3;3M",
+        ];
+        let uses: [&[u8]; 7] = [
+            b"\x1b[<0;10;5M",
+            b"\x1b[<0;10;5m",
+            b"\x1b[<32;11;5M",
+            b"\x1b[M !!",
+            b"\x1b[<64;10;5Mq",
+            b"q\x1b[<64;10;5M",
+            b"\x1b[<64;10;5",
+        ];
+        assert_eq!(
+            (scrolls.map(is_interaction), uses.map(is_interaction)),
+            ([false; 8], [true; 7]),
+        );
+    }
+
+    /// Two viewers of one cut full-screen program, the second sent its replay
+    /// while the first's repaint holds the terminal a row taller. The second
+    /// must not take that taller size for the one to come back to: the
+    /// terminal ends at its own size, and the program redraws at it.
+    #[cfg(unix)]
+    type Printed = std::sync::Arc<Mutex<Vec<u8>>>;
+
+    /// The resize listener, printed past its replay, and what it printed.
+    #[cfg(unix)]
+    fn cut_listener(id: u32) -> (crate::modules::pty::test_support::Spawned, Printed) {
+        use crate::modules::pty::test_support::{resize_listener, Flood};
+        let printed = Printed::default();
+        let into = printed.clone();
+        let channel = tauri::ipc::Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Raw(bytes) = body {
+                into.lock().unwrap().extend_from_slice(&bytes);
+            }
+            Ok(())
+        });
+        (resize_listener(id, Flood::AtStart, channel), printed)
+    }
+
+    /// `false` once 10 s pass without `needle`.
+    #[cfg(unix)]
+    async fn shows(printed: &Printed, needle: &[u8]) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !printed
+            .lock()
+            .unwrap()
+            .windows(needle.len())
+            .any(|w| w == needle)
+        {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        true
+    }
+
+    #[cfg(unix)]
+    fn holding_repaints_for(ms: &str) -> SessionLimits {
+        let mut cascade = Cascade::new();
+        cascade.push(hylla_config::Layer::from_pairs(
+            [
+                ("HYLLA_REMOTE_TERMINAL__OSC_SELECTORS", "0,2,8"),
+                ("HYLLA_REMOTE_TERMINAL__OSC_MAX_BYTES", "4096"),
+                ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "64"),
+                ("HYLLA_REMOTE_TERMINAL__TYPING_HOLD_MS", "400"),
+                ("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "10000"),
+                ("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "256"),
+                ("HYLLA_REMOTE_TERMINAL__REPAINT_HOLD_MS", ms),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned())),
+        ));
+        SessionLimits::declared(&cascade).expect("a whole declaration")
+    }
+
+    /// A viewer whose stream is dropped while its repaint holds the terminal a
+    /// row taller (the phone hung up): the terminal still comes back to its
+    /// size, and the program redraws at it.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stream_dropped_mid_repaint_still_restores_the_size() {
+        use crate::modules::pty::test_support::REDRAWN_AT_ITS_SIZE;
+        use crate::modules::pty::{live_size, remote_attach};
+        const PTY: u32 = 9312;
+        let (spawned, printed) = cut_listener(PTY);
+        let ready = shows(&printed, b"ready-42").await;
+        let limits = holding_repaints_for("300");
+        let viewer = remote_attach(PTY).expect("a shared session");
+
+        let dropped = tokio::time::timeout(
+            Duration::from_millis(100),
+            limits.repaint_after(&viewer.session, &viewer.replay),
+        )
+        .await
+        .is_err();
+        let mid_hold = live_size(PTY);
+        let redrawn = shows(&printed, REDRAWN_AT_ITS_SIZE).await;
+
+        assert_eq!(
+            (
+                ready,
+                dropped,
+                mid_hold,
+                live_size(PTY),
+                redrawn,
+                spawned.alive()
+            ),
+            (true, true, Some((80, 25)), Some((80, 24)), true, true),
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_second_viewer_mid_repaint_leaves_the_terminal_at_its_size() {
+        use crate::modules::pty::test_support::REDRAWN_AT_ITS_SIZE;
+        use crate::modules::pty::{live_size, remote_attach};
+        const PTY: u32 = 9311;
+        let (spawned, screen) = cut_listener(PTY);
+        let ready = shows(&screen, b"ready-42").await;
+        // Long enough for the second viewer to land inside it.
+        let limits = holding_repaints_for("500");
+        let first = remote_attach(PTY).expect("a shared session");
+        let second = remote_attach(PTY).expect("a shared session");
+        let cut = (
+            first.replay.cut_on_alternate_screen(),
+            second.replay.cut_on_alternate_screen(),
+        );
+
+        let late = async {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while live_size(PTY) != Some((80, 25)) && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let grown = live_size(PTY);
+            limits.repaint_after(&second.session, &second.replay).await;
+            grown
+        };
+        let ((), grown) = tokio::join!(limits.repaint_after(&first.session, &first.replay), late);
+        let redrawn = shows(&screen, REDRAWN_AT_ITS_SIZE).await;
+        let printed = screen.lock().unwrap().clone();
+
+        assert_eq!(
+            (ready, cut, grown, live_size(PTY), redrawn, spawned.alive()),
+            (
+                true,
+                (true, true),
+                Some((80, 25)),
+                Some((80, 24)),
+                true,
+                true
+            ),
+            "program ends {:?}",
+            String::from_utf8_lossy(&printed[printed.len().saturating_sub(200)..]),
+        );
+    }
+
+    /// Runs `meanwhile` once a repaint has made the terminal `grown`, waits
+    /// for the repaint to end, and answers the size `meanwhile` found.
+    #[cfg(unix)]
+    async fn during_a_repaint(
+        pty: u32,
+        grown: (u16, u16),
+        meanwhile: impl FnOnce() + Send + 'static,
+    ) -> Option<(u16, u16)> {
+        use crate::modules::pty::{live_size, remote_attach};
+        // Long enough for `meanwhile` to land inside it.
+        let limits = holding_repaints_for("500");
+        let viewer = remote_attach(pty).expect("a shared session");
+        let resize_mid_hold = async {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while live_size(pty) != Some(grown) && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let found = live_size(pty);
+            tokio::task::spawn_blocking(meanwhile)
+                .await
+                .expect("the resize runs");
+            found
+        };
+        let ((), found) = tokio::join!(
+            limits.repaint_after(&viewer.session, &viewer.replay),
+            resize_mid_hold
+        );
+        found
+    }
+
+    /// The desktop window resized while a repaint holds the terminal a row
+    /// taller: that size is the one the program must end at, so the repaint
+    /// leaves it rather than putting back the size from before.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_desktop_resize_during_a_repaint_is_the_size_it_ends_at() {
+        use crate::modules::pty::live_size;
+        use crate::modules::pty::test_support::desktop_resize;
+        const PTY: u32 = 9313;
+        let (spawned, printed) = cut_listener(PTY);
+        let ready = shows(&printed, b"ready-42").await;
+
+        let found = during_a_repaint(PTY, (80, 25), || {
+            desktop_resize(PTY, 100, 30).expect("the desktop resizes");
+        })
+        .await;
+        let redrawn = shows(&printed, b"resized-100x30").await;
+
+        assert_eq!(
+            (ready, found, live_size(PTY), redrawn, spawned.alive()),
+            (true, Some((80, 25)), Some((100, 30)), true, true),
+        );
+    }
+
+    /// The phone that holds the terminal saying its screen changed while a
+    /// repaint holds the terminal a row taller: the terminal ends at that
+    /// screen, not at the size from before the repaint.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_owning_phones_size_during_a_repaint_is_the_size_it_ends_at() {
+        use crate::modules::pty::live_size;
+        const PTY: u32 = 9314;
+        const CONNECTION: u64 = 9314;
+        let (spawned, printed) = cut_listener(PTY);
+        let ready = shows(&printed, b"ready-42").await;
+        let me = phone(CONNECTION);
+        phone_size(PTY, &me, 43, 28);
+        let took = claim_at(PTY, &me, HOLD, Instant::now());
+        let owned = live_size(PTY);
+
+        let turned = me.clone();
+        let found = during_a_repaint(PTY, (43, 29), move || {
+            phone_size(PTY, &turned, 50, 30);
+        })
+        .await;
+        let ended = live_size(PTY);
+        release(PTY, CONNECTION);
+
+        assert_eq!(
+            (ready, took, owned, found, ended, spawned.alive()),
+            (
+                true,
+                Ok(()),
+                Some((43, 28)),
+                Some((43, 29)),
+                Some((50, 30)),
+                true
+            ),
         );
     }
 

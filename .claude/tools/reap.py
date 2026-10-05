@@ -50,6 +50,12 @@ every keep with its reason:
                                            is never answered by a timer
     hylla-gate-mut-<unit>[-<suffix>], mut<N>-<unit>[<suffix>] (and legacy mut copies under the
     session root's claude-<uid>/)          when the unit is not in the live registry AND idle
+    <name>-gate-lane-<job>                 another repository's lane (`lanes.py --repo`), when it
+                                           carries the owner stamp `.hylla-lane-owner.json` and no
+                                           registered lane worktree of THAT repository owns <job>;
+                                           an unreadable stamp or repository keeps; an unstamped
+                                           one falls to the idle arm below. <name>-gate- must be
+                                           in SWEEP_PREFIXES, or `lanes.py` refuses the lane
     hylla-lanetest-<job>                   when no registered lane worktree owns <job>, through
                                            `lanetest.release`: recorded processes stopped by exact
                                            pid + identity, `cas-sim-<job>-*` simulators deleted
@@ -204,6 +210,12 @@ MIN_FREE_VAR = "CASCADE_MIN_FREE_GIB"
 IDLE_VAR = "CASCADE_REAP_IDLE_HOURS"
 SESSION_VARS = ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID")
 SWEEP_PREFIXES = ("hylla-", "cas-", "bage-gate-")
+# A lane of ANOTHER repository (an owned package such as bage) builds into
+# `<name>-gate-lane-<job>`, never LANE_PREFIX: the lane arm judges LANE_PREFIX dirs by THIS
+# repository's worktrees, and would delete a live foreign lane's build dir on sight.
+FOREIGN_LANE_INFIX = "-gate-lane-"
+LANE_OWNER_FILE = ".hylla-lane-owner.json"
+_REPO_NAME = re.compile(r"^[a-z0-9][a-z0-9.-]{0,40}$")
 MARKER = ".hylla-scratch-root"
 SESSION_MARKER = ".hylla-session-scratch-root"
 # Written by the OS on a volume root; never deleted here, since no sweep pattern matches them.
@@ -514,6 +526,8 @@ def where(env=None):
 
 
 def _matches(name):
+    if _foreign_lane(name):
+        return True
     if name.startswith(LANE_PREFIX) or name.startswith(MUT_PREFIX):
         ident = name[len(LANE_PREFIX if name.startswith(LANE_PREFIX) else MUT_PREFIX):]
         ident = ident[: -len(TAURI)] if ident.endswith(TAURI) else ident
@@ -766,13 +780,15 @@ def _in_use(path, report, root_real, held):
     return False
 
 
-def reap_lane(lane, root=None, lsof=None, repo=None):
-    """Delete every `hylla-gate-lane-<lane><suffix>` build dir, unless something still holds one.
+def reap_lane(lane, root=None, lsof=None, repo=None, prefix=None):
+    """Delete every `<prefix><lane><suffix>` build dir, unless something still holds one.
 
-    The caller proves the lane's WORKTREE is gone; that is not the same question as whether the
-    target dir is free, so the in-use refusal is taken here too, FRESH, at the delete. A suffixed
-    name is also a whole lane name (`sib-rel` is `sib`'s `-rel` or a lane of its own), so any name a
-    registered lane worktree still owns is refused, and a failed listing refuses them all.
+    `prefix` is LANE_PREFIX (the default) for this repository's lanes, or `lane_prefix(repo)` for
+    another repository's. The caller proves the lane's WORKTREE is gone; that is not the same
+    question as whether the target dir is free, so the in-use refusal is taken here too, FRESH, at
+    the delete. A suffixed name is also a whole lane name (`sib-rel` is `sib`'s `-rel` or a lane of
+    its own), so any name a registered lane worktree still owns is refused, and a failed listing
+    refuses them all.
     """
     _check_id("lane", lane)
     root = _root(root)
@@ -780,7 +796,7 @@ def reap_lane(lane, root=None, lsof=None, repo=None):
     root_real = os.path.realpath(root)
     held = _held_paths((lsof or lsof_snapshot)(), root_real)
     names = []
-    dirs, _ = lane_build_dirs(lane, repo or REPO)
+    dirs, _ = lane_build_dirs(lane, repo or REPO, prefix, root)
     for name, why in dirs:
         path = os.path.join(root, name)
         if why:
@@ -792,26 +808,126 @@ def reap_lane(lane, root=None, lsof=None, repo=None):
     return report
 
 
-def lane_build_dirs(lane, repo):
-    """([(name, why it must be kept or None)] per LANE_BUILD_SUFFIXES dir, why ownership is
+def lane_build_dirs(lane, repo, prefix=None, root=None):
+    """([(name, why it must be kept or None)] per build dir the lane may own, why ownership is
     undecidable or None).
 
     THE one answer `reap_lane` and land.py both act on. A suffixed name is also a whole lane name
     (`sib-rel` is `sib`'s `-rel` or a lane of its own), so a name any registered lane worktree owns
-    is kept, and a listing that cannot be trusted keeps them all.
+    is kept, and a listing that cannot be trusted keeps them all. Another repository's lane (a
+    foreign `prefix`) owns ONE dir, the one `lanes.py` minted; with `root` given, a dir whose owner
+    stamp names another repository or job is kept.
     """
+    prefix = prefix or LANE_PREFIX
+    foreign = prefix != LANE_PREFIX
+    if foreign and _foreign_lane(prefix + lane) is None:
+        raise ReapError(f"{prefix!r} is not a lane prefix of another repository; refusing")
     try:
         owners, undecidable = _live_lanes(_registered_worktrees(repo)), None
     except (ReapError, OSError) as e:
         owners, undecidable = None, f"lane ownership undecidable ({e})"
     out = []
-    for suffix in LANE_BUILD_SUFFIXES:
-        name = LANE_PREFIX + lane + suffix
+    for suffix in ("",) if foreign else LANE_BUILD_SUFFIXES:
+        name = prefix + lane + suffix
         why = (protected_refusal(name) or undecidable
                or ("owned by a registered lane worktree" if _owned_by(lane + suffix, owners)
                    else None))
+        if not why and foreign and root is not None:
+            why = _owner_mismatch(os.path.join(root, name), repo, lane)
         out.append((name, why))
     return out, undecidable
+
+
+def repo_name(repo):
+    """The name a repository's lanes are known by: its git dir's folder, or the one above `.git`."""
+    common = _common_dir(repo)
+    return os.path.basename(os.path.dirname(common) if os.path.basename(common) == ".git"
+                            else common)
+
+
+def is_home(repo):
+    """True when `repo` is the repository these tools live in, whose lanes use LANE_PREFIX.
+
+    A REPO git cannot read (act runs these tools from a plain checkout) is no repository's home.
+    """
+    try:
+        home = _common_dir(REPO)
+    except ReapError:
+        return False
+    return _common_dir(repo) == home
+
+
+def foreign_lane_prefix(repo):
+    """`<name>-gate-lane-` for another repository; refuses a prefix no sweep arm would ever reap."""
+    name = repo_name(repo)
+    prefix = name + FOREIGN_LANE_INFIX
+    if not _REPO_NAME.fullmatch(name) or prefix == LANE_PREFIX \
+            or not prefix.startswith(SWEEP_PREFIXES):
+        raise ReapError(f"repository {name!r} would build lanes into {prefix}<job>, which no sweep "
+                        f"arm reaps (SWEEP_PREFIXES {SWEEP_PREFIXES}, and never {LANE_PREFIX}); "
+                        "refusing")
+    return prefix
+
+
+def lane_prefix(repo):
+    """THE build-dir prefix of `repo`'s lanes: LANE_PREFIX here, `<name>-gate-lane-` elsewhere."""
+    return LANE_PREFIX if is_home(repo) else foreign_lane_prefix(repo)
+
+
+def _foreign_lane(name):
+    """(prefix, job) when `name` is a lane build dir of another repository, else None."""
+    head, sep, job = name.partition(FOREIGN_LANE_INFIX)
+    prefix = head + sep
+    if (not sep or prefix == LANE_PREFIX or not _REPO_NAME.fullmatch(head)
+            or not prefix.startswith(SWEEP_PREFIXES) or not _ID.fullmatch(job)):
+        return None
+    return prefix, job
+
+
+def write_lane_owner(target, repo, job):
+    """Stamp `target` with the repository and job whose lane owns it: what the sweep asks."""
+    _check_id("lane", job)
+    path = os.path.join(target, LANE_OWNER_FILE)
+    _confine(path)
+    with open(path, "x", encoding="utf-8") as fh:
+        json.dump({"repo": _common_dir(repo), "job": job}, fh)
+    return path
+
+
+def read_lane_owner(target):
+    """(owner {"repo", "job"} or None when unstamped, why the stamp is undecidable or None)."""
+    path = os.path.join(target, LANE_OWNER_FILE)
+    if os.path.islink(target) or not os.path.isdir(target) or not os.path.lexists(path):
+        return None, None
+    if os.path.islink(path) or not os.path.isfile(path):
+        return None, f"{LANE_OWNER_FILE} is not a regular file: owner undecidable"
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as e:
+        return None, f"{LANE_OWNER_FILE} unreadable ({e}): owner undecidable"
+    if (not isinstance(data, dict) or set(data) != {"repo", "job"}
+            or not isinstance(data["repo"], str) or not os.path.isabs(data["repo"])
+            or not isinstance(data["job"], str) or not _ID.fullmatch(data["job"])):
+        return None, f"{LANE_OWNER_FILE} is not a repo + job record: owner undecidable"
+    return data, None
+
+
+def _owner_mismatch(path, repo, job):
+    """Why the stamp in `path` says it is not `repo`'s lane `job`, or None (also when unstamped:
+    cargo recreates a deleted target dir without one)."""
+    owner, why = read_lane_owner(path)
+    if why:
+        return why
+    if owner is None:
+        return None
+    try:
+        mine = _common_dir(repo)
+    except ReapError as e:
+        return f"lane ownership undecidable ({e})"
+    if owner["repo"] != mine or owner["job"] != job:
+        return f"stamped for another repository or job ({owner['repo']}, {owner['job']})"
+    return None
 
 
 def reap_unit(unit_id, root=None, lsof=None):
@@ -1295,9 +1411,14 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
             lanes = None
             report["notes"].append(f"lane liveness undecidable, keeping every lane dir: {e}")
         names = sorted(os.listdir(root_real))
+        stamped = set()
         for name in names:
             if name.startswith(TESTDIR_PREFIX):
                 _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report)
+                continue
+            if _foreign_lane(name):
+                if _sweep_foreign_lane(name, root_real, keep, consider):
+                    stamped.add(name)
                 continue
             if not name.startswith(LANE_PREFIX):
                 continue
@@ -1321,7 +1442,7 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
                 _trim_standing(path, held, report, dry_run, du, declared)
             else:
                 keep(path, "standing gate dir")
-        elif name.startswith(LANE_PREFIX) or name.startswith(TESTDIR_PREFIX):
+        elif name.startswith(LANE_PREFIX) or name.startswith(TESTDIR_PREFIX) or name in stamped:
             continue
         elif name == SEEDS_DIR:
             keep(path, "warm lane seeds: refreshed by lanes.py, never swept")
@@ -1356,6 +1477,37 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
                     else:
                         consider(spath, path, "old session scratch, idle", True, sess_real)
     return report
+
+
+def _sweep_foreign_lane(name, root_real, keep, consider):
+    """Decide a stamped `<name>-gate-lane-<job>` dir by the repository its stamp names. Returns
+    False for an unstamped one, which the idle arm decides as it always has.
+
+    Ownership is DECIDABLE here as for this repository's lanes, so no timer answers it. One listing
+    is enough: `lanes.py` registers the worktree BEFORE the stamped dir appears, and a job name is
+    never reused while its dir exists, so an owned dir can only become unowned, never the reverse.
+    """
+    path = os.path.join(root_real, name)
+    owner, why = read_lane_owner(path)
+    if owner is None and why is None:
+        return False
+    job = _foreign_lane(name)[1]
+    if why:
+        keep(path, why)
+    elif owner["job"] != job:
+        keep(path, f"{LANE_OWNER_FILE} names job {owner['job']!r}, not {job!r}: owner undecidable")
+    else:
+        try:
+            owned = _owned_by(job, _live_lanes(_registered_worktrees(owner["repo"])))
+        except (ReapError, OSError) as e:
+            keep(path, f"lane ownership in {owner['repo']} undecidable ({e})")
+            return True
+        if owned:
+            keep(path, f"owned by a registered {WORKTREE_PREFIX}* lane worktree of {owner['repo']}")
+        else:
+            consider(path, root_real, f"no registered lane worktree of {owner['repo']} owns it",
+                     False)
+    return True
 
 
 def _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report):

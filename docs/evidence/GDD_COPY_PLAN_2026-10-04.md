@@ -17,23 +17,25 @@ It replaces `docs/evidence/GDD_COPY_MODEL_PLAN_2026-09-22.md`; that plan's paths
   worktree through bage, formats and lints, writes NEW node rows into a DB branch that LINKS to
   its parent, rebuilds edges from the language server; at merge Hylla verifies, fast-forwards git,
   closes the replaced rows, promotes the branch, has a separate agent summarise, and cleans up.
-- **17 lanes (L0-L16), one seam each, plus three PROVISIONAL lanes (L17-L19)** for the Q4 items.
-  Each starts with an oracle seen failing, and each names the code mutation a verify agent applies
-  to prove the oracle fires (HYLLA §4).
+- **17 lanes (L0-L16), one seam each, three MVP lanes (L17-L19, DL-515 item 4)** for the Q4 items,
+  **plus DL-496 lanes L20-L28** (section 4a). Each starts with an oracle seen failing, and each
+  names the code mutation a verify agent applies to prove the oracle fires (HYLLA §4).
 - **At most two Rust lanes run at once (DL-431).** The hot file is
   `crates/hylla-mcp/src/tools/gdd.rs`; only one lane touches it at a time.
-- **FOUR developer questions are OPEN** on board card "GDD copy plan: 4 questions only you can
-  answer" (`4bd57c54`): Q1 merge order, Q2 task history retention, Q3 a second edit inside a task,
-  Q4 the three ruled items with no lane. Section 7. **L11, L12 and the lanes named in section 7
-  wait on them.** Everything else is ruled or is the orchestrator's to rule (section 6).
+- **DL-496 answered Q1, Q2 and Q3.** Q1: merge order is a setting, default enrich-then-promote.
+  Q2/Q3: GDD iterations are not node history; each edit is a one-sentence claim plus a count in
+  audit.db. **DL-515 answered P1, P2 and Q4:** a failed or abandoned task's copy is kept for a
+  configurable number of hours (default 24), then cleaned up; non-code drafts use a
+  `release_draft` scheme in the existing version column; L17-L19 are MVP. L23's windows question
+  becomes a benchmark of both shapes; the developer picks (section 7).
 - **An edited or created node always owes a fresh summary** (3.2 step 6): today's fold carries
   enrichment over, so L3 clears it.
 - **Every whole-project write (format-all, the rebase) goes through the same path as an edit**
   (3.2a).
 - **What shares a copy is the user's declared grouping** (DL-322 item 2, 3.11), never a compiled
   one-task-per-agent.
-- **Two docs contradict DL-474** and must be corrected (section 8): HYLLA §1's GDD merge bullet
-  and SPEC INV-048 both still say the merge re-ingests.
+- **HYLLA §1's GDD merge bullet and SPEC INV-048 now follow DL-474** (corrected in `e07b52367`):
+  a GDD merge never re-ingests (section 8).
 
 ---
 
@@ -50,6 +52,8 @@ It replaces `docs/evidence/GDD_COPY_MODEL_PLAN_2026-09-22.md`; that plan's paths
 | DL-489 | Agents act only through GDD tools; the system writes files, edges and the db branch (copy-on-write); format/lint never while bage holds a file; own tests; ordered writes; byte-verify ingest before merge; merge into the checked-out branch; nesting; separate summariser |
 | DL-490 | Structure is go/no-go; enrichment gaps never block a query; every response names what is missing |
 | DL-491 | A GDD create or edit always makes a NEW node and marks the one it replaces; the replaced window closes at the db merge; names: task → feature → base; project `.hylla/` defaults (lint, format, test commands) |
+| DL-496 | Merge order is a setting (default enrich, then promote); version = semver, "at version X" = earliest git hash carrying X; a reconciliation tool keeps windows true; GDD edits are claims and counts in audit.db, not node history; a configurable try limit escalates to the board |
+| DL-217, DL-219 | Two ids on every node and edge (path id + per-version uuid); window columns renamed `snapshot_start`/`snapshot_end` |
 | SPEC INV-179 | Contained-arm ambiguity returns a typed error, never a silent close |
 
 ---
@@ -318,11 +322,10 @@ from the language server and tree-sitter, ONE `apply`.
 8. **Cleanup, automatic:** `git worktree remove`; `git branch -d <task>` (safe delete, refuses
    unmerged, loudly); the task's settings.db checkout row; its lease directory.
 
-**Order of steps 6 and 7: OPEN, developer question Q1 (section 7).** DL-474 item 2 orders
-enrichment BEFORE promotion ("after git is green and enrichment is done"). The recommendation is
-to keep that order (Q1 a): enrich on the task branch, then run the db merge. The steps above still
-read promote-first (Q1 b); L11 and L12 wait on Q1 and are re-ordered to the answer. F4 is withdrawn: an order the developer ruled is not the
-orchestrator's to change.
+**Order of steps 6 and 7 is a SETTING (DL-496 item 1).** A project-scoped settings.db row,
+Tauri and MCP, shipped default `enrich_then_promote` (DL-474 item 2): step 7 runs on the task
+branch, then step 6. The other value, `promote_then_enrich`, runs them as written above, with the
+gaps labelled (DL-490). An undeclared order refuses the merge, naming the setting.
 
 ### 3.6 Nesting: task → feature → base (DL-491 item 3)
 
@@ -345,8 +348,8 @@ orchestrator's to change.
   "N nodes edited on this task have no summary yet; summaries run at merge", and how many have no
   vector.
 - **Concept mappings** to nodes being edited become temporary rows: kept if the node ends
-  byte-unchanged, re-checked after enrichment if it changed (DL-490 item 3). Provisional lane L19,
-  held on Q4.
+  byte-unchanged, re-checked after enrichment if it changed (DL-490 item 3). Lane L19 (MVP,
+  DL-515 item 4).
 
 ### 3.8 The foundation tests on the copy (DL-474 item 3)
 
@@ -495,8 +498,10 @@ orchestrator's to change.
     keeps its summary; a created node has no enrichment; a byte-unchanged sibling keeps its own;
   - a delete writes a `deleted` mark and leaves the base row open;
   - INV-179's ambiguity tests stay green.
-  - **Waits on Q3:** "a second edit closes the first task row on the task branch" is Q3 a. The
-    clause is written to Q3's answer before the lane closes.
+  - **Q3, answered by DL-496 item 4:** iterations are not node history. A second edit of a node
+    on the task REPLACES its task-only row (no second window on the task); the base row is
+    untouched until merge. The claim and count go to audit.db (L20). This mechanism is the
+    orchestrator's reading of item 4, recorded.
 - **Red mutations:** (a) route the edit leg back through `advance_working_set`: the base row
   changes (or no mark exists); (b) **carry the enrichment over** (skip the clear): the new callee
   row keeps the base summary. Each must fire.
@@ -603,8 +608,8 @@ orchestrator's to change.
 
 ### L11 `db-merge` — close replaced rows at merge, promote, delete nothing
 
-- **WAITS ON Q1 and Q2.** Q1 sets whether this op runs before or after enrichment; Q2 sets what
-  happens to a task's in-between rows. No dispatch until both are answered.
+- **Unblocked by DL-496.** The op is order-agnostic (the setting lives in L12); a task holds no
+  in-between rows (L3).
 - **Seam:** 3.5 step 6, one storage op.
 - **Oracle (real SQLite):** before merge, base A is open at HEAD. After merge at `S_m` mapped to
   hash H:
@@ -622,8 +627,9 @@ orchestrator's to change.
 
 ### L12 `merge-pipeline` — Hylla fires the whole merge, enriches only what changed, cleans up
 
-- **WAITS ON Q1** (the order of enrichment and the db merge) **and Q2** (whether cleanup removes
-  in-between rows). No dispatch until both are answered.
+- **Builds the merge-order setting** (DL-496 item 1). Cleanup of a FAILED or abandoned task
+  follows P1 (DL-515 item 2): its copy is kept for the declared hours (default 24), then L18's
+  reaper removes it.
 - **Seam:** the orchestration of 3.5 steps 1-8 behind `hylla_gdd_done`.
 - **Oracle (fixture repo, real enrichment route with a declared model):** after one callee edit
   and `hylla_gdd_done`:
@@ -631,15 +637,18 @@ orchestrator's to change.
     every other node's summary bytes are unchanged;
   - the summaries were written by the enrichment agent, never by the GDD agent (audit);
   - `git worktree list` and `git branch` show no task entry; no settings.db row remains for it;
-  - no step needed a manual action.
+  - no step needed a manual action;
+  - with the default order, no base row changes before enrichment is done; with
+    `promote_then_enrich`, base HEAD shows A′ before its summary lands, with the gap label.
 - **Red mutations:** (a) enrich every open node: the summarised set is too large; (b) skip
-  cleanup: the task worktree is listed. Each must fire.
+  cleanup: the task worktree is listed; (c) ignore the setting and always promote first: the
+  default-order clause fires. Each must fire.
 - **Files:** `gdd.rs` (done), `crates/hylla-gdd/src/task.rs`; the enrichment feed is reused
   unchanged.
 
 ### L13 `nested-branches` — task → feature → base
 
-- **Waits on L11, so on Q1 and Q2.**
+- **Waits on L11.**
 - **Seam:** merging into a linked parent.
 - **Oracle:** task → feature merge leaves base HEAD byte-identical and the feature view shows A′;
   feature → base then closes base A at its own `S_m`.
@@ -675,12 +684,11 @@ orchestrator's to change.
 - **Red mutation:** re-add one `advance_working_set` call on any leg. The behaviour check fires.
 - **Last.** Touches many files; runs alone.
 
-### Provisional lanes for Q4 (dispatch only on "Q4 a"; dropped only by the developer)
+### MVP lanes for Q4 (DL-515 item 4)
 
-These are ruled requirements. Only the developer defers one (DL-348 item 11), so each has a lane
-now and **all three WAIT ON Q4**.
+These are ruled requirements, and DL-515 item 4 keeps all three in MVP.
 
-### L17 `non-code-copy` — GDD on Markdown and data files (DL-322 items 1 and 3) · PROVISIONAL
+### L17 `non-code-copy` — GDD on Markdown and data files (DL-322 items 1 and 3)
 
 - **Seam:** a task over a non-code artifact: a temp dir of file copies (location per OS, from
   hylla-config) paired with a linked DB branch; the original hashes recorded at copy.
@@ -690,20 +698,21 @@ now and **all three WAIT ON Q4**.
 - **Red mutation:** skip the original-hash check. The changed original is overwritten; the oracle
   fires.
 - **Files:** `crates/hylla-gdd/src/task.rs`; `crates/hylla-config/src/data_dir.rs`.
-- **Waits on Q4, L2, L11.**
+- **Waits on L2, L11.**
 
-### L18 `task-retention` — the retention setting and its reaper (DL-322 item 4) · PROVISIONAL
+### L18 `task-retention` — the retention setting and its reaper (DL-322 item 4, DL-515 item 2)
 
-- **Seam:** a settings.db retention row (project scope, Tauri and MCP, default 30 days, "forever"
-  allowed, documented) and the reaper that applies it to task history.
-- **Oracle:** with retention 0, a merged or abandoned task's history rows are gone after one reap,
-  and every base row is byte-identical; with "forever", nothing is reaped; the setting round-trips
-  through MCP; an abandoned task is reaped the same way.
+- **Seam:** a settings.db retention row in hours (project scope, Tauri and MCP, default 24,
+  documented) and the reaper that removes a FAILED or abandoned task's copy (worktree, git branch,
+  db branch) once it is older than that. DL-496 item 4 and DL-515 item 2 leave no in-between edit
+  store, so the copy is the only task history.
+- **Oracle:** with retention 0, a failed or abandoned task's copy is gone after one reap, and every
+  base row is byte-identical; at the default, a copy younger than 24 h is kept and an older one is
+  reaped; the setting round-trips through MCP.
 - **Red mutation:** reap base rows too. A base row disappears; the oracle fires.
 - **Files:** `crates/hylla-settings`; `crates/hylla-storage-sqlite/src/branch_link.rs`.
-- **Waits on Q4 and Q2** (Q2 decides what "task history" holds).
 
-### L19 `concept-temp-rows` — concept mappings to edited nodes are temporary (DL-490 item 3) · PROVISIONAL
+### L19 `concept-temp-rows` — concept mappings to edited nodes are temporary (DL-490 item 3)
 
 - **Seam:** concept membership rows on a task branch.
 - **Oracle:** a node in a concept group is edited on a task: its mapping becomes a temporary row
@@ -712,7 +721,58 @@ now and **all three WAIT ON Q4**.
 - **Red mutation:** carry the mapping over as confirmed. The changed node's mapping is served as
   confirmed before re-check; the oracle fires.
 - **Files:** the concept-group storage ops; `crates/hylla-storage-sqlite/src/branch_link.rs`.
-- **Waits on Q4, L11 and Q1** (the re-check runs after the merge-time enrichment).
+- **Waits on L11** (the re-check runs after the merge-time enrichment, in either order).
+
+### 4a. DL-496 lanes (L20-L28)
+
+Audit of DL-496 (2026-10-04, 122 tests run green): snapshot windows and comparators are built;
+version and git hash are a per-ingest lookup (`snapshot_versions`, `schema.rs:191-200`), not
+windows on rows; the only version or git-hash query is an exact point; no reconciliation tool.
+Same lane rules as section 4. Each oracle is seen failing first.
+
+- **L20 `edit-claims`** — each GDD edit writes a one-sentence claim (what and why) plus a running
+  count to audit.db, linked to that edit's tool-call rows. Oracle: three edits → three claims,
+  count 3, each joined to its `tool_calls` rows; no task node history. Red: drop the link.
+  Files: `crates/hylla-audit`, `gdd.rs`. Needs L3.
+- **L21 `try-limit`** — a declared GDD try limit (settings.db); reaching it suspends the step and
+  posts to the board (and the user, per settings). Oracle: limit 2, three red own-test runs →
+  board card, step suspended. Red: never count. Needs L8, L20.
+- **L22 `uuid-and-rename`** — DL-217 per-version uuid on node and edge rows, and DL-219's rename
+  to `snapshot_start`/`snapshot_end` (incl. the edges index, `schema.rs:189`). Oracle: a
+  dependency change gives the dependant a new uuid, same path id; the old names are absent
+  (census with positive control). Runs ALONE: touches most storage files.
+- **L23 `version-axis`** — a BENCHMARK LANE (DL-515 item 1, audit gap 1). A mapping row holds
+  semver AND ordinal together in both shapes (today `--release-version` drops the ordinal,
+  `ingest.rs:842-846`); that part is kept whatever he picks.
+  - **Builds BOTH shapes, temporarily:** (A) version and git-hash ordinal start/end columns on
+    node AND edge rows, top-level and indexed (dgraph-style); (B) the per-snapshot lookup
+    (`snapshot_versions`, `schema.rs:191-200`) joined at query time.
+  - **Benchmarks:** filter and point-lookup latency, write cost (ingest and merge) and on-disk
+    size, on the real fixture repos (DL-513) and a scaled synthetic set sized for released use, not
+    internal builds (DL-515 item 3).
+  - **Delivers:** scaling charts plus a plain explanation for the developer; he picks; the losing
+    shape is deleted from the code in this lane.
+  - **Oracle:** both shapes return the same rows for the same version and git-hash range on every
+    fixture and the synthetic set (a row-set diff, with a positive control: one hand-shifted window
+    makes the diff non-empty); after the pick, a name census (positive control first) finds no
+    trace of the loser.
+  - **Red mutation:** shift shape A's `version_end` by one on edges only. The row-set diff fires.
+  - **Files:** `crates/hylla-storage-sqlite/src/schema.rs`, `apply.rs`; `crates/hylla-model/src/release.rs`;
+    a bench target under `crates/hylla-storage-sqlite/benches/`.
+- **L24 `version-comparators`** — `< <= > >= =` over git ordinal and version that FILTER ROWS on
+  MCP, CLI and Tauri; an `ordinal:` pin spelling; open end = infinity. Today `version_range` is a
+  ceiling check only (`authority_gate.rs:71-74`). Oracle: the same range on all three surfaces
+  returns the same rows. Needs L23's lookup half.
+- **L25 `earliest-release`** — "at version X" resolves to the earliest git commit carrying X,
+  semver read from the manifest per commit. Oracle: X in three commits → the first; today's
+  tie-break keeps the earliest ingest (`resolve.rs:419-437`). Red: keep the latest.
+- **L26-L28 `reconcile`** — the reconciliation tool, three lanes: **L26** the sweep (version,
+  git-hash and snapshot windows vs bytes and git history, corrected); **L27** the triggers (every
+  re-ingest of an existing artifact, PR review, on demand); **L28** the user prompt naming what
+  changed and the handoff to the project's running agents. Oracle (L26): hand-corrupt a window →
+  sweep restores it, naming the row. Needs L22.
+- **Non-code draft/release (audit gap 7)** follows P2 (DL-515 item 3): a `release_draft` scheme in
+  the existing version column, every snapshot after a release its next draft. Lane to be written.
 
 ### Later, named so they are not lost
 
@@ -728,21 +788,25 @@ Each line is one wave. At most two Rust lanes. Only one lane per wave edits `gdd
 |---|---|---|---|
 | 1 | L0 `gdd-floor` (settings, cli tests) | L1 `branch-overlay` (storage) | disjoint crates |
 | 2 | L2 `task-start` (gdd.rs) | L10 `ff-merge-git` (new git module) | L10 needs only git |
-| 3 | L3 `new-node-not-in-place` (gdd.rs) | L11 `db-merge` (storage) — **only if Q1, Q2 answered** | both need L1 |
+| 3 | L3 `new-node-not-in-place` (gdd.rs) | L11 `db-merge` (storage) | both need L1 |
 | 4 | L4 `dependants-rows` (gdd.rs) | L9 `byte-verify` (ingest) | L9 needs L1, L3 |
 | 5 | L5 `live-edges` (gdd.rs) | L13 `nested-branches` (storage, git) | L13 needs L10, L11 |
 | 6 | L6 `file-lease` (gdd.rs, lease.rs) | L15 `foundation-on-copy` | L15 needs L2, L3, L4 |
 | 6b | L10b (3.2a clauses of L10: rebase through the edit path) | — | needs L3, L5, L9 |
 | 7 | L7 `format-lint-queue` (gdd.rs) | L14 `task-queries` | L14 needs fast-ingest L1q |
-| 8 | L8 `own-tests` (new tool file) | L17 `non-code-copy` (PROVISIONAL) | L17 needs Q4, L2, L11 |
-| 9 | L12 `merge-pipeline` (gdd.rs) | L18 `task-retention` (PROVISIONAL) | L12 needs L7-L11 and Q1, Q2; L18 needs Q4, Q2 |
-| 9b | L19 `concept-temp-rows` (PROVISIONAL) | — | needs Q4, Q1, L11 |
-| 10 | L16 `retire-band` | — | alone, last |
+| 8 | L8 `own-tests` (new tool file) | L17 `non-code-copy` | L17 needs L2, L11 |
+| 9 | L12 `merge-pipeline` (gdd.rs) | L18 `task-retention` | L12 needs L7-L11 |
+| 9b | L19 `concept-temp-rows` | L20 `edit-claims` (audit) | L19 needs L11; L20 needs L3 |
+| 9c | L21 `try-limit` | L25 `earliest-release` (ingest, resolve) | L21 needs L8, L20 |
+| 10 | L16 `retire-band` | — | alone |
+| 11 | L22 `uuid-and-rename` | — | alone: touches most storage files |
+| 12 | L23 `version-axis` (both shapes, benchmark, he picks) | L24 `version-comparators` | L24 needs L23 |
+| 13 | L26 → L27 → L28 `reconcile` | — | need L22, L23 |
 | then | dogfood (3.9) | | not a code lane |
 
-- **Question gates.** Unanswered Q1 or Q2 holds L11, and with it L12, L13, L17, L19. L3's
-  second-edit clause is written to Q3's answer. L17-L19 dispatch only on "Q4 a". If L11 is held in
-  wave 3, its slot goes to the next unblocked lane; nothing waits idle on a question.
+- **Question gates.** DL-515 cleared P1, P2 and Q4. Only L23's final pick waits on the developer,
+  after the benchmark; every other part proceeds (DL-496 item 5). A held slot goes to the next
+  unblocked lane.
 - The fast-ingest plan's Rust lanes compete for the same two slots. The orchestrator interleaves;
   this table fixes only the order inside GDD.
 - Shared files beyond `gdd.rs`: `crates/hylla-gdd/src/lib.rs` (one `mod` line per lane, L2 → L6 →
@@ -777,63 +841,59 @@ Each line is one wave. At most two Rust lanes. Only one lane per wave edits `gdd
 
 ---
 
-## 7. Developer questions — ALL FOUR OPEN
+## 7. Developer questions
 
-**Asked on board card "GDD copy plan: 4 questions only you can answer (merge order, task history,
-edits within a task, deferrals)"** (`4bd57c54`, column `waiting_on_human`, no answer yet). The
-card holds the full wording; this section mirrors it and names what waits. Answer like: "Q1 a, Q2
-a, Q3 a, Q4 a".
+Card "GDD copy plan: 4 questions only you can answer" (`4bd57c54`, closed). P1, P2, Q4 and the
+L23 windows question are asked on card "Version audit: most of DL-496 is NOT built yet…"
+(`c251b115`), questions 2, 3, 4 and 1.
 
-### Q1 · Order at merge — OPEN
+- **Q1 · ANSWERED (DL-496 item 1):** merge order is a setting, default enrich-then-promote (3.5).
+- **Q2, Q3 · ANSWERED (DL-496 item 4):** iterations are not node history; claim + count in
+  audit.db, linked to tool calls (L20); configurable try limit escalates to the board (L21).
 
-- **Asked:** DL-474 item 2 says the db merge happens "after git is green and enrichment is done".
-  Keep that order?
-- **a) (Rec) Keep the ruled order:** enrich on the task branch (changed nodes, everything above
-  them, dependants), then promote. The graph moves only once enriched; DL-490 still covers a
-  failure.
-- **b) Db merge first, then enrich:** if enrichment stops midway the graph still matches git, with
-  the gaps labelled (DL-490).
-- **Waits:** L11, L12, and through L11: L13, L17, L19. 3.5 steps 6-7 are re-ordered to the answer.
+### P1 · Keep a failed task's copy for a few hours? — ANSWERED (DL-515 item 2)
 
-### Q2 · Task history retention — OPEN
+- **Ruled:** no store of intermediate edits; a failed or abandoned task's copy is kept for a
+  configurable number of hours (default 24), then cleaned up automatically (L18).
 
-- **Asked:** an agent edits one function three times in a task (versions 1, 2, 3); only 3 reaches
-  the base. What happens to 1 and 2?
-- **a) (Rec)** Keep them as task history for the declared retention period (DL-322 item 4), then
-  remove them.
-- **b)** Keep them forever.
-- **c)** Drop them at merge.
-- **Why asked:** DL-322 item 4 (retention), DL-474 ("nothing left behind") and DL-485 / DL-491
-  (nothing deleted) pull different ways.
-- **Waits:** L11, L12, L18.
 
-### Q3 · A second edit inside one task — OPEN
+- **Debate rec:** no store of intermediate versions (DL-496 item 4 stands). Debugging uses
+  audit.db, which already keeps edit arguments verbatim for its retention (default 30 days,
+  `crates/hylla-audit/src/model.rs:19`, `:97`). A FAILED or ABANDONED task's copy (worktree, git
+  branch, db branch) is kept for a configurable number of hours, then cleaned up (DL-474). Docs
+  say audit.db holds edit payloads; its retention is the privacy control.
+- **Not proven:** that stored arguments rebuild each intermediate file exactly (format and lint run
+  after each edit). A test shows it first if a case needs it.
+- **Unblocked:** L18; L12's failed-task cleanup.
 
-- **Asked:** DL-491 item 1 closes a replaced node's window at merge. When an agent edits the same
-  function twice inside a task, does the first TASK version close when the second is made (on the
-  task branch only), or does everything wait for merge?
-- **a) (Rec)** The first task version closes on the task branch when the second is made, so the
-  task's own view is right while it works. Base rows still close only at merge.
-- **b)** Nothing closes until merge.
-- **Waits:** L3's second-edit clause; L1's and L11's handling of task-only rows follow it.
+### P2 · Non-code draft/release: new fields or existing ones? — ANSWERED (DL-515 item 3)
 
-### Q4 · Three ruled items with no lane — OPEN
+- **Ruled:** the debate rec below, no new columns; every snapshot after a release is that
+  release's next draft, automatically (answers the sub-question).
+
+
+- **Debate rec:** no new columns. Add a `release_draft` scheme to `VersionScheme`
+  (`crates/hylla-model/src/release.rs`), packed `release << 21 | draft`, `draft == 0` = the
+  release; the earliest snapshot carrying a value is the release. No migration.
+- **Sub-question:** is every snapshot a draft, or only one the user marks? It changes only who
+  writes the draft number.
+- **Unblocked:** the non-code half of DL-496 item 2.
+
+### Q4 · Three ruled items with no lane — ANSWERED (DL-515 item 4: a, all three are MVP)
 
 - **Asked:** only the developer defers a ruled requirement (DL-348 item 11). Three had no lane:
   (1) GDD copies of non-code files (DL-322 items 1, 3); (2) the retention setting itself (DL-322
   item 4); (3) temporary concept rows under GDD (DL-490 item 3).
 - **a) (Rec) Give each a lane now** (they are small): provisional L17, L18, L19 (section 4).
 - **b)** Defer one or more, naming which.
-- **Waits:** L17, L18, L19.
+- **Unblocked:** L17, L18, L19.
 
 ---
 
 ## 8. Doc defects this plan finds (orchestrator's to correct; the DL wins)
 
-- **HYLLA §1, the GDD merge bullet**: "then ingest carries a summary over only where…". DL-474
-  item 2: a merge never re-ingests.
-- **SPEC INV-048**: "reach the live graph solely through ingest of the merged files". Same
-  conflict with DL-474.
+- **HYLLA §1, the GDD merge bullet** and **SPEC INV-048**: corrected in `e07b52367` to DL-474
+  item 2 (a merge never re-ingests; the copy branch is promoted after a byte-verify ingest).
 - **SPEC INV-021 / INV-041** still describe the working band as the current mechanism; true today,
   false after L16.
 - **`packaging/lagom/gdd-editor.toml`** names shadow tools; fixed in L0.
@@ -844,8 +904,9 @@ a, Q3 a, Q4 a".
 
 **Dropped from this pass, on purpose:**
 - The app surfaces are named in "Later" only, with no oracle yet. Non-code copies, retention and
-  concept temporary rows now have PROVISIONAL lanes (L17-L19), held on Q4.
-- Per-version uuids (DL-217) are not built here; new tables carry one.
+  concept temporary rows have MVP lanes (L17-L19, DL-515 item 4).
+- Per-version uuids (DL-217) are not built in L0-L16; L22 (section 4a) builds them. New tables
+  carry one.
 - Doc→code edge proposal and confirmation are left to the doc-linking plan.
 
 **Unknown, stated, not guessed:**
@@ -869,6 +930,18 @@ a, Q3 a, Q4 a".
 ---
 
 ## Changelog
+
+- **2026-10-04, revision 4 (DL-515 folded in; Read/Edit only, read-only git).** P1, P2, Q4
+  answered: L17-L19 are MVP, no longer provisional; L18 reaps failed or abandoned task copies after
+  a declared number of hours (default 24); non-code drafts use `release_draft`. L23 becomes a
+  benchmark lane building both version shapes; the developer picks and the loser is deleted.
+
+- **2026-10-04, revision 3 (DL-496 folded in; Read/Edit only, read-only git).** Q1-Q3 answered
+  (merge-order setting in 3.5 and L12; Q3 = a second edit replaces the task-only row, recorded as
+  the orchestrator's reading). L11 and L13 unblocked. New section 4a: L20 claims, L21 try limit,
+  L22 uuid + rename, L23-L25 version axis, comparators, earliest release, L26-L28 reconciliation.
+  P1 (failed-task copy retention) and P2 (non-code draft fields) pending, with debate recs. Q4
+  still open.
 
 - **2026-10-04, revision 2 (orchestrator fixes 4-8; Read/Edit only, read-only git, no code run).**
   - **Fix 4:** an edited or created node re-summarises. 3.2 step 6 and L3 clear `enrichment` on

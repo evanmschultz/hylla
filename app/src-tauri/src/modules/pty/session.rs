@@ -73,6 +73,26 @@ pub struct Session {
     /// across publish and send, so a reattach's replay and its first live
     /// chunk can neither overlap nor leave a gap.
     pub(super) sink: Arc<Mutex<Sink>>,
+    /// Every resize takes this turn, so one that reads the size to choose the
+    /// next can hold it across both and no other resize lands in between.
+    resizing: Mutex<()>,
+}
+
+/// A turn at sizing one terminal: while it is held no other resize lands, so a
+/// size read through it is still the size when its own resize lands.
+pub(super) struct Sizing<'a> {
+    session: &'a Session,
+    _turn: std::sync::MutexGuard<'a, ()>,
+}
+
+impl Sizing<'_> {
+    pub(super) fn size(&self) -> Option<(u16, u16)> {
+        self.session.size()
+    }
+
+    pub(super) fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
+        self.session.apply_size(cols, rows)
+    }
 }
 
 /// Who holds the shell's terminal.
@@ -197,7 +217,15 @@ impl Session {
         }
     }
 
-    pub(super) fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
+    /// The only way to resize: wait for the turn, then size through it.
+    pub(super) fn sizing(&self) -> Sizing<'_> {
+        Sizing {
+            session: self,
+            _turn: lock(&self.resizing),
+        }
+    }
+
+    fn apply_size(&self, cols: u16, rows: u16) -> Result<(), String> {
         match &self.control {
             Control::Local { master, .. } => lock(master)
                 .resize(PtySize {
@@ -641,6 +669,7 @@ pub(super) fn ended(
             ended: Some(Gone::Exit(code)),
             ..Sink::default()
         })),
+        resizing: Mutex::default(),
     })
 }
 
@@ -716,6 +745,7 @@ fn start_daemon_session(
             reload,
             ended: None,
         })),
+        resizing: Mutex::default(),
     });
     start_threads(
         id,
@@ -857,6 +887,7 @@ pub(super) fn spawn_command(
             reload: reload_ring_bytes.map(ReplayRing::new),
             ended: None,
         })),
+        resizing: Mutex::default(),
     });
     start_threads(id, &session, host, Feed::Local(reader), Exit::Child(child));
     Ok((session, size))
@@ -1242,6 +1273,7 @@ mod tests {
             fanout: None,
             owner: Owner::Desktop,
             sink: Default::default(),
+            resizing: Mutex::default(),
         });
 
         assert!(
@@ -1297,6 +1329,7 @@ mod tests {
             fanout: None,
             owner: Owner::Desktop,
             sink: Default::default(),
+            resizing: Mutex::default(),
         });
 
         drop_session(session);

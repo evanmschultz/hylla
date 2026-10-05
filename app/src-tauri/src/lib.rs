@@ -1911,6 +1911,7 @@ mod remote_host_tests {
                 ("HYLLA_REMOTE_TERMINAL__TYPING_HOLD_MS", "400"),
                 ("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "10000"),
                 ("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "256"),
+                ("HYLLA_REMOTE_TERMINAL__REPAINT_HOLD_MS", "100"),
                 ("HYLLA_REMOTE_TERMINAL__COMMANDS", "pty_list_shells"),
                 ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256"),
                 ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),

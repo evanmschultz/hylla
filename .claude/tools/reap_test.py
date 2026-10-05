@@ -1875,6 +1875,155 @@ with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
     check("evidence: a lease cannot mint an evidence name", isinstance(err, reap.ReapError)
           and not os.path.lexists(os.path.join(root, "hylla-evidence-z")), repr(err))
 
+
+# A LANE OF ANOTHER REPOSITORY (an owned package such as bage) builds into
+# `<name>-gate-lane-<job>`. The lane arm judges `hylla-gate-lane-*` by THIS repository's worktrees,
+# so a foreign lane under that prefix would be deleted on sight; under its own prefix the sweep asks
+# the repository its owner stamp names.
+FOREIGN = "bage-gate-lane-"
+
+
+def bare_clone(outside, name):
+    """A bare clone named `name`, as the real `bage` is, holding `main`."""
+    src = fresh_repo(os.path.join(outside, "src-" + name))
+    bare = os.path.join(outside, name)
+    subprocess.run(["git", "clone", "-q", "--bare", src, bare], check=True, capture_output=True)
+    return bare
+
+
+def foreign_world(root, outside):
+    """(bage, home, {name: path}): a bare `bage` with one registered lane, `live`, and build dirs
+    under its prefix, stamped and not. Everything is 48h old unless a case says otherwise."""
+    os.makedirs(os.path.join(outside, "src-bage"))
+    os.makedirs(os.path.join(outside, "home"))
+    bage = bare_clone(outside, "bage")
+    home = fresh_repo(os.path.join(outside, "home"))
+    git(bage, "worktree", "add", "-q", "-b", BR + "live",
+        os.path.join(bage, "lanes", WT + "live"), "main")
+    p = {n: os.path.join(root, n) for n in (
+        FOREIGN + "live", FOREIGN + "gone", FOREIGN + "plain", FOREIGN + "plainfresh",
+        FOREIGN + "wrongjob", FOREIGN + "lost", FOREIGN + "junk", FOREIGN + "theirs",
+        "hylla-gate-lane-live")}
+    mk(*p.values())
+    for job in ("live", "gone"):
+        reap.write_lane_owner(p[FOREIGN + job], bage, job)
+    reap.write_lane_owner(p[FOREIGN + "wrongjob"], bage, "live")
+    reap.write_lane_owner(p[FOREIGN + "theirs"], home, "theirs")
+    with open(os.path.join(p[FOREIGN + "lost"], reap.LANE_OWNER_FILE), "w") as fh:
+        fh.write('{"repo": "%s", "job": "lost"}' % os.path.join(outside, "no-such-repo"))
+    with open(os.path.join(p[FOREIGN + "junk"], reap.LANE_OWNER_FILE), "w") as fh:
+        fh.write("{not json")
+    for path in p.values():
+        age(path, 48)
+    for fresh in (FOREIGN + "gone", FOREIGN + "plainfresh"):
+        age(p[fresh], 0)
+    return bage, home, p
+
+
+def foreign_sweep(root, home, outside):
+    with declared(reap.SESSION_ROOT_VAR, None):
+        return reap.sweep(root=root, repo=home, uid=UID, now=NOW, lsof=listing("/nowhere"),
+                          registry=os.path.join(outside, "live.json"),
+                          env={reap.IDLE_VAR: "6", "CLAUDE_SESSION_ID": CUR})
+
+
+def run_foreign_cases():
+    res = {}
+    with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
+            tempfile.TemporaryDirectory() as outside:
+        bage, home, p = foreign_world(root, outside)
+        rep = foreign_sweep(root, home, outside)
+        kept = {x: why for x, why in rep["kept"]}
+        deleted = {x: why for x, _, why in rep["deleted"]}
+        res["a foreign lane dir its registered lane owns is kept, however idle"] = (
+            os.path.isdir(p[FOREIGN + "live"]) and "owned by a registered" in kept.get(
+                p[FOREIGN + "live"], ""))
+        res["a FRESH foreign lane dir no lane of its repository owns is reaped: ownership decides"] = (
+            not os.path.lexists(p[FOREIGN + "gone"]) and p[FOREIGN + "gone"] in deleted
+            and reap.IDLE_VAR not in deleted[p[FOREIGN + "gone"]])
+        res["an unstamped foreign-prefix dir keeps the idle arm: idle is reaped"] = (
+            not os.path.lexists(p[FOREIGN + "plain"])
+            and "idle" in deleted.get(p[FOREIGN + "plain"], ""))
+        res["an unstamped foreign-prefix dir keeps the idle arm: fresh is kept"] = (
+            os.path.isdir(p[FOREIGN + "plainfresh"]))
+        res["a stamp naming another job than the dir's is kept as undecidable"] = (
+            os.path.isdir(p[FOREIGN + "wrongjob"]) and "undecidable" in kept.get(
+                p[FOREIGN + "wrongjob"], ""))
+        res["a stamp naming a repository git cannot list is kept as undecidable"] = (
+            os.path.isdir(p[FOREIGN + "lost"]) and "undecidable" in kept.get(p[FOREIGN + "lost"], ""))
+        res["an unreadable stamp is kept as undecidable"] = (
+            os.path.isdir(p[FOREIGN + "junk"]) and "undecidable" in kept.get(p[FOREIGN + "junk"], ""))
+        res["a Hylla-named dir is still judged by Hylla's lanes, never another repository's"] = (
+            not os.path.lexists(p["hylla-gate-lane-live"]))
+
+        git(bage, "worktree", "remove", "--force", os.path.join(bage, "lanes", WT + "live"))
+        rep = foreign_sweep(root, home, outside)
+        res["the same foreign dir is reaped once its lane worktree is gone"] = (
+            not os.path.lexists(p[FOREIGN + "live"])
+            and any(x == p[FOREIGN + "live"] for x, _, _ in rep["deleted"]))
+
+    with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
+            tempfile.TemporaryDirectory() as outside:
+        bage, home, p = foreign_world(root, outside)
+        decoy = p["hylla-gate-lane-live"]
+        rep = reap.reap_lane("live", root=root, repo=bage, prefix=FOREIGN)
+        res["reap_lane refuses a foreign dir its registered lane owns"] = (
+            os.path.isdir(p[FOREIGN + "live"])
+            and any(x == p[FOREIGN + "live"] and "registered" in why for x, why in rep["refused"]))
+        git(bage, "worktree", "remove", "--force", os.path.join(bage, "lanes", WT + "live"))
+        rep = reap.reap_lane("live", root=root, repo=bage, prefix=FOREIGN)
+        res["reap_lane deletes a foreign lane's dir once its worktree is gone"] = (
+            not os.path.lexists(p[FOREIGN + "live"]) and p[FOREIGN + "live"] in rep["deleted"])
+        res["reaping a foreign lane never touches the same-named Hylla lane's dir"] = (
+            os.path.isdir(decoy) and all(decoy != x for x in rep["deleted"]))
+        rep = reap.reap_lane("theirs", root=root, repo=bage, prefix=FOREIGN)
+        res["reap_lane refuses a foreign dir whose stamp names another repository"] = (
+            os.path.isdir(p[FOREIGN + "theirs"])
+            and any(x == p[FOREIGN + "theirs"] and "another repository" in why
+                    for x, why in rep["refused"]))
+
+        res["the foreign prefix is the repository's name plus -gate-lane-"] = (
+            reap.foreign_lane_prefix(bage) == FOREIGN)
+        os.makedirs(os.path.join(outside, "src-lagom"))
+        os.makedirs(os.path.join(outside, "src-hylla"))
+        for name in ("lagom", "hylla"):
+            other = bare_clone(outside, name)
+            _, err = attempt(lambda o=other: reap.foreign_lane_prefix(o))
+            res[f"a repository named {name!r} gets no lane prefix the sweep cannot see"] = (
+                isinstance(err, reap.ReapError) and "SWEEP_PREFIXES" in str(err))
+        saved_repo = reap.REPO
+        try:
+            reap.REPO = home
+            res["this repository's lanes keep LANE_PREFIX"] = (
+                reap.lane_prefix(home) == reap.LANE_PREFIX and reap.is_home(home))
+            res["another repository's lanes take its own prefix"] = (
+                reap.lane_prefix(bage) == FOREIGN and not reap.is_home(bage))
+            # act: the checkout the suite runs in may not be a git repository at all.
+            reap.REPO = os.path.join(outside, "not-a-repo")
+            res["a REPO git cannot read makes no repository home"] = not reap.is_home(bage)
+        finally:
+            reap.REPO = saved_repo
+        _, err = attempt(lambda: reap.lease(FOREIGN + "x", root=root, owner=os.getpid()))
+        res["a lease cannot mint a foreign lane's name"] = (
+            isinstance(err, reap.ReapError) and not os.path.lexists(os.path.join(root, FOREIGN + "x")))
+    return res
+
+
+for name, ok in run_foreign_cases().items():
+    check(f"foreign lane: {name}", ok)
+
+saved_read_owner = reap.read_lane_owner
+reap.read_lane_owner = lambda target: (None, None)
+try:
+    _res = run_foreign_cases()
+except Exception as e:  # noqa: BLE001
+    _res = {"exc": repr(e)}
+finally:
+    reap.read_lane_owner = saved_read_owner
+check("FALSIFIER owner stamp ignored turns the live foreign lane RED",
+      not _res.get("a foreign lane dir its registered lane owns is kept, however idle", False),
+      str(_res))
+
 # CARGO PIN: the app's per-host include is written from the declared root, and only inside it.
 pin_checkout = tempfile.mkdtemp(dir=BOX, prefix="pin-checkout-")
 written = reap.write_cargo_pin(pin_checkout)

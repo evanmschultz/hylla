@@ -76,6 +76,10 @@ hylla-storage = { path = "../../crates/hylla-storage" }
 hylla-storage-sqlite = { path = "../../crates/hylla-storage-sqlite" }
 hylla-search = { path = "../../crates/hylla-search" }
 hylla-config = { path = "../../crates/hylla-config" }
+# The terminal-session daemon, served from this executable so one install carries it (unix only,
+# since it serves a unix socket), and on every platform the replay ring and the terminal modes
+# every replay restores.
+hylla-sessions = { path = "../../crates/hylla-sessions" }
 # `main` answers `serve` through the CLI's own entry, so the agents this app spawns get their MCP
 # server from this binary and a desktop-only install needs no `hylla` on PATH (DL-399).
 hylla-cli = { path = "../../crates/hylla-cli" }
@@ -123,9 +127,6 @@ rusqlite = { version = "=0.40.2", features = ["bundled", "functions"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.186"
-# The terminal-session daemon, served from this executable so one install
-# carries it; unix only, since it serves a unix socket.
-hylla-sessions = { path = "../../crates/hylla-sessions" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "=3.6.3", default-features = false, features = [

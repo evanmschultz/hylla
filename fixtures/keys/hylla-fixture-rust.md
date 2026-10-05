@@ -5,6 +5,7 @@ Rulings: DL-348 items 1-10, DL-217, DL-484 item 4, DL-485 items 1, 4 and 5.
 
 It mirrors `hylla-fixture-ts` row for row, in Rust: a trait instead of an interface, `pub use`
 re-exports in the crate root, and a module cycle (`even` and `odd` `use` each other).
+c5 adds valid Rust that is not best practice (DL-495 item 1; plan §2 "How we prove it").
 
 ## How to read this
 
@@ -44,7 +45,7 @@ DL-383 item 3). `Cargo.toml` takes the TOML route; `Cargo.lock` takes the declar
 
 **One third-party dependency (DL-484 item 1):** `itoa = "=1.0.18"`, a leaf crate with no
 dependencies of its own, locked in `Cargo.lock` with its checksum. It is in the local cargo
-registry cache, so the fixture builds with `--offline --locked`. It never changes across the four
+registry cache, so the fixture builds with `--offline --locked`. It never changes across the five
 commits. Its items are outside the artifact: no edge, no stub node, external data only.
 
 **As-if-ingested id of a third-party item** (DL-484 item 1; plan §1b and fork F25, rec a): the
@@ -80,6 +81,7 @@ plan's server table carries this rule for rust-analyzer.
 | (hash only) | c2 | 2 |
 | `v0.2.0` | c3 | 3 |
 | (hash only) | c4 | 4 |
+| `v0.3.0` | c5 | 5 |
 
 ---
 
@@ -209,8 +211,108 @@ every edge into `money.rs::round_half_up`; `mod tax imports round_half_up`; ever
 - At c2's hash: `round_half_up` has the c2 body; still `format_cents`.
 - At `v0.2.0`: `format_money` and `apply_discount` exist; `format_cents` does not;
   `money.rs::round_half_up` and `legacy_total` do.
-- At c4's hash (latest): matches the open-window view.
+- At c4's hash: the c4 bodies; `tax.rs::round_half_up` exists, `legacy_total` does not.
 - No row was deleted.
+
+---
+
+## c5 — valid patterns that are not best practice (snapshot 5, `v0.3.0`)
+
+Each pattern carries a one-line source comment naming the best-practice alternative.
+`cargo check --offline --locked --all-targets` is clean with default features and with
+`--features cents` (cargo 1.98.1).
+
+| pattern | where |
+|---|---|
+| `use std::fmt::Write as _;` | `src/badge.rs` line 2, its first import |
+| `extern crate itoa as _;` | `src/lib.rs` |
+| a lifetime named like an import: `'tax` beside `use crate::tax;` | `src/badge.rs`, struct `Badge<'tax>`; `impl Badge<'_>` in the same file |
+| raw identifier `r#type`, as a field and as a method | `src/badge.rs` |
+| non-ASCII names `räkna_moms`, `öre`, with a call after them on the same line | `src/vat/sweden.rs` line 4 |
+| `#[path = "vat/sweden.rs"] mod sweden;` | `src/lib.rs` |
+| `#[cfg]` twins: two `currency_symbol` items, `feature = "cents"` and `not(feature = "cents")` | `src/symbol.rs`; `Cargo.toml` gains `[features] cents = []` |
+| glob import `use crate::symbol::*;` | `src/badge.rs` |
+
+`src/badge.rs` sorts first among the Rust files on purpose. Today's readiness probe is the first
+imported name of the first file (plan §2), so this file reproduces the hang: `as _` makes an import
+named `_`, and `'_` and `'tax` sit in the same file.
+
+### Window words
+
+| word | nodes |
+|---|---|
+| OPEN | `mod badge` · struct `Badge` (fields `r#type`, `cents`) · `impl Badge<'_>` · `Badge::r#type` · `Badge::render` · `src/badge.rs::swedish_badge` · `mod sweden` (its file is `src/vat/sweden.rs`) · `src/vat/sweden.rs::räkna_moms` · `mod symbol` · BOTH `src/symbol.rs::currency_symbol` twins · the `[features]` table in `Cargo.toml` |
+| REVERSION (re-summarise) | `crate root` (new `mod`, `extern crate` and `pub use` lines) · `ARTIFACT` · the version node in `Cargo.toml` · the root package entry in `Cargo.lock` |
+| SHIFT (must NOT re-summarise) | the `[dependencies]` table in `Cargo.toml` (a table was inserted above it) |
+| STAY (must NOT re-summarise) | every other c4 node, including `apply_tax` and `format_money` (they gain callers; callers never re-version a callee) · README · the `itoa` entry in `Cargo.lock` |
+| CLOSE | none |
+
+### Dependency edges (all OPEN)
+
+| from | verb | to |
+|---|---|---|
+| `src/badge.rs::Badge::render` | calls | `Badge::r#type` · `src/money.rs::format_money` · `src/tax.rs::apply_tax` (through the module path `tax::apply_tax`) · `src/symbol.rs::currency_symbol`, the `not(feature = "cents")` twin only |
+| `src/badge.rs::swedish_badge` | calls | `src/vat/sweden.rs::räkna_moms`; references `Badge` |
+| `src/vat/sweden.rs::räkna_moms` | calls | `src/tax.rs::apply_tax` |
+| `mod badge` | imports | `format_money` · `räkna_moms` · `mod tax` (a module import) · `mod symbol` through the glob (whether the edge lands on the module or on `currency_symbol` is the import rule's choice; a test accepts either and reports which) |
+| `mod sweden` | imports | `apply_tax` |
+| `crate root` | re_exports | `Badge`, `swedish_badge`, `räkna_moms`, `currency_symbol` (the active twin) |
+
+**Standard library and third party (no edge; external data):** `write!` →
+`core::fmt::Write::write_fmt` (through the `as _` import), `Result::expect`.
+`extern crate itoa as _;` resolves to `itoa-1.0.18/src/lib.rs` (measured): external, no node, no edge.
+
+### What must NOT appear
+
+- No node, import or name use named `_`, from `as _`, `extern crate itoa as _` or `'_`.
+- No edge from the lifetime `'tax` to `mod tax`. rust-analyzer resolves `'tax` to the lifetime
+  parameter itself, `src/badge.rs` line 12 (measured).
+- No incoming `calls` edge on the `cfg(feature = "cents")` twin.
+- No refusal, and no readiness wait beyond the server's own ready time plus 1 s (plan §2).
+- No dropped edge on the non-ASCII line: the `apply_tax` call there must become
+  `räkna_moms calls apply_tax`.
+
+### Measured (rust-analyzer, on the staged c5 tree)
+
+- `workspace/symbol "_"`: 21 fuzzy results, none named `_`. Definition on the `_` of `as _`: none.
+- The method `r#type` is named `type` by `workspace/symbol` (container `Badge<'_>`). The query
+  `r#type` returns nothing. Definition of `self.r#type()` → `src/badge.rs` line 19.
+- `currency_symbol`: only the active twin (line 8) is listed; the `cfg(feature = "cents")` twin
+  (line 3) is absent. Definitions from `badge.rs` and from the `pub use` land on line 8.
+- `räkna_moms` → `src/vat/sweden.rs` line 4. The `apply_tax` call on that line, after `öre`,
+  resolves to `src/tax.rs` line 7. LSP positions count UTF-16 units: `ä` and `ö` are one unit each
+  but two bytes in UTF-8, so a byte column is off by two there.
+- The glob `crate::symbol` → `src/symbol.rs` (the module).
+
+### Levels (constraints)
+
+- Both `currency_symbol` twins: level 0.
+- `level(räkna_moms) > level(apply_tax)`; `level(swedish_badge) > level(räkna_moms)`.
+- `level(Badge::render) > level(Badge::r#type)`, `> level(format_money)`, `> level(apply_tax)`,
+  `> level(currency_symbol)` (the active twin).
+
+### Expected warnings (plan §2 step 5)
+
+- Shipped rule list: `use crate::symbol::*` → one Rust glob-import warning.
+- Not in the shipped list yet: `as _`, `extern crate … as _`, a lifetime named like an item,
+  `r#`, non-ASCII names, `#[path]`, `cfg` twins. DL-495 item 1 asks for a warning on valid but
+  weaker code; whether each gets a rule is for the ingest-pattern-warnings lane.
+
+### Open questions this commit raises (not ruled)
+
+- **Two items, one name.** The `cfg` twins share `src/symbol.rs::currency_symbol`. If the Rust unit
+  rule mints field nodes, the field `r#type` and the method `r#type` share `Badge::r#type` too. The
+  key requires a distinct node each (no byte may be lost, DL-348 item 7). How their path ids differ
+  is not ruled.
+- **Raw identifier names.** Tree-sitter's text is `r#type`; the server says `type`. Which the node
+  name is is not ruled. The key requires that the server's `type` maps to the method node.
+
+### History and version checks (DL-485 item 4)
+
+- No version, snapshot or hash: the c5 view, with `Badge` and both twins.
+- At `v0.3.0`: same as the open-window view.
+- At c4's hash: no `Badge`, `räkna_moms`, `currency_symbol` or `[features]` table.
+- Version order is `v0.1.0 < v0.2.0 < v0.3.0` by semver, matching snapshot order.
 
 ---
 
@@ -233,7 +335,7 @@ All from `README.md`. Verbs: `documents` (doc → code), `links-to` (doc → doc
 | `## Totals` | `render_report` | documents `src/report.rs::render_report` |
 | `## Totals` | `[Tax](#tax)` | links-to `README.md` section `Tax` |
 
-### c4 (README edited)
+### c4 and c5 (README edited at c4; unchanged at c5)
 
 | from section | link or span | expected |
 |---|---|---|
@@ -274,6 +376,8 @@ linked code can make it stale even when the doc's own sentence still holds.
   (only its `///` comment changed, outside the span). `## Tax` → `src/tax.rs::round_half_up`: new
   link at c4, not checked against c4's change (R2; its path id is also new).
 - `itoa::Buffer`: external, never drift-checked.
+- c5: no row. Every README link's end keeps its own bytes; c5 changes only new files, `src/lib.rs`
+  and the Cargo files, none of them linked.
 
 **Resolution at c4.** The README changed at c4, so each open `drifted` record on it owes a re-check
 against the new section (plan 2d). All three c3 records return `Matches` and move to **`fixed`**,

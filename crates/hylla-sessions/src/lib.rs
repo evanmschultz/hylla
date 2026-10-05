@@ -1,23 +1,33 @@
 //! Terminal sessions that outlive the app. A daemon owns each shell's PTY and
 //! keeps its newest output; the app is a client that can quit, reconnect and
 //! be handed what it missed. A newer daemon can take every session over from
-//! an older one, so an update never ends a shell. Unix only: the transport is
-//! a unix socket.
+//! an older one, so an update never ends a shell. The daemon is unix only: the
+//! transport is a unix socket. The ring and the modes it keeps are not, so the
+//! app's own replays on every platform use the same ones.
 
-#![cfg(unix)]
-
+#[cfg(unix)]
 pub mod client;
+#[cfg(unix)]
 pub mod daemon;
+#[cfg(unix)]
 mod exits;
+#[cfg(unix)]
 pub mod handover;
+pub mod modes;
+#[cfg(unix)]
 pub mod proto;
+#[cfg(unix)]
 mod pty;
-mod ring;
+pub mod ring;
 
+#[cfg(unix)]
 pub mod serve;
 
+#[cfg(unix)]
 pub use client::{Client, ClientError, Event, Parts, dismiss, handover, identify, list};
+#[cfg(unix)]
 pub use daemon::{Config, Daemon, DaemonError, leave_launcher_session};
+#[cfg(unix)]
 pub use proto::{
     Attached, Exited, Handover, HandoverResult, Identity, InputStalled, Listed, Open, PROTOCOL,
     Resize,
