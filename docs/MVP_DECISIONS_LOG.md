@@ -16790,3 +16790,19 @@ queries until complete (DL-486 item 3).
 Broken if: a query during a re-ingest sees any row of the unfinished run; the previous complete
 version stops answering before the new one is complete.
 
+## DL-488 · SCROLLING A TERMINAL FROM THE PHONE NEVER TAKES CONTROL; THE PHONE'S REPLAY KEEPS THE TERMINAL'S MODES (dev-ruled 2026-10-04, board card cc8b35e4)
+
+The developer accepted the recommendations ("your recs look good though. Just make sure the
+connection is FAST and smooth!").
+
+1. Wheel or drag scrolling sent from the phone to a fullscreen program (e.g. Claude Code) is not
+   typing: it never takes control of the terminal and never resizes it to the phone.
+2. Every replay the desktop sends carries the terminal's current modes (alternate screen, mouse
+   tracking and encoding, bracketed paste, cursor keys and visibility) at its front, so a cut replay
+   still scrolls the way the desktop does; after a cut alternate-screen replay the phone gets a full
+   repaint.
+3. The phone link stays fast: the fix adds no round trips to typing or scrolling.
+
+Broken if: a phone scroll takes control or resizes the desktop terminal; a reconnected phone cannot
+scroll a fullscreen program's history; the fix slows the link.
+
