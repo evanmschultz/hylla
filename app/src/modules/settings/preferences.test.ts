@@ -11,6 +11,7 @@ vi.mock("./store", async (importOriginal) => {
       ...real.DEFAULT_PREFERENCES,
       updateFaults: { updateMode: 'updates.mode is "sometimes".' },
       terminalReplayRingFault: "terminal.replay_ring_bytes is -1.",
+      phoneTextSizeMaxFault: 'phone.text_size_max is "huge".',
     }),
     onPreferencesChange: async (fn: OnChange) => {
       store.onChange = fn;
@@ -38,6 +39,15 @@ describe("a stored value Hylla does not know", () => {
     expect(usePreferencesStore.getState()).toMatchObject({
       terminalReplayRingFault: null,
       terminalReplayRingBytes: 4 * 1024 * 1024,
+    });
+  });
+
+  it("stops being shown once a largest text size is written", () => {
+    expect(usePreferencesStore.getState().phoneTextSizeMaxFault).toBeTruthy();
+    store.onChange?.("phoneTextSizeMax", "accessibility-large");
+    expect(usePreferencesStore.getState()).toMatchObject({
+      phoneTextSizeMaxFault: null,
+      phoneTextSizeMax: "accessibility-large",
     });
   });
 });

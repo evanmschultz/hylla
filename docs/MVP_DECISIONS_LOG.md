@@ -17578,3 +17578,121 @@ keep duplicating shit?"
 Broken if: any control, header or details block appears twice on one screen; search starts in a
 wider scope than where the person is; a key label carries words where a symbol fits; a question's
 picture does not match its number and label.
+
+## DL-522 · THE PHONE APP USES THE DESKTOP'S CLIPBOARD PLUGIN; NO TEST TOUCHES THIS MAC'S REAL CLIPBOARD; ONE-TAP NATIVE PASTE IS A PRE-RELEASE QUESTION (dev-ruled 2026-10-04, board cards 7824d994 "Your recs!" and 0d36e184)
+
+1. `tauri-plugin-clipboard-manager =2.3.2`, the crate and version the desktop already ships, is
+   approved for the phone app (DL-382), so the Keys sheet's Paste reads the clipboard natively.
+2. Clipboard tests never run against this Mac's real clipboard: paste is proven through the app's
+   own read path, plus the developer's own hands-on check on the dev build.
+3. MVP keeps iOS's own Paste confirmation for text copied in another app, explained in the user
+   docs; whether to build a native one-tap edit menu is asked before release.
+
+Broken if: a test writes or empties the Mac clipboard; the phone's Paste key fails while the desktop
+plugin works; the docs do not explain the confirmation.
+
+## DL-523 · GRAPH VIEW PROTOTYPE: BOARD DEFAULTS TO LINEAGE FLOW, CODE TO A FORCE GRAPH, BOTH SWITCHABLE, ALL MUCH BETTER STYLED; BUILT IN THE APP ON REAL CODE AND ITERATED (dev-ruled 2026-10-05, board card 103ce9ea)
+
+The developer: "09 for board 'default' switchable to something more like 01/02, code more 01/02,
+but all our graphs look BETTER PLEASE!! (08), ok for code and option for board, but again much much
+better styling!!" And: "I saw the agents working in playwright with our graphs a week or so ago and
+they looked great (code graph) then they went back to a bland gross version ... So we DO need
+prototype to actually use our code and we NEED to iterate over it and see how it looks with our
+themes".
+
+1. The board's graph defaults to a left-to-right lineage flow (picture 09), switchable to a force
+   graph; code defaults to a force graph (01/02, styled like 08). Every graph is styled much better
+   than today, in our themes.
+2. The prototype is a test page inside the app, in a lane, using the real graph code (cosmos.gl,
+   graphology) and themes, with the ruled cosmos.gl 3.4.1 bump; a second tab shows this repo's real
+   code graph at scale. It is iterated and looked at, with screenshots read each round.
+3. Hover lights the chain with a small popover; click pins it with a docked side panel; Esc unpins.
+4. The whole chain lights by default, with a 1 / 2 / all steps control and counts.
+5. Left and right arrows move a level (foundations on the left); up and down step through the nodes
+   at that level.
+6. Clicking an option previews what it touches; "Choose" records it.
+7. His words go under each item in the Markdown; each is posted to the board through the MCP; a card
+   is made only when a decision needs discussing.
+8. Names: Graph (free) and Flow (layered); a decision tree is Flow on a planning board.
+9. Both a hand-written Flow layout and a layout library (elkjs) are built in the prototype so he can
+   compare; the library comes with the full dependency report (weight and resources, repo,
+   stability, contributor activity, usage, alternatives) before any adoption (DL-382).
+10. The code tab is view-only; comment and edit boxes are decided after use.
+11. Mac only for now.
+
+Broken if: the prototype uses stand-in graph code; a graph ships unstyled or off-theme; a layout
+library is adopted without its report and his yes.
+
+## DL-524 · PHONE REPLAY RAISED TO 2 MiB NOW, FOR EXISTING INSTALLS TOO; CONTROL RETURNS TO THE DESKTOP WHEN THE PHONE DROPS (dev-ruled 2026-10-05, board card d92650c7)
+
+The developer: "I swear I answered this exact thing. I remember the 2 megs. Raise it so it works!"
+
+1. The phone's replay is 2 MiB by default, and existing installs are raised to it too (a shipped
+   default change must reach them); every ring between the terminal and the phone holds at least
+   that much, so no smaller ring silently wins.
+2. Control after a phone reopen stays as built: the desktop takes the terminal back when the
+   phone's link drops (call 1, recommendation a).
+3. This is the interim size; full history for the phone is the open design on the audit card
+   (a terminal state kept on the host and sent on attach).
+
+Broken if: a phone gets less than 2 MiB of replay while the desktop holds more; an existing install
+keeps 256 KiB.
+
+## DL-525 · CLAUDE CODE PERMISSION PROMPTS REACH THE DEVELOPER THROUGH THE BOARD CHANNEL (dev-ruled 2026-10-05, board card d09f6b2c: "A")
+
+1. Hylla's board channel declares Claude Code's permission-relay capability, so a session's
+   permission prompt becomes a board card with Approve and Deny, plus a phone alert, built from the
+   existing board components; the answer goes back to the session.
+2. `--dangerously-skip-permissions` is not adopted (DL-450).
+
+Broken if: a permission prompt pauses a session with no board card or alert; an Approve or Deny on
+the board does not reach the session; the relay is proven only with a stand-in, never a real
+Claude Code session.
+
+## DL-526 · PHONE TERMINAL HISTORY IS READABLE UNDER THE CONTROL COVER (orchestrator's call, delegated on board card 394c91fb, 2026-10-05)
+
+1. While the person drags, or while the view is scrolled up into history, the "has control" and
+   "Not live" covers drop their blur and wash; their words stay as a small bar at the top. At the
+   live bottom the cover returns.
+2. The "older lines were cut" note re-checks on resize as well as on scroll.
+
+Broken if: history under a cover is blurred while being read; the cover's words disappear; the cut
+note is stale after taking control.
+
+## DL-527 · A FILE THAT WOULD NOT COMPILE OR RUN IS FLAGGED AND INGESTED, NOT REFUSED; SUPERSEDES DL-433 ITEM 2 (dev-ruled 2026-10-04/05, board cards 7c394965 decision 5 and c84ebb97)
+
+The developer, on decision 5: "if the code wouldn't run, like python, or wouldn't compile for
+others, we flag it. Treesitter gives us that for free ... we build the node so gdd can work, but
+flag it and move on. And it comes out in the report and move on fast!" Asked to confirm against
+DL-433, he answered: "I answered this already". This confirms DL-498 item 7.
+
+1. A source file with a syntax error no longer stops the ingest (supersedes DL-433 item 2). Its nodes
+   are built so GDD can work on it, carry a visible syntax-error flag that search and agents see, and
+   the file is named in the ingest report with the error; the ingest moves on.
+2. DL-433 items 1, 3, 4 and 5 stand: a project that cannot load still refuses; type errors and lint
+   do not refuse; the report names file, line and message; which diagnostics count as syntax is a
+   declared rule per server.
+
+Broken if: a syntax error stops an ingest; a flagged file's nodes are missing or unflagged; the
+report omits the file.
+
+## DL-528 · BAGE SPEED LANE FORKS (orchestrator ruling 2026-10-05 under DL-337 item 10 and DL-498 item 2)
+
+1. A language with no import-use readiness candidate is ready on the server's own ready signal plus
+   one non-empty answer; it is never refused for lacking a candidate (DL-495 item 1).
+2. bage's single-position `position_at` and `byte_offset` are removed once Hylla uses `TextIndex`.
+3. Making a tree node's `kind` a static string is deferred until measured as a top cost after the
+   Hylla-side parse-once change.
+4. The anonymous-import marker stays `alias: "_"` in facts; no contract change now.
+
+Broken if: an ingest refuses a language only for lacking a readiness candidate; both position APIs
+remain after Hylla moves.
+
+## DL-529 · THE PHONE'S "OLDER OUTPUT IS ON THE COMPUTER" NOTE SHOWS ONLY WHEN IT IS TRUE (orchestrator ruling 2026-10-05 under DL-337 item 10, DL-524)
+
+1. The note shows only when older output was dropped from the replay AND nothing afterwards cleared
+   both the normal screen and its scroll history (a full reset, `clear`, a program's full redraw).
+   After such a clear the computer holds nothing older either, so the note would be false.
+2. Clears made while a full-screen program holds the alternate screen do not count.
+
+Broken if: the note shows after a full clear; it hides when older lines were really dropped.

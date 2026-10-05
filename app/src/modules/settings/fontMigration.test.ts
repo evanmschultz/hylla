@@ -46,8 +46,41 @@ describe("loading settings saved before the General font", () => {
       ["terminalFontOverride", true],
       ["editorFontOverride", false],
       ["fontSettingsVersion", 1],
+      ["terminalFontNotice", true],
     ]);
     expect(db.saves).toBe(1);
+  });
+
+  it("a switch the upgrade turned on is flagged for Settings to say so once", async () => {
+    db.entries = [["terminalFontSize", 12]];
+    const prefs = await loadPreferences();
+    expect(prefs.terminalFontNotice).toBe(true);
+  });
+
+  it("nothing to say when the upgrade left the switch off", async () => {
+    db.entries = [["terminalFontSize", 14]];
+    const prefs = await loadPreferences();
+    expect(prefs.terminalFontNotice).toBe(false);
+    expect(db.writes).not.toContainEqual(["terminalFontNotice", true]);
+  });
+
+  it("nothing to say when the switch was already the user's", async () => {
+    db.entries = [
+      ["terminalFontSize", 17],
+      ["terminalFontOverride", true],
+    ];
+    const prefs = await loadPreferences();
+    expect(prefs.terminalFontNotice).toBe(false);
+  });
+
+  it("once said, it stays said", async () => {
+    db.entries = [
+      ["fontSettingsVersion", 1],
+      ["terminalFontOverride", true],
+      ["terminalFontNotice", false],
+    ];
+    const prefs = await loadPreferences();
+    expect(prefs.terminalFontNotice).toBe(false);
   });
 
   it("keeps a saved editor size the same way", async () => {

@@ -1,5 +1,6 @@
 /* Tooltips are portaled to <body>, so theme them with global vars here rather
-   than via EditorView.theme (which is scoped to the editor element). */
+   than via EditorView.theme (which is scoped to the editor element). Every face
+   here is the terminal's: its own while the terminal's switch is on. */
 .cm-tooltip:has(> .cm-history-popover) {
   background: transparent;
   border: none;
@@ -39,7 +40,7 @@
 }
 
 .cm-history-text {
-  font-family: var(--code-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-family: var(--terminal-font-family, var(--code-font-family, ui-monospace, SFMono-Regular, Menlo, monospace));
   font-size: 0.75rem;
   white-space: pre;
   overflow: hidden;
@@ -63,7 +64,7 @@
 
 .cm-tooltip-autocomplete > ul {
   max-height: 21rem;
-  font-family: var(--code-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-family: var(--terminal-font-family, var(--code-font-family, ui-monospace, SFMono-Regular, Menlo, monospace));
   font-size: 0.75rem;
 }
 
@@ -152,7 +153,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: var(--code-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-family: var(--terminal-font-family, var(--code-font-family, ui-monospace, SFMono-Regular, Menlo, monospace));
 }
 
 .bt-clock {
@@ -263,7 +264,7 @@
 
 .bt-sticky-cmd {
   flex: 1;
-  font-family: var(--code-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-family: var(--terminal-font-family, var(--code-font-family, ui-monospace, SFMono-Regular, Menlo, monospace));
   font-size: 0.6875rem;
   white-space: nowrap;
   overflow: hidden;

@@ -41,6 +41,7 @@ const SHARED_EXTENSIONS: readonly Extension[] = Object.freeze([
     },
     ".cm-scroller": {
       fontFamily: codeFontStack(),
+      fontWeight: "var(--code-font-weight, normal)",
       // Already resolved from the General size or the editor's override.
       fontSize: "var(--editor-font-size, 0.8125rem)",
       lineHeight: "1.55",
