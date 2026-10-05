@@ -36,6 +36,11 @@ It refuses (exit 3, nothing saved) unless all of these hold:
 It then saves the list, keeping the link's on/off and address, checks the save
 held, and prints every command. Tests: `.claude/tools/lanes_declare_test.py`.
 
+Test cards for the lane app's board: `python3 -B .claude/tools/lanes.py board-seed <job> <batch.json> [--attach <file>]...`
+writes a `hylla_board_batch` item list through the lane's own CLI into `hylla-lanetest-<job>/data`
+only (refused, exit 3, without that dir). Its data must declare an embedding model, or `hylla
+serve` refuses to start. Tests: `.claude/tools/lanes_board_seed_test.py`.
+
 ## Isolation — not optional
 
 Every one of these is per-agent: WebDriver port, remote-link port, data dir,
