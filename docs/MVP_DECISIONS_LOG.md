@@ -17637,3 +17637,14 @@ The developer: "I swear I answered this exact thing. I remember the 2 megs. Rais
 
 Broken if: a phone gets less than 2 MiB of replay while the desktop holds more; an existing install
 keeps 256 KiB.
+
+## DL-525 · CLAUDE CODE PERMISSION PROMPTS REACH THE DEVELOPER THROUGH THE BOARD CHANNEL (dev-ruled 2026-10-05, board card d09f6b2c: "A")
+
+1. Hylla's board channel declares Claude Code's permission-relay capability, so a session's
+   permission prompt becomes a board card with Approve and Deny, plus a phone alert, built from the
+   existing board components; the answer goes back to the session.
+2. `--dangerously-skip-permissions` is not adopted (DL-450).
+
+Broken if: a permission prompt pauses a session with no board card or alert; an Approve or Deny on
+the board does not reach the session; the relay is proven only with a stand-in, never a real
+Claude Code session.
