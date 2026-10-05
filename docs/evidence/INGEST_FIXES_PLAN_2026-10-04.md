@@ -48,6 +48,9 @@ Each one blocks a lane. My recommendation is in **bold**.
 5. **Tree-sitter parse errors inside a valid file: warn or refuse?**
    - Today nothing checks them. A grammar gap could ingest wrong shapes silently (code).
    - **Recommend warn and label the node.** Refusing breaks "every valid repo" (DL-495 item 1).
+   - DL-433 item 2 still refuses an ingest when any source file has a SYNTAX error the language
+     server reports. Warn-and-label fits a tree-sitter error in a file the server accepts; a
+     wider answer changes DL-433 and must name it.
 
 6. **May Hylla rebuild in-repo package links (`node_modules/<name>`) in the server's copy?**
    - Without them, cross-package TS and JS edges never appear (measured).
@@ -107,7 +110,8 @@ Each one blocks a lane. My recommendation is in **bold**.
 3. **Apply with cached statements.**
    - `prepare_cached` everywhere, with the cache sized to the number of distinct statements.
    - One guarded check "this artifact and branch has no open rows". If true, skip per-row probes.
-   - Write in batches (DL-486 item 1). The version stays hidden until complete (DL-490).
+   - Write in batches (DL-486 item 1). The version stays hidden until its structure is fully
+     written (DL-490 item 1).
 4. **Cheap language-server fixes before any rewrite.**
    - Open each document once per session.
    - One sweep instead of five passes.

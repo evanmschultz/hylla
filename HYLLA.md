@@ -146,9 +146,13 @@ its subsystem.**
     assumes one engine's FTS5 or free-transaction semantics (SPEC INV-030). Production corpus
     adapters MUST expose vectors; ingest rejects a vector-less adapter before mutation.
 - **Versioning = REAL time-travel**: atomic window-closing `apply()`, typed temporal predicates,
-  forward-only ingest. `Snapshot` (ingest count) ≠ `Version` (release: semver bit-pack or git
-  first-parent ordinal, fail-loud) + a persisted mapping. `ArtifactRef{artifact_id,branch}` is
-  mandatory; one db, branch filterable, never a copy per branch.
+  forward-only ingest. `Snapshot` (one local ingest or merge) ≠ `Version` (the project's semver
+  release, bit-packed, fail-loud; many projects have none) ≠ git hash (the commit, compared by
+  first-parent ordinal), joined by a persisted mapping (DL-496 item 2). **"AT VERSION X" OF CODE IS
+  THE EARLIEST GIT HASH CARRYING X**; later hashes with X are drafts. A reconciliation tool keeps
+  version, git-hash and snapshot windows true against bytes and git history (DL-496 item 3).
+  `ArtifactRef{artifact_id,branch}` is mandatory; one db, branch filterable, never a copy per
+  branch.
   - **A QUERY CARRYING NO VERSION, SNAPSHOT OR GIT INFORMATION RETURNS ONLY OPEN WINDOWS** — on
     every surface.
   - **A DELETED NODE'S EMBEDDING WINDOW CLOSES WITH IT**, in the same write, after the node legs, on
@@ -217,9 +221,10 @@ its subsystem.**
   `work.db` (the WORK graph — its own file so no corpus query can return a work node, DL-336, DL-348
   item 18). All under the platform `app_data_dir` via hylla-config; a corpus `storage.db_path`
   override never moves the other three. Dev = `-dev` suffix + `HYLLA_DATA_DIR`.
-- **Crash recovery is universal; all three legs are REQUIRED and MET**: GDD WAL resume/abandon;
-  ingest journal wipe+redo; enrichment completion is a persisted node field, so a restart re-offers
-  only unsummarized nodes. A keyword grep is not a conformance oracle.
+- **Crash recovery is universal; all three legs are REQUIRED**: GDD WAL resume/abandon; ingest
+  keeps finished work and reruns only what failed (DL-481 item 4, DL-486 item 2); enrichment
+  completion is a persisted node field, so a restart re-offers only unsummarized nodes. Whether a
+  leg is met is state, proven by its restart test. A keyword grep is not a conformance oracle.
 - **Prompts**: per node-TYPE × ACTION × PROFILE templates; **NO generic fallback, and a profile never
   falls back to another's body** (DL-253); coverage over user-declared kinds (DL-195). Untrusted
   content is fenced ⟪HYLLA_DATA⟫ in the template body, and rendering FAILS LOUD without the fence.
