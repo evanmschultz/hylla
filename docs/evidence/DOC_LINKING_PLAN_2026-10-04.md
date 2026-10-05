@@ -254,7 +254,7 @@ The untitled section node (L2d) has no heading, so no anchor ever matches it.
 - Nothing in code holds an alias.
 
 **How it is asked**
-- `workspace/symbol` with the LAST segment of the name. Servers match names, not qualified paths.
+- `workspace/symbol` with the name as written. A qualified span is sent AS the qualified query where the server answers one (rust-analyzer does); elsewhere a declared per-language rule derives the module or package from the file (section 8, "Ruled by the orchestrator (fixtures)", R1).
 - A code span asks every server of this ingest. A fenced block asks only its language's server.
 - Keep only results whose name, and container when the span has a qualifier, match EXACTLY, in the name format that server's definition declares (below). This filter is the exactness.
 - Map each location to a node the way the existing LSP passes do (`ingest/src/lsp/symbols.rs`).
@@ -291,7 +291,7 @@ The untitled section node (L2d) has no heading, so no anchor ever matches it.
 - The cap member needs a settings migration, as v29 did for `initialization_options` (`migrate.rs:1064-1074`).
 
 Rules that follow:
-- Dependency symbols are invisible under workspace scope, so they never make an edge: a name in a dependency is outside the artifact.
+- A name in a dependency never makes an edge: it is outside the artifact. It is NOT invisible: a qualified query reaches it (measured: rust-analyzer answers `itoa::Buffer` with exactly one result under workspace scope), and it becomes an `ExternalLink` (below; "Ruled by the orchestrator (fixtures)", section 8).
 - **External lookup (DL-484 item 1, lane L3x):** a name with ZERO workspace matches is asked once more with dependency symbols in scope.
   - Exactly one exact match outside the artifact → an `ExternalLink` with its `as_ingested_id`; no edge.
   - Zero → unresolved; several → ambiguous; at the cap → `cap_reached`. Each counted and named, as today.
@@ -920,6 +920,11 @@ A verb lands with the lane that first emits it (1e).
 - **Gold (DL-485 item 1):** agents propose and grade, he spot-checks (5b, F5, L8l); fixtures D1d (docs only) and D1p (PDF) join D1.
 - **Prompts (DL-484 item 2):** L8r's full report, then his read of every prompt, then L6c and L7e.
 - **Community weight 0 (DL-484 item 5):** ruled acceptable for LLM-found links (1e).
+
+### Ruled by the orchestrator (fixtures)
+
+- **R1 (qualified spans):** a qualified code span (`units::celsius_to_fahrenheit`, `itoa::Buffer`) is sent to the server as the qualified query (rust-analyzer: exactly one result each, measured); a server without qualified queries uses a declared per-language rule deriving the module or package from the file; an unqualified name with several exact matches stays ambiguous, no edge.
+- **R2 (which links decide a check):** a drift check owed by a code change is decided by the links as they stood at the BASE snapshot; a link new in this commit is not checked against this commit's change.
 
 ---
 
