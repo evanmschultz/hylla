@@ -10,6 +10,7 @@ import type {
 import { HyllaClientError } from "@/lib/hylla";
 import { RemoteError } from "@/lib/remote/rpcClient";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
+import { KeyboardBar } from "@/mobile/KeyboardKeysBar";
 import {
   act,
   cleanup,
@@ -250,24 +251,40 @@ describe("the header gives its room to the question", () => {
     });
   }
 
-  it("leaves when an answer is typed with the keyboard up, and is still read out", async () => {
+  it("folds when an answer is typed with the keyboard up, and is still read out", async () => {
     const { panel, head, header } = opened();
     const box = screen.getByLabelText(Q_BOX);
+    const back = within(header).getByRole("button", { name: "Back to board" });
     // Focused on opening, no keyboard: the header stays.
     await waitFor(() => expect(document.activeElement).toBe(box));
     expect(head()).toBe("shown");
-    expect(header.style.position).toBe("");
+    expect(back.style.position).toBe("");
 
     await keyboard("open");
     expect(head()).toBe("hidden");
-    // No room taken and nothing drawn, but nothing removed either.
-    expect(header.style.position).toBe("absolute");
-    expect(header.style.height).toBe("1px");
-    expect(header.style.display).toBe("");
+    // Back takes no room and is not drawn, but nothing is removed.
+    expect(back.style.position).toBe("absolute");
+    expect(back.style.height).toBe("1px");
     expect(header.getAttribute("aria-hidden")).toBeNull();
     expect(within(header).getByText("Release name")).toBeTruthy();
     expect(screen.getByRole("region", { name: "Release name" })).toBe(panel);
     expect(within(header).getByRole("status")).toBeTruthy();
+  });
+
+  // DL-495 item 6: the card's header and the line that stands for it while it
+  // is out of the way are one element, never the header plus a copy.
+  it("is one element: folded, it keeps the title and its arrow, with nothing repeated", async () => {
+    const { panel, head, header } = opened();
+    await keyboard("open");
+    act(() => screen.getByLabelText(Q_BOX).focus());
+    await waitFor(() => expect(head()).toBe("hidden"));
+    expect(screen.queryByTestId("kanban-card-head-bar")).toBeNull();
+    expect(within(panel).getAllByText("Release name")).toHaveLength(1);
+    const show = within(header).getByRole("button", { name: "Show header" });
+    expect(show).toBe(screen.getByTestId("kanban-card-head-toggle"));
+    // Above the card's text, never inside what scrolls.
+    expect(screen.getByTestId("kanban-card-body").contains(header)).toBe(false);
+    expect(header.style.position).toBe("");
   });
 
   it("stays when the box is focused with no keyboard, as on a desktop", async () => {
@@ -298,46 +315,65 @@ describe("the header gives its room to the question", () => {
     expect(head()).toBe("shown");
   });
 
-  it("comes back at a tap on the question, and leaves again at the next key typed", async () => {
-    const { head } = opened();
+  const touchAt = (clientY: number) => {
+    const touch = { clientX: 50, clientY };
+    return { touches: [touch], changedTouches: [touch] };
+  };
+
+  /** Lets a frame pass: the header answers a key typed a frame later. */
+  const nextFrame = () =>
+    act(() => new Promise<void>((r) => requestAnimationFrame(() => r())));
+
+  it("the down arrow shows it and keeps it open, and the up arrow folds it at once", async () => {
+    const { body, head } = opened();
     const box = screen.getByLabelText(Q_BOX);
     await waitFor(() => expect(document.activeElement).toBe(box));
     await keyboard("open");
     expect(head()).toBe("hidden");
 
-    // A press on a control does its own job and is not a tap on the text.
-    fireEvent.click(screen.getAllByText("Show full question")[0]);
-    expect(head()).toBe("hidden");
-    fireEvent.click(
-      screen.getByRole("heading", {
-        name: "Which name should the release use?",
-      }),
-    );
+    const arrow = screen.getByTestId("kanban-card-head-toggle");
+    expect(arrow).toHaveProperty("textContent", "");
+    expect(arrow.getAttribute("aria-label")).toBe("Show header");
+    // A press on the arrow never takes focus: the keyboard stays up.
+    expect(fireEvent.mouseDown(arrow)).toBe(false);
+    fireEvent.click(arrow);
+    expect(head()).toBe("shown");
+    expect(document.activeElement).toBe(box);
+    // The same element, now the way to fold it.
+    expect(screen.getByTestId("kanban-card-head-toggle")).toBe(arrow);
+    expect(arrow.getAttribute("aria-label")).toBe("Hide header");
+
+    // Kept open: the next key typed and a swipe up leave it where it is.
+    fireEvent.input(box, { target: { value: "F" } });
+    await nextFrame();
+    expect(head()).toBe("shown");
+    fireEvent.touchStart(body, touchAt(300));
+    fireEvent.touchMove(body, touchAt(250));
+    fireEvent.touchEnd(body, touchAt(250));
+    scrollTo(body, 300);
     expect(head()).toBe("shown");
 
-    // A frame later: a render inside the event would undo the key typed.
-    fireEvent.input(box, { target: { value: "F" } });
-    expect(head()).toBe("shown");
-    await waitFor(() => expect(head()).toBe("hidden"));
+    fireEvent.click(arrow);
+    expect(head()).toBe("hidden");
+    expect(arrow.getAttribute("aria-label")).toBe("Show header");
+    expect(document.activeElement).toBe(box);
   });
 
-  it("leaves when the reader scrolls down past it, and comes back when they scroll up", () => {
+  it("folds at the reader's first scroll down, with no wait, and stays folded when they scroll back up", () => {
     const { body, head } = opened();
+    scrollTo(body, 6);
+    expect(head()).toBe("hidden");
     scrollTo(body, 300);
+    scrollTo(body, 0);
     expect(head()).toBe("hidden");
-    // The body moving back up while the reader still pushes down is the text
-    // being put back where it was, not the reader turning round.
-    scrollTo(body, 180, false);
-    expect(head()).toBe("hidden");
-    scrollTo(body, 160);
+  });
+
+  it("folds at once at the first swipe up, before anything has scrolled", () => {
+    const { body, head } = opened();
+    fireEvent.touchStart(body, touchAt(300));
+    fireEvent.touchMove(body, touchAt(302));
     expect(head()).toBe("shown");
-    // And the same the other way.
-    scrollTo(body, 280, false);
-    expect(head()).toBe("shown");
-    scrollTo(body, 500);
-    expect(head()).toBe("hidden");
-    // A finger settling is not a turn.
-    scrollTo(body, 498);
+    fireEvent.touchMove(body, touchAt(294));
     expect(head()).toBe("hidden");
   });
 
@@ -348,28 +384,15 @@ describe("the header gives its room to the question", () => {
     expect(head()).toBe("shown");
   });
 
-  const touchAt = (clientY: number) => {
-    const touch = { clientX: 50, clientY };
-    return { touches: [touch], changedTouches: [touch] };
-  };
-
-  it("comes back at a pull down from the top, where there is nothing to scroll up through", () => {
+  it("a pull down at the top leaves it folded: the down arrow is the way back", () => {
     const { body, head } = opened();
     scrollTo(body, 300);
-    expect(head()).toBe("hidden");
     scrollTo(body, 0, false);
     expect(head()).toBe("hidden");
     fireEvent.wheel(body, { deltaY: -40 });
-    expect(head()).toBe("shown");
-
-    scrollTo(body, 300);
-    scrollTo(body, 0, false);
-    expect(head()).toBe("hidden");
     fireEvent.touchStart(body, touchAt(100));
-    fireEvent.touchMove(body, touchAt(110));
-    expect(head()).toBe("hidden");
     fireEvent.touchMove(body, touchAt(140));
-    expect(head()).toBe("shown");
+    expect(head()).toBe("hidden");
   });
 
   it("stays away through every scroll while an answer is typed above the keyboard", async () => {
@@ -392,36 +415,21 @@ describe("the header gives its room to the question", () => {
     fireEvent.touchEnd(body, touchAt(160));
     expect(head()).toBe("hidden");
 
-    // With the keyboard gone the same scroll is the reader asking for it.
+    // Folded only to make room for typing: with the keyboard gone, the room
+    // is back and so is the header.
     await keyboard("closed");
     expect(head()).toBe("shown");
   });
 
-  it("shows one line in the header's place, which brings the header and Back back", async () => {
-    const { panel, head } = opened();
+  it("folded by the reader, it stays folded when the keyboard comes and goes", async () => {
+    const { head } = opened();
     const box = screen.getByLabelText(Q_BOX);
-    expect(screen.queryByTestId("kanban-card-head-bar")).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(box));
-    await keyboard("open");
+    fireEvent.click(screen.getByTestId("kanban-card-head-toggle"));
     expect(head()).toBe("hidden");
-
-    const bar = screen.getByRole("button", {
-      name: /^Show header:\s*Release name$/,
-    });
-    expect(bar).toBe(screen.getByTestId("kanban-card-head-bar"));
-    // Ahead of the card's text, never inside what scrolls.
-    expect(screen.getByTestId("kanban-card-body").contains(bar)).toBe(false);
-    expect(bar.className).toMatch(/min-h-\[44px\]/);
-
-    fireEvent.click(bar);
-    expect(head()).toBe("shown");
-    expect(screen.queryByTestId("kanban-card-head-bar")).toBeNull();
-    expect(
-      within(panel).getByRole("button", { name: "Back to board" }),
-    ).toBeTruthy();
-    // The next key typed gives the room back.
-    fireEvent.input(box, { target: { value: "F" } });
-    await waitFor(() => expect(head()).toBe("hidden"));
+    await keyboard("open");
+    await keyboard("closed");
+    expect(head()).toBe("hidden");
   });
 
   it("comes back to say the answer was saved", async () => {
@@ -941,7 +949,7 @@ describe("deleting a card", () => {
   });
 
   // Beside Back, a finger aimed at Back could land on it.
-  it("is the last control of the card's body, and the header holds only Back", () => {
+  it("is the last control of the card's body, and the header holds only Back and its arrow", () => {
     renderPanel(vi.fn(), boardCard());
     const panel = screen.getByRole("region", { name: "Release name" });
     const body = screen.getByTestId("kanban-card-body");
@@ -954,8 +962,8 @@ describe("deleting a card", () => {
         ...(panel
           .querySelector('[data-slot="card-header"]')
           ?.querySelectorAll("button") ?? []),
-      ].map((b) => b.textContent),
-    ).toEqual(["Back to board"]);
+      ].map((b) => b.getAttribute("aria-label") ?? b.textContent),
+    ).toEqual(["Back to board", "Hide header"]);
     // Closed until asked for, and saying what it does before it is pressed.
     const part = within(panel).getByTestId("kanban-card-delete");
     expect(part.tagName).toBe("DETAILS");
@@ -1794,13 +1802,63 @@ describe("touching the card's text while an answer is typed, on a phone", () => 
     return { box, panel };
   }
 
-  it("a press on plain text, or on Show full question, leaves focus in the box", async () => {
+  /** A finger's tap: down and up in one place. */
+  const tap = (el: Element) => {
+    fireEvent.touchStart(el, finger(100, 100));
+    fireEvent.touchEnd(el, lifted);
+  };
+
+  // DL-495 item 6: as in other apps, a tap on the card's text puts the
+  // keyboard away.
+  it("a tap on the question's text, or on Show full question, lets the box go", async () => {
+    for (const on of [
+      (panel: HTMLElement) => headline(panel),
+      (panel: HTMLElement) =>
+        within(panel).getAllByText("Show full question")[0],
+    ]) {
+      const { box, panel } = await typing("mobile");
+      tap(on(panel));
+      expect(document.activeElement).not.toBe(box);
+      cleanup();
+    }
+  });
+
+  it("a tap on the header, its arrow, the answer box or Send keeps the box", async () => {
     const { box, panel } = await typing("mobile");
-    // `fireEvent` answers false when the press's default, moving focus, was
-    // stopped.
-    expect(fireEvent.mouseDown(headline(panel))).toBe(false);
-    const more = within(panel).getAllByText("Show full question")[0];
-    expect(fireEvent.mouseDown(more)).toBe(false);
+    const header = panel.querySelector(
+      '[data-slot="card-header"]',
+    ) as HTMLElement;
+    for (const el of [
+      within(header).getByText("Release name"),
+      screen.getByTestId("kanban-card-head-toggle"),
+      box,
+      within(panel).getAllByRole("button", { name: "Send answer" })[0],
+    ]) {
+      tap(el);
+      expect(document.activeElement, el.outerHTML.slice(0, 60)).toBe(box);
+    }
+    // WebKit's press after the tap would focus the panel, which takes focus
+    // itself; on the header it is stopped.
+    expect(fireEvent.mouseDown(within(header).getByText("Release name"))).toBe(
+      false,
+    );
+  });
+
+  it("a tap on a key of the bar above the keyboard keeps the box", async () => {
+    const { box } = await typing("mobile");
+    render(<KeyboardBar />);
+    act(() => box.focus());
+    tap(screen.getByRole("toolbar", { name: "Keyboard keys" }));
+    tap(screen.getByRole("button", { name: "Bold" }));
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("a scroll is not a tap: the box keeps focus", async () => {
+    const { box, panel } = await typing("mobile");
+    const text = headline(panel);
+    fireEvent.touchStart(text, finger(100, 100));
+    fireEvent.touchMove(text, finger(100, 60));
+    fireEvent.touchEnd(text, lifted);
     expect(document.activeElement).toBe(box);
   });
 
@@ -1838,17 +1896,10 @@ describe("touching the card's text while an answer is typed, on a phone", () => 
     expect(document.activeElement).not.toBe(box);
   });
 
-  it("a tap and a scroll are not a hold: the box keeps focus", async () => {
+  it("a scroll is not a hold: the box keeps focus", async () => {
     const { box, panel } = await typing("mobile");
     vi.useFakeTimers();
     const text = headline(panel);
-
-    fireEvent.touchStart(text, finger(100, 100));
-    fireEvent.touchEnd(text, lifted);
-    act(() => {
-      vi.advanceTimersByTime(HOLD_TO_SELECT_MS * 2);
-    });
-    expect(document.activeElement).toBe(box);
 
     fireEvent.touchStart(text, finger(100, 100));
     fireEvent.touchMove(text, finger(100, 60));

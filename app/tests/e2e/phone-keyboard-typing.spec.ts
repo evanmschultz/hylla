@@ -447,7 +447,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     await showKeyboard(page, Math.round(405 / 1.5));
     await expectLineShown(page, "on opening the keyboard");
     await expectSendShown(page, "Send on opening the keyboard");
-    // The header gives way altogether while the answer is typed, and waits
+    // The header folds to its one line while the answer is typed, and waits
     // for the keyboard to go. The panel is still named by its title.
     const titleLines = () =>
       title.evaluate(
@@ -459,7 +459,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     await expect(detail).toHaveAttribute("data-card-head", "hidden");
     expect(
       await header.evaluate((el) => el.getBoundingClientRect().height),
-    ).toBeLessThanOrEqual(1);
+    ).toBeLessThanOrEqual(52);
     await expect(title).toBeAttached();
     await expect(detail).toHaveAccessibleName(
       (await title.textContent()) ?? "",
@@ -494,9 +494,10 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
         '[data-testid="kanban-card-body"] [data-testid="kanban-card-delete"]',
       ),
     ).toBeAttached();
-    await expect(detail.locator('[data-slot="card-header"] button')).toHaveText(
-      ["Back to board"],
-    );
+    const headerKeys = detail.locator('[data-slot="card-header"] button');
+    await expect(headerKeys).toHaveCount(2);
+    await expect(headerKeys.nth(0)).toHaveAccessibleName("Back to board");
+    await expect(headerKeys.nth(1)).toHaveAccessibleName("Hide header");
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });

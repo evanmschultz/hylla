@@ -180,18 +180,6 @@ describe("one press of Send sends the answer, once", () => {
     expect(answer).toHaveBeenCalledTimes(1);
   });
 
-  it("Send on the bar above the keyboard sends on a finger's tap, though no click follows", async () => {
-    const answer = vi.fn().mockResolvedValue(sentOk);
-    const { box } = open(answer, true);
-    type(box, "From the bar.");
-    const key = screen.getByRole("button", { name: "Send" });
-    await act(async () => {
-      tapNoClick(key);
-    });
-    expect(answer).toHaveBeenCalledTimes(1);
-    expect(answer).toHaveBeenCalledWith(CARD, Q, "From the bar.");
-  });
-
   it("a mouse press sends once, with focus leaving the box between down and up", async () => {
     vi.unstubAllEnvs();
     const answer = vi.fn().mockResolvedValue(sentOk);
@@ -221,6 +209,111 @@ describe("one press of Send sends the answer, once", () => {
     });
     expect(answer).toHaveBeenCalledTimes(1);
     await act(async () => land(sentOk));
+  });
+});
+
+/**
+ * DL-497: the card's "Send answer" is its one Send. The bar above the
+ * keyboard helps write Markdown instead: keys that act on the selection, and
+ * a Write / Preview switch whose Preview is the posted card's own rendering.
+ */
+describe("the bar above the keyboard on an answer box", () => {
+  const bar = () => screen.getByRole("toolbar", { name: "Keyboard keys" });
+  const key = (name: string) => within(bar()).getByRole("button", { name });
+  const keyNames = () =>
+    within(bar())
+      .getAllByRole("button")
+      .map((b) => b.getAttribute("aria-label") ?? b.textContent);
+
+  it("carries the Markdown keys and the Write / Preview switch, and no Send", () => {
+    const { box } = open(vi.fn(), true);
+    type(box, "Hello");
+    expect(keyNames()).toEqual([
+      "Write",
+      "Preview",
+      "Bold",
+      "Italic",
+      "Heading",
+      "List",
+      "Checkbox",
+      "Code",
+      "Link",
+      "Quote",
+      "Hide keyboard",
+    ]);
+    // One Send on the card: its own.
+    expect(screen.getAllByRole("button", { name: /send/i })).toEqual([
+      sendButton(),
+    ]);
+    expect(key("Write").getAttribute("aria-pressed")).toBe("true");
+    expect(key("Preview").getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("a key wraps the selection, and with nothing selected puts its marks in with the caret between", () => {
+    const { box } = open(vi.fn(), true);
+    type(box, "make this bold");
+    box.setSelectionRange(5, 9);
+    tapNoClick(key("Bold"));
+    expect(box.value).toBe("make **this** bold");
+    expect([box.selectionStart, box.selectionEnd]).toEqual([7, 11]);
+    expect(document.activeElement).toBe(box);
+
+    box.setSelectionRange(box.value.length, box.value.length);
+    tapNoClick(key("Italic"));
+    expect(box.value).toBe("make **this** bold**");
+    expect(box.selectionStart).toBe(box.value.length - 1);
+    expect(box.selectionEnd).toBe(box.value.length - 1);
+
+    // A line key starts a new line at the caret rather than reach back.
+    tapNoClick(key("Quote"));
+    expect(box.value).toBe("make **this** bold*\n> *");
+  });
+
+  it("Preview shows what the posted card would, Write goes back to the text", async () => {
+    const answer = vi.fn().mockResolvedValue(sentOk);
+    const { box } = open(answer, true);
+    const typed = "**Yes**, and `ship` it.\n\n- today";
+    type(box, typed);
+    tapNoClick(key("Preview"));
+
+    const preview = screen.getByRole("region", {
+      name: "Preview of your answer",
+    });
+    expect(document.activeElement).toBe(preview);
+    expect(box.hidden).toBe(true);
+    // The bar stays, to switch back; the Markdown keys wait for the text.
+    expect(key("Preview").getAttribute("aria-pressed")).toBe("true");
+    expect((key("Bold") as HTMLButtonElement).disabled).toBe(true);
+    // Rendered, not the marks as typed.
+    expect(within(preview).getByText("Yes")).toBeTruthy();
+    expect(preview.textContent).not.toContain("**");
+    const shown = preview.querySelector("[data-card-text]")?.outerHTML;
+
+    tapNoClick(key("Write"));
+    expect(box.hidden).toBe(false);
+    expect(document.activeElement).toBe(box);
+    expect(box.value).toBe(typed);
+
+    await act(async () => {
+      tapNoClick(sendButton());
+    });
+    const posted = screen
+      .getByRole("listitem", { name: ASKED })
+      .querySelector("[data-entry-id] [data-card-text]");
+    expect(posted?.outerHTML).toBe(shown);
+  });
+
+  it("Hide keyboard in Preview lets it go and brings the text back", async () => {
+    const { box } = open(vi.fn(), true);
+    type(box, "Draft");
+    tapNoClick(key("Preview"));
+    tapNoClick(key("Hide keyboard"));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(screen.queryByRole("toolbar", { name: "Keyboard keys" })).toBeNull();
+    expect(box.hidden).toBe(false);
+    expect(box.value).toBe("Draft");
   });
 });
 

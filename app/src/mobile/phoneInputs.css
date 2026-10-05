@@ -194,14 +194,16 @@ html[data-keyboard="open"]
 /*
  * Upright on a zoomed phone, a title that wraps can leave the body too short
  * for the answer box and its Send (`data-card-tight`, `markTightPanel`). The
- * title keeps one line, and the column gives way until the keyboard goes. This is the header brought back by a tap or a
- * scroll with the keyboard still up; while an answer is typed it is away
- * altogether (`useCardHeader`).
+ * title keeps one line, and the column gives way until the keyboard goes. This
+ * is the header opened by its arrow with the keyboard still up; while an
+ * answer is typed it is folded to its one line (`useCardHeader`).
  *
  * Ahead of the sideways rules below, at the same specificity: where both
  * apply, the header gives way entirely, as they say.
  */
-html[data-keyboard="open"] [data-card-tight] [data-slot="card-header"] {
+html[data-keyboard="open"]
+  [data-card-tight][data-card-head="shown"]
+  [data-slot="card-header"] {
   padding-top: 1rem;
   padding-bottom: 0.5rem;
 }
@@ -231,6 +233,9 @@ html[data-keyboard="open"] [data-card-tight] [data-card-head-extra] {
     position: absolute;
     width: 1px;
     height: 1px;
+    /* The folded header's one line is 44 px at least, which would outrank
+       the height above. */
+    min-height: 0;
     padding: 0;
     margin: -1px;
     overflow: hidden;
@@ -244,6 +249,7 @@ html[data-keyboard="open"] [data-card-tight] [data-card-head-extra] {
    * names keys a phone has none of; the box still reads it as its description.
    */
   html[data-keyboard="open"] [data-card-panel] [data-card-head-extra],
+  html[data-keyboard="open"] [data-card-panel] [data-card-head-toggle],
   html[data-keyboard="open"] [data-card-panel] form > [data-slot="label"],
   html[data-keyboard="open"] [data-card-panel] form > :last-child > p {
     display: none;

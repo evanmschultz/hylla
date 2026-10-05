@@ -56,18 +56,28 @@ import {
   type KanbanQuestion,
 } from "@/lib/hylla";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
-import { useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
+import { KEYBOARD_BAR, useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
+import { applyMark, type MarkdownMark } from "@/modules/markdown/markdownMarks";
 import type { HeadingLevel } from "@/modules/markdown/MarkdownText";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { useTap } from "@/modules/terminal/lib/useTap";
 import {
   ArrowDown01Icon,
   ArrowLeft01Icon,
+  ArrowUp01Icon,
   Cancel01Icon,
+  CheckListIcon,
   Delete02Icon,
+  HeadingIcon,
+  LeftToRightListBulletIcon,
+  Link01Icon,
+  QuoteDownIcon,
+  SourceCodeIcon,
+  TextBoldIcon,
+  TextItalicIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
   type CSSProperties,
   type FormEvent,
@@ -110,6 +120,22 @@ export const ANSWER_GROW_MIN_PX = 96;
 /** What the way back to the board says, on its button and to a screen reader. */
 export const BACK_TO_BOARD = "Back to board";
 
+/** The bar's Markdown keys over an answer box, in the order they show. */
+const MARKDOWN_KEYS: readonly {
+  mark: MarkdownMark;
+  label: string;
+  icon: IconSvgElement;
+}[] = [
+  { mark: "bold", label: "Bold", icon: TextBoldIcon },
+  { mark: "italic", label: "Italic", icon: TextItalicIcon },
+  { mark: "heading", label: "Heading", icon: HeadingIcon },
+  { mark: "list", label: "List", icon: LeftToRightListBulletIcon },
+  { mark: "checkbox", label: "Checkbox", icon: CheckListIcon },
+  { mark: "code", label: "Code", icon: SourceCodeIcon },
+  { mark: "link", label: "Link", icon: Link01Icon },
+  { mark: "quote", label: "Quote", icon: QuoteDownIcon },
+];
+
 const NO_COLUMNS: readonly KanbanColumn[] = [];
 const NONE_SENT: Readonly<Record<string, KanbanEntry>> = {};
 
@@ -126,6 +152,45 @@ const HEADER_AWAY: CSSProperties = {
   whiteSpace: "nowrap",
   border: 0,
 };
+
+/**
+ * The header's arrow: up folds the header, down opens it and keeps it open.
+ * A press never takes focus, so an answer being typed keeps the keyboard.
+ * Open, it sits in the header's top corner beside Back; folded, at the end
+ * of its one line.
+ */
+function HeadToggle({
+  folded,
+  onToggle,
+}: {
+  folded: boolean;
+  onToggle: () => void;
+}): ReactElement {
+  const name = folded ? "Show header" : "Hide header";
+  // On a finger's lift, as the bar's keys are: iOS WebKit can hold the click
+  // back, and the lift's own default, a press that moves focus, is stopped.
+  const tap = useTap(onToggle);
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-touch"
+      data-testid="kanban-card-head-toggle"
+      data-card-head-toggle=""
+      aria-label={name}
+      title={name}
+      onMouseDown={(e) => e.preventDefault()}
+      {...tap}
+      className={folded ? "shrink-0" : "absolute top-2 right-2"}
+    >
+      <HugeiconsIcon
+        icon={folded ? ArrowDown01Icon : ArrowUp01Icon}
+        aria-hidden="true"
+        className="size-5"
+      />
+    </Button>
+  );
+}
 
 /**
  * Makes the phone's back gesture go back to the board. Mounted only while a
@@ -542,9 +607,9 @@ function AnswerForm({
     });
   }
 
-  // A tap, the click WebKit may still send after it, the bar's Send and the
-  // keyboard chord can all land before the render that disables Send: the
-  // first one sends, and the rest find it on its way.
+  // A tap, the click WebKit may still send after it and the keyboard chord
+  // can all land before the render that disables Send: the first one sends,
+  // and the rest find it on its way.
   const inFlight = useRef(false);
   const submit = async (): Promise<void> => {
     if (inFlight.current || !sendable || closed) return;
@@ -590,19 +655,52 @@ function AnswerForm({
     tap.onClick(e);
   };
 
-  // The phone's keyboard has no chord to send with, so Send rides on the bar
-  // above it, where it stays in reach however the box grows.
+  // The bar above the phone's keyboard helps write the answer's Markdown and
+  // shows it as the card will (DL-497). It carries no Send: the form's own
+  // is the card's one Send.
+  const [previewing, setPreviewing] = useState(false);
+  const preview = useRef<HTMLElement | null>(null);
+  // Where focus goes once the render that shows it has landed.
+  const focusNext = useRef<"preview" | "box" | null>(null);
+  useLayoutEffect(() => {
+    const next = focusNext.current;
+    focusNext.current = null;
+    if (next === "preview") preview.current?.focus();
+    else if (next === "box" && box.current !== null)
+      focusAnswerBox(box.current);
+  });
+  const switchTo = (next: "write" | "preview"): void => {
+    focusNext.current = next === "preview" ? "preview" : "box";
+    setPreviewing(next === "preview");
+  };
+  const mark = (m: MarkdownMark) => (): void => {
+    if (box.current !== null) setText(applyMark(box.current, m));
+  };
   const declareKeys = useKeyboardKeys(
     closed
       ? []
       : [
           {
-            id: "send",
-            label: "Send",
-            title: "Send your answer",
-            disabled: !sendable,
-            run: () => void submit(),
+            id: "write",
+            label: "Write",
+            pressed: !previewing,
+            run: () => switchTo("write"),
           },
+          {
+            id: "preview",
+            label: "Preview",
+            title: "Preview your answer as the card will show it",
+            pressed: previewing,
+            disabled: sending,
+            run: () => switchTo("preview"),
+          },
+          ...MARKDOWN_KEYS.map(({ mark: m, label, icon }) => ({
+            id: m,
+            label,
+            icon,
+            disabled: previewing || sending,
+            run: mark(m),
+          })),
         ],
   );
   const attachForm = useCallback(
@@ -649,7 +747,31 @@ function AnswerForm({
         // One line until there is more to say, so the question stays in view.
         maxLines={ANSWER_MAX_LINES}
         className="min-h-0"
+        hidden={previewing}
       />
+      {previewing && (
+        // The posted card's own rendering of the same text (`Entry`), so it
+        // shows nothing the card would not. It holds focus, and with it the
+        // bar and its way back; focus going anywhere else is the reader done
+        // with it, and the text comes back.
+        <section
+          ref={preview}
+          aria-label="Preview of your answer"
+          tabIndex={-1}
+          data-keeps-keyboard-bar=""
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null))
+              setPreviewing(false);
+          }}
+          className="max-h-60 overflow-y-auto rounded-md border px-3 py-2 focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          {text.trim() === "" ? (
+            <p className="text-muted-foreground">Nothing to preview yet.</p>
+          ) : (
+            <CardText text={text} shownAs="rendered" under={QUESTION_LEVEL} />
+          )}
+        </section>
+      )}
       {state.kind === "checking" && (
         <p
           role="status"
@@ -802,46 +924,56 @@ function focusLinkedQuestion(questionId: string): boolean {
   return true;
 }
 
-/** What a press must still reach: it types, or it acts on being focused. */
-const TAKES_FOCUS =
-  'input, textarea, select, button, a, label, [role="button"], [role="separator"], [contenteditable]';
+/** A field: a touch on one gives it focus, and the keyboard follows it. */
+const FIELD =
+  'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
 
 /**
- * Whether a press on the card should leave focus where it is. The panel and
- * each question take focus themselves, for a jump or a tapped push to land
- * on. So a tap on plain text moves focus to them, off the answer box, and the
- * phone's keyboard goes away: reading on, or opening "Show full question",
- * hides what was being typed into. While a box in the card is being typed in,
- * a press on anything that is not itself a control keeps the box focused.
- *
- * The phone build only: with a mouse, the same press starts a drag selection.
+ * Whether a touch at `target` leaves the keyboard up while an answer box in
+ * `panel` is typed in (DL-495 item 6): one on the card's header, on the
+ * answer's own form (its box and its Send), on another field, which takes
+ * the keyboard over, or on the bar above the keyboard. Anywhere else, the
+ * question's text above all, puts it away, as other apps do.
  */
-export function keepsTypingFocus(
+export function keepsKeyboard(
   panel: HTMLElement,
   target: EventTarget | null,
-  active: Element | null,
 ): boolean {
-  if (!isPhoneBuild()) return false;
-  if (!(active instanceof HTMLTextAreaElement) || !panel.contains(active)) {
-    return false;
-  }
-  if (!(target instanceof Element) || !panel.contains(target)) return false;
-  return target.closest(TAKES_FOCUS) === null;
+  if (!(target instanceof Element)) return false;
+  if (target.closest(KEYBOARD_BAR) !== null) return true;
+  if (target.closest(FIELD) !== null) return true;
+  if (!panel.contains(target)) return false;
+  return (
+    target.closest('[data-slot="card-header"]') !== null ||
+    target.closest('[data-testid="kanban-answer-form"]') !== null
+  );
+}
+
+/** The answer box being typed in, if one in `panel` has focus. */
+function typingIn(panel: HTMLElement): HTMLTextAreaElement | null {
+  const active = document.activeElement;
+  return active instanceof HTMLTextAreaElement && panel.contains(active)
+    ? active
+    : null;
 }
 
 /** A press held this long is a hold, not a tap. */
 export const HOLD_TO_SELECT_MS = 400;
-/** A finger drifting further than this is a scroll, not a hold. */
-const HOLD_SLOP_PX = 10;
+/** A finger drifting further than this is a scroll, not a tap or a hold. */
+const TAP_SLOP_PX = 10;
 
 /**
- * A finger HELD on the card's text while a box is being typed in puts the
- * keyboard away. iOS selects no text outside a field that has focus, however
- * long the press, so holding to select would do nothing at all; with the
- * field let go, the next hold selects. A tap or a scroll is not a hold and
- * leaves the keyboard up (`keepsTypingFocus`).
+ * On the phone, a tap anywhere but the header, the answer's form and the bar
+ * above the keyboard puts the keyboard away (`keepsKeyboard`). WebKit leaves
+ * the keyboard up after a tap on text that takes no focus, so the box is let
+ * go here. A finger HELD on text lets it go too: iOS selects no text outside
+ * a field that has focus, so with the box still focused a hold would select
+ * nothing. A scroll is neither, and leaves the keyboard up for reading on.
+ *
+ * Watched on the whole page, in the capture phase, so a control that handles
+ * its own touch is still a touch outside.
  */
-function useHoldPutsKeyboardAway(panel: HTMLElement | null): void {
+function useTouchOutsidePutsKeyboardAway(panel: HTMLElement | null): void {
   useEffect(() => {
     if (panel === null || !isPhoneBuild()) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -849,40 +981,43 @@ function useHoldPutsKeyboardAway(panel: HTMLElement | null): void {
     const cancel = () => {
       if (timer !== null) clearTimeout(timer);
       timer = null;
+      from = null;
+    };
+    const letGo = () => {
+      cancel();
+      typingIn(panel)?.blur();
     };
     const onStart = (e: TouchEvent) => {
       cancel();
       const touch = e.touches[0];
       if (e.touches.length !== 1 || touch === undefined) return;
-      if (!keepsTypingFocus(panel, e.target, document.activeElement)) return;
+      if (typingIn(panel) === null || keepsKeyboard(panel, e.target)) return;
       from = { x: touch.clientX, y: touch.clientY };
-      timer = setTimeout(() => {
-        timer = null;
-        const typing = document.activeElement;
-        if (typing instanceof HTMLTextAreaElement && panel.contains(typing))
-          typing.blur();
-      }, HOLD_TO_SELECT_MS);
+      timer = setTimeout(letGo, HOLD_TO_SELECT_MS);
     };
     const onMove = (e: TouchEvent) => {
       const touch = e.touches[0];
-      if (timer === null || from === null || touch === undefined) return;
+      if (from === null || touch === undefined) return;
       if (
-        Math.hypot(touch.clientX - from.x, touch.clientY - from.y) >
-        HOLD_SLOP_PX
+        Math.hypot(touch.clientX - from.x, touch.clientY - from.y) > TAP_SLOP_PX
       )
         cancel();
     };
-    const opts = { passive: true } as const;
-    panel.addEventListener("touchstart", onStart, opts);
-    panel.addEventListener("touchmove", onMove, opts);
-    panel.addEventListener("touchend", cancel, opts);
-    panel.addEventListener("touchcancel", cancel, opts);
+    // A lift where the finger went down is a tap.
+    const onEnd = () => {
+      if (from !== null) letGo();
+    };
+    const opts = { capture: true, passive: true } as const;
+    document.addEventListener("touchstart", onStart, opts);
+    document.addEventListener("touchmove", onMove, opts);
+    document.addEventListener("touchend", onEnd, opts);
+    document.addEventListener("touchcancel", cancel, opts);
     return () => {
       cancel();
-      panel.removeEventListener("touchstart", onStart);
-      panel.removeEventListener("touchmove", onMove);
-      panel.removeEventListener("touchend", cancel);
-      panel.removeEventListener("touchcancel", cancel);
+      document.removeEventListener("touchstart", onStart, opts);
+      document.removeEventListener("touchmove", onMove, opts);
+      document.removeEventListener("touchend", onEnd, opts);
+      document.removeEventListener("touchcancel", cancel, opts);
     };
   }, [panel]);
 }
@@ -1633,7 +1768,7 @@ export function KanbanCardDetail({
   // card's header or answer box may have changed.
   const [panel, setPanel] = useState<HTMLElement | null>(null);
   const head = useCardHeader(panel, cardId);
-  useHoldPutsKeyboardAway(panel);
+  useTouchOutsidePutsKeyboardAway(panel);
   useLayoutEffect(() => {
     if (panel !== null) markTightPanel(panel);
   });
@@ -1712,21 +1847,30 @@ export function KanbanCardDetail({
           onClose();
         }}
         onMouseDown={(e) => {
+          // WebKit's press after a tap on the header would move focus to the
+          // panel, which takes focus itself, and put the keyboard away. The
+          // header is where the keyboard stays up (DL-495 item 6).
           if (
-            keepsTypingFocus(e.currentTarget, e.target, document.activeElement)
+            isPhoneBuild() &&
+            e.target instanceof Element &&
+            e.target.closest('[data-slot="card-header"]') !== null &&
+            typingIn(e.currentTarget) !== null
           )
             e.preventDefault();
         }}
       >
         <BackToBoard onBack={onClose} />
+        {/* One element, open or folded (DL-495 item 6). Folded, it is one
+            line: the title and the arrow that opens it. Back, the column and
+            the status line take no room and are not drawn, and are still
+            read out; focus on Back opens it. */}
         <div
           data-slot="card-header"
-          className="flex flex-col gap-1.5 p-4"
-          // Out of the way, it takes no room and is not drawn, and is still
-          // read out: the title names the card, and the status line still
-          // announces. Back leaves with it; focus on Back brings it back.
-          // Inline, so no stylesheet outranks it.
-          style={head.hidden ? HEADER_AWAY : undefined}
+          className={
+            head.hidden
+              ? "flex min-h-[44px] shrink-0 items-center gap-2 border-b pl-4 pr-1"
+              : "relative flex flex-col gap-1.5 p-4"
+          }
         >
           <Button
             variant="outline"
@@ -1734,6 +1878,8 @@ export function KanbanCardDetail({
             onClick={onClose}
             data-testid="kanban-card-back"
             className="self-start"
+            // Inline, so no stylesheet outranks it.
+            style={head.hidden ? HEADER_AWAY : undefined}
           >
             <HugeiconsIcon icon={ArrowLeft01Icon} aria-hidden="true" />
             {BACK_TO_BOARD}
@@ -1742,15 +1888,24 @@ export function KanbanCardDetail({
             id={titleId}
             data-slot="card-title"
             className={
-              isBoardCard(card)
-                ? "text-lg font-medium break-words text-foreground"
-                : "text-base font-medium text-foreground"
+              head.hidden
+                ? "min-w-0 flex-1 truncate text-sm font-medium text-foreground"
+                : isBoardCard(card)
+                  ? "text-lg font-medium break-words text-foreground"
+                  : "text-base font-medium text-foreground"
             }
           >
             {title}
           </h2>
+          <HeadToggle
+            folded={head.hidden}
+            onToggle={head.hidden ? head.show : head.hide}
+          />
           {isBoardCard(card) ? (
-            <div data-card-head-extra="">
+            <div
+              data-card-head-extra=""
+              style={head.hidden ? HEADER_AWAY : undefined}
+            >
               <p
                 data-slot="card-description"
                 className="text-muted-foreground [overflow-wrap:anywhere]"
@@ -1760,7 +1915,11 @@ export function KanbanCardDetail({
               </p>
             </div>
           ) : (
-            <p data-slot="card-description" className="text-muted-foreground">
+            <p
+              data-slot="card-description"
+              className="text-muted-foreground"
+              style={head.hidden ? HEADER_AWAY : undefined}
+            >
               Run {card.run_id} · {columnLabel(columns, card.column)}
             </p>
           )}
@@ -1771,32 +1930,11 @@ export function KanbanCardDetail({
             tabIndex={-1}
             data-testid="kanban-answer-status"
             className="text-sm font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            style={head.hidden ? HEADER_AWAY : undefined}
           >
             {savedText}
           </p>
         </div>
-        {head.hidden && (
-          // The header, folded to one line: it says which card this is,
-          // and a tap brings the whole header back, with Back. Without
-          // it nothing on screen says how to leave. Its height is in px
-          // so a smaller font cannot shrink the target under 44 pt.
-          <button
-            type="button"
-            data-testid="kanban-card-head-bar"
-            onClick={head.show}
-            className="flex min-h-[44px] shrink-0 items-center gap-2 border-b px-4 text-left text-sm text-muted-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-          >
-            <span className="min-w-0 flex-1 truncate">
-              <span className="sr-only">Show header:</span>
-              {title}
-            </span>
-            <HugeiconsIcon
-              icon={ArrowDown01Icon}
-              aria-hidden="true"
-              className="size-5 shrink-0"
-            />
-          </button>
-        )}
         <div
           data-testid="kanban-card-body"
           // No bottom padding: a pinned answer box sticks to the padding's

@@ -12,8 +12,10 @@ import { installTauriShellBridge } from "./tauri-shell-bridge";
  * The phone build's own page needs a paired desktop, so this opens the board
  * and the settings page Vite serves and loads the phone entry's stylesheet and
  * listeners on them (`src/mobile/main.tsx`). Each case first reads the page
- * WITHOUT that stylesheet and expects the text to be unselectable: a check
- * that cannot see the old behaviour proves nothing about the new one.
+ * WITHOUT that stylesheet, where the page's own default leaves text
+ * unselectable: a check that cannot see that default proves nothing about the
+ * phone's answer to it. A card's text is selectable on the desktop too, so the
+ * card case sees the default on a bare element of its own.
  *
  * A browser has no long-press, no selection handles and no system Copy menu.
  * Those are seen on the simulator; this is the gate that keeps the page from
@@ -219,14 +221,22 @@ test.describe("phone: text selects and copies (live devserver)", () => {
       document.body.appendChild(bare);
     });
 
-    // Without the phone's stylesheet: the old behaviour, which this must see.
+    // Without the phone's stylesheet: the page's default refuses the bare
+    // element, and the card's own text already selects, as on the desktop.
+    // The board page's own heading and run badge around the card are the
+    // desktop's chrome, so the card is read on its own.
     const before = await survey(page, "body");
-    expect(before.readable, "the card shows text to read").toBeGreaterThan(8);
     expect(
-      before.unselectable.length,
-      "the desktop page selects no read text",
-    ).toBe(before.readable);
-    expect(await doubleClickWord(page), "nothing selects").toBe("");
+      before.unselectable,
+      "the page's default refuses the bare element",
+    ).toContain("<span> Text in a bare element");
+    const cardBefore = await survey(page, '[data-testid="kanban-card-detail"]');
+    expect(cardBefore.readable, "the card shows text to read").toBeGreaterThan(
+      8,
+    );
+    expect(cardBefore.unselectable, "every card text selects").toEqual([]);
+    expect(await doubleClickWord(page), "a card's word selects").toBe("Which");
+    await page.evaluate(() => getSelection()?.removeAllRanges());
     // The card is in the board's own area (DL-460), under no panel's scroll
     // lock, so nothing here cancels a handle's drag even before the phone's
     // handling; a dialog's lock is what `keepSelectionDrag` answers.

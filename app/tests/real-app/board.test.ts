@@ -406,6 +406,95 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     );
   }, 120_000);
 
+  /**
+   * DL-495 item 6: the header and the line it folds to are one element. Its
+   * up arrow folds it at once and its down arrow opens it. DL-497: the card
+   * has one Send.
+   */
+  it("folds the header at its arrow and opens it again, one element, with one Send", async () => {
+    await showBoard();
+    const q = mint("header", "Plain text.", "Fold the header?");
+    const opener = await wd.until(
+      "the card",
+      () => wd.find(`[data-board-card-id="${q.cardId}"]`),
+      30_000,
+    );
+    await wd.click(opener);
+    const box = await wd.until("the answer box", () =>
+      wd.find('[data-testid="kanban-answer-form"] textarea'),
+    );
+    await wd.type(box, "Half typed");
+    const state = () =>
+      wd.run<{
+        head: string | null;
+        arrow: string | null;
+        titles: number;
+        bars: number;
+        sends: number;
+        typing: boolean;
+        headerPx: number;
+      }>(
+        `const d = document.querySelector('[data-testid="kanban-card-detail"]');
+         const header = d?.querySelector('[data-slot="card-header"]');
+         const title = d?.querySelector('[data-slot="card-title"]')?.textContent ?? "";
+         return {
+           head: d?.getAttribute("data-card-head") ?? null,
+           arrow: d?.querySelector('[data-testid="kanban-card-head-toggle"]')?.getAttribute("aria-label") ?? null,
+           titles: [...(d?.querySelectorAll("*") ?? [])].filter((el) => el.children.length === 0 && el.textContent === title).length,
+           bars: d?.querySelectorAll('[data-testid="kanban-card-head-bar"]').length ?? -1,
+           sends: [...(d?.querySelectorAll("button") ?? [])].filter((b) => /send/i.test(b.textContent ?? "")).length,
+           typing: document.activeElement?.tagName === "TEXTAREA",
+           headerPx: header?.getBoundingClientRect().height ?? -1,
+         };`,
+      );
+    const open = await state();
+    expect(open).toMatchObject({
+      head: "shown",
+      arrow: "Hide header",
+      titles: 1,
+      bars: 0,
+      sends: 1,
+      typing: true,
+    });
+    await shot("board-10-header-open");
+
+    await wd.click(
+      await wd.until("the up arrow", () =>
+        wd.find('[data-testid="kanban-card-head-toggle"]'),
+      ),
+    );
+    const folded = await wd.until("the header folded", async () => {
+      const s = await state();
+      return s.head === "hidden" ? s : null;
+    });
+    // Focus is not read after a press here: the in-app driver's click calls
+    // `focus()` on what it clicks, which a person's press never does. The
+    // browser tiers press with a real pointer and read it.
+    expect(folded).toMatchObject({
+      arrow: "Show header",
+      titles: 1,
+      bars: 0,
+    });
+    expect(folded.headerPx).toBeLessThan(open.headerPx);
+    expect(folded.headerPx).toBeGreaterThanOrEqual(44);
+    await shot("board-11-header-folded");
+
+    await wd.click(
+      await wd.until("the down arrow", () =>
+        wd.find('[data-testid="kanban-card-head-toggle"]'),
+      ),
+    );
+    const reopened = await wd.until("the header open again", async () => {
+      const s = await state();
+      return s.head === "shown" ? s : null;
+    });
+    expect(reopened).toMatchObject({ arrow: "Hide header", titles: 1 });
+    await shot("board-12-header-reopened");
+    await wd.click(
+      await wd.until("Back", () => wd.find('[data-testid="kanban-card-back"]')),
+    );
+  }, 120_000);
+
   it("sends a typed answer with one press of Send, and it is on the board once", async () => {
     await showBoard();
     const q = mint("send", "Plain text.", "Send it with one press?");

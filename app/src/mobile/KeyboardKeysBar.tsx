@@ -1,6 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { KeyboardDownGlyph } from "@/components/ui/keyboard-down-glyph";
 import { useTap } from "@/modules/terminal/lib/useTap";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ReactElement,
   useCallback,
@@ -14,12 +15,12 @@ import { createPortal } from "react-dom";
 import {
   declareKeyboardKeys,
   declareStandingKeys,
+  holdsBar,
   type KeyboardBarKey,
   type KeyboardBarKeys,
   keyboardKeysChanged,
   keyboardKeysVersion,
   keysFor,
-  raisesKeyboard,
   standingKeysFor,
   subscribeKeyboardKeys,
 } from "./keyboardKeys";
@@ -27,6 +28,9 @@ import { setKeyboardBarHeight } from "./viewport";
 
 /** Set on the document root while the bar is on screen. */
 export const KEYBOARD_BAR_FLAG = "keyboardBar";
+
+/** The bar itself: a touch on it is a touch on the keyboard's own keys. */
+export const KEYBOARD_BAR = "[data-keyboard-bar]";
 
 /**
  * Declares the keys a screen puts on the bar, for every field inside the
@@ -62,18 +66,18 @@ export function useStandingKeys(): (el: HTMLElement | null) => void {
   }, []);
 }
 
-/** The field the keyboard is up for, or null. */
+/** The field the keyboard is up for, or what holds the bar in its place. */
 function useTypingField(): HTMLElement | null {
   const [field, setField] = useState<HTMLElement | null>(() => {
     const active = document.activeElement;
-    return raisesKeyboard(active) ? active : null;
+    return holdsBar(active) ? active : null;
   });
   useEffect(() => {
     let pending: ReturnType<typeof setTimeout> | null = null;
     const read = () => {
       pending = null;
       const active = document.activeElement;
-      setField(raisesKeyboard(active) ? active : null);
+      setField(holdsBar(active) ? active : null);
     };
     const onFocusIn = () => {
       if (pending !== null) clearTimeout(pending);
@@ -89,9 +93,7 @@ function useTypingField(): HTMLElement | null {
     const onChange = () => {
       const active = document.activeElement;
       setField((was) =>
-        was !== null && (!was.isConnected || !raisesKeyboard(active))
-          ? null
-          : was,
+        was !== null && (!was.isConnected || !holdsBar(active)) ? null : was,
       );
     };
     document.addEventListener("focusin", onFocusIn, true);
@@ -150,6 +152,7 @@ function Bar({
       role="toolbar"
       aria-label="Keyboard keys"
       data-testid="keyboard-bar"
+      data-keyboard-bar=""
       onMouseDown={keepFocus}
       onPointerDown={staysInside}
       // On the keyboard's top edge. The screen above has already ended there
@@ -177,17 +180,25 @@ function Bar({
  */
 function BarKey({ barKey }: { barKey: KeyboardBarKey }): ReactElement {
   const tap = useTap(barKey.run);
+  const icon = barKey.icon;
   return (
     <Button
-      variant="outline"
-      size="touch"
+      variant={barKey.pressed ? "default" : "outline"}
+      size={icon ? "icon-touch" : "touch"}
       data-testid={`keyboard-bar-${barKey.id}`}
-      title={barKey.title}
+      aria-label={icon ? barKey.label : undefined}
+      aria-pressed={barKey.pressed}
+      title={barKey.title ?? (icon ? barKey.label : undefined)}
       disabled={barKey.disabled}
       onMouseDown={keepFocus}
+      className="shrink-0"
       {...tap}
     >
-      {barKey.label}
+      {icon ? (
+        <HugeiconsIcon icon={icon} strokeWidth={2} aria-hidden="true" />
+      ) : (
+        barKey.label
+      )}
     </Button>
   );
 }

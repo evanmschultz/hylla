@@ -1,14 +1,22 @@
+import type { IconSvgElement } from "@hugeicons/react";
 import { isTypingField } from "./viewport";
 
 /** One key on the bar above the keyboard. */
 export type KeyboardBarKey = {
   /** Stable within its screen; the key's test id ends in it. */
   id: string;
-  /** The word on the key, which is also its accessible name. */
+  /**
+   * The key's accessible name. The word on the key, unless it shows `icon`,
+   * where it is its tooltip too.
+   */
   label: string;
+  /** Drawn instead of the word, where a word would not fit on the key. */
+  icon?: IconSvgElement;
   /** Says more than the label, for a pointer's tooltip. */
   title?: string;
   disabled?: boolean;
+  /** One side of a switch: whether it is the side chosen. */
+  pressed?: boolean;
   run: () => void;
 };
 
@@ -93,6 +101,20 @@ export function keysFor(field: Element): KeyboardBarKeys {
     if (keys) return keys();
   }
   return [];
+}
+
+/**
+ * Marks an element that keeps the bar while it holds focus, though it raises
+ * no keyboard: an answer's preview, whose way back to the text is on the bar.
+ */
+export const KEEPS_BAR = "data-keeps-keyboard-bar";
+
+/** Whether the bar stands for `el` while it has focus. */
+export function holdsBar(el: Element | null): el is HTMLElement {
+  return (
+    raisesKeyboard(el) ||
+    (el instanceof HTMLElement && el.hasAttribute(KEEPS_BAR))
+  );
 }
 
 /**

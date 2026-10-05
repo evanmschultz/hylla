@@ -198,34 +198,34 @@ test.describe("one press of Send sends, once (live devserver)", () => {
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 
-  for (const where of ["form", "bar"] as const) {
-    test(`a finger's tap on Send in the ${where}, keyboard up, sends once though no click follows`, async ({
-      page,
-    }, testInfo) => {
-      test.skip(
-        /1280x800/.test(testInfo.project.name),
-        "a phone's keyboard is judged at the phone and tablet sizes",
-      );
-      const errors = collectBrowserErrors(page);
-      const sends = countSends(page);
-      const card = mint(testInfo.project.name, `tap-${where}`);
-      const { detail } = await openCard(page, card, true);
-      await page.keyboard.type("Yes. Ship it today.");
-      const send =
-        where === "form"
-          ? detail.getByRole("button", { name: "Send answer" })
-          : page
-              .getByRole("toolbar", { name: "Keyboard keys" })
-              .getByRole("button", { name: "Send" });
-      await expect(send).toBeEnabled();
-      await tapNoClick(send);
-      await sentOnce(page, detail, card, sends, "Yes. Ship it today.");
-      await page.screenshot({
-        path: testInfo.outputPath(
-          `send-once-tap-${where}-${testInfo.project.name}.png`,
-        ),
-      });
-      expect(errors, errors.join("\n")).toHaveLength(0);
+  // The card's own Send is its only one (DL-497): the bar above the keyboard
+  // carries none.
+  test("a finger's tap on Send answer, keyboard up, sends once though no click follows", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      /1280x800/.test(testInfo.project.name),
+      "a phone's keyboard is judged at the phone and tablet sizes",
+    );
+    const errors = collectBrowserErrors(page);
+    const sends = countSends(page);
+    const card = mint(testInfo.project.name, "tap-form");
+    const { detail } = await openCard(page, card, true);
+    await page.keyboard.type("Yes. Ship it today.");
+    await expect(
+      page.getByRole("toolbar", { name: "Keyboard keys" }).getByRole("button", {
+        name: /send/i,
+      }),
+    ).toHaveCount(0);
+    const send = detail.getByRole("button", { name: "Send answer" });
+    await expect(send).toBeEnabled();
+    await tapNoClick(send);
+    await sentOnce(page, detail, card, sends, "Yes. Ship it today.");
+    await page.screenshot({
+      path: testInfo.outputPath(
+        `send-once-tap-form-${testInfo.project.name}.png`,
+      ),
     });
-  }
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
 });

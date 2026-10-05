@@ -87,6 +87,49 @@ async function place(page: Page, cardId: string) {
 }
 
 /**
+ * Where the card sits the moment it is pressed open, read in the press itself,
+ * before the app answers it. Other specs add and answer cards on the same
+ * board, and a read landing between an earlier look and the press moves the
+ * card: the board is put back as it was at the press, not at that look.
+ */
+async function armOpen(page: Page, cardId: string): Promise<void> {
+  await page.evaluate((id) => {
+    const w = window as unknown as { __open?: unknown };
+    w.__open = undefined;
+    const take = (e: Event) => {
+      if (!(e.target instanceof Element)) return;
+      const button = e.target.closest<HTMLElement>(
+        `[data-board-card-id="${id}"]`,
+      );
+      if (button === null) return;
+      window.removeEventListener("click", take, true);
+      const strip = document.querySelector<HTMLElement>(
+        '[data-testid="kanban-board"] [data-column-strip]',
+      );
+      const column = button.closest<HTMLElement>("[data-column]");
+      const r = button.getBoundingClientRect();
+      w.__open = {
+        column: column?.dataset.column,
+        strip: Math.round(strip?.scrollLeft ?? -1),
+        list: Math.round(button.parentElement?.scrollTop ?? -1),
+        x: Math.round(r.x),
+        y: Math.round(r.y),
+      };
+    };
+    // Ahead of the app's own handler, which listens below the window.
+    window.addEventListener("click", take, true);
+  }, cardId);
+}
+
+async function atOpen(page: Page): Promise<unknown> {
+  const at = await page.evaluate(
+    () => (window as unknown as { __open?: unknown }).__open,
+  );
+  expect(at, "the press that opened the card was read").toBeDefined();
+  return at;
+}
+
+/**
  * Where the card sits the moment the board comes back, read as the card's
  * view leaves the page: other specs add and answer cards on the same board,
  * and a read landing after that moment moves the board under any later look.
@@ -129,27 +172,13 @@ async function atReturn(page: Page): Promise<unknown> {
   );
 }
 
-/**
- * What the reader sees of the board: the column, the strip's place and the
- * card's place on screen. Other specs add and answer cards on the same board
- * meanwhile, so the page's own offset may change for the card to stay put.
- */
-function onScreen(at: Awaited<ReturnType<typeof place>>) {
-  return {
-    column: at.column,
-    strip: at.strip,
-    list: at.list,
-    x: at.x,
-    y: at.y,
-  };
-}
-
 test.describe("a card in the board's own area (live devserver)", () => {
   test("opens where the board was, never as a dialog, and Back returns to the same column and scroll", async ({
     page,
   }, testInfo) => {
     test.setTimeout(120_000);
-    const project = testInfo.project.name;
+    // A repeat of the case in the same millisecond mints its own cards too.
+    const project = `${testInfo.project.name}-r${testInfo.repeatEachIndex}`;
     const errors = collectBrowserErrors(page);
     // Enough cards that the board scrolls to reach the first made, which the
     // newest-first order puts at its column's foot.
@@ -179,7 +208,12 @@ test.describe("a card in the board's own area (live devserver)", () => {
       path: testInfo.outputPath(`inplace-1-board-${project}.png`),
     });
 
+    await armOpen(page, oldest);
     await opener.click();
+    const opened = await atOpen(page);
+    expect(opened, "the press was on the card, in its column").toEqual(
+      expect.objectContaining({ column: COLUMN }),
+    );
     const detail = page.getByTestId("kanban-card-detail");
     await expect(detail).toBeVisible();
     // In the page, not drawn over it.
@@ -211,14 +245,16 @@ test.describe("a card in the board's own area (live devserver)", () => {
     await page.keyboard.press("Enter");
     await expect(detail).toBeHidden();
     await expect(opener).toBeFocused();
-    expect(await atReturn(page)).toEqual(onScreen(before));
+    expect(await atReturn(page)).toEqual(opened);
     await page.screenshot({
       path: testInfo.outputPath(`inplace-3-back-${project}.png`),
     });
 
     // Escape is the same way back, and the card left from is where it was
     // even when cards were added above it meanwhile.
+    await armOpen(page, oldest);
     await opener.click();
+    const reopened = await atOpen(page);
     await expect(detail).toBeVisible();
     const { ids: added } = mint(project, "above", 3, {
       column: COLUMN,
@@ -231,7 +267,7 @@ test.describe("a card in the board's own area (live devserver)", () => {
     await page.keyboard.press("Escape");
     await expect(detail).toBeHidden();
     await expect(opener).toBeFocused();
-    expect(await atReturn(page)).toEqual(onScreen(before));
+    expect(await atReturn(page)).toEqual(reopened);
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
