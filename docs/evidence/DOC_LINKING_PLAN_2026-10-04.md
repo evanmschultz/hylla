@@ -1,4 +1,4 @@
-# Doc linking plan (DL-476, DL-479, DL-484, DL-485)
+# Doc linking plan (DL-476, DL-479, DL-484, DL-485, DL-493)
 
 **APPROVED FOR BUILD — remaining oracle completeness is enforced per lane by each lane's independent check (orchestrator ruling, revision 10).**
 
@@ -10,6 +10,9 @@ Since revision 7's grounding (`0640b4405`) the code that changed is board, card 
 (`git diff --stat 0640b4405..HEAD -- crates SPEC.md HYLLA.md Cargo.toml`: `hylla-fe-api` work board,
 `hylla-mcp` `card.rs` and `board_channel.rs`, `hylla-work` `head.rs`, `hylla-settings` phone link).
 None of it is cited below.
+Revision 12: DL-493 is built in. The link judge and the drift check may batch several pairs per
+request, the way summaries do: each pair keeps its own fenced context and gets its own result, and
+a bad item fails only itself. The shipped OpenRouter provider allow-list is US-hosted providers only.
 Revision 11: the developer's answers DL-484 and DL-485 are built in. Doc → code links, LLM doc → doc
 links and the drift check are built together; only switching the LLM pass ON waits (graphify parity
 plus his approval). An ingest with no spend cap is refused. A removed doc closes its windows and
@@ -57,6 +60,7 @@ section 9 lists what differs from the board card. The changelog is at the end.
   - item 7: **a declared spend cap is required per ingest**; at the cap the user is prompted to raise it and finish the run; nothing completed is lost, and enrichment resumes where it stopped.
 - DL-483: every setting can be set globally, per project, or temporarily (for a stated period, then it reverts by itself), with the same power in the app and over MCP; **any setting change requested over MCP prompts the user, who approves or denies**, a denial's details going back to the caller. The one exception is the board channel shape (DL-482); this plan adds no such setting.
 - DL-481: work starts the moment it is ready; no waves; nothing waits for the slowest sibling (item 3).
+- DL-493: summary requests batch several ready nodes per request, sized by a declared budget; each node keeps its own fenced context and its own result; a bad result fails only that node, which is retried (item 2). Shipped defaults route OpenRouter only to US-based providers hosting on US servers; the allow-list is a user setting (item 3). This plan applies the same batching to judge and drift requests (2b, 2d).
 - DL-377: a container embeds ONLY its summary, never its content; before its summary it embeds nothing (item 1). Broken if the same bytes are embedded at two levels. DL-348 item 6: non-code embeds content plus summary. HYLLA §1: "No eligible byte may be absent from every node."
 - DL-390: every setting in settings.db, no TOML. DL-423 item 5: he reviews every shipped prompt. DL-471: every question put to him is explained.
 - DL-360 items 2, 4, 5, 6 · DL-356 · DL-261 · DL-245 · DL-402 (item 4 refined by DL-403 item 7) · DL-348 items 1, 2, 3, 6, 9, 11 · DL-357 · DL-384 items 3, 4 · DL-423 item 4 · DL-421 item 4 · DL-474 · DL-431.
@@ -390,6 +394,10 @@ Rules:
 - Feed `hylla_doclink_ready`, context `hylla_doclink_context`, write `hylla_submit_doclink_verdict`. Tool docs generated (INV-141). Built here, in L6a.
 - Prompt coordinates `{ group: workflow, node_type: doc_link, action: judge }`.
 - Ceiling: read the pair's context; write ONE verdict for that pair.
+- **Batching (DL-493, same rule as summaries):** one request may carry several ready pairs, sized by a declared judge batch budget.
+  - Each pair is its own fenced ⟪HYLLA_DATA⟫ section with its candidate id, and gets its own structured verdict keyed by that id. A pair's verdict never uses another pair's content.
+  - A missing, malformed or failed verdict fails only its pair: it stays owed and is retried. Every other verdict in the request is written at once.
+  - The batched and one-pair modes are compared on D1 in L8b before the shipped budget is fixed; one pair stays a declarable budget of 1.
 - The verdict is yes/no, a confidence 0-1 (DL-393 item 4), and one verb from 1e.
 - **The draft prompt starts from LiSSA's chain-of-thought "Prompt 2"** (reason, then yes or no inside `<trace></trace>`), plus confidence and verb.
 - **The draft and the workflow live ONLY in the benchmark declaration until his prompt review (DL-484 item 2, DL-423 item 5).**
@@ -458,6 +466,7 @@ Rules:
   - Context: the doc's content and current summary; the linked node's old and new content and summaries.
   - Prompt coordinates `{ group: workflow, node_type: doc_link, action: drift_check }`. Untrusted content fenced ⟪HYLLA_DATA⟫.
   - **The draft prompt lives only in a declaration until he reviews it (DL-423 item 5, DL-479 item 4; DL-484 item 2).** It ships with its reviewed body in L7e, after L8r's full report.
+- **Batching (DL-493, as in 2b):** one request may carry several owed checks, sized by a declared drift batch budget. Each check is its own fenced section with its owed-check id and gets its own typed verdict keyed by that id; a bad item stays owed and is retried alone, and the rest are written at once.
 - One typed verdict per owed check:
   - `Matches { summary_stale }`: the doc still holds. `summary_stale` says whether the change made its summary wrong (F17).
   - `Drifted { what }`: the doc no longer matches; `what` says how, in one or two sentences.
@@ -555,6 +564,8 @@ Rules:
 - graph reads for the drift-check model;
 - the ingest spend (R-SP, the DL-478 plan's).
 - The judge route and the drift-check tier, with their models, are the DL-478 plan's settings (R-L2, R-L6); DL-483 binds them there the same way.
+- The judge and drift batch budgets (2b, 2d) are settings of the route's batching, owned with it by the DL-478 plan (R-L5).
+- **The OpenRouter provider allow-list (DL-493 item 3) is the route's setting too (R-L6).** Shipped: US-based providers hosting the model on US servers only (e.g. Together AI); the model's origin does not matter. Users may choose any provider. Judge and drift calls inherit it; this plan adds no allow-list of its own.
 - Community weights for the new verbs are entries in an existing shipped definition (`community_edge_weights.json`), not a setting this plan adds.
 
 **The switches**
@@ -783,7 +794,7 @@ A verb lands with the lane that first emits it (1e).
 | **L7c** drift resolution + report | `accepted` (MCP + Tauri, same power, the user's @id recorded); `fixed` (a changed doc with open drift owes a re-check; `Matches` closes it as fixed, naming the doc change); **a removed doc (DL-485 item 4): the ingest that closes the doc's window closes every drift row on it at the same snapshot, version and commit, through L7s's op, deleting nothing**; every report lists all open drift; the removing ingest's report names the rows it closed; the report's drift section re-readable by snapshot (F22); **open drift on the doc's own reads: `hylla_node_full` and `hylla_graph_nav`**, which answer a snapshot or version query too | accept → record names who and when; edit the planted doc → re-check → fixed; re-ingest of an unchanged doc → the record stays open and is listed; **remove the planted drifted doc (D1 and D1d second commits): a query at the OLD snapshot still returns the doc node and its open drift record (state `drifted`); a query at the NEW snapshot, and one with no temporal argument, return neither; a history query returns the record with its window ended at the removing snapshot, version and git hash; its `owed` sibling is not re-offered; the removing ingest's report names it, the next report does not list it as open**; `hylla_node_full` and `hylla_graph_nav` on a drifted doc show its open record | (1) let a re-ingest of the unchanged doc close the record → red. (2) hide open drift from `hylla_node_full` → the read test fails. (3) hide the open-drift mark from `hylla_graph_nav` → its read test fails. **(4) delete the drift row (or the doc node) on removal instead of closing its window → the old-snapshot query lacks it → red. (5) leave the drift row's window open when the doc closes → the no-temporal-argument query lists drift on a doc that is gone → red** | L7b | Rust |
 | **L7d** drift draft | the drift-check task tier and the draft prompt, inside the benchmark and proof declarations only | the declaration validates; shipped defaults unchanged; seeding still passes | remove the draft body → validation refuses it | L7b | Rust + data |
 | **R-SP** ingest spend (DL-478 plan; was L5e) | **RULED by the orchestrator: owned by the DL-478 plan.** Declared spend (global, project, temporary, call; DL-483), required per ingest (DL-480 item 7); an MCP change to it, any direction, waits on R-AP; counted from R-L4 `model_calls` rows attributed to the ingest; summary, judge and drift calls all count; at the cap the rest stay owed and are named, and the user is prompted to raise it and finish; **no cap declared → the whole ingest is refused before it starts (DL-485 item 3, Q10)**; a raise requested over MCP waits on R-AP | what this plan needs of it: scripted route at a fixed cost per call, spend = two calls → the third check stays owed and the report names "spend reached"; raise the cap with approval → the third check runs, the first two are not re-run, and no completed summary or verdict is redone (`model_calls` rows read: exactly one call per unit of work); **no cap declared → a typed refusal naming the missing cap, before any write: the corpus, `doc_drift` and `model_calls` read back unchanged, zero model calls** | (1) count judge calls only → the third check runs → red. (2) restart owed checks from the first on a raise → the first two run twice → red. **(3) treat a missing cap as unlimited, or start the ingest and refuse only the model work → the no-cap case writes rows → red** | R-L4, L7b | DL-478 plan |
-| **R-L8** judge and drift check on the route | DL-478 plan's L8: the doc-link feed AND the drift-check feed (L7b) through the direct route. **RULED by the orchestrator: R-L8 carries both** | that plan's oracle, covering both feeds; **plus the reader oracle owed for graph reads for the drift-check model (2e; listed under "What R-L8 needs from this plan")** | that plan's mutation; plus that reader's: read the global row → red | R-L5, L6a, L6b, L7b, L7d | DL-478 plan |
+| **R-L8** judge and drift check on the route | DL-478 plan's L8: the doc-link feed AND the drift-check feed (L7b) through the direct route. **RULED by the orchestrator: R-L8 carries both** | that plan's oracle, covering both feeds; **plus the reader oracle owed for graph reads for the drift-check model (2e; listed under "What R-L8 needs from this plan")**; **plus batching (DL-493, 2b, 2d), per feed: N ready pairs (or owed checks) at budget 4 → fewer than N requests; each pair's content carries a unique marker and each written verdict cites only its own pair's marker; one malformed item in a batch → the others are written at once and only it stays owed, then retried; every request body names only US-hosted providers under the shipped allow-list** | that plan's mutation; plus that reader's: read the global row → red; **plus (a) budget forced to 1 → the request-count check fails; (b) map verdicts by position, not id → the own-marker check fails on a shuffled response; (c) fail the whole batch on one bad item → the bad-item check fails; (d) add a non-US host to the shipped allow-list → the provider check fails** | R-L5, L6a, L6b, L7b, L7d | DL-478 plan |
 | **L8s** scorer, sweep, validators | edge-set scorer (unordered and directed); both projections of 5d; offline judge-threshold sweep; retrieval-only arm; drift scorer; **dataset-declaration validator: a pinned commit and a licence record required** | a planted wrong edge drops precision below 1.0; a missing gold file refuses the run; a graphify reversed pair still matches; a function-ended graphify edge maps to its file; the sweep reproduces from recorded verdicts; a dataset with no licence record refuses | compare pairs as ordered → the reversed-pair case misses | LD1 | Rust |
 | **L8d** D3 repo | pick one public Python / Go / TS repo with docs; pin a commit; record its licence, in L8s's declaration | L8s's validator accepts the declaration; all its servers start | remove the licence record → L8s's validator refuses | L8s | data |
 | **L8g** graphify baselines | recorded fresh `graphify extract` on D1, D1d, D1p, D2 and D3, each at its pinned commit (5c) | each manifest's graph hash matches its stored graph; L8s's projection of each reproduces its `results.json` | change one byte of one stored graph → the hash check refuses | L8s, L8d, LD1 | recorded run |
@@ -1372,3 +1383,10 @@ Each question below keeps its text as asked, with his answer at the top.
 8. **Q4, prompts (DL-484 item 2):** L8r writes the full report with all numbers, with an "every metric" check and mutation; L6c and L7e wait for his read of each prompt (2b, 2d, L6c, L7e).
 9. **Q12 (DL-484 item 5):** community weight 0 for LLM-found links is ruled acceptable (1e, 2c).
 10. **Section 9:** Q3-Q8 and Q10-Q12 marked answered with their DL; **Q9 is still open** (neither ruling answers it) and stays built as its Rec.
+
+### Revision 12 (DL-493: batched requests, US-hosted providers)
+
+1. **Batching (DL-493 item 2, applied to doc-link work):** the link judge (2b) and the drift check (2d) may carry several pairs or owed checks per request, sized by a declared budget. Each item keeps its own fenced context and its own result keyed by id; a bad item fails only itself, stays owed and is retried; the rest are written at once. The one-item mode is compared on D1 in L8b before the shipped budget is fixed.
+2. **R-L8's oracle** gains, per feed: fewer requests than items; each verdict cites only its own pair; one bad item fails only itself; the shipped allow-list in every request body. Mutations (a)-(d).
+3. **Provider allow-list (DL-493 item 3):** the shipped OpenRouter allow-list is US-hosted providers only, a user setting owned by the route (R-L6); judge and drift calls inherit it (2e). The budgets are the route's settings (R-L5).
+4. Rulings list gains DL-493.
