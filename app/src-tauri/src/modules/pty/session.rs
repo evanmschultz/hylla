@@ -550,6 +550,31 @@ fn app_host<R: Runtime>(app: AppHandle<R>, id: u32) -> SessionHost {
     }
 }
 
+/// The reload ring a terminal keeps. A phone's own terminal comes back to the
+/// phone through it when the link returns, so it keeps at least the declared
+/// replay; the desktop page's ring is the page's own preference.
+fn reload_ring_for(
+    owner: Owner,
+    reload_ring_bytes: Option<usize>,
+    fanout: Option<&Fanout>,
+) -> Option<usize> {
+    match (owner, fanout) {
+        (Owner::Remote(_), Some(fanout)) => {
+            Some(reload_ring_bytes.map_or(fanout.ring_bytes(), |r| r.max(fanout.ring_bytes())))
+        }
+        _ => reload_ring_bytes,
+    }
+}
+
+/// What the daemon keeps of a terminal: as much as any ring it seeds after a
+/// relaunch, so the phone's replay is never cut by a smaller ring behind it.
+/// Without a declared ring it still keeps the least any terminal may.
+#[cfg(unix)]
+fn daemon_ring_for(reload_ring_bytes: Option<usize>, fanout: Option<&Fanout>) -> usize {
+    let reload = reload_ring_bytes.unwrap_or(MIN_RELOAD_RING_BYTES);
+    fanout.map_or(reload, |fanout| reload.max(fanout.ring_bytes()))
+}
+
 fn ring_floor(reload_ring_bytes: Option<usize>) -> Result<(), String> {
     match reload_ring_bytes.filter(|&n| n < MIN_RELOAD_RING_BYTES) {
         Some(n) => Err(format!(
@@ -578,9 +603,9 @@ pub(super) fn spawn_daemon(
     // Before the shell exists, so a malformed declaration starts nothing.
     let fanout = declared_fanout(cascade)?;
     ring_floor(reload_ring_bytes)?;
+    let reload_ring_bytes = reload_ring_for(owner, reload_ring_bytes, fanout.as_deref());
     let name = daemon::session_name(owner, id);
-    // Without a declared ring the daemon still keeps the least any terminal may.
-    let ring = reload_ring_bytes.unwrap_or(MIN_RELOAD_RING_BYTES);
+    let ring = daemon_ring_for(reload_ring_bytes, fanout.as_deref());
     let open = daemon::open_request(name.clone(), cmd, size.cols, size.rows, ring)?;
     let client = link.open(&open)?;
     if !client.attached().created {
@@ -834,6 +859,7 @@ pub(super) fn spawn_command(
     // Before the child exists, so a malformed declaration spawns nothing.
     let fanout = declared_fanout(cascade)?;
     ring_floor(reload_ring_bytes)?;
+    let reload_ring_bytes = reload_ring_for(owner, reload_ring_bytes, fanout.as_deref());
 
     #[cfg(windows)]
     let _spawn_guard = CONPTY_LIFECYCLE_LOCK.lock().unwrap();

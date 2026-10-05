@@ -2,9 +2,19 @@
 # Pair a phone to a desktop that BOTH belong to this agent: its own desktop dev
 # build, its own simulator, its own ports, its own data dir.
 #
-#   SELFPAIR_ROOT=/scratch/dir SELFPAIR_TARGET=/scratch/cargo-target self-pair.sh <agent-tag>
+#   SELFPAIR_ROOT=/scratch/dir SELFPAIR_TARGET=/scratch/cargo-target \
+#     self-pair.sh [--declare full-app] <agent-tag>
 #
 # The signed phone build finds the Apple team itself (mobile/scripts/apple-team.sh).
+#
+# The desktop is a lane test app for job <agent-tag>: identifier
+# app.hylla.test.<agent-tag>, data in <scratch root>/hylla-lanetest-<agent-tag>/data.
+# Built as `app.hylla` it would share the installed app's state that macOS
+# keys by identifier, outside HYLLA_DATA_DIR. Clear it afterwards with
+# `python3 -B .claude/tools/lanetest.py release <agent-tag>`.
+#
+# --declare full-app: once paired, the phone may start every command the shipped
+# whole-app list names (declare.sh, which refuses any desktop but a lane test app).
 #
 # Add SELFPAIR_HOLD_SECONDS=<n> to keep both alive for a walkthrough.
 #
@@ -18,7 +28,20 @@
 # per-agent. It NEVER touches the booted device or the installed app's data.
 set -euo pipefail
 
-tag=${1:?usage: self-pair.sh <agent-tag>}
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=SCRIPTDIR/webdriver.sh
+. "$here/webdriver.sh"
+
+usage="usage: self-pair.sh [--declare full-app] <agent-tag>"
+declare_list=""
+if [[ ${1-} == --declare ]]; then
+  (( $# >= 2 )) || { echo "$usage" >&2; exit 2; }
+  declare_list=$2
+  shift 2
+  # Before minutes of building: a list that does not ship refuses now.
+  bash "$here/declare.sh" check "$declare_list"
+fi
+tag=${1:?$usage}
 root=${SELFPAIR_ROOT:?declare a scratch root outside the repo}
 target=${SELFPAIR_TARGET:?declare a cargo target dir}
 # The runtime the phone app runs on. iOS 27 refuses to launch it: the Tauri iOS
@@ -34,11 +57,22 @@ hold=${SELFPAIR_HOLD_SECONDS:-0}
 [[ $hold =~ ^[0-9]+$ ]] ||
   { echo "self-pair: SELFPAIR_HOLD_SECONDS must be a whole number of seconds, not '$hold'" >&2; exit 2; }
 
-repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
+repo=$(cd "$here/../../.." && pwd)
+tools="$repo/.claude/tools"
+# The tag is the lane test job, which a bundle identifier carries verbatim.
+python3 -B -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+import lanetest
+try:
+    lanetest.check_job(sys.argv[2])
+except (lanetest.LaneTestError, lanetest.reap.ReapError) as e:
+    sys.exit(f"self-pair: {e}")
+' "$tools" "$tag"
+identifier="app.hylla.test.$tag"
 work="$root/$tag"
-data="$work/data"
 shots="$work/shots"
-mkdir -p "$data" "$shots"
+mkdir -p "$shots"
 device_name="hylla-selfpair-$tag"
 bundle=io.hylla.mobile.dev
 app="$repo/mobile/src-tauri/gen/apple/build/arm64-sim/Hylla Dev.app"
@@ -63,8 +97,12 @@ say() { echo "self-pair: $*"; }
 #    is not optional: without it the window points at a Vite dev server.
 say "building the desktop"
 (cd "$repo/app" && pnpm build)
-(cd "$repo/app" && CARGO_TARGET_DIR="$target" cargo build --manifest-path src-tauri/Cargo.toml \
-  --features wdio,tauri/custom-protocol)
+#    TAURI_CONFIG is merged over tauri.conf.json by tauri-build and the
+#    context macro alike, as `tauri build --config` does.
+tauri_config=$(jq -nc --arg id "$identifier" --arg name "Hylla Test $tag" \
+  '{identifier: $id, productName: $name}')
+(cd "$repo/app" && TAURI_CONFIG="$tauri_config" CARGO_TARGET_DIR="$target" \
+  cargo build --manifest-path src-tauri/Cargo.toml --features wdio,tauri/custom-protocol)
 bin="$target/debug/hylla-app"
 [[ -x "$bin" ]] || { echo "self-pair: no desktop binary at $bin" >&2; exit 1; }
 
@@ -87,10 +125,20 @@ link_port=$(free_port)
 # In the BACKGROUND: its window shows behind whatever the developer is using and
 # never takes his keyboard. focus.py wraps the binary in a bundle, launches it
 # with `open -g`, and fails if it takes the front anyway.
-say "starting the desktop in the background (webdriver $wd_port)"
+#    Its data dir is minted by lanetest, and the identifier recorded, so
+#    `lanetest.py release <tag>` clears both.
+data=$(python3 -B -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+import lanetest
+_, data = lanetest.ensure(sys.argv[2])
+lanetest.record_identifier(sys.argv[2], sys.argv[3])
+print(data)
+' "$tools" "$tag" "$identifier")
+say "starting the desktop $identifier in the background (webdriver $wd_port, data $data)"
 focus_rc=0
-launched=$(python3 -B "$repo/.claude/tools/focus.py" open-binary "$bin" \
-  --bundle-id "app.hylla.test.selfpair" --log "$work/desktop.log" \
+launched=$(python3 -B "$tools/focus.py" open-binary "$bin" \
+  --bundle-id "$identifier" --log "$work/desktop.log" \
   --env "HYLLA_DATA_DIR=$data" --env "TAURI_WEBDRIVER_PORT=$wd_port" --seconds 5) || focus_rc=$?
 desktop_pid=${launched#pid }
 [[ "$desktop_pid" =~ ^[0-9]+$ ]] || desktop_pid=""
@@ -101,16 +149,7 @@ session=$(curl -fsS -X POST "http://127.0.0.1:$wd_port/session" \
   -H 'content-type: application/json' \
   -d '{"capabilities":{"alwaysMatch":{},"firstMatch":[{}]}}')
 sid=$(jq -r '.value.sessionId' <<<"$session")
-invoke() { # invoke <command-name> [<args-json>]
-  local body args=${2-}
-  [[ -n "$args" ]] || args='{}'
-  body=$(jq -n --arg cmd "$1" --argjson args "$args" '{
-    script: "const d=arguments[arguments.length-1];window.__TAURI_INTERNALS__.invoke(arguments[0],arguments[1]).then(v=>d({view:v})).catch(e=>d({error:e}));",
-    args: [$cmd, $args]
-  }')
-  curl -fsS -X POST "http://127.0.0.1:$wd_port/session/$sid/execute/async" \
-    -H 'content-type: application/json' -d "$body"
-}
+invoke() { wd_invoke "$wd_port" "$sid" "$@"; }
 
 # 3. The declaration: the settings.db `phone_link` row, turned on at this
 #    agent's port through the same save the Settings panel makes. Loopback
@@ -198,7 +237,11 @@ grep -c 'remote rpc: attached session' "$work/desktop.log" >/dev/null ||
   { echo "self-pair: the desktop logged no attached session" >&2; exit 1; }
 say "paired: $(grep 'admitted' "$work/desktop.log" | tail -1)"
 
-# 9. The hold. Everything a walkthrough needs is printed; removing the marker
+# 9. The declared list, on the paired desktop only. declare.sh asks the app
+#    itself who it is and which data it holds, and refuses anything else.
+[[ -z "$declare_list" ]] || bash "$here/declare.sh" apply "$declare_list" "$wd_port" "$sid"
+
+# 10. The hold. Everything a walkthrough needs is printed; removing the marker
 #    file ends the hold early, and the cleanup trap runs either way.
 if (( hold > 0 )); then
   marker="$work/holding"
