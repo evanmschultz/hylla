@@ -309,6 +309,7 @@ export function revealField(
       bottom: edge.bottom - REVEAL_MARGIN,
     };
     const fieldBox = field.getBoundingClientRect();
+    const named = whole ? labelAbove(field, fieldBox) : fieldBox;
     const caret = caretSpan(field);
     // Where even one line of context does not fit, the line being typed
     // alone: a caret under the keyboard is typing blind.
@@ -324,6 +325,9 @@ export function revealField(
     // edge to edge, and that still beats leaving Send under the keyboard.
     const tries: [Span, Span][] = whole
       ? [
+          // The field's own label first: left at the edge, it is the line
+          // the strip cuts through, and the field reads as unnamed.
+          [toSend(named), spaced],
           [toSend(fieldBox), spaced],
           [toSend(caret), spaced],
           [toSend(caret), edge],
@@ -341,6 +345,23 @@ export function revealField(
     scrollInto(pane, field, target, within.top, within.bottom);
   }
   if (box) keepCaretInBox(box, shownOf(box, band));
+}
+
+/**
+ * `box`, the field's, grown up to take in the label that names it where that
+ * label sits above it in the same form, as an answer box's does. A label
+ * elsewhere, or none, is not part of what is brought up.
+ */
+function labelAbove(field: HTMLElement, box: Span): Span {
+  const label =
+    field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement
+      ? field.labels?.[0]
+      : undefined;
+  if (label === undefined || label.closest("form") !== field.closest("form"))
+    return box;
+  const at = label.getBoundingClientRect();
+  if (at.height === 0 || at.bottom > box.top + 0.5) return box;
+  return { top: at.top, bottom: box.bottom };
 }
 
 /**
@@ -547,25 +568,49 @@ export function trackVisualViewport(root: HTMLElement): () => void {
     typeof MutationObserver === "undefined"
       ? null
       : new MutationObserver(scheduleReveal);
-  const onFocusIn = () => {
-    holders?.disconnect();
-    const field = document.activeElement;
-    if (isTypingField(field)) {
-      for (
-        let el: HTMLElement | null = field;
-        el !== null && el !== root && el !== document.body;
-        el = el.parentElement
-      ) {
-        holders?.observe(el, {
-          attributes: true,
-          attributeFilter: ["class", "style"],
+  // A pane the field scrolls in can change size with nothing on the field
+  // itself changing: a card's header opened by its arrow takes its height
+  // from the top, and at the card's end the box and its Send go down under the
+  // keyboard. Followed only while the keyboard is up: with it down, a header
+  // folding as the card is read is the reader's own scrolling, and bringing
+  // the box back would undo it.
+  const panes =
+    typeof ResizeObserver === "undefined"
+      ? null
+      : new ResizeObserver(() => {
+          if (root.dataset.keyboard === "open") scheduleReveal();
         });
-      }
+  /** Follows whatever holds the focused field, and nothing else. */
+  const watchField = () => {
+    holders?.disconnect();
+    panes?.disconnect();
+    const field = document.activeElement;
+    if (!isTypingField(field)) return;
+    for (
+      let el: HTMLElement | null = field;
+      el !== null && el !== root && el !== document.body;
+      el = el.parentElement
+    ) {
+      holders?.observe(el, {
+        attributes: true,
+        attributeFilter: ["class", "style"],
+      });
+      const { overflowY } = getComputedStyle(el);
+      if (el !== field && (overflowY === "auto" || overflowY === "scroll"))
+        panes?.observe(el);
     }
+  };
+  const onFocusIn = () => {
+    watchField();
     scheduleReveal();
   };
-  const onFocusOut = () => holders?.disconnect();
+  const onFocusOut = () => {
+    holders?.disconnect();
+    panes?.disconnect();
+  };
   write();
+  // A field can already hold focus when this starts, and no focus event says so.
+  watchField();
   mounted = true;
   remeasure = () => {
     if (frame !== 0) cancelAnimationFrame(frame);
@@ -584,6 +629,7 @@ export function trackVisualViewport(root: HTMLElement): () => void {
     if (frame !== 0) cancelAnimationFrame(frame);
     if (revealFrame !== 0) cancelAnimationFrame(revealFrame);
     holders?.disconnect();
+    panes?.disconnect();
     unpin();
     vv.removeEventListener("resize", schedule);
     vv.removeEventListener("scroll", schedule);

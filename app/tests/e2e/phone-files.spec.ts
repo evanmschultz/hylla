@@ -831,4 +831,57 @@ test.describe("a linked PDF", () => {
     expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
     await picture(page, info, "pdf-1-toolbar");
   });
+
+  /**
+   * Zoomed in from its button, a line is still read from its start: the
+   * viewer's left edge holds still. Zooming about the middle pushed the start
+   * of every line off the left edge of a phone's screen.
+   */
+  test("zoom in from the button keeps the start of the line in view", async ({
+    page,
+  }, info) => {
+    test.skip(
+      /768x1024/.test(info.project.name),
+      "judged at a phone's width and the desktop's, once per engine",
+    );
+    await mount(page, "pdf");
+    const pdf = page.getByTestId("attachment-pdf");
+    const first = pdf.locator('[data-pdf-page="1"]');
+    await expect(first).toHaveAttribute("data-drawn", "drawn", {
+      timeout: 30_000,
+    });
+    /** Where the first numbered line starts, against the viewer's left edge. */
+    const lineStart = () =>
+      first.evaluate((pageEl) => {
+        // The viewer is the box that scrolls the pages sideways.
+        let viewer: HTMLElement | null = pageEl.parentElement;
+        while (viewer !== null) {
+          const { overflowX } = getComputedStyle(viewer);
+          if (overflowX === "auto" || overflowX === "scroll") break;
+          viewer = viewer.parentElement;
+        }
+        const span = [...pageEl.querySelectorAll("span")].find((s) =>
+          s.textContent?.startsWith("Page 1, line 1"),
+        );
+        if (!span || !viewer) return { found: false, fromLeft: Number.NaN };
+        return {
+          found: true,
+          fromLeft:
+            span.getBoundingClientRect().left -
+            viewer.getBoundingClientRect().left,
+        };
+      });
+    await expect.poll(async () => (await lineStart()).found).toBe(true);
+    const zoomIn = page.getByRole("button", { name: "Zoom in" });
+    await zoomIn.click();
+    await zoomIn.click();
+    await expect(pdf).toHaveAttribute("data-zoom", "156");
+    await expect(first).toHaveAttribute("data-drawn", "drawn");
+    await expect
+      .poll(async () => (await lineStart()).fromLeft, {
+        message: "the line's start is inside the viewer",
+      })
+      .toBeGreaterThanOrEqual(0);
+    await picture(page, info, "pdf-2-zoomed");
+  });
 });

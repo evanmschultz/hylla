@@ -61,6 +61,11 @@ type Props = {
   searchRef: RefObject<SearchInlineHandle | null>;
   /** Phone layout: 44 pt targets, a tab switcher sheet, no space switcher. */
   touch?: boolean;
+  /**
+   * What the desktop is doing (`StatusDetails`), offered as Status in the
+   * phone header's More. Absent, More has no Status.
+   */
+  status?: ReactNode;
 };
 
 const COMPACT_WIDTH = 720;
@@ -121,6 +126,7 @@ export function Header(props: Props) {
       onOpenSettings={props.onOpenSettings}
       searchTarget={props.searchTarget}
       searchRef={props.searchRef}
+      status={props.status}
     />
   ) : (
     <DesktopHeader {...props} />

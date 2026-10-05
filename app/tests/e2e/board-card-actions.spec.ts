@@ -180,6 +180,66 @@ test.describe("board card actions (live devserver)", () => {
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 
+  /**
+   * The menu a phone's narrow card opens: a menu wider than the room beside
+   * its button was pushed flush against the screen's edge, away from the
+   * button that opened it. It keeps a margin from both edges and lines up
+   * with one edge of its button. Opens the long card read-only: a card other
+   * specs only read, so nothing here races their changes.
+   */
+  for (const width of [402, 375, 320]) {
+    test(`at ${width} wide, the actions menu keeps off the screen's edges and lines up with its button`, async ({
+      page,
+    }, testInfo) => {
+      test.skip(
+        !testInfo.project.name.endsWith("375x667"),
+        "sets its own phone size; one project per engine runs it",
+      );
+      const errors = collectBrowserErrors(page);
+      const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
+      expect(res.ok(), `GET /kanban_board → ${res.status()}`).toBe(true);
+      const card = (
+        (await res.json()) as { free_cards: FreeCard[] }
+      ).free_cards.find((c) => c.id.endsWith("/e2e-long-mobile-375x667"));
+      if (card === undefined)
+        throw new Error("no long card seeded; run with --seed-board");
+      await page.setViewportSize({ width, height: 667 });
+      const detail = await openCard(page, card);
+      const trigger = detail.getByTestId("kanban-card-actions");
+      await trigger.click();
+      const menu = page.getByTestId("kanban-card-actions-menu");
+      await expect(menu).toBeVisible();
+      await page.evaluate(() =>
+        Promise.all(document.getAnimations().map((a) => a.finished)),
+      );
+      const at = await menu.boundingBox();
+      const button = await trigger.boundingBox();
+      if (at === null || button === null) throw new Error("not laid out");
+      const where = JSON.stringify({ menu: at, button, width });
+      await page.screenshot({
+        path: testInfo.outputPath(
+          `board-card-actions-edge-${width}-${testInfo.project.name}.png`,
+        ),
+      });
+      expect(at.x, `left margin: ${where}`).toBeGreaterThanOrEqual(8 - 0.5);
+      expect(at.x + at.width, `right margin: ${where}`).toBeLessThanOrEqual(
+        width - 8 + 0.5,
+      );
+      expect(at.y, `under its button: ${where}`).toBeGreaterThanOrEqual(
+        button.y + button.height,
+      );
+      const leftEdges = Math.abs(at.x - button.x);
+      const rightEdges = Math.abs(at.x + at.width - (button.x + button.width));
+      expect(
+        Math.min(leftEdges, rightEdges),
+        `lined up with one edge of its button: ${where}`,
+      ).toBeLessThanOrEqual(1);
+      await page.keyboard.press("Escape");
+      await expect(menu).toHaveCount(0);
+      expect(errors, errors.join("\n")).toHaveLength(0);
+    });
+  }
+
   test("archives a card only after asking, and says what it did", async ({
     page,
   }, testInfo) => {

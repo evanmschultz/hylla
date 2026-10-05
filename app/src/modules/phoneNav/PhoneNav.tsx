@@ -5,7 +5,8 @@ import { barStateOf } from "./route";
 import type { PhoneDrawerControl } from "./usePhoneDrawer";
 
 type Props = {
-  tabs: readonly { id: number; kind: string }[];
+  /** A file tab's path says whether a board card opened it (`screenOf`). */
+  tabs: readonly { id: number; kind: string; path?: string }[];
   activeId: number;
   /** What the phone is in, which names the bar's items. */
   context?: PhoneContextId;

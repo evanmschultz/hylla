@@ -47,6 +47,7 @@ async function strip(
     saveDirty?: boolean;
     ownStrip?: boolean;
     phone?: boolean;
+    bare?: boolean;
   } = {},
 ): Promise<void> {
   await installTauriStub(page);
@@ -63,6 +64,13 @@ async function strip(
     type: "module",
     content: `import { mountTerminalOwner } from "/tests/e2e/mount/terminalOwner.tsx"; mountTerminalOwner(${JSON.stringify(options)});`,
   });
+  if (options.bare === true) {
+    await expect(page.getByTestId("owner-strip")).toBeAttached({
+      timeout: 30_000,
+    });
+    await page.evaluate(() => document.fonts.ready);
+    return;
+  }
   await expect(page.getByTestId("terminal-keys-open")).toBeVisible({
     timeout: 30_000,
   });
@@ -156,7 +164,7 @@ for (const zoom of [1, 1.55]) {
     ).toHaveCount(0);
     await expect(bar).not.toContainText("desktop 6");
     const target = await touchTarget(page);
-    for (const button of BUTTONS) {
+    for (const button of BUTTONS.filter((b) => b !== "status-more")) {
       const box = await page.getByTestId(button).boundingBox();
       expect(box?.height, `${button} height`).toBeCloseTo(target, 1);
       const cut = await page
@@ -195,14 +203,37 @@ for (const zoom of [1, 1.55]) {
         .map((s) => Math.round(s.getBoundingClientRect().width)),
     );
     expect(new Set(marks).size, `mark sizes ${marks}`).toBe(1);
-    // The status button is its own mark, never a second "…" beside the
-    // header's menu.
-    await expect(page.getByTestId("status-more")).toHaveAccessibleName(
-      "Status",
-    );
+    // Status is a word in the header's More on the phone, never a mark here.
+    await expect(page.getByTestId("status-more")).toHaveCount(0);
     await picture(page, info, `strip-phone-no-path-${zoom}`);
   });
 }
+
+/**
+ * A screen that puts nothing in the phone's strip, as the board, the graph
+ * and a PDF do: the strip gives its row back instead of standing empty above
+ * the tab bar. A narrow desktop window keeps its strip, which holds its path
+ * and its Status.
+ */
+test("the phone's strip with nothing in it takes no row", async ({
+  page,
+}, info) => {
+  oneProjectPerEngine(info);
+  await strip(page, SCREENS.phone, 1, { phone: true, bare: true });
+  const bar = page.getByTestId("phone-status-strip");
+  await expect(bar).toBeAttached();
+  await expect(bar).toBeHidden();
+  await picture(page, info, "strip-phone-bare");
+});
+
+test("a narrow desktop window's strip with no terminal keeps its path and Status", async ({
+  page,
+}, info) => {
+  oneProjectPerEngine(info);
+  await strip(page, SCREENS.phone, 1, { bare: true });
+  await expect(page.getByTestId("phone-status-strip")).toBeVisible();
+  await expect(page.getByTestId("status-more")).toBeVisible();
+});
 
 test("an editor's Save sits inside the strip's padding too", async ({
   page,

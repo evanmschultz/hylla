@@ -53,7 +53,50 @@ type Props = {
    * the terminal and the file at the top, so its strip draws none.
    */
   showPath?: boolean;
+  /**
+   * Whether the compact strip draws the Status button. The phone offers
+   * Status in its header's More on every screen, so its strip draws none and
+   * holds only what the screen puts in it.
+   */
+  showStatus?: boolean;
 };
+
+type StatusDetailsProps = Pick<
+  Props,
+  "filePath" | "onWorkspaceChange" | "onOpenMini" | "hasComposer"
+>;
+
+/**
+ * What the desktop is doing, one line per thing: the same list behind the
+ * strip's Status button and the phone's More.
+ */
+export function StatusDetails({
+  filePath,
+  onWorkspaceChange,
+  onOpenMini,
+  hasComposer,
+}: StatusDetailsProps) {
+  const panelOpen = useChatStore((s) => s.panelOpen);
+  const openPanel = useChatStore((s) => s.openPanel);
+  return (
+    <div className="flex flex-col items-start gap-2 p-2 text-[0.6875rem]">
+      <WorkspaceEnvSelector onSelect={onWorkspaceChange} />
+      <LspStatusPill filePath={filePath ?? null} />
+      <DiagnosticsBadge filePath={filePath ?? null} />
+      <AgentStatusPill onClick={onOpenMini} />
+      {panelOpen && hasComposer ? (
+        <AiStatusBarControls />
+      ) : (
+        <AiOpenButton onOpen={openPanel} />
+      )}
+      {/* Every pill above renders nothing when idle, and on the phone
+          several never render; without this the list shows blank. */}
+      <p className="hidden px-1 text-muted-foreground only:block">
+        No status to report
+      </p>
+    </div>
+  );
+}
 
 /**
  * The trigger sits in the bottom-right corner, so every edge but the top is a
@@ -94,14 +137,21 @@ export function StatusBar({
   saveDirty = false,
   onSave,
   showPath = true,
+  showStatus = true,
 }: Props) {
   const panelOpen = useChatStore((s) => s.panelOpen);
   const openPanel = useChatStore((s) => s.openPanel);
 
   if (compact) {
+    // Whether the strip draws anything itself; what a terminal puts in its
+    // slots is seen by the phone's stylesheet, which hides a strip with
+    // neither (`phoneInputs.css`).
+    const own =
+      showPath || showStatus || privateActive || (saveDirty && !!onSave);
     return (
       <footer
         data-phone-status
+        data-strip-own={own ? "" : undefined}
         data-testid="phone-status-strip"
         // Padding on every side: a button drawn edge to edge reads as part of
         // the strip's border, and the strip is as tall as its buttons need.
@@ -123,6 +173,7 @@ export function StatusBar({
               mark covered the first line of its output. */}
           <div
             ref={setTerminalOwnerSlot}
+            data-owner-slot
             className="flex shrink-0 items-center empty:hidden"
           />
           {privateActive ? (
@@ -161,41 +212,38 @@ export function StatusBar({
           data-keys-slot
           className="flex shrink-0 items-center"
         />
-        <Popover>
-          <PopoverTrigger asChild>
-            {/* What the desktop is doing: its own mark, never a second "…"
-                beside the header's menu of things to do. */}
-            <Button
-              variant="ghost"
-              size="icon-touch"
-              className="text-muted-foreground"
-              aria-label="Status"
-              title="Status"
-              data-testid="status-more"
+        {showStatus ? (
+          <Popover>
+            <PopoverTrigger asChild>
+              {/* What the desktop is doing: its own mark, never a second "…"
+                  beside the header's menu of things to do. */}
+              <Button
+                variant="ghost"
+                size="icon-touch"
+                className="text-muted-foreground"
+                aria-label="Status"
+                title="Status"
+                data-testid="status-more"
+              >
+                <HugeiconsIcon
+                  icon={InformationCircleIcon}
+                  strokeWidth={1.75}
+                />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent
+              {...COMPACT_MENU_POSITION}
+              className="max-h-(--radix-popover-content-available-height) w-auto max-w-(--radix-popover-content-available-width) overflow-y-auto p-0"
             >
-              <HugeiconsIcon icon={InformationCircleIcon} strokeWidth={1.75} />
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent
-            {...COMPACT_MENU_POSITION}
-            className="flex max-h-(--radix-popover-content-available-height) w-auto max-w-(--radix-popover-content-available-width) flex-col items-start gap-2 overflow-y-auto p-2 text-[0.6875rem]"
-          >
-            <WorkspaceEnvSelector onSelect={onWorkspaceChange} />
-            <LspStatusPill filePath={filePath ?? null} />
-            <DiagnosticsBadge filePath={filePath ?? null} />
-            <AgentStatusPill onClick={onOpenMini} />
-            {panelOpen && hasComposer ? (
-              <AiStatusBarControls />
-            ) : (
-              <AiOpenButton onOpen={openPanel} />
-            )}
-            {/* Every pill above renders nothing when idle, and on the phone
-                several never render; without this the menu opens blank. */}
-            <p className="hidden px-1 text-muted-foreground only:block">
-              No status to report
-            </p>
-          </PopoverContent>
-        </Popover>
+              <StatusDetails
+                filePath={filePath}
+                onWorkspaceChange={onWorkspaceChange}
+                onOpenMini={onOpenMini}
+                hasComposer={hasComposer}
+              />
+            </PopoverContent>
+          </Popover>
+        ) : null}
       </footer>
     );
   }

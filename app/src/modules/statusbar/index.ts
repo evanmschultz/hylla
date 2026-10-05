@@ -1,1 +1,1 @@
-export { StatusBar } from "./StatusBar";
+export { StatusBar, StatusDetails } from "./StatusBar";

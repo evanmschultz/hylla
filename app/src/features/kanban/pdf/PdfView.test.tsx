@@ -240,6 +240,43 @@ describe("PdfView", () => {
     expect(page(1).style.width).toBe("600px");
   });
 
+  /**
+   * A zoom button keeps the reading point: what is at the viewer's left edge
+   * stays there, so a line is still read from its start. Zooming about the
+   * middle pushed the start of every line off the left edge.
+   */
+  it("zooms from the buttons about the left edge, keeping the start of the lines in view", async () => {
+    const calls = newCalls();
+    await open(async () => fakeDocument(2, calls));
+    const scroller = screen.getByTestId("scroller");
+    let left = 0;
+    Object.defineProperties(scroller, {
+      scrollLeft: {
+        get: () => left,
+        set: (v: number) => {
+          left = Math.max(0, v);
+        },
+        configurable: true,
+      },
+      // The pages, each a gutter either side, as the browser measures them.
+      scrollWidth: {
+        get: () => Number.parseFloat(page(1).style.width) + 16,
+        configurable: true,
+      },
+    });
+    const zoomIn = screen.getByRole("button", { name: "Zoom in" });
+
+    fireEvent.click(zoomIn);
+    expect(screen.getByTestId("pdf-zoom").textContent).toBe("125%");
+    expect(left, "the lines' start stays at the left edge").toBe(0);
+
+    // Read across to the right: what is at the left edge stays there.
+    left = 100;
+    const before = scroller.scrollWidth;
+    fireEvent.click(zoomIn);
+    expect(left).toBeCloseTo((100 / before) * scroller.scrollWidth, 5);
+  });
+
   it("zooms with a two-finger pinch, and one finger alone changes nothing", async () => {
     const calls = newCalls();
     await open(async () => fakeDocument(2, calls));

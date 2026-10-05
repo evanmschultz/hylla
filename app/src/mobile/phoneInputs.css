@@ -153,17 +153,18 @@ html[data-keyboard="open"] [data-slot="alert-dialog-content"] {
 
 /*
  * A card is shown in the board's own place, under the board page's heading
- * and inside its padding. While the card's header is away with the keyboard
- * up (`useCardHeader`), those give way too: on a phone they would take most
- * of what the keyboard leaves. The heading is clipped, not removed, so it is
- * still read out, as the card's header is.
+ * and inside its padding. With the keyboard up those give way, whether the
+ * card's own header is folded (`useCardHeader`) or opened again by its arrow:
+ * on a phone they would take most of what the keyboard leaves, and the box
+ * and its Send would go under the keyboard. The heading is clipped, not
+ * removed, so it is still read out, as the card's header is.
  */
 /*
  * Only the rows go: the sides keep their padding and edges, so the card keeps
  * its width and the typed answer never re-wraps as the keyboard comes and
  * goes.
  */
-html[data-keyboard="open"] [data-board-page]:has(> [data-card-head="hidden"]) {
+html[data-keyboard="open"] [data-board-page]:has(> [data-card-panel]) {
   padding-top: 0;
   padding-bottom: 0;
   gap: 0;
@@ -177,9 +178,7 @@ html[data-keyboard="open"]
   border-radius: 0;
 }
 
-html[data-keyboard="open"]
-  [data-board-page]:has(> [data-card-head="hidden"])
-  > header {
+html[data-keyboard="open"] [data-board-page]:has(> [data-card-panel]) > header {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -306,6 +305,18 @@ html[data-keyboard="open"] [data-card-tight] [data-card-actions-label] {
     grid-row: 1;
   }
 }
+}
+
+/*
+ * The strip under the screen holds only what the screen puts in it: a
+ * terminal's buttons and who holds it, an editor's Save. Status is in the
+ * header's More. Where a screen puts nothing there (the board, the graph, a
+ * PDF), the strip gives its row back rather than stand empty above the tab bar.
+ */
+[data-phone-status]:not([data-strip-own]):not(:has([data-keys-slot] > *)):not(
+    :has([data-owner-slot] > *)
+  ) {
+  display: none;
 }
 
 /*

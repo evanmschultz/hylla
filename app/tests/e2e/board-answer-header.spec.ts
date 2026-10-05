@@ -303,31 +303,15 @@ test.describe("answering a board question (live devserver)", () => {
       await expect(arrow).toHaveAccessibleName("Hide header");
 
       // Card actions stays while an answer is typed, a finger's size, and
-      // still named in words. Where the keyboard leaves the card tight, it
-      // keeps Back's row, so the open header is no taller for it.
+      // still named in words. A card left tight by the keyboard keeps it on
+      // Back's row: `phone-keyboard-typing.spec.ts` sizes the board as the
+      // phone app does, which this page's whole height never is.
       const actions = detail.getByRole("button", { name: "Card actions" });
       await expect(actions).toBeVisible();
       await expect(actions).toBeInViewport({ ratio: 1 });
       const actionsBox = await actions.boundingBox();
       expect(actionsBox?.width ?? 0).toBeGreaterThanOrEqual(44);
       expect(actionsBox?.height ?? 0).toBeGreaterThanOrEqual(44);
-      const tight = await detail.evaluate(
-        (el) => (el as HTMLElement).dataset.cardTight !== undefined,
-      );
-      // The smaller phone is the tight one, so the case is never skipped.
-      expect(tight, "a 375x667 card is tight with the keyboard up").toBe(
-        phone.name === "375x667",
-      );
-      if (tight) {
-        const backBox = await detail
-          .getByRole("button", { name: "Back to board" })
-          .boundingBox();
-        const middle = (b: typeof backBox) => (b ? b.y + b.height / 2 : NaN);
-        expect(
-          Math.abs(middle(actionsBox) - middle(backBox)),
-          "on Back's row",
-        ).toBeLessThanOrEqual(1);
-      }
       await shot("4c-card-actions-typing");
 
       // Kept open: the next key typed leaves it, and is typed.

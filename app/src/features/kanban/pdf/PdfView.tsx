@@ -281,14 +281,19 @@ function Pages({
   /** Zoom as last asked for, ahead of the render that shows it. */
   const asked = useRef(1);
 
-  /** Changes zoom, keeping the point at (`x`, `y`) of the viewer in place. */
+  /**
+   * Changes zoom, keeping the point at (`x`, `y`) of the viewer in place: the
+   * fingers' or the pointer's. A button has no point of its own; it keeps
+   * the viewer's left edge, where a line is read from, and the middle of the
+   * height, so the line being read stays in view with its start.
+   */
   const zoomTo = useCallback(
     (next: number, at?: { x: number; y: number }) => {
       const el = scroller.current;
       const to = clampZoom(next);
       asked.current = to;
       if (el) {
-        const x = at?.x ?? el.clientWidth / 2;
+        const x = at?.x ?? 0;
         const y = at?.y ?? el.clientHeight / 2;
         anchor.current = {
           x,

@@ -88,7 +88,7 @@ import {
   useSpacesBoot,
 } from "@/modules/spaces";
 import type { ReattachDesktopSession } from "@/modules/spaces/lib/serialize";
-import { StatusBar } from "@/modules/statusbar";
+import { StatusBar, StatusDetails } from "@/modules/statusbar";
 import {
   type FeatureKind,
   TabSwitcherHud,
@@ -1780,6 +1780,18 @@ export default function App() {
               searchRef={searchInlineRef}
               onOverrideLanguage={setOverrideLanguage}
               touch={compact}
+              // The phone offers Status in its header, on every screen; its
+              // strip then holds only what the screen puts there.
+              status={
+                isPhoneBuild() ? (
+                  <StatusDetails
+                    filePath={activeFilePath}
+                    onWorkspaceChange={handleWorkspaceChange}
+                    onOpenMini={openMini}
+                    hasComposer={hasComposer}
+                  />
+                ) : undefined
+              }
             />
           )}
 
@@ -1881,6 +1893,7 @@ export default function App() {
               saveDirty={activeEditorDirty}
               onSave={saveActiveFile}
               showPath={!isPhoneBuild()}
+              showStatus={!isPhoneBuild()}
             />
           )}
 

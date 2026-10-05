@@ -437,6 +437,137 @@ describe("the focused field and the keyboard", () => {
     p.remove();
   });
 
+  it("brings the field's own label up with it and its Send, where all three fit", () => {
+    const fake = install(874);
+    const stop = trackVisualViewport(document.createElement("div"));
+    const p = formPane(500, 560);
+    const label = document.createElement("label");
+    label.textContent = "Your answer";
+    p.field.id = "answer";
+    label.htmlFor = "answer";
+    p.field.before(label);
+    label.getBoundingClientRect = () =>
+      new DOMRect(0, 470 - p.scroller.scrollTop, 390, 20);
+    try {
+      // Read on just past the label: the field and Send show, the label is
+      // cut through at the top edge.
+      p.scroller.scrollTop = 465;
+      p.field.focus();
+      fake.vv.height = 480;
+      fake.fire("resize");
+      runFrames();
+      runFrames();
+
+      expect(p.send.getBoundingClientRect().bottom).toBeLessThanOrEqual(480);
+      // Whole, and inside the margin kept at the edge: never cut through.
+      expect(label.getBoundingClientRect().top).toBeGreaterThanOrEqual(12);
+    } finally {
+      stop();
+      p.remove();
+    }
+  });
+
+  /**
+   * A card's header opened by its arrow while an answer is typed: the pane
+   * the box scrolls in gets shorter from the top and, at the end of the card,
+   * cannot scroll on, so the box and its Send are pushed down under the
+   * keyboard with the field still focused and nothing typed.
+   */
+  describe("a pane that changes size under the focused field", () => {
+    let observers: { fire: () => void; watched: Element[] }[] = [];
+    afterEach(() => {
+      observers = [];
+      vi.unstubAllGlobals();
+      vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => {
+        frames.push(fn);
+        return frames.length;
+      });
+      vi.stubGlobal("cancelAnimationFrame", () => {});
+    });
+    function watchResizes() {
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          watched: Element[] = [];
+          constructor(cb: () => void) {
+            observers.push({ fire: cb, watched: this.watched });
+          }
+          observe(el: Element) {
+            this.watched.push(el);
+          }
+          disconnect() {
+            this.watched.length = 0;
+          }
+        },
+      );
+    }
+    /** Fires every observer watching `el`, as the browser would. */
+    const resized = (el: Element) => {
+      for (const o of observers) if (o.watched.includes(el)) o.fire();
+    };
+    /** A form at the end of its pane, pushed down by `shift` px. */
+    function endForm() {
+      const p = formPane(400, 452);
+      let shift = 0;
+      const at = (el: Element, top: number, height: number) => {
+        el.getBoundingClientRect = () =>
+          new DOMRect(0, top + shift - p.scroller.scrollTop, 390, height);
+      };
+      at(p.field, 400, 40);
+      at(p.send, 452, 44);
+      return { ...p, push: (by: number) => (shift = by) };
+    }
+
+    it("with the keyboard up, brings the field and its Send back above it", () => {
+      watchResizes();
+      const fake = install(874);
+      const stop = trackVisualViewport(document.createElement("div"));
+      const p = endForm();
+      try {
+        p.field.focus();
+        fake.vv.height = 520;
+        fake.fire("resize");
+        runFrames();
+        runFrames();
+        expect(p.scroller.scrollTop).toBe(0);
+
+        // The header above takes 120 px from the pane, and the form goes
+        // down with it.
+        p.push(120);
+        resized(p.scroller);
+        runFrames();
+
+        expect(p.send.getBoundingClientRect().bottom).toBeLessThanOrEqual(520);
+        expect(p.field.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+      } finally {
+        stop();
+        p.remove();
+      }
+    });
+
+    it("with the keyboard down, leaves the pane where the reader put it", () => {
+      watchResizes();
+      install(874);
+      const stop = trackVisualViewport(document.createElement("div"));
+      const p = endForm();
+      try {
+        p.field.focus();
+        runFrames();
+        // Read on past the box, which folds a card's header and grows the
+        // pane.
+        p.scroller.scrollTop = 600;
+        p.push(-40);
+        resized(p.scroller);
+        runFrames();
+
+        expect(p.scroller.scrollTop).toBe(600);
+      } finally {
+        stop();
+        p.remove();
+      }
+    });
+  });
+
   it("keeps the field in view when its Send is too far below to fit with it", () => {
     const fake = install(874);
     const stop = trackVisualViewport(document.createElement("div"));

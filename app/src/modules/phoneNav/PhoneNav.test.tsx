@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { forgetLinkedFiles, linkFile } from "@/modules/editor/lib/linkedFiles";
 import { PhoneDrawer } from "@/modules/sidebar/PhoneDrawer";
 import type {
   HyllaSidebarPanel,
@@ -201,6 +202,51 @@ describe("what the phone's tab bar does in the app", () => {
     expect(screen.getByTestId("terminals-list")).toBeTruthy();
     tap("Sidebar");
     expect(screen.getByText("Source Control panel")).toBeTruthy();
+  });
+
+  /**
+   * A file a card links opens in the file viewer, over the board. Nothing in
+   * the bar was lit while it showed: the reader came from the board and goes
+   * back to it.
+   */
+  it("a file opened from a card lights Board; any other file lights nothing", () => {
+    const pdf = "/Users/x/papers/twelve-pages.pdf";
+    linkFile(pdf, {
+      mediaType: "application/pdf",
+      read: async () => new ArrayBuffer(0),
+    });
+    const file = (id: number, path: string): Tab =>
+      ({
+        id,
+        kind: "editor",
+        spaceId: "s",
+        title: path,
+        path,
+        dirty: false,
+        preview: false,
+      }) as Tab;
+    const lit = (tabs: Tab[], activeId: number) => {
+      const { unmount } = render(
+        <PhoneNav
+          tabs={tabs}
+          activeId={activeId}
+          openFeature={() => {}}
+          drawer={{ showing: null, toggle: () => {} }}
+        />,
+      );
+      const current = within(bar())
+        .getAllByRole("button")
+        .filter((b) => b.getAttribute("aria-current") === "page")
+        .map((b) => b.textContent);
+      unmount();
+      return current;
+    };
+    try {
+      expect(lit([...TABS, file(4, pdf)], 4)).toEqual(["Board"]);
+      expect(lit([...TABS, file(5, "/Users/x/notes.txt")], 5)).toEqual([]);
+    } finally {
+      forgetLinkedFiles();
+    }
   });
 
   it("a second tap on the part already showing shuts the drawer", () => {

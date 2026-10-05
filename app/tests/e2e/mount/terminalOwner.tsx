@@ -34,6 +34,8 @@ export function mountTerminalOwner(
     ownStrip?: boolean;
     /** The phone's strip, which draws no path (`App` says so on the phone). */
     phone?: boolean;
+    /** A screen that puts nothing in the strip, as the board does. */
+    bare?: boolean;
   } = {},
 ): void {
   const internals = (
@@ -65,9 +67,9 @@ export function mountTerminalOwner(
         >
           {ROWS.join("\n")}
         </pre>
-        <TerminalOwnerCursor pty={PTY} />
+        {options.bare ? null : <TerminalOwnerCursor pty={PTY} />}
       </div>
-      <TerminalKeyBar leafId={LEAF} />
+      {options.bare ? null : <TerminalKeyBar leafId={LEAF} />}
       {options.ownStrip ? null : (
         <div data-testid="owner-strip">
           <StatusBar
@@ -83,6 +85,7 @@ export function mountTerminalOwner(
             saveDirty={options.saveDirty ?? false}
             onSave={() => {}}
             showPath={options.phone !== true}
+            showStatus={options.phone !== true}
           />
         </div>
       )}

@@ -592,6 +592,149 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     });
   }
 
+  /**
+   * The header opened by its arrow while an answer is typed. On the phone the
+   * board's own heading came back with it, and the strip left between the
+   * header and the keyboard showed half of the box and no Send.
+   *
+   * The stand-in keyboard here is everything the phone app puts between the
+   * board and the bottom of the screen and above it: on an iPhone SE the board
+   * gets 247 pt (the phone's header ends at 108 pt, the bar over the keyboard
+   * starts at 355 pt). The 320 pt screen, a zoomed phone, keeps the same share.
+   * The 402 pt one is an iPhone 17 Pro: 336 pt between the same two edges.
+   */
+  for (const phone of [
+    { w: 402, h: 874, board: 336 },
+    { w: 375, h: 667, board: 247 },
+    { w: 320, h: 568, board: 210 },
+  ]) {
+    test(`at ${phone.w} wide, the header opened while typing keeps the board's heading away and Send shown`, async ({
+      page,
+    }, testInfo) => {
+      test.skip(
+        !testInfo.project.name.endsWith("375x667"),
+        "sets its own phone size; one project per engine runs it",
+      );
+      const errors = collectBrowserErrors(page);
+      const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
+      expect(res.ok(), `GET /kanban_board → ${res.status()}`).toBe(true);
+      const card = (
+        (await res.json()) as { free_cards: FreeCard[] }
+      ).free_cards.find((c) => c.id.endsWith("/e2e-shorttall-mobile-375x667"));
+      if (card === undefined)
+        throw new Error("no short-question card seeded; run with --seed-board");
+      expect(card.questions[0].answers, "the spec never answers it").toEqual(
+        [],
+      );
+      await page.setViewportSize({ width: phone.w, height: phone.h });
+      await page.addInitScript(fakeKeyboard);
+      await page.goto(KANBAN_URL);
+      const opener = page.locator(`[data-board-card-id="${card.id}"]`);
+      await expect(opener).toBeVisible({ timeout: 30_000 });
+      await opener.click();
+      await page.addScriptTag({
+        type: "module",
+        content: [
+          'import "/src/mobile/phoneInputs.css";',
+          'import { trackVisualViewport } from "/src/mobile/viewport.ts";',
+          "trackVisualViewport(document.documentElement);",
+        ].join("\n"),
+      });
+      await framePhoneShell(page);
+      const detail = page.getByTestId("kanban-card-detail");
+      const box = detail.getByRole("textbox", {
+        name: "Your answer to: Fjord or Lagom?",
+      });
+      await expect(box).toBeFocused();
+      await showKeyboard(page, phone.h - phone.board);
+      await page.keyboard.type("Fjord.");
+      await expect(detail).toHaveAttribute("data-card-head", "hidden");
+      await expectSendShown(page, "Send with the header folded");
+
+      await detail.getByRole("button", { name: "Show header" }).click();
+      await expect(detail).toHaveAttribute("data-card-head", "shown");
+      await expect(box).toBeFocused();
+      await expect(
+        detail.getByRole("button", { name: "Back to board" }),
+      ).toBeInViewport({ ratio: 1 });
+      await page.screenshot({
+        path: testInfo.outputPath(
+          `phone-typing-header-open-${phone.w}-${testInfo.project.name}.png`,
+        ),
+      });
+
+      // The board's heading stays away while a card is typed into: it is
+      // clipped to nothing, and still read out.
+      const heading = page.getByRole("heading", { level: 1, name: "Board" });
+      await expect(heading).toHaveCount(1);
+      expect(
+        await heading.evaluate(
+          (el) => el.closest("header")?.getBoundingClientRect().height ?? -1,
+        ),
+        "the board's heading takes no room",
+      ).toBeLessThanOrEqual(1);
+      expect(
+        await detail.evaluate(
+          (el) =>
+            el.getBoundingClientRect().top -
+            (el.parentElement?.getBoundingClientRect().top ?? 0),
+        ),
+        "nothing of the board's page sits above the card",
+      ).toBeLessThanOrEqual(0.5);
+      await expectSendShown(page, "Send with the header opened");
+      await expectLineShown(
+        page,
+        "the line being typed with the header opened",
+      );
+
+      // The smaller phones leave the card tight: the header keeps one row for
+      // Back and Card actions, which still has a finger's size and its name.
+      const tight = await detail.evaluate(
+        (el) => (el as HTMLElement).dataset.cardTight !== undefined,
+      );
+      if (phone.w < 402)
+        expect(tight, "tight on the smaller phones, so the case is run").toBe(
+          true,
+        );
+      const actions = detail.getByRole("button", { name: "Card actions" });
+      await expect(actions).toBeInViewport({ ratio: 1 });
+      const actionsBox = await actions.boundingBox();
+      expect(actionsBox?.width ?? 0).toBeGreaterThanOrEqual(44);
+      expect(actionsBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+      if (tight) {
+        const backBox = await detail
+          .getByRole("button", { name: "Back to board" })
+          .boundingBox();
+        const middle = (b: typeof backBox) => (b ? b.y + b.height / 2 : NaN);
+        expect(
+          Math.abs(middle(actionsBox) - middle(backBox)),
+          "on Back's row",
+        ).toBeLessThanOrEqual(1);
+      }
+      // The box's own label is whole where any of it shows: never a line cut
+      // through the middle at the scroller's edge.
+      const label = await box.evaluate((el) => {
+        const named = (el as HTMLTextAreaElement).labels?.[0];
+        const scroller = el
+          .closest('[data-testid="kanban-card-body"]')
+          ?.getBoundingClientRect();
+        if (!named || !scroller) return "no label or no scroller";
+        const at = named.getBoundingClientRect();
+        if (at.height === 0 || at.bottom <= scroller.top) return "away";
+        if (at.top < scroller.top - 0.5)
+          return `cut at the top: ${at.top} < ${scroller.top}`;
+        return "whole";
+      });
+      expect(["whole", "away"], label).toContain(label);
+
+      // Typed on, Send still shows.
+      await page.keyboard.type(" Lagom.");
+      await expectSendShown(page, "Send after typing with the header opened");
+      await expect(page.locator('[role="alert"]')).toHaveCount(0);
+      expect(errors, errors.join("\n")).toHaveLength(0);
+    });
+  }
+
   test("the keyboard put away and brought back, and the phone turned both ways, still show the line being typed", async ({
     page,
   }, testInfo) => {

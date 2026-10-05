@@ -108,6 +108,31 @@ describe("the phone header is not the desktop header", () => {
     expect(p.onToggleSidebar).not.toHaveBeenCalled();
   });
 
+  // The phone's strip under the screen holds no Status button: on the board
+  // it was a whole row for one icon. Status is a word in More, on every
+  // screen, and opens what the button did.
+  it("More holds Status, which opens the status details", async () => {
+    render(
+      <Header
+        {...props()}
+        touch
+        status={<p data-testid="status-details">Nothing to report</p>}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("button", { name: "Status" }));
+    // Once More has handed focus back, which Radix does a task later.
+    const sheet = await screen.findByRole("dialog", { name: "Status" });
+    expect(sheet.contains(screen.getByTestId("status-details"))).toBe(true);
+    expect(screen.queryByRole("dialog", { name: "More" })).toBeNull();
+  });
+
+  it("More holds no Status where the app gives none", () => {
+    render(<Header {...props()} touch />);
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    expect(screen.queryByRole("button", { name: "Status" })).toBeNull();
+  });
+
   // A fixed 192 px field overran the row at 150% zoom (268 CSS px wide) and
   // pushed More off the screen; the tab name steps aside instead.
   it("an open search takes the tab name's room, never a fixed width", () => {

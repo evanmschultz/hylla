@@ -46,7 +46,7 @@ vi.mock("@/components/ui/tooltip", () => ({
   TooltipTrigger: ({ children }: { children: ReactNode }) => children,
 }));
 
-import { COMPACT_MENU_POSITION, StatusBar } from "./StatusBar";
+import { COMPACT_MENU_POSITION, StatusBar, StatusDetails } from "./StatusBar";
 
 const base = {
   cwd: "/w",
@@ -163,6 +163,53 @@ describe("compact status bar", () => {
     expect(cls).toContain("max-h-(--radix-popover-content-available-height)");
     expect(cls).toContain("max-w-(--radix-popover-content-available-width)");
     expect(cls).toContain("overflow-y-auto");
+  });
+
+  /**
+   * On the phone the header's More holds Status, in a word, on every screen;
+   * the strip holds only what the screen puts in it, and a screen that puts
+   * nothing there (the board, the graph, a PDF) gets the row back.
+   */
+  it("on the phone the strip draws no Status button and says it holds nothing of its own", () => {
+    render(<StatusBar {...base} compact showPath={false} showStatus={false} />);
+    expect(screen.queryByRole("button", { name: "Status" })).toBeNull();
+    expect(
+      screen.getByTestId("phone-status-strip").hasAttribute("data-strip-own"),
+    ).toBe(false);
+  });
+
+  it.each([
+    ["an unsaved file's Save", { saveDirty: true, onSave: () => {} }],
+    ["a private tab's mark", { privateActive: true }],
+    ["a path line", { showPath: true }],
+    ["the Status button", { showStatus: true }],
+  ])("a strip holding %s says it holds something of its own", (_, own) => {
+    render(
+      <StatusBar
+        {...base}
+        compact
+        showPath={false}
+        showStatus={false}
+        {...own}
+      />,
+    );
+    expect(
+      screen.getByTestId("phone-status-strip").hasAttribute("data-strip-own"),
+    ).toBe(true);
+  });
+
+  it("the status details stand alone, and say when there is nothing to report", () => {
+    render(
+      <StatusDetails
+        filePath={null}
+        onWorkspaceChange={() => {}}
+        onOpenMini={() => {}}
+        hasComposer={false}
+      />,
+    );
+    const note = screen.getByText("No status to report");
+    expect(note.className).toContain("only:block");
+    expect(note.parentElement?.children.length).toBe(1);
   });
 
   it("overflow menu never opens as an empty bubble when every pill is idle", () => {

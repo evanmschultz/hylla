@@ -5,12 +5,19 @@ import { labelFor, type Tab } from "@/modules/tabs";
 import {
   Add01Icon,
   CommandIcon,
+  InformationCircleIcon,
   Menu01Icon,
   MoreHorizontalIcon,
   Settings01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type RefObject, useState } from "react";
+import {
+  type ComponentProps,
+  type ReactNode,
+  type RefObject,
+  useRef,
+  useState,
+} from "react";
 import {
   SearchInline,
   type SearchInlineHandle,
@@ -30,6 +37,8 @@ type Props = {
   onOpenSettings: () => void;
   searchTarget: SearchTarget;
   searchRef: RefObject<SearchInlineHandle | null>;
+  /** What the desktop is doing, shown from More's Status. */
+  status?: ReactNode;
 };
 
 type Entry = { label: string; icon: typeof Add01Icon; run: () => void };
@@ -56,8 +65,13 @@ export function PhoneHeader({
   onOpenSettings,
   searchTarget,
   searchRef,
+  status,
 }: Props) {
   const [more, setMore] = useState(false);
+  const [showingStatus, setShowingStatus] = useState(false);
+  const moreButton = useRef<HTMLButtonElement>(null);
+  /** What a More entry opens once More has closed. */
+  const then = useRef<(() => void) | null>(null);
   // An open search takes the tab name's room: a fixed-width field overran the
   // row at a big zoom, and a wider one shows more of what is being typed.
   const [searching, setSearching] = useState(false);
@@ -66,6 +80,17 @@ export function PhoneHeader({
   const entries: Entry[] = [
     { label: "New tab", icon: Add01Icon, run: onNew },
     { label: "Commands", icon: CommandIcon, run: onOpenCommandPalette },
+    ...(status === undefined
+      ? []
+      : [
+          {
+            label: "Status",
+            icon: InformationCircleIcon,
+            run: () => {
+              then.current = () => setShowingStatus(true);
+            },
+          },
+        ]),
     { label: "Settings", icon: Settings01Icon, run: onOpenSettings },
   ];
 
@@ -118,6 +143,7 @@ export function PhoneHeader({
       />
 
       <Button
+        ref={moreButton}
         variant="ghost"
         size="icon-touch"
         className="rounded-md text-muted-foreground"
@@ -128,35 +154,85 @@ export function PhoneHeader({
         <HugeiconsIcon icon={MoreHorizontalIcon} size={20} strokeWidth={1.75} />
       </Button>
 
-      <Sheet open={more} onOpenChange={setMore}>
-        <SheetContent
-          side="bottom"
-          showCloseButton={false}
-          aria-describedby={undefined}
-          className="gap-0"
+      <TitledSheet
+        title="More"
+        open={more}
+        onOpenChange={setMore}
+        onCloseAutoFocus={(e) => {
+          // A sheet opened from here takes focus once this one has handed
+          // it back, or the hand-back would pull it out of the new sheet.
+          const run = then.current;
+          then.current = null;
+          if (run === null) return;
+          e.preventDefault();
+          run();
+        }}
+      >
+        <ul className="py-1">
+          {entries.map((e) => (
+            <li key={e.label}>
+              <button
+                type="button"
+                onClick={() => {
+                  setMore(false);
+                  e.run();
+                }}
+                className="flex h-12 w-full items-center gap-3 px-4 text-left text-sm"
+              >
+                <HugeiconsIcon icon={e.icon} size={18} strokeWidth={1.75} />
+                {e.label}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </TitledSheet>
+
+      {status === undefined ? null : (
+        <TitledSheet
+          title="Status"
+          open={showingStatus}
+          onOpenChange={setShowingStatus}
+          onCloseAutoFocus={(e) => {
+            // Back to More, where Status was asked for.
+            e.preventDefault();
+            moreButton.current?.focus();
+          }}
         >
-          <SheetTitle className="flex h-12 shrink-0 items-center border-b border-border/60 px-4 text-sm">
-            More
-          </SheetTitle>
-          <ul className="py-1">
-            {entries.map((e) => (
-              <li key={e.label}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMore(false);
-                    e.run();
-                  }}
-                  className="flex h-12 w-full items-center gap-3 px-4 text-left text-sm"
-                >
-                  <HugeiconsIcon icon={e.icon} size={18} strokeWidth={1.75} />
-                  {e.label}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </SheetContent>
-      </Sheet>
+          <div className="px-2 pb-2">{status}</div>
+        </TitledSheet>
+      )}
     </div>
+  );
+}
+
+/** A sheet from the bottom with its name on a row of its own. */
+function TitledSheet({
+  title,
+  open,
+  onOpenChange,
+  onCloseAutoFocus,
+  children,
+}: {
+  title: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onCloseAutoFocus: ComponentProps<typeof SheetContent>["onCloseAutoFocus"];
+  children: ReactNode;
+}) {
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent
+        side="bottom"
+        showCloseButton={false}
+        aria-describedby={undefined}
+        className="gap-0"
+        onCloseAutoFocus={onCloseAutoFocus}
+      >
+        <SheetTitle className="flex h-12 shrink-0 items-center border-b border-border/60 px-4 text-sm">
+          {title}
+        </SheetTitle>
+        {children}
+      </SheetContent>
+    </Sheet>
   );
 }
