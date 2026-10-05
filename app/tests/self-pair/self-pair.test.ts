@@ -25,7 +25,7 @@ afterEach(() => {
 
 /** The scratch-root declaration, never the developer's real one. */
 function scratchEnv(root: string): NodeJS.ProcessEnv {
-  const env = { ...process.env, CASCADE_SCRATCH_ROOT: root };
+  const env: NodeJS.ProcessEnv = { ...process.env, CASCADE_SCRATCH_ROOT: root };
   delete env.CASCADE_SCRATCH_REQUIRE_MOUNT;
   return env;
 }
@@ -137,7 +137,9 @@ describe("lanes.py declare", () => {
     });
     expect({ status: run.status, out: run.stdout + run.stderr }).toEqual({
       status: 0,
-      out: expect.stringMatching(/lanes_declare: \d+ case\(s\), 0 failure\(s\)/),
+      out: expect.stringMatching(
+        /lanes_declare: \d+ case\(s\), 0 failure\(s\)/,
+      ),
     });
     expect(run.stdout).not.toContain("SKIP");
   }, 300_000);
