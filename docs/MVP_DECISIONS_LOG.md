@@ -16806,3 +16806,41 @@ connection is FAST and smooth!").
 Broken if: a phone scroll takes control or resizes the desktop terminal; a reconnected phone cannot
 scroll a fullscreen program's history; the fix slows the link.
 
+## DL-489 · HOW GDD WORKS: AGENTS ACT ONLY THROUGH GDD TOOLS; THE SYSTEM WRITES FILES, EDGES AND THE DB BRANCH; OTHERS SUMMARISE; VERIFY, THEN MERGE INTO THE USER'S BRANCH (dev-ruled 2026-10-04, board card 1f855907)
+
+The developer's words are kept in full with the card's answer; this entry states the rules.
+
+1. A GDD agent has no harness read or write tools; it acts only through Hylla's GDD MCP tools. The
+   system edits the files on the branch checkout (through bage), runs formatting and linting, and in
+   the same step updates the artifact's branch in the database, which links to its parent branch
+   instead of copying it (copy-on-write).
+2. The writing agent never writes its own edges or summaries. Edges are built by the system from the
+   language server and tree-sitter as files are created, edited and deleted, so agents and reviewers
+   can navigate during the work. Doc-to-code edges are proposed by one agent and confirmed by a
+   second. Summaries are written by a separate agent by default (configurable).
+3. When a node changes, every node that contains it or depends on it has its old window closed (version,
+   snapshot, git hash) and a new one opened with a new summary; a new node linking to existing ones
+   does the same.
+4. Formatting and linting never run while bage holds a file: they queue and run file by file, then
+   on the whole project before any git step. A building agent runs only its own tests and stays alive
+   until they are green, escalating on the board if it cannot. The system orders writes so agents
+   never fail because another agent's write is in flight, and a busy file gets a clear "wait, then
+   retry" message.
+5. Before merge, a full structural ingest of the branch byte-verifies that nodes and edges match the
+   code (no drift); then the user-defined tests, full CI and linting run; then Hylla fires the merge
+   by itself, per the user's (or the repo's) settings.
+6. A merge targets the user's checked-out branch, not necessarily main. Work branches nest: an
+   agent's or small group's branch merges into a feature branch, which merges into the checked-out
+   branch. Every git step runs through Hylla, so it is tracked and nothing drifts; a git conflict
+   stops loudly and is fixed with GDD, with the graph showing what is affected and why.
+7. Enrichment is local in MVP (not shared). Content embeddings run when the user chooses; summaries
+   run at merge by default, configurable to run at each successful merge into the checked-out
+   branch. Maintainers run a full ingest with enrichment to evaluate a pull request.
+8. Open for discussion (board card): the names for the nested branches; where repo-shared defaults
+   live (the developer mentioned a repo `.hylla/` with a local override, against DL-390); and the
+   shipped defaults that make Hylla good, fast and moderately priced from the first use.
+
+Broken if: a GDD agent edits a file or writes an edge or its own summary; linting runs while bage
+holds a file; a merge runs before the byte-verify ingest and the user's checks pass; a git conflict
+is silent.
+
