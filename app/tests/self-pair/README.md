@@ -14,6 +14,8 @@ human and no second machine.
 
 `self-pair.sh` in this directory is that procedure, end to end.
 
+`self-pair.sh --declare full-app <tag>` then lets the phone start the shipped whole-app list; `declare.sh` refuses unless the running desktop is a lane test app (`app.hylla.test.<tag>`, data in `hylla-lanetest-<tag>`).
+
 ## Isolation — not optional
 
 Every one of these is per-agent: WebDriver port, remote-link port, data dir,
