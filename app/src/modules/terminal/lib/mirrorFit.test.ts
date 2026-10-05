@@ -719,7 +719,12 @@ describe("useMirrorFit opens on the latest output", () => {
       pool.term.buffer.active.cursorY = 115;
       const { el, box } = scroller(390, 700);
       box.reach = 10_000;
-      renderHook(() => useMirrorFit(leaf, true, { current: el }));
+      let back: boolean | null = null;
+      renderHook(() =>
+        useMirrorFit(leaf, true, { current: el }, "mirror", undefined, (b) => {
+          back = b;
+        }),
+      );
       const off = trackTouchScroll(el, {
         scroller: () => el,
         term: () => pool.term as never,
@@ -729,7 +734,7 @@ describe("useMirrorFit opens on the latest output", () => {
       const pin = await pinFor(115, 700);
       expect(pin).toBeGreaterThan(400);
       expect(el.scrollTop).toBe(pin);
-      return { el, pin, off };
+      return { el, pin, off, back: () => back };
     }
 
     /** A finger held still before it lifts, so the lift starts no glide. */
@@ -775,6 +780,55 @@ describe("useMirrorFit opens on the latest output", () => {
       fireEvent.touchEnd(el, { touches: [] });
       await frame();
       expect(el.scrollTop).toBe(pin);
+      off();
+    });
+
+    /**
+     * Seen on a simulator: the phone shows part of a taller desktop screen, so
+     * a drag back first moves this view, and the terminal's own history has
+     * not moved at all. The rows shown were not the live ones, yet the cover
+     * over them came back whole, as if the reader were at the bottom.
+     */
+    it("says the view is back while the reader has it above the prompt", async () => {
+      const { el, pin, off, back } = await pinnedView(29);
+      expect(back(), "pinned to the prompt").toBe(false);
+
+      fireEvent.touchStart(el, finger(100));
+      fireEvent.touchMove(el, finger(300));
+      await frame();
+      await rest(el, 300);
+      fireEvent.touchEnd(el, { touches: [] });
+      await frame();
+      expect(el.scrollTop).toBe(pin - 200);
+      expect(pool.term.scrolledBack, "the history itself").toBe(0);
+      expect(back(), "left above the prompt").toBe(true);
+
+      // Back down to the prompt: following it, so live again.
+      fireEvent.touchStart(el, finger(300));
+      fireEvent.touchMove(el, finger(100));
+      await frame();
+      await rest(el, 100);
+      fireEvent.touchEnd(el, { touches: [] });
+      await frame();
+      expect(el.scrollTop).toBe(pin);
+      expect(back(), "at the prompt again").toBe(false);
+      off();
+    });
+
+    it("is live again when typing brings the view back to the line", async () => {
+      const { noteTypedInto } = await import("./mirrorFit");
+      const { el, off, back } = await pinnedView(30);
+      fireEvent.touchStart(el, finger(100));
+      fireEvent.touchMove(el, finger(300));
+      await frame();
+      await rest(el, 300);
+      fireEvent.touchEnd(el, { touches: [] });
+      await frame();
+      expect(back()).toBe(true);
+
+      noteTypedInto(30);
+      await frame();
+      expect(back()).toBe(false);
       off();
     });
 

@@ -180,6 +180,10 @@ function fontMetrics(p: FontPrefs): string {
  * The pinch is a look, not a setting: it lasts while the fingers are down and
  * lets go of the fit on release.
  *
+ * `onBack` hears whether the reader has this view away from the live rows: a
+ * grid taller than the view is read back by moving the view, before the
+ * terminal's own history moves at all.
+ *
  * With the keyboard, the keys sheet or Compose over the view's bottom, the
  * picture slides up by what covers it and the bottom lines stay in view
  * (DL-458). The phone's own terminal (`kind` "own") gets that slide and the
@@ -192,8 +196,13 @@ export function useMirrorFit(
   kind: PhoneView = "mirror",
   /** Where the finger lands, when that is wider than the view: its cover too. */
   surfaceRef?: RefObject<HTMLElement | null>,
+  onBack?: (back: boolean) => void,
 ): void {
   const pinchRef = useRef(1);
+  // Heard without re-running the effect: a new function each render must not
+  // drop the reader's place.
+  const onBackRef = useRef(onBack);
+  onBackRef.current = onBack;
   // The keyboard takes HEIGHT only, so the font is sized off the height the
   // view has with the keyboard shut; otherwise typing would reflow the text.
   // Kept per width: a height from before a rotation is another screen's, and
@@ -201,11 +210,15 @@ export function useMirrorFit(
   const restRef = useRef(new Map<number, number>());
 
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      onBackRef.current?.(false);
+      return;
+    }
     const view = scrollRef.current;
     if (!view) return;
 
     let frame = 0;
+    let saidBack: boolean | null = null;
     let bound: Terminal | null = null;
     let subs: { dispose(): void }[] = [];
     let lastHeight = 0;
@@ -501,6 +514,10 @@ export function useMirrorFit(
       // its way between two sizes, and that offset is nobody looking back.
       // Let go within a row of the pin, the view follows again.
       following = dragging ? false : readerMoved ? pins : following || pins;
+      if (saidBack !== !following) {
+        saidBack = !following;
+        onBackRef.current?.(saidBack);
+      }
       const touched = readerMoved;
       readerMoved = false;
       if (following) {
