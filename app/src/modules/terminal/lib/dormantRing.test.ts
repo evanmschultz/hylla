@@ -95,6 +95,24 @@ describe("DormantRing", () => {
     expect(drainToString(ring)).toBe("fresh");
   });
 
+  // The computer already bounded a replay by its declared size; a smaller
+  // ring here would cut what it kept.
+  it("holds a replay whole past its cap, and as much from then on", () => {
+    const ring = new DormantRing(32, 8);
+    const replay = "r\n".repeat(50);
+    ring.pushWhole(enc.encode(replay.slice(0, 60)));
+    ring.pushWhole(enc.encode(replay.slice(60)));
+    expect(ring.byteLength()).toBe(100);
+    ring.push(enc.encode("L".repeat(40)));
+    const kept = ring.byteLength();
+    expect(kept).toBeGreaterThan(100 - 8);
+    expect(kept).toBeLessThanOrEqual(100);
+
+    const whole = new DormantRing(32, 8);
+    whole.pushWhole(enc.encode(replay));
+    expect(drainToString(whole)).toBe(replay);
+  });
+
   it("handles a single push far larger than the cap", () => {
     const ring = new DormantRing(32, 8);
     const big = `${"y".repeat(500)}\n${"tail".repeat(4)}`;

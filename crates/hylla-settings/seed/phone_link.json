@@ -8,7 +8,7 @@
     "device_ttl_secs": 2592000,
     "expiry_recheck_secs": 60,
     "settings_recheck_ms": 1000,
-    "replay_ring_bytes": 262144,
+    "replay_ring_bytes": 2097152,
     "broadcast_chunks": 256,
     "osc_selectors": [0, 2, 8],
     "osc_max_bytes": 4096,

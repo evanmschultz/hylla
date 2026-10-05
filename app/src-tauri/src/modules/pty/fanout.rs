@@ -177,6 +177,78 @@ impl Replay {
         modes.feed(&self.bytes);
         modes.alternate_screen()
     }
+
+    /// Whether a viewer of this replay is missing output it could scroll back
+    /// to: older output was dropped, and nothing kept here erased the screen
+    /// and its history afterwards. Once both are erased, as `clear` and a
+    /// full-screen redraw do, nothing older is on the computer either, so a
+    /// viewer told otherwise is told something false.
+    pub fn history_cut(&self) -> bool {
+        self.truncated && !erases_everything_before(&self.bytes)
+    }
+}
+
+const ESC: u8 = 0x1b;
+
+/// Whether `bytes` leave the normal screen and its history holding only what
+/// `bytes` themselves wrote: a full reset; a history erase while the screen
+/// holds only what came after a screen erase; or a screen erase while the
+/// history is erased and nothing has scrolled into it since. Erases on the
+/// alternate screen leave the normal one alone, so they do not count.
+fn erases_everything_before(bytes: &[u8]) -> bool {
+    let mut alternate = false;
+    let mut screen_fresh = false;
+    let mut history_empty = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != ESC {
+            // Anything written can scroll a line of the screen into history.
+            if !alternate {
+                history_empty = false;
+            }
+            i += 1;
+            continue;
+        }
+        match bytes.get(i + 1) {
+            Some(b'c') => return true,
+            Some(b'[') => {
+                let params = i + 2;
+                let Some(len) = bytes[params..]
+                    .iter()
+                    .position(|b| (0x40..=0x7e).contains(b))
+                else {
+                    return false;
+                };
+                let end = params + len;
+                match (&bytes[params..end], bytes[end]) {
+                    ([b'?', modes @ ..], last @ (b'h' | b'l')) => {
+                        let switches = modes
+                            .split(|&b| b == b';')
+                            .any(|m| matches!(m, b"1049" | b"1047" | b"47"));
+                        if switches {
+                            alternate = last == b'h';
+                        }
+                    }
+                    (b"2", b'J') if !alternate => {
+                        if history_empty {
+                            return true;
+                        }
+                        screen_fresh = true;
+                    }
+                    (b"3", b'J') if !alternate => {
+                        if screen_fresh {
+                            return true;
+                        }
+                        history_empty = true;
+                    }
+                    _ => {}
+                }
+                i = end + 1;
+            }
+            _ => i += 2,
+        }
+    }
+    false
 }
 
 /// Where a replay cut at an arbitrary byte begins. First choice: just past a
@@ -212,6 +284,7 @@ impl Ring {
 
 pub struct Fanout {
     ring: Arc<Mutex<Ring>>,
+    ring_bytes: usize,
 }
 
 // A panic elsewhere must not take terminal output down with it; the ring's
@@ -228,7 +301,14 @@ impl Fanout {
                 replay: ReplayRing::new(limits.ring_bytes),
                 tx,
             })),
+            ring_bytes: limits.ring_bytes,
         }
+    }
+
+    /// The declared replay size: every ring that feeds this one must keep at
+    /// least this much, or the smaller one decides what a viewer gets.
+    pub fn ring_bytes(&self) -> usize {
+        self.ring_bytes
     }
 
     /// Never blocks on a subscriber: broadcast::Sender::send is synchronous
@@ -773,6 +853,105 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A cut replay says older output is on the computer only while some is:
+    /// once the screen and its history were both erased after the cut, as
+    /// `clear` and Claude Code's full redraws do, nothing older is anywhere.
+    #[test]
+    fn a_cut_says_history_is_missing_only_until_the_screen_and_history_are_erased() {
+        let cap = 16 * 1024;
+        let old = burst(4 * cap, b"old line\r\n");
+        let after: &[u8] = b"new line\r\n$ ";
+        let cut = |tail: &[&[u8]]| {
+            let replay = pushed(cap, &[&old, &tail.concat()]);
+            (replay.truncated, replay.history_cut())
+        };
+        let cases = [
+            ("no erase", cut(&[after]), (true, true)),
+            (
+                "clear: home, screen, history",
+                cut(&[b"\x1b[H\x1b[2J\x1b[3J", after]),
+                (true, false),
+            ),
+            (
+                "history, home, screen",
+                cut(&[b"\x1b[3J\x1b[H\x1b[2J", after]),
+                (true, false),
+            ),
+            ("full reset", cut(&[b"\x1bc", after]), (true, false)),
+            (
+                "screen, then lines, then history: the screen held only new lines",
+                cut(&[b"\x1b[2J", b"shown\r\n", b"\x1b[3J", after]),
+                (true, false),
+            ),
+            (
+                "history only: the screen still holds old lines",
+                cut(&[b"\x1b[3J", after]),
+                (true, true),
+            ),
+            (
+                "screen only: the history still holds old lines",
+                cut(&[b"\x1b[2J", after]),
+                (true, true),
+            ),
+            (
+                "history, then lines that scroll old ones into it, then screen",
+                cut(&[b"\x1b[3J", b"pushed\r\n", b"\x1b[2J", after]),
+                (true, true),
+            ),
+            (
+                "erased on the alternate screen: the shell's history is untouched",
+                cut(&[b"\x1b[?1049h\x1b[H\x1b[2J\x1b[3J", after, b"\x1b[?1049l"]),
+                (true, true),
+            ),
+            (
+                "erased after leaving the alternate screen",
+                cut(&[
+                    b"\x1b[?1049h",
+                    after,
+                    b"\x1b[?1049l\x1b[H\x1b[2J\x1b[3J",
+                    after,
+                ]),
+                (true, false),
+            ),
+            (
+                "whole",
+                {
+                    let whole = pushed(cap, &[after]);
+                    (whole.truncated, whole.history_cut())
+                },
+                (false, false),
+            ),
+        ];
+        for (name, got, want) in cases {
+            assert_eq!(got, want, "{name}");
+        }
+    }
+
+    /// The modes header a cut replay opens with is read too: a replay cut
+    /// while a full-screen program ran opens on the alternate screen, so an
+    /// erase there leaves the shell's own history missing.
+    #[test]
+    fn a_cut_replay_opening_on_the_alternate_screen_keeps_the_shells_history_missing() {
+        let cap = 16 * 1024;
+        let body = burst(4 * cap, b"\x1b[2Kframe\r\n");
+        let replay = pushed(
+            cap,
+            &[
+                FULLSCREEN_START,
+                &body,
+                b"\x1b[H\x1b[2J\x1b[3J",
+                b"frame\r\n",
+            ],
+        );
+        assert_eq!(
+            (
+                replay.bytes.starts_with(FULLSCREEN_HEADER),
+                replay.history_cut()
+            ),
+            (true, true)
+        );
     }
 
     #[test]

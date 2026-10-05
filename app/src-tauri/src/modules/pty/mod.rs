@@ -855,7 +855,8 @@ fn detach_all(sessions: &Sessions) -> Vec<u32> {
 #[serde(rename_all = "lowercase")]
 pub enum Replayed {
     Full,
-    /// The ring evicted older output.
+    /// The ring evicted older output that the screen or its history still
+    /// held: see [`fanout::Replay::history_cut`].
     Truncated,
     /// The terminal was opened with no replay ring, so nothing was kept.
     None,
@@ -947,7 +948,7 @@ fn bind(
     let (replayed, replay_bytes) = match sink.reload.as_ref().map(|r| r.snapshot()) {
         None => (Replayed::None, 0),
         Some(replay) => {
-            let replayed = if replay.truncated {
+            let replayed = if replay.history_cut() {
                 Replayed::Truncated
             } else {
                 Replayed::Full
@@ -1439,6 +1440,43 @@ mod tests {
             "the ring keeps only its size"
         );
         assert!(first.windows(9).any(|w| w == b"tail-kept"));
+    }
+
+    /// A ring that evicted output, then saw the screen and its history
+    /// cleared: nothing older is anywhere, so the page is not told it was
+    /// trimmed. The same lines with no clear still say so.
+    #[test]
+    fn a_cut_ring_after_a_clear_reattaches_as_full() {
+        let map = Sessions::default();
+        let overflow = "i=0; while [ $i -lt 400 ]; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; i=$((i+1)); done\n";
+        let mut got = Vec::new();
+        for (id, clear) in [(75, true), (76, false)] {
+            let (first, data) = recording();
+            let (_, exit) = quiet();
+            let _shell = spawn_rings(
+                map.clone(),
+                id,
+                Owner::Desktop,
+                sh(),
+                data,
+                exit,
+                false,
+                Some(session::MIN_RELOAD_RING_BYTES),
+            );
+            type_into(&map, id, overflow);
+            if clear {
+                type_into(&map, id, "printf '\\033[H\\033[2J\\033[3J'\n");
+            }
+            type_into(&map, id, "echo af$((1+1))ter\n");
+            wait_for("the tail on the first page", || has(&first, "af2ter"));
+            let (page, data) = recording();
+            let (_, exit) = quiet();
+            detach_all(&map);
+            let reattached = reattach(&map, id, data, exit).expect("reattach");
+            assert!(has(&page, "af2ter"), "id {id}: the replay holds the tail");
+            got.push(reattached.replayed);
+        }
+        assert_eq!(got, [Replayed::Full, Replayed::Truncated]);
     }
 
     #[test]
@@ -2038,6 +2076,155 @@ mod tests {
             );
             wait_for("the phone's shell to end", || !alive(pid));
             wait_for("the daemon to forget it", || names(link).is_empty());
+        }
+
+        const TWO_MIB: usize = 2 * 1024 * 1024;
+
+        /// 24576 lines of 63 bytes, 64 once the terminal adds each carriage
+        /// return: 1.5 MiB, more than the desktop's shipped 1 MiB and less than
+        /// the phone's declared 2 MiB.
+        const PRINT_ONE_AND_A_HALF_MIB: &str = "awk 'BEGIN { for (i = 0; i < 24576; i++) printf \"line-%06d %050d\\n\", i, 0 }'; echo do$((1+1))ne\n";
+
+        /// The phone link's declaration, as `FanoutBounds` hands it to a spawn.
+        fn phone_link_declaring(replay: usize) -> hylla_config::Cascade {
+            let mut cascade = hylla_config::Cascade::new();
+            cascade.push(hylla_config::Layer::from_pairs(
+                [
+                    (
+                        "HYLLA_REMOTE_TERMINAL__REPLAY_RING_BYTES".to_owned(),
+                        replay.to_string(),
+                    ),
+                    (
+                        "HYLLA_REMOTE_TERMINAL__BROADCAST_CHUNKS".to_owned(),
+                        "256".to_owned(),
+                    ),
+                ]
+                .into_iter(),
+            ));
+            cascade
+        }
+
+        /// A terminal opened as `pty_open` opens it: `reload` is the opening
+        /// page's own preference, `cascade` the phone link's declaration.
+        fn open_declared(
+            link: &'static Link,
+            map: &Sessions,
+            id: u32,
+            owner: Owner,
+            reload: usize,
+            cascade: &hylla_config::Cascade,
+            data: Channel<Response>,
+        ) -> Arc<Session> {
+            let (_, exit) = quiet();
+            let session = session::spawn_daemon(
+                link,
+                id,
+                cascade,
+                &sh(),
+                owner,
+                portable_pty::PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                },
+                host(map, id),
+                Some(reload),
+                data,
+                exit,
+            )
+            .expect("the daemon starts the shell");
+            map.write().unwrap().insert(id, session.clone());
+            session
+        }
+
+        fn daemon_ring(link: &Link, name: &str) -> Option<usize> {
+            link.list()
+                .expect("list")
+                .into_iter()
+                .find(|l| l.session == name)
+                .map(|l| l.ring_bytes)
+        }
+
+        /// Whole: not cut, and holding the first and the last line printed.
+        fn whole(replay: &fanout::Replay) -> bool {
+            let text = String::from_utf8_lossy(&replay.bytes);
+            !replay.truncated && text.contains("line-000000 ") && text.contains("line-024575 ")
+        }
+
+        /// DL-524: the phone's 2 MiB is not cut by a smaller ring behind it.
+        /// The desktop page keeps its shipped 1 MiB; the daemon keeps as much
+        /// as the phone, so a relaunch still hands the phone the whole replay.
+        #[test]
+        fn a_one_and_a_half_mib_replay_reaches_the_phone_whole_live_and_after_a_relaunch() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (page, data) = recording();
+            let declared = phone_link_declaring(TWO_MIB);
+            let session = open_declared(link, &map, 31, Owner::Desktop, 1 << 20, &declared, data);
+            type_into(&map, 31, PRINT_ONE_AND_A_HALF_MIB);
+            wait_for("the whole print on the page", || has(&page, "do2ne"));
+            let live = session.fanout.as_ref().expect("declared").attach().0;
+            let kept = daemon_ring(link, "desktop-31");
+            drop(session);
+            quit(&map);
+
+            let map = Sessions::default();
+            let next = AtomicU32::new(1);
+            let fanout = Arc::new(fanout::Fanout::new(fanout::FanoutLimits {
+                ring_bytes: TWO_MIB,
+                broadcast_chunks: 64,
+            }));
+            adopt_from(link, &map, &next, |id, client, ring| {
+                session::adopt_with(link, id, client, Some(fanout.clone()), host(&map, id), ring)
+            })
+            .expect("adoption");
+            let relaunched = fanout.attach().0;
+            map.read().unwrap()[&31].kill().expect("end the shell");
+
+            assert_eq!(
+                (
+                    whole(&live),
+                    kept.is_some_and(|k| k >= TWO_MIB),
+                    whole(&relaunched),
+                ),
+                (true, true, true),
+                "daemon ring {kept:?}; relaunched replay {} bytes, cut {}",
+                relaunched.bytes.len(),
+                relaunched.truncated,
+            );
+        }
+
+        /// A phone's own terminal comes back to the phone through its reload
+        /// ring when the link returns, so that ring keeps the declared replay
+        /// even where the phone's own preference asks for less.
+        #[test]
+        fn a_phones_own_terminal_reattaches_with_the_whole_declared_replay() {
+            let (link, _dir) = private();
+            let map = Sessions::default();
+            let (page, data) = recording();
+            let declared = phone_link_declaring(TWO_MIB);
+            let session = open_declared(link, &map, 32, PHONE, 1 << 20, &declared, data);
+            type_into(&map, 32, PRINT_ONE_AND_A_HALF_MIB);
+            wait_for("the whole print on the phone", || has(&page, "do2ne"));
+            let kept = daemon_ring(link, "phone-32");
+
+            let (back, data) = recording();
+            let (_, exit) = quiet();
+            let got = bind("remote_pty_reattach", &session, 32, data, exit).expect("reattach");
+            let back = fanout::Replay {
+                bytes: back.lock().unwrap().clone(),
+                truncated: got.replayed != Replayed::Full,
+            };
+            session.kill().expect("end the shell");
+
+            assert_eq!(
+                (whole(&back), kept.is_some_and(|k| k >= TWO_MIB)),
+                (true, true),
+                "replayed {:?}, {} bytes; daemon ring {kept:?}",
+                got.replayed,
+                got.replay_bytes,
+            );
         }
 
         /// The phone mirrors a desktop terminal through its fanout, so a
