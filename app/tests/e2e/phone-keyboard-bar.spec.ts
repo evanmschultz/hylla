@@ -1,7 +1,5 @@
 import { copyFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
-
-import AxeBuilder from "@axe-core/playwright";
 import {
   expect,
   type Locator,
@@ -9,8 +7,8 @@ import {
   type TestInfo,
   test,
 } from "@playwright/test";
-
 import { BACKEND, SETTINGS_ROUTES, transitionsDone } from "./a11y-ipc";
+import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
 import {
   fakeKeyboard,

@@ -1,5 +1,5 @@
-import AxeBuilder from "@axe-core/playwright";
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 
@@ -113,9 +113,6 @@ test.describe("board card actions (live devserver)", () => {
       columns.getByRole("button", { name: "Backlog", exact: true }),
     ).toHaveAttribute("aria-current", "true");
     await expect(columns).toBeInViewport({ ratio: 1 });
-    await page.evaluate(() =>
-      Promise.all(document.getAnimations().map((a) => a.finished)),
-    );
     axe = await new AxeBuilder({ page })
       .include('[data-testid="kanban-card-move-to"]')
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])

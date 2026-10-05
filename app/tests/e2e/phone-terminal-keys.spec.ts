@@ -1,4 +1,3 @@
-import AxeBuilder from "@axe-core/playwright";
 import {
   expect,
   type Locator,
@@ -10,6 +9,7 @@ import {
   FONT_SIZE_MAX,
   rootFontSize,
 } from "../../src/modules/settings/fontSettings";
+import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
 import { picture } from "./picture";
 import { expectInsideScroller, expectNoOverlap, expectSteady } from "./steady";

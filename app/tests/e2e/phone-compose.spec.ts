@@ -1,4 +1,3 @@
-import AxeBuilder from "@axe-core/playwright";
 import {
   expect,
   type Locator,
@@ -6,8 +5,8 @@ import {
   type TestInfo,
   test,
 } from "@playwright/test";
-
 import { BACKEND, SETTINGS_ROUTES } from "./a11y-ipc";
+import { AxeBuilder } from "./a11y-scan";
 import { picture } from "./picture";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 
