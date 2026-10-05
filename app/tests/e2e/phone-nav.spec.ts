@@ -293,7 +293,6 @@ test("the phone's chrome passes axe, and the keyboard reaches the bar in order",
   const scan = await new AxeBuilder({ page })
     .include('[data-testid="phone-chrome"]')
     .withTags(WCAG_TAGS)
-    .withRules(["target-size"])
     .analyze();
   await info.attach(`axe-phone-nav-${info.project.name}.json`, {
     body: JSON.stringify(scan.violations, null, 2),

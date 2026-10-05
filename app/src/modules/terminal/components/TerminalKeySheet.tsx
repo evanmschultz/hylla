@@ -6,6 +6,8 @@ import {
   SheetDescription,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { ArrowRightToLineIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ComponentProps,
   type ReactNode,
@@ -42,45 +44,51 @@ type KeyDef = {
 type ModDef = { mod: keyof ChordMods; label: string; name: string };
 
 /**
- * The modifiers by the names printed on the desktop's own keys, in the order
- * a Mac's menus list them. A Mac has no Alt key, and only a Mac has Command.
+ * The modifiers by the marks printed on the desktop's own keys, in the order
+ * a Mac's menus list them, each named in words for a screen reader. A Mac has
+ * no Alt key, and only a Mac has Command.
  */
 export function modifierNames(desktopIsMac: boolean): ModDef[] {
   return desktopIsMac
     ? [
-        { mod: "ctrl", label: "Control", name: "Control" },
-        { mod: "alt", label: "Option", name: "Option" },
-        { mod: "shift", label: "Shift", name: "Shift" },
-        { mod: "cmd", label: "Command", name: "Command" },
+        { mod: "ctrl", label: "⌃", name: "Control" },
+        { mod: "alt", label: "⌥", name: "Option" },
+        { mod: "shift", label: "⇧", name: "Shift" },
+        { mod: "cmd", label: "⌘", name: "Command" },
       ]
     : [
         { mod: "ctrl", label: "Ctrl", name: "Control" },
         { mod: "alt", label: "Alt", name: "Alt" },
-        { mod: "shift", label: "Shift", name: "Shift" },
+        { mod: "shift", label: "⇧", name: "Shift" },
       ];
 }
 
 /**
- * The keys a phone keyboard lacks, by what they are for. Return, Delete and
- * the space bar are on the phone's own keyboard; a chord with one is the
- * modifier held here and the key typed there.
+ * The keys a phone keyboard lacks, by what they are for, each shown by the
+ * mark a keyboard and a Mac's menus use for it. Return, Delete and the space
+ * bar are on the phone's own keyboard; a chord with one is the modifier held
+ * here and the key typed there.
  */
 function keyGroups(desktopIsMac: boolean): { title: string; keys: KeyDef[] }[] {
-  const control = desktopIsMac ? "⌃" : "Ctrl ";
+  const control = desktopIsMac ? "⌃" : "Ctrl";
+  // U+FE0E asks for the plain mark: these two have an emoji form, which iOS
+  // draws as a coloured tile among the other keys' marks.
+  const home = "↖︎";
+  const end = "↘︎";
   return [
     {
       title: "Key",
       keys: [
-        { name: "Escape", label: "Esc", key: "esc" },
-        { name: "Tab", label: "Tab", key: "tab" },
-        { name: "Shift Tab", label: "⇧Tab", key: "tab", mods: { shift: true } },
+        { name: "Escape", label: "⎋", key: "esc" },
+        { name: "Tab", label: "⇥", key: "tab" },
+        { name: "Shift Tab", label: "⇧⇥", key: "tab", mods: { shift: true } },
         { name: "Left", label: "←", key: "left", repeats: true },
         { name: "Down", label: "↓", key: "down", repeats: true },
         { name: "Up", label: "↑", key: "up", repeats: true },
         { name: "Right", label: "→", key: "right", repeats: true },
         {
           name: "Forward Delete",
-          label: "Del ⌦",
+          label: "⌦",
           key: "delete",
           repeats: true,
         },
@@ -98,24 +106,24 @@ function keyGroups(desktopIsMac: boolean): { title: string; keys: KeyDef[] }[] {
     {
       title: "Move",
       keys: [
-        { name: "Home", label: "Home", key: "home" },
-        { name: "End", label: "End", key: "end" },
-        { name: "Page Up", label: "Page Up", key: "pageup", repeats: true },
+        { name: "Home", label: home, key: "home" },
+        { name: "End", label: end, key: "end" },
+        { name: "Page Up", label: "⇞", key: "pageup", repeats: true },
         {
           name: "Page Down",
-          label: "Page Down",
+          label: "⇟",
           key: "pagedown",
           repeats: true,
         },
         {
           name: "Control Home",
-          label: `${control}Home`,
+          label: `${control}${home}`,
           key: "home",
           mods: { ctrl: true },
         },
         {
           name: "Control End",
-          label: `${control}End`,
+          label: `${control}${end}`,
           key: "end",
           mods: { ctrl: true },
         },
@@ -154,6 +162,52 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
       </h3>
       <div className="flex flex-wrap gap-1.5">{children}</div>
     </section>
+  );
+}
+
+/**
+ * Every key's box: the touch size at least, and as tall and wide as its mark
+ * needs at any text size, so a mark is never cut and two keys never meet.
+ */
+const KEY_BOX = "h-auto min-h-(--touch-target) shrink-0 whitespace-nowrap";
+
+/**
+ * How a key's label is drawn. A mark is drawn in the font that has the
+ * keyboard's marks (`font-keys`), larger: neither the code font nor the
+ * interface font has ⌃ ⌥ ⇧ ⌘ ⎋ ⌦, and the fallback they take them from
+ * draws some a fraction of a letter's height. ⇥ is drawn small by every font
+ * the phone has, so it is an icon (`KeyMarks`). Letters and F-keys keep the
+ * code font, as a keyboard's own legends read.
+ */
+function keyFace(label: string): string {
+  return /^(?:[A-Z]|F\d{1,2})$/.test(label)
+    ? `${KEY_BOX} font-mono`
+    : // No gap: a mark drawn as an icon sits beside the next as glyphs do.
+      `${KEY_BOX} gap-0 font-keys text-lg leading-none`;
+}
+
+/** The tab mark, the one no font the phone falls back to draws full size. */
+const TAB_MARK = "⇥";
+
+/**
+ * A key's label as drawn: its marks as text, but ⇥ as an icon sized by the
+ * text, so it stands as large as ⇧ and the arrows at any text size. The
+ * label itself stays the text, for the line that reads a chord back.
+ */
+function KeyMarks({ label }: { label: string }): ReactNode {
+  const at = label.indexOf(TAB_MARK);
+  if (at < 0) return label;
+  return (
+    <>
+      {label.slice(0, at)}
+      <HugeiconsIcon
+        icon={ArrowRightToLineIcon}
+        data-key-mark="tab"
+        aria-hidden="true"
+        className="size-[1.25em]"
+      />
+      {label.slice(at + TAB_MARK.length)}
+    </>
   );
 }
 
@@ -220,7 +274,7 @@ function KeyButton({
     <Button
       variant={picked ? "default" : "outline"}
       size="touch"
-      className="font-mono"
+      className={keyFace(def.label)}
       data-testid={`terminal-key-${def.name}`}
       aria-label={def.name}
       aria-pressed={picking ? picked : undefined}
@@ -258,7 +312,7 @@ function KeyButton({
         tap.onClick(e);
       }}
     >
-      {def.label}
+      <KeyMarks label={def.label} />
     </Button>
   );
 }
@@ -400,7 +454,7 @@ export function TerminalKeySheet({
                     key={m.mod}
                     variant={mods[m.mod] ? "default" : "outline"}
                     size="touch"
-                    className="font-mono"
+                    className={keyFace(m.label)}
                     data-testid={`terminal-key-${m.name}`}
                     aria-label={m.name}
                     aria-pressed={mods[m.mod]}
@@ -445,7 +499,7 @@ export function TerminalKeySheet({
               <TapButton
                 variant="outline"
                 size="touch"
-                className="font-mono"
+                className={KEY_BOX}
                 onTap={() => {
                   onPaste();
                   close();
@@ -456,7 +510,7 @@ export function TerminalKeySheet({
               <Button
                 variant="outline"
                 size="touch"
-                className="font-mono"
+                className={KEY_BOX}
                 onClick={onCompose}
               >
                 Compose
@@ -464,7 +518,7 @@ export function TerminalKeySheet({
               <TapButton
                 variant="outline"
                 size="touch"
-                className="font-mono"
+                className={KEY_BOX}
                 title="Repaint the screen"
                 onTap={onRedraw}
               >
@@ -478,17 +532,24 @@ export function TerminalKeySheet({
               role="status"
               data-testid="chord-preview"
               // One line of one height, whatever it says: a taller line, or a
-              // second one, moves every key above it.
-              className="h-5 truncate text-sm leading-5"
+              // second one, moves every key above it. The height is the text's
+              // own line, never px: the font size setting moves text alone
+              // (`globals.css`), and a px line cut the letters at its largest.
+              className="h-lh truncate text-sm"
             >
               {!holding ? (
                 "Tap a key to send it."
               ) : def === null ? (
                 <>
-                  <span className="font-mono">{chord} + …</span> Pick a key.
+                  <span data-key-marks className="font-keys">
+                    {chord}
+                  </span>{" "}
+                  + … Pick a key.
                 </>
               ) : (
-                <span className="font-mono">{chord}</span>
+                <span data-key-marks className="font-keys">
+                  <KeyMarks label={chord} />
+                </span>
               )}
             </p>
             {/* Every line and button below keeps its place whether or not it
@@ -498,7 +559,7 @@ export function TerminalKeySheet({
             <p
               role={holding && blocked ? "alert" : undefined}
               data-tone={holding && blocked ? "error" : undefined}
-              className="h-4 text-destructive text-xs leading-4"
+              className="h-lh text-destructive text-xs"
             >
               {holding && blocked ? blocked : null}
             </p>

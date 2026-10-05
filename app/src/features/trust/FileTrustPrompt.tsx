@@ -6,8 +6,8 @@
  * holds the file's bytes back until they say yes; this is only how the
  * question is put, on the desktop and the phone alike.
  *
- * It renders the parts of a dialog, not a dialog: the file viewer hosts it,
- * so "Trust and open" turns the same window into the file.
+ * It renders the parts of a dialog, not a dialog: the card's file open hosts
+ * it, and "Trust and open" opens the file where every file opens.
  *
  * Two answers, both remembered for that file: "Trust and open" and "Don't
  * open". Escape and the close button are neither: they leave the file
@@ -37,20 +37,19 @@ import {
   useState,
 } from "react";
 
-/** How Hylla would show the file, which decides what the explanation says. */
-export type FileViewerKind = "pdf" | "image" | "text";
+/** What kind of file it is, which decides what the facts call it. */
+export type FileViewerKind = "pdf" | "image" | "text" | "file";
 
 const TYPE_WORD: Record<FileViewerKind, string> = {
   pdf: "PDF",
   image: "Image",
   text: "Text",
+  file: "File",
 };
 
-const OPENS_WITH: Record<FileViewerKind, string> = {
-  pdf: "Hylla opens this file inside the app, with pdf.js, its PDF viewer.",
-  image: "Hylla opens this file inside the app, with its image viewer.",
-  text: "Hylla shows this file inside the app, as plain text.",
-};
+/** Said for every kind: a linked file opens where every file opens (DL-456). */
+const OPENS_WITH =
+  "Hylla opens it in its own file viewer, where every file opens.";
 
 /** Said under the title: why the question is being asked now. */
 export function askedBecause(state: AttachmentTrust["state"]): string {
@@ -175,10 +174,8 @@ export function whyPlace(scroller: HTMLElement): WhyPlace {
  * keyboard and screen readers get it without extra wiring.
  */
 export function WhyHyllaAsks({
-  kind,
   onToggle,
 }: {
-  kind: FileViewerKind;
   /** Told when the reasons open or close, so their host can place them. */
   onToggle?: () => void;
 }): ReactElement {
@@ -199,10 +196,7 @@ export function WhyHyllaAsks({
       </summary>
       <ul className="flex list-disc flex-col gap-1 pl-5">
         <li>A file can carry code that attacks the program that opens it.</li>
-        <li>{OPENS_WITH[kind]}</li>
-        {kind === "pdf" && (
-          <li>Hylla does not run scripts that are inside a PDF.</li>
-        )}
+        <li>{OPENS_WITH}</li>
         <li>A bug in the viewer could still let a bad file do harm.</li>
         <li>Hylla does not put the viewer in a sandbox yet.</li>
         <li>So Hylla does not open a file until you say you trust it.</li>
@@ -314,7 +308,7 @@ export function FileTrustPrompt({
           Trusting it lets Hylla open it now and next time. Hylla cannot make a
           bad file safe.
         </p>
-        <WhyHyllaAsks kind={kind} onToggle={place} />
+        <WhyHyllaAsks onToggle={place} />
         <p
           data-testid="file-trust-remembered"
           className="text-xs text-muted-foreground"

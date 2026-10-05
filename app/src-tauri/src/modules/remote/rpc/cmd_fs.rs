@@ -293,9 +293,13 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         let root = arg(CMD, &args, "root")?;
         let query = arg(CMD, &args, "query")?;
         let limit = arg(CMD, &args, "limit")?;
+        let offset = arg(CMD, &args, "offset")?;
         let workspace = arg(CMD, &args, "workspace")?;
         let show_hidden = arg(CMD, &args, "showHidden")?;
-        reply(blocking(move || search::fs_search(root, query, limit, workspace, show_hidden)).await)
+        reply(
+            blocking(move || search::fs_search(root, query, limit, offset, workspace, show_hidden))
+                .await,
+        )
     });
     table.add("fs_list_files", |args, _| async move {
         const CMD: &str = "fs_list_files";
@@ -761,10 +765,10 @@ mod tests {
             phone
                 .call(
                     "fs_search",
-                    json!({ "root": r, "query": "lib", "limit": 200, "showHidden": false, "workspace": ws }),
+                    json!({ "root": r, "query": "lib", "limit": 200, "offset": 0, "showHidden": false, "workspace": ws }),
                 )
                 .await,
-            direct(search::fs_search(r.clone(), "lib".into(), Some(200), local(), Some(false))),
+            direct(search::fs_search(r.clone(), "lib".into(), Some(200), Some(0), local(), Some(false))),
         ));
         reads.push((
             "fs_list_files",

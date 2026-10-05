@@ -69,5 +69,33 @@ export async function mountPhoneHandling(page: Page): Promise<void> {
       "trackVisualViewport(document.documentElement);",
     ].join("\n"),
   });
+  await framePhoneShell(page);
   await expect(page.locator("html")).toHaveAttribute("data-keyboard", "closed");
+}
+
+/**
+ * The phone draws every screen inside its shell, pinned to the visual viewport
+ * (`MobileShell.tsx`), and the board inside a box the shell's size whose
+ * viewport-tall roots take that box's height instead (`FeatureSurface.tsx`).
+ * The board page stands in for that screen, so it is framed the same way: the
+ * keyboard shortens the board, and a card shown in its place, as it does on
+ * the phone. Nothing outside the board page's root is touched.
+ */
+const PHONE_SHELL_CSS = `
+#kanban-root {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: var(--vv-top, 0px);
+  height: var(--vv-height, 100dvh);
+  overflow: auto;
+}
+#kanban-root > main { height: 100%; }
+#kanban-root .h-dvh { height: 100%; }
+#kanban-root .min-h-dvh { min-height: 100%; }
+`;
+
+/** Frames the board page as the phone's shell frames its screen. */
+export async function framePhoneShell(page: Page): Promise<void> {
+  await page.addStyleTag({ content: PHONE_SHELL_CSS });
 }

@@ -573,14 +573,89 @@ fn show_on_desktop(app: &tauri::AppHandle, request: &NoticeRequest) -> Result<()
     )
 }
 
+/// The bundle identifiers `lanes.py app <job>` gives the builds an agent
+/// drives (`app.hylla.test.<job>`).
+const TEST_BUILD_PREFIX: &str = "app.hylla.test.";
+
+/// Whether this build runs unseen, behind the developer's own work: a lane's
+/// test build, or any build carrying the in-app WebDriver. Such a build puts
+/// nothing in front of them. Its system notice would read exactly as the real
+/// app's, and a click on it would bring the test window over their work.
+#[must_use]
+pub fn runs_unseen(identifier: &str) -> bool {
+    cfg!(feature = "wdio") || identifier.starts_with(TEST_BUILD_PREFIX)
+}
+
 /// One system notice; a click opens `target`, or only brings the app forward.
-///
+/// A build that [`runs_unseen`] shows none: the webview still lists the
+/// notice in-app.
+fn system_notice(
+    app: &tauri::AppHandle,
+    title: &str,
+    body: &str,
+    target: Option<NoticeTarget>,
+) -> Result<(), String> {
+    post_unless_unseen(&app.config().identifier, || {
+        post_system_notice(app, title, body, target)
+    })
+}
+
+/// Runs `post` unless the build named `identifier` [`runs_unseen`]. Apart
+/// from [`system_notice`] so a test can watch whether `post` runs: a test
+/// process has no notification center to read back.
+fn post_unless_unseen(
+    identifier: &str,
+    post: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if runs_unseen(identifier) {
+        log::info!("notices: a build that runs unseen shows no system notice");
+        return Ok(());
+    }
+    post()
+}
+
+/// What a click on a system notice does: brings the main window forward with
+/// `raise`, unless the build named `identifier` [`runs_unseen`], then tells
+/// the webview what to open with `tell`. A notice an earlier test run left in
+/// Notification Center reads as the real app's, so a click on it must not put
+/// the test window over the developer's work.
+#[cfg(any(target_os = "macos", test))]
+fn answer_click(
+    identifier: &str,
+    raise: impl FnOnce() -> Result<(), String>,
+    tell: impl FnOnce() -> Result<(), String>,
+) {
+    if runs_unseen(identifier) {
+        log::info!("notices: a build that runs unseen stays behind on a click");
+    } else if let Err(e) = raise() {
+        log::error!("notices: could not bring the window forward: {e}");
+    }
+    if let Err(e) = tell() {
+        log::error!("notices: the window was not told what the click was for: {e}");
+    }
+}
+
+/// Clears with `clear` every notice an earlier build left, when the build
+/// named `identifier` [`runs_unseen`]. A click on a notice makes macOS itself
+/// bring the app that posted it to the front, before any code here runs. A
+/// test build posts none, so any it finds are an earlier build's, and none is
+/// left that reads as the real app's. Returns whether it cleared.
+#[cfg(any(target_os = "macos", test))]
+fn clear_earlier_if_unseen(identifier: &str, clear: impl FnOnce()) -> bool {
+    if !runs_unseen(identifier) {
+        return false;
+    }
+    clear();
+    log::info!("notices: a build that runs unseen cleared its earlier notices");
+    true
+}
+
 /// On macOS every system notice the app shows goes through here, never the
 /// notification plugin: both post to one `NSUserNotificationCenter`, which
 /// holds one delegate, and the plugin's own would take the clicks meant for
 /// ours.
 #[cfg(target_os = "macos")]
-fn system_notice(
+fn post_system_notice(
     app: &tauri::AppHandle,
     title: &str,
     body: &str,
@@ -602,7 +677,7 @@ pub fn install(app: &tauri::AppHandle) {
 pub fn install(_app: &tauri::AppHandle) {}
 
 #[cfg(not(target_os = "macos"))]
-fn system_notice(
+fn post_system_notice(
     app: &tauri::AppHandle,
     title: &str,
     body: &str,

@@ -112,22 +112,19 @@ impl WorkHead {
             .collect()
     }
 
-    /// The sources of `kind` edges into `to`, in id order.
+    /// The sources of `kind` edges into `to`, in the order they were added.
     #[must_use]
     pub fn sources_into(&self, to: &NodeId, kind: WorkEdgeKind) -> Vec<NodeId> {
-        let mut from: Vec<NodeId> = self
-            .into
-            .get(to)
-            .map_or(&[][..], Vec::as_slice)
-            .iter()
-            .filter(|e| e.relation_kind.as_deref() == Some(kind.as_str()))
-            .map(|e| e.from.clone())
-            .collect();
-        from.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-        from
+        added_order(
+            self.into
+                .get(to)
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .filter(|e| e.relation_kind.as_deref() == Some(kind.as_str())),
+        )
     }
 
-    /// The attachments on `target`, in id order.
+    /// The attachments on `target`, in the order they were attached.
     ///
     /// # Errors
     /// An attachment edge from a node with no open row, or a malformed row.
@@ -137,6 +134,18 @@ impl WorkHead {
             .map(|id| self.node(id))
             .collect()
     }
+}
+
+/// The sources of `edges`, earliest written first. Keys are minted at random,
+/// so id order is a shuffle. An edge is written with its source, and a new
+/// version of the node it points at leaves it as it was. Id breaks a tie.
+#[must_use]
+pub fn added_order<'a>(edges: impl Iterator<Item = &'a Edge>) -> Vec<NodeId> {
+    let mut from: Vec<&Edge> = edges.collect();
+    from.sort_by(|a, b| {
+        (a.version.version_start, a.from.as_str()).cmp(&(b.version.version_start, b.from.as_str()))
+    });
+    from.into_iter().map(|e| e.from.clone()).collect()
 }
 
 impl WorkGraph {

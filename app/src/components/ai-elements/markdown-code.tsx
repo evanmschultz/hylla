@@ -1,7 +1,6 @@
 "use client";
 
 import { isValidElement, type ReactNode } from "react";
-
 import { ChatCodeBlock } from "./chat-code";
 
 export function markdownCodeText(children?: ReactNode): string {
@@ -26,10 +25,14 @@ export function markdownCodeText(children?: ReactNode): string {
 export function MarkdownCode({
   className,
   children,
+  // The parse tree Streamdown hands every component; on an element it would
+  // be written out as the attribute `node="[object Object]"`.
+  node: _node,
   ...rest
 }: {
   className?: string;
   children?: ReactNode;
+  node?: unknown;
 }) {
   const match = className?.match(/language-(\w+)/);
   if (!match) {

@@ -909,8 +909,65 @@ def sim_viewer_is_opt_in_reused_and_closed():
                 lanetest.release(job, root, sim_runner=sims, lsof=unheld)
 
 
+class FakeWatch:
+    """focus.Watch's surface for launch_app: records the order of start, park and stop."""
+
+    def __init__(self, log):
+        self.log, self.pids = log, set()
+
+    def start(self):
+        self.log.append("watch")
+        return self
+
+    def stop(self):
+        self.log.append("stop")
+        return {"took": [], "front_at_start": [], "notes": [], "errors": [], "seen": []}
+
+
+def app_launch_parks_its_window():
+    """AeroSpace hands the front to a sibling lane window when a lane app quits. Every launch moves
+    its window out of the developer's workspace while the watch runs, and a window that cannot be
+    moved fails the launch with the app still recorded, so `release` stops it."""
+    import lanetest
+    lanetest.LIBRARY = os.path.join(BOX, "Library")
+    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
+    _, root = fake_xcode_root("parks")
+    conf = {"identifier": "app.hylla.test.parked"}
+    for job, refuse in (("parked", False), ("unparked", True)):
+        app = subprocess.Popen(["/bin/sleep", "300"])
+        log = []
+
+        def park(pid, app=app, log=log, refuse=refuse):
+            log.append(("park", pid))
+            if refuse:
+                raise lanes.focus.FocusError("AeroSpace shows no window")
+            return "parked 1 window(s)"
+        try:
+            got, err = attempt(lambda: lanes.launch_app(
+                job, "/x/App.app", conf, "/x/data", root=root, watch_s=0,
+                launch=lambda bundle, env, logf, app=app: app.pid, park=park,
+                sleep=lambda s: None, watch=lambda ids, log=log: FakeWatch(log)))
+            if not refuse and (err or got[2] != "parked 1 window(s)"
+                               or log != ["watch", ("park", app.pid), "stop"]):
+                fail(f"launch did not park its window inside the watch: {got} {err} {log}")
+            if refuse and not isinstance(err, lanes.focus.FocusError):
+                fail(f"a window that could not be parked did not fail the launch: {got} {err}")
+            if refuse and log[-1] != "stop":
+                fail(f"a failed park left the watch running: {log}")
+            pids = [r.get("pid") for r in lanetest.records(lanetest.testdir(job, root))]
+            if app.pid not in pids:
+                fail(f"{job}: the app was not recorded before parking, so release cannot stop it")
+            lanetest.release(job, root, sim_runner=sims, lsof=unheld)
+            if pid_alive(app.pid):
+                fail(f"{job}: release left the launched app running")
+        finally:
+            app.kill()
+            app.wait()
+
+
 def main():
-    for case in (sim_viewer_is_opt_in_reused_and_closed,
+    for case in (app_launch_parks_its_window, sim_viewer_is_opt_in_reused_and_closed,
                  warm_lane_runs_its_own_code, stale_seed_refused, failed_refresh_keeps_seed,
                  clone_waits_for_swap, refuses_what_it_did_not_mint,
                  dead_refresh_leftovers_cleared, sweep_keeps_seeds, identities_never_collide,

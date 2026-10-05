@@ -118,7 +118,7 @@ describe("searching Settings", () => {
     expect(
       screen.getByRole("tab", { name: /Editor/ }).getAttribute("aria-selected"),
     ).toBe("true");
-    expect(row("Vim mode")?.hasAttribute("data-search-hit")).toBe(true);
+    expect(row("Vim mode")?.hasAttribute("data-setting-found")).toBe(true);
     expect(row("Vim mode")?.contains(document.activeElement)).toBe(true);
   });
 
@@ -128,8 +128,10 @@ describe("searching Settings", () => {
     await pick(/Vim mode/);
     await search("thick code");
     await pick(/Code font weight/);
-    expect(row("Code font weight")?.hasAttribute("data-search-hit")).toBe(true);
-    expect(document.querySelectorAll("[data-search-hit]")).toHaveLength(1);
+    expect(row("Code font weight")?.hasAttribute("data-setting-found")).toBe(
+      true,
+    );
+    expect(document.querySelectorAll("[data-setting-found]")).toHaveLength(1);
   });
 
   it("a row behind a switch takes you to the switch and says so", async () => {
@@ -137,7 +139,7 @@ describe("searching Settings", () => {
     await search("terminal letter spacing");
     await pick(/Terminal letter spacing/);
     expect(
-      row("Own font for the terminal")?.hasAttribute("data-search-hit"),
+      row("Own font for the terminal")?.hasAttribute("data-setting-found"),
     ).toBe(true);
     expect(screen.getByRole("status").textContent).toMatch(
       /Terminal letter spacing shows when Own font for the terminal is on/,
@@ -159,6 +161,6 @@ describe("searching Settings", () => {
       fireEvent.keyDown(box, { key: "Enter" });
       await new Promise((r) => setTimeout(r, 20));
     });
-    expect(row("Vim mode")?.hasAttribute("data-search-hit")).toBe(true);
+    expect(row("Vim mode")?.hasAttribute("data-setting-found")).toBe(true);
   });
 });

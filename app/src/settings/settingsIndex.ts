@@ -87,6 +87,13 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   },
   {
     tab: "general",
+    title: "Search matching",
+    description:
+      "Fuzzy finds the letters in order, with gaps. Side by side finds them together.",
+    keywords: ["file search", "fuzzy", "consecutive", "explorer", "find"],
+  },
+  {
+    tab: "general",
     title: "Use WebGL renderer",
     description:
       "Hardware-accelerated rendering. Turn off if text shows corruption or blank tiles.",

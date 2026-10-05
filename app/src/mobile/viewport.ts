@@ -422,6 +422,10 @@ function scrollInto(
   } else if (target.top < top) {
     by = target.top - top;
   }
+  // Whole pixels, rounded away from the edge: WebKit keeps a scroll offset as
+  // a whole number, so a move under one pixel would be dropped and the
+  // target's edge left past it.
+  by = by > 0 ? Math.ceil(by) : Math.floor(by);
   if (by === 0) return;
   const was = pane.scrollTop;
   const before = field.getBoundingClientRect().top;

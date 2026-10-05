@@ -15,8 +15,12 @@ import {
   TAB_LABELS,
 } from "../settingsIndex";
 
-/** The mark a found row carries; one rule in globals.css draws it. */
-const HIT = "data-search-hit";
+/**
+ * The mark a found row carries; one rule in globals.css draws it. Its own
+ * name: the file search's rows carry `data-search-hit` as their identity, and
+ * under a shared name the ring would mark every one of them.
+ */
+const HIT = "data-setting-found";
 
 /** How long a row may take to appear after its tab opens, before saying so. */
 const FIND_WITHIN_MS = 2_000;

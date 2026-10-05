@@ -11,11 +11,20 @@
     python3 -B lanes.py sim <job> --app <path.app> [--device-type T] [--runtime R] [--ttl-minutes N]
                                   [--show]
     python3 -B lanes.py focus-check <job> [--seconds N] [--sim]
+    python3 -B lanes.py declare <job> full-app --port <webdriver port>
+                                                       let a paired phone start the shipped list
+    python3 -B lanes.py declare <job> <list> --check   does <list> ship? touches nothing
+    python3 -B lanes.py pair <job> --port <webdriver port> [--declare full-app] [--udid U]
+                                   [--shot <png>]      pair the lane simulator to the lane desktop
+    python3 -B lanes.py board-seed <job> <batch.json> [--attach <file>]... [--attach-card <key>]
+                                                       put test cards on the lane test app's board
     python3 -B lanes.py release <job>                  what land.py runs: processes, sims, data
 
-APPS AND SIMULATORS LAUNCH IN THE BACKGROUND, VISIBLE, NEVER IN FRONT (`focus.py`). `app` and `sim`
-watch the front app through the launch and exit 1 if theirs took it; `focus-check` runs the same
-watch around any later step.
+APPS AND SIMULATORS LAUNCH IN THE BACKGROUND, NEVER IN FRONT (`focus.py`). `app` and `sim` watch the
+front app through the launch and exit 1 if theirs took it; `focus-check` runs the same watch around
+any later step, and fails when the lane's app is ALREADY in front as it begins. Under AeroSpace,
+`app` moves the lane window to its own workspace (`focus.park`): left in the developer's, it is
+what AeroSpace activates when another lane's app quits. WebDriver screenshots still render there.
 
 A SIMULATOR BOOTS HEADLESS; THE VIEWER IS OPT-IN (`sim --show`). `simctl io <udid> screenshot`
 needs no viewer. `--show` reuses a running viewer (Simulator.app, or Device Hub from Xcode 27) and
@@ -76,6 +85,34 @@ failed `new`.
 
 `seed refresh` and `new` write git state (`worktree add`); only the orchestrator runs them.
 
+`declare` WIDENS WHAT A PHONE MAY START, SO IT ACTS ONLY ON A DESKTOP WHOSE DATA IS THROWAWAY, and
+it proves that from the running process, never from a flag. In order, refusing at the first miss:
+the list ships in this checkout; `hylla-lanetest-<job>` is a dir lanetest minted for <job>; exactly
+one process listens on the port, and every settings.db it holds open is inside that dir's data;
+only then is the app asked, and it must say it is `app.hylla.test.<job>`. The installed app
+(`app.hylla`) and the dev app (`app.hylla.dev`) can never match. The port comes from `app --wdio`
+or self-pair.sh, which print it and record it nowhere, so it is required; the verb opens its own
+WebDriver session and ends it. A refusal exits 3 with nothing saved; a save that did not hold
+exits 1.
+
+`pair` TURNS A PHONE LINK ON AND ADMITS A PHONE, SO IT TAKES `declare`'S GUARDS AND ONE MORE: the
+simulator must be `cas-sim-<job>-<pid>`, booted, with pid a keeper `lanes.py sim <job>` recorded
+that still runs. Any other device, the developer's own above all, is refused, named or not. Then:
+the link on at 127.0.0.1 on a free port (the rest of the row kept), a pairing link minted, typed
+into the phone's paste field by idb, the request allowed on the desktop, a new enrolled device
+seen, and the lock passed with a simulated Face ID. `--declare` then runs `declare` itself. Every
+step prints its outcome; the link never prints, and an error that would carry it is redacted.
+Exit 3 on a refusal (nothing done), 1 on a failed step.
+
+`board-seed` WRITES CARDS ONLY INTO A LANE TEST APP'S THROWAWAY DATA. It refuses (exit 3, nothing
+run) unless `hylla-lanetest-<job>` is a dir lanetest minted for <job>, then runs the lane's own
+`hylla serve` (the one `cli` builds) with a scrubbed env whose only HYLLA_DATA_DIR is that dir's
+`data`, so a caller's HYLLA_* can never point it at real state. It sends the file's items as one
+`hylla_board_batch` as the orchestrator; `--attach` adds one attach item, paths made absolute, so
+the cards and the files land together or not at all. It prints each created card id; a refusal
+from the server exits 1 with the server's message and code. A lane CLI older than the lane data
+(the settings.db schema refusal) exits 3 and says to run `lanes.py cli <job>` first.
+
 THE SETS A REPOSITORY HAS are the ones whose Cargo.lock is committed at the base: `new` and `seed`
 with no --set take exactly those, and a --set the base lacks is refused by name.
 
@@ -105,6 +142,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import focus  # noqa: E402
@@ -866,25 +905,29 @@ def build_app(repo, job, root=None, wdio=False):
     return bundle, conf, data, secs
 
 
-def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH_S):
-    """Launch the lane app in the BACKGROUND and prove it did not take the front.
+def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH_S,
+               launch=focus.launch, park=focus.park, sleep=time.sleep, watch=focus.Watch):
+    """Launch the lane app in the BACKGROUND, park its window off the developer's AeroSpace
+    workspace (`focus.park`), and prove it did not take the front.
 
-    Returns (pid, verdict). The app gets launchd's environment plus HYLLA_DATA_DIR and `env`, never
-    this shell's, which may carry a session's tokens. It is recorded before the watch, so a launch
-    that took focus is still stopped by `release`.
+    Returns (pid, verdict, parked). The app gets launchd's environment plus HYLLA_DATA_DIR and
+    `env`, never this shell's, which may carry a session's tokens. It is recorded before the watch,
+    so a launch that took focus, or a window that could not be parked, is still stopped by
+    `release`.
     """
     root = reap._root(root)
     path, _ = lanetest.ensure(job, root)
-    w = focus.Watch([conf["identifier"]]).start()
+    w = watch([conf["identifier"]]).start()
     try:
-        pid = focus.launch(bundle, {"HYLLA_DATA_DIR": data, **(env or {})},
-                           os.path.join(path, "app.log"))
+        pid = launch(bundle, {"HYLLA_DATA_DIR": data, **(env or {})},
+                     os.path.join(path, "app.log"))
         lanetest.record(job, pid, "app", root)
         w.pids.add(pid)
-        time.sleep(watch_s)
+        parked = park(pid)
+        sleep(watch_s)
     finally:
         verdict = w.stop()
-    return pid, verdict
+    return pid, verdict, parked
 
 
 def sim_viewer(runner=None):
@@ -960,6 +1003,631 @@ def focus_check(job, seconds, sim=False, root=None, sleep=time.sleep):
     return 1 if focus.failed(verdict) else 0
 
 
+# ------------------------------------------------------------------ declared phone lists
+
+# The phone command lists `declare` may put on a lane test desktop: each one a file this checkout
+# ships, which the running app's own list must equal.
+SHIPPED_LISTS = {"full-app": os.path.join("crates", "hylla-settings", "seed",
+                                          "phone_link_full_app.json")}
+# Every WebDriver request is bounded: a desktop that stops answering fails the declaration.
+WD_TIMEOUT_S = 30
+LSOF_TIMEOUT_S = 60
+# Calls a Tauri command through the page's own IPC bridge: {view} with its answer, or {error}.
+WD_INVOKE = ("const d=arguments[arguments.length-1];window.__TAURI_INTERNALS__.invoke(arguments[0],"
+             "arguments[1]).then(v=>d({view:v})).catch(e=>d({error:e}));")
+# The files SQLite keeps beside a database: holding any of them is holding the database.
+SETTINGS_DB = re.compile(r"settings\.db(?:-wal|-shm|-journal)?")
+
+
+class DeclareRefused(LaneError):
+    """The desktop on the port is not provably the job's lane test app; nothing was saved."""
+
+
+def shipped_list(repo, name):
+    """(path, commands) of the shipped list `name`; a name that does not ship is refused."""
+    rel = SHIPPED_LISTS.get(name)
+    if rel is None:
+        raise DeclareRefused(f"no shipped command list is named {name!r}; the one that ships is "
+                             + ", ".join(sorted(SHIPPED_LISTS)))
+    path = os.path.join(repo, rel)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            commands = json.load(fh)
+    except (OSError, ValueError) as e:
+        raise LaneError(f"{path} unreadable ({e})") from None
+    if not isinstance(commands, list) or not commands \
+            or not all(isinstance(c, str) and c for c in commands):
+        raise LaneError(f"{path} is not a non-empty list of command names")
+    return path, commands
+
+
+def _lsof(argv, refused=DeclareRefused):
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=LSOF_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise refused(f"`{' '.join(argv)}` could not run ({e}); cannot say what holds "
+                      "the port") from None
+    return p.stdout
+
+
+def port_listener(port, refused=DeclareRefused):
+    """The one pid listening on TCP `port`; none, or more than one, is refused."""
+    out = _lsof(["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], refused)
+    pids = sorted({int(x) for x in out.split() if x.isdigit()})
+    if not pids:
+        raise refused(f"no process listens on webdriver port {port}")
+    if len(pids) > 1:
+        raise refused(f"more than one process listens on webdriver port {port}: "
+                      + " ".join(map(str, pids)))
+    return pids[0]
+
+
+def held_settings(pid, refused=DeclareRefused):
+    """Every settings.db file (and its SQLite siblings) `pid` holds open, as lsof names them."""
+    out = _lsof(["lsof", "-nP", "-a", "-p", str(pid), "-Fn"], refused)
+    return sorted({line[1:] for line in out.splitlines()
+                   if line.startswith("n") and SETTINGS_DB.fullmatch(os.path.basename(line[1:]))})
+
+
+class WebDriver:
+    """One W3C WebDriver session on the app serving at 127.0.0.1:`port`, never through a proxy."""
+
+    def __init__(self, port):
+        self.base = f"http://127.0.0.1:{port}"
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self.sid = None
+
+    def call(self, method, path, body=None):
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(self.base + path, data=data, method=method,
+                                     headers={"content-type": "application/json"})
+        try:
+            with self.opener.open(req, timeout=WD_TIMEOUT_S) as r:
+                text = r.read()
+        except urllib.error.HTTPError as e:
+            raise LaneError(f"{method} {self.base}{path} -> {e.code}: "
+                            f"{e.read()[:500].decode(errors='replace')}") from None
+        except (urllib.error.URLError, OSError) as e:
+            raise LaneError(f"{method} {self.base}{path}: {e}") from None
+        try:
+            return json.loads(text or b"{}").get("value")
+        except (ValueError, AttributeError):
+            raise LaneError(f"{method} {self.base}{path}: not a WebDriver reply: "
+                            f"{text[:500]!r}") from None
+
+    def open(self):
+        value = self.call("POST", "/session",
+                          {"capabilities": {"alwaysMatch": {}, "firstMatch": [{}]}})
+        sid = value.get("sessionId") if isinstance(value, dict) else None
+        if not isinstance(sid, str) or not sid:
+            raise LaneError(f"no session id from {self.base}: {value!r}")
+        self.sid = sid
+        return sid
+
+    def close(self):
+        if self.sid is not None:
+            self.call("DELETE", f"/session/{self.sid}")
+            self.sid = None
+
+    def invoke(self, cmd, args=None):
+        """The command's answer; a rejection raises naming it."""
+        value = self.call("POST", f"/session/{self.sid}/execute/async",
+                          {"script": WD_INVOKE, "args": [cmd, args or {}]})
+        if not isinstance(value, dict) or "view" not in value:
+            raise LaneError(f"{cmd} on {self.base} answered {value!r}")
+        return value["view"]
+
+
+def _lane_data(job, root, refused=DeclareRefused):
+    """The real path of `job`'s lane test data dir, refusing a dir lanetest did not mint."""
+    path = lanetest.testdir(job, root)
+    why = lanetest.refusal(path, job, root) if os.path.lexists(path) else "does not exist"
+    if why:
+        raise refused(f"no lane test dir {path}: {why}")
+    data = os.path.join(path, lanetest.DATA)
+    if os.path.islink(data) or not os.path.isdir(data):
+        raise refused(f"{data} is not a directory")
+    return os.path.realpath(data)
+
+
+def lane_listener(port, data, refused=DeclareRefused):
+    """The one pid on `port`, refused unless every settings.db it holds open is inside `data`."""
+    pid = port_listener(port, refused)
+    held = held_settings(pid, refused)
+    if not held:
+        raise refused(f"pid {pid} on webdriver port {port} holds no settings.db open")
+    for db in held:
+        if os.path.realpath(os.path.dirname(db)) != data:
+            raise refused(f"pid {pid} on webdriver port {port} holds {db}, outside {data}")
+    return pid
+
+
+def _end_session(wd, port):
+    try:
+        wd.close()
+    except LaneError as e:
+        print(f"lanes: WARN could not end WebDriver session {wd.sid} on port {port}: {e}",
+              file=sys.stderr)
+
+
+def lane_session(port, ident, refused=DeclareRefused):
+    """An open WebDriver session on the app at `port`, refused (and ended) unless the app says it
+    is `ident`. The caller ends it."""
+    wd = WebDriver(port)
+    try:
+        wd.open()
+    except LaneError as e:
+        raise refused(f"no WebDriver session on port {port}: {e}") from None
+    try:
+        said = wd.invoke("plugin:app|identifier")
+    except LaneError:
+        said = None
+    if said != ident:
+        _end_session(wd, port)
+        shown = said if isinstance(said, str) and said else "unknown"
+        raise refused(f"the desktop on webdriver port {port} says it is '{shown}', "
+                      f"not the lane test app {ident}")
+    return wd
+
+
+def declare(repo, job, name, port, root=None):
+    """Put the shipped list `name` on `job`'s running lane test desktop (module docstring).
+
+    Returns {"identifier", "pid", "data", "seed", "commands"}. Nothing is asked of the app until
+    the process on the port is shown to hold only this lane's settings.db.
+    """
+    try:
+        lanetest.check_job(job)
+    except (lanetest.LaneTestError, reap.ReapError) as e:
+        raise DeclareRefused(str(e)) from None
+    seed, want = shipped_list(repo, name)
+    ident, _ = app_identity(job)
+    data = _lane_data(job, reap._root(root))
+    pid = lane_listener(port, data)
+    wd = lane_session(port, ident)
+    try:
+        view = wd.invoke("remote_link_settings_show")
+        if not isinstance(view, dict) or view.get("fullAppCommands") != want:
+            raise LaneError(f"the desktop's whole-app list is not {seed}; rebuild it from this "
+                            "checkout")
+        base = view.get("settings") or view.get("shipped")
+        if not isinstance(base, dict):
+            raise LaneError(f"the desktop shows no phone link row to keep: {view!r}")
+        settings = {**base, "commands": want}
+        saved = wd.invoke("remote_link_settings_save", {"settings": settings})
+        row = saved.get("settings") if isinstance(saved, dict) else None
+        if not isinstance(row, dict) or row.get("commands") != want \
+                or [row.get("enabled"), row.get("listen")] != [settings.get("enabled"),
+                                                               settings.get("listen")]:
+            raise LaneError(f"the save did not hold the list: {saved!r}")
+        if view.get("listening") is True and saved.get("listening") is not True:
+            raise LaneError(f"the list was saved but the phone link stopped listening: {saved!r}")
+    finally:
+        _end_session(wd, port)
+    return {"identifier": ident, "pid": pid, "data": data, "seed": seed, "commands": want}
+
+
+# ------------------------------------------------------------------ self-pairing
+
+# The phone app the simulator runs, and the labels it shows on the way to a terminal.
+PAIR_LABELS = ("More", "No camera? Paste the pairing link")
+PAIR_OPTIONAL = "Continue"
+PAIR_BUTTON = "Pair"
+UNLOCK_BUTTON = "Unlock"
+# The simulator answers the Face ID prompt with these notifications: enrolled, then a match.
+FACEID_ENROLLED = "com.apple.BiometricKit.enrollmentChanged"
+FACEID_MATCH = "com.apple.BiometricKit_Sim.pearl.match"
+# How long a label, a pair request or an enrolment may take to appear. Bounded: a step that never
+# happens is a failure, never a wait.
+PAIR_WAIT_S = 90
+PHONE_CMD_TIMEOUT_S = 60
+# idb's describe-all cannot see WKWebView content; describe-point can, so the centre column is
+# walked at this step for an exact label, which survives a layout change fixed coordinates do not.
+LABEL_STEP_PX = 12
+# The prompt needs a moment after Unlock before a match answers it; the terminal one to attach.
+UNLOCK_SETTLE_S = 2
+SHOT_SETTLE_S = 6
+REDACTED = "<pairing link>"
+
+
+class PairRefused(LaneError):
+    """The desktop or the simulator is not provably this job's; nothing was done."""
+
+
+def lane_sim(job, root, udid=None, refused=PairRefused, runner=None):
+    """The booted simulator `lanes.py sim <job>` minted: named `cas-sim-<job>-<pid>` where pid is a
+    keeper recorded in the job's test dir that still runs as recorded. Any other device, the
+    developer's own above all, is refused, named or not."""
+    import devices
+    keepers = set()
+    for rec in lanetest.records(lanetest.testdir(job, root)):
+        pid = rec.get("pid")
+        if rec.get("role") == "keeper" and isinstance(pid, int) and not isinstance(pid, bool) \
+                and lanetest.identity(pid) == (rec.get("start"), rec.get("comm")):
+            keepers.add(pid)
+    try:
+        listed = devices.list_devices(runner)
+    except devices.DeviceError as e:
+        raise refused(f"cannot list simulators ({e})") from None
+
+    def why_not(d):
+        parsed = devices.parse_sim(d["name"])
+        if parsed is None or parsed[0] != job:
+            return f"it is named {d['name']!r}, not {devices.SIM_PREFIX}{job}-<pid>"
+        if parsed[1] not in keepers:
+            return f"its owner pid {parsed[1]} is no live keeper `lanes.py sim {job}` recorded"
+        if d["state"] != "Booted":
+            return f"it is {d['state'] or 'in no state'}, not booted"
+        return None
+    if udid is not None:
+        named = [d for d in listed if d["udid"] == udid]
+        if not named:
+            raise refused(f"no simulator has udid {udid}")
+        why = why_not(named[0])
+        if why:
+            raise refused(f"simulator {udid} is not {job}'s: {why}")
+        return named[0]
+    mine = [d for d in listed if why_not(d) is None]
+    if not mine:
+        raise refused(f"no booted simulator `lanes.py sim {job}` minted: run "
+                      f"`lanes.py sim {job} --app <phone .app> --bundle-id <id>` first")
+    if len(mine) > 1:
+        raise refused(f"{len(mine)} booted simulators of {job} ("
+                      + ", ".join(d["udid"] for d in mine) + "): name one with --udid")
+    return mine[0]
+
+
+def _redact(text, link):
+    """`text` with the pairing link, and each value in its fragment, replaced."""
+    secrets = [link] + [v for kv in link.partition("#")[2].split("&")
+                        for v in [kv.partition("=")[2]] if len(v) >= 6]
+    for s in sorted(secrets, key=len, reverse=True):
+        text = text.replace(s, REDACTED)
+    return text
+
+
+class Phone:
+    """idb and simctl on ONE simulator: every call names its udid."""
+
+    def __init__(self, udid, sleep=time.sleep, clock=time.monotonic):
+        self.udid, self.sleep, self.clock = udid, sleep, clock
+
+    def _run(self, argv, shown=None):
+        """stdout of `argv`; a failure raises naming `shown` (default argv), never the argv."""
+        shown = shown or " ".join(argv)
+        try:
+            p = subprocess.run(argv, capture_output=True, text=True, timeout=PHONE_CMD_TIMEOUT_S)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise LaneError(f"`{shown}` could not run ({e})") from None
+        if p.returncode:
+            raise LaneError(f"`{shown}` failed (exit {p.returncode}): "
+                            f"{(p.stderr or p.stdout).strip()[-500:]}")
+        return p.stdout
+
+    def idb(self, *args):
+        return self._run(["idb", "ui", args[0], "--udid", self.udid, *args[1:]])
+
+    def simctl(self, *args):
+        return self._run(["xcrun", "simctl", args[0], self.udid, *args[1:]])
+
+    def find(self, label):
+        """(x, y) of the element labelled exactly `label`, or None."""
+        try:
+            frame = json.loads(self.idb("describe-all"))[0]["frame"]
+            w, h = int(frame["width"]), int(frame["height"])
+        except (ValueError, LookupError, TypeError) as e:
+            raise LaneError(f"idb describe-all on {self.udid} gave no screen frame ({e})") from None
+        for y in range(0, h, LABEL_STEP_PX):
+            try:
+                el = json.loads(self.idb("describe-point", str(w // 2), str(y)))
+            except (LaneError, ValueError):
+                continue
+            if isinstance(el, dict) and el.get("AXLabel") == label:
+                f = el.get("frame") or {}
+                return (int(f["x"] + f["width"] / 2), int(f["y"] + f["height"] / 2))
+        return None
+
+    def tap(self, at):
+        self.idb("tap", str(at[0]), str(at[1]))
+
+    def wait_tap(self, label):
+        deadline = self.clock() + PAIR_WAIT_S
+        while True:
+            at = self.find(label)
+            if at is not None:
+                return self.tap(at)
+            if self.clock() >= deadline:
+                raise LaneError(f"'{label}' never appeared on {self.udid} within {PAIR_WAIT_S}s")
+            self.sleep(1)
+
+    def text(self, secret):
+        """Type `secret` into the focused field; its argv is never shown."""
+        self._run(["idb", "ui", "text", "--udid", self.udid, secret],
+                  shown=f"idb ui text --udid {self.udid} {REDACTED}")
+
+    def notify(self, flag, name, *value):
+        self.simctl("spawn", "notifyutil", flag, name, *value)
+
+
+def _poll(what, fetch, done, sleep=time.sleep, clock=time.monotonic):
+    """`fetch()` until `done(value)` holds, within PAIR_WAIT_S; returns that value."""
+    deadline = clock() + PAIR_WAIT_S
+    while True:
+        value = fetch()
+        if done(value):
+            return value
+        if clock() >= deadline:
+            raise LaneError(f"{what} within {PAIR_WAIT_S}s")
+        sleep(1)
+
+
+def _device_ids(view):
+    return {d.get("id") for d in (view.get("devices") or []) if isinstance(d, dict)}
+
+
+def pair(repo, job, port, declare_list=None, udid=None, shot=None, root=None, out=_say,
+         sleep=time.sleep):
+    """Pair `job`'s lane simulator to `job`'s lane test desktop (module docstring), then, with
+    `declare_list`, run `declare` on it. Returns {"udid", "pid", "link_port", "declared"}."""
+    try:
+        lanetest.check_job(job)
+    except (lanetest.LaneTestError, reap.ReapError) as e:
+        raise PairRefused(str(e)) from None
+    if declare_list is not None:
+        try:
+            shipped_list(repo, declare_list)
+        except DeclareRefused as e:
+            raise PairRefused(str(e)) from None
+    root = reap._root(root)
+    ident, _ = app_identity(job)
+    data = _lane_data(job, root, PairRefused)
+    sim = lane_sim(job, root, udid)
+    pid = lane_listener(port, data, PairRefused)
+    wd = lane_session(port, ident, PairRefused)
+    out(f"ok desktop {ident} (pid {pid}, {data}); simulator {sim['udid']} ({sim['name']})")
+    phone = Phone(sim["udid"], sleep=sleep)
+    link = None
+    try:
+        view = wd.invoke("remote_link_settings_show")
+        base = (view.get("settings") or view.get("shipped")) if isinstance(view, dict) else None
+        if not isinstance(base, dict):
+            raise LaneError(f"the desktop shows no phone link row to turn on: {view!r}")
+        link_port = _free_port()
+        listen = f"127.0.0.1:{link_port}"
+        saved = wd.invoke("remote_link_settings_save",
+                          {"settings": {**base, "enabled": True, "listen": listen}})
+        row = saved.get("settings") if isinstance(saved, dict) else None
+        if not isinstance(row, dict) or [row.get("enabled"), row.get("listen")] != [True, listen] \
+                or saved.get("listening") is not True:
+            raise LaneError(f"the phone link was saved but is not listening at {listen}: "
+                            f"{saved!r}")
+        out(f"ok link on at {listen}")
+
+        shown = wd.invoke("remote_pairing_show")
+        shown = shown if isinstance(shown, dict) else {}
+        link = shown.get("link")
+        if shown.get("state") != "on" or not isinstance(link, str) or not link:
+            link = None
+            raise LaneError(f"the desktop minted no pairing link (state {shown.get('state')!r})")
+        before = _device_ids(shown)
+        out(f"ok pairing link minted (fingerprint {shown.get('fingerprint')})")
+
+        for label in PAIR_LABELS:
+            phone.wait_tap(label)
+        # The field masks the link and it is a one-time secret, so nothing else on the phone holds
+        # it, and nothing here prints it.
+        phone.text(link)
+        # The first tap can land in iOS's own keyboard tutorial; one tap dismisses it.
+        at = phone.find(PAIR_OPTIONAL)
+        if at is not None:
+            phone.tap(at)
+        phone.wait_tap(PAIR_BUTTON)
+        out(f"ok link entered on {sim['udid']}; tapped {PAIR_BUTTON}")
+
+        asked = _poll("the phone never asked the desktop",
+                      lambda: wd.invoke("remote_pairing_show"),
+                      lambda v: isinstance(v, dict) and bool(v.get("requests")), sleep)
+        req = asked["requests"][0].get("id") if isinstance(asked["requests"][0], dict) else None
+        if not isinstance(req, str) or not req:
+            raise LaneError("the pair request carries no id")
+        wd.invoke("remote_pairing_decide", {"id": req, "allow": True})
+        out(f"ok allowed request {req} on the desktop")
+        paired = _poll("no new phone enrolled on the desktop",
+                       lambda: wd.invoke("remote_pairing_show"),
+                       lambda v: isinstance(v, dict) and bool(_device_ids(v) - before), sleep)
+        out(f"ok paired: {len(_device_ids(paired) - before)} new device(s) on the desktop")
+
+        phone.notify("-s", FACEID_ENROLLED, "1")
+        phone.notify("-p", FACEID_ENROLLED)
+        phone.wait_tap(UNLOCK_BUTTON)
+        sleep(UNLOCK_SETTLE_S)
+        phone.notify("-p", FACEID_MATCH)
+        out("ok unlocked (simulated Face ID: enrolled, then a match)")
+        if shot:
+            sleep(SHOT_SETTLE_S)
+            shot = os.path.abspath(shot)
+            phone.simctl("io", "screenshot", shot)
+            out(f"READ THIS SCREENSHOT: {shot}")
+    except LaneError as e:
+        raise LaneError(_redact(str(e), link) if link else str(e)) from None
+    finally:
+        _end_session(wd, port)
+    declared = None
+    if declare_list is not None:
+        # The one implementation, which proves the desktop again on its own session.
+        declared = declare(repo, job, declare_list, port, root)
+        out(f"declared {declare_list} on {declared['identifier']}: "
+            f"{len(declared['commands'])} commands")
+    return {"udid": sim["udid"], "pid": pid, "link_port": link_port, "declared": declared}
+
+
+# ------------------------------------------------------------------ board seed
+
+# The board tools take board-state writes only from the orchestrator; a seed stands in for it on a
+# throwaway board.
+SEED_AUTHOR = "orchestrator"
+# A serve that has not answered by then is hung, which is a failure, never a wait.
+SERVE_TIMEOUT_S = 120
+# The only variables the lane CLI inherits. Anything else, above all a caller's HYLLA_*, could
+# point it at real state or hand it a session's tokens.
+SERVE_ENV_KEEP = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "USER", "LOGNAME")
+DATA_DIR_VAR = "HYLLA_DATA_DIR"
+# Makes the CLI refuse the real data root outright, so a data dir that somehow failed to apply is
+# a loud error rather than the developer's board.
+NO_REAL_DATA_VAR = "HYLLA_TEST_NO_REAL_DATA_DIR"
+MCP_PROTOCOL = "2025-11-25"
+
+
+class BoardSeedRefused(LaneError):
+    """The job has no lane test dir lanetest minted for it; nothing was run."""
+
+
+def lane_cli(job, root):
+    """The lane's own `hylla`, where `lanes.py cli <job>` builds it."""
+    exe = os.path.join(lane_target(root, job, "workspace"), "debug", "hylla")
+    if not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+        raise LaneError(f"no lane CLI at {exe}: build it with `lanes.py cli {job}`")
+    return exe
+
+
+def read_batch(path):
+    """The items of a batch file: a JSON list of board items, or {"items": [...]}."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            raw = fh.read()
+    except OSError as e:
+        raise LaneError(f"batch file {path} unreadable ({e})") from None
+    try:
+        doc = json.loads(raw)
+    except ValueError as e:
+        raise LaneError(f"batch file {path} is not JSON ({e})") from None
+    if isinstance(doc, dict):
+        extra = sorted(set(doc) - {"items"})
+        if extra:
+            raise LaneError(f"batch file {path} may hold only `items`, not {extra}: every item is "
+                            f"written by the author {SEED_AUTHOR!r}")
+        doc = doc.get("items")
+    if not isinstance(doc, list):
+        raise LaneError(f"batch file {path} must be a list of items, or {{\"items\": [...]}}")
+    if not doc:
+        raise LaneError(f"batch file {path} has no items")
+    for i, item in enumerate(doc):
+        if not isinstance(item, dict) or not isinstance(item.get("op"), str):
+            raise LaneError(f"batch file {path}: item {i} is not an object with an `op`: {item!r}")
+    return doc
+
+
+def with_attach(items, attach, card=None):
+    """`items` plus one attach item for `attach`, paths made absolute, onto `card` or else the one
+    keyed card the batch creates."""
+    if not attach:
+        return items
+    if card is None:
+        made = [it.get("card_key") for it in items if it.get("op") == "create"]
+        if len(made) != 1 or not isinstance(made[0], str) or not made[0]:
+            raise LaneError(f"--attach needs --attach-card <key>: the batch creates {len(made)} "
+                            "card(s), and only one card with a `card_key` names its own target")
+        card = made[0]
+    return items + [{"op": "attach", "card_key": card,
+                     "paths": [os.path.abspath(p) for p in attach]}]
+
+
+def serve_env(data):
+    env = {k: os.environ[k] for k in SERVE_ENV_KEEP if k in os.environ}
+    env[DATA_DIR_VAR] = data
+    env[NO_REAL_DATA_VAR] = "1"
+    return env
+
+
+# hylla-settings' UnsupportedSchemaVersion: the lane CLI was built before a settings migration the
+# lane app (or a newer CLI) already ran on this data.
+SCHEMA_REFUSAL = re.compile(r"settings\.db schema version (\d+); this Hylla reads up to (\d+)")
+
+
+def _stale_cli(job, exe, data, text):
+    """BoardSeedRefused naming the fix when `text` holds the schema refusal, else None."""
+    m = SCHEMA_REFUSAL.search(text or "")
+    if not m:
+        return None
+    return BoardSeedRefused(
+        f"the lane CLI {exe} is older than the lane data: {data}/settings.db is schema version "
+        f"{m.group(1)} and it reads up to {m.group(2)}: run `lanes.py cli {job}` first, then "
+        "board-seed again. Nothing was written")
+
+
+def _rpc_failure(what, error):
+    data = error.get("data") if isinstance(error.get("data"), dict) else {}
+    tag = data.get("hylla_error")
+    return LaneError(f"{what} refused: {error.get('message', error)}"
+                     + (f" [{tag}]" if tag else "")
+                     + (f" (item {data['batch_index']})" if "batch_index" in data else ""))
+
+
+def board_seed(job, batch_path, attach=(), attach_card=None, root=None):
+    """Land the batch file's items on `job`'s lane test board through the lane's own CLI.
+
+    Returns {"data", "exe", "cards", "outcomes"}. Refuses before reading anything else unless the
+    job's lane test dir is lanetest's.
+    """
+    try:
+        lanetest.check_job(job)
+    except (lanetest.LaneTestError, reap.ReapError) as e:
+        raise BoardSeedRefused(str(e)) from None
+    root = reap._root(root)
+    data = _lane_data(job, root, BoardSeedRefused)
+    items = with_attach(read_batch(batch_path), list(attach), attach_card)
+    exe = lane_cli(job, root)
+    messages = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+         "params": {"protocolVersion": MCP_PROTOCOL, "capabilities": {},
+                    "clientInfo": {"name": "lanes-board-seed", "version": "0"}}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+         "params": {"name": "hylla_board_batch",
+                    "arguments": {"author": SEED_AUTHOR, "items": items}}},
+    ]
+    try:
+        p = subprocess.run([exe, "serve"], input="".join(json.dumps(m) + "\n" for m in messages),
+                           capture_output=True, text=True, timeout=SERVE_TIMEOUT_S,
+                           env=serve_env(data), cwd=os.path.dirname(data))
+    except subprocess.TimeoutExpired:
+        raise LaneError(f"`{exe} serve` did not finish within {SERVE_TIMEOUT_S}s") from None
+    except OSError as e:
+        raise LaneError(f"`{exe} serve` could not run ({e})") from None
+    answers = {}
+    for line in p.stdout.splitlines():
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(msg, dict) and "id" in msg:
+            answers[msg["id"]] = msg
+    tail = "\n".join(p.stderr.strip().splitlines()[-25:])
+    for rid, what in ((1, "initialize"), (2, "hylla_board_batch")):
+        reply = answers.get(rid)
+        if reply is None:
+            raise (_stale_cli(job, exe, data, p.stderr)
+                   or LaneError(f"`{exe} serve` never answered {what} (exit {p.returncode}):\n"
+                                f"{tail}"))
+        if isinstance(reply.get("error"), dict):
+            raise (_stale_cli(job, exe, data, str(reply["error"].get("message")))
+                   or _rpc_failure(what, reply["error"]))
+    result = answers[2].get("result") or {}
+    if result.get("isError"):
+        text = " ".join(c.get("text", "") for c in result.get("content") or []
+                        if isinstance(c, dict))
+        raise LaneError(f"hylla_board_batch failed: {text or result}")
+    outcomes = (result.get("structuredContent") or {}).get("items")
+    if not isinstance(outcomes, list) or len(outcomes) != len(items):
+        raise LaneError(f"hylla_board_batch answered {len(items)} item(s) with: {result}")
+    bad = [o for o in outcomes if not isinstance(o, dict) or o.get("status") != "landed"]
+    if bad:
+        raise LaneError(f"hylla_board_batch did not land every item: {bad}")
+    cards = [(o.get("result") or {}).get("card_id") for o in outcomes
+             if o.get("tool") == "hylla_card_create"]
+    return {"data": data, "exe": exe, "cards": cards, "outcomes": outcomes}
+
+
 # ------------------------------------------------------------------ CLI
 
 
@@ -1003,7 +1671,36 @@ def main(argv):
     f.add_argument("job")
     f.add_argument("--seconds", type=float, default=focus.WATCH_S)
     f.add_argument("--sim", action="store_true", help="also watch the simulator viewer")
+    d = sub.add_parser("declare", help="let a phone paired to the job's lane test desktop start "
+                                       "a shipped command list")
+    d.add_argument("job")
+    d.add_argument("list", help="the shipped list: " + ", ".join(sorted(SHIPPED_LISTS)))
+    d.add_argument("--port", type=int, help="the desktop's WebDriver port (`app --wdio` prints it)")
+    d.add_argument("--check", action="store_true",
+                   help="only say whether the job and list are valid; touch nothing")
+    pp = sub.add_parser("pair", help="pair the job's lane simulator to its lane test desktop")
+    pp.add_argument("job")
+    pp.add_argument("--port", type=int, required=True,
+                    help="the desktop's WebDriver port (`app --wdio` prints it)")
+    pp.add_argument("--declare", metavar="LIST", dest="declare_list",
+                    help="then declare this shipped list: " + ", ".join(sorted(SHIPPED_LISTS)))
+    pp.add_argument("--udid", help="the lane simulator, when the job has more than one")
+    pp.add_argument("--shot", metavar="PNG", help="screenshot the phone here once unlocked")
+    b = sub.add_parser("board-seed", help="put test cards on the job's lane test app's board")
+    b.add_argument("job")
+    b.add_argument("batch", help="JSON list of hylla_board_batch items, or {\"items\": [...]}")
+    b.add_argument("--attach", action="append", default=[], metavar="FILE",
+                   help="a file to attach, landing in the same batch")
+    b.add_argument("--attach-card", metavar="KEY",
+                   help="the card the files go on; default the one card the batch creates")
     args = ap.parse_args(argv)
+    if args.cmd == "board-seed" and args.attach_card and not args.attach:
+        b.error("--attach-card names where --attach files go; give at least one --attach")
+    if args.cmd == "declare" and not args.check and not (args.port and 0 < args.port < 65536):
+        d.error("--port <webdriver port> is required: `lanes.py app <job> --wdio` and "
+                "self-pair.sh print it, and nothing records it")
+    if args.cmd == "pair" and not 0 < args.port < 65536:
+        pp.error(f"--port {args.port} is not a TCP port")
     repo = os.path.realpath(args.repo)
     try:
         foreign = repo != os.path.realpath(reap.REPO) and not reap.is_home(repo)
@@ -1075,9 +1772,10 @@ def main(argv):
             env = focus._kv(args.env)
             if args.wdio:
                 env.setdefault("TAURI_WEBDRIVER_PORT", str(_free_port()))
-            pid, verdict = launch_app(args.job, bundle, conf, data, env=env)
+            pid, verdict, parked = launch_app(args.job, bundle, conf, data, env=env)
             print(f"launched pid {pid} in the background, HYLLA_DATA_DIR={data}; "
                   f"`lanes.py release {args.job}` stops it")
+            print(parked)
             if args.wdio:
                 print(f"WebDriver: http://127.0.0.1:{env['TAURI_WEBDRIVER_PORT']}")
             print(focus.describe(verdict))
@@ -1097,6 +1795,30 @@ def main(argv):
         return 1 if focus.failed(verdict) else 0
     if args.cmd == "focus-check":
         return focus_check(args.job, args.seconds, args.sim)
+    if args.cmd == "declare" and args.check:
+        try:
+            lanetest.check_job(args.job)
+        except (lanetest.LaneTestError, reap.ReapError) as e:
+            raise DeclareRefused(str(e)) from None
+        seed, commands = shipped_list(repo, args.list)
+        print(f"{args.list} ships {len(commands)} commands ({seed})")
+        return 0
+    if args.cmd == "declare":
+        got = declare(repo, args.job, args.list, args.port)
+        print(f"declared {args.list} on {got['identifier']}: {len(got['commands'])} commands "
+              f"(pid {got['pid']}, {os.path.join(got['data'], 'settings.db')})")
+        print("\n".join("  " + c for c in got["commands"]))
+        return 0
+    if args.cmd == "pair":
+        pair(repo, args.job, args.port, declare_list=args.declare_list, udid=args.udid,
+             shot=args.shot)
+        return 0
+    if args.cmd == "board-seed":
+        got = board_seed(args.job, args.batch, args.attach, args.attach_card)
+        for card in got["cards"]:
+            print(f"card {card}")
+        print(f"landed {len(got['outcomes'])} item(s) in {got['data']} with {got['exe']}")
+        return 0
     if args.cmd == "release":
         report = lanetest.release(args.job)
         print(lanetest.format_release(report) or f"nothing recorded for {args.job}")
@@ -1107,6 +1829,15 @@ def main(argv):
 if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1:]))
+    except DeclareRefused as e:
+        print(f"lanes: declare refused: {e}", file=sys.stderr)
+        sys.exit(3)
+    except BoardSeedRefused as e:
+        print(f"lanes: board-seed refused: {e}", file=sys.stderr)
+        sys.exit(3)
+    except PairRefused as e:
+        print(f"lanes: pair refused: {e}", file=sys.stderr)
+        sys.exit(3)
     except (LaneError, reap.ReapError, lanetest.LaneTestError, worktrees.WorktreeError,
             focus.FocusError) as e:
         print(f"lanes: {e}", file=sys.stderr)

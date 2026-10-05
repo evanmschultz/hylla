@@ -913,8 +913,8 @@ mod tests {
     }
 
     /// The earlier lists hold each list once, all inside this release's, and
-    /// the release before this one's among them: this release's less the one
-    /// command it adds.
+    /// the release before this one's among them: this release's less the
+    /// commands it adds.
     #[test]
     fn the_earlier_whole_app_lists_are_distinct_and_grow_into_this_one() {
         let sets: Vec<BTreeSet<String>> = earlier_full_app_lists()
@@ -927,7 +927,12 @@ mod tests {
             .collect();
         let distinct: BTreeSet<&BTreeSet<String>> = sets.iter().collect();
         let mut before_this = shipped.clone();
-        let added = ["hylla_kanban_board_mark", "hylla_kanban_card"].map(|c| before_this.remove(c));
+        let added = [
+            "hylla_attachment_trust",
+            "hylla_card_move",
+            "hylla_card_archive",
+        ]
+        .map(|c| before_this.remove(c));
         assert_eq!(
             (
                 sets.len(),
@@ -936,7 +941,7 @@ mod tests {
                 added,
                 sets.contains(&before_this),
             ),
-            (8, 8, true, [true, true], true)
+            (9, 9, true, [true, true, true], true)
         );
     }
 
