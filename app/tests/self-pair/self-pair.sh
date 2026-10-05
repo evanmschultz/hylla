@@ -14,7 +14,8 @@
 # `python3 -B .claude/tools/lanetest.py release <agent-tag>`.
 #
 # --declare full-app: once paired, the phone may start every command the shipped
-# whole-app list names (declare.sh, which refuses any desktop but a lane test app).
+# whole-app list names (`lanes.py declare`, which refuses any desktop but this
+# tag's lane test app).
 #
 # Add SELFPAIR_HOLD_SECONDS=<n> to keep both alive for a walkthrough.
 #
@@ -34,12 +35,12 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 usage="usage: self-pair.sh [--declare full-app] <agent-tag>"
 declare_list=""
+declaring=0
 if [[ ${1-} == --declare ]]; then
   (( $# >= 2 )) || { echo "$usage" >&2; exit 2; }
   declare_list=$2
+  declaring=1
   shift 2
-  # Before minutes of building: a list that does not ship refuses now.
-  bash "$here/declare.sh" check "$declare_list"
 fi
 tag=${1:?$usage}
 root=${SELFPAIR_ROOT:?declare a scratch root outside the repo}
@@ -59,6 +60,9 @@ hold=${SELFPAIR_HOLD_SECONDS:-0}
 
 repo=$(cd "$here/../../.." && pwd)
 tools="$repo/.claude/tools"
+# Before minutes of building: a list that does not ship refuses now.
+(( declaring == 0 )) ||
+  python3 -B "$tools/lanes.py" declare "$tag" "$declare_list" --check >/dev/null
 # The tag is the lane test job, which a bundle identifier carries verbatim.
 python3 -B -c '
 import sys
@@ -237,9 +241,11 @@ grep -c 'remote rpc: attached session' "$work/desktop.log" >/dev/null ||
   { echo "self-pair: the desktop logged no attached session" >&2; exit 1; }
 say "paired: $(grep 'admitted' "$work/desktop.log" | tail -1)"
 
-# 9. The declared list, on the paired desktop only. declare.sh asks the app
-#    itself who it is and which data it holds, and refuses anything else.
-[[ -z "$declare_list" ]] || bash "$here/declare.sh" apply "$declare_list" "$wd_port" "$sid"
+# 9. The declared list, on the paired desktop only. `lanes.py declare` checks
+#    which data the process on the port holds and asks the app who it is, and
+#    refuses anything but this tag's lane test app.
+(( declaring == 0 )) ||
+  python3 -B "$tools/lanes.py" declare "$tag" "$declare_list" --port "$wd_port"
 
 # 10. The hold. Everything a walkthrough needs is printed; removing the marker
 #    file ends the hold early, and the cleanup trap runs either way.
