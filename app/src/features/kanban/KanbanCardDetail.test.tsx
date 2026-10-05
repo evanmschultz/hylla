@@ -1035,13 +1035,17 @@ describe("deleting a card", () => {
         .map((b) => b.getAttribute("aria-label") ?? b.textContent ?? "")
         .filter((name) => /delete|archive/i.test(name)),
     ).toEqual([]);
-    expect(
-      [
-        ...(panel
-          .querySelector('[data-slot="card-header"]')
-          ?.querySelectorAll("button") ?? []),
-      ].map((b) => b.getAttribute("aria-label") ?? b.textContent),
-    ).toEqual(["Back to board", "Card actions", "Hide header"]);
+    // By accessible name: the actions control lays out its busy words too,
+    // unseen, so its text is more than its name.
+    const header = panel.querySelector<HTMLElement>(
+      '[data-slot="card-header"]',
+    );
+    if (header === null) throw new Error("no card header");
+    expect(within(header).getAllByRole("button")).toEqual(
+      ["Back to board", "Card actions", "Hide header"].map((name) =>
+        within(header).getByRole("button", { name }),
+      ),
+    );
     fireEvent.keyDown(screen.getByRole("button", { name: "Card actions" }), {
       key: "Enter",
     });

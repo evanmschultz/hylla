@@ -9,7 +9,10 @@
  *
  * The board can change while a card is open: cards added above, or answered
  * away from the waiting list. So the card the reader left from is put back
- * where it was on screen, not only the offsets as they were.
+ * where it was on screen, not only the offsets as they were. As near as the
+ * scroll reaches: columns all stand as tall as the tallest, so cards added
+ * above in a shorter one move the card down without making the page longer,
+ * and a page already at its end cannot follow.
  *
  * @param root the board's own box
  * @param anchor the card the reader opened, where the board shows it

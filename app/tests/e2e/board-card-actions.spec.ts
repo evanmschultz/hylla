@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { BACKEND_URL } from "./backend";
+import { BACKEND_URL, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 
 /**
@@ -132,7 +132,27 @@ test.describe("board card actions (live devserver)", () => {
     ).toBeFocused();
     await expect(status(detail)).toHaveText("In Backlog");
 
+    // While a move is on its way the control says so at the size it had: the
+    // menu anchored to it is still closing, and a control that resized under
+    // it, then back as the move landed, is a "ResizeObserver loop" page error.
+    // The real move is held until the control is measured, then sent on.
+    const control = detail.getByTestId("kanban-card-actions");
+    const idle = await control.boundingBox();
+    let release = () => {};
+    const held = new Promise<void>((go) => {
+      release = go;
+    });
+    await page.route(backendRoute("/card_move"), async (route) => {
+      await held;
+      await route.continue();
+    });
     await pick(page, detail, "Move right to Ready");
+    await expect(control).toHaveAccessibleName("Moving…");
+    const busy = await control.boundingBox();
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+    expect(busy, "the control keeps its size while it works").toEqual(idle);
+    await expect(control).toHaveAccessibleName("Card actions");
     await expect(status(detail)).toHaveText("In Ready");
     await expect(detail.getByTestId("kanban-answer-status")).toHaveText(
       "Moved to Ready.",

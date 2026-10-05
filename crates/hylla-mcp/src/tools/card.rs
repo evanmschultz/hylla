@@ -1363,7 +1363,8 @@ async fn entry(work: &WorkGraph, node: WorkNode) -> Result<WorkEntryDto, WorkErr
     })
 }
 
-/// Sources of `relation` edges ending at `to`, sorted so output order is stable.
+/// Sources of `relation` edges ending at `to`, in the order they were added,
+/// so a card reads here as it was written and as the board shows it.
 async fn sources_into(
     work: &WorkGraph,
     to: &NodeId,
@@ -1377,13 +1378,9 @@ async fn sources_into(
         })
         .try_collect()
         .await?;
-    let mut from: Vec<NodeId> = edges
-        .into_iter()
-        .filter(|e| e.relation_kind.as_deref() == Some(relation.as_str()))
-        .map(|e| e.from)
-        .collect();
-    from.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-    Ok(from)
+    Ok(hylla_work::added_order(edges.iter().filter(|e| {
+        e.relation_kind.as_deref() == Some(relation.as_str())
+    })))
 }
 
 /// Targets of `relation` edges leaving `from`, sorted so output order is stable.
@@ -5453,5 +5450,73 @@ mod tests {
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
         let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
         WorkGraph::open_at(&path, &cascade).await.expect("reopen")
+    }
+
+    /// A card read lists its comments, outcomes and a question's answers in
+    /// the order they were written, as the board read does. Each key sorts
+    /// before the one written ahead of it, so id order is the reverse.
+    #[tokio::test]
+    async fn card_get_lists_the_thread_in_written_order() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        let card = work.id_for(WorkNodeKind::Card, CARD).expect("card id");
+        let author = || Author::new("orchestrator").expect("author");
+        let write = |kind: WorkNodeKind, key: &'static str, to: (WorkEdgeKind, NodeId)| {
+            let work = &work;
+            async move {
+                work.create(
+                    NewWorkNode {
+                        kind,
+                        key: key.to_owned(),
+                        author: author(),
+                        body: key.to_owned(),
+                    },
+                    &[to],
+                )
+                .await
+                .expect("written")
+            }
+        };
+        let question = write(
+            WorkNodeKind::Question,
+            "question",
+            (WorkEdgeKind::On, card.clone()),
+        )
+        .await;
+        for key in ["zz-comment", "mm-comment", "aa-comment"] {
+            write(WorkNodeKind::Comment, key, (WorkEdgeKind::On, card.clone())).await;
+        }
+        for key in ["zz-outcome", "aa-outcome"] {
+            write(WorkNodeKind::Outcome, key, (WorkEdgeKind::On, card.clone())).await;
+        }
+        for key in ["zz-answer", "aa-answer"] {
+            write(
+                WorkNodeKind::Answer,
+                key,
+                (WorkEdgeKind::Answers, question.id.clone()),
+            )
+            .await;
+        }
+
+        let read = server(Some(work_graph_reopen(&dir).await), None)
+            .await
+            .run_card_get(CardGetParams {
+                card_id: CARD.into(),
+            })
+            .await
+            .expect("card");
+        let bodies = |entries: &[WorkEntryDto]| -> Vec<String> {
+            entries.iter().map(|e| e.body.clone()).collect()
+        };
+        assert_eq!(
+            bodies(&read.comments),
+            ["zz-comment", "mm-comment", "aa-comment"]
+        );
+        assert_eq!(bodies(&read.outcomes), ["zz-outcome", "aa-outcome"]);
+        assert_eq!(read.questions.len(), 1, "{:?}", read.questions);
+        assert_eq!(
+            bodies(&read.questions[0].answers),
+            ["zz-answer", "aa-answer"]
+        );
     }
 }

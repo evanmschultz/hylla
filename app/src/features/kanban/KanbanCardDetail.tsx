@@ -1369,6 +1369,14 @@ export function threadSummary(card: KanbanFreeCard): string {
 /** A change of state the card actions control makes. */
 type CardAction = "move" | "archive" | "delete";
 
+/** What the card actions control says, idle and while each change is on its way. */
+const ACTIONS_LABELS: readonly [CardAction | null, string][] = [
+  [null, "Card actions"],
+  ["move", "Moving…"],
+  ["archive", "Archiving…"],
+  ["delete", "Deleting…"],
+];
+
 /** Why the last change of state was refused, in the desktop's words. */
 interface ActionFailure {
   what: CardAction;
@@ -1521,13 +1529,27 @@ function CardActions({
             data-testid="kanban-card-actions"
           >
             <HugeiconsIcon icon={MoreHorizontalIcon} aria-hidden="true" />
-            {working === "move"
-              ? "Moving…"
-              : working === "archive"
-                ? "Archiving…"
-                : working === "delete"
-                  ? "Deleting…"
-                  : "Card actions"}
+            {/* Every label laid out in one cell and only the current one
+                seen, so the button never changes size. The menu is anchored
+                to it and still closing as a change starts and ends; the
+                menu's own resize observer renders whatever is pending, so a
+                quick change resized the button twice in one resize pass,
+                which the engine reports as a "ResizeObserver loop" error. */}
+            <span className="grid justify-items-start">
+              {ACTIONS_LABELS.map(([what, text]) => (
+                <span
+                  key={text}
+                  className={
+                    what === working
+                      ? "col-start-1 row-start-1"
+                      : "invisible col-start-1 row-start-1"
+                  }
+                  aria-hidden={what === working ? undefined : true}
+                >
+                  {text}
+                </span>
+              ))}
+            </span>
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent

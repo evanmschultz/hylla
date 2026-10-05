@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
-pub use head::WorkHead;
+pub use head::{WorkHead, added_order};
 
 use camino::Utf8Path;
 use futures::TryStreamExt;

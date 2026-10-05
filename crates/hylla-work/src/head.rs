@@ -139,7 +139,8 @@ impl WorkHead {
 /// The sources of `edges`, earliest written first. Keys are minted at random,
 /// so id order is a shuffle. An edge is written with its source, and a new
 /// version of the node it points at leaves it as it was. Id breaks a tie.
-pub(crate) fn added_order<'a>(edges: impl Iterator<Item = &'a Edge>) -> Vec<NodeId> {
+#[must_use]
+pub fn added_order<'a>(edges: impl Iterator<Item = &'a Edge>) -> Vec<NodeId> {
     let mut from: Vec<&Edge> = edges.collect();
     from.sort_by(|a, b| {
         (a.version.version_start, a.from.as_str()).cmp(&(b.version.version_start, b.from.as_str()))

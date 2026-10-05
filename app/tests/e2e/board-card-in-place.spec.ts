@@ -121,12 +121,12 @@ async function armOpen(page: Page, cardId: string): Promise<void> {
   }, cardId);
 }
 
-async function atOpen(page: Page): Promise<unknown> {
+async function atOpen(page: Page): Promise<Where> {
   const at = await page.evaluate(
-    () => (window as unknown as { __open?: unknown }).__open,
+    () => (window as unknown as { __open?: Where }).__open,
   );
   expect(at, "the press that opened the card was read").toBeDefined();
-  return at;
+  return at as Where;
 }
 
 /**
@@ -149,27 +149,60 @@ async function armReturn(page: Page, cardId: string): Promise<void> {
       );
       const column = button?.closest<HTMLElement>("[data-column]");
       const r = button?.getBoundingClientRect();
+      const scroller = document.scrollingElement ?? document.documentElement;
       w.__back = {
         column: column?.dataset.column,
         strip: Math.round(strip?.scrollLeft ?? -1),
         list: Math.round(button?.parentElement?.scrollTop ?? -1),
         x: Math.round(r?.x ?? -1),
         y: Math.round(r?.y ?? -1),
+        room: Math.round(
+          scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
+        ),
       };
     });
     seen.observe(document.body, { childList: true, subtree: true });
   }, cardId);
 }
 
-async function atReturn(page: Page): Promise<unknown> {
+/** Where a card sat, and, on the way back, how far the page could still scroll down. */
+interface Where {
+  column?: string;
+  strip: number;
+  list: number;
+  x: number;
+  y: number;
+  room?: number;
+}
+
+async function atReturn(page: Page): Promise<Where> {
   await expect
     .poll(() =>
       page.evaluate(() => (window as unknown as { __back?: unknown }).__back),
     )
     .toBeDefined();
-  return page.evaluate(
-    () => (window as unknown as { __back?: unknown }).__back,
-  );
+  return page.evaluate(() => (window as unknown as { __back: Where }).__back);
+}
+
+/**
+ * The card left from is back where it was on screen. Short of that only when
+ * the page is at the end of its scroll: cards added above push the card down
+ * its column, and when that column is not the board's tallest the page does
+ * not grow with it, so no scroll can bring the card back up. It then sits as
+ * near as the page goes, lower than it was and never higher.
+ */
+function expectBackWhereItWas(back: Where, at: Where): void {
+  const { y, room, ...rest } = back;
+  const { y: atY, ...atRest } = at;
+  expect(rest, "the same column, strip and list").toEqual(atRest);
+  if ((room ?? 0) > 1) {
+    expect(y, `the card where it was: ${JSON.stringify(back)}`).toBe(atY);
+  } else {
+    expect(
+      y,
+      `the page at its end: ${JSON.stringify(back)}`,
+    ).toBeGreaterThanOrEqual(atY);
+  }
 }
 
 test.describe("a card in the board's own area (live devserver)", () => {
@@ -245,17 +278,23 @@ test.describe("a card in the board's own area (live devserver)", () => {
     await page.keyboard.press("Enter");
     await expect(detail).toBeHidden();
     await expect(opener).toBeFocused();
-    expect(await atReturn(page)).toEqual(opened);
+    expectBackWhereItWas(await atReturn(page), opened);
     await page.screenshot({
       path: testInfo.outputPath(`inplace-3-back-${project}.png`),
     });
 
     // Escape is the same way back, and the card left from is where it was
-    // even when cards were added above it meanwhile.
-    await armOpen(page, oldest);
-    await opener.click();
+    // even when cards were added above it meanwhile. One from the middle of
+    // its column, in the middle of the screen, so the page has room below to
+    // scroll the card back up.
+    const middle = ids[12];
+    const inMiddle = page.locator(`[data-board-card-id="${middle}"]`);
+    await inMiddle.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await expect(inMiddle).toBeInViewport();
+    await armOpen(page, middle);
+    await inMiddle.click();
     const reopened = await atOpen(page);
-    await expect(detail).toBeVisible();
+    await expect(detail).toHaveAccessibleName("In place scroll 12");
     const { ids: added } = mint(project, "above", 3, {
       column: COLUMN,
       ask: false,
@@ -263,11 +302,16 @@ test.describe("a card in the board's own area (live devserver)", () => {
     await expect(
       page.locator(`[data-board-card-id="${added[2]}"]`),
     ).toBeAttached({ timeout: 30_000 });
-    await armReturn(page, oldest);
+    await armReturn(page, middle);
     await page.keyboard.press("Escape");
     await expect(detail).toBeHidden();
-    await expect(opener).toBeFocused();
-    expect(await atReturn(page)).toEqual(reopened);
+    await expect(inMiddle).toBeFocused();
+    const back = await atReturn(page);
+    expect(
+      back.room,
+      "the page had room to scroll the card back up",
+    ).toBeGreaterThan(1);
+    expectBackWhereItWas(back, reopened);
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
