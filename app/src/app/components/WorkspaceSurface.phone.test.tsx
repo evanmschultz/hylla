@@ -220,12 +220,17 @@ async function openCardFile() {
   );
   fireEvent.click(card);
   const detail = await screen.findByTestId("kanban-card-detail");
-  fireEvent.click(
-    within(detail).getByRole("button", {
-      name: "Open linked file choice-01.png",
-    }),
-  );
-  await waitFor(() => expect(onOpenFile).toHaveBeenCalledTimes(1));
+  const open = within(detail).getByRole("button", {
+    name: "Open linked file choice-01.png",
+  });
+  // The file opens once the desktop answers, outside the click's act. Held
+  // inside one act until it lands, every render and effect it sets off has
+  // run before the test goes on: the tab trail registers back only on a
+  // second render, and a back pressed before it does nothing.
+  await act(async () => {
+    fireEvent.click(open);
+    await vi.waitFor(() => expect(onOpenFile).toHaveBeenCalledTimes(1));
+  });
   return onOpenFile;
 }
 
