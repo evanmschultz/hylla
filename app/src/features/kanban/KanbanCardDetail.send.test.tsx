@@ -1,0 +1,267 @@
+// @vitest-environment jsdom
+
+import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import type {
+  CardAnswerOutcome,
+  HyllaClient,
+  KanbanFreeCard,
+} from "@/lib/hylla";
+import { HyllaClientError } from "@/lib/hylla";
+import { KeyboardBar } from "@/mobile/KeyboardKeysBar";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { KanbanCardDetail } from "./KanbanCardDetail";
+
+/**
+ * ONE PRESS OF SEND SENDS, ONCE. The developer pressed Send on a card and had
+ * to press it again; a long reply looked sent and was not.
+ *
+ * On the phone the press arrives as iOS WebKit delivered it on the keys
+ * sheet: the finger's press and lift, and no click after them. Send acted
+ * only on the click, so the tap did nothing. With a mouse the press is
+ * mousedown, focus leaving the box, mouseup, then the click.
+ */
+
+const CARD = "hylla.work@main/card/send";
+const Q = "hylla.work@main/question/send";
+const ASKED = "Ship it today?";
+const BOX = `Your answer to: ${ASKED}`;
+
+const sentOk: CardAnswerOutcome = {
+  answer_id: "hylla.work@main/answer/sent",
+  run_id: null,
+  step_key: null,
+  run_status: null,
+};
+
+function boardCard(): KanbanFreeCard {
+  return {
+    id: CARD,
+    title: "Send once",
+    column: "waiting_on_human",
+    branch: null,
+    body: "",
+    version: "v1",
+    author: "orchestrator",
+    created_seq: 1,
+    updated_seq: 1,
+    comments: [],
+    questions: [
+      {
+        id: Q,
+        author: "orchestrator",
+        title: ASKED,
+        body: "",
+        caused_by: null,
+        answers: [],
+      },
+    ],
+    outcomes: [],
+  };
+}
+
+function open(answer: HyllaClient["kanbanCardAnswer"], withBar = false) {
+  const client = {
+    kanbanCardAnswer: answer,
+    kanbanCardDelete: vi.fn(),
+  } as unknown as HyllaClient;
+  render(
+    <>
+      {withBar && <KeyboardBar />}
+      <KanbanCardDetail
+        card={boardCard()}
+        client={client}
+        onAnswered={vi.fn()}
+        onClose={vi.fn()}
+        onDeleted={vi.fn()}
+      />
+    </>,
+  );
+  const box = screen.getByLabelText(BOX) as HTMLTextAreaElement;
+  return { box };
+}
+
+function type(box: HTMLTextAreaElement, text: string): void {
+  act(() => box.focus());
+  fireEvent.change(box, { target: { value: text } });
+}
+
+const sendButton = () => screen.getByRole("button", { name: "Send answer" });
+
+/**
+ * A finger's tap as iOS WebKit delivers it where it holds the click back:
+ * the press and the lift, and no click. Returns whether the lift's
+ * `touchend` went uncancelled, which lets WebKit's own mouse events follow.
+ */
+function tapNoClick(el: HTMLElement): boolean {
+  const touch = { pointerType: "touch", isPrimary: true, pointerId: 7 };
+  const at = { clientX: 30, clientY: 30 };
+  fireEvent.pointerDown(el, { ...touch, ...at });
+  fireEvent.touchStart(el, { touches: [at], changedTouches: [at] });
+  fireEvent.pointerUp(el, { ...touch, ...at });
+  return fireEvent.touchEnd(el, { touches: [], changedTouches: [at] });
+}
+
+/** The same tap, where WebKit does send the click after the lift. */
+function tapThenClick(el: HTMLElement): void {
+  tapNoClick(el);
+  fireEvent.mouseDown(el);
+  fireEvent.mouseUp(el);
+  fireEvent.click(el);
+}
+
+/**
+ * A mouse press in the order a browser gives it: down, focus leaving the box
+ * for what the press landed on, up, click.
+ */
+function mousePress(el: HTMLElement): void {
+  fireEvent.pointerDown(el, { pointerType: "mouse", pointerId: 1 });
+  if (fireEvent.mouseDown(el)) {
+    // WebKit focuses the nearest focusable ancestor, the question.
+    const item = el.closest<HTMLElement>("[data-question-id]");
+    act(() => item?.focus());
+  }
+  fireEvent.pointerUp(el, { pointerType: "mouse", pointerId: 1 });
+  fireEvent.mouseUp(el);
+  fireEvent.click(el);
+}
+
+let restore: () => void;
+beforeEach(() => {
+  stubDraftStorage();
+  vi.stubEnv("MODE", "mobile");
+  restore = () => vi.unstubAllEnvs();
+});
+afterEach(() => {
+  cleanup();
+  restore();
+  vi.unstubAllGlobals();
+  delete document.documentElement.dataset.keyboardBar;
+});
+
+describe("one press of Send sends the answer, once", () => {
+  it("a finger's tap on Send answer sends, though no click follows", async () => {
+    const answer = vi.fn().mockResolvedValue(sentOk);
+    const { box } = open(answer);
+    type(box, "Yes, ship it.");
+    await act(async () => {
+      tapNoClick(sendButton());
+    });
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(answer).toHaveBeenCalledWith(CARD, Q, "Yes, ship it.");
+  });
+
+  it("a finger's tap whose click does follow sends once, not twice", async () => {
+    const answer = vi.fn().mockResolvedValue(sentOk);
+    const { box } = open(answer);
+    type(box, "Once.");
+    await act(async () => {
+      tapThenClick(sendButton());
+    });
+    expect(answer).toHaveBeenCalledTimes(1);
+  });
+
+  it("the tap's own lift is cancelled, so focus and the keyboard stay put until it is sent", async () => {
+    const answer = vi.fn(() => new Promise<CardAnswerOutcome>(() => {}));
+    const { box } = open(answer);
+    type(box, "Hold on.");
+    let uncancelled = true;
+    await act(async () => {
+      uncancelled = tapNoClick(sendButton());
+    });
+    expect(uncancelled).toBe(false);
+    expect(answer).toHaveBeenCalledTimes(1);
+  });
+
+  it("Send on the bar above the keyboard sends on a finger's tap, though no click follows", async () => {
+    const answer = vi.fn().mockResolvedValue(sentOk);
+    const { box } = open(answer, true);
+    type(box, "From the bar.");
+    const key = screen.getByRole("button", { name: "Send" });
+    await act(async () => {
+      tapNoClick(key);
+    });
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(answer).toHaveBeenCalledWith(CARD, Q, "From the bar.");
+  });
+
+  it("a mouse press sends once, with focus leaving the box between down and up", async () => {
+    vi.unstubAllEnvs();
+    const answer = vi.fn().mockResolvedValue(sentOk);
+    const { box } = open(answer);
+    type(box, "With a mouse.");
+    await act(async () => {
+      mousePress(sendButton());
+    });
+    expect(answer).toHaveBeenCalledTimes(1);
+  });
+
+  it("Send pressed again while the first is on its way sends nothing more", async () => {
+    let land: (o: CardAnswerOutcome) => void = () => {};
+    const answer = vi.fn(
+      () =>
+        new Promise<CardAnswerOutcome>((r) => {
+          land = r;
+        }),
+    );
+    const { box } = open(answer);
+    type(box, "Patience.");
+    const send = sendButton();
+    await act(async () => {
+      tapNoClick(send);
+      tapNoClick(send);
+      fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+    });
+    expect(answer).toHaveBeenCalledTimes(1);
+    await act(async () => land(sentOk));
+  });
+});
+
+describe("what the reader sees after Send", () => {
+  it("says, where the box was, that the answer is on the board", async () => {
+    const answer = vi.fn().mockResolvedValue(sentOk);
+    const { box } = open(answer);
+    type(box, "Yes, ship it.");
+    await act(async () => {
+      tapNoClick(sendButton());
+    });
+    const item = screen.getByRole("listitem", { name: ASKED });
+    expect(within(item).queryByRole("textbox")).toBeNull();
+    expect(within(item).getByTestId("kanban-answer-sent").textContent).toBe(
+      "Sent. Your answer is on the board.",
+    );
+    expect(within(item).getByText("Yes, ship it.")).toBeTruthy();
+  });
+
+  it("a refused send keeps every word in the box and says so", async () => {
+    const answer = vi
+      .fn()
+      .mockRejectedValue(
+        new HyllaClientError(
+          "http",
+          '409 /card_answer: {"error":"the question is closed"}',
+          { status: 409 },
+        ),
+      );
+    const { box } = open(answer);
+    const long = Array.from({ length: 30 }, (_, i) => `Line ${i}.`).join("\n");
+    type(box, long);
+    await act(async () => {
+      tapNoClick(sendButton());
+    });
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("the question is closed");
+    expect(alert.textContent).toContain("Your text is kept.");
+    expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).value).toBe(
+      long,
+    );
+    expect(screen.queryByTestId("kanban-answer-sent")).toBeNull();
+  });
+});

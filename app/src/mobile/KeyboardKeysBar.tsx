@@ -1,5 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { KeyboardDownGlyph } from "@/components/ui/keyboard-down-glyph";
+import { useTap } from "@/modules/terminal/lib/useTap";
 import {
   type ReactElement,
   useCallback,
@@ -13,6 +14,7 @@ import { createPortal } from "react-dom";
 import {
   declareKeyboardKeys,
   declareStandingKeys,
+  type KeyboardBarKey,
   type KeyboardBarKeys,
   keyboardKeysChanged,
   keyboardKeysVersion,
@@ -160,32 +162,50 @@ function Bar({
     >
       <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
         {keys.map((key) => (
-          <Button
-            key={key.id}
-            variant="outline"
-            size="touch"
-            data-testid={`keyboard-bar-${key.id}`}
-            title={key.title}
-            disabled={key.disabled}
-            onMouseDown={keepFocus}
-            onClick={key.run}
-          >
-            {key.label}
-          </Button>
+          <BarKey key={key.id} barKey={key} />
         ))}
       </div>
-      <Button
-        variant="outline"
-        size="icon-touch"
-        aria-label="Hide keyboard"
-        title="Hide keyboard"
-        data-testid="keyboard-bar-hide"
-        onMouseDown={keepFocus}
-        onClick={() => field.blur()}
-      >
-        <KeyboardDownGlyph />
-      </Button>
+      <HideKey field={field} />
     </div>
+  );
+}
+
+/**
+ * A key on the bar. It acts on a finger's lift, not on the click after it:
+ * iOS WebKit can hold that click back or never send it, as it did on the
+ * terminal's keys, and a key that waited for it needed a second tap.
+ */
+function BarKey({ barKey }: { barKey: KeyboardBarKey }): ReactElement {
+  const tap = useTap(barKey.run);
+  return (
+    <Button
+      variant="outline"
+      size="touch"
+      data-testid={`keyboard-bar-${barKey.id}`}
+      title={barKey.title}
+      disabled={barKey.disabled}
+      onMouseDown={keepFocus}
+      {...tap}
+    >
+      {barKey.label}
+    </Button>
+  );
+}
+
+function HideKey({ field }: { field: HTMLElement }): ReactElement {
+  const tap = useTap(() => field.blur());
+  return (
+    <Button
+      variant="outline"
+      size="icon-touch"
+      aria-label="Hide keyboard"
+      title="Hide keyboard"
+      data-testid="keyboard-bar-hide"
+      onMouseDown={keepFocus}
+      {...tap}
+    >
+      <KeyboardDownGlyph />
+    </Button>
   );
 }
 

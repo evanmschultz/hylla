@@ -103,6 +103,16 @@ export class WebDriver {
     });
   }
 
+  /** Types `text` into an element, as WebDriver's Element Send Keys does. */
+  async type(element: string, text: string): Promise<void> {
+    await call(
+      this.base,
+      "POST",
+      `/session/${this.id}/element/${element}/value`,
+      { text },
+    );
+  }
+
   /** The window as it is drawn, PNG bytes. */
   async screenshot(): Promise<Buffer> {
     const b64 = (await call(

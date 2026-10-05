@@ -59,11 +59,13 @@ import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
 import type { HeadingLevel } from "@/modules/markdown/MarkdownText";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
+import { useTap } from "@/modules/terminal/lib/useTap";
 import {
   ArrowDown01Icon,
   ArrowLeft01Icon,
   Cancel01Icon,
   Delete02Icon,
+  Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -533,8 +535,13 @@ function AnswerForm({
     });
   }
 
+  // A tap, the click WebKit may still send after it, the bar's Send and the
+  // keyboard chord can all land before the render that disables Send: the
+  // first one sends, and the rest find it on its way.
+  const inFlight = useRef(false);
   const submit = async (): Promise<void> => {
-    if (!sendable || closed) return;
+    if (inFlight.current || !sendable || closed) return;
+    inFlight.current = true;
     setState({ kind: "sending" });
     try {
       const outcome = await client.kanbanCardAnswer(cardId, question.id, text);
@@ -555,12 +562,25 @@ function AnswerForm({
       // A refusal can be the board moving on under this box, as a timeout
       // can be an answer that landed late: either way the board is re-read.
       onStale?.();
+    } finally {
+      inFlight.current = false;
     }
   };
 
   const onSubmit = (e: FormEvent): void => {
     e.preventDefault();
     void submit();
+  };
+
+  // On a finger's lift, not on the click after it: iOS WebKit can hold that
+  // click back or never send it, and by then the press has moved focus off
+  // the box, which takes the keyboard and the bar above it away under the
+  // finger. A mouse, a key or a screen reader still sends with the click.
+  const tap = useTap(() => void submit());
+  const onSendClick = (e: MouseEvent<HTMLButtonElement>): void => {
+    // The submit the click would also start is this same send.
+    e.preventDefault();
+    tap.onClick(e);
   };
 
   // The phone's keyboard has no chord to send with, so Send rides on the bar
@@ -663,6 +683,9 @@ function AnswerForm({
                       "The desktop did not reply, so Hylla cannot tell if your answer was saved. Your text is kept."
                   : refusalReason(state.message)}
             </AlertDescription>
+            {!state.away && !state.unsure && (
+              <p className="text-sm">Your text is kept.</p>
+            )}
             {state.boardError !== undefined && (
               <p className="text-sm break-words">
                 Board read failed: {state.boardError}
@@ -707,7 +730,12 @@ function AnswerForm({
         </>
       ) : (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <Button type="submit" disabled={!sendable}>
+          <Button
+            type="submit"
+            disabled={!sendable}
+            {...tap}
+            onClick={onSendClick}
+          >
             {state.kind === "checking"
               ? "Checking…"
               : state.kind === "sending"
@@ -921,6 +949,22 @@ function QuestionItem({
   useEffect(() => {
     if (!open && !stranded) draftSent();
   }, [open, stranded, draftSent]);
+  // The answer takes the box's place, and a long one pushes the line saying
+  // it was sent below what shows. That line is brought into view as the send
+  // lands, once: a card opened again later is read from its top. A frame
+  // later, after the header has come back over the body and the body has
+  // been scrolled to keep its text in place (`useCardHeader`).
+  const sentLine = useRef<HTMLParagraphElement | null>(null);
+  const wasSent = useRef(sent !== null);
+  useEffect(() => {
+    const landed = sent !== null && !wasSent.current;
+    wasSent.current = sent !== null;
+    if (!landed) return;
+    const frame = requestAnimationFrame(() =>
+      sentLine.current?.scrollIntoView?.({ block: "nearest" }),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [sent]);
   const priorIndex =
     question.caused_by === null
       ? -1
@@ -986,6 +1030,23 @@ function QuestionItem({
             <Entry key={a.id} entry={a} kind="answer" under={QUESTION_LEVEL} />
           ))}
         </ul>
+      )}
+      {/* Where the box was, so the eye that was on Send sees it went. The
+          header's status line says it to a screen reader; this one is not
+          a live region, so it is not heard twice. */}
+      {sent !== null && (
+        <p
+          ref={sentLine}
+          data-testid="kanban-answer-sent"
+          className="flex items-center gap-1.5 text-sm font-medium"
+        >
+          <HugeiconsIcon
+            icon={Tick02Icon}
+            aria-hidden="true"
+            className="size-4 shrink-0"
+          />
+          Sent. Your answer is on the board.
+        </p>
       )}
       {/* One element for both states, so the box, its text, its focus and
           the keyboard under it all stay when the question closes. */}

@@ -405,4 +405,53 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       await wd.until("Back", () => wd.find('[data-testid="kanban-card-back"]')),
     );
   }, 120_000);
+
+  it("sends a typed answer with one press of Send, and it is on the board once", async () => {
+    await showBoard();
+    const q = mint("send", "Plain text.", "Send it with one press?");
+    const TYPED = `One press sends it ${stamp}.`;
+    const opener = await wd.until(
+      "the card",
+      () => wd.find(`[data-board-card-id="${q.cardId}"]`),
+      30_000,
+    );
+    await wd.click(opener);
+    const box = await wd.until("the answer box", () =>
+      wd.find('[data-testid="kanban-answer-form"] textarea'),
+    );
+    await wd.type(box, TYPED);
+    await wd.until("the typed text in the box", async () =>
+      (await wd.run<string | null>(
+        `return document.querySelector('[data-testid="kanban-answer-form"] textarea')?.value ?? null;`,
+      )) === TYPED
+        ? true
+        : null,
+    );
+    await shot("board-8-typed");
+    const send = await wd.until("Send answer", () =>
+      wd.find('[data-testid="kanban-answer-form"] button[type="submit"]'),
+    );
+    await wd.click(send);
+    const said = await wd.until("the sent line", () =>
+      wd.run<string | null>(
+        `return document.querySelector('[data-testid="kanban-answer-sent"]')?.textContent ?? null;`,
+      ),
+    );
+    expect(said).toBe("Sent. Your answer is on the board.");
+    await shot("board-9-sent");
+    // On the board as the orchestrator reads it: once, with every word.
+    const board = workWrite("hylla_board_get", {}) as {
+      cards: {
+        card_id: string;
+        questions: { node_id: string; answers: { body: string }[] }[];
+      }[];
+    };
+    const asked = board.cards
+      .find((c) => c.card_id === q.key)
+      ?.questions.find((x) => x.node_id === q.questionId);
+    expect(asked?.answers.map((a) => a.body)).toEqual([TYPED]);
+    await wd.click(
+      await wd.until("Back", () => wd.find('[data-testid="kanban-card-back"]')),
+    );
+  }, 120_000);
 });
