@@ -17648,3 +17648,13 @@ keeps 256 KiB.
 Broken if: a permission prompt pauses a session with no board card or alert; an Approve or Deny on
 the board does not reach the session; the relay is proven only with a stand-in, never a real
 Claude Code session.
+
+## DL-526 · PHONE TERMINAL HISTORY IS READABLE UNDER THE CONTROL COVER (orchestrator's call, delegated on board card 394c91fb, 2026-10-05)
+
+1. While the person drags, or while the view is scrolled up into history, the "has control" and
+   "Not live" covers drop their blur and wash; their words stay as a small bar at the top. At the
+   live bottom the cover returns.
+2. The "older lines were cut" note re-checks on resize as well as on scroll.
+
+Broken if: history under a cover is blurred while being read; the cover's words disappear; the cut
+note is stale after taking control.
