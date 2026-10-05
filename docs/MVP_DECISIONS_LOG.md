@@ -17488,3 +17488,20 @@ deferred.
 
 Broken if: a handover drops a running session; an owned-package release waits on him for a routine
 step; a phone update loses typed text.
+
+## DL-517 · THE BOARD'S SEARCH, SORT AND FILTERS SIT AT THE TOP AND STAY VISIBLE; "WAITING ON YOU" CANNOT PUSH THEM AWAY (dev-ruled 2026-10-04, board card 65c443d7; decided in talk days earlier)
+
+The developer: "we talked about and decided this days ago so there was NO chance this was waiting
+on me." Recorded so it cannot drift again.
+
+1. Search, sort and filters sit directly under the board's heading, above "Waiting on you", and stay
+   pinned while the board scrolls, on desktop and phone.
+2. "Waiting on you" shows its first three cards and a "+N more" control, so it never pushes the
+   board off screen.
+3. The controls say what they do: "Sort: <order>" with an icon, a Filters button with an icon and a
+   pressed state while open, and active filters as removable chips.
+4. Files opened from a card follow DL-456 (the app's own viewer, back and close return to where the
+   person was); a modal viewer is a defect.
+
+Broken if: the controls sit below the waiting list or scroll away; the waiting list pushes the board
+off screen; a card file opens in a modal.
