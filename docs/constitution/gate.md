@@ -117,6 +117,10 @@ step foundation env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask foundation
 # format, and `licence lists current`. `frontend-unit`: vitest in app/ and in mobile/.
 # OUTSIDE GATE_BLIND_SURFACES: a lockfile bump with no Rust change can turn either red.
 # Both need `pnpm install --frozen-lockfile` in app/ AND mobile/; without it they refuse, exit 1.
+# Hosted CI's lint job, through its own entry point: it is the only tier that runs cargo-deny's
+# duplicate-version bans, so a lockfile that quietly gains a second generation of a crate fails here
+# and not first on GitHub.
+step lint-job        env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask ci-job lint
 step frontend-static env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask ci-job frontend-static
 step frontend-unit   env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask ci-job frontend-unit
 
