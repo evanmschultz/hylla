@@ -78,11 +78,43 @@ export function spread(positions: Float32Array, target: number): Float32Array {
   return out;
 }
 
+/** A view the whole picture is fitted into, and the least screen distance two points may keep in it. */
+export interface FitView {
+  width: number;
+  height: number;
+  /** Share of each side left empty, as the camera's fit leaves it. */
+  padding: number;
+  minPx: number;
+}
+
+/** The zoom (screen px per space unit) that fits every point into the view. */
+export function fitScale(positions: Float32Array, view: FitView): number {
+  let x0 = Number.POSITIVE_INFINITY;
+  let x1 = Number.NEGATIVE_INFINITY;
+  let y0 = Number.POSITIVE_INFINITY;
+  let y1 = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < positions.length; i += 2) {
+    x0 = Math.min(x0, positions[i]);
+    x1 = Math.max(x1, positions[i]);
+    y0 = Math.min(y0, positions[i + 1]);
+    y1 = Math.max(y1, positions[i + 1]);
+  }
+  const room = 1 - 2 * view.padding;
+  return Math.min(
+    (view.width * room) / Math.max(x1 - x0, 1),
+    (view.height * room) / Math.max(y1 - y0, 1),
+  );
+}
+
 /**
  * Room for a name under every circle. Linked points keep the shape the forces
  * gave them, scaled and pushed apart to `gap`; points linked to nothing would
  * drift to the edge of the space and shrink everything else to fit, so they sit
  * in rows under the rest, as they do in Flow.
+ *
+ * Given a `view`, the gap grows until two points sit at least `view.minPx`
+ * apart once the picture is fitted on screen. Only the push grows, not the
+ * scale, so a tight knot opens up while the long arms around it stay put.
  */
 export function roomForNames(
   positions: Float32Array,
@@ -90,6 +122,27 @@ export function roomForNames(
   gap: number,
   /** Which way y runs down the screen: 1, or -1 when the space's y grows upward. */
   down: 1 | -1 = 1,
+  view?: FitView,
+): Float32Array {
+  let apart = gap;
+  let out = placeOnce(positions, linked, gap, apart, down);
+  // A view not yet laid out has no size, and no screen distance to keep.
+  const sized = view !== undefined && view.width > 0 && view.height > 0;
+  for (let round = 0; sized && round < 12; round += 1) {
+    const onScreen = apart * fitScale(out, view);
+    if (onScreen >= view.minPx) break;
+    apart *= (view.minPx / onScreen) * 1.05;
+    out = placeOnce(positions, linked, gap, apart, down);
+  }
+  return out;
+}
+
+function placeOnce(
+  positions: Float32Array,
+  linked: readonly boolean[],
+  gap: number,
+  apart: number,
+  down: 1 | -1,
 ): Float32Array {
   const n = positions.length / 2;
   const on: number[] = [];
@@ -98,7 +151,7 @@ export function roomForNames(
   const pick = Float32Array.from(
     on.flatMap((i) => [positions[i * 2], positions[i * 2 + 1]]),
   );
-  const placed = separate(spread(pick, gap * 1.1), gap);
+  const placed = separate(spread(pick, gap * 1.1), apart);
   const out = new Float32Array(positions.length);
   let left = Number.POSITIVE_INFINITY;
   let right = Number.NEGATIVE_INFINITY;
@@ -116,16 +169,15 @@ export function roomForNames(
   });
   if (on.length === 0) {
     left = 0;
-    right = gap * 8;
-    bottom = -gap;
-    cx = gap * 4;
+    right = apart * 8;
+    bottom = -apart;
+    cx = apart * 4;
   }
-  const perRow = Math.max(1, Math.floor((right - left) / gap) + 1);
-  const rowWidth = (Math.min(perRow, off.length) - 1) * gap;
+  const perRow = Math.max(1, Math.floor((right - left) / apart) + 1);
+  const rowWidth = (Math.min(perRow, off.length) - 1) * apart;
   off.forEach((i, k) => {
-    out[i * 2] = cx - rowWidth / 2 + (k % perRow) * gap;
-    out[i * 2 + 1] =
-      down * (bottom + gap * (1.5 + Math.floor(k / perRow) * 0.8));
+    out[i * 2] = cx - rowWidth / 2 + (k % perRow) * apart;
+    out[i * 2 + 1] = down * (bottom + apart * (1.5 + Math.floor(k / perRow)));
   });
   return out;
 }

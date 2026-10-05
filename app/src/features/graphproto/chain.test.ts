@@ -1,7 +1,13 @@
 import { toGraphology } from "@/features/graph/toGraphology";
 import type { GraphView } from "@/lib/hylla/types";
 import { describe, expect, it } from "vitest";
-import { chainMembers, dependencyLevels, walkChain } from "./chain";
+import {
+  chainMembers,
+  dependencyLevels,
+  edgeLit,
+  type Role,
+  walkChain,
+} from "./chain";
 
 /** `[from, to]`: from relies on to. */
 function graphOf(ids: string[], edges: [string, string][]) {
@@ -87,6 +93,46 @@ describe("walkChain", () => {
   it("is empty for a node the graph does not hold", () => {
     const chain = walkChain(line(), "nope", "all");
     expect(chain.up.size + chain.down.size).toBe(0);
+  });
+});
+
+describe("edgeLit", () => {
+  /** The roles a chain gives, as GraphStage builds them. */
+  function roles(focus: string, depth: 1 | 2 | "all", g = line()) {
+    const chain = walkChain(g, focus, depth);
+    const m = new Map<string, Role>();
+    for (const id of chain.down.keys()) m.set(id, "down");
+    for (const id of chain.up.keys()) m.set(id, "up");
+    m.set(focus, "focus");
+    return m;
+  }
+
+  it("lights every line the chain walks, both ways from the focus", () => {
+    const m = roles("b", "all");
+    // Up: b relies on c, c on d.
+    expect(edgeLit("b", "c", m)).toBe(true);
+    expect(edgeLit("c", "d", m)).toBe(true);
+    // Down: a and e rely on b.
+    expect(edgeLit("a", "b", m)).toBe(true);
+    expect(edgeLit("e", "b", m)).toBe(true);
+  });
+
+  it("leaves dark a line with an end outside the chain", () => {
+    // From a at one step only b is lit; b → c leaves the chain.
+    const m = roles("a", 1);
+    expect(edgeLit("a", "b", m)).toBe(true);
+    expect(edgeLit("b", "c", m)).toBe(false);
+    expect(edgeLit("e", "b", m)).toBe(false);
+  });
+
+  it("leaves dark a line between two lit nodes that is not the chain's way", () => {
+    // c is up from b and a is down; a line between the sides, or from above
+    // back into the focus, joins lit nodes but is no part of the chain.
+    const m = roles("b", "all");
+    expect(edgeLit("c", "a", m)).toBe(false);
+    expect(edgeLit("a", "c", m)).toBe(false);
+    expect(edgeLit("c", "b", m)).toBe(false);
+    expect(edgeLit("b", "a", m)).toBe(false);
   });
 });
 

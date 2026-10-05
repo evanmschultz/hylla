@@ -1,7 +1,7 @@
 import { glob, readFile } from "node:fs/promises";
 import path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { APP, STYLES, loadAppDesign } from "./tailwindDesign";
+import { APP, loadAppDesign } from "./tailwindDesign";
 
 // Marker classes that emit no CSS BY DESIGN: they exist only to be targeted by
 // another selector, so Tailwind resolving them to nothing is correct.
@@ -25,10 +25,10 @@ beforeAll(async () => {
   const design = await loadAppDesign();
 
   // Classes our own stylesheets define are real even though Tailwind does not
-  // know them.
+  // know them, wherever in src/ the stylesheet sits beside its feature.
   const ours = new Set<string>();
-  for await (const rel of glob("**/*.css", { cwd: STYLES })) {
-    const css = await readFile(path.join(STYLES, rel), "utf8");
+  for await (const rel of glob("src/**/*.css", { cwd: APP })) {
+    const css = await readFile(path.join(APP, rel), "utf8");
     for (const m of css.matchAll(/\.(-?[A-Za-z_][A-Za-z0-9_-]*)/g)) {
       ours.add(m[1]);
     }
@@ -78,6 +78,8 @@ describe("Tailwind class strings", () => {
     expect(resolves("text-muted-foreground!")).toBe(true);
     expect(resolves("group/button-group")).toBe(true);
     expect(resolves("hylla-shimmer")).toBe(true);
+    // Defined by a feature's own stylesheet, outside src/styles.
+    expect(resolves("gp-node")).toBe(true);
   });
 
   // The positive control. A missing space glues two valid utilities into one

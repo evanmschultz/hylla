@@ -10,7 +10,7 @@ import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useState } from "react";
 import type { Chain } from "./chain";
-import type { Choice } from "./GraphProtoPage";
+import { CHOICE_NOTE, type Choice } from "./choices";
 import type { NodeFace } from "./ProtoCanvas";
 import type { BoardData, CodeData } from "./protoData";
 
@@ -27,9 +27,11 @@ interface Props {
   preview: string | null;
   onPreview: (option: string | null) => void;
   previewCount: number;
-  choices: Choice[];
+  choices: readonly Choice[];
   onChoose: ((option: string) => void) | null;
   onGo: (id: string) => void;
+  /** Esc anywhere in the panel: one step back, as on the graph. */
+  onEscape: () => void;
   onClose: () => void;
 }
 
@@ -41,6 +43,11 @@ export function SidePanel(props: Props) {
     <aside
       aria-label={`Pinned: ${face.tag ? `${face.tag} ` : ""}${face.title}`}
       className="flex w-[25rem] shrink-0 flex-col border-l border-border bg-card text-card-foreground"
+      onKeyDown={(e) => {
+        if (e.key !== "Escape") return;
+        e.preventDefault();
+        props.onEscape();
+      }}
     >
       <div className="flex items-start gap-2 border-b border-border p-4">
         <div className="min-w-0 flex-1">
@@ -137,8 +144,7 @@ export function SidePanel(props: Props) {
                         {new Date(
                           chosen[chosen.length - 1].at,
                         ).toLocaleString()}
-                        . Kept in this prototype window only: nothing is written
-                        to the plan or the board.
+                        . {CHOICE_NOTE}
                       </p>
                     ) : null}
                   </li>

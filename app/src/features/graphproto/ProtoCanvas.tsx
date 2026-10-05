@@ -9,6 +9,7 @@
  */
 
 import {
+  LABEL_BUDGET,
   type LabelSite,
   pickLabelSites,
   SPACE_SIZE,
@@ -25,7 +26,15 @@ import {
   useRef,
   useState,
 } from "react";
+import { edgeLit, type Role } from "./chain";
 import type { FlowResult } from "./flowLayout";
+import {
+  circleRect,
+  type NameSite,
+  nameRect,
+  pickNames,
+  type Rect,
+} from "./placement";
 import { roomForNames } from "./separate";
 import type { Hue, ProtoColors, Rgba } from "./themeColors";
 
@@ -34,7 +43,7 @@ export type Mode = "flow" | "graph";
 
 /** What is lit: a chain around one node, or what an option would touch. */
 export interface Lit {
-  members: ReadonlyMap<string, "focus" | "up" | "down">;
+  members: ReadonlyMap<string, Role>;
   /** Nodes an option preview touches; null when no option is previewed. */
   preview: ReadonlySet<string> | null;
 }
@@ -53,6 +62,10 @@ export interface ProtoCanvasHandle {
   screenOf(id: string): { x: number; y: number; r: number } | null;
   /** Screen spots for many nodes at once: one read of the renderer's positions. */
   screenOfMany(ids: readonly string[]): Map<string, { x: number; y: number }>;
+  /** What these nodes cover on screen: each node, and the name under it where one may be written. */
+  footprints(ids: Iterable<string>): Rect[];
+  /** The canvas's size on screen. */
+  size(): { w: number; h: number };
   /** Moves the camera to show these nodes, and only these, filling the view. */
   frame(ids: readonly string[]): void;
   /** Pans so the node is on screen, keeping the zoom. */
@@ -78,15 +91,19 @@ interface Props {
   onCamera: () => void;
   /** True while the forces run, false once the picture holds still. */
   onLayout?: (running: boolean) => void;
+  /** Names the nodes linked to nothing, drawn above where they sit. */
+  isolatedLabel?: (count: number) => string;
 }
 
 /** Box size in layout units; a flow box is drawn at this size times the zoom. */
 export const BOX_W = 236;
 export const BOX_H = 50;
+/** A circle's size in screen px at full zoom and at the least zoom; between, it follows the zoom. */
 const CIRCLE_D = 64;
-/** Below this zoom a name under a circle is under 9px: shown only when lit. */
-const FAR_ZOOM = 0.62;
-/** Half the width of the name under a circle: what the forces keep clear. */
+const MIN_CIRCLE_PX = 30;
+/** The least screen distance between two circles once the picture is fitted. */
+const MIN_SPACING_PX = MIN_CIRCLE_PX + 16;
+/** Half the width of the name under a circle: the room the layout starts from. */
 const CIRCLE_LABEL_ROOM = 76;
 const FIT_PADDING = 0.06;
 const MOVE_MS = 650;
@@ -95,6 +112,13 @@ const LIT_LABELS = 24;
 
 function hueRgba(colors: ProtoColors, hue: Hue | null): Rgba {
   return hue === null ? colors.other : colors.hueRgba[hue];
+}
+
+/** One rem in px: the General font size, which every name here is set in. */
+function rootRemPx(): number {
+  return (
+    Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+  );
 }
 
 export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
@@ -109,7 +133,11 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
     const flipRef = useRef(1);
     const settleTimer = useRef<number | null>(null);
     const settleRef = useRef<() => void>(() => {});
-    const layerRef = useRef<HTMLDivElement>(null);
+    const blockLabelRef = useRef<HTMLDivElement>(null);
+    /** Where flow layout (0, 0) sits in the renderer's space. */
+    const flowOrigin = useRef({ x: 0, y: 0 });
+    /** Each circle's drawn radius in screen px, as last painted. */
+    const radiusRef = useRef(CIRCLE_D / 2);
     const baseLinkColors = useRef<Float32Array | null>(null);
     const placedRef = useRef(false);
     const [placed, setPlaced] = useState(false);
@@ -221,6 +249,12 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
             Array.from(inputRef.current.pointDegrees, (d) => d > 0),
             CIRCLE_LABEL_ROOM * 2,
             flipRef.current === -1 ? -1 : 1,
+            {
+              width: hostRef.current?.clientWidth ?? 0,
+              height: hostRef.current?.clientHeight ?? 0,
+              padding: FIT_PADDING,
+              minPx: MIN_SPACING_PX,
+            },
           );
           cosmos.setPointPositions(apart, true);
           cosmos.render(undefined, MOVE_MS);
@@ -368,6 +402,7 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
         }
         const ox = SPACE_SIZE / 2 - w / 2;
         const oy = SPACE_SIZE / 2 - (flipRef.current * h) / 2;
+        flowOrigin.current = { x: ox, y: oy };
         const pos = new Float32Array(input.total * 2);
         input.indexToId.forEach((id, i) => {
           const p = flow.positions.get(id) ?? { x: 0, y: 0 };
@@ -480,20 +515,25 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
       const p = propsRef.current;
       if (look === "boxes") {
         const k = cosmos.spaceToScreenRadius(1);
-        // Zoomed out, names under circles are too small to read and only add
-        // noise; the lit chain keeps its names.
-        if (layerRef.current) {
-          layerRef.current.dataset.far = k < FAR_ZOOM ? "true" : "false";
-          layerRef.current.style.setProperty("--gp-k", String(k));
-        }
+        // A circle follows the zoom only down to a size its tag can be read at;
+        // its name is set in rem, so it reads the same at every zoom.
+        const d = Math.min(CIRCLE_D, Math.max(MIN_CIRCLE_PX, CIRCLE_D * k));
+        radiusRef.current = d / 2;
         const scr: [number, number][] = [];
         for (let i = 0; i < input.total; i += 1) {
           const s = cosmos.spaceToScreenPosition([pos[i * 2], pos[i * 2 + 1]]);
           scr.push(s);
           const el = boxRefs.current[i];
-          if (el)
+          if (!el) continue;
+          if (p.mode === "flow")
             el.style.transform = `translate3d(${s[0]}px, ${s[1]}px, 0) scale(${k}) translate(-50%, -50%)`;
+          else {
+            el.style.width = `${d}px`;
+            el.style.height = `${d}px`;
+            el.style.transform = `translate3d(${s[0]}px, ${s[1]}px, 0) translate(-50%, -50%)`;
+          }
         }
+        placeBlockLabel(scr, p.mode === "flow" ? (BOX_H / 2) * k : d / 2);
         edges.forEach(([a, b], li) => {
           const el = edgeRefs.current[li];
           if (!el) return;
@@ -509,17 +549,17 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
               `M${x0},${fy} C${x0 + dx},${fy} ${x1 - dx},${ty} ${x1},${ty}`,
             );
           } else {
-            const r = (CIRCLE_D / 2) * k;
+            const r = d / 2;
             const len = Math.hypot(tx - fx, ty - fy) || 1;
             const ux = (tx - fx) / len;
             const uy = (ty - fy) / len;
             el.setAttribute(
               "d",
-              `M${fx + ux * r},${fy + uy * r} L${tx - ux * (r + 4 * k)},${ty - uy * (r + 4 * k)}`,
+              `M${fx + ux * r},${fy + uy * r} L${tx - ux * (r + 3)},${ty - uy * (r + 3)}`,
             );
           }
         });
-        if (p.mode === "graph") nameWithoutOverlap(k, scr);
+        if (p.mode === "graph") nameWithoutOverlap(scr, d / 2);
         return;
       }
       // Dots: name the best-connected points in view, plus what the user asked for.
@@ -575,35 +615,73 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
       );
     };
     /**
-     * Zoomed out, the names a lit chain keeps would sit on each other, so only
-     * those that fit are written: the focus first, then the best connected, by
-     * the same rule the Graph view uses for its names.
+     * Only names that sit on no other name, and on no circle that is drawn
+     * strong, are written: what the reader points at, has the cursor on or
+     * pinned first, then the best connected. While a chain is lit only its
+     * members compete; otherwise every node does, up to the Graph view's budget.
      */
-    const nameWithoutOverlap = (k: number, scr: [number, number][]) => {
+    const nameWithoutOverlap = (scr: [number, number][], r: number) => {
       const p = propsRef.current;
-      const members = p.lit?.members ?? null;
-      if (k >= FAR_ZOOM || members === null) {
-        for (const el of boxRefs.current) if (el) el.dataset.name = "on";
-        return;
-      }
-      const sites: LabelSite[] = [];
+      const lit = p.lit;
+      const remPx = rootRemPx();
+      const sites: NameSite[] = [];
+      const avoid: Rect[] = [];
       input.indexToId.forEach((id, i) => {
-        if (!members.has(id) && id !== p.cursor) return;
+        const [x, y] = scr[i];
+        const asked = id === p.cursor || id === p.pinned;
+        const strong =
+          lit === null ||
+          asked ||
+          (lit.preview !== null ? lit.preview.has(id) : lit.members.has(id));
+        if (!strong) return;
+        avoid.push(circleRect(x, y, r));
         sites.push({
           index: i,
-          degree: input.pointDegrees[i],
-          text: faces[i].title,
-          x: scr[i][0],
-          y: scr[i][1],
-          pinned: members.get(id) === "focus" || id === p.cursor,
+          rect: nameRect(faces[i].title, x, y + r, remPx),
+          must: asked || lit?.members.get(id) === "focus",
+          rank: input.pointDegrees[i],
         });
       });
-      const keep = new Set(
-        pickLabelSites(sites, LIT_LABELS).map((s) => s.index),
+      const keep = pickNames(
+        sites,
+        avoid,
+        lit === null ? LABEL_BUDGET : LIT_LABELS,
       );
       boxRefs.current.forEach((el, i) => {
         if (el) el.dataset.name = keep.has(i) ? "on" : "off";
       });
+    };
+
+    /** The block of nodes linked to nothing gets its name above it, in both views. */
+    const placeBlockLabel = (scr: [number, number][], r: number) => {
+      const el = blockLabelRef.current;
+      if (el === null) return;
+      const p = propsRef.current;
+      let at: [number, number] | null = null;
+      if (p.mode === "flow") {
+        const b = p.flow?.blocks[0];
+        if (b !== undefined) {
+          const cosmos = cosmosRef.current;
+          const o = flowOrigin.current;
+          const s = cosmos?.spaceToScreenPosition([
+            o.x + b.x,
+            o.y + flipRef.current * b.y,
+          ]);
+          if (s) at = [s[0], s[1] - 8];
+        }
+      } else {
+        let left = Number.POSITIVE_INFINITY;
+        let top = Number.POSITIVE_INFINITY;
+        input.pointDegrees.forEach((deg, i) => {
+          if (deg > 0) return;
+          left = Math.min(left, scr[i][0] - r);
+          top = Math.min(top, scr[i][1] - r);
+        });
+        if (Number.isFinite(left)) at = [left, top - 8];
+      }
+      el.style.display = at === null ? "none" : "";
+      if (at !== null)
+        el.style.transform = `translate3d(${at[0]}px, ${at[1]}px, 0) translate(0, -100%)`;
     };
 
     const paintRef = useRef(paint);
@@ -625,11 +703,54 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
           const k = cosmos.spaceToScreenRadius(1);
           const r =
             look === "boxes"
-              ? ((mode === "flow" ? BOX_H : CIRCLE_D) / 2) * k
+              ? mode === "flow"
+                ? (BOX_H / 2) * k
+                : radiusRef.current
               : cosmos.spaceToScreenRadius(
                   (cosmos.getPointRadiusByIndex(i) ?? 0) / 2,
                 );
           return { x, y, r };
+        },
+        footprints(ids) {
+          const cosmos = cosmosRef.current;
+          const out: Rect[] = [];
+          if (cosmos === null || !cosmos.isReady) return out;
+          const pos = cosmos.getPointPositions();
+          const k = cosmos.spaceToScreenRadius(1);
+          const remPx = rootRemPx();
+          for (const id of ids) {
+            const i = input.idToIndex.get(id);
+            if (i === undefined) continue;
+            const [x, y] = cosmos.spaceToScreenPosition([
+              pos[i * 2],
+              pos[i * 2 + 1],
+            ]);
+            if (look === "boxes" && mode === "flow") {
+              const hw = (BOX_W / 2) * k;
+              const hh = (BOX_H / 2) * k;
+              out.push({
+                left: x - hw,
+                top: y - hh,
+                right: x + hw,
+                bottom: y + hh,
+              });
+              continue;
+            }
+            const r =
+              look === "boxes"
+                ? radiusRef.current
+                : cosmos.spaceToScreenRadius(
+                    (cosmos.getPointRadiusByIndex(i) ?? 0) / 2,
+                  );
+            out.push(circleRect(x, y, r));
+            if (look === "boxes")
+              out.push(nameRect(faces[i].title, x, y + r, remPx));
+          }
+          return out;
+        },
+        size() {
+          const host = hostRef.current;
+          return { w: host?.clientWidth ?? 0, h: host?.clientHeight ?? 0 };
         },
         screenOfMany(ids) {
           const out = new Map<string, { x: number; y: number }>();
@@ -687,6 +808,23 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
       [input, look, mode, faces],
     );
 
+    const isolatedCount = useMemo(
+      () => input.pointDegrees.filter((d) => d === 0).length,
+      [input],
+    );
+    const isolatedText =
+      look !== "boxes"
+        ? null
+        : mode === "flow"
+          ? (flow?.blocks[0]?.label ?? null)
+          : isolatedCount > 0 && props.isolatedLabel !== undefined
+            ? props.isolatedLabel(isolatedCount)
+            : null;
+    // A label that just appeared is placed on the next frame.
+    useEffect(() => {
+      if (isolatedText !== null) dirtyRef.current = true;
+    }, [isolatedText]);
+
     const wheelToCanvas = (e: React.WheelEvent) => {
       const canvas = hostRef.current?.querySelector("canvas");
       if (!canvas) return;
@@ -702,12 +840,13 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
         />
         {look === "boxes" ? (
           <div
-            ref={layerRef}
-            className="gp-layer pointer-events-none absolute inset-0"
+            // Its own stacking context: a lit node's z-index orders it among the
+            // nodes and never lifts it over the legend or the controls.
+            className="pointer-events-none absolute inset-0 isolate"
             style={{ visibility: placed ? "visible" : "hidden" }}
           >
             <svg
-              className="gp-edges pointer-events-none absolute inset-0 h-full w-full"
+              className="pointer-events-none absolute inset-0 h-full w-full"
               aria-hidden="true"
             >
               <defs>
@@ -766,9 +905,10 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
                       "gp-node pointer-events-auto absolute top-0 left-0 cursor-pointer select-none",
                       mode === "flow" ? "gp-box" : "gp-circle",
                     )}
+                    // A circle's size is set each frame, from the zoom.
                     style={{
-                      width: mode === "flow" ? BOX_W : CIRCLE_D,
-                      height: mode === "flow" ? BOX_H : CIRCLE_D,
+                      width: mode === "flow" ? BOX_W : undefined,
+                      height: mode === "flow" ? BOX_H : undefined,
                       ["--gp-hue" as string]:
                         f.hue === null
                           ? "var(--muted-foreground)"
@@ -800,6 +940,15 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
                 );
               })}
             </div>
+            {isolatedText !== null ? (
+              <div
+                ref={blockLabelRef}
+                className="gp-block-label absolute top-0 left-0"
+                aria-hidden="true"
+              >
+                {isolatedText}
+              </div>
+            ) : null}
           </div>
         ) : (
           <div
@@ -826,18 +975,3 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
     );
   },
 );
-
-/** A line is lit when it lies on the chain: both ends lit, running the chain's way. */
-function edgeLit(
-  from: string,
-  to: string,
-  members: ReadonlyMap<string, "focus" | "up" | "down">,
-): boolean {
-  const a = members.get(from);
-  const b = members.get(to);
-  if (a === undefined || b === undefined) return false;
-  return (
-    ((a === "focus" || a === "up") && b === "up") ||
-    (a === "down" && (b === "focus" || b === "down"))
-  );
-}

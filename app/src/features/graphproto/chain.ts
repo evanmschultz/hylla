@@ -143,6 +143,28 @@ export function dependencyLevels(graph: HyllaGraph): Map<string, number> {
   return levels;
 }
 
+export type Role = "focus" | "up" | "down";
+
+/**
+ * A line is lit when it lies on the chain: both ends lit, running the chain's
+ * way. Up runs from the focus (or an up node) into what it relies on; down runs
+ * from what relies on the focus back into it. A line between the two sides, or
+ * back into the focus from above, is not the chain and stays dark.
+ */
+export function edgeLit(
+  from: string,
+  to: string,
+  members: ReadonlyMap<string, Role>,
+): boolean {
+  const a = members.get(from);
+  const b = members.get(to);
+  if (a === undefined || b === undefined) return false;
+  return (
+    ((a === "focus" || a === "up") && b === "up") ||
+    (a === "down" && (b === "focus" || b === "down"))
+  );
+}
+
 /** Counts a chain shows: how many up and down, at the lit depth. */
 export function chainCounts(chain: Chain | null): { up: number; down: number } {
   return chain === null

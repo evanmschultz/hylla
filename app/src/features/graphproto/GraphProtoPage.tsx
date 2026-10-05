@@ -11,17 +11,25 @@ import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/utils";
 import { useTheme } from "@/modules/theme";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   type Chain,
   chainCounts,
   chainMembers,
-  type Depth,
   dependencyLevels,
+  type Role,
   walkChain,
 } from "./chain";
+import { type Choice, useChoices } from "./choices";
 import type { BoardNode } from "./compact";
-import { FLOW_ENGINES, type FlowResult } from "./flowLayout";
+import { FLOW_ENGINES, type FlowResult, isolatedLabel } from "./flowLayout";
 import {
   BOX_H,
   BOX_W,
@@ -31,6 +39,7 @@ import {
   ProtoCanvas,
   type ProtoCanvasHandle,
 } from "./ProtoCanvas";
+import { circleRect, placeCard, type Rect } from "./placement";
 import {
   type BoardData,
   boardName,
@@ -46,25 +55,9 @@ import {
   type ProtoColors,
   useProtoColors,
 } from "./themeColors";
+import { type KeyNav, useStage } from "./useStage";
 
 type Tab = "board" | "code";
-
-export interface Choice {
-  node: string;
-  option: string;
-  at: string;
-}
-
-const CHOICES_KEY = "hylla-graphproto-choices";
-
-function readChoices(): Choice[] {
-  try {
-    const raw = window.localStorage.getItem(CHOICES_KEY);
-    return raw === null ? [] : (JSON.parse(raw) as Choice[]);
-  } catch {
-    return [];
-  }
-}
 
 /** A decision's colour says where it stands, the one thing a planner scans for. */
 const STATUS: readonly { key: string; label: string; hue: Hue }[] = [
@@ -134,6 +127,8 @@ export function GraphProtoPage() {
   const code = useLoaded(loadCode, tab === "code");
   const colors = useProtoColors();
   const { resolvedMode, setMode } = useTheme();
+  // Held here, not in the Board tab, so a choice outlives a look at Code.
+  const { choices, record } = useChoices();
 
   return (
     <div className="flex h-dvh flex-col bg-background text-foreground">
@@ -172,7 +167,14 @@ export function GraphProtoPage() {
       </header>
       {tab === "board" ? (
         <Loaded state={board} what="the board">
-          {(data) => <BoardView data={data} colors={colors} />}
+          {(data) => (
+            <BoardView
+              data={data}
+              colors={colors}
+              choices={choices}
+              onChoose={record}
+            />
+          )}
         </Loaded>
       ) : (
         <Loaded state={code} what="the code graph">
@@ -214,13 +216,22 @@ function Loaded<T>({
   return <>{children(state.data)}</>;
 }
 
-function BoardView({ data, colors }: { data: BoardData; colors: ProtoColors }) {
+function BoardView({
+  data,
+  colors,
+  choices,
+  onChoose,
+}: {
+  data: BoardData;
+  colors: ProtoColors;
+  choices: readonly Choice[];
+  onChoose: (node: string, option: string) => void;
+}) {
   const [mode, setMode] = useState<Mode>("flow");
   const [engineId, setEngineId] = useState("hand");
   const [flow, setFlow] = useState<FlowResult | null>(null);
   const [flowError, setFlowError] = useState<string | null>(null);
   const engine = FLOW_ENGINES.find((e) => e.id === engineId) ?? FLOW_ENGINES[0];
-  const [choices, setChoices] = useState<Choice[]>(readChoices);
 
   useEffect(() => {
     if (engine.engine === null) return;
@@ -273,16 +284,6 @@ function BoardView({ data, colors }: { data: BoardData; colors: ProtoColors }) {
     return dependencyLevels(data.graph);
   }, [data, flow, mode]);
 
-  const record = (node: string, option: string) => {
-    const next = [...choices, { node, option, at: new Date().toISOString() }];
-    setChoices(next);
-    try {
-      window.localStorage.setItem(CHOICES_KEY, JSON.stringify(next));
-    } catch {
-      // Kept on screen for this visit; the note under Choose says where it lives.
-    }
-  };
-
   const legend = STATUS.map((s) => ({
     label: s.label,
     hue: s.hue as Hue | null,
@@ -304,7 +305,8 @@ function BoardView({ data, colors }: { data: BoardData; colors: ProtoColors }) {
       leftOut={data.leftOut}
       sourceNote={`Decisions from ${data.source.split("/").slice(-1)[0]} · lines are "shapes"`}
       choices={choices}
-      onChoose={record}
+      onChoose={onChoose}
+      isolatedLabel={isolatedLabel}
       toolbar={
         <>
           <Field label="View" id="gp-view">
@@ -467,8 +469,9 @@ interface StageProps {
   leftOut: readonly LeftOut[];
   sourceNote: string;
   cluster?: (id: string) => number | undefined;
-  choices: Choice[];
+  choices: readonly Choice[];
   onChoose: ((node: string, option: string) => void) | null;
+  isolatedLabel?: (count: number) => string;
   toolbar: React.ReactNode;
 }
 
@@ -477,14 +480,9 @@ function GraphStage(props: StageProps) {
   const { graph: data, look, mode, flow, colors, face, levels } = props;
   const graph = data.graph;
   const canvas = useRef<ProtoCanvasHandle>(null);
-  const [depth, setDepth] = useState<Depth>("all");
-  const [hover, setHover] = useState<string | null>(null);
-  const [cursor, setCursor] = useState<string | null>(null);
-  const [pinned, setPinned] = useState<string | null>(null);
-  const [preview, setPreview] = useState<{
-    node: string;
-    option: string;
-  } | null>(null);
+  const region = useRef<HTMLDivElement>(null);
+  const stage = useStage();
+  const { depth, setDepth, hover, setHover, cursor, pinned, preview } = stage;
   const [camera, setCamera] = useState(0);
   const [laying, setLaying] = useState(false);
 
@@ -514,88 +512,30 @@ function GraphStage(props: StageProps) {
     if (previewTargets !== null)
       return { members: new Map(), preview: previewTargets };
     if (chain === null) return null;
-    const members = new Map<string, "focus" | "up" | "down">();
+    const members = new Map<string, Role>();
     for (const id of chain.down.keys()) members.set(id, "down");
     for (const id of chain.up.keys()) members.set(id, "up");
     members.set(chain.focus, "focus");
     return { members, preview: null };
   }, [chain, previewTargets]);
 
-  const byLevel = useMemo(() => {
-    const m = new Map<number, string[]>();
-    for (const [id, l] of levels) m.set(l, [...(m.get(l) ?? []), id]);
-    return m;
-  }, [levels]);
-
-  const sortedAt = (level: number): string[] => {
-    const ids = byLevel.get(level) ?? [];
-    const where = canvas.current?.screenOfMany(ids) ?? new Map();
-    const at = ids.map((id) => ({
-      id,
-      p: where.get(id) ?? { x: 0, y: 0 },
-    }));
-    at.sort((a, b) => a.p.y - b.p.y || a.p.x - b.p.x);
-    return at.map((a) => a.id);
-  };
-
-  const moveTo = (id: string) => {
-    setCursor(id);
-    setHover(null);
-    canvas.current?.reveal(id);
+  const nav: KeyNav = {
+    levels,
+    where: (ids) => canvas.current?.screenOfMany(ids) ?? new Map(),
   };
 
   const onKey = (e: React.KeyboardEvent) => {
-    const keys = [
-      "ArrowLeft",
-      "ArrowRight",
-      "ArrowUp",
-      "ArrowDown",
-      "Enter",
-      " ",
-      "Escape",
-    ];
-    if (!keys.includes(e.key)) return;
+    const r = stage.key(e.key, nav);
+    if (!r.handled) return;
     e.preventDefault();
-    if (e.key === "Escape") {
-      if (preview !== null) setPreview(null);
-      else if (pinned !== null) setPinned(null);
-      else setCursor(null);
-      return;
-    }
-    const here = cursor ?? pinned;
-    if (e.key === "Enter" || e.key === " ") {
-      if (here !== null) setPinned(here);
-      return;
-    }
-    const levelList = [...byLevel.keys()].sort((a, b) => a - b);
-    if (here === null || !levels.has(here)) {
-      const first = sortedAt(levelList[0] ?? 0)[0];
-      if (first !== undefined) moveTo(first);
-      return;
-    }
-    const level = levels.get(here) ?? 0;
-    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-      const ids = sortedAt(level);
-      const i = ids.indexOf(here) + (e.key === "ArrowDown" ? 1 : -1);
-      if (i >= 0 && i < ids.length) moveTo(ids[i]);
-      return;
-    }
-    const li = levelList.indexOf(level) + (e.key === "ArrowRight" ? 1 : -1);
-    if (li < 0 || li >= levelList.length) return;
-    const from = canvas.current?.screenOf(here);
-    const ids = byLevel.get(levelList[li]) ?? [];
-    const where = canvas.current?.screenOfMany(ids) ?? new Map();
-    let best = ids[0];
-    let gap = Number.POSITIVE_INFINITY;
-    for (const id of ids) {
-      const p = where.get(id);
-      const d = p && from ? Math.abs(p.y - from.y) : 0;
-      if (d < gap) {
-        gap = d;
-        best = id;
-      }
-    }
-    if (best !== undefined) moveTo(best);
+    if (r.moved !== null) canvas.current?.reveal(r.moved);
+  };
+
+  /** Esc inside the side panel steps back as it does on the graph, and keeps focus in reach. */
+  const onPanelEscape = () => {
+    const closes = preview === null;
+    stage.escape();
+    if (closes) region.current?.focus();
   };
 
   const card = hover ?? cursor;
@@ -603,6 +543,14 @@ function GraphStage(props: StageProps) {
     card === null ? null : (canvas.current?.screenOf(card) ?? null);
   // Re-read on camera moves: the card follows its node.
   void camera;
+  // The card hides no part of what is lit: the chain, or what an option touches.
+  // The code graph's chains run to thousands; there the card only keeps off its own node.
+  const cardAvoid: Rect[] =
+    card === null || lit === null || look !== "boxes"
+      ? []
+      : (canvas.current?.footprints(lit.preview ?? [...lit.members.keys()]) ??
+        []);
+  const view = canvas.current?.size() ?? { w: 0, h: 0 };
   const counts = chainCounts(pinnedChain ?? chain);
   const cursorFace = cursor === null ? null : face(cursor);
   const levelOfCursor = cursor === null ? null : levels.get(cursor);
@@ -646,6 +594,7 @@ function GraphStage(props: StageProps) {
       </div>
       <div className="relative flex min-h-0 flex-1">
         <div
+          ref={region}
           role="application"
           aria-roledescription="graph"
           // biome-ignore lint/a11y/noNoninteractiveTabindex: the graph is one keyboard stop; its arrow keys move between nodes
@@ -667,13 +616,10 @@ function GraphStage(props: StageProps) {
             pinned={pinned}
             cluster={props.cluster}
             onHover={setHover}
-            onPick={(id) => {
-              setPinned(id);
-              setPreview(null);
-              if (id !== null) setCursor(id);
-            }}
+            onPick={stage.pick}
             onCamera={() => setCamera((c) => c + 1)}
             onLayout={setLaying}
+            isolatedLabel={props.isolatedLabel}
           />
           {laying ? (
             <div
@@ -688,6 +634,8 @@ function GraphStage(props: StageProps) {
             <HoverCard
               face={face(card)}
               at={cardAt}
+              view={view}
+              avoid={cardAvoid}
               up={chain?.up.size ?? 0}
               down={chain?.down.size ?? 0}
               kind={describe(data, card)}
@@ -728,7 +676,9 @@ function GraphStage(props: StageProps) {
             faceOf={face}
             preview={preview?.node === pinned ? preview.option : null}
             onPreview={(option) =>
-              setPreview(option === null ? null : { node: pinned, option })
+              stage.setPreview(
+                option === null ? null : { node: pinned, option },
+              )
             }
             choices={props.choices.filter((c) => c.node === pinned)}
             onChoose={
@@ -738,14 +688,13 @@ function GraphStage(props: StageProps) {
             }
             previewCount={previewTargets?.size ?? 0}
             onGo={(id) => {
-              setPinned(id);
-              setCursor(id);
-              setPreview(null);
+              stage.pick(id);
               canvas.current?.reveal(id);
             }}
+            onEscape={onPanelEscape}
             onClose={() => {
-              setPinned(null);
-              setPreview(null);
+              stage.unpin();
+              region.current?.focus();
             }}
           />
         ) : null}
@@ -759,7 +708,7 @@ function chainIds(chain: Chain): string[] {
 }
 
 /** One line saying what a node is: its section on the board, its kind and place in code. */
-export function describe(data: BoardData | CodeData, id: string): string {
+function describe(data: BoardData | CodeData, id: string): string {
   if ("node" in data) {
     const n = data.node.get(id);
     const section = n?.section ? data.sections.get(n.section) : null;
@@ -774,34 +723,43 @@ export function describe(data: BoardData | CodeData, id: string): string {
 function HoverCard({
   face,
   at,
+  view,
+  avoid,
   up,
   down,
   kind,
 }: {
   face: NodeFace;
   at: { x: number; y: number; r: number };
+  view: { w: number; h: number };
+  avoid: readonly Rect[];
   up: number;
   down: number;
   kind: string;
 }) {
+  const self = useRef<HTMLDivElement>(null);
+  // Placed from its real size: a long title makes it taller.
+  const [size, setSize] = useState({ w: 256, h: 120 });
+  useLayoutEffect(() => {
+    const el = self.current;
+    if (el === null) return;
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    if (w !== size.w || h !== size.h) setSize({ w, h });
+  });
+  // Above the node first, where neither its left (relies on) nor right
+  // (relied on by) side is hidden; elsewhere when that would hide the chain.
+  const spot = placeCard(at, size, view, [
+    circleRect(at.x, at.y, at.r),
+    ...avoid,
+  ]);
   return (
     <div
+      ref={self}
       aria-hidden="true"
+      data-testid="gp-hover-card"
       className="pointer-events-none absolute z-10 w-64 rounded-xl border border-border bg-popover p-3 text-popover-foreground shadow-lg"
-      // Above the node, where neither its left (relies on) nor right (relied on by) side is hidden.
-      style={
-        at.y - at.r > 150
-          ? {
-              left: at.x,
-              top: at.y - at.r - 10,
-              transform: "translate(-50%, -100%)",
-            }
-          : {
-              left: at.x,
-              top: at.y + at.r + 10,
-              transform: "translate(-50%, 0)",
-            }
-      }
+      style={{ left: spot.left, top: spot.top }}
     >
       <div className="text-xs text-muted-foreground">{kind}</div>
       <div className="mt-0.5 font-semibold leading-snug">

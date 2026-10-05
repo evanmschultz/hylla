@@ -77,6 +77,11 @@ function splitIsolated(input: FlowInput): {
   };
 }
 
+/** The name of the block of decisions no line reaches, in Flow and in Graph. */
+export function isolatedLabel(count: number): string {
+  return `Linked to no other decision (${count})`;
+}
+
 /** Places `isolated` in a grid as wide as the flow above it, and names the block. */
 function placeIsolated(
   isolated: readonly FlowNodeIn[],
@@ -102,7 +107,7 @@ function placeIsolated(
   });
   const rows = Math.ceil(isolated.length / perRow);
   result.blocks.push({
-    label: `Linked to no other decision (${isolated.length})`,
+    label: isolatedLabel(isolated.length),
     x: 0,
     y: top,
     width: Math.min(isolated.length, perRow) * (w + GRID_GAP) - GRID_GAP,

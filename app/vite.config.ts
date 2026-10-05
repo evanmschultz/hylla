@@ -242,17 +242,23 @@ export default defineConfig(
         }
       : {}),
     resolve: {
-      alias: {
-        "@": path.resolve(__dirname, "./src"),
+      alias: [
+        { find: "@", replacement: path.resolve(__dirname, "./src") },
         // gl-bench's `browser` entry is a UMD global without an ESM default
-        // export; Cosmos imports its documented `module` entry as default.
-        "gl-bench": glBenchEsm,
+        // export, so a bare `gl-bench` import is sent to its `module` entry
+        // (DL-105). Exact match only: a key also rewrites every subpath, and
+        // Cosmos importing `gl-bench/dist/gl-bench.module.js` itself would then
+        // resolve to a path inside that file.
+        { find: /^gl-bench$/, replacement: glBenchEsm },
         // Shim keeps the ~117 kB CJS protocol package out of the bundle.
-        "vscode-languageserver-protocol": path.resolve(
-          __dirname,
-          "./src/modules/lsp/lib/protocolShim.ts",
-        ),
-      },
+        {
+          find: "vscode-languageserver-protocol",
+          replacement: path.resolve(
+            __dirname,
+            "./src/modules/lsp/lib/protocolShim.ts",
+          ),
+        },
+      ],
     },
     build: {
       target:
