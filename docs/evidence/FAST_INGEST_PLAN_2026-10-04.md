@@ -1,25 +1,24 @@
-# Fast ingest plan (DL-481, DL-486, DL-487) — revision 8
+# Fast ingest plan (DL-481, DL-486, DL-487, DL-490) — revision 9
 
-**APPROVED FOR BUILD (revision 8)** — remaining oracle completeness is enforced per lane by each
-lane's independent check.
+**APPROVED FOR BUILD (revision 8); revision 9 applies DL-490** — remaining oracle completeness is
+enforced per lane by each lane's independent check.
 
-**Developer questions still open:**
+**Developer questions:** Q3, Q4, Q5 and Q7 are **RULED by DL-490** (§5.3). Q6 and Q9 stand.
 
-- **Q3** — concepts timing: start concept extraction before the whole artifact is summarised?
-- **Q4** — overload limit: a count of retries, or a total wait time?
-- **Q5** — two direct dependencies: `httpdate` and `fastrand`?
-- **Q7** — over-cap: a unit the declared split size cannot shrink is refused. What then?
-
-**What this is:** the plan to make ingest as fast as the endpoint allows, with no lost work, and to
-refuse queries on an artifact whose declared ingest is not complete.
+**What this is:** the plan to make ingest as fast as the endpoint allows, with no lost work. Every
+query is served from the latest version whose structure is fully written; every answer that touches
+missing enrichment says what is missing and where the failure index is.
 
 **Rulings it applies:**
 
-- **DL-486 (all items):** write straight to the database in batches. On failure, keep every success,
-  then stop loudly. A partial artifact is not queryable unless the user opts in (default no). The
-  Go-era ingest is the reference.
-- **DL-487:** while a re-ingest runs, queries are served from the last complete version. A
-  first-ever ingest refuses queries until complete.
+- **DL-490 (all items):** structure is go/no-go per version. Missing enrichment never blocks a
+  query; every response that touches it says what is missing and points to the failure index.
+  Amends DL-486 item 3 (refuse until complete) and its opt-in. Answers Q3, Q4, Q5 and Q7.
+- **DL-486 (items 1, 2, 4, 5; item 3 as amended by DL-490):** write straight to the database in
+  batches. On failure, keep every success, then stop loudly. The Go-era ingest is the reference.
+- **DL-487, read with DL-490 item 1:** while a re-ingest writes its structure, queries are served
+  from the previous structurally complete version. A first-ever ingest refuses queries only until
+  its structure is written.
 - DL-481 (all items), DL-483, DL-480 items 5-7, DL-485 items 3 and 5, DL-320 items 1-3, DL-161,
   DL-351 item 2, DL-478, DL-382, HYLLA §1 and §3.
 - **DL-483 is built once, by lane S-SC** (orchestrator's ruling, §5.2): every scope and the one
@@ -47,10 +46,10 @@ claim carries a URL.
 
 - Q1, Q2, B1, B2 and B3 are **RULED** by the orchestrator (§5.2). B2 and B3 are re-checked for this
   design in §2.16.
-- Q3, Q4, Q5 and Q7 are the developer's, posted on the board (listed at the top). Q7 is re-worded
-  for this design.
-- **Q8 is RULED by DL-487:** during a re-ingest, queries see the last complete version (§2.15,
-  §5.3).
+- **Q3, Q4 and Q7 are RULED by DL-490** items 3, 4 and 6 (§5.3).
+- **Q5 is RULED by DL-490 item 5,** judged by the orchestrator: the dependency check is in §5.2.
+- **Q8 is RULED by DL-487,** read with DL-490 item 1: queries see the latest structurally complete
+  version (§2.15, §5.3).
 - Q9 (several nodes per summary request) and Q6 (speed-run model and cap) stand as written in §5.3;
   Q6 holds only the speed run (Lane 0, §4.2); Q9 blocks nothing.
 - **uuid in `hylla-storage-sqlite` is RULED by the orchestrator** (§5.2): not a new dependency.
@@ -77,7 +76,7 @@ claim carries a URL.
 | Rerun of the same commit skips the structural phase | `O:internal/cli/ingest_guardrails.go:167-192` | Rerun finishes from the ledger, with no walk, parse or language server (§2.14 (d)) |
 | Unchanged items reused by input digest | `poststructural.go:152-173` | Carry-over, already built (`crates/hylla-ingest/src/carryover.rs`) |
 | A call budget per run; completed work stays; a rerun resumes | `service.go:538-567` | The DL-485 spend cap (L7) |
-| Activation: the current snapshot moves only when no task is owed | `O:internal/ingest/activation/service.go:65-120` | Finalize = completion: the head moves only when the ledger is empty (§2.15) |
+| Activation: the current snapshot moves only when no task is owed | `O:internal/ingest/activation/service.go:65-120` | Split in two (DL-490): the **served** head moves when the structure is written; finalize, the enrichment-completion flip, runs only when the ledger is empty (§2.15) |
 | Mode and status per artifact (`EnrichmentMode`, `EnrichmentStatus`) | `O:internal/core/ingest_modes.go:5-12`; `O:internal/cli/ingest_metadata.go:133-169` | Declared mode and ingest status on the artifact (L1s) |
 
 **What the Go era got wrong, and this plan does not copy:**
@@ -85,9 +84,10 @@ claim carries a URL.
 - **In-flight results were lost on a stop.** Cancellation dropped up to one worker pool of finished
   or running items (`service.go:1012-1013,1030-1031`). Here a stop drains in-flight calls and
   writes their results first (§2.14 (c)).
-- **Queries were never refused.** A first-ever partial ingest was queryable, because the read fell
-  back to the ingest snapshot (`O:internal/cli/mcp_tools.go:1486-1505,1722-1731`). DL-486 item 3
-  forbids that by default.
+- **Gaps were never labelled.** A first-ever partial ingest was queryable, because the read fell
+  back to the ingest snapshot (`O:internal/cli/mcp_tools.go:1486-1505,1722-1731`), and nothing said
+  what was missing. DL-490 keeps the serving (structure is go/no-go) and requires the label and the
+  failure-index pointer on every response that touches a gap.
 - **`degraded` tasks passed activation** (`activation.go:65-120`). Here there is no degraded state:
   an item is done or owed (§5.2).
 - **The pool was compiled** (GOMAXPROCS×8, clamped to 8-32, `service.go:1153-1168`), and backoff
@@ -127,14 +127,14 @@ budget-exceeded message (`service.go:545`), `batch: %d/%d items failed` (`F:inte
      `Immediate` transaction (`crates/hylla-storage-sqlite/src/ingest_checkpoint.rs:115-239`).
    - Breaks DL-486 item 1.
 
-4. **No artifact-level completeness, and no query refusal.**
+4. **No artifact-level completeness, and no gap label.**
    - `ArtifactMeta` holds only `structural_only: bool` (`crates/hylla-storage/src/traits.rs:40-57`).
      There is no declared mode and no ingest status.
    - The only refusal is vector search on a structural-only artifact
      (`crates/hylla-mcp/src/tools/search.rs:230-241`; `crates/hylla-fe-api/src/api.rs:1173-1197`).
    - An `rg` in hylla-mcp, hylla-fe-api, hylla-search and hylla-storage found no partial-artifact
-     refusal and no opt-in. Absence by search only; no probe, no second agent.
-   - Breaks DL-486 item 3.
+     label and no failure index. Absence by search only; no probe, no second agent.
+   - Breaks DL-490 items 1 and 2.
 
 5. **The frontier is rebuilt from the whole graph, twice per wave.**
    - `node_dispatch.rs:147` (judge) and `:195` (claim) both reach
@@ -199,9 +199,9 @@ budget-exceeded message (`service.go:545`), `batch: %d/%d items failed` (`F:inte
     - MCP's `@LATEST` resolves through `graph_head`'s `max_snapshot`, taken from the rows, not from
       the published `latest_version` (`crates/hylla-mcp/src/authority_gate.rs:271`, `:279-294`).
     - Today the window is two back-to-back transactions. Under batched writes it lasts the whole
-      run. **Fixed by the query gate (§2.15), not by hiding rows:** every gated surface reads at
-      `completed_head`, and MCP's `@LATEST` resolves to `completed_head`, never to the rows'
-      `max_snapshot` (DL-487, lane L1q).
+      run. **Fixed by the serve check (§2.15), not by hiding rows:** every query surface reads at
+      `structural_head`, and MCP's `@LATEST` resolves to `structural_head`, never to the rows'
+      `max_snapshot` (DL-487, DL-490 item 1, lane L1q).
 
 17. **A carried summary is marked `Enriched` before its vector exists.**
     - `carry_summaries` copies the previous `enrichment` onto the new node row
@@ -216,7 +216,8 @@ budget-exceeded message (`service.go:545`), `batch: %d/%d items failed` (`F:inte
 - Language-server queries are serial per server, and the five passes run in sequence
   (`crates/hylla-ingest/src/lsp/calls.rs`, `imports.rs`, `implements.rs`, `bodies.rs`;
   passes at `pipeline.rs:2105-2256`). The fix belongs in bage (DL-307), on a separate card.
-- Concept extraction waits for every summary in the artifact (SPEC INV-125). See Q3.
+- Concept extraction waits for every summary in the artifact (SPEC INV-125). Q3 is ruled per
+  subtree (DL-490 item 3); lane L12.
 
 **Not a defect:** parse workers sized from the core count (`pipeline.rs:98`). That is CPU work,
 not an endpoint call.
@@ -320,9 +321,13 @@ Reset formats parsed:
     ("Treat this value as a minimum").
 - Two budgets, both declared:
   - Transient: `max_attempts`, counting the first attempt.
-  - Overload: a count or a total wait time. That is **Q4**, still the developer's.
+  - Overload: a **declared total wait time** (Q4, RULED by DL-490 item 4). Each overload retry
+    counts its wait toward it; the item fails once the total is spent.
 - **Budget exhausted:** the item stays owed with its error recorded, and the run stops loudly
   (§2.14 (c)). Completed work is kept.
+- **Scheduled auto-retry (DL-490 item 4), opt-in:** the user may declare a time at which a stopped
+  ingest is retried automatically. At that time the finish action (L1f) runs, sending only owed
+  items. None is declared by default. Lane L14.
 
 ### 2.6 Circuit breaker (endpoint signals only)
 
@@ -403,7 +408,7 @@ Reset formats parsed:
   first (DL-483 item 3, DL-480 item 5), through **the one shared approval prompt** (DL-480 item 6):
   approve, or deny with details that go back to the calling agent. S-SC builds it; no lane builds a
   near-copy.
-- Every setting in the table below is **registered with S-SC**. Its consumers (L1q, L3, L7, L8)
+- Every setting in the table below is **registered with S-SC**. Its consumers (L3, L7, L8, L13, L14)
   read it through S-SC's resolver and write it through S-SC's approval. None reads `settings.db`
   directly.
 
@@ -417,13 +422,15 @@ Reset formats parsed:
 | Backoff base | 0.5 s | `INITIAL_RETRY_DELAY = 0.5` in openai-python ([_constants.py](https://github.com/openai/openai-python/blob/main/src/openai/_constants.py)) and anthropic-sdk-python ([_constants.py](https://github.com/anthropics/anthropic-sdk-python/blob/main/src/anthropic/_constants.py)) |
 | Backoff cap | 60 s | OpenAI cookbook `wait_random_exponential(min=1, max=60)` ([cookbook](https://developers.openai.com/cookbook/examples/how_to_handle_rate_limits)). Both SDKs cap at `MAX_RETRY_DELAY = 8.0` but retry only twice |
 | Transient `max_attempts` | 6 | OpenAI cookbook `stop=stop_after_attempt(6)`. GraphRAG's `max_retries` default is 7 ([GraphRAG config](https://microsoft.github.io/graphrag/config/yaml/)) |
-| Overload budget | see Q4 | — |
+| Overload budget: total wait time | 30 min | Q4's recommendation, ruled (DL-490 item 4). OpenAI: "Limit both the number of attempts and the total time spent retrying" ([rate limits](https://developers.openai.com/api/docs/guides/rate-limits)) |
+| Scheduled auto-retry time | none | DL-490 item 4: the user's opt-in |
 | Longest `Retry-After` honoured | 120 s | openai-python `MAX_RETRY_AFTER_DELAY = 2 * 60` |
 | Breaker threshold | declared | Endpoint statuses only (§2.6) |
 | Coalesce `max_wait` | low tens of ms | Never delays a ready item for long (DL-481 item 5) |
 | Per-model batch limits | existing | `batch_budget.rs` |
 | **Structural write batch size (rows per transaction)** | declared; shipped value set from L1's measurement | DL-486 item 1; no published value fits our schema |
-| **Allow queries on a partial artifact** | **no** | DL-486 item 3; §2.15 |
+| **Provider over-cap policy** | **fail loud** (clear error and reasoning, user notified) | DL-490 item 6; §2.14 (f) |
+| Auto-split size (only under the `auto_split` policy) | none; the user declares it when choosing `auto_split` | DL-490 item 6; DL-320 item 1: Hylla picks no size |
 
 ### 2.11 What is measured
 
@@ -515,11 +522,15 @@ candidate snapshot C, while the published head stays at the base.
   - structural: none;
   - embeddings: `content_vector` per eligible unit, plus `summary_vector` per carried summary;
   - full: the same, plus `summary` per summarisable node that carries no summary.
-- The last batch flips the status to `enriching`, or to complete if the ledger holds nothing (§2.15).
+- The last batch flips the status to `enriching`, or to complete if the ledger holds nothing, and
+  in the same transaction moves `structural_head` to C (§2.15, DL-490 item 1). From that commit, C
+  is what every query reads.
 - **Why abandon stays exact:** its inversion deletes rows started at C and reopens rows closed at C
   (`ingest_checkpoint.rs:603-651`, vectors included). It is keyed on the stamp, not on the number
   of transactions, so batching does not weaken it. Abandon also deletes the ledger rows and batch
-  receipts stamped C, in the same transaction (new code).
+  receipts stamped C, in the same transaction (new code). If C was already served, the same
+  transaction returns `structural_head` to the previous structurally complete version (or to none
+  for a first-ever ingest).
 
 **(b) Enrichment, written as each request lands.**
 
@@ -540,7 +551,8 @@ candidate snapshot C, while the published head stays at the base.
   3. every failed item's ledger row records its attempts, error class and error text;
   4. the status becomes `stopped` (or `suspended` for Spend, L7);
   5. the run fails loudly, naming the failed items, their errors, and the owed counts per facet.
-- Nothing written is rolled back. The head does not move.
+- Nothing written is rolled back. `latest_version` does not move. `structural_head` stays where
+  the structure left it: at C if the structure was written, else at the previous version.
 - Reading (orchestrator's, recorded): DL-486 item 2 says the run stops, so one exhausted item stops
   the run; independent items do not keep going. A Wi-Fi outage exhausts many items at once; all
   are recorded.
@@ -557,7 +569,7 @@ candidate snapshot C, while the published head stays at the base.
     equal the checkpoint's **and** the tree is clean. Anything else is refused with
     `IngestInProgress`, naming the two choices: finish, or abandon.
   - **An explicit "finish the ingest" action** exists on every ingest surface (CLI, MCP, app). The
-    query refusal (§2.15) names it. It is its own lane, **L1f** (CLI and MCP); the app's button is
+    gap label and the failure index (§2.15) name it. It is its own lane, **L1f** (CLI and MCP); the app's button is
     L1qf.
   - **"Not rewritten" is proven by L1's write counter, never by row identity.** A rerun writes
     zero node and edge rows and adds no batch receipt; its only writes are the owed results and
@@ -592,7 +604,11 @@ ops**, each checked inside its own transaction:
 - The vector and submit ops accept two cases: the published head with no ingest in flight, or an
   in-flight checkpoint whose candidate is the pin. So the drive never switches doors at finalize.
 - Each op bumps the mutation epoch (`artifact_mutation.rs:3-4`).
-- Concept writes stay refused while an ingest is in flight (see Q3, L12).
+- **Concept writes during an ingest (Q3, RULED by DL-490 item 3):** extraction starts per subtree
+  while the ingest is in flight, so L12 needs a checkpoint-scoped concept door under the same three
+  rules. L12 first derives whether concept rows carry the C stamp, so abandon can undo them. If
+  they cannot, that is a fork for the orchestrator, recorded on L12's card; until then concept
+  writes stay refused while an ingest is in flight.
 
 **(f) The provider refuses a unit after the structure is written.**
 
@@ -600,22 +616,37 @@ ops**, each checked inside its own transaction:
   `pipeline.rs:1970`) already cuts every unit longer than the declared size. So a unit the provider
   refuses is at or under the declared size, or no size was declared (`pipeline.rs:876-880`). A
   second split at the same size cannot help, so none is built.
-- The refused vector **stays owed**, with the provider's error recorded. The run stops loudly
-  (§2.14 (c)), naming the node, the declared size and the provider's cap. Hylla never picks a
-  smaller size (DL-320 item 1).
-- Under a declared mode that needs that vector, **the candidate cannot become complete**. A
-  first-ever ingest stays unqueryable by default; a re-ingest keeps serving its last complete
-  version (§2.15, DL-487). What the user does next is **Q7**.
+- **What happens is the user's setting** (Q7, RULED by DL-490 item 6): the over-cap policy
+  (§2.10), registered with S-SC. Lane L13.
+- **Default `fail_loud`:** the refused vector **stays owed**, with the provider's error recorded.
+  The run stops loudly (§2.14 (c)). The error states the node, the declared size, the provider's
+  cap and message, why the declared size could not help, and what to change in the provider
+  setting. The user is **notified**, not only the log. Hylla never picks a smaller size (DL-320
+  item 1).
+- **`auto_split`, opt-in only.** The user picks it and confirms a warning that it is likely not best
+  practice for their results: in the app directly, over MCP through S-SC's one shared approval
+  prompt carrying the same warning. It re-splits only the refused unit, inside the candidate, into
+  `_N` nodes at the size the user declared with the opt-in; the `_N` nodes carry edges (DL-320
+  item 2), and every other node keeps its work. The graph then differs from a fresh ingest at one
+  size; the run report says so.
+- The declared `reject` content fallback (`embedding.rs:466-471`, `:975-983`) is the user's
+  declaration too. L13 derives whether it folds into this setting; it never counts as complete.
+- **Queries are never blocked by it** (DL-490 item 2). The artifact is served at `structural_head`;
+  the owed vector shows in the gap label and in the failure index with its error. Until it lands,
+  the status is not `complete`.
 - L1 checks one edge: `split_oversized_units` leaves a unit whole when its region text cannot be
   read (`split.rs:215-217`). L1 states whether such a unit can reach the provider over the size.
 
-### 2.15 Completeness and the query gate (DL-486 item 3)
+### 2.15 Completeness, serving and the gap label (DL-490, DL-487)
+
+**Structure is go/no-go; enrichment is reported, never a block (DL-490 items 1-2).**
 
 **The status lives on the artifact, per declared mode.**
 
 - `ArtifactMeta` (`traits.rs:40-57`) gains: the declared mode of the latest ingest; its status
-  (`writing_structure`, `enriching`, `stopped`, `suspended`, `complete`); owed counts per facet; and
-  `completed_head`, the last snapshot whose declared ingest completed.
+  (`writing_structure`, `enriching`, `stopped`, `suspended`, `complete`); owed and failed counts per
+  facet; and `structural_head`, the latest snapshot whose structure is fully written (every batch
+  has a receipt). It moves in the last structural batch's transaction (§2.14 (a)).
 - **Complete** means: every structural batch has a receipt and the ledger holds no row stamped C.
   - structural: structure only;
   - embeddings: plus every content vector and every carried summary's vector;
@@ -634,67 +665,67 @@ ops**, each checked inside its own transaction:
     that reaches complete (L1, L1f, L1e, L4b, L7, L9).
   - Named red mutation (L1): seeding skips the `summary_vector` row of a carried summary. The
     ledger is empty, finalize flips to complete, and the helper fires.
-- **Finalize is the completion flip** (the Go-era activation). In one transaction, and only when the
-  ledger is empty: the status becomes `complete`, the head (`latest_version`) moves to C, and the
-  snapshot-version mapping is written as today. So the published head is always a complete snapshot.
+- **Finalize is the enrichment-completion flip.** In one transaction, and only when the ledger is
+  empty: the status becomes `complete`, `latest_version` moves to C, and the snapshot-version
+  mapping is written as today. Queries do not wait for it: they read `structural_head`, which
+  moved when the structure was written. Whether serving C before finalize counts as "publishing"
+  under DL-161 is recorded in §5.1 item 12.
 - `structural_only` becomes "declared mode structural, complete". Its vector-search refusals
   (`search.rs:230-241`, `api.rs:1173-1197`) stay.
 - **Existing artifacts:** an artifact with no checkpoint in flight migrates as complete, mode
   structural if `structural_only`, else embeddings. A stranded `Applied` checkpoint migrates as
-  `stopped`.
+  `stopped`; its structure was written in one transaction, so its `structural_head` is C.
 
-**One shared check, called at every query entry.**
+**One shared helper, called at every query entry (DL-490 item 2).**
 
 - A free function in `hylla-storage`, over `&dyn Storage`, so the MCP, fe-api and CLI all reuse it:
-  `require_queryable(storage, scope, partial_policy) -> Result<Serve, NotQueryable>`.
+  `serve_with_gaps(storage, scope) -> Result<Serve, NotQueryable>`. No surface computes the serve
+  snapshot or the gap label any other way.
 - It reads `get_artifact` (`traits.rs:1543`) once per artifact in scope, **before any drain**.
-- `NotQueryable` is typed. It carries the artifact, declared mode, status, owed and failed counts,
-  and the remedy: "finish the ingest" (naming that surface's finish action) or "abandon it".
-- Each surface maps it to its own error type, as it already does for `checked_artifact`
-  (`api.rs:232-252`) and `refuse_structural_only` (`search.rs:230`).
-- **Corpus scope:** every artifact in the corpus is checked. Each re-ingesting artifact is read at
-  its own `completed_head`. Any first-ever incomplete one refuses the query, naming each. It is never silently dropped from the results (NO SILENT CAPS). Precedent: unscoped
-  vector mode already refuses a corpus holding a structural-only artifact (`api.rs:1191`).
-- **It decides on the status AND `completed_head`** (DL-487):
-  - `complete`: served at `At(completed_head)`.
-  - Any other status (`writing_structure`, `enriching`, `stopped`, `suspended`) **with** a
-    `completed_head` — a re-ingest of an artifact that completed before: served at
-    `At(completed_head)`. No row stamped with the candidate C is read. The new version becomes
-    queryable the moment finalize moves the head.
-  - Any other status **with no** `completed_head` — a first-ever ingest: refused until complete.
-  - The check matches on the status enum exhaustively, so a new status cannot compile until it is
-    classified.
-- **`Serve` carries the snapshot to read at.** Every gated surface reads at that snapshot, never at
-  an unpinned "open windows" read and never at the rows' `max_snapshot` (§1 item 16).
-- **MCP's `@LATEST` resolves to `completed_head`**, not to `graph_head`'s `max_snapshot` taken from
+- **It decides on `structural_head` only** (DL-490 item 1, DL-487):
+  - **with** a `structural_head`: served at `At(structural_head)`, whatever the status. No row of a
+    candidate whose structure is still being written is read.
+  - **with no** `structural_head` (a first-ever ingest still writing its structure, or stopped
+    before it finished): `NotQueryable`. This is the **only** refusal. It names the artifact, the
+    status and the remedy: "finish the ingest" (that surface's finish action) or "abandon it".
+  - Missing enrichment never refuses (DL-490 item 2). The check matches the status enum
+    exhaustively, so a new status cannot compile until it is classified.
+- **`Serve` carries the snapshot and the gap label.**
+  - Every surface reads at that snapshot, never at an unpinned "open windows" read and never at the
+    rows' `max_snapshot` (§1 item 16).
+  - **The gap label (`EnrichmentGaps`)**, per artifact in scope whose served snapshot has any owed or
+    failed ledger row: the status; owed and failed counts per facet, in plain words ("412 units
+    have no content vector: vector search cannot return them"); whether a newer ingest is writing
+    its structure; and **the pointer to the failure index** (below) with the artifact, branch and
+    snapshot to pass it.
+  - **Every response that touches incomplete enrichment carries the label**, beside the results,
+    in that surface's own response shape. "Touches" means the response's scope includes such an
+    artifact; decidable from the one `get_artifact` read, no per-node scan. A complete artifact
+    carries no label.
+- **Corpus scope:** every artifact in the corpus is checked. Each is read at its own
+  `structural_head` and labelled. One with no `structural_head` is never silently dropped (NO
+  SILENT CAPS): the response names it as not yet queryable, beside the results from the rest.
+  Unscoped vector mode's existing refusal of a corpus holding a structural-only artifact
+  (`api.rs:1191`) stays.
+- **MCP's `@LATEST` resolves to `structural_head`**, not to `graph_head`'s `max_snapshot` taken from
   the rows (`authority_gate.rs:279-294`).
 
-**Two status reports stay ungated, on purpose: `graph_head` and `enrichment_coverage`** (fe-api,
-with `list_artifacts`).
+**The failure index (DL-490 item 2: "the index of what failed and why").**
 
-- They return the status, the owed counts and the heads, and no node content.
-- They are how the app learns to say "finish the ingest". Gating them would hide the very status
-  the refusal asks the user to act on.
-- L1q proves they still serve an incomplete artifact, and carries a red mutation that gates one.
+- It is the owed ledger itself (§2.14 (a), (c)): per item, the node, facet, attempts, error class
+  and error text. No second store.
+- One storage read, `list_owed(artifact, branch, snapshot, cursor)`, cursor-drained, a `limit`
+  always reported (HYLLA §1). Exposed ungated on MCP (a read tool), fe-api and the CLI; L1q names
+  them. The label's pointer names that surface's read.
+- So an agent or a person can check whether what they seek is likely in the failed set.
 
-**The opt-in (default no).**
+**Status reports stay as they are: `graph_head`, `enrichment_coverage`, `list_artifacts`** (fe-api).
 
-- One `settings.db` setting, "allow queries on a partial artifact", **registered with S-SC**: its
-  global, per-project and temporary scopes come from S-SC's resolver; its per-artifact key is the
-  setting's own declaration, resolved there too (§2.10).
-- It joins the existing query settings (`hylla_settings_query_get` / `_set`,
-  `crates/hylla-mcp/src/tools/query.rs:294`, `:312`) if that row fits; L1q reads that code and says.
-- **Set in the app directly. Set over MCP only with the user's approval** (DL-483 item 3), through
-  S-SC's one shared approval prompt. S-SC lands before slot B, so L1q needs no interim refusal.
-- When the opt-in lets a partial artifact through, **every response says so**: status and owed
-  counts, beside the results. Reading (orchestrator's): an unlabelled partial answer is a silent cap.
-- Under the opt-in, a partial artifact is read at its candidate snapshot C. The opt-in applies in
-  two cases only:
-  - a **first-ever ingest** (no `completed_head`), which would otherwise be refused;
-  - a caller that **explicitly asks for the candidate** of a re-ingest. Without that ask, a
-    re-ingest is served at `completed_head` (DL-487), opt-in or not.
+- They return the status, the owed counts and the heads, and no node content. They are how the app
+  shows "finish the ingest". L1q proves they report every status.
 
-**Every query entry point, and what it does.** Line numbers are hints.
+**Every query entry point, and what it does.** Line numbers are hints. "Gated" means the entry
+calls `serve_with_gaps`: it reads at the served snapshot and carries the gap label.
 
 | Surface | Entry point | Gated? |
 | --- | --- | --- |
@@ -706,7 +737,8 @@ with `list_artifacts`).
 | MCP | `hylla_skill_run` (`tools/skill.rs:951`) | Yes |
 | MCP | `hylla_gdd_*`, `hylla_shadow_*`, `hylla_graph_edit_*` | Yes, unless L1q shows a reason; writes are already refused while an ingest is in flight |
 | MCP | `hylla_enrichment_ready`, `hylla_enrichment_context`, `hylla_submit_summary` (`tools/enrich.rs:721-756`) | **No** — this is how the ingest is finished; scoped to the candidate pin |
-| MCP | concept extraction, verdict and refine tools (`tools/concept_flow.rs`, `tools/concepts.rs`), `hylla_link_corpus` | No — ingest work, but they keep INV-125's own "every summary done" gate (Q3) |
+| MCP | concept extraction, verdict and refine tools (`tools/concept_flow.rs`, `tools/concepts.rs`), `hylla_link_corpus` | No — ingest work; INV-125's "every summary done" gate becomes per subtree in L12 (Q3, DL-490 item 3) |
+| MCP, fe-api, CLI | the failure-index read (`list_owed`) | No — it **is** the index the label points to |
 | MCP | `hylla_ingest` (`tools/ingest.rs:1630`), board, card, settings and admin tools | No — not corpus queries |
 | fe-api | `graph_view`, `search`, `node_detail`, `graph_stats` (`crates/hylla-fe-api/src/api.rs:69-87`) | Yes |
 | fe-api | `list_artifacts`, `graph_head`, `enrichment_coverage` (`api.rs:65`, `:96`, `:116`) | No — they **report** the status, so the app can say "finish the ingest" |
@@ -715,7 +747,7 @@ with `list_artifacts`).
 
 - **Where the MCP check goes:** right after `resolve_authority` (`search.rs:192`) in each gated tool,
   not inside `resolve_bounded_read` (`authority_gate.rs:93`). The enrichment tools share that
-  resolver and must not be refused.
+  resolver and read at the candidate pin, not at the served snapshot.
 - `rg` found no `FeApi` use in `mobile/src-tauri/src`. Absence by search only; L1q confirms.
 
 ### 2.16 Earlier findings, re-checked under this design
@@ -727,18 +759,19 @@ with `list_artifacts`).
   its node. The oracle and red mutations move to L1.
 - **Finalize waiting for owed vectors (B3): kept, and widened.** Finalize now waits for the whole
   ledger, every facet of the declared mode. Revision 5's gap ("finalize may wait while enrichment
-  streams") is now the design: finalize **is** completion.
+  streams") is now the design: finalize **is** completion. Under DL-490 queries no longer wait
+  for it.
 - **Enrichment before finalize (B2): kept.** The write doors (§2.14 (e)) are unchanged. The read
   side changes: the enrichment feed reads at the candidate pin through the ordinary committed
   `At(C)` predicate (`reads.rs:992-1029`). Revision 5 refused that pin and added a candidate-only
-  read path; with the query gate in place, neither is needed.
-- **Unpinned reads see the candidate (§1 item 16): handled by the gate, not by hiding rows.**
-  Under DL-487, gated surfaces read at `At(completed_head)`, and MCP's `@LATEST` resolves to the
-  head, not to `max_snapshot` (`authority_gate.rs:279-294`). Only a first-ever ingest is refused
-  while incomplete.
-- **Over-cap refusal (B2 (c)): kept, re-worded.** Fail loud, owe, keep everything. New consequence:
-  the candidate cannot become complete. A first-ever ingest stays unqueryable; a re-ingest keeps
-  serving its previous complete version (DL-487) (§2.14 (f), Q7).
+  read path; with the serve check in place, neither is needed.
+- **Unpinned reads see the candidate (§1 item 16): handled by the serve check, not by hiding
+  rows.** Surfaces read at `At(structural_head)`, and MCP's `@LATEST` resolves to it, not to
+  `max_snapshot` (`authority_gate.rs:279-294`). Only a first-ever ingest whose structure is not
+  yet written is refused.
+- **Over-cap refusal (B2 (c)): kept, now the user's setting** (Q7, DL-490 item 6). Default: fail
+  loud, owe, keep everything, notify. The artifact stays queryable at `structural_head`, its gap
+  labelled (§2.14 (f)).
 - **A closed row owes nothing: kept.** A later ingest that closes a row also deletes that row's
   ledger rows in the same transaction.
 - **Abandon: kept exact,** now also clearing ledger rows and batch receipts (§2.14 (a)).
@@ -778,8 +811,10 @@ with `list_artifacts`).
   2. A temporary value that reverts by itself when its period ends, with the revert recorded.
   3. An MCP write that creates a pending change, which takes effect only after the user approves
      it in the one shared prompt; a denial's details go back to the calling agent.
-- **Consumers:** L1q (the partial-query opt-in), L3 (the §2.10 endpoint settings), L7 (the spend
-  cap and its raise), L8 (the rest of §2.10). **None of them builds a scope or an approval.**
+- **Consumers:** L3 (the §2.10 endpoint settings, including the overload wait time), L7 (the
+  spend cap and its raise), L8 (the rest of §2.10), L13 (the over-cap policy and its warned
+  opt-in), L14 (the scheduled auto-retry). L1q no longer consumes it: DL-490 removed the opt-in.
+  **None of them builds a scope or an approval.**
 - **Lands before slot B.** B does not start until S-SC is merged.
 - **Evidence handed to its card** (moved from revision 6's L8f):
   - No shared approval component is found today
@@ -802,12 +837,14 @@ with `list_artifacts`).
   - Each new row (ledger, receipt) gets its own uuid (DL-321), through the workspace's existing
     `uuid =1.26.1` pin (`Cargo.toml:56`), added to `hylla-storage-sqlite` as a workspace dependency.
     Orchestrator-ruled: not a new dependency under DL-382 (§5.2).
-  - `ArtifactMeta` gains declared mode, status, owed counts and `completed_head` (§2.15).
+  - `ArtifactMeta` gains declared mode, status, owed and failed counts and `structural_head`
+    (§2.15).
+  - The last-batch op moves `structural_head` to C in its own transaction; abandon moves it back.
   - Finalize refuses while the ledger holds any row stamped C, and is the completion flip.
-  - The migration for existing artifacts (§2.15). A migrated artifact's `completed_head` is its
-    published head (`latest_version`), where it has one, so a re-ingest after migration is served
-    at that head (DL-487).
-  - No query is refused yet: that is L1q.
+  - The migration for existing artifacts (§2.15). A migrated artifact's `structural_head` is its
+    published head (`latest_version`), where it has one, or C for a stranded `Applied` checkpoint.
+  - The failure-index storage read, `list_owed` (§2.15). No surface uses the status yet: that is
+    L1q.
 - **Crates:** `hylla-storage`, `hylla-storage-sqlite`, `hylla-ingest` (declared mode passed in).
 - **Oracle (red first),** real SQLite adapter:
   - `finalize_refuses_while_any_ledger_row_is_owed`: one case per facet; refused while the row is
@@ -819,6 +856,10 @@ with `list_artifacts`).
   - `owed_key_includes_the_candidate_stamp` (case in red mutation 4).
   - `every_status_is_reachable_through_a_storage_op`: walks the status enum exhaustively; each
     status is reached by its op and read back by `get_artifact`.
+  - `structural_head_moves_with_the_last_batch_and_never_before`: read after every batch; it holds
+    the previous value until the last batch commits, then C; abandon returns it.
+  - `list_owed_returns_every_failed_item_with_its_error`: drains past one page; the reported
+    `limit` is present when truncated.
 - **Red mutations:**
   1. Finalize counts only `content_vector` rows (the facet cases fire).
   2. Abandon skips the ledger (the dump test fires).
@@ -827,92 +868,90 @@ with `list_artifacts`).
      case: a node whose bytes did not change is re-opened at C because a dependency changed
      (DL-348 item 3), so one `node_id` has the **same** content fingerprint at two
      `version_start`s. A result written for the older row must leave C's ledger row in place.
+  5. Move `structural_head` at the first batch. The structural-head test fires.
 - **Depends on:** nothing. **Runs beside:** L2.
 
-### L1q `query-gate` (Rust) — new
+### L1q `serve-and-label` (Rust) — rewritten for DL-490
 
-- **Seam:** `require_queryable` in `hylla-storage`, and its call at every gated entry of §2.15.
+- **Seam:** `serve_with_gaps` in `hylla-storage`, and its call at every gated entry of §2.15.
 - **Change:**
-  - The shared check, its typed `NotQueryable`, and each surface's mapping.
-  - The opt-in setting, registered with S-SC: read through S-SC's resolver, set over MCP through
-    S-SC's approval. **L1q builds no scope and no approval of its own.**
-  - Each gated response under the opt-in carries the partial label.
-  - The finish action's name in every refusal.
-  - **Every gated surface reads at `completed_head`** (the snapshot `Serve` carries), never at the
-    rows' `max_snapshot` and never with an unpinned open-windows read (§1 item 16, DL-487).
-  - **MCP's `@LATEST` resolves to `completed_head`**, not to `graph_head`'s `max_snapshot` from the
-    rows (`authority_gate.rs:279-294`).
+  - The one shared helper: the serve snapshot, the gap label with its failure-index pointer, and
+    the typed `NotQueryable` (no `structural_head` only). Each surface maps the label into its own
+    response shape and the refusal into its own error type. **No surface builds a label of its
+    own.**
+  - The failure-index read on MCP, fe-api and the CLI, over L1s's `list_owed`, ungated.
+  - **Every gated surface reads at `structural_head`**, never at the rows' `max_snapshot` and never
+    with an unpinned open-windows read (§1 item 16). **MCP's `@LATEST` resolves to
+    `structural_head`** (`authority_gate.rs:279-294`).
   - Classify every `hylla_gdd_*`, `hylla_shadow_*` and `hylla_graph_edit_*` tool, with a reason.
-  - `graph_head`, `enrichment_coverage` and `list_artifacts` stay ungated (§2.15).
-- **Crates:** `hylla-storage`, `hylla-mcp`, `hylla-fe-api`, `hylla-cli`, `hylla-settings`,
-  `app/src-tauri` (test only).
-- **Oracle (red first),** real SQLite adapter. **The refusal ranges over every status**, not over
-  one incomplete case:
-  - **The status axis.** Each refusal test below runs once per status, by an exhaustive match on
-    the status enum (a new status fails to compile until classified), on a **first-ever ingest**
-    (no `completed_head`):
-    - `writing_structure`, `enriching`, `stopped`, `suspended`: refused;
-    - `complete`: served. This is the positive control, in the same table.
-  - **The re-ingest axis (DL-487).** The same table again on an artifact that completed at
-    snapshot N and is being re-ingested at candidate C: every status is **served at N**.
-    - `during_a_reingest_no_row_stamped_c_is_returned_and_the_previous_version_answers`: the
-      candidate writes rows stamped C that differ from N (a changed node, a new node, a closed
-      node). For every gated surface (MCP tools from the classified set, fe-api read paths, Tauri,
-      CLI) and MCP `@LATEST`: no returned row is stamped C, the closed node still answers, and the
-      answers equal a read pinned at `At(N)`.
-    - `the_new_version_answers_the_moment_finalize_moves_the_head`: after finalize, the same
-      queries return C's rows.
-    - `a_first_ever_ingest_still_refuses_until_complete`: the control on the other side.
-  - Each status is reached through L1s's own storage op on a real artifact, never by writing the
-    status column.
+  - No setting and no opt-in: DL-490 removed it, so L1q no longer consumes S-SC.
+- **Crates:** `hylla-storage`, `hylla-mcp`, `hylla-fe-api`, `hylla-cli`, `app/src-tauri` (test
+  only).
+- **Oracle (red first),** real SQLite adapter. Each status is reached through L1s's own storage op
+  on a real artifact, never by writing the status column. Every table ranges over the status enum
+  by an exhaustive match.
+  - **The serve axis (DL-490 items 1-2).**
+    - First-ever ingest, structure not yet written (`writing_structure`, or `stopped` before the
+      last batch): **refused**, naming the status and "finish the ingest".
+    - First-ever ingest, structure written, every other status (`enriching`, `stopped`,
+      `suspended`): **served at C, labelled.**
+    - `complete`: served, **no label**. The positive control, in the same table.
+  - **The re-ingest axis (DL-487 with DL-490 item 1).** An artifact structurally complete at N,
+    re-ingested at C:
+    - `while_a_reingest_writes_structure_no_row_stamped_c_is_returned`: hold the last batch. For
+      every gated surface (MCP tools from the classified set, fe-api read paths, Tauri, CLI) and
+      MCP `@LATEST`: no returned row is stamped C, the closed node still answers, and the answers
+      equal a read pinned at `At(N)`; the label says a newer ingest is writing its structure.
+    - `the_new_version_answers_the_moment_its_structure_is_written`: release the last batch, with
+      every vector still owed; the same queries return C's rows, labelled. No wait for finalize.
+  - **The label, per surface (DL-490 item 2):** `every_gated_surface_labels_every_gap`. One call per
+    (gated MCP tool, fe-api read path, Tauri command, CLI command) on an artifact with owed and
+    failed items in each facet of its declared mode. Each response carries the per-facet counts,
+    the status and a failure-index pointer; **following the pointer returns exactly the owed and
+    failed items**, read back from the ledger rows.
+  - `a_failed_vector_never_blocks_graph_nav_or_keyword_search`: `hylla_graph_nav`,
+    `hylla_search` keyword mode and fe-api `graph_view` answer on an artifact where every content
+    vector failed; each is labelled.
+  - **One helper, by type and by test.** `EnrichmentGaps` has private fields and no public
+    constructor outside `hylla-storage`, so only the helper builds one. Red mutation 3 proves the
+    reuse at runtime.
   - **MCP, ranging over the real tool list:** `every_mcp_tool_is_classified_gated_or_named`. Walk
     `combined_tool_router()` (`crates/hylla-mcp/src/lib.rs:1059`). Each tool must be in the gated
-    set or the named ungated set. A new, unclassified tool fails the test. This ranges over the
-    registry; it does not enumerate by hand.
-  - `every_gated_mcp_tool_refuses_every_non_complete_status`: one call per (gated tool, status);
-    each non-complete status returns the typed refusal naming the status and "finish the ingest".
-  - `every_gated_mcp_tool_serves_a_complete_artifact`: the positive control, same table.
-  - `the_enrichment_tools_still_serve_an_incomplete_artifact`: ready, context and submit work at
-    the candidate pin.
+    set or the named ungated set. A new, unclassified tool fails the test.
+  - `the_enrichment_tools_still_serve_at_the_candidate_pin`: ready, context and submit.
   - **fe-api:** extend the existing table `read_path_outcomes` (`api.rs:1884`) rather than writing
-    a second one. Add `every_read_path_refuses_every_non_complete_status` and its `complete`
-    positive control.
-  - `a_refused_incomplete_artifact_never_reaches_a_storage_drain`: the `DrainSpy` pattern of
+    a second one, with the serve axis and the label.
+  - `a_refused_artifact_never_reaches_a_storage_drain`: the `DrainSpy` pattern of
     `a_refused_scope_never_reaches_a_storage_drain` (`api.rs:1983`).
   - `the_status_reports_still_serve_every_status`: `list_artifacts`, `graph_head` and
-    `enrichment_coverage` return the status and owed counts under all five statuses.
-  - `a_corpus_query_names_every_incomplete_artifact`: two artifacts, one incomplete; the refusal
-    names it, and no result from either is returned.
-  - **Tauri:** `a_tauri_query_command_refuses_every_non_complete_status`, through the app crate's
-    own IPC test (HYLLA §9: a devserver test proves nothing about the desktop app).
-  - **CLI:** `hylla_search_and_skill_run_refuse_every_non_complete_status`, against the real binary.
-  - **Opt-in** (consumes S-SC; tests the opt-in's wiring, not S-SC's mechanism):
-    `the_opt_in_serves_a_partial_artifact_and_labels_every_response`;
-    `a_temporary_opt_in_reverts_and_the_refusal_returns`;
-    `an_mcp_request_to_set_the_opt_in_takes_effect_only_after_approval` (through S-SC's prompt);
-    `the_opt_in_reads_a_reingest_candidate_only_when_asked_explicitly` (without the ask, the
-    re-ingest is still served at `completed_head`).
+    `enrichment_coverage` under all five statuses.
+  - `a_corpus_query_serves_the_rest_and_names_the_unqueryable_one`: three artifacts — complete,
+    enriching with gaps, first-ever still writing structure. Results from the first two, the second
+    labelled; the third named as not yet queryable, never silently dropped.
+  - **Tauri:** `a_tauri_query_command_serves_labels_and_refuses`, through the app crate's own IPC
+    test (HYLLA §9).
+  - **CLI:** `hylla_search_and_skill_run_serve_label_and_refuse`, against the real binary.
 - **Red mutations:**
-  1. **`require_queryable` refuses only `enriching`.** The status axis fires for
-     `writing_structure`, `stopped` and `suspended`, on every gated surface; `complete` still
-     serves, so the control shows the mutation is what fired.
-  2. Remove the check from one gated MCP tool (`hylla_node_full`). The MCP refusal test fires for
-     that tool only.
-  3. Put the check inside `resolve_bounded_read`. The enrichment-tools test fires.
-  4. Run the check after the read. The drain-spy test fires.
-  5. Drop incomplete artifacts from a corpus query instead of refusing. The corpus test fires.
-  6. Serve a partial artifact under the opt-in without the label. The opt-in test fires.
-  7. Remove `hylla_node_full` from the gated set without adding it to the named set. The
-     classification test fires.
-  8. Gate `graph_head` (then, separately, `enrichment_coverage`). The status-report test fires.
-  9. The MCP setter writes the opt-in directly, skipping S-SC's approval. The approval test fires.
-  10. **Read at `max_snapshot` instead of `completed_head`** (in `Serve`, then separately in MCP's
-      `@LATEST` resolution). The re-ingest test fires: a row stamped C is returned, and the closed
-      node stops answering.
-  11. `require_queryable` ignores `completed_head` (refuses every re-ingest). The re-ingest axis
-      fires; the first-ever control still refuses.
-- **Depends on:** L1s, **S-SC**. **Runs beside:** L3. **L1 cannot merge before it:** without the
-  gate, a partial candidate's rows would be served.
+  1. **A response hides the gap:** drop the label from one gated MCP tool's response
+     (`hylla_node_full`), then separately from one fe-api read path. The per-surface label test
+     fires for that surface only.
+  2. **The helper refuses on missing enrichment** (refuses `enriching`). The serve axis fires;
+     `complete` still serves, so the control shows the mutation is what fired.
+  3. **The helper omits the failed count of one facet.** The per-surface label test must fire on
+     **every** surface. A surface where it does not fire is not using the helper.
+  4. The pointer names the wrong snapshot. Following it does not return the owed items; the label
+     test fires.
+  5. Remove the check from one gated MCP tool. Its label and serve-snapshot tests fire.
+  6. Put the check inside `resolve_bounded_read`. The enrichment-tools test fires.
+  7. Run the check after the read. The drain-spy test fires.
+  8. Drop the unqueryable artifact from a corpus query silently. The corpus test fires.
+  9. Remove `hylla_node_full` from the gated set without naming it. The classification test fires.
+  10. **Read at `max_snapshot` instead of `structural_head`** (in `Serve`, then separately in MCP's
+      `@LATEST`). The re-ingest test fires: a row stamped C is returned mid-structure.
+  11. Move the serve snapshot only at finalize (the revision 8 design). The
+      "answers the moment its structure is written" test fires.
+- **Depends on:** L1s. **Runs beside:** L3. **L1 cannot merge before it:** without it, a candidate's
+  rows would be served mid-structure.
 
 ### L1 `ingest-batched-write` (Rust)
 
@@ -967,11 +1006,13 @@ with `list_artifacts`).
   - `failed_items_are_recorded_with_their_error`: ledger rows show attempts, class and text.
   - `a_hung_provider_keeps_the_structure_and_owes_vectors` (inverts `:333`): the typed
     `LlmError::Timeout` is still raised; the `ArtifactNotFound` assert becomes "every gated query
-    is refused" (which L1q makes true).
+    is served at C and labelled with the owed vectors" (which L1q makes true).
   - `a_provider_over_cap_refusal_fails_loud_owes_and_keeps_everything` (inverts `:556`): the
-    endpoint answers "too long" for one input, chosen by arrival order (DL-190). The run fails loud
-    naming the node, the declared size and the cap. Every other vector landed. Status `stopped`, no
-    abandon ran, every gated query refused.
+    endpoint answers "too long" for one input, chosen by arrival order (DL-190). Under the default
+    policy the run fails loud naming the node, the declared size and the cap. Every other vector
+    landed. Status `stopped`, no abandon ran; queries are served, labelled, and the failure index
+    lists the node with the provider's error. The notification and the `auto_split` policy are
+    L13's.
   - `a_carried_summary_is_owed_not_enriched_until_its_vector_lands`: re-ingest a changed artifact
     with one unchanged summarised node; hold its embed. The row reads `text stored, vector owed`,
     its ledger row is present, status is not complete. Release it: the row flips, then finalize runs.
@@ -1118,11 +1159,15 @@ with `list_artifacts`).
      peak climbs past 16; every item completes.
   6. `no_backoff_without_a_signal`: slow but healthy endpoint; in-flight never drops early.
   7. `a_declared_user_cap_is_never_exceeded`: cap 3, peak exactly 3 (the positive control).
-  8. Exhaustion, consistent with Q4:
+  8. Exhaustion, as Q4 is ruled (DL-490 item 4):
      - 8a `exhausted_transient_retries_fail_loud`: always-500; exactly `max_attempts` requests; a
        typed error names the item and the budget; the item is owed.
-     - 8b `exhausted_overload_budget_fails_loud`: always-429, asserted in the form Q4 rules (a
-       count, a total wait, or both). **The lane cannot close until Q4 is answered.**
+     - 8b `exhausted_overload_wait_time_fails_loud`: always-429 with a short `Retry-After`; a short
+       declared total wait (seconds, not 30 min). The item fails once the spent wait reaches the
+       declared total, and not before; the typed error names the item and the wait time; the item
+       is owed. The test carries its own short timeout, so a missing bound fails loud, never hangs.
+     - 8c `the_overload_budget_is_time_not_count`: the same endpoint answers 429 many more times than
+       `max_attempts` within the declared wait; the item keeps retrying and then succeeds.
   9. `a_hung_request_times_out_and_others_continue`.
   10. `a_spend_signal_is_not_overload`: 402 stops and owes, no cut, no retry.
   11. `a_400_is_never_retried`: exactly 1 request; a typed fatal error; the limit is unchanged.
@@ -1137,9 +1182,11 @@ with `list_artifacts`).
   1. Drop the header parse. 2. Remove the cut. 3. Hard-code a limit of 4. 4. Cut on latency.
   5. Cut once per 429 (test 12 fires). 6. Retry a 400 (test 11). 7. Never return to unbounded
   (test 13). 8. Ignore `x-should-retry` (tests 14, 15). 9. Count client timeouts toward the breaker
-  (test 17). 10. Cut on a refused connection (test 18).
-- **Depends on:** Q4 (test 8b), Q5 (or the no-new-dependency fallback), **S-SC**.
-  **Runs beside:** L1q.
+  (test 17). 10. Cut on a refused connection (test 18). 11. Bound overload by a retry count
+  (test 8c fires). 12. Ignore the declared wait time (test 8b fires on its own timeout).
+- **Dependencies (Q5, RULED, §5.2):** `httpdate =1.0.3` and `fastrand =2.5.0` in `hylla-llm`.
+  The orchestrator runs `cargo add` and moves the lock (HYLLA §2).
+- **Depends on:** **S-SC**. **Runs beside:** L1q.
 
 ### L5 `frontier-once` (Rust)
 
@@ -1235,11 +1282,54 @@ with `list_artifacts`).
 | L9 `reingest-reuse-vectors` | prove first: an unchanged second ingest sends 0 embed inputs; if red, reuse by (fingerprint, model, dimension) | `hylla-ingest` | Rust | L1 |
 | L10 `verdicts-concurrent` | below | `hylla-concept` | Rust | L3 |
 | L11 `workflow-engine-control` | below | `hylla-workflow` | Rust | L3, **L2h** |
-| L12 `extract-per-subtree` | a container is extract-ready once its own subtree is summarised; concept writes stay refused while an ingest is in flight | `hylla-concept` | Rust | **Q3**, L1e |
+| L12 `extract-per-subtree` | below (Q3, DL-490 item 3) | `hylla-concept`, `hylla-storage-sqlite` | Rust | L1e |
+| L13 `over-cap-policy` | below (Q7, DL-490 item 6) | `hylla-ingest`, `hylla-settings`, `hylla-mcp`, `app/` | Rust (+ app) | L1, S-SC |
+| L14 `scheduled-retry` | below (Q4, DL-490 item 4) | derived by the lane | Rust | L1f, L3, S-SC |
 
 **L1qf oracle:** Playwright against the real backend, plus the real app, seen (Rule Zero): an
-incomplete artifact shows the refusal, the owed counts and the finish button; the screenshot is
-read. Red mutation: render the raw error text instead of the status panel.
+artifact with gaps shows its results, the gap label in plain words, a link to the failure index and
+the finish button; a first-ever artifact still writing structure shows the refusal. The screenshot
+is read. Red mutation: render the results without the gap label.
+
+#### L12 `extract-per-subtree` (Q3, RULED)
+
+- **Change:** a container is extract-ready once its own subtree is summarised (SPEC INV-125
+  narrowed, §5.1 item 13). Refine (phase 2) still runs once at the end. The concept door during an
+  in-flight ingest follows §2.14 (e).
+- **Keep comparing (DL-490 item 3):** a bench step runs both modes on the same artifact — per
+  subtree, and wait-for-everything — and records the concept groups and verdicts of each under
+  `docs/evidence/benchmarks/`. A drop in quality is reported to the developer; the wait-for-everything
+  mode stays a declared option, so it can return without a rebuild.
+- **Oracle (red first):** `a_subtree_extracts_before_its_sibling_is_summarised`: hold one sibling's
+  summary; the other subtree's extraction runs. `the_comparison_records_both_modes`.
+- **Red mutations:** 1. Restore the artifact-wide gate. 2. Remove the wait-for-everything mode.
+- **Not this lane's:** the corpus-wide concept index and the GDD temporary concept rows (DL-490
+  item 3) go on the prerelease card; the orchestrator confirms they are written there.
+
+#### L13 `over-cap-policy` (Q7, RULED)
+
+- **Change:** the over-cap policy setting (§2.10), registered with S-SC, default `fail_loud`. The
+  default's error carries the reasoning of §2.14 (f), and the user is notified through the app's
+  notification surface (the lane derives which exists). `auto_split` is chosen only with a
+  confirmed warning: in the app directly, over MCP through S-SC's shared prompt. It re-splits only
+  the refused unit at the user's declared size (§2.14 (f)).
+- **Oracle (red first):** `the_default_fails_loud_with_reasoning_and_notifies`;
+  `auto_split_is_refused_without_the_confirmed_warning`;
+  `auto_split_resplits_only_the_refused_unit_and_keeps_every_other_node`, read back by the write
+  counter and the row-level helper (§2.15); the app panel seen (Rule Zero).
+- **Red mutations:** 1. Default to `auto_split`. 2. Accept `auto_split` with no confirmation.
+  3. Pick a split size Hylla chose. 4. Drop the notification.
+
+#### L14 `scheduled-retry` (Q4, RULED)
+
+- **Change:** a declared time at which a stopped ingest's finish action runs (§2.5). First derive
+  whether the workflow engine's suspend/resume with a declared timeout (DL-311 item 2) can carry
+  it; prefer that over a new scheduler (HYLLA §3).
+- **Oracle (red first):** `a_declared_retry_time_finishes_a_stopped_ingest_from_the_ledger`: the
+  server log shows only owed items; `no_retry_runs_without_a_declaration`; a restart between the
+  stop and the time still fires once.
+- **Red mutations:** 1. Retry with no declaration. 2. Re-send completed items. 3. Fire twice after
+  a restart.
 
 #### L7 `spend-cap`
 
@@ -1263,7 +1353,8 @@ read. Red mutation: render the raw error text instead of the status panel.
   - `an_ingest_with_no_cap_is_refused_before_it_starts`: corpus rows, checkpoint, ledger and audit
     `model_calls` unchanged; zero requests.
   - `a_raised_cap_finishes_without_rework`: one request per completed item across the whole run.
-  - `a_suspended_artifact_is_not_queryable`: the L1q refusal names the cap.
+  - `a_suspended_artifact_is_served_and_its_label_names_the_cap`: DL-490 item 2; the label and
+    the failure index name the cap.
   - `a_reingest_keeps_history` (DL-485 item 5): a query at the first snapshot returns the old row;
     only the changed node and its dependants get new summary requests.
 - **Red mutations:** 1. Ignore the cap. 2. On the cap, fail and discard. 3. Read a missing cost as
@@ -1273,8 +1364,8 @@ read. Red mutation: render the raw error text instead of the status panel.
 
 **Revision 7 removes L8's duplicate.** Scopes, the self-revert, pending MCP changes, approval,
 denial details and the shared prompt component are all S-SC's (§5.2). L8 and L8f only expose the
-§2.10 settings that no other lane already registered. The partial-query opt-in is L1q's, through
-S-SC.
+§2.10 settings that no other lane already registered. The over-cap policy is L13's and the retry
+time L14's, through S-SC.
 
 - **L8:** the remaining §2.10 settings over MCP and fe-api, each registered with S-SC. Reads go
   through S-SC's resolver; MCP writes go through S-SC's approval.
@@ -1313,12 +1404,12 @@ S-SC.
 
 - A = L1s + L2. **S-SC** (its card's lane) takes the first Rust slot that frees, or runs before A
   if a slot is free; it is one Rust slot, never a third (DL-431).
-- B = L1q + L3. **B starts only after S-SC has merged.**
+- B = L1q + L3. **B starts only after S-SC has merged** (L3 consumes it; L1q no longer does).
 - C = L1, then L1f in the same slot; L2h in the other.
 - D = L1e, then L5 (same seam). The second Rust slot takes L4a.
 - E = L4b.
-- Then L6-L12, two Rust lanes at a time, FE lanes beside them. L1qf after L1 and L1f. L7f and L8f
-  after S-SC. L11 only after L2h.
+- Then L6-L14, two Rust lanes at a time, FE lanes beside them. L1qf after L1 and L1f. L7f and L8f
+  after S-SC. L11 only after L2h. L13 after L1; L14 after L1f and L3.
 - **Merge checks:** after every merge, `main` has the shipped spawn cap or L2h, and the shipped
   step cap or L11 (B1). L1 never merges before L1q. L1 and L1f merge together, L1 first. No lane
   merges a scope or approval mechanism of its own (S-SC is the only one).
@@ -1363,7 +1454,8 @@ S-SC.
   - The 429 ratio stays bounded.
   - Zero lost work in the kill run and the network-cut run.
   - The first summary lands before the last content vector, read from row timestamps.
-  - Every gated query is refused until the status reads complete.
+  - No query reads a version before its structure is written; from then on every query answers,
+    labelled until the status reads complete.
   - Wall time is reported against Lane 0.
 
 ---
@@ -1372,13 +1464,15 @@ S-SC.
 
 ### 5.1 Conflicts with written text (orchestrator resolves and records)
 
-1. **DL-161 vs a failed embed.** **Resolved:** the head moves only at completion (§2.15).
+1. **DL-161 vs a failed embed.** **Resolved:** `latest_version` moves only at completion (§2.15).
+   Serving moves earlier; see item 12.
 2. **HYLLA §1 crash recovery says "ingest journal wipe+redo".** DL-481 item 4 and DL-486 item 2
    make every phase keep what succeeded. §1 needs an edit citing DL-486.
 3. **HYLLA §1 says summaries never use `ChatModel` (DL-193)**, and DL-351 item 3 says the same.
    DL-478 amends both for ingest work. §1 needs an edit citing DL-478.
-4. **HYLLA §1 has no "an incomplete artifact is not queryable" clause.** DL-486 item 3 rules it. §1
-   needs an edit citing DL-486.
+4. **HYLLA §1 has no "structure is go/no-go; enrichment gaps never block queries and are always
+   labelled" clause.** DL-490 items 1-2 rule it (amending DL-486 item 3). §1 needs an edit citing
+   DL-490.
 5. **Tests that lock forbidden behaviour** are inverted, not deleted:
    - `crates/hylla-ingest/tests/embedding_pipeline.rs:628`, `:333`, `:556` (L1);
    - `crates/hylla-enrich/tests/summary_embedding.rs:368` (L4b);
@@ -1390,14 +1484,25 @@ S-SC.
 6. **DL-190: the fixture never branches on content.** Kept.
 7. **DL-320 item 2 and a provider over-cap after the structure is written.** The pre-write split
    already cuts at the declared size, so a later split at that size is unreachable. **Resolved:**
-   fail loud, owe, keep everything (§2.14 (f)). Next step is Q7.
+   fail loud, owe, keep everything (§2.14 (f)). What follows is the user's setting (Q7, DL-490
+   item 6); `auto_split` is a user opt-in that DL-490 item 6 rules, so DL-320 item 1's "never
+   clamps" holds for every default path.
 8. **The applied-checkpoint lock vs DL-481 item 3.** **Resolved by B2:** checkpoint-scoped ops let
    only the candidate's own writes through (§2.14 (e)).
-9. **Unpinned reads vs DL-161 and DL-486 item 3** (§1 item 16). **Resolved by the query gate**
+9. **Unpinned reads vs DL-161 and DL-490 item 1** (§1 item 16). **Resolved by the serve check**
    (§2.15), not by hiding rows. Revision 5's L1a is withdrawn.
 10. **Carried summaries vs DL-161 and DL-320 item 3** (§1 item 17). **Resolved by B3** (§2.16).
 11. **The Go-era structural write was one mutation; DL-486 item 1 rules batches.** The ruling wins
     (§0). Recorded so nobody "restores" the Go behaviour from the reference.
+12. **DL-161 ("an ingest with eligible content never publishes vector-less") vs DL-490 item 1
+    (queryable once the structure is written).** DL-490 names DL-486 item 3, not DL-161. **Not the
+    orchestrator's to rule** (it touches a ruled requirement's scope, DL-348 item 11). This plan's
+    reading, for the orchestrator to put to the developer: serving is not publishing.
+    `structural_head` (served, labelled) moves at the structure; `latest_version` and the
+    snapshot-version mapping (the published release) move only at finalize. If he reads
+    "queryable" as "published", DL-161 needs his amendment, and only §2.15's finalize line changes.
+13. **SPEC INV-125 ("every summary done" before extraction) vs DL-490 item 3 (per subtree).** The
+    ruling wins; INV-125 needs an edit citing DL-490 item 3 (L12).
 
 ### 5.2 Orchestrator rulings (recorded, not the developer's)
 
@@ -1407,19 +1512,20 @@ S-SC.
 - **B1, RULED: the shipped spawn cap stays until L2h merges.** L11 follows L2h.
 - **B2, RULED, re-checked: enrichment does not wait for the last content vector or for finalize**
   (DL-481 item 3). Write doors in §2.14 (e), lane L1e. The read half (old L1a) is withdrawn; the
-  query gate replaces it (§2.16).
+  serve check replaces it (§2.16).
 - **B3, RULED, re-checked: carried summaries owe their vectors, and finalize waits for the whole
   ledger** (DL-161, DL-320 item 3). Lane L1.
 - **No degraded state.** An item is done or owed. The Go era let `degraded` tasks pass activation;
   DL-486 item 3 ("every single embedding and summary") does not. This closes the study's third fork.
-- **A first-ever partial ingest is not queryable** (DL-486 item 3, default no). The Go fallback is
-  not copied. This closes the study's second fork.
-- **Write rows at the candidate in batches; the head moves only at completion.** This is the
-  Go-era split (rows written, activation gated), and it closes the study's first fork. Abandon stays
-  exact because it is keyed on the stamp (§2.14 (a)).
+- **Superseded by DL-490:** "a first-ever partial ingest is not queryable" (the study's second
+  fork). It is now refused only until its structure is written, and served labelled after.
+- **Write rows at the candidate in batches; serving moves at the structure, `latest_version` at
+  completion** (DL-490 item 1; §5.1 item 12). Abandon stays exact because it is keyed on the stamp
+  (§2.14 (a)).
 - **One exhausted item stops the run** (DL-486 item 2). In-flight calls are drained and written
   first (§2.14 (c)).
-- **A partial answer under the opt-in is always labelled** (§2.15).
+- **Every answer that touches a gap is labelled, through one helper** (DL-490 item 2; §2.15). The
+  opt-in is gone.
 - **A rerun with complete structure reads no source;** the cheap-resume key is withdrawn
   (§2.14 (d)).
 - **Start unbounded, not with a probe request.** Cost: Anthropic's **acceleration limits** ("You
@@ -1433,8 +1539,8 @@ S-SC.
 - **Language-server pipelining** is a separate bage card (DL-307), not a DL-481 lane.
 - **DL-483 is ONE lane, S-SC** (revision 7): the global, per-project and temporary scopes with the
   self-revert, and the one shared approval prompt. Owned by board card "Build DL-483: every setting
-  gets global / per-project / temporary scopes…" (`3836e5c2`). It lands before slot B. L1q, L3, L7
-  and L8 consume it and build no scope or approval of their own; L8's duplicate is removed.
+  gets global / per-project / temporary scopes…" (`3836e5c2`). It lands before slot B. L3, L7,
+  L8, L13 and L14 consume it and build no scope or approval of their own; L8's duplicate is removed.
 - **The owed key is the natural key** (revision 7): (artifact, branch, `node_id`, the target row's
   `version_start` (C during an ingest), facet, content fingerprint). Node rows carry no uuid (`schema.rs:144-166`),
   and this plan does not wait for DL-217 or DL-321. "Not rewritten" is proven by L1's write counter.
@@ -1442,13 +1548,49 @@ S-SC.
 - **`uuid` in `hylla-storage-sqlite` is not a new dependency** (revision 8): adding the workspace's
   existing `uuid =1.26.1` pin (`Cargo.toml:56`), already in `Cargo.lock`, to that crate does not
   need approval under DL-382. L1s uses it for the ledger and receipt row uuids.
+- **Q5, judged under DL-490 item 5 (revision 9): YES to `httpdate =1.0.3`; YES to `fastrand`, at
+  `=2.5.0`, not `=2.4.1`.** Checked 2026-10-04:
+
+  | | `httpdate` | `fastrand` |
+  | --- | --- | --- |
+  | Latest stable | **1.0.3**, 2023-08-13 — over 72 h | **2.5.0**, 2026-07-19 — over 72 h. 2.4.1 (2026-04-07) is the version in `Cargo.lock`, not the latest |
+  | Yanked | no version yanked | 2.5.0 and 2.4.1 not yanked; **2.4.0 is yanked** (2.4.1 fixed a build failure with the `js` feature) |
+  | RustSec | no `crates/httpdate` directory in advisory-db (HEAD `ef6173cb`, 2026-10-03); positive control: `crates/hyper` lists advisories | no `crates/fastrand` directory, same HEAD |
+  | Activity | **low**: last release 2023-08, last push 2024-12 (OSS-Fuzz fuzzers); not archived, 1 open issue | **active**: smol-rs org; commits 2026-04 to 2026-07; not archived |
+  | Licence | MIT OR Apache-2.0 | Apache-2.0 OR MIT |
+  | Runtime deps | none (dev: criterion) | none on native targets; `getrandom ^0.4` only on `wasm32/64-unknown`, optional |
+  | Already in `Cargo.lock` | 1.0.3, via `hyper 1.10.1` | 2.4.1, via `tempfile 3.27.0` (`^2.1.1`), `gix-fs 0.21.2` (`^2.1.0`), `gix-utils 0.3.3` (`^2.0.0`) |
+
+  Sources: crates.io API (`/api/v1/crates/httpdate`, `/api/v1/crates/fastrand`, each version's
+  `/dependencies`); `github.com/rustsec/advisory-db` `crates/`; `github.com/pyfisch/httpdate` and
+  `github.com/smol-rs/fastrand` commits and `CHANGELOG.md`; httpdate `src/date.rs`.
+  - **`httpdate` is the best fit despite low activity.** RFC 9110 §5.6.7 says a recipient MUST
+    accept all three HTTP-date forms. `httpdate` parses IMF-fixdate, RFC 850 and asctime
+    (`parse_imf_fixdate`, `parse_rfc850_date`, `parse_asctime`), is `#![forbid(unsafe_code)]`,
+    fuzzed, has no runtime deps, and is what `hyper` already uses here. Alternatives checked:
+    `time =0.3.53` (already a workspace dep) and `jiff 0.2.32` (transitive) parse RFC 2822 only,
+    so the two obsolete forms would be hand-written. The format is fixed by the RFC, so a finished
+    crate is expected; "active" is the one criterion it meets weakly.
+  - **`fastrand` at `=2.5.0`** under HYLLA §2 ("latest STABLE older than 72h"). Its three
+    dependants accept `^2`, so one version remains in the lock (DL-401 item 2); the orchestrator
+    moves the lock with the `cargo add`. `rand` (0.9.4 and 0.10.2, transitive) is heavier and not
+    needed for jitter.
+  - **Differs from the revision 8 recommendation in one way:** the `fastrand` version (2.5.0, not
+    2.4.1), and `httpdate`'s activity is low. Under DL-490 item 5 the orchestrator decides whether
+    either counts as "different" and asks again.
+  - Context7 was not consulted for this check; the crates.io and RustSec data are primary sources.
 
 ### 5.3 Questions only the developer can answer (DL-471 form)
 
-Q3, Q4, Q5 and Q7 are open and posted on the board; Q7 needs its re-worded text posted. **Q8 is
+**Q3, Q4, Q5 and Q7 are RULED by DL-490;** each keeps its question below for the record. **Q8 is
 RULED by DL-487.** Q6 and Q9 stand as written below.
 
-#### Q3 — Should concept extraction start before the whole artifact is summarised?
+#### Q3 — Should concept extraction start before the whole artifact is summarised? — RULED (DL-490 item 3)
+
+**RULED: A, per subtree, and keep comparing.** If quality drops, the wait-for-everything mode or a
+new design returns. The prerelease checklist carries a corpus-wide concept index; under GDD, concept
+mappings to nodes being edited are temporary rows (kept if the node ends byte-unchanged, re-checked
+after enrichment if it changed). Built by L12; the index and GDD rows go on the prerelease card.
 
 - **What is asked:** SPEC INV-125 holds all concept extraction until **every** summary in the
   artifact is done.
@@ -1462,7 +1604,11 @@ RULED by DL-487.** Q6 and Q9 stand as written below.
   - **B. Keep INV-125.** Simpler and proven. Concepts start only at the end.
 - **Recommendation:** A, with refine (phase 2) still running once at the end.
 
-#### Q4 — When does waiting on an overloaded endpoint become a failure?
+#### Q4 — When does waiting on an overloaded endpoint become a failure? — RULED (DL-490 item 4)
+
+**RULED: B, a declared total wait time** (shipped 30 min, §2.10), with a count for transient
+errors. Users may also declare an automatic retry at a set time (§2.5, L14). Built by L3 (tests
+8b, 8c) and L14.
 
 - **What is asked:** DL-481 says the run fails loud "when declared retries run out". A busy provider
   can return 429 for many minutes. Is the overload limit a **count** of retries or a **time**?
@@ -1476,9 +1622,12 @@ RULED by DL-487.** Q6 and Q9 stand as written below.
   - **C. Both, declared; whichever comes first.**
 - **Recommendation:** B for overload, a count for transient errors. Either way, a stop keeps
   everything and the finish action sends only what is owed.
-- **Blocks:** L3 test 8b.
+- **Blocked:** L3 test 8b (now unblocked).
 
-#### Q5 — Approve two small direct dependencies? (DL-382)
+#### Q5 — Approve two small direct dependencies? (DL-382) — RULED (DL-490 item 5)
+
+**RULED: A, if confirmed best, stable and active; the orchestrator judges.** The check is in §5.2:
+yes to both, `fastrand` at `=2.5.0`.
 
 - **What is asked:** add `httpdate =1.0.3` (reads the date form of `Retry-After`) and
   `fastrand =2.4.1` (random jitter) to `hylla-llm`.
@@ -1497,10 +1646,13 @@ RULED by DL-487.** Q6 and Q9 stand as written below.
   the orchestrator never reads your real data dir, so you would tell us which.
 - **Recommendation:** A, with an open model stronger than the flash class (DL-478 item 4).
 
-#### Q7 — The provider refuses a unit the declared split size cannot shrink. The artifact can then never be complete. What then?
+#### Q7 — The provider refuses a unit the declared split size cannot shrink. The artifact can then never be complete. What then? — RULED (DL-490 item 6)
 
-**The developer's.** It touches the scope of DL-320 items 1-2, DL-480 item 7 and DL-486 item 3
-(HYLLA §4, DL-348 item 11).
+**RULED: the user's setting.** Default: fail loud with a clear error and reasoning, and notify the
+user so they can fix the provider setting. Automatic splitting is an opt-in the user confirms after
+a warning that it is likely not best practice for their results. None of the options below was
+adopted as written; `auto_split` is closest to B. Queries are not blocked meanwhile (DL-490 item
+2). Built by L13 (§2.14 (f)). The question as asked is kept below for the record.
 
 - **What happens now:** the pre-write split already cut every unit longer than the declared size.
   So when the provider refuses a unit, the declared size cannot help. The run stops loudly, that
@@ -1527,7 +1679,7 @@ RULED by DL-487.** Q6 and Q9 stand as written below.
   - **E (for `reject`).** Keep the rejection the user declared, and count that unit as complete
     with a labelled gap.
   - Not a fix, but available: the DL-486 opt-in lets the user query the partial artifact meanwhile,
-    labelled.
+    labelled. (Removed by DL-490: queries are always served, labelled.)
 - **Recommendation: C, and D for `reject`.** C keeps DL-480 item 7 and DL-320 item 1 (the user picks
   the size), and the artifact can become complete. D follows DL-320 item 2.
 - **Blocks:** what the loud failure offers next, and any re-split op. L1's fail-loud, owe,
@@ -1537,7 +1689,9 @@ RULED by DL-487.** Q6 and Q9 stand as written below.
 
 **RULED by DL-487** (this plan's option B; option a on board card `9872636b`): during a re-ingest, queries are served from the last complete
 version; the new version becomes queryable the moment it is complete; a first-ever ingest refuses
-queries until complete. Built by L1q (§2.15). The question as asked is kept below for the record.
+queries until complete. **DL-490 item 1 narrows "complete" here to "structurally complete":** the
+new version is served once its structure is written, labelled. Built by L1q (§2.15). The question
+as asked is kept below for the record.
 
 - **What is asked:** an artifact was complete. A re-ingest starts (DL-485 item 5 makes this the
   normal case). Its new rows land in batches, over minutes or hours. Is the artifact refused until
@@ -1591,14 +1745,23 @@ queries until complete. Built by L1q (§2.15). The question as asked is kept bel
   `O:.../structural/service.go`; `O:internal/ingest/embeddings/service.go` beyond its retry code;
   whether `O:.../dgraph/enrichment.go` `WriteEnrichment` was atomic; the later Go-era workflow
   scripts.
-- **Query-gate gaps:**
+- **Serve-and-label gaps:**
   - The entry-point table (§2.15) comes from tool and route registries plus `rg`. L1q's
     classification test is the proof; until it runs, the table is a claim.
   - The MCP tool-to-line mapping in `tools/analytics.rs` (which `resolve_authority` call belongs to
     which tool) was not read.
-  - Whether the GDD, shadow and graph-edit tools need the gate is left to L1q, with a reason each.
-  - Whether `hylla_settings_query_set` fits the opt-in is not read.
+  - Whether the GDD, shadow and graph-edit tools need the serve check is left to L1q, with a reason
+    each.
+  - Each surface's response shape for the label (MCP JSON, fe-api types, Tauri, CLI `--json` and
+    text) is not read; L1q designs it per surface around the one `EnrichmentGaps` type.
   - `mobile/src-tauri` was checked by `rg` only.
+- **Revision 9 gaps:**
+  - Which app notification surface L13 uses is not derived.
+  - How `auto_split` re-splits inside the candidate without tripping the request-digest check
+    (`IngestDigestConflict`, `ingest_checkpoint.rs:139-147`) is not designed; L13 derives it.
+  - Whether concept rows carry a version stamp abandon can undo is not read (L12, §2.14 (e)).
+  - Whether the workflow engine's suspend/resume can carry a scheduled retry is not read (L14).
+  - §5.1 item 12 (DL-161 vs serving before finalize) is open for the developer.
 - **Batched-write gaps:**
   - Whether the schema has foreign keys that force nodes before edges is not read; §2.14 (a) orders
     them that way regardless.
@@ -1608,8 +1771,9 @@ queries until complete. Built by L1q (§2.15). The question as asked is kept bel
   - Whether a candidate re-opens an unsummarised node carried from the base is not read. If it does
     not, that node cannot be summarised during the ingest (rule 2). L1 measures how many such nodes
     a real re-ingest has.
-  - `graph_stats` with corpus scope counts rows; under the gate, an incomplete artifact refuses it.
-    Whether the whole-store dashboard should count past that is not ruled.
+  - `graph_stats` with corpus scope counts rows; under DL-490 it counts at each artifact's
+    `structural_head`, and names an artifact with none. Whether the whole-store dashboard should
+    also count a candidate still writing structure is not ruled.
 - The macOS call for available memory at the pinned `libc =0.2.186` is not verified (L2h).
 - The board's R-L5 lane text is not in the tree; this plan assumes R-L5 means "the direct route's
   limiter".
@@ -1628,6 +1792,41 @@ queries until complete. Built by L1q (§2.15). The question as asked is kept bel
 ---
 
 ## Changelog
+
+### Revision 9 (2026-10-04)
+
+- **DL-490 applied: structure is go/no-go per version; enrichment gaps never block queries.**
+  Replaces revision 8's completeness gate ("refuse until complete", the opt-in).
+- **`completed_head` → `structural_head`**, moved by the last structural batch (§2.14 (a)); abandon
+  moves it back. Finalize stays the enrichment-completion flip and moves `latest_version` only.
+- **§2.15 rewritten:** one shared helper, `serve_with_gaps`, at every query entry. It serves at
+  `structural_head`; its only refusal is a first-ever ingest whose structure is not written. Every
+  response that touches incomplete enrichment carries `EnrichmentGaps`: per-facet owed and failed
+  counts, status, and a pointer to the **failure index** (the owed ledger, read by `list_owed`,
+  ungated on MCP, fe-api and CLI).
+- **The opt-in is removed** (§2.10 row, L1q change, oracle and red mutations 6, 9). L1q no longer
+  consumes S-SC.
+- **L1q rewritten as `serve-and-label`:** serve axis, re-ingest axis (served at N only while C's
+  structure is written), a per-surface label oracle whose pointer is followed and read back, and a
+  graph-nav and keyword oracle on an artifact with every vector failed. Red mutations: a response
+  hides the gap; the helper refuses on missing enrichment; the helper drops one count and every
+  surface must fire; serve only at finalize.
+- **Q3 RULED (DL-490 item 3):** per subtree, keep comparing both modes; L12 specified, with a
+  concept door during an in-flight ingest (§2.14 (e)). Corpus-wide concept index and GDD temporary
+  concept rows go on the prerelease card.
+- **Q4 RULED (DL-490 item 4):** overload budget is a declared total wait time (30 min shipped);
+  L3 tests 8b and 8c and red mutations 11-12. Optional scheduled auto-retry: new lane L14.
+- **Q5 RULED (DL-490 item 5):** orchestrator's dependency check in §5.2 — yes to `httpdate =1.0.3`
+  and to `fastrand` at `=2.5.0` (the latest stable; 2.4.1 is not). Flagged: `httpdate`'s activity
+  is low.
+- **Q7 RULED (DL-490 item 6):** an over-cap policy setting, default fail loud with reasoning and a
+  notification; `auto_split` only after a confirmed warning, at the user's declared size. §2.14 (f)
+  rewritten; new lane L13.
+- L1 over-cap and hung-provider tests, L7's suspended test and §4.2's acceptance now assert served
+  and labelled, not refused.
+- §5.1: item 4 now cites DL-490; new item 12 (DL-161 vs serving before finalize — the developer's)
+  and item 13 (SPEC INV-125 vs DL-490 item 3). §5.2: the "first-ever partial ingest is not
+  queryable" ruling marked superseded.
 
 ### Revision 8 (2026-10-04)
 
