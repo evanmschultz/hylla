@@ -14,6 +14,8 @@
     python3 -B lanes.py declare <job> full-app --port <webdriver port>
                                                        let a paired phone start the shipped list
     python3 -B lanes.py declare <job> <list> --check   does <list> ship? touches nothing
+    python3 -B lanes.py board-seed <job> <batch.json> [--attach <file>]... [--attach-card <key>]
+                                                       put test cards on the lane test app's board
     python3 -B lanes.py release <job>                  what land.py runs: processes, sims, data
 
 APPS AND SIMULATORS LAUNCH IN THE BACKGROUND, VISIBLE, NEVER IN FRONT (`focus.py`). `app` and `sim`
@@ -88,6 +90,14 @@ only then is the app asked, and it must say it is `app.hylla.test.<job>`. The in
 or self-pair.sh, which print it and record it nowhere, so it is required; the verb opens its own
 WebDriver session and ends it. A refusal exits 3 with nothing saved; a save that did not hold
 exits 1.
+
+`board-seed` WRITES CARDS ONLY INTO A LANE TEST APP'S THROWAWAY DATA. It refuses (exit 3, nothing
+run) unless `hylla-lanetest-<job>` is a dir lanetest minted for <job>, then runs the lane's own
+`hylla serve` (the one `cli` builds) with a scrubbed env whose only HYLLA_DATA_DIR is that dir's
+`data`, so a caller's HYLLA_* can never point it at real state. It sends the file's items as one
+`hylla_board_batch` as the orchestrator; `--attach` adds one attach item, paths made absolute, so
+the cards and the files land together or not at all. It prints each created card id; a refusal
+from the server exits 1 with the server's message and code.
 
 THE SETS A REPOSITORY HAS are the ones whose Cargo.lock is committed at the base: `new` and `seed`
 with no --set take exactly those, and a --set the base lacks is refused by name.
@@ -1090,15 +1100,15 @@ class WebDriver:
         return value["view"]
 
 
-def _lane_data(job, root):
+def _lane_data(job, root, refused=DeclareRefused):
     """The real path of `job`'s lane test data dir, refusing a dir lanetest did not mint."""
     path = lanetest.testdir(job, root)
     why = lanetest.refusal(path, job, root) if os.path.lexists(path) else "does not exist"
     if why:
-        raise DeclareRefused(f"no lane test dir {path}: {why}")
+        raise refused(f"no lane test dir {path}: {why}")
     data = os.path.join(path, lanetest.DATA)
     if os.path.islink(data) or not os.path.isdir(data):
-        raise DeclareRefused(f"{data} is not a directory")
+        raise refused(f"{data} is not a directory")
     return os.path.realpath(data)
 
 
@@ -1161,6 +1171,154 @@ def declare(repo, job, name, port, root=None):
     return {"identifier": ident, "pid": pid, "data": data, "seed": seed, "commands": want}
 
 
+# ------------------------------------------------------------------ board seed
+
+# The board tools take board-state writes only from the orchestrator; a seed stands in for it on a
+# throwaway board.
+SEED_AUTHOR = "orchestrator"
+# A serve that has not answered by then is hung, which is a failure, never a wait.
+SERVE_TIMEOUT_S = 120
+# The only variables the lane CLI inherits. Anything else, above all a caller's HYLLA_*, could
+# point it at real state or hand it a session's tokens.
+SERVE_ENV_KEEP = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "USER", "LOGNAME")
+DATA_DIR_VAR = "HYLLA_DATA_DIR"
+# Makes the CLI refuse the real data root outright, so a data dir that somehow failed to apply is
+# a loud error rather than the developer's board.
+NO_REAL_DATA_VAR = "HYLLA_TEST_NO_REAL_DATA_DIR"
+MCP_PROTOCOL = "2025-11-25"
+
+
+class BoardSeedRefused(LaneError):
+    """The job has no lane test dir lanetest minted for it; nothing was run."""
+
+
+def lane_cli(job, root):
+    """The lane's own `hylla`, where `lanes.py cli <job>` builds it."""
+    exe = os.path.join(lane_target(root, job, "workspace"), "debug", "hylla")
+    if not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+        raise LaneError(f"no lane CLI at {exe}: build it with `lanes.py cli {job}`")
+    return exe
+
+
+def read_batch(path):
+    """The items of a batch file: a JSON list of board items, or {"items": [...]}."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            raw = fh.read()
+    except OSError as e:
+        raise LaneError(f"batch file {path} unreadable ({e})") from None
+    try:
+        doc = json.loads(raw)
+    except ValueError as e:
+        raise LaneError(f"batch file {path} is not JSON ({e})") from None
+    if isinstance(doc, dict):
+        extra = sorted(set(doc) - {"items"})
+        if extra:
+            raise LaneError(f"batch file {path} may hold only `items`, not {extra}: every item is "
+                            f"written by the author {SEED_AUTHOR!r}")
+        doc = doc.get("items")
+    if not isinstance(doc, list):
+        raise LaneError(f"batch file {path} must be a list of items, or {{\"items\": [...]}}")
+    if not doc:
+        raise LaneError(f"batch file {path} has no items")
+    for i, item in enumerate(doc):
+        if not isinstance(item, dict) or not isinstance(item.get("op"), str):
+            raise LaneError(f"batch file {path}: item {i} is not an object with an `op`: {item!r}")
+    return doc
+
+
+def with_attach(items, attach, card=None):
+    """`items` plus one attach item for `attach`, paths made absolute, onto `card` or else the one
+    keyed card the batch creates."""
+    if not attach:
+        return items
+    if card is None:
+        made = [it.get("card_key") for it in items if it.get("op") == "create"]
+        if len(made) != 1 or not isinstance(made[0], str) or not made[0]:
+            raise LaneError(f"--attach needs --attach-card <key>: the batch creates {len(made)} "
+                            "card(s), and only one card with a `card_key` names its own target")
+        card = made[0]
+    return items + [{"op": "attach", "card_key": card,
+                     "paths": [os.path.abspath(p) for p in attach]}]
+
+
+def serve_env(data):
+    env = {k: os.environ[k] for k in SERVE_ENV_KEEP if k in os.environ}
+    env[DATA_DIR_VAR] = data
+    env[NO_REAL_DATA_VAR] = "1"
+    return env
+
+
+def _rpc_failure(what, error):
+    data = error.get("data") if isinstance(error.get("data"), dict) else {}
+    tag = data.get("hylla_error")
+    return LaneError(f"{what} refused: {error.get('message', error)}"
+                     + (f" [{tag}]" if tag else "")
+                     + (f" (item {data['batch_index']})" if "batch_index" in data else ""))
+
+
+def board_seed(job, batch_path, attach=(), attach_card=None, root=None):
+    """Land the batch file's items on `job`'s lane test board through the lane's own CLI.
+
+    Returns {"data", "exe", "cards", "outcomes"}. Refuses before reading anything else unless the
+    job's lane test dir is lanetest's.
+    """
+    try:
+        lanetest.check_job(job)
+    except (lanetest.LaneTestError, reap.ReapError) as e:
+        raise BoardSeedRefused(str(e)) from None
+    root = reap._root(root)
+    data = _lane_data(job, root, BoardSeedRefused)
+    items = with_attach(read_batch(batch_path), list(attach), attach_card)
+    exe = lane_cli(job, root)
+    messages = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+         "params": {"protocolVersion": MCP_PROTOCOL, "capabilities": {},
+                    "clientInfo": {"name": "lanes-board-seed", "version": "0"}}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+         "params": {"name": "hylla_board_batch",
+                    "arguments": {"author": SEED_AUTHOR, "items": items}}},
+    ]
+    try:
+        p = subprocess.run([exe, "serve"], input="".join(json.dumps(m) + "\n" for m in messages),
+                           capture_output=True, text=True, timeout=SERVE_TIMEOUT_S,
+                           env=serve_env(data), cwd=os.path.dirname(data))
+    except subprocess.TimeoutExpired:
+        raise LaneError(f"`{exe} serve` did not finish within {SERVE_TIMEOUT_S}s") from None
+    except OSError as e:
+        raise LaneError(f"`{exe} serve` could not run ({e})") from None
+    answers = {}
+    for line in p.stdout.splitlines():
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(msg, dict) and "id" in msg:
+            answers[msg["id"]] = msg
+    tail = "\n".join(p.stderr.strip().splitlines()[-25:])
+    for rid, what in ((1, "initialize"), (2, "hylla_board_batch")):
+        reply = answers.get(rid)
+        if reply is None:
+            raise LaneError(f"`{exe} serve` never answered {what} (exit {p.returncode}):\n{tail}")
+        if isinstance(reply.get("error"), dict):
+            raise _rpc_failure(what, reply["error"])
+    result = answers[2].get("result") or {}
+    if result.get("isError"):
+        text = " ".join(c.get("text", "") for c in result.get("content") or []
+                        if isinstance(c, dict))
+        raise LaneError(f"hylla_board_batch failed: {text or result}")
+    outcomes = (result.get("structuredContent") or {}).get("items")
+    if not isinstance(outcomes, list) or len(outcomes) != len(items):
+        raise LaneError(f"hylla_board_batch answered {len(items)} item(s) with: {result}")
+    bad = [o for o in outcomes if not isinstance(o, dict) or o.get("status") != "landed"]
+    if bad:
+        raise LaneError(f"hylla_board_batch did not land every item: {bad}")
+    cards = [(o.get("result") or {}).get("card_id") for o in outcomes
+             if o.get("tool") == "hylla_card_create"]
+    return {"data": data, "exe": exe, "cards": cards, "outcomes": outcomes}
+
+
 # ------------------------------------------------------------------ CLI
 
 
@@ -1211,7 +1369,16 @@ def main(argv):
     d.add_argument("--port", type=int, help="the desktop's WebDriver port (`app --wdio` prints it)")
     d.add_argument("--check", action="store_true",
                    help="only say whether the job and list are valid; touch nothing")
+    b = sub.add_parser("board-seed", help="put test cards on the job's lane test app's board")
+    b.add_argument("job")
+    b.add_argument("batch", help="JSON list of hylla_board_batch items, or {\"items\": [...]}")
+    b.add_argument("--attach", action="append", default=[], metavar="FILE",
+                   help="a file to attach, landing in the same batch")
+    b.add_argument("--attach-card", metavar="KEY",
+                   help="the card the files go on; default the one card the batch creates")
     args = ap.parse_args(argv)
+    if args.cmd == "board-seed" and args.attach_card and not args.attach:
+        b.error("--attach-card names where --attach files go; give at least one --attach")
     if args.cmd == "declare" and not args.check and not (args.port and 0 < args.port < 65536):
         d.error("--port <webdriver port> is required: `lanes.py app <job> --wdio` and "
                 "self-pair.sh print it, and nothing records it")
@@ -1322,6 +1489,12 @@ def main(argv):
               f"(pid {got['pid']}, {os.path.join(got['data'], 'settings.db')})")
         print("\n".join("  " + c for c in got["commands"]))
         return 0
+    if args.cmd == "board-seed":
+        got = board_seed(args.job, args.batch, args.attach, args.attach_card)
+        for card in got["cards"]:
+            print(f"card {card}")
+        print(f"landed {len(got['outcomes'])} item(s) in {got['data']} with {got['exe']}")
+        return 0
     if args.cmd == "release":
         report = lanetest.release(args.job)
         print(lanetest.format_release(report) or f"nothing recorded for {args.job}")
@@ -1334,6 +1507,9 @@ if __name__ == "__main__":
         sys.exit(main(sys.argv[1:]))
     except DeclareRefused as e:
         print(f"lanes: declare refused: {e}", file=sys.stderr)
+        sys.exit(3)
+    except BoardSeedRefused as e:
+        print(f"lanes: board-seed refused: {e}", file=sys.stderr)
         sys.exit(3)
     except (LaneError, reap.ReapError, lanetest.LaneTestError, worktrees.WorktreeError,
             focus.FocusError) as e:
