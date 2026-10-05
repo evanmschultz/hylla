@@ -16881,3 +16881,34 @@ an option the user picks and we prompt with a warning".
 Broken if: a query is refused because enrichment is incomplete; a response hides missing enrichment;
 an unfinished structural pass is served; automatic splitting runs without the user's confirmation.
 
+## DL-491 · GDD CONFIRMED (DL-489) WITH MERGE-TIME CLOSING; BRANCH NAMES; .hylla/ PROJECT DEFAULTS; SHIPPED DEFAULTS ARE A STARTING POINT PROVEN ON FIXTURES (dev-ruled 2026-10-04, board card d769b84b)
+
+The developer confirmed the DL-489 understanding ("It looks like you pretty much grasped it this
+time") and added:
+
+1. A GDD create or edit always makes a NEW node in the working branch and marks the node it
+   replaces. At the database merge (after every user-defined check is green and the git merge
+   succeeds), each replaced node's window closes at the git hash, version and snapshot it belonged to
+   before the edit. Structural ingest and edge checks run throughout GDD and once more at merge as a
+   byte, language-server and tree-sitter correctness test. This is why GDD agents have no file, git
+   or other ordinary tools.
+2. A user may turn GDD off or customise it; the docs recommend not customising, because its checks
+   and balances are what is tested and harness changes are too fast to test every variant.
+3. (A) Nested branch names: task branch → feature branch → base branch (the user's checked-out
+   branch).
+4. (B) A project's tracked `.hylla/` folder (DL-465) is the place for what a team or open-source
+   project must share in MVP, since databases do not sync and boards are not shared: workflows,
+   skills, agent definitions, prompt groups, taxonomies, lagom policies, and project defaults such as
+   when enrichment runs and the lint, format and test commands. It is imported into settings.db for
+   that project with the person's approval (DL-465); local settings win. Any doc that still says
+   "settings.db only, no files" is wrong and is corrected.
+5. (C) Shipped defaults start as recommended (direct API route; tiered open models; embeddings
+   3-small; estimated cost and a cap before the first ingest; summaries at merge) and are tuned by
+   testing: answer keys for the fixture repos are built with OAuth Claude (Sonnet and/or Opus) and
+   spot-checked; the smallest models that meet them, the real cost and the scaling are measured on
+   the fixtures, then on Hylla itself, and refined while dogfooding.
+
+Broken if: a GDD edit overwrites a node in place; a replaced node's window closes before the merge
+or at the wrong point; a doc tells users a project cannot share these declarations; shipped model
+defaults are not backed by fixture measurements.
+
