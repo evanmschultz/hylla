@@ -1,9 +1,10 @@
-# Fast ingest plan (DL-481, DL-486, DL-487, DL-490) — revision 9
+# Fast ingest plan (DL-481, DL-486, DL-487, DL-490, DL-493) — revision 10
 
-**APPROVED FOR BUILD (revision 8); revision 9 applies DL-490** — remaining oracle completeness is
-enforced per lane by each lane's independent check.
+**APPROVED FOR BUILD (revision 8); revision 9 applies DL-490; revision 10 applies DL-493** —
+remaining oracle completeness is enforced per lane by each lane's independent check.
 
-**Developer questions:** Q3, Q4, Q5 and Q7 are **RULED by DL-490** (§5.3). Q6 and Q9 stand.
+**Developer questions:** Q3, Q4, Q5 and Q7 are **RULED by DL-490**; Q6 and Q9 are **RULED by
+DL-493** (§5.3). No developer question stands.
 
 **What this is:** the plan to make ingest as fast as the endpoint allows, with no lost work. Every
 query is served from the latest version whose structure is fully written; every answer that touches
@@ -11,6 +12,11 @@ missing enrichment says what is missing and where the failure index is.
 
 **Rulings it applies:**
 
+- **DL-493 (all items):** summary requests carry several ready nodes each, sized by a declared
+  budget; each node keeps its own fenced context and its own result, and a bad result fails only
+  that node (Q9, lane L6s). The speed run uses `openai/gpt-oss-120b` via OpenRouter on a US host,
+  $5 cap per run (Q6). Shipped defaults route OpenRouter only to US-hosted providers; the
+  allow-list is a user setting (§2.10, lane L6).
 - **DL-490 (all items):** structure is go/no-go per version. Missing enrichment never blocks a
   query; every response that touches it says what is missing and points to the failure index.
   Amends DL-486 item 3 (refuse until complete) and its opt-in. Answers Q3, Q4, Q5 and Q7.
@@ -50,8 +56,8 @@ claim carries a URL.
 - **Q5 is RULED by DL-490 item 5,** judged by the orchestrator: the dependency check is in §5.2.
 - **Q8 is RULED by DL-487,** read with DL-490 item 1: queries see the latest structurally complete
   version (§2.15, §5.3).
-- Q9 (several nodes per summary request) and Q6 (speed-run model and cap) stand as written in §5.3;
-  Q6 holds only the speed run (Lane 0, §4.2); Q9 blocks nothing.
+- **Q9 and Q6 are RULED by DL-493** items 2 and 1 (§5.3): batched summary requests (lane L6s);
+  the speed run on `openai/gpt-oss-120b`, US host, $5 cap per run (Lane 0, §4.2).
 - **uuid in `hylla-storage-sqlite` is RULED by the orchestrator** (§5.2): not a new dependency.
 
 ---
@@ -381,11 +387,23 @@ Reset formats parsed:
     ([embeddings create](https://developers.openai.com/api/reference/resources/embeddings/methods/create)).
   - Voyage: 1,000 inputs ([Voyage embeddings](https://docs.voyageai.com/reference/embeddings-api)).
   - Cohere: 96 texts ([Cohere embed](https://docs.cohere.com/reference/embed)).
-- Summary requests stay one node each until **Q9** is answered.
+- **Summary requests batch too (DL-493 item 2, Q9 RULED):** several ready nodes per request, sized
+  by a declared budget, through the same coalescer. Built by lane L6s (§2.9).
 
 ### 2.9 Summaries on the direct route
 
-- One request per node (DL-480 item 1: prompt plus the submit tool only; see Q9).
+- **Several ready nodes per request (DL-493 item 2),** sized by a declared summary batch budget
+  (§2.10). One node per request is never the default.
+- **Each node keeps its own fenced context** (⟪HYLLA_DATA⟫ per node, with its node id) and gets its
+  **own structured result**, keyed by node id. A node never receives another node's content as its
+  own input: DL-480 item 1 (prompt plus the submit tool only) holds per node.
+- **A malformed or failed node result fails only that node.** The other results in the batch are
+  written at once (DL-486 item 2); the failed node is owed and retried (§2.5), alone or in a later
+  batch. A whole-request failure owes every node in it, and nothing is lost.
+- **Quality is compared before the default is fixed:** batched and one-node requests run on the
+  fixtures (`fixtures/keys/` and the per-language fixture repos); both result sets are recorded
+  under `docs/evidence/benchmarks/`. The shipped batch budget is set from that comparison; a drop
+  in quality goes to the developer.
 - Static template first, node content last, so provider prompt caching helps
   ([Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching);
   cached reads do not count toward ITPM on most models,
@@ -428,6 +446,8 @@ Reset formats parsed:
 | Breaker threshold | declared | Endpoint statuses only (§2.6) |
 | Coalesce `max_wait` | low tens of ms | Never delays a ready item for long (DL-481 item 5) |
 | Per-model batch limits | existing | `batch_budget.rs` |
+| **Summary batch budget (nodes and tokens per request)** | declared; shipped value set from L6s's quality comparison | DL-493 item 2: batched by default, never one node per request |
+| **OpenRouter provider allow-list** | **US-based providers hosting the model on US servers only** (e.g. Together AI); the model's origin does not matter. Users may choose any provider | DL-493 item 3. Sent as OpenRouter provider routing (`provider.only`, fallbacks off), so a non-listed host is never reached; the lane cites Context7 for the field names |
 | **Structural write batch size (rows per transaction)** | declared; shipped value set from L1's measurement | DL-486 item 1; no published value fits our schema |
 | **Provider over-cap policy** | **fail loud** (clear error and reasoning, user notified) | DL-490 item 6; §2.14 (f) |
 | Auto-split size (only under the `auto_split` policy) | none; the user declares it when choosing `auto_split` | DL-490 item 6; DL-320 item 1: Hylla picks no size |
@@ -795,7 +815,8 @@ calls `serve_with_gaps`: it reads at the served snapshot and carries the gap lab
 ### Lane 0 — baseline speed capture (measurement, no code)
 
 - Run §4.2's speed run on today's `main` **before any lane lands**. Without it, no speedup can be
-  shown. Needs Q6 answered.
+  shown. Q6 RULED (DL-493 item 1): chat model `openai/gpt-oss-120b` via OpenRouter on a US host
+  (the shipped US-only allow-list, §2.10), spend cap $5 per run.
 
 ### S-SC `setting-scopes` (Rust + app) — owned by its board card, consumed here
 
@@ -1274,7 +1295,8 @@ calls `serve_with_gaps`: it reads at the served snapshot and carries the gap lab
 | Lane | Seam | Crates | Kind | Depends on |
 | --- | --- | --- | --- | --- |
 | L1qf `query-gate-app` | the app shows "finish the ingest" with owed counts and a finish button; reads the status from `list_artifacts` | `app/` | FE | L1q, L1, L1f |
-| L6 `direct-route-drive` | wire the direct route into `routes.rs:560` through the controller | `hylla-runtime`, `hylla-llm` | Rust | L2, L3; owned by the DL-478 plan |
+| L6 `direct-route-drive` | wire the direct route into `routes.rs:560` through the controller; its route declaration carries the provider allow-list (below) | `hylla-runtime`, `hylla-llm` | Rust | L2, L3; owned by the DL-478 plan |
+| L6s `summary-batch` | below (Q9, DL-493 item 2): the direct-route model loop sends several ready nodes per request | `hylla-llm`, `hylla-enrich`, `hylla-config` | Rust | L6, L4b |
 | L7 `spend-cap` | below | `hylla-settings`, `hylla-runtime`, `hylla-workflow` | Rust | L3, L1, L1f, S-SC |
 | L7f `spend-cap-prompt` | raise-the-cap request shown in S-SC's one shared approval prompt (DL-480 items 6-7); builds no prompt | `app/` | FE | L7, S-SC |
 | L8 `control-settings-surface` | below; exposes the remaining §2.10 settings; builds no scope and no approval | `hylla-mcp`, `hylla-fe-api`, `hylla-settings` | Rust | L3, S-SC |
@@ -1290,6 +1312,50 @@ calls `serve_with_gaps`: it reads at the served snapshot and carries the gap lab
 artifact with gaps shows its results, the gap label in plain words, a link to the failure index and
 the finish button; a first-ever artifact still writing structure shows the refusal. The screenshot
 is read. Red mutation: render the results without the gap label.
+
+#### L6 `direct-route-drive` — the route declaration's provider allow-list (DL-493 item 3)
+
+- **Change (added to L6):** the direct route's declaration carries an OpenRouter provider
+  allow-list, registered with S-SC. The shipped definition lists only US-based providers hosting
+  the model on US servers (e.g. Together AI). Every request sends it as provider routing with
+  fallbacks off. Users may declare any provider.
+- **Oracle (red first):**
+  - `every_shipped_openrouter_route_sends_only_us_hosted_providers`: ranges over every shipped
+    route definition; the scripted endpoint records each request body; every provider named is in
+    the US-hosted list, and fallbacks are off.
+  - `a_user_declared_allow_list_is_sent_as_declared`.
+  - `a_response_from_an_unlisted_provider_fails_loud`: the scripted endpoint answers with a provider
+    outside the list; the run stops with a typed error naming it.
+- **Red mutations:** 1. Drop the allow-list from the request. 2. Leave fallbacks on. 3. Add one
+  non-US host to the shipped list. 4. Ignore the user's declaration.
+
+#### L6s `summary-batch` (Q9, RULED by DL-493 item 2)
+
+- **Seam:** the direct-route model loop (L6) and the batch planner (`batch.rs`, `batch_budget.rs`).
+- **Change:** ready nodes coalesce into one summary request up to the declared budget (§2.8, §2.9).
+  Each node is its own fenced section with its node id; the response is one structured result per
+  node id. Each valid result is submitted at once (DL-486 item 2); a missing, malformed or failed
+  result owes only its node, which is retried (§2.5). A whole-request failure owes every node in it.
+- **Quality comparison (before the shipped budget is fixed):** a bench step runs batched and
+  one-node requests on the same fixtures (`fixtures/keys/` and the per-language fixture repos) and
+  records both result sets under `docs/evidence/benchmarks/summary-batch/<date>/`. A quality drop
+  goes to the developer; one-node stays a declarable budget of 1.
+- **Oracle (red first), against the scripted endpoint and real storage:**
+  - `n_ready_nodes_go_out_in_fewer_than_n_requests`: N = 12 ready nodes, budget 4; the server log
+    shows fewer than 12 requests (3), and 12 summaries land.
+  - `a_batched_summary_references_only_its_own_node`: each node's content carries a unique marker;
+    the scripted endpoint echoes, per node id, the markers found in that node's own fenced section;
+    every written summary carries only its own node's marker. A real-model tier repeats the check on
+    the fixtures.
+  - `one_bad_item_in_a_batch_fails_only_that_item`: a batch of 4; the endpoint returns one result
+    malformed. Three summaries are written at once; the fourth node is owed, retried, and lands; the
+    chat count for the three stays 1.
+  - `a_failed_batch_request_owes_every_node_and_loses_nothing`.
+- **Red mutations:** 1. Budget forced to 1 node per request (the count oracle fires). 2. Map results
+  by position instead of node id (the own-content oracle fires on a shuffled response). 3. Put two
+  nodes' content in one fenced section. 4. Fail the whole batch on one bad item (the bad-item oracle
+  fires). 5. Re-send the good nodes on the retry.
+- **Depends on:** L6, L4b.
 
 #### L12 `extract-per-subtree` (Q3, RULED)
 
@@ -1409,7 +1475,7 @@ time L14's, through S-SC.
 - D = L1e, then L5 (same seam). The second Rust slot takes L4a.
 - E = L4b.
 - Then L6-L14, two Rust lanes at a time, FE lanes beside them. L1qf after L1 and L1f. L7f and L8f
-  after S-SC. L11 only after L2h. L13 after L1; L14 after L1f and L3.
+  after S-SC. L11 only after L2h. L13 after L1; L14 after L1f and L3. L6s after L6 and L4b.
 - **Merge checks:** after every merge, `main` has the shipped spawn cap or L2h, and the shipped
   step cap or L11 (B1). L1 never merges before L1q. L1 and L1f merge together, L1 first. No lane
   merges a scope or approval mechanism of its own (S-SC is the only one).
@@ -1437,7 +1503,9 @@ time L14's, through S-SC.
 - **Where:** a bin in `hylla-bench`, run by the xtask step above.
 - **Artifact:** Hylla itself at a pinned SHA. `fixtures/foundation/` (16 files) is too small to show
   ramp-up. Per DL-484 item 4, the per-language fixture repos prove versioning first.
-- **Models:** OpenRouter `openai/text-embedding-3-small` (HYLLA §8), plus a chat model (Q6).
+- **Models:** OpenRouter `openai/text-embedding-3-small` (HYLLA §8), plus chat model
+  `openai/gpt-oss-120b` via OpenRouter on a US host (DL-493 item 1, the shipped US-only allow-list).
+- **Spend cap:** $5 per run (DL-493 item 1), declared through L7's cap.
 - **Runs:** at least twice (DL-478 item 5). Lane 0's baseline uses the same SHA.
 - **Recorded:** items, wall time per phase, structural batches and their time, items/s for
   embeddings and for summaries, peak in-flight, the limit over time, 429 count, retries, owed,
@@ -1583,7 +1651,7 @@ time L14's, through S-SC.
 ### 5.3 Questions only the developer can answer (DL-471 form)
 
 **Q3, Q4, Q5 and Q7 are RULED by DL-490;** each keeps its question below for the record. **Q8 is
-RULED by DL-487.** Q6 and Q9 stand as written below.
+RULED by DL-487. Q6 and Q9 are RULED by DL-493;** each keeps its question below for the record.
 
 #### Q3 — Should concept extraction start before the whole artifact is summarised? — RULED (DL-490 item 3)
 
@@ -1637,7 +1705,10 @@ yes to both, `fastrand` at `=2.5.0`.
   hasher, and a hand-written HTTP-date parser (reinventing a standard one). **C.** `httpdate` only.
 - **Recommendation:** A.
 
-#### Q6 — Which chat model and spend cap for the speed run?
+#### Q6 — Which chat model and spend cap for the speed run? — RULED (DL-493 item 1)
+
+**RULED: A, the recommendation, for now.** `openai/gpt-oss-120b` through OpenRouter on a US host,
+$5 spend cap per run (Lane 0, §4.2).
 
 - **What is asked:** the speed run (Lane 0 and §4.2) needs a chat model and a spend cap. DL-480
   item 4 says Hylla picks no model.
@@ -1712,7 +1783,13 @@ as asked is kept below for the record.
   and follows the reference DL-486 item 5 names.
 - **Ruled:** B (DL-487). L1q's re-ingest axis and red mutations 10-11 prove it.
 
-#### Q9 — Should one summary request carry more than one node? (new)
+#### Q9 — Should one summary request carry more than one node? — RULED (DL-493 item 2)
+
+**RULED: B, batched — the recommendation (A) was rejected for speed.** Several ready nodes per
+request, sized by a declared budget. Each node keeps its own fenced context and its own structured
+result; a bad result fails only that node, which is retried; the rest are written at once (DL-486
+item 2). Quality is compared with one-node requests on the fixtures before the default is fixed.
+Built by L6s (§2.9). The question as asked is kept below for the record.
 
 **The developer's.** It touches the scope of DL-486 item 4 and DL-480 item 1.
 
@@ -1792,6 +1869,22 @@ as asked is kept below for the record.
 ---
 
 ## Changelog
+
+### Revision 10 (2026-10-04)
+
+- **DL-493 applied.** No developer question stands.
+- **Q9 RULED (DL-493 item 2):** summary requests batch several ready nodes, sized by a declared
+  budget; per-node fenced context and per-node structured result; a bad result fails only its node
+  (retried), the rest are written at once (DL-486). §2.8 and §2.9 rewritten. New lane **L6s
+  `summary-batch`** on the direct-route model loop, with a quality comparison against one-node
+  requests on the fixtures (`fixtures/keys/`) before the shipped budget is fixed. Oracle: N ready
+  nodes go out in fewer than N requests; each summary references only its own node; one bad item
+  fails only itself. Five red mutations.
+- **Q6 RULED (DL-493 item 1):** speed run on `openai/gpt-oss-120b` via OpenRouter on a US host,
+  $5 cap per run (Lane 0, §4.2).
+- **Shipped default (DL-493 item 3):** OpenRouter provider allow-list = US-hosted providers only, a
+  user setting. Added to §2.10 with the summary batch budget, and to L6's route declaration with an
+  oracle and four red mutations.
 
 ### Revision 9 (2026-10-04)
 
