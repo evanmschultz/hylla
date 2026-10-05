@@ -17548,3 +17548,33 @@ proven at the largest size; the cap is compiled.
 
 Broken if: an attachment lands outside the declared or chosen folder; the phone has a path the
 desktop lacks; a refused attachment is silent.
+
+## DL-521 · PHONE FILES, KEYS AND EDITOR BAR: ONE BAR, NO DUPLICATES, SEARCH SCOPED TO WHERE YOU ARE AND FILTERING FROM ONE LETTER; CARDS NEVER REPEAT THEIR HEADER OR DETAILS (dev-ruled 2026-10-04, board card ea294022)
+
+The developer, on the eleven phone files and keys choices: "Think like an Apple designer"; "Why do we
+keep duplicating shit?"
+
+1. The Keys sheet has no path line (it adds nothing and is clipped). The Files panel shows a short
+   path line starting at the level you are at; tapping a part goes up deliberately.
+2. A left-edge swipe in the Files panel goes up one folder; at the top it closes the panel.
+3. Back is a "<" chevron.
+4. Search covers the branch or folder you are in by default; the person can widen, filter and sort
+   it. Going up a level is always deliberate.
+5. Search filters from the first letter and is fuzzy by default; a setting chooses consecutive or
+   fuzzy matching (as yazi does).
+6. Key buttons never clip or overlap; key labels are the short symbols the keyboard uses (e.g. ⌥),
+   no extra words.
+7. A file name keeps at most 75% of a search hit's width.
+8. The editor has ONE bar above the keyboard: Save (disk icon), Undo and Redo (curved arrows) and
+   close-keyboard together. No second Save, and no file name or path on the bar (they are already
+   at the top).
+9. The sidebar's odd left padding is removed; header tool size stays.
+10. Every notice is painfully short and clear (e.g. "Not inserted", "Not sent").
+11. A card shows its header and its details ONCE: no nested outlined copy of the header or "About
+    this card" around the answer box; "About this card" is the card's Details.
+12. Pictures attached to a question card appear in the order of the questions, and each picture's
+    name and label match the question it illustrates.
+
+Broken if: any control, header or details block appears twice on one screen; search starts in a
+wider scope than where the person is; a key label carries words where a symbol fits; a question's
+picture does not match its number and label.
