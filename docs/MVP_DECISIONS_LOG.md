@@ -17622,3 +17622,18 @@ themes".
 
 Broken if: the prototype uses stand-in graph code; a graph ships unstyled or off-theme; a layout
 library is adopted without its report and his yes.
+
+## DL-524 · PHONE REPLAY RAISED TO 2 MiB NOW, FOR EXISTING INSTALLS TOO; CONTROL RETURNS TO THE DESKTOP WHEN THE PHONE DROPS (dev-ruled 2026-10-05, board card d92650c7)
+
+The developer: "I swear I answered this exact thing. I remember the 2 megs. Raise it so it works!"
+
+1. The phone's replay is 2 MiB by default, and existing installs are raised to it too (a shipped
+   default change must reach them); every ring between the terminal and the phone holds at least
+   that much, so no smaller ring silently wins.
+2. Control after a phone reopen stays as built: the desktop takes the terminal back when the
+   phone's link drops (call 1, recommendation a).
+3. This is the interim size; full history for the phone is the open design on the audit card
+   (a terminal state kept on the host and sent on attach).
+
+Broken if: a phone gets less than 2 MiB of replay while the desktop holds more; an existing install
+keeps 256 KiB.
