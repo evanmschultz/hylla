@@ -16844,3 +16844,40 @@ Broken if: a GDD agent edits a file or writes an edge or its own summary; lintin
 holds a file; a merge runs before the byte-verify ingest and the user's checks pass; a git conflict
 is silent.
 
+## DL-490 · STRUCTURE IS GO/NO-GO, ENRICHMENT GAPS NEVER BLOCK QUERIES; FAST-INGEST ANSWERS; AMENDS DL-486 ITEM 3 (dev-ruled 2026-10-04, board card 034ce602)
+
+The developer: "It should always be queryable. It just tells you what isn't ingested properly. And
+points you to the index of what failed and why ... Graph nav and keyword always work because
+structural is a go no go!!" On the four questions: "Q3: ok, but we keep comparing ... we should have
+an index of concepts ... (make sure this is in the prerelease card)"; "Q4: your rec of time sounds
+good, that is configurable, and users can configure auto retries at a set time"; "Q5 yes. If they
+are proven best, stable and active! ... You pass judgment ... and only ask me again if it is
+different than what you just recommended"; "Q7: user configures what happens there and we have
+sensible defaults erring on fail loudly with clear errors and reasoning ... Auto split should only be
+an option the user picks and we prompt with a warning".
+
+1. The structural pass is go/no-go: a version becomes queryable only once its structure is fully
+   written. Before that, the previous structurally complete version is served (DL-487).
+2. Missing enrichment (summaries, embeddings) never blocks a query. Graph navigation and keyword
+   search always work; every response that touches incomplete enrichment says what is not fully
+   ingested and points to the index of what failed and why, so an agent or a person can tell
+   whether what they seek is likely in the failed set. Amends DL-486 item 3 (refuse until complete)
+   and its opt-in.
+3. (Q3) Concept extraction starts per subtree as soon as that subtree is summarised; results keep
+   being compared, and if quality drops the wait-for-everything mode or a new design returns. The
+   prerelease checklist carries a corpus-wide concept index so concepts inside and outside the
+   artifact map at the same time; under GDD, concept mappings to nodes being edited are temporary
+   rows that stay if the node ends byte-unchanged, or are re-checked after enrichment if it changed.
+4. (Q4) Waiting on an overloaded endpoint fails after a declared total wait time; users may also
+   declare automatic retries at a set time, since providers do go down briefly.
+5. (Q5) `httpdate` and `fastrand` may be added once confirmed best, stable and active under the
+   dependency rules; the orchestrator judges and asks again only if the finding differs from its
+   recommendation.
+6. (Q7) What happens when a provider refuses a piece as too long is the user's setting; the default
+   fails loud with a clear error and reasoning and notifies the user so they can fix the provider
+   setting. Automatic splitting is an opt-in the user confirms after a warning that it is likely not
+   best practice for their results.
+
+Broken if: a query is refused because enrichment is incomplete; a response hides missing enrichment;
+an unfinished structural pass is served; automatic splitting runs without the user's confirmation.
+
