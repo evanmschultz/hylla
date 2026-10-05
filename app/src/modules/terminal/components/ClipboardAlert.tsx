@@ -8,7 +8,7 @@ import {
 } from "../lib/terminalClipboard";
 
 const WORDING: Record<ClipboardFailure["action"], [string, string]> = {
-  paste: ["Paste failed.", "Hylla could not read the clipboard."],
+  paste: ["Paste failed.", "Hylla could not paste into the terminal."],
   copy: ["Copy failed.", "Hylla could not write to the clipboard."],
   drop: ["Drop failed.", "Hylla could not type the file's path."],
 };
