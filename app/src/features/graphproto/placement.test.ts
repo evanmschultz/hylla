@@ -18,6 +18,8 @@ import {
 
 const REM = 16;
 const R = 15;
+/** A canvas large enough that only the tests about its edges reach one. */
+const VIEW: Rect = { left: 0, top: 0, right: 2000, bottom: 1200 };
 
 /** A circle of radius 15 at (x, y). */
 const C = (x: number, y: number, r = R): Circle => ({ x, y, r });
@@ -119,7 +121,7 @@ describe("pickNames", () => {
       site(3, 400, 100, "Plans and made links", 1),
       site(4, 100, 300, "Board search", 0),
     ];
-    const pick = pickNames(sites, [], 24, REM);
+    const pick = pickNames(sites, [], 24, REM, VIEW);
     expect(pick.spots.has(0)).toBe(true);
     const rects = sites
       .filter((s) => pick.spots.has(s.index))
@@ -137,10 +139,10 @@ describe("pickNames", () => {
       site(0, 100, 100, "Resources", 1),
       site(1, 400, 100, "Other", 0),
     ];
-    expect([...pickNames(sites, [C(100, 130)], 24, REM).spots.keys()]).toEqual([
-      1,
-    ]);
-    expect([...pickNames(sites, [], 1, REM).spots.keys()]).toEqual([0]);
+    expect([
+      ...pickNames(sites, [C(100, 130)], 24, REM, VIEW).spots.keys(),
+    ]).toEqual([1]);
+    expect([...pickNames(sites, [], 1, REM, VIEW).spots.keys()]).toEqual([0]);
   });
 
   it("moves a name the reader asked for off a lit circle sitting under it", () => {
@@ -148,7 +150,7 @@ describe("pickNames", () => {
     const f1 = site(0, 100, 100, "How a link crosses stores", 3, true);
     const f2 = C(100, 140);
     expect(coversCircle(f2, f1.rects.below)).toBe(true);
-    const pick = pickNames([f1], [C(100, 100), f2], 24, REM);
+    const pick = pickNames([f1], [C(100, 100), f2], 24, REM, VIEW);
     expect(pick.spots.get(0)).toEqual({ side: "above", out: 0 });
     expect(coversCircle(f2, written(f1, pick))).toBe(false);
     expect(pick.covering).toBe(0);
@@ -162,7 +164,7 @@ describe("pickNames", () => {
     const near = C(below.right + 9, below.bottom + 9, 12);
     expect(overlaps(circleRect(near.x, near.y, near.r), below)).toBe(true);
     expect(coversCircle(near, below)).toBe(false);
-    const pick = pickNames([f1], [C(300, 300), near], 24, REM);
+    const pick = pickNames([f1], [C(300, 300), near], 24, REM, VIEW);
     expect(pick.spots.get(0)).toEqual({ side: "below", out: 0 });
     expect(pick.covering).toBe(0);
   });
@@ -180,12 +182,12 @@ describe("pickNames", () => {
     const text = "How a link crosses stores";
     const at = (width?: number) => site(0, 1178, 700, text, 0, true, width);
     // Measured, it fits on one line, and the right is clear.
-    const measured = pickNames([at(158)], lit, 24, REM);
+    const measured = pickNames([at(158)], lit, 24, REM, VIEW);
     expect(measured.spots.get(0)).toEqual({ side: "right", out: 0 });
     expect(measured.covering).toBe(0);
     // Estimated, it wraps to two lines and touches F8 on the right, so no
     // side next to its circle is clear.
-    const estimated = pickNames([at()], lit, 24, REM);
+    const estimated = pickNames([at()], lit, 24, REM, VIEW);
     expect(estimated.spots.get(0)?.out).toBeGreaterThan(0);
   });
 
@@ -197,7 +199,7 @@ describe("pickNames", () => {
       C(300, 340), // under F1
       C(300, 240), // the cursor's circle, over F1
     ];
-    const pick = pickNames([f1, cursor], lit, 24, REM);
+    const pick = pickNames([f1, cursor], lit, 24, REM, VIEW);
     // The cursor's own name goes first (higher rank) and takes below, where
     // F1's above would sit, so F1 takes the right.
     expect(pick.spots.get(1)).toEqual({ side: "below", out: 0 });
@@ -213,7 +215,7 @@ describe("pickNames", () => {
     const lit = [a.circle, b.circle];
     for (const c of lit) expect(coversCircle(c, b.rects.below)).toBe(false);
     expect(overlaps(a.rects.below, b.rects.below)).toBe(true);
-    const pick = pickNames([a, b], lit, 24, REM);
+    const pick = pickNames([a, b], lit, 24, REM, VIEW);
     expect(pick.spots.get(0)).toEqual({ side: "below", out: 0 });
     expect(pick.spots.get(1)?.side).not.toBe("below");
     expect(overlaps(written(a, pick), written(b, pick))).toBe(false);
@@ -243,7 +245,7 @@ describe("pickNames", () => {
     ];
     for (const side of SIDES)
       expect(lit.slice(1).some((c) => coversCircle(c, r[side]))).toBe(true);
-    const pick = pickNames([f1], lit, 24, REM);
+    const pick = pickNames([f1], lit, 24, REM, VIEW);
     // Two steps out each near circle still reaches the name; three clears it.
     const out = 3 * LEADER_STEP_PX;
     expect(pick.spots.get(0)).toEqual({ side: "below", out });
@@ -257,6 +259,144 @@ describe("pickNames", () => {
     // The line runs from its circle's edge to the name.
     expect(line.top).toBeCloseTo(300 + R + 1);
     expect(line.bottom).toBeCloseTo(box.top);
+  });
+
+  it("moves a name out as far as it needs, well past a few steps, while the canvas has room", () => {
+    // The f2 picture: below, above and right leave the canvas at once, and a
+    // row of small circles sits under the left side's name, off its leader's path.
+    const f = site(0, 400, 300, "How a link crosses stores", 3, true, 160);
+    const view: Rect = { left: 0, top: 270, right: 560, bottom: 330 };
+    for (const side of ["below", "above", "right"] as const) {
+      const r = f.rects[side];
+      expect(
+        r.left < view.left ||
+          r.top < view.top ||
+          r.right > view.right ||
+          r.bottom > view.bottom,
+      ).toBe(true);
+    }
+    const row: Circle[] = [];
+    for (let x = 272; x <= 380; x += 4) row.push(C(x, 306, 3));
+    const pick = pickNames([f], [f.circle, ...row], 24, REM, view);
+    // The name's right edge clears the row's first circle 112px out: fourteen steps.
+    expect(pick.spots.get(0)).toEqual({
+      side: "left",
+      out: 14 * LEADER_STEP_PX,
+    });
+    expect(pick.covering).toBe(0);
+    const box = written(f, pick);
+    const line = leaderRect(f.circle, "left", 14 * LEADER_STEP_PX);
+    for (const c of row) {
+      expect(coversCircle(c, box)).toBe(false);
+      expect(coversCircle(c, line)).toBe(false);
+    }
+    expect(line.left).toBeCloseTo(box.right);
+  });
+
+  it("stops at the canvas: a name that would leave it before it is clear is counted, never written outside", () => {
+    const f = site(0, 400, 300, "How a link crosses stores", 3, true, 160);
+    // As above, but the canvas's left edge is crossed before 112px out.
+    const view: Rect = { left: 150, top: 270, right: 560, bottom: 330 };
+    const row: Circle[] = [];
+    for (let x = 272; x <= 380; x += 4) row.push(C(x, 306, 3));
+    const pick = pickNames([f], [f.circle, ...row], 24, REM, view);
+    expect(pick.spots.get(0)).toEqual({ side: "left", out: 0 });
+    expect(pick.covering).toBe(1);
+  });
+
+  it("keeps a later name off a leader line already drawn", () => {
+    // A is written first and moves 40px below its circle, its leader line
+    // running down past a stack of small circles; above, right and left are
+    // off the canvas or covered.
+    const a = site(0, 200, 200, "A name", 3, true, 60);
+    const b = site(1, 140, 240, "Plans", 1, true, 50);
+    const view: Rect = { left: 60, top: 170, right: 260, bottom: 400 };
+    const lit: Circle[] = [a.circle, b.circle];
+    for (let y = 222; y <= 254; y += 8) lit.push(C(225, y, 4));
+    for (let x = 70; x <= 178; x += 6) lit.push(C(x, 206, 3));
+    lit.push(C(140, 267, 4)); // on B's name below
+    const pick = pickNames([a, b], lit, 24, REM, view);
+    expect(pick.spots.get(0)).toEqual({ side: "below", out: 40 });
+    const aLine = leaderRect(a.circle, "below", 40);
+    // B's first clear-looking side is the right, and the only thing on it is
+    // A's leader line: no circle, and not A's name.
+    const bRight = b.rects.right;
+    expect(lit.some((c) => coversCircle(c, bRight))).toBe(false);
+    expect(overlaps(bRight, written(a, pick))).toBe(false);
+    expect(overlaps(bRight, aLine)).toBe(true);
+    // So B takes the left, and nothing is counted.
+    expect(pick.spots.get(1)).toEqual({ side: "left", out: 0 });
+    expect(overlaps(written(b, pick), aLine)).toBe(false);
+    expect(pick.covering).toBe(0);
+  });
+
+  it("counts F1 as the real app draws it: on every side the leader line crosses a lit circle before the name is clear", () => {
+    // F1 hovered and its lit chain, in canvas px, read from the lane app's
+    // first Graph layout (1713 by 946).
+    const lit = [
+      C(1178, 598), // F1
+      C(1113, 626), // F2
+      C(1211, 646), // F3
+      C(1187, 712), // F4
+      C(1066, 623), // F5
+      C(1262, 628), // F8
+      C(1041, 583), // P5
+      C(1151, 530), // B3
+      C(1141, 734), // B4
+      C(1119, 818), // B5
+      C(1101, 699), // B6
+      C(1111, 450), // B10
+      C(1147, 687), // B12
+      C(1158, 641), // B13
+      C(954, 668), // B15
+      C(1133, 582), // B16
+      C(1265, 557), // U1
+      C(1001, 538), // U2
+      C(1341, 494), // U4
+      C(1356, 587), // U5
+      C(1355, 539), // U7
+      C(1174, 485), // T7
+      C(928, 582), // A2
+      C(1026, 740), // Q4
+      C(1247, 784), // D3
+    ];
+    const view: Rect = { left: 0, top: 0, right: 1713, bottom: 946 };
+    const f1 = site(0, 1178, 598, "How a link crosses stores", 3, true, 160);
+    // Each side's name clears its circles somewhere inside the canvas, but
+    // never where its leader line does too.
+    for (const side of SIDES) {
+      let nameClear: number | null = null;
+      let lineCrossed: number | null = null;
+      for (let out = 0; out < 1713; out += LEADER_STEP_PX) {
+        const box = nameRectAt(f1.text, 1178, 598, R, REM, side, 160, out);
+        if (
+          box.left < view.left ||
+          box.top < view.top ||
+          box.right > view.right ||
+          box.bottom > view.bottom
+        )
+          break;
+        const line = leaderRect(f1.circle, side, out);
+        if (
+          lineCrossed === null &&
+          out > 0 &&
+          lit.slice(1).some((c) => coversCircle(c, line))
+        )
+          lineCrossed = out;
+        if (
+          nameClear === null &&
+          !lit.slice(1).some((c) => coversCircle(c, box))
+        )
+          nameClear = out;
+      }
+      expect(nameClear).not.toBeNull();
+      expect(lineCrossed).not.toBeNull();
+      expect(lineCrossed ?? 0).toBeLessThanOrEqual(nameClear ?? 0);
+    }
+    const pick = pickNames([f1], lit, 24, REM, view);
+    // Right covers one circle (U5), every other side more.
+    expect(pick.spots.get(0)).toEqual({ side: "right", out: 0 });
+    expect(pick.covering).toBe(1);
   });
 
   it("with every side covered near and far, takes the side that covers least and counts it", () => {
@@ -273,7 +413,7 @@ describe("pickNames", () => {
       on(r.right),
       on(r.left),
     ];
-    const pick = pickNames([f1], lit, 24, REM);
+    const pick = pickNames([f1], lit, 24, REM, VIEW);
     // Below covers two, the other three one each: the first of those wins.
     expect(pick.spots.get(0)).toEqual({ side: "above", out: 0 });
     expect(pick.covering).toBe(1);

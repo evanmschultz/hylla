@@ -74,12 +74,12 @@ export type Side = "below" | "above" | "right" | "left";
 export const SIDES: readonly Side[] = ["below", "above", "right", "left"];
 
 /**
- * How much further out than the usual gap a name may move, in px, step by
- * step, when no side next to its circle is clear. `.gp-circle[data-out]` in
- * graphproto.css draws the leader line that joins it back.
+ * How far a name moves out at each step, in px, when no side next to its
+ * circle is clear. It keeps stepping out until a side is clear or every side
+ * is given up (see `pickNames`). `.gp-circle[data-out]` in graphproto.css draws the
+ * leader line that joins it back.
  */
 export const LEADER_STEP_PX = 8;
-export const LEADER_STEPS = 6;
 
 /**
  * The box a name takes on one side of a circle of radius `r` at (x, y), `out`
@@ -207,11 +207,15 @@ export interface NamePick {
 }
 
 /**
- * The names to write. Each `must` takes the first side (below, above, right,
- * left) whose name covers no circle in `avoid`, no name already written and
- * nothing outside `view`. With none, it moves out a step at a time
- * (`LEADER_STEP_PX`, up to `LEADER_STEPS`) and takes the first side clear
- * there whose leader line also crosses nothing; with none still, the side
+ * The names to write, inside `view` (the canvas). Each `must` takes the first
+ * side (below, above, right, left) whose name covers no circle in `avoid` and
+ * no name or leader line already written. With none, it moves out
+ * `LEADER_STEP_PX` at a time, as far as it needs, and takes the first side
+ * clear there whose leader line also crosses nothing. A side is given up the
+ * first time its leader line crosses something, since the line only grows,
+ * or its name leaves the canvas: further out it only leaves further, or, for
+ * a circle past the canvas's edge, it would be written across the canvas
+ * away from it. Once every side is given up, the name takes the side
  * next to its circle that covers least, counted in `covering`. Then the best
  * ranked of the rest, below their circle only, that cover none of those,
  * until `budget` names are written.
@@ -221,7 +225,7 @@ export function pickNames(
   avoid: readonly Circle[],
   budget: number,
   remPx: number,
-  view?: Rect,
+  view: Rect,
 ): NamePick {
   const order = [...sites].sort(
     (a, b) =>
@@ -231,11 +235,10 @@ export function pickNames(
   const spots = new Map<number, NameSpot>();
   let covering = 0;
   const outside = (r: Rect) =>
-    view !== undefined &&
-    (r.left < view.left ||
-      r.top < view.top ||
-      r.right > view.right ||
-      r.bottom > view.bottom);
+    r.left < view.left ||
+    r.top < view.top ||
+    r.right > view.right ||
+    r.bottom > view.bottom;
   const hits = (r: Rect) =>
     avoid.filter((c) => coversCircle(c, r)).length +
     kept.filter((k) => overlaps(k, r)).length;
@@ -243,15 +246,26 @@ export function pickNames(
     const size = nameSize(s.text, remPx, s.width);
     if (s.must) {
       let spot: NameSpot | null = null;
-      for (let step = 0; step <= LEADER_STEPS && spot === null; step += 1) {
-        const out = step * LEADER_STEP_PX;
+      const open = new Set<Side>(SIDES);
+      for (let out = 0; open.size > 0 && spot === null; out += LEADER_STEP_PX) {
         for (const side of SIDES) {
+          if (!open.has(side)) continue;
           const rect = nameBox(size, s.circle, side, out);
-          if (outside(rect) || hits(rect) > 0) continue;
-          if (out > 0 && hits(leaderRect(s.circle, side, out)) > 0) continue;
+          if (outside(rect)) {
+            open.delete(side);
+            continue;
+          }
+          const line = leaderRect(s.circle, side, out);
+          // Further out the line only grows, so it crosses this for good.
+          if (out > 0 && hits(line) > 0) {
+            open.delete(side);
+            continue;
+          }
+          if (hits(rect) > 0) continue;
           spot = { side, out };
           kept.push(rect);
-          if (out > 0) kept.push(leaderRect(s.circle, side, out));
+          // A name written later may not run across this one's leader line.
+          if (out > 0) kept.push(line);
           break;
         }
       }

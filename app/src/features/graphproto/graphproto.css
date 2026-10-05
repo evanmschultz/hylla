@@ -135,8 +135,8 @@
   text-align: right;
 }
 
-/* A name moved further out is joined to its circle by a short leader line,
-   in the lines' own muted colour, from the circle's edge to the name
+/* A name moved further out is joined to its circle by a leader line as long
+   as the move, in the lines' own muted colour, from the circle's edge to the name
    (placement.ts's leaderRect is the box it is checked as). Offsets run from
    inside the 2px border, as the name's do. */
 .gp-circle[data-out="true"]::after {

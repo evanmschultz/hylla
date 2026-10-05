@@ -694,9 +694,9 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
     /**
      * Only names that sit on no other name, and on no circle that is drawn
      * strong, are written: what the reader points at, has the cursor on or
-     * pinned first, on whichever side of its circle is clear (or a little
-     * further out, joined to its circle by a leader line), then the best
-     * connected. While a chain is lit only its members compete; otherwise every
+     * pinned first, on whichever side of its circle is clear (or as far out
+     * as the canvas allows, joined to its circle by a leader line), then the
+     * best connected. While a chain is lit only its members compete; otherwise every
      * node does, up to the Graph view's budget.
      */
     const nameWithoutOverlap = (scr: [number, number][], r: number) => {
@@ -726,19 +726,13 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
         });
       });
       const host = hostRef.current;
+      if (host === null) return;
       const pick = pickNames(
         sites,
         avoid,
         lit === null ? LABEL_BUDGET : LIT_LABELS,
         remPx,
-        host === null
-          ? undefined
-          : {
-              left: 0,
-              top: 0,
-              right: host.clientWidth,
-              bottom: host.clientHeight,
-            },
+        { left: 0, top: 0, right: host.clientWidth, bottom: host.clientHeight },
       );
       spotRef.current = pick.spots;
       boxRefs.current.forEach((el, i) => {
