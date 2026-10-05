@@ -23,12 +23,16 @@ function phoneOnly(info: TestInfo): void {
   );
 }
 
-async function mount(page: Page, cover: "owner" | "not-live"): Promise<void> {
+async function mount(
+  page: Page,
+  cover: "owner" | "not-live",
+  cut = false,
+): Promise<void> {
   await installTauriStub(page);
   await page.goto("/kanban.html", { waitUntil: "load" });
   await page.addScriptTag({
     type: "module",
-    content: `import { mountTerminalCover } from "/tests/e2e/mount/terminalCover.tsx"; mountTerminalCover(${JSON.stringify(cover)});`,
+    content: `import { mountTerminalCover } from "/tests/e2e/mount/terminalCover.tsx"; mountTerminalCover(${JSON.stringify(cover)}, ${JSON.stringify(cut)});`,
   });
   await page.waitForFunction(() => "__term" in window, undefined, {
     timeout: 30_000,
@@ -248,6 +252,98 @@ test.describe("a phone terminal's history under a cover", () => {
       await wordsChanged(page),
       "words put back into the live region",
     ).toEqual([]);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  /**
+   * Seen on a simulator: at the top of a cut history the "has control" bar was
+   * drawn over "Older output is on the computer", so neither could be read.
+   */
+  test("the bar sits below the note at the top of a cut history, never over it", async ({
+    page,
+  }, info) => {
+    phoneOnly(info);
+    const errors = collectBrowserErrors(page);
+    await mount(page, "owner", true);
+    const id = "terminal-owner-blur";
+    await expect(page.getByTestId(id)).toBeVisible();
+
+    await page.evaluate(() =>
+      (
+        window as unknown as { __term: { scrollToTop(): void } }
+      ).__term.scrollToTop(),
+    );
+    const note = page.getByTestId("history-top-note");
+    await expect(note).toBeVisible();
+    await expect(page.getByTestId(id)).toHaveAttribute("data-reading", "true");
+
+    /** The note's and the bar's boxes, and what is drawn at each centre. */
+    const boxes = () =>
+      page.evaluate(() => {
+        const n = document.querySelector('[data-testid="history-top-note"]');
+        const b = document.querySelector('[data-testid="terminal-cover-bar"]');
+        const s = document.querySelector('[data-testid="cover-surface"]');
+        if (!n || !b || !s) throw new Error("not drawn");
+        const nr = n.getBoundingClientRect();
+        const br = b.getBoundingClientRect();
+        const sr = s.getBoundingClientRect();
+        const atNote = document.elementFromPoint(
+          nr.left + nr.width / 2,
+          Math.max(sr.top, nr.top) + 4,
+        );
+        const atBar = document.elementFromPoint(
+          br.left + br.width / 2,
+          br.top + br.height / 2,
+        );
+        return {
+          note: { top: nr.top - sr.top, bottom: nr.bottom - sr.top },
+          bar: { top: br.top - sr.top, bottom: br.bottom - sr.top },
+          noteOnTop:
+            atNote?.closest('[data-testid="history-top-note"]') !== null,
+          barOnTop:
+            atBar?.closest('[data-testid="terminal-cover-bar"]') !== null,
+        };
+      });
+    const scrollView = (top: number) =>
+      page.evaluate((y) => {
+        const v = document.querySelector('[data-testid="cover-view"]');
+        if (!(v instanceof HTMLElement)) throw new Error("no view");
+        v.scrollTop = y;
+        return v.scrollTop;
+      }, top);
+
+    const whole = await boxes();
+    expect(whole.note.top, "the note at the view's top").toBeGreaterThanOrEqual(
+      -0.5,
+    );
+    expect(whole.bar.top, "the bar below the note").toBeGreaterThanOrEqual(
+      whole.note.bottom - 0.5,
+    );
+    expect(whole.noteOnTop, "nothing drawn over the note").toBe(true);
+    expect(whole.barOnTop, "nothing drawn over the bar").toBe(true);
+    assertClean(
+      await scan(page, `[data-testid="${id}"]`),
+      "the bar under the note",
+    );
+    await picture(page, info, "cover-owner-cut-top");
+
+    // The note scrolls with the rows; the bar follows its edge.
+    const moved = await scrollView(20);
+    expect(moved).toBe(20);
+    await expect
+      .poll(async () => {
+        const b = await boxes();
+        return Math.abs(b.bar.top - b.note.bottom);
+      })
+      .toBeLessThanOrEqual(1);
+    expect((await boxes()).noteOnTop).toBe(true);
+
+    // Scrolled past the note, the bar is back at the view's top.
+    await scrollView(10_000);
+    await expect
+      .poll(async () => (await boxes()).bar.top)
+      .toBeLessThanOrEqual(1);
+    await picture(page, info, "cover-owner-cut-scrolled");
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 

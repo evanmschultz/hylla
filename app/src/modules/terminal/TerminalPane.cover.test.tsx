@@ -201,6 +201,77 @@ describe("the cover over a terminal the phone does not control", () => {
 });
 
 /**
+ * Seen on a simulator: the desktop took the terminal back and the phone's
+ * keyboard stayed up, over a terminal it could no longer type into.
+ */
+describe("control leaving this phone", () => {
+  /** Who holds the terminal, as the desktop says it. */
+  function ownerIs(connection: number) {
+    act(() => {
+      emit({
+        payload: {
+          pty: PTY,
+          holder: null,
+          holdMs: 400,
+          owner: { device: "iPhone", connection },
+        },
+      });
+    });
+  }
+
+  it("puts the keyboard away when another device takes the terminal", async () => {
+    const { rememberMyConnection, DESKTOP_CONNECTION } = await import(
+      "./lib/terminalOwner"
+    );
+    rememberMyConnection(5);
+    try {
+      world.term = await terminalWith(20);
+      const scroller = await mirrored();
+      await vi.waitFor(() => expect(typeof emit).toBe("function"));
+      ownerIs(5);
+      await screen.findByTestId("terminal-owner-dot");
+      // The terminal's input, where the phone was typing.
+      const field = document.createElement("textarea");
+      scroller.lastElementChild?.append(field);
+      field.focus();
+      expect(document.activeElement).toBe(field);
+
+      ownerIs(DESKTOP_CONNECTION);
+      await screen.findByTestId("terminal-owner-blur");
+
+      await vi.waitFor(() => expect(document.activeElement).not.toBe(field));
+    } finally {
+      rememberMyConnection(DESKTOP_CONNECTION);
+    }
+  });
+
+  it("leaves focus alone outside the terminal", async () => {
+    const { rememberMyConnection, DESKTOP_CONNECTION } = await import(
+      "./lib/terminalOwner"
+    );
+    rememberMyConnection(5);
+    const elsewhere = document.createElement("input");
+    document.body.append(elsewhere);
+    try {
+      world.term = await terminalWith(20);
+      await mirrored();
+      await vi.waitFor(() => expect(typeof emit).toBe("function"));
+      ownerIs(5);
+      await screen.findByTestId("terminal-owner-dot");
+      elsewhere.focus();
+
+      ownerIs(DESKTOP_CONNECTION);
+      await screen.findByTestId("terminal-owner-blur");
+
+      expect(document.activeElement).toBe(elsewhere);
+    } finally {
+      elsewhere.remove();
+      rememberMyConnection(DESKTOP_CONNECTION);
+    }
+  });
+});
+
+/**
  * Seen on a simulator: the note sat over the three oldest rows, and a reader
  * at the top could not move further, so those rows could never be read.
  */
@@ -215,6 +286,46 @@ describe("the note at the top of a cut history", () => {
 
     expect(note.parentElement).toBe(scroller);
     expect(scroller.firstElementChild).toBe(note);
+  });
+
+  /**
+   * Seen on a simulator: at the top of a cut history the "has control" bar was
+   * drawn over the note, so neither could be read. A cover starts where the
+   * note ends, and follows it as the pane scrolls it away.
+   */
+  it("is never under a cover: the cover starts where the note ends", async () => {
+    world.cut = true;
+    world.term = await terminalWith(200);
+    world.term.scrollToTop();
+    const scroller = await mirrored();
+    const cover = await heldElsewhere();
+    const note = await screen.findByTestId("history-top-note");
+    const surface = scroller.parentElement as HTMLElement;
+    // jsdom lays nothing out: the note says its own height.
+    Object.defineProperty(note, "offsetHeight", { value: 48 });
+
+    const { COVER_TOP_VAR } = await import("./TerminalCover");
+    const top = () => surface.style.getPropertyValue(COVER_TOP_VAR);
+    expect(cover.style.top).toBe(`var(${COVER_TOP_VAR}, 0px)`);
+    act(() => {
+      fireEvent.scroll(scroller);
+    });
+    await vi.waitFor(() => expect(top()).toBe("48px"));
+
+    // Scrolled part of the way off the top: the cover follows its edge.
+    scroller.scrollTop = 20;
+    act(() => {
+      fireEvent.scroll(scroller);
+    });
+    await vi.waitFor(() => expect(top()).toBe("28px"));
+
+    // At the newest rows the note is gone, and the cover is the whole view.
+    const term = world.term;
+    act(() => term.scrollToBottom());
+    await vi.waitFor(() =>
+      expect(screen.queryByTestId("history-top-note")).toBeNull(),
+    );
+    expect(top()).toBe("");
   });
 
   it("is not shown at the newest rows", async () => {
@@ -318,6 +429,44 @@ describe("a cover over history being read", () => {
     const term = world.term;
     act(() => term.scrollToBottom());
     await vi.waitFor(() => expect(washed(cover)).toBe(true));
+  });
+
+  /**
+   * Seen on a simulator: the phone shows part of the desktop's taller screen,
+   * so a drag back first moves the pane, not the terminal's history. Lifted
+   * there, rows above the live ones were in view and the whole cover came
+   * back over them.
+   */
+  it("stays a bar when the drag moved only the pane over a taller screen", async () => {
+    world.term = await terminalWith(200);
+    const term = world.term;
+    // The renderer's measure, which an unopened xterm has not taken.
+    (
+      term as unknown as { _core: Record<string, unknown> }
+    )._core._renderService = {
+      dimensions: { css: { cell: { width: 8, height: ROW } } },
+    };
+    const scroller = await mirrored();
+    // Half the grid's height: the pane scrolls over the screen it shows.
+    Object.defineProperty(scroller, "clientWidth", { value: 320 });
+    Object.defineProperty(scroller, "clientHeight", { value: 5 * ROW });
+    const cover = await heldElsewhere();
+    // Pinned to the prompt on the grid's last row.
+    fireEvent.scroll(scroller);
+    await vi.waitFor(() => expect(scroller.scrollTop).toBe(5 * ROW));
+    const bottom = term.buffer.active.viewportY;
+
+    slow(cover, "touchStart", 100, 0);
+    slow(cover, "touchMove", 150, 1000);
+    slow(cover, "touchMove", 100 + 3 * ROW, 2000);
+    slow(cover, "touchEnd", null, 2000);
+
+    expect(scroller.scrollTop, "the pane moved").toBe(2 * ROW);
+    expect(term.buffer.active.viewportY, "the history did not").toBe(bottom);
+    // Long enough for every frame a lift starts to have run.
+    await new Promise((r) => setTimeout(r, 100));
+    expect(washed(cover)).toBe(false);
+    expect(cover.getAttribute("data-reading")).toBe("true");
   });
 
   it("takes control from a tap on the bar while the view is back", async () => {

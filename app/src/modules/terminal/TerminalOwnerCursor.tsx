@@ -48,9 +48,15 @@ export { whoHasIt };
 export function TerminalOwnerCursor({
   pty,
   onTap,
+  onLose,
   inStrip = true,
 }: {
   pty: number | null;
+  /**
+   * Runs when another device takes control from this one. A phone puts its
+   * keyboard away there: what it types no longer goes in.
+   */
+  onLose?: () => void;
   /**
    * Runs inside the tap's click, before the desktop answers: iOS raises the
    * keyboard only for a focus made there (`focusAfresh`). A refusal is shown on
@@ -64,16 +70,22 @@ export function TerminalOwnerCursor({
   const touch = React.useContext(CoverOnTouch) !== null;
   const [state, setState] = React.useState<OwnerState>({ held: "nobody" });
   const [refused, setRefused] = React.useState<string | null>(null);
+  // Heard without watching again: a new function each render is no new pty.
+  const onLoseRef = React.useRef(onLose);
+  onLoseRef.current = onLose;
 
   React.useEffect(() => {
     if (pty === null) return;
     setState({ held: "nobody" });
     let drawn = "";
+    let mine = false;
     return watchTerminalOwner(pty, (next) => {
       // A renewal repeats the same word; only a real change answers the tap.
       const key = JSON.stringify(next);
       if (key === drawn) return;
       drawn = key;
+      if (mine && next.held === "them") onLoseRef.current?.();
+      mine = next.held === "me";
       setState(next);
       setRefused(null);
     });
@@ -201,10 +213,12 @@ export function sharedWithAnotherDevice(live: LiveConnection[]): boolean {
 export function LeafOwnerCursor({
   leafId,
   onTap,
+  onLose,
   inStrip,
 }: {
   leafId: number;
   onTap?: () => void;
+  onLose?: () => void;
   inStrip?: boolean;
 }): React.ReactElement | null {
   const pty = React.useSyncExternalStore(
@@ -214,5 +228,12 @@ export function LeafOwnerCursor({
   );
   const { live } = usePhoneLink(tauriPhoneLinkClient);
   if (!sharedWithAnotherDevice(live)) return null;
-  return <TerminalOwnerCursor pty={pty} onTap={onTap} inStrip={inStrip} />;
+  return (
+    <TerminalOwnerCursor
+      pty={pty}
+      onTap={onTap}
+      onLose={onLose}
+      inStrip={inStrip}
+    />
+  );
 }

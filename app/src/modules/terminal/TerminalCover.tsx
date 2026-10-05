@@ -19,6 +19,13 @@ export type CoverTouch = {
 export const CoverOnTouch = React.createContext<CoverTouch | null>(null);
 
 /**
+ * How far down the view a cover starts, set on an element above it. What
+ * stands at the view's top and must stay readable, as the note that older
+ * output is on the computer, sets it; nothing else does, so a cover is whole.
+ */
+export const COVER_TOP_VAR = "--terminal-cover-top";
+
+/**
  * What every notice drawn over a terminal's grid is made of: "has control"
  * and "Not live" alike. At rest it covers the grid with a blur and a wash, so
  * the screen under it never reads as one to act on; while the rows are being
@@ -63,8 +70,9 @@ export function TerminalCover({
       aria-live="polite"
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
+      style={{ top: `var(${COVER_TOP_VAR}, 0px)` }}
       className={cn(
-        "absolute inset-0 flex select-none flex-col",
+        "absolute inset-x-0 bottom-0 flex select-none flex-col",
         layer,
         onClick && "cursor-pointer",
         reading

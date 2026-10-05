@@ -10,6 +10,10 @@
  * Served by Vite as source, as `terminalOwner.tsx` is.
  */
 import "@xterm/xterm/css/xterm.css";
+import {
+  HistoryTopNote,
+  useCoverClearsNote,
+} from "@/modules/terminal/HistoryTopNote";
 import { readingBack } from "@/modules/terminal/lib/useHistoryTop";
 import { trackTouchScroll } from "@/modules/terminal/lib/touchScroll";
 import { MirrorNotLive } from "@/modules/terminal/MirrorNotLive";
@@ -31,12 +35,19 @@ function rowHeight(term: Terminal): number {
   return row?.getBoundingClientRect().height ?? 0;
 }
 
-function Pane({ cover }: { cover: "owner" | "not-live" }) {
+function Pane({ cover, cut }: { cover: "owner" | "not-live"; cut: boolean }) {
   const surface = useRef<HTMLDivElement>(null);
+  const view = useRef<HTMLDivElement>(null);
+  const note = useRef<HTMLParagraphElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
   const [back, setBack] = useState(false);
+  // A cut history: this page holds only the newest part, so its oldest row
+  // is the top of what it has.
+  const [top, setTop] = useState(false);
   const touch = useMemo(() => ({ reading: dragging || back }), [dragging, back]);
+  const noted = cut && top;
+  useCoverClearsNote(noted, surface, view, note);
 
   useEffect(() => {
     const el = surface.current;
@@ -57,7 +68,10 @@ function Pane({ cover }: { cover: "owner" | "not-live" }) {
     term.write(lines.join("\r\n"), () => {
       (window as unknown as { __term: Terminal }).__term = term;
     });
-    const scrolled = term.onScroll(() => setBack(readingBack(term)));
+    const scrolled = term.onScroll(() => {
+      setBack(readingBack(term));
+      setTop(term.buffer.active.viewportY === 0);
+    });
     const off = trackTouchScroll(el, {
       term: () => term,
       rowHeight: () => rowHeight(term),
@@ -77,7 +91,15 @@ function Pane({ cover }: { cover: "owner" | "not-live" }) {
       className="relative min-h-0 flex-1 overflow-hidden"
       style={{ touchAction: "none" }}
     >
-      <div ref={host} className="h-full w-full" />
+      {/* The note sits in the scroll ahead of the grid, as the pane's does. */}
+      <div
+        ref={view}
+        data-testid="cover-view"
+        className="h-full w-full overflow-auto"
+      >
+        {noted ? <HistoryTopNote ref={note} /> : null}
+        <div ref={host} className="h-full w-full" />
+      </div>
       <CoverOnTouch.Provider value={touch}>
         {cover === "owner" ? <TerminalOwnerCursor pty={PTY} /> : <MirrorNotLive />}
       </CoverOnTouch.Provider>
@@ -85,7 +107,10 @@ function Pane({ cover }: { cover: "owner" | "not-live" }) {
   );
 }
 
-export function mountTerminalCover(cover: "owner" | "not-live"): void {
+export function mountTerminalCover(
+  cover: "owner" | "not-live",
+  cut = false,
+): void {
   const internals = (
     window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }
   ).__TAURI_INTERNALS__;
@@ -114,5 +139,5 @@ export function mountTerminalCover(cover: "owner" | "not-live"): void {
     background: "var(--background)",
   });
   document.body.append(root);
-  createRoot(root).render(<Pane cover={cover} />);
+  createRoot(root).render(<Pane cover={cover} cut={cut} />);
 }
