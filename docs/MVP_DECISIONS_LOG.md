@@ -17687,3 +17687,12 @@ report omits the file.
 
 Broken if: an ingest refuses a language only for lacking a readiness candidate; both position APIs
 remain after Hylla moves.
+
+## DL-529 · THE PHONE'S "OLDER OUTPUT IS ON THE COMPUTER" NOTE SHOWS ONLY WHEN IT IS TRUE (orchestrator ruling 2026-10-05 under DL-337 item 10, DL-524)
+
+1. The note shows only when older output was dropped from the replay AND nothing afterwards cleared
+   both the normal screen and its scroll history (a full reset, `clear`, a program's full redraw).
+   After such a clear the computer holds nothing older either, so the note would be false.
+2. Clears made while a full-screen program holds the alternate screen do not count.
+
+Broken if: the note shows after a full clear; it hides when older lines were really dropped.
