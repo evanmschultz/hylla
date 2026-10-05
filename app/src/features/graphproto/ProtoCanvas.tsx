@@ -1,0 +1,843 @@
+/**
+ * One cosmos.gl renderer for both prototype tabs.
+ *
+ * cosmos.gl owns the camera, the force layout and, for the code graph, every
+ * point and line. It draws no text, so a small graph ("boxes") is drawn as DOM
+ * boxes and SVG lines placed over the canvas from cosmos.gl's own positions
+ * each frame; a large graph ("dots") is drawn by cosmos.gl with a few names
+ * placed over it.
+ */
+
+import {
+  type LabelSite,
+  pickLabelSites,
+  SPACE_SIZE,
+  toCosmos,
+} from "@/features/graph/toCosmos";
+import type { HyllaGraph } from "@/features/graph/toGraphology";
+import { cn } from "@/lib/utils";
+import { Graph } from "@cosmos.gl/graph";
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import type { FlowResult } from "./flowLayout";
+import { roomForNames } from "./separate";
+import type { Hue, ProtoColors, Rgba } from "./themeColors";
+
+export type Look = "boxes" | "dots";
+export type Mode = "flow" | "graph";
+
+/** What is lit: a chain around one node, or what an option would touch. */
+export interface Lit {
+  members: ReadonlyMap<string, "focus" | "up" | "down">;
+  /** Nodes an option preview touches; null when no option is previewed. */
+  preview: ReadonlySet<string> | null;
+}
+
+export interface NodeFace {
+  title: string;
+  /** Short tag shown inside a circle, and as a chip on a box. */
+  tag: string | null;
+  hue: Hue | null;
+  /** One word of state shown on the box, e.g. "Needs you". */
+  flag: string | null;
+}
+
+export interface ProtoCanvasHandle {
+  /** Where a node is on screen, relative to the canvas, with its drawn radius. */
+  screenOf(id: string): { x: number; y: number; r: number } | null;
+  /** Screen spots for many nodes at once: one read of the renderer's positions. */
+  screenOfMany(ids: readonly string[]): Map<string, { x: number; y: number }>;
+  /** Moves the camera to show these nodes, and only these, filling the view. */
+  frame(ids: readonly string[]): void;
+  /** Pans so the node is on screen, keeping the zoom. */
+  reveal(id: string): void;
+  fit(): void;
+}
+
+interface Props {
+  graph: HyllaGraph;
+  look: Look;
+  mode: Mode;
+  flow: FlowResult | null;
+  colors: ProtoColors;
+  face: (id: string) => NodeFace;
+  lit: Lit | null;
+  cursor: string | null;
+  pinned: string | null;
+  /** Groups the force layout pulls together (code: by crate or app area). */
+  cluster?: (id: string) => number | undefined;
+  onHover: (id: string | null) => void;
+  onPick: (id: string | null) => void;
+  /** The camera moved, so anything placed at a node's screen spot is stale. */
+  onCamera: () => void;
+  /** True while the forces run, false once the picture holds still. */
+  onLayout?: (running: boolean) => void;
+}
+
+/** Box size in layout units; a flow box is drawn at this size times the zoom. */
+export const BOX_W = 236;
+export const BOX_H = 50;
+const CIRCLE_D = 64;
+/** Below this zoom a name under a circle is under 9px: shown only when lit. */
+const FAR_ZOOM = 0.62;
+/** Half the width of the name under a circle: what the forces keep clear. */
+const CIRCLE_LABEL_ROOM = 76;
+const FIT_PADDING = 0.06;
+const MOVE_MS = 650;
+const SETTLE_BUDGET_MS = 9000;
+const LIT_LABELS = 24;
+
+function hueRgba(colors: ProtoColors, hue: Hue | null): Rgba {
+  return hue === null ? colors.other : colors.hueRgba[hue];
+}
+
+export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
+  function ProtoCanvas(props, ref) {
+    const { graph, look, mode, flow, colors, face, lit, cursor, pinned } =
+      props;
+    const hostRef = useRef<HTMLDivElement>(null);
+    const boxRefs = useRef<(HTMLDivElement | null)[]>([]);
+    const edgeRefs = useRef<(SVGPathElement | null)[]>([]);
+    const cosmosRef = useRef<Graph | null>(null);
+    const dirtyRef = useRef(true);
+    const flipRef = useRef(1);
+    const settleTimer = useRef<number | null>(null);
+    const settleRef = useRef<() => void>(() => {});
+    const layerRef = useRef<HTMLDivElement>(null);
+    const baseLinkColors = useRef<Float32Array | null>(null);
+    const placedRef = useRef(false);
+    const [placed, setPlaced] = useState(false);
+    const propsRef = useRef(props);
+    propsRef.current = props;
+    const [ready, setReady] = useState(false);
+    const [labels, setLabels] = useState<
+      { index: number; text: string; x: number; y: number; strong: boolean }[]
+    >([]);
+
+    const input = useMemo(() => toCosmos(graph), [graph]);
+    const inputRef = useRef(input);
+    inputRef.current = input;
+    /** Edges by point index: `[from, to]`, `from` relying on `to`. */
+    const edges = useMemo(() => {
+      const out: [number, number][] = [];
+      for (let i = 0; i < input.links.length; i += 2)
+        out.push([input.links[i], input.links[i + 1]]);
+      return out;
+    }, [input]);
+    const faces = useMemo(
+      () => input.indexToId.map((id) => face(id)),
+      [input, face],
+    );
+
+    // Renderer: one per graph and look. Everything else it reads comes through refs.
+    // biome-ignore lint/correctness/useExhaustiveDependencies: a new graph needs a new renderer
+    useEffect(() => {
+      const host = hostRef.current;
+      if (host === null) return;
+      let alive = true;
+      const p = propsRef.current;
+      const cosmos = new Graph(host, {
+        backgroundColor: p.colors.background,
+        spaceSize: SPACE_SIZE,
+        randomSeed: "hylla-graph-prototype",
+        rescalePositions: false,
+        enableDrag: false,
+        enableZoom: true,
+        fitViewOnInit: false,
+        enableSimulation: false,
+        enableSimulationDuringZoom: false,
+        transitionDuration: MOVE_MS,
+        renderHoveredPointRing: look === "dots",
+        hoveredPointRingColor: p.colors.primary,
+        focusedPointRingColor: p.colors.primary,
+        hoveredPointCursor: "pointer",
+        renderLinks: look === "dots",
+        scalePointsOnZoom: look === "boxes",
+        pointGreyoutOpacity: 0.1,
+        linkGreyoutOpacity: 0.03,
+        linkDefaultArrows: false,
+        linkWidthScale: 1,
+        curvedLinks: true,
+        linkVisibilityDistanceRange: [80, 900],
+        linkVisibilityMinTransparency: 0.35,
+        // Code: clusters pull each crate or app area to its own island, so the
+        // picture shows structure rather than one round blob. Board: the forces
+        // decide only the shape; `spread` and `separate` then give every circle
+        // and its name room (see `settle`).
+        simulationGravity: 0.12,
+        simulationRepulsion: look === "dots" ? 1.3 : 1,
+        simulationLinkSpring: look === "dots" ? 0.9 : 1,
+        simulationLinkDistance: 10,
+        simulationFriction: 0.86,
+        simulationDecay: look === "dots" ? 5000 : 3000,
+        simulationCluster: look === "dots" ? 0.6 : 0,
+        simulationCollision: look === "dots" ? 1 : 0,
+        simulationCollisionPadding: 0.5,
+        onZoom: () => {
+          dirtyRef.current = true;
+          propsRef.current.onCamera();
+        },
+        onSimulationTick: () => {
+          dirtyRef.current = true;
+        },
+        onTransition: () => {
+          dirtyRef.current = true;
+        },
+        onSimulationEnd: () => settle(),
+        onBackgroundClick: () => propsRef.current.onPick(null),
+        onPointClick: (index) => {
+          if (look !== "dots") return;
+          const id = inputRef.current.indexToId[index];
+          if (id !== undefined) propsRef.current.onPick(id);
+        },
+        onPointMouseOver: (index) => {
+          if (look !== "dots") return;
+          propsRef.current.onHover(inputRef.current.indexToId[index] ?? null);
+        },
+        onPointMouseOut: () => {
+          if (look === "dots") propsRef.current.onHover(null);
+        },
+      });
+      cosmosRef.current = cosmos;
+
+      function settle(): void {
+        if (settleTimer.current !== null) {
+          window.clearTimeout(settleTimer.current);
+          settleTimer.current = null;
+        }
+        if (!cosmos.isReady) return;
+        cosmos.stop();
+        cosmos.setConfigPartial({ enableSimulation: false });
+        if (look === "boxes") {
+          // A circle and the name under it never sit on another one.
+          const apart = roomForNames(
+            Float32Array.from(cosmos.getPointPositions()),
+            Array.from(inputRef.current.pointDegrees, (d) => d > 0),
+            CIRCLE_LABEL_ROOM * 2,
+            flipRef.current === -1 ? -1 : 1,
+          );
+          cosmos.setPointPositions(apart, true);
+          cosmos.render(undefined, MOVE_MS);
+          cosmos.fitViewByPointPositions(
+            Array.from(apart),
+            MOVE_MS,
+            FIT_PADDING,
+          );
+        } else {
+          cosmos.fitView(MOVE_MS, FIT_PADDING);
+        }
+        dirtyRef.current = true;
+        propsRef.current.onLayout?.(false);
+      }
+      settleRef.current = settle;
+
+      void cosmos.ready.then(() => {
+        if (!alive) return;
+        const a = cosmos.spaceToScreenPosition([0, 0]);
+        const b = cosmos.spaceToScreenPosition([0, 100]);
+        // Layout y grows downward; flip it when the space's y grows upward.
+        flipRef.current = b[1] < a[1] ? -1 : 1;
+        const now = inputRef.current;
+        cosmos.setPointPositions(now.pointPositions, true);
+        cosmos.setLinks(now.links);
+        const cl = propsRef.current.cluster;
+        if (cl !== undefined && look === "dots") {
+          const of = now.indexToId.map((id) => cl(id));
+          cosmos.setPointClusters(of);
+        }
+        cosmos.render(undefined, 0);
+        setReady(true);
+        // A tuning handle for this test page: the look is iterated live in the
+        // real app, then the values that read best are written back here.
+        (window as unknown as { __graphproto?: unknown }).__graphproto = {
+          cosmos,
+          relayout(config: Record<string, unknown>) {
+            cosmos.setConfigPartial({ ...config, enableSimulation: true });
+            cosmos.setPointPositions(inputRef.current.pointPositions, true);
+            cosmos.render(undefined, 0);
+            cosmos.unpause();
+            cosmos.start(1);
+            propsRef.current.onLayout?.(true);
+            if (settleTimer.current !== null)
+              window.clearTimeout(settleTimer.current);
+            settleTimer.current = window.setTimeout(settle, SETTLE_BUDGET_MS);
+          },
+          settle: () => settle(),
+        };
+      });
+
+      let frame = 0;
+      const loop = () => {
+        if (dirtyRef.current && cosmos.isReady) {
+          dirtyRef.current = false;
+          paintRef.current();
+        }
+        frame = window.requestAnimationFrame(loop);
+      };
+      frame = window.requestAnimationFrame(loop);
+
+      return () => {
+        alive = false;
+        window.cancelAnimationFrame(frame);
+        if (settleTimer.current !== null)
+          window.clearTimeout(settleTimer.current);
+        settleTimer.current = null;
+        cosmosRef.current = null;
+        placedRef.current = false;
+        setPlaced(false);
+        setReady(false);
+        cosmos.destroy();
+      };
+    }, [graph, look]);
+
+    // Colours and sizes: theme, hue, and how big each point is drawn.
+    useEffect(() => {
+      const cosmos = cosmosRef.current;
+      if (!ready || cosmos === null) return;
+      const n = input.total;
+      const pc = new Float32Array(n * 4);
+      const ps = new Float32Array(n);
+      // A node with no category (code: a name graphify could not resolve) is
+      // context, not structure: drawn small and faint, and its lines pull weakly
+      // so shared names like `Error` do not knot every crate into one ball.
+      const context = (i: number) => faces[i].hue === null;
+      for (let i = 0; i < n; i += 1) {
+        const [r, g, b] = hueRgba(colors, faces[i].hue);
+        pc.set(
+          [r, g, b, look === "boxes" ? 0 : context(i) ? 0.45 : 0.95],
+          i * 4,
+        );
+        ps[i] =
+          look === "boxes"
+            ? mode === "flow"
+              ? BOX_H
+              : CIRCLE_D
+            : context(i)
+              ? 2.5
+              : 3 + Math.min(Math.sqrt(input.pointDegrees[i]) * 1.6, 14);
+      }
+      cosmos.setPointColors(pc);
+      cosmos.setPointSizes(ps);
+      const links = input.links.length / 2;
+      const lc = new Float32Array(links * 4);
+      const strength = new Float32Array(links);
+      const [mr, mg, mb] = colors.muted;
+      // Grey lines read heavier on a light canvas than on a dark one.
+      const alpha = colors.mode === "dark" ? 0.3 : 0.16;
+      for (let l = 0; l < links; l += 1) {
+        const weak =
+          context(input.links[l * 2]) || context(input.links[l * 2 + 1]);
+        lc.set([mr, mg, mb, weak ? alpha / 3 : alpha], l * 4);
+        strength[l] = weak ? 0.08 : 1;
+      }
+      cosmos.setLinkColors(lc);
+      baseLinkColors.current = lc;
+      if (look === "dots") cosmos.setLinkStrength(strength);
+      cosmos.setConfigPartial({
+        backgroundColor: colors.background,
+        hoveredPointRingColor: colors.primary,
+        focusedPointRingColor: colors.primary,
+      });
+      cosmos.render(undefined, 0);
+      dirtyRef.current = true;
+    }, [ready, colors, faces, input, look, mode]);
+
+    // Layout: flow places every point; graph lets the forces run from where they are.
+    useEffect(() => {
+      const cosmos = cosmosRef.current;
+      if (!ready || cosmos === null) return;
+      if (settleTimer.current !== null)
+        window.clearTimeout(settleTimer.current);
+      settleTimer.current = null;
+      const settle = settleRef.current;
+      if (mode === "flow") {
+        if (flow === null) return;
+        cosmos.stop();
+        cosmos.setConfigPartial({ enableSimulation: false });
+        let w = 0;
+        let h = 0;
+        for (const p of flow.positions.values()) {
+          w = Math.max(w, p.x + BOX_W / 2);
+          h = Math.max(h, p.y + BOX_H / 2);
+        }
+        const ox = SPACE_SIZE / 2 - w / 2;
+        const oy = SPACE_SIZE / 2 - (flipRef.current * h) / 2;
+        const pos = new Float32Array(input.total * 2);
+        input.indexToId.forEach((id, i) => {
+          const p = flow.positions.get(id) ?? { x: 0, y: 0 };
+          pos[i * 2] = ox + p.x;
+          pos[i * 2 + 1] = oy + flipRef.current * p.y;
+        });
+        // The first placement snaps: animating out of the seed scatter shows a
+        // tangle that means nothing. Later switches animate, so the eye follows.
+        const move = placedRef.current ? MOVE_MS : 0;
+        placedRef.current = true;
+        setPlaced(true);
+        cosmos.setPointPositions(pos, true);
+        cosmos.render(undefined, move);
+        cosmos.fitViewByPointPositions(Array.from(pos), move, FIT_PADDING);
+        dirtyRef.current = true;
+        propsRef.current.onLayout?.(false);
+        return;
+      }
+      cosmos.setConfigPartial({ enableSimulation: true });
+      cosmos.unpause();
+      cosmos.start(1);
+      setPlaced(true);
+      propsRef.current.onLayout?.(true);
+      settleTimer.current = window.setTimeout(settle, SETTLE_BUDGET_MS);
+    }, [ready, mode, flow, input]);
+
+    // What is lit. Boxes read it from attributes; dots from cosmos.gl's highlight.
+    useEffect(() => {
+      const cosmos = cosmosRef.current;
+      if (!ready || cosmos === null) return;
+      const members = lit?.members ?? null;
+      const preview = lit?.preview ?? null;
+      if (look === "dots") {
+        const on: number[] = [];
+        if (members !== null)
+          for (const id of members.keys()) {
+            const i = input.idToIndex.get(id);
+            if (i !== undefined) on.push(i);
+          }
+        const links: number[] = [];
+        if (members !== null)
+          edges.forEach(([a, b], li) => {
+            if (edgeLit(input.indexToId[a], input.indexToId[b], members))
+              links.push(li);
+          });
+        // A lit line takes the theme's accent and some weight, so the chain
+        // reads as a path and not as the faint wiring around it.
+        const base = baseLinkColors.current;
+        if (base !== null) {
+          const lc = Float32Array.from(base);
+          const widths = new Float32Array(base.length / 4).fill(1);
+          const [pr, pg, pb] = colors.primary;
+          for (const li of links) {
+            lc.set([pr, pg, pb, 0.95], li * 4);
+            widths[li] = 2.5;
+          }
+          cosmos.setLinkColors(lc);
+          cosmos.setLinkWidths(widths);
+        }
+        const focusId = pinned ?? cursor;
+        cosmos.setConfigPartial({
+          highlightedPointIndices: members === null ? undefined : on,
+          highlightedLinkIndices: members === null ? undefined : links,
+          focusedPointIndex:
+            focusId === null ? undefined : input.idToIndex.get(focusId),
+        });
+        cosmos.render(undefined, 0);
+      } else {
+        input.indexToId.forEach((id, i) => {
+          const el = boxRefs.current[i];
+          if (!el) return;
+          const role = members?.get(id);
+          el.dataset.state =
+            preview !== null
+              ? preview.has(id)
+                ? "touched"
+                : id === pinned
+                  ? "focus"
+                  : "dim"
+              : (role ?? (members === null ? "none" : "dim"));
+          el.dataset.cursor = id === cursor ? "true" : "false";
+          el.dataset.pinned = id === pinned ? "true" : "false";
+        });
+        edges.forEach(([a, b], li) => {
+          const el = edgeRefs.current[li];
+          if (!el) return;
+          const from = input.indexToId[a];
+          const to = input.indexToId[b];
+          el.dataset.state =
+            preview !== null
+              ? "dim"
+              : members === null
+                ? "none"
+                : edgeLit(from, to, members)
+                  ? "lit"
+                  : "dim";
+          // SVG paints in document order: a lit line goes last so nothing crosses over it.
+          if (el.dataset.state === "lit") el.parentNode?.appendChild(el);
+        });
+      }
+      dirtyRef.current = true;
+      // Colours re-run this: a theme change repaints the base lines first.
+    }, [ready, lit, cursor, pinned, input, edges, look, colors]);
+
+    const paint = () => {
+      const cosmos = cosmosRef.current;
+      const host = hostRef.current;
+      if (cosmos === null || host === null || !cosmos.isReady) return;
+      const pos = cosmos.getPointPositions();
+      const p = propsRef.current;
+      if (look === "boxes") {
+        const k = cosmos.spaceToScreenRadius(1);
+        // Zoomed out, names under circles are too small to read and only add
+        // noise; the lit chain keeps its names.
+        if (layerRef.current) {
+          layerRef.current.dataset.far = k < FAR_ZOOM ? "true" : "false";
+          layerRef.current.style.setProperty("--gp-k", String(k));
+        }
+        const scr: [number, number][] = [];
+        for (let i = 0; i < input.total; i += 1) {
+          const s = cosmos.spaceToScreenPosition([pos[i * 2], pos[i * 2 + 1]]);
+          scr.push(s);
+          const el = boxRefs.current[i];
+          if (el)
+            el.style.transform = `translate3d(${s[0]}px, ${s[1]}px, 0) scale(${k}) translate(-50%, -50%)`;
+        }
+        edges.forEach(([a, b], li) => {
+          const el = edgeRefs.current[li];
+          if (!el) return;
+          // Lines run from the foundation (b) to what relies on it (a).
+          const [fx, fy] = scr[b];
+          const [tx, ty] = scr[a];
+          if (p.mode === "flow") {
+            const x0 = fx + (BOX_W / 2) * k;
+            const x1 = tx - (BOX_W / 2) * k - 3 * k;
+            const dx = Math.max(Math.abs(x1 - x0) / 2, 24 * k);
+            el.setAttribute(
+              "d",
+              `M${x0},${fy} C${x0 + dx},${fy} ${x1 - dx},${ty} ${x1},${ty}`,
+            );
+          } else {
+            const r = (CIRCLE_D / 2) * k;
+            const len = Math.hypot(tx - fx, ty - fy) || 1;
+            const ux = (tx - fx) / len;
+            const uy = (ty - fy) / len;
+            el.setAttribute(
+              "d",
+              `M${fx + ux * r},${fy + uy * r} L${tx - ux * (r + 4 * k)},${ty - uy * (r + 4 * k)}`,
+            );
+          }
+        });
+        if (p.mode === "graph") nameWithoutOverlap(k, scr);
+        return;
+      }
+      // Dots: name the best-connected points in view, plus what the user asked for.
+      const bounds = host.getBoundingClientRect();
+      const members = p.lit?.members ?? null;
+      const strong = new Set<number>();
+      for (const id of [p.pinned, p.cursor]) {
+        const i = id === null ? undefined : input.idToIndex.get(id);
+        if (i !== undefined) strong.add(i);
+      }
+      const sites: LabelSite[] = [];
+      for (let i = 0; i < input.total; i += 1) {
+        const id = input.indexToId[i];
+        const inChain = members?.has(id) ?? false;
+        if (members !== null && !inChain && !strong.has(i)) continue;
+        const [x, y] = cosmos.spaceToScreenPosition([
+          pos[i * 2],
+          pos[i * 2 + 1],
+        ]);
+        if (
+          x < -40 ||
+          y < -40 ||
+          x > bounds.width + 40 ||
+          y > bounds.height + 40
+        )
+          continue;
+        // Only the focus outranks the no-overlap rule; the rest of a lit chain
+        // competes for room like any other name.
+        sites.push({
+          index: i,
+          degree: input.pointDegrees[i],
+          text: input.pointLabels[i] ?? "",
+          x,
+          y,
+          pinned: strong.has(i),
+        });
+      }
+      setLabels(
+        pickLabelSites(sites, members === null ? undefined : LIT_LABELS).map(
+          (s) => {
+            const r = cosmos.spaceToScreenRadius(
+              (cosmos.getPointRadiusByIndex(s.index) ?? 0) / 2,
+            );
+            return {
+              index: s.index,
+              text: s.text,
+              x: s.x,
+              y: s.y + (Number.isFinite(r) ? r : 0) + 4,
+              strong: strong.has(s.index),
+            };
+          },
+        ),
+      );
+    };
+    /**
+     * Zoomed out, the names a lit chain keeps would sit on each other, so only
+     * those that fit are written: the focus first, then the best connected, by
+     * the same rule the Graph view uses for its names.
+     */
+    const nameWithoutOverlap = (k: number, scr: [number, number][]) => {
+      const p = propsRef.current;
+      const members = p.lit?.members ?? null;
+      if (k >= FAR_ZOOM || members === null) {
+        for (const el of boxRefs.current) if (el) el.dataset.name = "on";
+        return;
+      }
+      const sites: LabelSite[] = [];
+      input.indexToId.forEach((id, i) => {
+        if (!members.has(id) && id !== p.cursor) return;
+        sites.push({
+          index: i,
+          degree: input.pointDegrees[i],
+          text: faces[i].title,
+          x: scr[i][0],
+          y: scr[i][1],
+          pinned: members.get(id) === "focus" || id === p.cursor,
+        });
+      });
+      const keep = new Set(
+        pickLabelSites(sites, LIT_LABELS).map((s) => s.index),
+      );
+      boxRefs.current.forEach((el, i) => {
+        if (el) el.dataset.name = keep.has(i) ? "on" : "off";
+      });
+    };
+
+    const paintRef = useRef(paint);
+    paintRef.current = paint;
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        screenOf(id) {
+          const cosmos = cosmosRef.current;
+          const i = input.idToIndex.get(id);
+          if (cosmos === null || i === undefined || !cosmos.isReady)
+            return null;
+          const pos = cosmos.getPointPositions();
+          const [x, y] = cosmos.spaceToScreenPosition([
+            pos[i * 2],
+            pos[i * 2 + 1],
+          ]);
+          const k = cosmos.spaceToScreenRadius(1);
+          const r =
+            look === "boxes"
+              ? ((mode === "flow" ? BOX_H : CIRCLE_D) / 2) * k
+              : cosmos.spaceToScreenRadius(
+                  (cosmos.getPointRadiusByIndex(i) ?? 0) / 2,
+                );
+          return { x, y, r };
+        },
+        screenOfMany(ids) {
+          const out = new Map<string, { x: number; y: number }>();
+          const cosmos = cosmosRef.current;
+          if (cosmos === null || !cosmos.isReady) return out;
+          const pos = cosmos.getPointPositions();
+          for (const id of ids) {
+            const i = input.idToIndex.get(id);
+            if (i === undefined) continue;
+            const [x, y] = cosmos.spaceToScreenPosition([
+              pos[i * 2],
+              pos[i * 2 + 1],
+            ]);
+            out.set(id, { x, y });
+          }
+          return out;
+        },
+        frame(ids) {
+          const cosmos = cosmosRef.current;
+          if (cosmos === null || !cosmos.isReady) return;
+          // A context node (an unresolved name) can sit far off; framing it
+          // would shrink the chain the camera came to show.
+          const at = ids
+            .map((id) => input.idToIndex.get(id))
+            .filter(
+              (i): i is number => i !== undefined && faces[i].hue !== null,
+            );
+          if (at.length > 0) cosmos.fitViewByPointIndices(at, MOVE_MS, 0.25);
+        },
+        reveal(id) {
+          const cosmos = cosmosRef.current;
+          const host = hostRef.current;
+          const i = input.idToIndex.get(id);
+          if (cosmos === null || host === null || i === undefined) return;
+          const pos = cosmos.getPointPositions();
+          const [x, y] = cosmos.spaceToScreenPosition([
+            pos[i * 2],
+            pos[i * 2 + 1],
+          ]);
+          const b = host.getBoundingClientRect();
+          const margin = 80;
+          if (
+            x > margin &&
+            y > margin &&
+            x < b.width - margin &&
+            y < b.height - margin
+          )
+            return;
+          cosmos.zoomToPointByIndex(i, 400, cosmos.getZoomLevel(), true);
+        },
+        fit() {
+          cosmosRef.current?.fitView(MOVE_MS, FIT_PADDING);
+        },
+      }),
+      [input, look, mode, faces],
+    );
+
+    const wheelToCanvas = (e: React.WheelEvent) => {
+      const canvas = hostRef.current?.querySelector("canvas");
+      if (!canvas) return;
+      canvas.dispatchEvent(new WheelEvent("wheel", e.nativeEvent));
+    };
+
+    return (
+      <div className="relative h-full w-full overflow-hidden">
+        <div
+          ref={hostRef}
+          className="absolute inset-0 bg-background"
+          aria-hidden="true"
+        />
+        {look === "boxes" ? (
+          <div
+            ref={layerRef}
+            className="gp-layer pointer-events-none absolute inset-0"
+            style={{ visibility: placed ? "visible" : "hidden" }}
+          >
+            <svg
+              className="gp-edges pointer-events-none absolute inset-0 h-full w-full"
+              aria-hidden="true"
+            >
+              <defs>
+                <marker
+                  id="gp-arrow"
+                  viewBox="0 0 10 10"
+                  refX="8"
+                  refY="5"
+                  markerWidth="7"
+                  markerHeight="7"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M0,1 L9,5 L0,9 z" className="gp-arrow" />
+                </marker>
+                <marker
+                  id="gp-arrow-lit"
+                  viewBox="0 0 10 10"
+                  refX="8"
+                  refY="5"
+                  markerWidth="7"
+                  markerHeight="7"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M0,1 L9,5 L0,9 z" className="gp-arrow-lit" />
+                </marker>
+              </defs>
+              {edges.map(([a, b], li) => (
+                <path
+                  // biome-ignore lint/suspicious/noArrayIndexKey: the edge list is fixed for a graph; a pair may repeat
+                  key={`${a}-${b}-${li}`}
+                  ref={(el) => {
+                    edgeRefs.current[li] = el;
+                  }}
+                  className="gp-edge"
+                  data-state="none"
+                />
+              ))}
+            </svg>
+            <div
+              className="pointer-events-none absolute inset-0"
+              aria-hidden="true"
+            >
+              {input.indexToId.map((id, i) => {
+                const f = faces[i];
+                return (
+                  // biome-ignore lint/a11y/useKeyWithClickEvents: keys reach every box through the graph region's arrow keys
+                  // biome-ignore lint/a11y/noStaticElementInteractions: a box is a pointer target inside the one keyboard stop
+                  <div
+                    key={id}
+                    ref={(el) => {
+                      boxRefs.current[i] = el;
+                    }}
+                    data-node-id={id}
+                    data-state="none"
+                    className={cn(
+                      "gp-node pointer-events-auto absolute top-0 left-0 cursor-pointer select-none",
+                      mode === "flow" ? "gp-box" : "gp-circle",
+                    )}
+                    style={{
+                      width: mode === "flow" ? BOX_W : CIRCLE_D,
+                      height: mode === "flow" ? BOX_H : CIRCLE_D,
+                      ["--gp-hue" as string]:
+                        f.hue === null
+                          ? "var(--muted-foreground)"
+                          : colors.hue[f.hue],
+                    }}
+                    onPointerEnter={() => propsRef.current.onHover(id)}
+                    onPointerLeave={() => propsRef.current.onHover(null)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      propsRef.current.onPick(id);
+                    }}
+                    onWheel={wheelToCanvas}
+                  >
+                    {mode === "flow" ? (
+                      <>
+                        <span className="gp-tag">{f.tag}</span>
+                        <span className="gp-title">{f.title}</span>
+                        {f.flag !== null ? (
+                          <span className="gp-flag">{f.flag}</span>
+                        ) : null}
+                      </>
+                    ) : (
+                      <>
+                        <span className="gp-tag">{f.tag}</span>
+                        <span className="gp-under">{f.title}</span>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <div
+            className="pointer-events-none absolute inset-0"
+            aria-hidden="true"
+          >
+            {labels.map((l) => (
+              <span
+                key={l.index}
+                className={cn(
+                  "gp-label absolute top-0 left-0",
+                  l.strong && "gp-label-strong",
+                )}
+                style={{
+                  transform: `translate3d(${l.x}px, ${l.y}px, 0) translate(-50%, 0)`,
+                }}
+              >
+                {l.text}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  },
+);
+
+/** A line is lit when it lies on the chain: both ends lit, running the chain's way. */
+function edgeLit(
+  from: string,
+  to: string,
+  members: ReadonlyMap<string, "focus" | "up" | "down">,
+): boolean {
+  const a = members.get(from);
+  const b = members.get(to);
+  if (a === undefined || b === undefined) return false;
+  return (
+    ((a === "focus" || a === "up") && b === "up") ||
+    (a === "down" && (b === "focus" || b === "down"))
+  );
+}

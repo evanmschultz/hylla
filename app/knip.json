@@ -4,6 +4,7 @@
     "src/settings/main.tsx",
     "src/features/graph/main.tsx",
     "src/features/kanban/main.tsx",
+    "src/features/graphproto/main.tsx",
     "src/mobile/main.tsx",
     "src/modules/lsp/lib/protocolShim.ts",
     "scripts/*.mjs",

@@ -140,6 +140,66 @@ function pdfjsData(): Plugin {
   };
 }
 
+/**
+ * The graph prototype (DL-523): a test page built only when asked for, from two
+ * real sources named by path. Never in a default build, so a shipped app carries
+ * neither the page nor the data.
+ */
+const GRAPH_PROTO = process.env.HYLLA_GRAPHPROTO === "1";
+
+function graphProtoSources(): { board: string; code: string } {
+  const board = process.env.HYLLA_GRAPHPROTO_BOARD ?? "";
+  const code = process.env.HYLLA_GRAPHPROTO_CODE ?? "";
+  const missing = [
+    board === "" ? "HYLLA_GRAPHPROTO_BOARD (the plan view's board JSON)" : null,
+    code === "" ? "HYLLA_GRAPHPROTO_CODE (graphify-out/graph.json)" : null,
+  ].filter((m) => m !== null);
+  if (missing.length > 0)
+    throw new Error(
+      `HYLLA_GRAPHPROTO=1 needs ${missing.join(" and ")} set to a file path`,
+    );
+  return { board, code };
+}
+
+function graphProtoData(): Plugin {
+  const files = async (): Promise<Record<string, string>> => {
+    const { board, code } = graphProtoSources();
+    const { compactBoard, compactCode } = await import(
+      "./src/features/graphproto/compact"
+    );
+    return {
+      "graphproto/board.json": JSON.stringify(
+        compactBoard(JSON.parse(await readFile(board, "utf8")), board),
+      ),
+      "graphproto/code.json": JSON.stringify(
+        compactCode(JSON.parse(await readFile(code, "utf8")), code),
+      ),
+    };
+  };
+  return {
+    name: "hylla:graphproto-data",
+    configureServer(server) {
+      let built: Promise<Record<string, string>> | null = null;
+      server.middlewares.use("/graphproto", (req, res, next) => {
+        const name = `graphproto${(req.url ?? "").split("?")[0]}`;
+        built ??= files();
+        built.then(
+          (all) => {
+            if (!Object.hasOwn(all, name)) return next();
+            res.setHeader("Content-Type", "application/json");
+            res.end(all[name]);
+          },
+          (e: unknown) => next(e),
+        );
+      });
+    },
+    async generateBundle() {
+      for (const [fileName, source] of Object.entries(await files()))
+        this.emitFile({ type: "asset", fileName, source });
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig(
   async ({ mode }): Promise<UserConfig> => ({
@@ -153,6 +213,7 @@ export default defineConfig(
       react(),
       tailwindcss(),
       pdfjsData(),
+      ...(GRAPH_PROTO && mode !== "mobile" ? [graphProtoData()] : []),
       ...(mode === "mobile" ? [mobileIpcRedirect()] : []),
       // Module-graph inspector at /__inspect (who-imports-what, per-plugin
       // transforms). Opt-in via `pnpm dev:inspect`, never in a production build.
@@ -207,6 +268,9 @@ export default defineConfig(
             : {
                 main: path.resolve(__dirname, "index.html"),
                 settings: path.resolve(__dirname, "settings.html"),
+                ...(GRAPH_PROTO
+                  ? { graphproto: path.resolve(__dirname, "graphproto.html") }
+                  : {}),
                 // No graph.html or kanban.html: the graph and the board are
                 // panes of the one app window, so a shipped build
                 // carries no page that opens either alone. Both pages stay for

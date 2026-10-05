@@ -1,0 +1,195 @@
+/*
+ * The prototype's drawing, in the theme's own variables so every theme and
+ * both modes draw it. Boxes and circles are placed by ProtoCanvas each frame;
+ * these rules only say how each state looks.
+ */
+
+.gp-node {
+  transform-origin: 0 0;
+  will-change: transform;
+  transition:
+    opacity 160ms ease,
+    box-shadow 160ms ease,
+    border-color 160ms ease;
+}
+
+.gp-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 0 14px;
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--card-foreground);
+  border: 1px solid color-mix(in oklab, var(--foreground) 16%, transparent);
+  box-shadow:
+    0 1px 2px color-mix(in oklab, var(--foreground) 10%, transparent),
+    0 4px 14px -6px color-mix(in oklab, var(--foreground) 22%, transparent);
+  font-size: 14px;
+  line-height: 1.2;
+  overflow: hidden;
+}
+
+/* The status stripe: the one colour a box carries. */
+.gp-box::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 5px;
+  background: var(--gp-hue);
+}
+
+.gp-box .gp-tag {
+  flex: none;
+  min-width: 30px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  background: color-mix(in oklab, var(--gp-hue) 22%, transparent);
+  color: var(--foreground);
+}
+
+/* Two lines, so a title is read whole instead of cut after three words. */
+.gp-box .gp-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  font-weight: 500;
+}
+
+.gp-circle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  background: var(--gp-hue);
+  color: var(--background);
+  border: 2px solid color-mix(in oklab, var(--gp-hue) 60%, var(--background));
+  box-shadow: 0 6px 18px -8px color-mix(in oklab, var(--foreground) 40%, transparent);
+}
+
+.gp-circle .gp-tag {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.gp-circle .gp-under {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  width: 180px;
+  transform: translateX(-50%);
+  text-align: center;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--foreground);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-shadow:
+    0 0 3px var(--background),
+    0 0 6px var(--background);
+}
+
+/* A lit name stays at least 11px on screen however far out the camera is:
+   the circle is scaled by the zoom, so its name is drawn larger to undo it. */
+.gp-layer[data-far="true"] .gp-circle .gp-under {
+  font-size: max(15px, calc(11.5px / var(--gp-k, 1)));
+  width: max(180px, calc(150px / var(--gp-k, 1)));
+}
+
+.gp-layer[data-far="true"] .gp-circle:not([data-state="focus"], [data-state="up"], [data-state="down"], [data-state="touched"], [data-cursor="true"]) .gp-under {
+  display: none;
+}
+
+.gp-circle[data-name="off"] .gp-under {
+  display: none;
+}
+
+/* Lineage: the chain stays, the rest fades. */
+.gp-node[data-state="dim"] {
+  opacity: 0.22;
+}
+
+.gp-node[data-state="up"],
+.gp-node[data-state="down"] {
+  border-color: color-mix(in oklab, var(--primary) 65%, transparent);
+}
+
+.gp-box[data-state="focus"],
+.gp-circle[data-state="focus"] {
+  border: 2px solid var(--primary);
+  box-shadow:
+    0 0 0 4px color-mix(in oklab, var(--primary) 22%, transparent),
+    0 10px 24px -10px color-mix(in oklab, var(--foreground) 45%, transparent);
+}
+
+.gp-node[data-state="touched"] {
+  border: 2px dashed var(--terminal-ansi-yellow, #ccbb44);
+  box-shadow: 0 0 0 4px color-mix(in oklab, var(--terminal-ansi-yellow, #ccbb44) 28%, transparent);
+}
+
+/* The keyboard cursor: a ring a reader can see from across the room. */
+.gp-node[data-cursor="true"] {
+  outline: 3px solid var(--ring);
+  outline-offset: 3px;
+}
+
+.gp-edge {
+  fill: none;
+  stroke: var(--muted-foreground);
+  stroke-opacity: 0.5;
+  stroke-width: 1.5;
+  marker-end: url(#gp-arrow);
+  transition: stroke-opacity 160ms ease;
+}
+
+.gp-edge[data-state="lit"] {
+  stroke: var(--primary);
+  stroke-opacity: 0.95;
+  stroke-width: 2.4;
+  marker-end: url(#gp-arrow-lit);
+}
+
+.gp-edge[data-state="dim"] {
+  stroke-opacity: 0.1;
+}
+
+.gp-arrow {
+  fill: var(--muted-foreground);
+  fill-opacity: 0.7;
+}
+
+.gp-arrow-lit {
+  fill: var(--primary);
+}
+
+.gp-label {
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  white-space: nowrap;
+  color: var(--foreground);
+  background: color-mix(in oklab, var(--background) 80%, transparent);
+}
+
+.gp-label-strong {
+  font-weight: 650;
+  box-shadow: 0 0 0 1.5px var(--primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gp-node,
+  .gp-edge {
+    transition: none;
+  }
+}
