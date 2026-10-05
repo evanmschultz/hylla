@@ -386,12 +386,12 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
 - **A fork the orchestrator can recommend on is the orchestrator's to rule**, recorded (DL-337 item
   10). **A fork touching the SCOPE of a ruled requirement is NEVER the orchestrator's to rule**
   (DL-348 item 11); silence is never consent.
-- **NEVER BUILD ON AN ASSUMPTION; PAUSE ONLY WHAT DEPENDS ON IT (DL-496, DL-499).** When a lane hits
-  a question only the developer can answer, it asks on the board AT ONCE and pauses only the parts
-  that depend on the answer, keeping everything else moving. Only if he has said he is stepping away,
-  or has not answered in a reasonable time, may the lane finish with that part provisional: the
-  board card names the exact code that is provisional and what changes for each possible answer, so
-  nothing is left as trash. No guessing, no parallel near-duplicate fixes, no silent stopgaps.
+- **KEEP WORK MOVING; NEVER BUILD ON AN ASSUMPTION (DL-496, DL-499).** A question only the
+  developer can answer goes on the board AT ONCE; only the dependent part waits. If he is away or
+  slow to answer, a short DELIBERATE stopgap may ship, but only as a CLEAR warning or error he
+  cannot mistake for the real thing. Its card names the code, the question and the candidate
+  fixes; re-prompt him; after his answer, finish and remove the stopgap. No silent stopgaps, no
+  trash left behind.
 - **NO AGENT WORKS AROUND TOOLING (DL-455).** A refused action is never redone another way: no
   script written to carry it, no other spelling, no other tool to the same effect. A refusal of
   honest work is a defect in the tooling: report the exact command and refusal, and the tool is
