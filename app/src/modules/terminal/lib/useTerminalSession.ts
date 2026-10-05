@@ -144,6 +144,8 @@ type Session = {
   replayInRing: boolean;
   // The last replay was the desktop's newest part only: older output is there.
   replayCut: boolean;
+  // A mirrored replay has begun and not yet ended; its answers are muted.
+  remoteReplaying: boolean;
   // The write failure last said in the pane, until a write lands again: one
   // line per fault, never one per keystroke.
   writeFault: string | null;
@@ -763,6 +765,7 @@ function ensureSession(
     replyMute: 0,
     replayInRing: false,
     replayCut: false,
+    remoteReplaying: false,
     writeFault: null,
   };
   sessions.set(leafId, session);
@@ -959,6 +962,32 @@ function resetForReplay(leafId: number, s: Session): void {
   s.altScreenAtRelease = false;
   const term = getLiveSlotForLeaf(leafId)?.term;
   term?.write(QUEUE_MARK, () => term.reset());
+}
+
+/**
+ * A mirrored replay is muted as a reattach's is: it opens with the desktop
+ * terminal's modes and repeats its queries, and xterm answers both as if
+ * typed. Once per replay however many begin, since a link that drops
+ * mid-replay begins another and never ends the first.
+ */
+function muteRemoteReplay(s: Session): void {
+  if (s.remoteReplaying) return;
+  s.remoteReplaying = true;
+  s.replyMute++;
+}
+
+// Lifted once the replay parses: a grid draws it now, a ring when it binds.
+function unmuteRemoteReplay(leafId: number, s: Session): void {
+  if (!s.remoteReplaying) return;
+  s.remoteReplaying = false;
+  const term = getLiveSlotForLeaf(leafId)?.term;
+  if (!term) {
+    s.replayInRing = true;
+    return;
+  }
+  term.write(QUEUE_MARK, () => {
+    s.replyMute = Math.max(0, s.replyMute - 1);
+  });
 }
 
 function applyRemoteSize(
@@ -1200,9 +1229,11 @@ async function openPtyForSession(
       onSize: (cols, rows) => applyRemoteSize(leafId, s, cols, rows),
       onReplayBegin: (truncated) => {
         resetForReplay(leafId, s);
+        muteRemoteReplay(s);
         setReplayCut(leafId, s, truncated);
         sayScreen(leafId, s);
       },
+      onReplayEnd: () => unmuteRemoteReplay(leafId, s),
       onClose: (info, error) => endRemoteSession(leafId, s, info, error),
     });
   }

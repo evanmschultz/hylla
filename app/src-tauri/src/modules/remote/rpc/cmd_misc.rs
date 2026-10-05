@@ -682,6 +682,7 @@ mod tests {
                     "10000".to_owned(),
                 ),
                 ("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "256".to_owned()),
+                ("HYLLA_REMOTE_TERMINAL__REPAINT_HOLD_MS", "100".to_owned()),
                 ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256".to_owned()),
                 ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8".to_owned()),
                 ("HYLLA_REMOTE_TERMINAL__PENDING_HANDSHAKES", "8".to_owned()),

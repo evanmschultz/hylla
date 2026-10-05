@@ -284,6 +284,47 @@ fn a_signal_to_the_launchers_process_group_reaches_neither_the_daemon_nor_its_sh
     read_until(&mut client, "kept-10");
 }
 
+/// A full-screen program's start-up switches, then far more output than the
+/// ring keeps: the next client's replay must still open in the alternate
+/// screen with the mouse on, or it scrolls only what it was sent.
+#[test]
+fn a_cut_replay_opens_in_the_modes_the_session_is_in() {
+    let dir = socket_dir();
+    let daemon = Daemon::start(&dir.path().join("s.sock"));
+    let timeout = Duration::from_millis(500);
+    let open = Open {
+        argv: vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "printf '\\033[?1049h\\033[?1002h\\033[?1006h\\033[?2004h'; \
+             yes 'history line' | head -n 20000; echo drawn-$((6*7)); exec cat"
+                .into(),
+        ],
+        ..shell("fullscreen")
+    };
+
+    let mut first = Client::open(&daemon.socket, &open, timeout).expect("open");
+    read_until(&mut first, "drawn-42");
+    drop(first);
+    let second = Client::open(&daemon.socket, &open, timeout).expect("reopen");
+    let replay = second.replay();
+    let header: &[u8] = b"\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[?2004h";
+    let mut modes = hylla_sessions::modes::Modes::default();
+    modes.feed(replay);
+
+    assert_eq!(
+        (
+            second.attached().truncated,
+            replay.starts_with(header),
+            modes.header(),
+            replay.len() <= 64 * 1024 + header.len(),
+        ),
+        (true, true, header.to_vec(), true),
+        "replay opens {:?}",
+        String::from_utf8_lossy(&replay[..64.min(replay.len())])
+    );
+}
+
 #[test]
 fn a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang() {
     let dir = socket_dir();

@@ -1340,13 +1340,14 @@ mod tests {
         ("HYLLA_REMOTE_TERMINAL__REPLAY_RING_BYTES", "65536"),
         ("HYLLA_REMOTE_TERMINAL__BROADCAST_CHUNKS", "64"),
     ];
-    const FILTERS: [(&str, &str); 6] = [
+    const FILTERS: [(&str, &str); 7] = [
         ("HYLLA_REMOTE_TERMINAL__OSC_SELECTORS", "0,2,8"),
         ("HYLLA_REMOTE_TERMINAL__OSC_MAX_BYTES", "4096"),
         ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "64"),
         ("HYLLA_REMOTE_TERMINAL__TYPING_HOLD_MS", "400"),
         ("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "10000"),
         ("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "256"),
+        ("HYLLA_REMOTE_TERMINAL__REPAINT_HOLD_MS", "100"),
     ];
     /// The failed-authentication limit last, so a test can swap or drop it
     /// without disturbing the three before it.
@@ -1541,6 +1542,28 @@ mod tests {
             .concat(),
         ))
         .await;
+        // How long a program must be given to read the taller size depends on
+        // the program, so it is the user's: absent and zero are both refused.
+        let no_repaint_hold =
+            refusal(&declared(&[&FANOUT[..], &FILTERS[..6], &GATE[..]].concat())).await;
+        let zero_repaint_hold = refusal(&declared(
+            &[
+                &FANOUT[..],
+                &FILTERS[..6],
+                &GATE[..],
+                &[("HYLLA_REMOTE_TERMINAL__REPAINT_HOLD_MS", "0")],
+            ]
+            .concat(),
+        ))
+        .await;
+        assert_eq!(
+            (
+                no_repaint_hold.contains(super::super::share::REPAINT_HOLD_KEY),
+                zero_repaint_hold.contains(super::super::share::REPAINT_HOLD_KEY),
+            ),
+            (true, true),
+            "{no_repaint_hold}\n{zero_repaint_hold}"
+        );
         let whole = whole().await;
         assert_eq!(
             (

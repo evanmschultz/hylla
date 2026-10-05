@@ -356,6 +356,35 @@ describe("useTerminalSession remote leaf", () => {
     off();
   });
 
+  /**
+   * A replay opens with the modes the desktop's terminal is in, focus
+   * reporting among them, and xterm answers a mode switch or a query as if
+   * typed. Sent on, every reconnect told the program its terminal lost focus.
+   */
+  it("a replay's own answers reach nobody, and typing after it does", async () => {
+    const { leafId, conn } = await mountRemote();
+    const term = termOf(leafId);
+    term.flush();
+    const bridge = pool.state.adapter?.resolveLeaf(leafId);
+    conn.emit("frame", { kind: "replay-begin", truncated: true });
+    conn.emit("frame", { kind: "output", data: bytes("\x1b[?1004h\x1b[c") });
+    conn.emit("frame", { kind: "replay-end" });
+    // xterm's answers while it parses the replay.
+    bridge?.writeToPty("\x1b[O\x1b[?1;2c");
+    term.flush();
+    bridge?.writeToPty("k");
+    // A second replay, cut short by a dropped link, then a whole one: one
+    // end releases the mute however many began.
+    conn.emit("frame", { kind: "replay-begin", truncated: true });
+    conn.emit("frame", { kind: "replay-begin", truncated: false });
+    conn.emit("frame", { kind: "replay-end" });
+    term.flush();
+    bridge?.writeToPty("j");
+    await waitFor(() =>
+      expect(conn.sendInput.mock.calls.map(([d]) => d)).toEqual(["k", "j"]),
+    );
+  });
+
   it("incoming Size sets the phone's cols/rows and grid, sending nothing", async () => {
     const { mod, leafId, conn } = await mountRemote();
     const term = termOf(leafId);

@@ -3,31 +3,38 @@
 
 use std::collections::VecDeque;
 
+use crate::modes::Modes;
+
 pub struct Ring {
     bytes: VecDeque<u8>,
     cap: usize,
     truncated: bool,
     /// Every byte ever pushed, so a client can name where it left off.
     written: u64,
+    /// The modes in force where the kept bytes begin: every dropped byte is
+    /// read on its way out.
+    front: Modes,
 }
 
 impl Ring {
     pub fn new(cap: usize) -> Self {
-        Self {
-            bytes: VecDeque::new(),
-            cap,
-            truncated: false,
-            written: 0,
-        }
+        Self::restore(cap, false, 0, Vec::new(), Modes::default())
     }
 
     /// A ring another daemon kept, exactly as it was.
-    pub fn restore(cap: usize, truncated: bool, written: u64, bytes: Vec<u8>) -> Self {
+    pub fn restore(
+        cap: usize,
+        truncated: bool,
+        written: u64,
+        bytes: Vec<u8>,
+        front: Modes,
+    ) -> Self {
         Self {
             bytes: bytes.into(),
             cap,
             truncated,
             written,
+            front,
         }
     }
 
@@ -38,19 +45,34 @@ impl Ring {
             self.truncated = true;
         }
         if chunk.len() >= self.cap {
-            self.bytes.clear();
-            self.bytes.extend(&chunk[chunk.len() - self.cap..]);
+            let (gone, kept) = chunk.split_at(chunk.len() - self.cap);
+            let all = self.bytes.len();
+            self.front.evict(&mut self.bytes, all);
+            self.front.feed(gone);
+            self.bytes.extend(kept);
             return;
         }
         let excess = (self.bytes.len() + chunk.len()).saturating_sub(self.cap);
-        self.bytes.drain(..excess);
+        self.front.evict(&mut self.bytes, excess);
         self.bytes.extend(chunk);
+    }
+
+    /// Marks output as lost before this ring's first byte: a ring started from
+    /// a replay that was itself cut.
+    pub fn mark_truncated(&mut self) {
+        self.truncated = true;
     }
 
     /// Borrowed rather than copied: a ring may be far larger than one frame,
     /// and the replay goes out in chunks straight from here.
     pub fn contents(&mut self) -> &[u8] {
         self.bytes.make_contiguous()
+    }
+
+    /// The kept bytes in order, as two runs, for a holder that may not move
+    /// them.
+    pub fn as_slices(&self) -> (&[u8], &[u8]) {
+        self.bytes.as_slices()
     }
 
     /// Everything from offset `from` on, when the ring still holds all of
@@ -62,6 +84,12 @@ impl Ring {
         }
         let skip = usize::try_from(from - start).ok()?;
         Some(&self.contents()[skip..])
+    }
+
+    /// The modes in force where [`Ring::contents`] begins. A client reading
+    /// the contents from a reset terminal reads [`Modes::header`] first.
+    pub fn front(&self) -> &Modes {
+        &self.front
     }
 
     /// True once any byte has been dropped to stay within the bound.
@@ -110,7 +138,36 @@ mod tests {
         assert_eq!(ring.written(), 10);
         assert_eq!(ring.since(2), Some(&b"cdefghij"[..]));
         assert_eq!(ring.since(1), None, "b was dropped");
-        let mut moved = Ring::restore(8, true, 10, b"cdefghij".to_vec());
+        let mut moved = Ring::restore(8, true, 10, b"cdefghij".to_vec(), Modes::default());
         assert_eq!(moved.since(5), Some(&b"fghij"[..]));
+    }
+
+    /// Both ways a byte leaves: pushed out by a later chunk, and never kept
+    /// at all because its own chunk was larger than the ring.
+    #[test]
+    fn the_front_modes_are_read_from_exactly_the_bytes_dropped() {
+        let switch = b"\x1b[?1049h";
+        for chunks in [
+            vec![&switch[..], b"0123456789abcdef"],
+            vec![&[&switch[..], b"0123456789abcdef"].concat()[..]],
+            vec![&switch[..4], &switch[4..], b"0123456789abcdef"],
+        ] {
+            let mut ring = Ring::new(16);
+            for chunk in &chunks {
+                ring.push(chunk);
+            }
+            assert_eq!(
+                (ring.front().header(), ring.contents()),
+                (switch.to_vec(), &b"0123456789abcdef"[..]),
+                "{chunks:?}"
+            );
+        }
+        let mut ring = Ring::new(16);
+        ring.push(switch);
+        ring.push(b"01234567");
+        assert_eq!(ring.front().header(), b"", "nothing dropped yet");
+        // Two bytes dropped: the switch the cut opened goes first.
+        ring.push(b"89");
+        assert_eq!(ring.front().header(), b"\x1b[");
     }
 }

@@ -24,6 +24,8 @@ export type RemoteHandlers = {
   onData: (bytes: Uint8Array) => void;
   onSize: (cols: number, rows: number) => void;
   onReplayBegin: (truncated: boolean) => void;
+  /** Every byte of the replay has been handed to `onData`. */
+  onReplayEnd: () => void;
   /** `info` is null when the phone ended the attach itself and no close frame exists. */
   onClose: (info: CloseInfo | null, error: ConnectionError | null) => void;
 };
@@ -60,6 +62,7 @@ export function attachRemote(
           handlers.onReplayBegin(frame.truncated);
           return;
         case "replay-end":
+          handlers.onReplayEnd();
           return;
         case "sessions":
           lastError = new ConnectionError(
