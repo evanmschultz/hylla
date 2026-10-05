@@ -17450,3 +17450,26 @@ Broken if: a documented launch line without the flag before the plugin is approv
 without the channel that Hylla does not flag; the plugin request sent before MVP is done.
 
 ---
+
+## DL-515 · VERSION WINDOWS: BUILD BOTH SHAPES, BENCHMARK, HE PICKS; FAILED TASK COPIES KEPT FOR A SET TIME; NON-CODE DRAFTS EXTEND THE VERSION COLUMN; L17-L19 STAY MVP (dev-ruled 2026-10-04, board card c251b115)
+
+The developer, on the version audit's four questions:
+
+1. (windows on rows, or a lookup per snapshot) "for dgraph (our go version of hylla) top level
+   fields were for fast lookup and only things that could be indexed ... those start end fields were
+   needed on the nodes and edges ... We don't want extra time on filtering server side. We will
+   sacrifice the extra data for the speed, but we should test and benchmark and decide based on real
+   fixtures and how they would scale with full data science charts and explanations ... all options
+   tested (temp built) and we pick and cleanup!" Both shapes are built temporarily, benchmarked on
+   the real fixtures with scaling charts and explanations, and he picks; the loser is removed.
+2. No separate store of intermediate GDD edits; a failed or abandoned task's copy is kept for a
+   configurable number of hours (default 24), then cleaned up automatically.
+3. Non-code artifacts with no semver use a `release_draft` scheme in the existing version column
+   (no new columns); every snapshot after a release is that release's next draft, automatically.
+   The scale assumed for items 1 and 2 is released use, not internal, local or team builds.
+4. L17 (GDD on Markdown and data), L18 (task-copy retention) and L19 (concept links on edited nodes
+   temporary until re-checked) are MVP.
+
+Broken if: one shape is chosen before both are benchmarked on the fixtures; the losing shape stays
+in the code; intermediate edits are stored; a failed task copy is never cleaned up; L17-L19 are
+deferred.
