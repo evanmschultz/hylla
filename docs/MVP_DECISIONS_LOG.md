@@ -17715,3 +17715,28 @@ Broken if: the note shows after a full clear; it hides when older lines were rea
 
 Broken if: the graph from a cold or second ingest differs from the pre-change binary's; an eviction
 arm reads the whole scope; a duplicate identity index comes back.
+
+## DL-531 · THE BOARD WORKS LIKE A NORMAL PRODUCTIVITY BOARD; ONE SEARCH CALL OVER IT; BOARD EMBEDDINGS OPTIONAL (dev-ruled 2026-10-05, in chat; supersedes DL-517 item 2)
+
+1. There is no separate "Waiting on you" section. "Waiting on you" is a column like Backlog and
+   Running, and it is the first column, furthest left.
+2. Columns can be reordered by the person, on every device. Cards can be dragged within a column
+   and between columns, like a normal productivity app.
+3. Any column can be hidden (for example Archived), so the person sees only the ones they care
+   about, and shown again.
+4. Phone: one column at a time, swiped through the way Trello does. iPad: laid out the way Trello
+   does on an iPad. Desktop: how many columns show and how they scroll follows the size of the
+   panel the board sits in, not the window.
+5. Search: the MCP and the front end both search the board. One call takes any mix of: column,
+   state, a group of either, all, keyword, vector, or keyword and vector mixed, and returns what was
+   asked for.
+6. Board embeddings are OFF by default and offered, with an explanation, during the first-run
+   tutorial. With them off, the MCP and the front end offer keyword search only.
+7. Board enrichment is embeddings only for now. Full graph enrichment (graph navigation over board
+   links) waits for the board graph planned in the prototype.
+8. DL-517 items 1, 3 and 4 stand: search, sort and filters stay at the top and visible.
+
+Broken if: a separate "Waiting on you" block returns; a column or card cannot be moved by the
+person; a hidden column cannot be shown again; the phone shows more than one column at a time; the
+desktop column count follows the window and not the panel; search ignores a filter it was given;
+vector search is offered while board embeddings are off.
