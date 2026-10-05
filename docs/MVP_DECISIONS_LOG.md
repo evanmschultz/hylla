@@ -17045,3 +17045,17 @@ Broken if: the merge order is fixed; a version query of code returns a later dra
 first release commit; windows disagree with git and nothing corrects them; GDD keeps every
 intermediate version; a lane builds on a guess instead of pausing that part.
 
+## DL-497 · ONE SEND ON A CARD; THE CARD KEYBOARD BAR HELPS WRITE MARKDOWN; MACOS FIRST-CLICK STAYS DEFAULT (dev-ruled 2026-10-04, board card e77bf9ad; item 2 is the orchestrator's call, delegated)
+
+1. The card's "Send answer" button is the only Send. The keyboard bar above the phone keyboard
+   carries no Send ("No need to duplicate"). The Mac window keeps macOS's default first-click
+   behaviour; the double press was phone-only.
+2. The developer delegated the Markdown keyboard bar. Ruled: the bar carries fast-Markdown keys
+   (bold, italic, heading, list, checkbox, code, link, quote) acting on the selection, plus a
+   Write / Preview switch, as on GitHub's comment box. Typing straight into rendered Markdown
+   (WYSIWYG) is not built: it is a second editor with worse undo, selection and paste behaviour on
+   a phone, for little gain over Preview.
+
+Broken if: a card shows two Sends; the bar's Markdown keys change text outside the selection;
+Preview shows something the posted card would not.
+
