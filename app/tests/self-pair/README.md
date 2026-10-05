@@ -14,7 +14,27 @@ human and no second machine.
 
 `self-pair.sh` in this directory is that procedure, end to end.
 
-`self-pair.sh --declare full-app <tag>` then lets the phone start the shipped whole-app list; `declare.sh` refuses unless the running desktop is a lane test app (`app.hylla.test.<tag>`, data in `hylla-lanetest-<tag>`).
+## Letting the phone start the whole-app list
+
+`self-pair.sh --declare full-app <tag>` does it after pairing. On a desktop
+from `lanes.py app <job> --wdio`, run it yourself with the WebDriver port that
+command printed:
+
+```
+python3 -B .claude/tools/lanes.py declare <job> full-app --port <webdriver port>
+```
+
+It refuses (exit 3, nothing saved) unless all of these hold:
+
+- the list ships: `crates/hylla-settings/seed/phone_link_full_app.json`
+- `hylla-lanetest-<job>` is a dir lanetest minted for `<job>`
+- one process listens on the port, and every settings.db it holds is in that
+  dir's `data`
+- the app says it is `app.hylla.test.<job>` — never `app.hylla` or
+  `app.hylla.dev`
+
+It then saves the list, keeping the link's on/off and address, checks the save
+held, and prints every command. Tests: `.claude/tools/lanes_declare_test.py`.
 
 ## Isolation — not optional
 

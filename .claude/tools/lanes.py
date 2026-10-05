@@ -11,6 +11,9 @@
     python3 -B lanes.py sim <job> --app <path.app> [--device-type T] [--runtime R] [--ttl-minutes N]
                                   [--show]
     python3 -B lanes.py focus-check <job> [--seconds N] [--sim]
+    python3 -B lanes.py declare <job> full-app --port <webdriver port>
+                                                       let a paired phone start the shipped list
+    python3 -B lanes.py declare <job> <list> --check   does <list> ship? touches nothing
     python3 -B lanes.py release <job>                  what land.py runs: processes, sims, data
 
 APPS AND SIMULATORS LAUNCH IN THE BACKGROUND, VISIBLE, NEVER IN FRONT (`focus.py`). `app` and `sim`
@@ -76,6 +79,16 @@ failed `new`.
 
 `seed refresh` and `new` write git state (`worktree add`); only the orchestrator runs them.
 
+`declare` WIDENS WHAT A PHONE MAY START, SO IT ACTS ONLY ON A DESKTOP WHOSE DATA IS THROWAWAY, and
+it proves that from the running process, never from a flag. In order, refusing at the first miss:
+the list ships in this checkout; `hylla-lanetest-<job>` is a dir lanetest minted for <job>; exactly
+one process listens on the port, and every settings.db it holds open is inside that dir's data;
+only then is the app asked, and it must say it is `app.hylla.test.<job>`. The installed app
+(`app.hylla`) and the dev app (`app.hylla.dev`) can never match. The port comes from `app --wdio`
+or self-pair.sh, which print it and record it nowhere, so it is required; the verb opens its own
+WebDriver session and ends it. A refusal exits 3 with nothing saved; a save that did not hold
+exits 1.
+
 THE SETS A REPOSITORY HAS are the ones whose Cargo.lock is committed at the base: `new` and `seed`
 with no --set take exactly those, and a --set the base lacks is refused by name.
 
@@ -105,6 +118,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import focus  # noqa: E402
@@ -960,6 +975,192 @@ def focus_check(job, seconds, sim=False, root=None, sleep=time.sleep):
     return 1 if focus.failed(verdict) else 0
 
 
+# ------------------------------------------------------------------ declared phone lists
+
+# The phone command lists `declare` may put on a lane test desktop: each one a file this checkout
+# ships, which the running app's own list must equal.
+SHIPPED_LISTS = {"full-app": os.path.join("crates", "hylla-settings", "seed",
+                                          "phone_link_full_app.json")}
+# Every WebDriver request is bounded: a desktop that stops answering fails the declaration.
+WD_TIMEOUT_S = 30
+LSOF_TIMEOUT_S = 60
+# Calls a Tauri command through the page's own IPC bridge: {view} with its answer, or {error}.
+WD_INVOKE = ("const d=arguments[arguments.length-1];window.__TAURI_INTERNALS__.invoke(arguments[0],"
+             "arguments[1]).then(v=>d({view:v})).catch(e=>d({error:e}));")
+# The files SQLite keeps beside a database: holding any of them is holding the database.
+SETTINGS_DB = re.compile(r"settings\.db(?:-wal|-shm|-journal)?")
+
+
+class DeclareRefused(LaneError):
+    """The desktop on the port is not provably the job's lane test app; nothing was saved."""
+
+
+def shipped_list(repo, name):
+    """(path, commands) of the shipped list `name`; a name that does not ship is refused."""
+    rel = SHIPPED_LISTS.get(name)
+    if rel is None:
+        raise DeclareRefused(f"no shipped command list is named {name!r}; the one that ships is "
+                             + ", ".join(sorted(SHIPPED_LISTS)))
+    path = os.path.join(repo, rel)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            commands = json.load(fh)
+    except (OSError, ValueError) as e:
+        raise LaneError(f"{path} unreadable ({e})") from None
+    if not isinstance(commands, list) or not commands \
+            or not all(isinstance(c, str) and c for c in commands):
+        raise LaneError(f"{path} is not a non-empty list of command names")
+    return path, commands
+
+
+def _lsof(argv):
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=LSOF_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise DeclareRefused(f"`{' '.join(argv)}` could not run ({e}); cannot say what holds "
+                             "the port") from None
+    return p.stdout
+
+
+def port_listener(port):
+    """The one pid listening on TCP `port`; none, or more than one, is refused."""
+    out = _lsof(["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"])
+    pids = sorted({int(x) for x in out.split() if x.isdigit()})
+    if not pids:
+        raise DeclareRefused(f"no process listens on webdriver port {port}")
+    if len(pids) > 1:
+        raise DeclareRefused(f"more than one process listens on webdriver port {port}: "
+                             + " ".join(map(str, pids)))
+    return pids[0]
+
+
+def held_settings(pid):
+    """Every settings.db file (and its SQLite siblings) `pid` holds open, as lsof names them."""
+    out = _lsof(["lsof", "-nP", "-a", "-p", str(pid), "-Fn"])
+    return sorted({line[1:] for line in out.splitlines()
+                   if line.startswith("n") and SETTINGS_DB.fullmatch(os.path.basename(line[1:]))})
+
+
+class WebDriver:
+    """One W3C WebDriver session on the app serving at 127.0.0.1:`port`, never through a proxy."""
+
+    def __init__(self, port):
+        self.base = f"http://127.0.0.1:{port}"
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self.sid = None
+
+    def call(self, method, path, body=None):
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(self.base + path, data=data, method=method,
+                                     headers={"content-type": "application/json"})
+        try:
+            with self.opener.open(req, timeout=WD_TIMEOUT_S) as r:
+                text = r.read()
+        except urllib.error.HTTPError as e:
+            raise LaneError(f"{method} {self.base}{path} -> {e.code}: "
+                            f"{e.read()[:500].decode(errors='replace')}") from None
+        except (urllib.error.URLError, OSError) as e:
+            raise LaneError(f"{method} {self.base}{path}: {e}") from None
+        try:
+            return json.loads(text or b"{}").get("value")
+        except (ValueError, AttributeError):
+            raise LaneError(f"{method} {self.base}{path}: not a WebDriver reply: "
+                            f"{text[:500]!r}") from None
+
+    def open(self):
+        value = self.call("POST", "/session",
+                          {"capabilities": {"alwaysMatch": {}, "firstMatch": [{}]}})
+        sid = value.get("sessionId") if isinstance(value, dict) else None
+        if not isinstance(sid, str) or not sid:
+            raise LaneError(f"no session id from {self.base}: {value!r}")
+        self.sid = sid
+        return sid
+
+    def close(self):
+        if self.sid is not None:
+            self.call("DELETE", f"/session/{self.sid}")
+            self.sid = None
+
+    def invoke(self, cmd, args=None):
+        """The command's answer; a rejection raises naming it."""
+        value = self.call("POST", f"/session/{self.sid}/execute/async",
+                          {"script": WD_INVOKE, "args": [cmd, args or {}]})
+        if not isinstance(value, dict) or "view" not in value:
+            raise LaneError(f"{cmd} on {self.base} answered {value!r}")
+        return value["view"]
+
+
+def _lane_data(job, root):
+    """The real path of `job`'s lane test data dir, refusing a dir lanetest did not mint."""
+    path = lanetest.testdir(job, root)
+    why = lanetest.refusal(path, job, root) if os.path.lexists(path) else "does not exist"
+    if why:
+        raise DeclareRefused(f"no lane test dir {path}: {why}")
+    data = os.path.join(path, lanetest.DATA)
+    if os.path.islink(data) or not os.path.isdir(data):
+        raise DeclareRefused(f"{data} is not a directory")
+    return os.path.realpath(data)
+
+
+def declare(repo, job, name, port, root=None):
+    """Put the shipped list `name` on `job`'s running lane test desktop (module docstring).
+
+    Returns {"identifier", "pid", "data", "seed", "commands"}. Nothing is asked of the app until
+    the process on the port is shown to hold only this lane's settings.db.
+    """
+    try:
+        lanetest.check_job(job)
+    except (lanetest.LaneTestError, reap.ReapError) as e:
+        raise DeclareRefused(str(e)) from None
+    seed, want = shipped_list(repo, name)
+    ident, _ = app_identity(job)
+    data = _lane_data(job, reap._root(root))
+    pid = port_listener(port)
+    held = held_settings(pid)
+    if not held:
+        raise DeclareRefused(f"pid {pid} on webdriver port {port} holds no settings.db open")
+    for db in held:
+        if os.path.realpath(os.path.dirname(db)) != data:
+            raise DeclareRefused(f"pid {pid} on webdriver port {port} holds {db}, outside {data}")
+    wd = WebDriver(port)
+    try:
+        wd.open()
+    except LaneError as e:
+        raise DeclareRefused(f"no WebDriver session on port {port}: {e}") from None
+    try:
+        try:
+            said = wd.invoke("plugin:app|identifier")
+        except LaneError:
+            said = None
+        if said != ident:
+            shown = said if isinstance(said, str) and said else "unknown"
+            raise DeclareRefused(f"the desktop on webdriver port {port} says it is '{shown}', "
+                                 f"not the lane test app {ident}")
+        view = wd.invoke("remote_link_settings_show")
+        if not isinstance(view, dict) or view.get("full_app_commands") != want:
+            raise LaneError(f"the desktop's whole-app list is not {seed}; rebuild it from this "
+                            "checkout")
+        base = view.get("settings") or view.get("shipped")
+        if not isinstance(base, dict):
+            raise LaneError(f"the desktop shows no phone link row to keep: {view!r}")
+        settings = {**base, "commands": want}
+        saved = wd.invoke("remote_link_settings_save", {"settings": settings})
+        row = saved.get("settings") if isinstance(saved, dict) else None
+        if not isinstance(row, dict) or row.get("commands") != want \
+                or [row.get("enabled"), row.get("listen")] != [settings.get("enabled"),
+                                                               settings.get("listen")]:
+            raise LaneError(f"the save did not hold the list: {saved!r}")
+        if view.get("listening") is True and saved.get("listening") is not True:
+            raise LaneError(f"the list was saved but the phone link stopped listening: {saved!r}")
+    finally:
+        try:
+            wd.close()
+        except LaneError as e:
+            print(f"lanes: WARN could not end WebDriver session {wd.sid} on port {port}: {e}",
+                  file=sys.stderr)
+    return {"identifier": ident, "pid": pid, "data": data, "seed": seed, "commands": want}
+
+
 # ------------------------------------------------------------------ CLI
 
 
@@ -1003,7 +1204,17 @@ def main(argv):
     f.add_argument("job")
     f.add_argument("--seconds", type=float, default=focus.WATCH_S)
     f.add_argument("--sim", action="store_true", help="also watch the simulator viewer")
+    d = sub.add_parser("declare", help="let a phone paired to the job's lane test desktop start "
+                                       "a shipped command list")
+    d.add_argument("job")
+    d.add_argument("list", help="the shipped list: " + ", ".join(sorted(SHIPPED_LISTS)))
+    d.add_argument("--port", type=int, help="the desktop's WebDriver port (`app --wdio` prints it)")
+    d.add_argument("--check", action="store_true",
+                   help="only say whether the job and list are valid; touch nothing")
     args = ap.parse_args(argv)
+    if args.cmd == "declare" and not args.check and not (args.port and 0 < args.port < 65536):
+        d.error("--port <webdriver port> is required: `lanes.py app <job> --wdio` and "
+                "self-pair.sh print it, and nothing records it")
     repo = os.path.realpath(args.repo)
     try:
         foreign = repo != os.path.realpath(reap.REPO) and not reap.is_home(repo)
@@ -1097,6 +1308,20 @@ def main(argv):
         return 1 if focus.failed(verdict) else 0
     if args.cmd == "focus-check":
         return focus_check(args.job, args.seconds, args.sim)
+    if args.cmd == "declare" and args.check:
+        try:
+            lanetest.check_job(args.job)
+        except (lanetest.LaneTestError, reap.ReapError) as e:
+            raise DeclareRefused(str(e)) from None
+        seed, commands = shipped_list(repo, args.list)
+        print(f"{args.list} ships {len(commands)} commands ({seed})")
+        return 0
+    if args.cmd == "declare":
+        got = declare(repo, args.job, args.list, args.port)
+        print(f"declared {args.list} on {got['identifier']}: {len(got['commands'])} commands "
+              f"(pid {got['pid']}, {os.path.join(got['data'], 'settings.db')})")
+        print("\n".join("  " + c for c in got["commands"]))
+        return 0
     if args.cmd == "release":
         report = lanetest.release(args.job)
         print(lanetest.format_release(report) or f"nothing recorded for {args.job}")
@@ -1107,6 +1332,9 @@ def main(argv):
 if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1:]))
+    except DeclareRefused as e:
+        print(f"lanes: declare refused: {e}", file=sys.stderr)
+        sys.exit(3)
     except (LaneError, reap.ReapError, lanetest.LaneTestError, worktrees.WorktreeError,
             focus.FocusError) as e:
         print(f"lanes: {e}", file=sys.stderr)
