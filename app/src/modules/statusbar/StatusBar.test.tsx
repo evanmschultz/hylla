@@ -32,7 +32,9 @@ vi.mock("@/modules/ai/components/AiStatusBarControls", () => ({
   AiStatusBarControls: () => null,
 }));
 vi.mock("@/modules/lsp", () => ({ LspStatusPill: () => null }));
-vi.mock("./CwdBreadcrumb", () => ({ CwdBreadcrumb: () => null }));
+vi.mock("./CwdBreadcrumb", () => ({
+  CwdBreadcrumb: () => <span data-testid="path-line" />,
+}));
 vi.mock("./DiagnosticsBadge", () => ({ DiagnosticsBadge: () => null }));
 vi.mock("./WorkspaceEnvSelector", () => ({
   // Non-Windows: renders nothing, as on the phone.
@@ -78,6 +80,19 @@ describe("compact status bar", () => {
   it("hides Save when the file is clean", () => {
     render(<StatusBar {...base} compact saveDirty={false} onSave={vi.fn()} />);
     expect(screen.queryByRole("button", { name: "Save file" })).toBeNull();
+  });
+
+  // The phone names the terminal and the file at the top; a path squeezed in
+  // beside Keys and Compose was clipped and said nothing new.
+  it("draws no path line when told the screen already names the place", () => {
+    render(<StatusBar {...base} compact showPath={false} />);
+    expect(screen.queryByTestId("path-line")).toBeNull();
+    expect(screen.getByRole("button", { name: "Status" })).toBeTruthy();
+  });
+
+  it("a narrow desktop window keeps its path line", () => {
+    render(<StatusBar {...base} compact />);
+    expect(screen.getByTestId("path-line")).toBeTruthy();
   });
 
   it("desktop layout never renders the phone Save button", () => {
@@ -141,7 +156,7 @@ describe("compact status bar", () => {
 
   it("overflow menu content is capped to the space Radix measured", () => {
     render(<StatusBar {...base} compact />);
-    fireEvent.click(screen.getByRole("button", { name: "More status" }));
+    fireEvent.click(screen.getByRole("button", { name: "Status" }));
     const content = document.querySelector('[data-slot="popover-content"]');
     expect(content).not.toBeNull();
     const cls = content?.getAttribute("class") ?? "";
@@ -152,7 +167,7 @@ describe("compact status bar", () => {
 
   it("overflow menu never opens as an empty bubble when every pill is idle", () => {
     render(<StatusBar {...base} compact />);
-    fireEvent.click(screen.getByRole("button", { name: "More status" }));
+    fireEvent.click(screen.getByRole("button", { name: "Status" }));
     const note = screen.getByText("No status to report");
     // Shown by `only:` exactly when every sibling rendered nothing.
     expect(note.className).toContain("only:block");

@@ -97,7 +97,6 @@ test.describe("long-press on the phone terminal", () => {
     const scan = await new AxeBuilder({ page })
       .include('[data-testid="terminal-edit-menu"]')
       .withTags(WCAG_TAGS)
-      .withRules(["target-size"])
       .analyze();
     expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
     await page.screenshot({

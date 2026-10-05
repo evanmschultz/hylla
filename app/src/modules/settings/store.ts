@@ -16,6 +16,11 @@ import {
   WHISPERCPP_DEFAULT_BASE_URL,
 } from "@/modules/ai/config";
 import {
+  isSearchMatch,
+  SEARCH_MATCH_DEFAULT,
+  type SearchMatch,
+} from "@/modules/explorer/lib/searchMatch";
+import {
   AUTO_SAVE_MODE_DEFAULT,
   type AutoSaveMode,
   isAutoSaveMode,
@@ -201,6 +206,8 @@ export type Preferences = {
   editorWordWrap: boolean;
   showHidden: boolean;
   explorerGitDecorations: boolean;
+  /** Letters in order with gaps, or side by side, in the file search. */
+  explorerSearchMatch: SearchMatch;
   terminalWebglEnabled: boolean;
   terminalCursorBlink: boolean;
   terminalFontFamily: string;
@@ -320,6 +327,7 @@ const KEY_EDITOR_WORD_WRAP = "editorWordWrap";
 const KEY_SHOW_HIDDEN = "showHidden";
 const LEGACY_KEY_SHOW_HIDDEN_DIRS = "showHiddenDirectories";
 const KEY_EXPLORER_GIT_DECORATIONS = "explorerGitDecorations";
+const KEY_EXPLORER_SEARCH_MATCH = "explorerSearchMatch";
 const KEY_TERMINAL_WEBGL_ENABLED = "terminalWebglEnabled";
 const KEY_TERMINAL_CURSOR_BLINK = "terminalCursorBlink";
 const KEY_TERMINAL_FONT_FAMILY = "terminalFontFamily";
@@ -421,6 +429,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   editorWordWrap: false,
   showHidden: false,
   explorerGitDecorations: true,
+  explorerSearchMatch: SEARCH_MATCH_DEFAULT,
   terminalWebglEnabled: true,
   terminalCursorBlink: false,
   terminalFontFamily: "",
@@ -607,6 +616,7 @@ export async function loadPreferences(): Promise<Preferences> {
     explorerGitDecorations:
       get<boolean>(KEY_EXPLORER_GIT_DECORATIONS) ??
       DEFAULT_PREFERENCES.explorerGitDecorations,
+    explorerSearchMatch: readSearchMatch(map.get(KEY_EXPLORER_SEARCH_MATCH)),
     terminalWebglEnabled:
       get<boolean>(KEY_TERMINAL_WEBGL_ENABLED) ??
       DEFAULT_PREFERENCES.terminalWebglEnabled,
@@ -1060,6 +1070,29 @@ export async function setTerminalScrollback(value: number): Promise<void> {
   await writePref(KEY_TERMINAL_SCROLLBACK, clampScrollback(value));
 }
 
+/**
+ * The stored way, or fuzzy when none is stored. A value no build knows is
+ * said aloud and searched fuzzy, never taken as a third way.
+ */
+function readSearchMatch(stored: unknown): SearchMatch {
+  if (stored === undefined) return DEFAULT_PREFERENCES.explorerSearchMatch;
+  if (isSearchMatch(stored)) return stored;
+  console.error(
+    `[hylla] ${KEY_EXPLORER_SEARCH_MATCH}: unknown value ${JSON.stringify(stored)}; searching ${DEFAULT_PREFERENCES.explorerSearchMatch}`,
+  );
+  return DEFAULT_PREFERENCES.explorerSearchMatch;
+}
+
+/** Refuses, and stores nothing, for a way the search does not know. */
+export async function setExplorerSearchMatch(
+  value: SearchMatch,
+): Promise<void> {
+  if (!isSearchMatch(value)) {
+    throw new Error(`unknown search matching: ${String(value)}`);
+  }
+  await writePref(KEY_EXPLORER_SEARCH_MATCH, value);
+}
+
 export async function setTerminalComposeAutocorrect(
   value: boolean,
 ): Promise<void> {
@@ -1219,6 +1252,7 @@ export async function onPreferencesChange(
     [KEY_EDITOR_WORD_WRAP]: "editorWordWrap",
     [KEY_SHOW_HIDDEN]: "showHidden",
     [KEY_EXPLORER_GIT_DECORATIONS]: "explorerGitDecorations",
+    [KEY_EXPLORER_SEARCH_MATCH]: "explorerSearchMatch",
     [KEY_TERMINAL_WEBGL_ENABLED]: "terminalWebglEnabled",
     [KEY_TERMINAL_CURSOR_BLINK]: "terminalCursorBlink",
     [KEY_TERMINAL_FONT_FAMILY]: "terminalFontFamily",

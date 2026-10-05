@@ -98,6 +98,17 @@ export type EditorDraft = {
   discard: () => void;
 };
 
+/**
+ * Why the browser's storage refused a draft, in words a reader can act on, or
+ * "" when its error names no cause they could change.
+ */
+function notKeptReason(e: unknown): string {
+  const name = e instanceof Error || e instanceof DOMException ? e.name : "";
+  if (name === "QuotaExceededError") return "Storage is full.";
+  if (name === "SecurityError") return "Storage is off.";
+  return "";
+}
+
 export function useEditorDraft({
   enabled,
   path,
@@ -143,10 +154,15 @@ export function useEditorDraft({
     try {
       writeDraft(pathRef.current, buffer, store);
     } catch (e) {
+      // The raw error is for a bug report; the notice says it in words.
+      console.error("draft not kept:", e);
       if (!warnedRef.current) {
         warnedRef.current = true;
-        toast.error("Unsaved changes are not being kept on this phone", {
-          description: `${String(e)}. Save before leaving the app.`,
+        const why = notKeptReason(e);
+        toast.error("Edits not kept", {
+          description: why
+            ? `Save before leaving. ${why}`
+            : "Save before leaving.",
         });
       }
     }
@@ -234,11 +250,11 @@ export function useDraftNotice(
     );
     if (paths.length === 0) return;
     const names = paths.map((p) => p.split(/[\\/]/).pop() ?? p);
-    toast.warning("Unsaved changes kept on this phone", {
+    toast.warning("Unsaved edits kept", {
       id: NOTICE_ID,
       duration: NOTICE_MS,
       closeButton: true,
-      description: `${names.join(", ")}. Open the file to restore or discard them.`,
+      description: names.join(", "),
       action: { label: "Open", onClick: () => openRef.current(paths[0]) },
     });
   }, [enabled, storage]);

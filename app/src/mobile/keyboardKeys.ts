@@ -10,7 +10,7 @@ export type KeyboardBarKey = {
    * where it is its tooltip too.
    */
   label: string;
-  /** Drawn instead of the word, where a word would not fit on the key. */
+  /** Drawn instead of the word: the mark a keyboard bar uses for it. */
   icon?: IconSvgElement;
   /** Says more than the label, for a pointer's tooltip. */
   title?: string;

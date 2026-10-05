@@ -5,6 +5,7 @@ import { lspFormatDocument, useLspExtension } from "@/modules/lsp";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { acceptCompletion, startCompletion } from "@codemirror/autocomplete";
+import { FloppyDiskIcon, RedoIcon, UndoIcon } from "@hugeicons/core-free-icons";
 import { redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
 import {
   findNext,
@@ -512,10 +513,21 @@ export const EditorPane = memo(
     );
 
     // The editor's own shortcuts are chords a phone's keyboard cannot press.
+    // The one bar above the keyboard holds them as marks, beside its key that
+    // hides the keyboard; the file's name is at the top of the screen.
     const declareKeys = useKeyboardKeys([
+      {
+        id: "save",
+        label: "Save",
+        icon: FloppyDiskIcon,
+        // A key that does nothing when pressed says so before it is pressed.
+        disabled: !dirty,
+        run: () => void performSaveRef.current(),
+      },
       {
         id: "undo",
         label: "Undo",
+        icon: UndoIcon,
         disabled: !history.undo,
         run: () => {
           const view = cmRef.current?.view;
@@ -525,19 +537,12 @@ export const EditorPane = memo(
       {
         id: "redo",
         label: "Redo",
+        icon: RedoIcon,
         disabled: !history.redo,
         run: () => {
           const view = cmRef.current?.view;
           if (view) redo(view);
         },
-      },
-      {
-        id: "save",
-        label: "Save",
-        title: "Save this file",
-        // A key that does nothing when pressed says so before it is pressed.
-        disabled: !dirty,
-        run: () => void performSaveRef.current(),
       },
     ]);
     const autoSaveContainer = focusAutoSave.containerRef;
@@ -603,9 +608,8 @@ export const EditorPane = memo(
             className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 bg-amber-500/15 px-3 py-2 text-xs"
           >
             <span className="min-w-0 flex-1">
-              Unsaved changes to this file from{" "}
-              {new Date(draft.offer.savedAt).toLocaleString()} were kept on this
-              phone.
+              Unsaved edits from{" "}
+              {new Date(draft.offer.savedAt).toLocaleString()}
             </span>
             <button
               type="button"

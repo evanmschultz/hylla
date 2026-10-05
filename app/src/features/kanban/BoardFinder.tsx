@@ -20,16 +20,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Toggle } from "@/components/ui/toggle";
+import { TickToggle } from "@/components/ui/tick-toggle";
 import type { KanbanColumn } from "@/lib/hylla";
 import {
   Cancel01Icon,
   FilterHorizontalIcon,
   Sorting05Icon,
-  Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, type ReactNode, useId, useState } from "react";
+import { type ReactElement, useId, useState } from "react";
 import { columnLabel } from "./board";
 import {
   BOARD_SORTS,
@@ -51,32 +50,6 @@ const TALL = "h-(--touch-target)";
 
 /** The same for a select, whose own height is keyed to its `data-size`. */
 const TALL_SELECT = "data-[size=default]:h-(--touch-target)";
-
-function FilterToggle({
-  pressed,
-  onPressedChange,
-  testId,
-  children,
-}: {
-  pressed: boolean;
-  onPressedChange: (on: boolean) => void;
-  testId: string;
-  children: ReactNode;
-}): ReactElement {
-  return (
-    <Toggle
-      variant="outline"
-      pressed={pressed}
-      onPressedChange={onPressedChange}
-      data-testid={testId}
-      // Pressed shows by a tick and a border too, never by shade alone.
-      className={`${TALL} aria-pressed:border-primary`}
-    >
-      {pressed && <HugeiconsIcon icon={Tick02Icon} size={14} aria-hidden />}
-      {children}
-    </Toggle>
-  );
-}
 
 /** One filter that is on, as the chip that takes it off. */
 interface OnFilter {
@@ -283,20 +256,20 @@ export function BoardFinder({
             ))}
           </SelectContent>
         </Select>
-        <FilterToggle
+        <TickToggle
           pressed={filter.waiting}
           onPressedChange={(waiting) => set({ waiting })}
-          testId="kanban-filter-waiting"
+          data-testid="kanban-filter-waiting"
         >
           Waiting on you
-        </FilterToggle>
-        <FilterToggle
+        </TickToggle>
+        <TickToggle
           pressed={filter.files}
           onPressedChange={(files) => set({ files })}
-          testId="kanban-filter-files"
+          data-testid="kanban-filter-files"
         >
           Has files
-        </FilterToggle>
+        </TickToggle>
       </fieldset>
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">

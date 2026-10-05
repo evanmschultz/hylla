@@ -242,7 +242,6 @@ for (const screen of SCREENS) {
       const scan = await new AxeBuilder({ page })
         .include('[role="toolbar"][aria-label="Keyboard keys"]')
         .withTags(WCAG_TAGS)
-        .withRules(["target-size"])
         .analyze();
       expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
       await picture(page, info, `${screen.name}-${way}-1-bar`);

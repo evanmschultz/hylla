@@ -1880,6 +1880,7 @@ export default function App() {
               compact={compact}
               saveDirty={activeEditorDirty}
               onSave={saveActiveFile}
+              showPath={!isPhoneBuild()}
             />
           )}
 

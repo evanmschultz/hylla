@@ -1,5 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { KeyboardDownGlyph } from "@/components/ui/keyboard-down-glyph";
+import { cn } from "@/lib/utils";
 import { useTap } from "@/modules/terminal/lib/useTap";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -115,6 +116,53 @@ const keepFocus = (e: { preventDefault: () => void }) => e.preventDefault();
 // every panel; a key pressed for a field inside one must leave it open.
 const staysInside = (e: { stopPropagation: () => void }) => e.stopPropagation();
 
+/** A panel drawn in from the side, over a dimmed screen, that holds `field`. */
+function sidePanelOf(field: HTMLElement): HTMLElement | null {
+  return field.closest<HTMLElement>(
+    '[data-slot="sheet-content"][data-side="left"], [data-slot="sheet-content"][data-side="right"]',
+  );
+}
+
+/**
+ * The span the bar takes: the whole screen, or for a field in a side panel,
+ * that panel's own width, so it is the panel's last row and never runs on
+ * under the dimmed screen beside it.
+ */
+type BarSpan = { left: number; width: number; side: "left" | "right" };
+
+function useBarSpan(field: HTMLElement): BarSpan | null {
+  const [span, setSpan] = useState<BarSpan | null>(null);
+  useLayoutEffect(() => {
+    const panel = sidePanelOf(field);
+    if (panel === null) {
+      setSpan(null);
+      return;
+    }
+    // Which edge faces the dimmed screen, and so carries the panel's line.
+    const side = panel.dataset.side === "right" ? "right" : "left";
+    const read = () => {
+      const r = panel.getBoundingClientRect();
+      setSpan((was) =>
+        was !== null && was.left === r.left && was.width === r.width
+          ? was
+          : { left: r.left, width: r.width, side },
+      );
+    };
+    read();
+    // The panel's width is a share of the screen's, so it moves only when the
+    // screen does, or as the panel slides in. Not a ResizeObserver: the panel
+    // grows and shrinks with the keyboard and with this very bar, and reading
+    // it there would chase the bar's own height round the frame.
+    panel.addEventListener("animationend", read);
+    window.addEventListener("resize", read);
+    return () => {
+      panel.removeEventListener("animationend", read);
+      window.removeEventListener("resize", read);
+    };
+  }, [field]);
+  return span;
+}
+
 function Bar({
   field,
   keys,
@@ -123,6 +171,7 @@ function Bar({
   keys: Exclude<KeyboardBarKeys, "own">;
 }): ReactElement {
   const bar = useRef<HTMLDivElement>(null);
+  const span = useBarSpan(field);
   // Before paint: the screen makes room for the bar in the frame it appears.
   useLayoutEffect(() => {
     const el = bar.current;
@@ -160,8 +209,21 @@ function Bar({
       style={{
         bottom:
           "max(0px, calc(var(--vv-bottom, 0px) - var(--keyboard-bar-height, 0px)))",
+        ...(span ? { left: span.left, width: span.width } : {}),
       }}
-      className="pointer-events-auto fixed inset-x-0 z-[60] flex items-center gap-1 border-t bg-background pt-1 pr-[calc(var(--safe-right,0px)+var(--spacing))] pb-[calc(var(--safe-bottom,0px)+var(--spacing))] pl-[calc(var(--safe-left,0px)+var(--spacing))] [[data-keyboard=open]_&]:pb-1"
+      data-span={span ? "panel" : "screen"}
+      className={cn(
+        "pointer-events-auto fixed z-[60] flex items-center gap-1 border-t bg-background pt-1 pb-[calc(var(--safe-bottom,0px)+var(--spacing))] [[data-keyboard=open]_&]:pb-1",
+        // A side panel already keeps off the notch; its own edge is the bar's.
+        // That edge is a faint line the panel's fill stops inside of, so the
+        // bar draws the same line there, not a fill a line's width past it.
+        span
+          ? [
+              "bg-clip-padding px-1",
+              span.side === "left" ? "border-r" : "border-l",
+            ]
+          : "inset-x-0 pr-[calc(var(--safe-right,0px)+var(--spacing))] pl-[calc(var(--safe-left,0px)+var(--spacing))]",
+      )}
     >
       <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
         {keys.map((key) => (
