@@ -1,6 +1,7 @@
 import { HomePane } from "@/features/home/HomePane";
 import { cn } from "@/lib/utils";
 import { AiDiffStack, EditorStack, GitDiffStack } from "@/modules/editor";
+import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import { GitHistoryStack } from "@/modules/git-history";
 import { MarkdownStack } from "@/modules/markdown";
 import { PreviewStack } from "@/modules/preview";
@@ -39,6 +40,8 @@ type Props = {
   onSetMarkdownView: EditorStackProps["onSetMarkdownView"];
   onOpenGraph: () => void;
   onOpenTerminal: () => void;
+  /** Opens a file where every file opens; the board's card files go there. */
+  onOpenFile: (path: string, linked: LinkedFile) => void;
 };
 
 /**
@@ -67,6 +70,7 @@ export function WorkspaceSurface({
   onSetMarkdownView,
   onOpenGraph,
   onOpenTerminal,
+  onOpenFile,
 }: Props) {
   const compact = useCompactLayout();
   const kind = activeTab?.kind;
@@ -204,7 +208,12 @@ export function WorkspaceSurface({
             )}
             aria-hidden={!shown}
           >
-            <FeatureSurface kind={feature} focusKey={shown ? 1 : null} />
+            <FeatureSurface
+              kind={feature}
+              focusKey={shown ? 1 : null}
+              onOpenFile={onOpenFile}
+              shown={shown}
+            />
           </div>
         );
       })}

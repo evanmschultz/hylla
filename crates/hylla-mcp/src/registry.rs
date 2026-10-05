@@ -572,7 +572,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_comment",
-        summary: "Adds a comment to a kanban card. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author.",
+        summary: "Adds a comment to a kanban card. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author. The body is Markdown, shown rendered.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Wc,
@@ -580,7 +580,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_ask",
-        summary: "Raises a question on the pinned kanban card as the pinned agent.",
+        summary: "Raises a question on the pinned kanban card as the pinned agent. The body is Markdown, shown rendered.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Wc,
@@ -588,7 +588,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_outcome",
-        summary: "Records an outcome on a kanban card. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author.",
+        summary: "Records an outcome on a kanban card. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author. The body is Markdown, shown rendered.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Wc,
@@ -606,7 +606,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // the author is a free argument rather than a pin.
     ToolSpec {
         wire_name: "hylla_card_create",
-        summary: "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. A column declared needs_human makes the card ask the developer: a question from its title and text, pushed like any question.",
+        summary: "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. The text is Markdown, shown rendered. A column declared needs_human makes the card ask the developer: a question from its title and text, pushed like any question.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -657,7 +657,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_question_ask",
-        summary: "Orch-only: asks a question on a card, with a one-line title for notifications, a full explanation, and optional refs to corpus nodes and work nodes.",
+        summary: "Orch-only: asks a question on a card, with a one-line title for notifications, a full explanation, and optional refs to corpus nodes and work nodes. Title and explanation are Markdown, shown rendered.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -668,7 +668,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // batch writes only onto the pinned card as the pinned agent, so it is `Wc`.
     ToolSpec {
         wire_name: "hylla_board_batch",
-        summary: "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask, comment, outcome, attach), each with its single tool's arguments and checks. Every item is checked before any is written, so one bad item writes nothing. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed.",
+        summary: "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask, comment, outcome, attach), each with its single tool's arguments and checks. Every item is checked before any is written, so one bad item writes nothing. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -676,7 +676,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_batch",
-        summary: "Adds many comments, questions and outcomes to the pinned kanban card as the pinned agent, in order. Every item is checked before any is written; each gets its own audit row and outcome, and a write that fails midway stops the batch and the error lists which items landed.",
+        summary: "Adds many comments, questions and outcomes to the pinned kanban card as the pinned agent, in order. Every item is checked before any is written; each gets its own audit row and outcome, and a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Wc,
@@ -684,7 +684,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_question_answer",
-        summary: "Orch-only: answers a question (one answer each), or with follow_up records a clarifying question linked to it by caused_by; the original stays open.",
+        summary: "Orch-only: answers a question (one answer each), or with follow_up records a clarifying question linked to it by caused_by; the original stays open. The reply is Markdown, shown rendered.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -1602,6 +1602,63 @@ mod tests {
             report.missing_warning,
             BTreeMap::new(),
             "a marked warning is missing from its registry summary"
+        );
+    }
+
+    /// Whether a JSON schema names a property `body` anywhere in it,
+    /// including the item shapes a batch refers to.
+    fn names_a_body(schema: &serde_json::Value) -> bool {
+        match schema {
+            serde_json::Value::Object(map) => {
+                map.get("properties")
+                    .and_then(serde_json::Value::as_object)
+                    .is_some_and(|p| p.contains_key("body"))
+                    || map.values().any(names_a_body)
+            }
+            serde_json::Value::Array(items) => items.iter().any(names_a_body),
+            _ => false,
+        }
+    }
+
+    /// Card text is Markdown (DL-464), and agents write it so. An agent knows
+    /// only what a tool's description and its catalogue summary say, so every
+    /// routed board write that takes text says it is Markdown in both. Ranges
+    /// over the router: a new board write that takes a body is checked the
+    /// moment it is routed.
+    #[test]
+    fn every_board_write_that_takes_text_says_it_is_markdown() {
+        let router = crate::HyllaServer::combined_tool_router();
+        let mut writes_text = BTreeSet::new();
+        let mut silent = BTreeMap::new();
+        for tool in router.list_all() {
+            let spec = find(&tool.name).unwrap_or_else(|| panic!("{} is routed", tool.name));
+            let schema = serde_json::Value::Object((*tool.input_schema).clone());
+            if spec.category != ToolCategory::Work || !spec.mutating || !names_a_body(&schema) {
+                continue;
+            }
+            writes_text.insert(tool.name.to_string());
+            let description = tool.description.as_deref().unwrap_or_default();
+            if !description.contains("Markdown") || !spec.summary.contains("Markdown") {
+                silent.insert(tool.name.to_string(), spec.summary);
+            }
+        }
+        // The population, so a range that matched nothing cannot pass.
+        for write in [
+            "hylla_card_comment",
+            "hylla_card_ask",
+            "hylla_card_outcome",
+            "hylla_card_create",
+            "hylla_question_ask",
+            "hylla_question_answer",
+            "hylla_board_batch",
+            "hylla_card_batch",
+        ] {
+            assert!(writes_text.contains(write), "{write} takes card text");
+        }
+        assert_eq!(
+            silent,
+            BTreeMap::new(),
+            "these take card text and never say it is Markdown"
         );
     }
 }

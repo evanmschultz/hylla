@@ -9,13 +9,17 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
 import type { Tab } from "@/modules/tabs";
+import { useRef, useState } from "react";
 
 type Props = {
   tabs: Tab[];
   pendingCloseTab: number | null;
   onCancelClose: () => void;
   onConfirmClose: () => void;
+  /** Saves the file, then closes it; a save that fails leaves it open. */
+  onSaveClose: () => Promise<void>;
   pendingTerminalCloseTab: number | null;
   onCancelTerminalClose: () => void;
   onConfirmTerminalClose: () => void;
@@ -47,6 +51,7 @@ export function CloseDialogs({
   pendingCloseTab,
   onCancelClose,
   onConfirmClose,
+  onSaveClose,
   pendingTerminalCloseTab,
   onCancelTerminalClose,
   onConfirmTerminalClose,
@@ -57,30 +62,53 @@ export function CloseDialogs({
   onCancelAppClose,
   onConfirmAppClose,
 }: Props) {
+  // Held while the question fades out: the tab is gone by then, and the
+  // title must not change under the reader's eye.
+  const lastTitle = useRef<string | undefined>(undefined);
+  if (pendingCloseTab !== null) {
+    lastTitle.current = tabs.find((t) => t.id === pendingCloseTab)?.title;
+  }
+  const closingTitle = lastTitle.current;
+  const [saving, setSaving] = useState(false);
   return (
     <>
+      {/* Closing a file with unsaved changes asks to save or revert
+          (DL-456 item 4). Save stays in the question until the save lands:
+          a save that fails leaves the file open and the question asked. */}
       <AlertDialog
         open={pendingCloseTab !== null}
         onOpenChange={(open) => !open && onCancelClose()}
       >
-        <AlertDialogContent>
+        <AlertDialogContent data-testid="close-unsaved-ask">
           <AlertDialogHeader>
-            <AlertDialogTitle>Unsaved Changes</AlertDialogTitle>
-            <AlertDialogDescription>
-              {tabs.find((t) => t.id === pendingCloseTab)?.title
-                ? `"${
-                    tabs.find((t) => t.id === pendingCloseTab)?.title
-                  }" has unsaved changes. Close anyway?`
-                : "This file has unsaved changes. Close anyway?"}
+            <AlertDialogTitle className="break-words">
+              {closingTitle === undefined
+                ? "Save changes?"
+                : `Save changes to “${closingTitle}”?`}
+            </AlertDialogTitle>
+            <AlertDialogDescription className="w-full">
+              It has changes that are not saved.
+              <br />
+              Revert drops them.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel onClick={onCancelClose}>
               Cancel
             </AlertDialogCancel>
-            <AlertDialogAction onClick={onConfirmClose}>
-              Close Anyway
+            <AlertDialogAction variant="outline" onClick={onConfirmClose}>
+              Revert
             </AlertDialogAction>
+            <Button
+              type="button"
+              disabled={saving}
+              onClick={() => {
+                setSaving(true);
+                void onSaveClose().finally(() => setSaving(false));
+              }}
+            >
+              {saving ? "Saving…" : "Save"}
+            </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

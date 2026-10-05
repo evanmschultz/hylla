@@ -18,6 +18,7 @@ import {
   type NoticeTarget,
   noticesGet,
 } from "./api";
+import { dropAnsweredQuestions } from "./bell";
 import {
   NOTICE_FROM_EARLIER,
   NOTICE_TOO_OLD,
@@ -111,7 +112,7 @@ function onQuestion(q: KanbanQuestion, ref: { current: Ctx }): void {
     {
       agent: q.author,
       label: title,
-      onOpen: () => void openQuestion(q.id, ref.current.loadBoard),
+      onOpen: () => openQuestion(q.id),
     },
   );
 }
@@ -133,7 +134,8 @@ async function onOpen(
     opened = at !== null && openTerminal(tabs, at.tabId, at.leafId, onActivate);
     if (at === null) toast.error(TERMINAL_GONE, { description: STAYED });
   } else {
-    opened = await openQuestion(target.questionId, ref.current.loadBoard);
+    openQuestion(target.questionId);
+    opened = true;
   }
   if (opened) offerWayBack(() => ref.current.onShowTab(back));
 }
@@ -246,7 +248,9 @@ export function NoticesBridge({
       // which says so on its page and wakes this loop.
       if (!alive || wait <= 0) return;
       try {
-        const open = openQuestions(await ctxRef.current.loadBoard());
+        const board = await ctxRef.current.loadBoard();
+        dropAnsweredQuestions(board);
+        const open = openQuestions(board);
         for (const q of newQuestions(open, known, failedBeforeBaseline)) {
           onQuestion(q, ctxRef);
         }

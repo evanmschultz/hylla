@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { TextBoldIcon } from "@hugeicons/core-free-icons";
 import {
   act,
   cleanup,
@@ -200,6 +201,55 @@ describe("the bar above the keyboard", () => {
     expect(send().disabled).toBe(true);
     fireEvent.change(field, { target: { value: "yes" } });
     expect(send().disabled).toBe(false);
+  });
+
+  it("stays for what a screen marks as keeping it, though no keyboard is up for it", async () => {
+    render(
+      <>
+        <KeyboardBar />
+        <Screen
+          keys={[
+            { id: "write", label: "Write", pressed: false, run: () => {} },
+          ]}
+        >
+          <section
+            aria-label="Preview"
+            tabIndex={-1}
+            data-keeps-keyboard-bar=""
+          />
+        </Screen>
+      </>,
+    );
+    const preview = screen.getByRole("region", { name: "Preview" });
+    act(() => preview.focus());
+    expect(bar()).not.toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Write" })
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
+    press(hide());
+    await settle();
+    expect(bar()).toBeNull();
+  });
+
+  it("names a key drawn as an icon by its label", () => {
+    render(
+      <>
+        <KeyboardBar />
+        <Screen
+          keys={[
+            { id: "bold", label: "Bold", icon: TextBoldIcon, run: () => {} },
+          ]}
+        >
+          <textarea aria-label="Answer" />
+        </Screen>
+      </>,
+    );
+    act(() => screen.getByRole("textbox", { name: "Answer" }).focus());
+    const key = screen.getByRole("button", { name: "Bold" });
+    expect(key.textContent).toBe("");
+    expect(key.getAttribute("title")).toBe("Bold");
   });
 
   it("stays away from a screen with its own keys, and from boxes with no keyboard", () => {

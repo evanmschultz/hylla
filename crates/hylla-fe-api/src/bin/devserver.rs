@@ -103,7 +103,8 @@ fn shipped_defaults_toml() -> String {
 /// The cascade key naming the data dir, declared as `HYLLA_DATA_DIR`.
 const DATA_DIR_KEY: &str = "data_dir";
 
-/// The author of every answer this server takes: its caller is the developer's own browser.
+/// The author of every answer, move and archive this server takes: its caller is the developer's
+/// own browser.
 const DEVELOPER: &str = "developer";
 
 /// The data dir this server's runs live under, only when the cascade DECLARES one.
@@ -730,7 +731,8 @@ async fn main() -> Result<(), BoxError> {
 
     let state = hylla_fe_api::router::RouterState::new(api, settings.clone(), work)
         .await?
-        .with_settings_write_lock(settings_write);
+        .with_settings_write_lock(settings_write)
+        .with_board_person(Author::new(DEVELOPER)?);
     // The run bounds are NOT required here: the runner refuses an answer naming whichever is
     // undeclared, so a devserver serving only the board still starts.
     let state = match dirs {

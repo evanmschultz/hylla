@@ -1,20 +1,15 @@
 /**
- * Files a card points at, and the viewer that shows one.
+ * Files a card points at, and how one is opened.
  *
- * An attachment is a REFERENCE to a file on the desktop. Its bytes arrive by
- * attachment id only, over the same client on desktop and phone, and live in
- * memory as blobs until the card closes; nothing is written.
+ * An attachment is a REFERENCE to a file on the desktop. A thumbnail's bytes
+ * arrive by attachment id only, over the same client on desktop and phone,
+ * and live in memory as blobs until the card closes; nothing is written.
  *
- * The desktop holds a file's bytes back until the person has said they
- * trust that file, so the first open of a file asks, in the viewer's own
- * window, and a thumbnail of a file not yet trusted stays empty.
- *
- * Images show as thumbnails, everything else as a chip. Opening one shows a
- * viewer that reads the file afresh, so a file changed or deleted since the
- * card opened says so at once. Images, text and PDFs all render in Hylla, on
- * the desktop and the phone alike, and closing the viewer returns to the
- * card. No file is handed to another app: any other type is refused in plain
- * words, because an app's default handler can run a script or an installer.
+ * Opening a file opens it where every file in the app opens (DL-456): the
+ * app's own file viewer and editor, never a viewer of the card's own. The
+ * desktop holds a linked file back until the person has said they trust it,
+ * so the open first reads the file's facts and, unless the answer is yes,
+ * asks. A thumbnail of a file not yet trusted stays empty.
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -45,15 +40,13 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import {
   createContext,
   type ReactElement,
-  type RefObject,
   useContext,
   useEffect,
   useRef,
   useState,
 } from "react";
-import { PdfView } from "./pdf/PdfView";
 
-/** How the viewer shows a media type. */
+/** What kind of file a media type is, which decides thumbnail or chip. */
 export type AttachmentView = "image" | "text" | "pdf" | "other";
 
 export function attachmentView(mediaType: string): AttachmentView {
@@ -81,9 +74,8 @@ export function LinkMark({ size = 14 }: { size?: number }): ReactElement {
   );
 }
 
-/** Said when a type is not one Hylla shows. */
-export const NOT_SHOWN =
-  "Hylla shows images, text and PDF files. This file is another type, so Hylla does not open it.";
+/** Said where the board runs on its own, with no file viewer to open in. */
+const NO_VIEWER = "Open this card in the Hylla app to see its files.";
 
 /** A size a reader takes in at a glance. */
 export function formatSize(bytes: number): string {
@@ -93,7 +85,7 @@ export function formatSize(bytes: number): string {
 }
 
 /**
- * Why a file could not be shown. `message` is the short sentence; `detail`,
+ * Why a file could not be opened. `message` is the short sentence; `detail`,
  * when the desktop sent one, is the full text with the file's path, shown
  * only behind "More".
  */
@@ -125,36 +117,21 @@ function refusalOf(e: unknown): Refusal {
   };
 }
 
-/** What the viewer shows for one file, read afresh. */
-export type Viewed =
-  | { kind: "image"; url: string }
-  | { kind: "text"; text: string }
-  | { kind: "pdf"; data: ArrayBuffer }
-  /** The desktop sent no bytes: the person has not trusted this file. */
-  | { kind: "ask"; trust: AttachmentTrust }
-  | { kind: "refused"; refusal: Refusal };
-
 /**
- * Attachment bytes while a card is open. A thumbnail reads its file once;
- * the viewer reads it again every time it opens, so a file changed or
- * deleted since the card opened is caught on the next view.
+ * Attachment reads while a card is open. A thumbnail reads its file once per
+ * card open; the facts are read afresh on every open, so an answer given
+ * elsewhere since is the one acted on.
  */
 export interface AttachmentStore {
   /** A thumbnail's image, read once per card open. */
   url(a: KanbanAttachment): Promise<string>;
-  /** The file as the viewer shows it, read now. */
-  view(a: KanbanAttachment): Promise<Viewed>;
+  /** The file's facts and the person's answer about it, read now. */
+  facts(a: KanbanAttachment): Promise<AttachmentTrust>;
   /** Saves the person's answer to "trust this file?". */
   decide(
     a: KanbanAttachment,
     decision: "trusted" | "denied",
   ): Promise<AttachmentTrust>;
-  /**
-   * Releases one image the viewer showed. Every view reads afresh, so
-   * without this each view of a large image stays in memory until the card
-   * closes.
-   */
-  release(url: string): void;
   /** Releases every blob URL; the store answers nothing after. */
   dispose(): void;
 }
@@ -163,10 +140,10 @@ export function createAttachmentStore(client: HyllaClient): AttachmentStore {
   const thumbnails = new Map<string, Promise<string>>();
   const minted: string[] = [];
   let disposed = false;
-  const bytesOf = (a: KanbanAttachment): Promise<ArrayBuffer> =>
-    client.attachmentRead(a.attachment_id, a.size);
   const read = async (a: KanbanAttachment): Promise<Blob> =>
-    new Blob([await bytesOf(a)], { type: a.media_type });
+    new Blob([await client.attachmentRead(a.attachment_id, a.size)], {
+      type: a.media_type,
+    });
   const mint = (b: Blob): string => {
     if (disposed) throw new Error("The card was closed.");
     const url = URL.createObjectURL(b);
@@ -184,33 +161,11 @@ export function createAttachmentStore(client: HyllaClient): AttachmentStore {
       }
       return held;
     },
-    async view(a) {
-      const shown = attachmentView(a.media_type);
-      if (shown === "other") {
-        return { kind: "refused", refusal: { message: NOT_SHOWN } };
-      }
-      try {
-        // A PDF is shown from the linked file's own bytes, held in memory: no
-        // blob URL, because nothing but Hylla's viewer is given them.
-        if (shown === "pdf") return { kind: "pdf", data: await bytesOf(a) };
-        const b = await read(a);
-        return shown === "image"
-          ? { kind: "image", url: mint(b) }
-          : { kind: "text", text: await b.text() };
-      } catch (e) {
-        const trust = trustAsked(e);
-        if (trust === undefined) throw e;
-        return { kind: "ask", trust };
-      }
+    facts(a) {
+      return client.attachmentTrust(a.attachment_id);
     },
     decide(a, decision) {
       return client.attachmentTrustSet(a.attachment_id, decision);
-    },
-    release(url) {
-      const at = minted.indexOf(url);
-      if (at < 0) return;
-      minted.splice(at, 1);
-      URL.revokeObjectURL(url);
     },
     dispose() {
       disposed = true;
@@ -223,7 +178,7 @@ export function createAttachmentStore(client: HyllaClient): AttachmentStore {
 
 interface AttachmentHost {
   store: AttachmentStore | null;
-  /** `opener` is the control that asked, so closing the viewer lands there. */
+  /** `opener` is the control that asked, so a question it raises returns there. */
   open: (a: KanbanAttachment, opener: HTMLElement) => void;
   /** Goes up each time the person answers "trust this file?". */
   answers: number;
@@ -231,8 +186,8 @@ interface AttachmentHost {
   answered: () => void;
 }
 
-/** The file on show and the control that opened it. */
-export interface Viewing {
+/** The file being opened and the control that asked for it. */
+export interface Opening {
   attachment: KanbanAttachment;
   opener: HTMLElement;
 }
@@ -245,43 +200,28 @@ type Loaded<T> =
   | { kind: "ready"; value: T }
   | { kind: "failed"; refusal: Refusal };
 
-/**
- * `release`, when given, frees each loaded value once nothing shows it: when
- * the component goes, and at once for a load that finished after it went,
- * such as StrictMode's throwaway mount.
- */
 function useLoaded<T>(
   load: ((store: AttachmentStore) => Promise<T>) | null,
   store: AttachmentStore | null,
   key: string,
-  release?: (store: AttachmentStore, value: T) => void,
 ): Loaded<T> {
   const [state, setState] = useState<{ key: string; loaded: Loaded<T> }>({
     key,
     loaded: { kind: "loading" },
   });
-  // `load` and `release` are rebuilt every render; `key` names what they act on.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `key` stands for `load` and `release`
+  // `load` is rebuilt every render; `key` names what it acts on.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `key` stands for `load`
   useEffect(() => {
     if (store === null || load === null) return;
     let live = true;
-    let shown: { value: T } | null = null;
     load(store).then(
-      (value) => {
-        if (!live) {
-          release?.(store, value);
-          return;
-        }
-        shown = { value };
-        setState({ key, loaded: { kind: "ready", value } });
-      },
+      (value) => live && setState({ key, loaded: { kind: "ready", value } }),
       (e: unknown) =>
         live &&
         setState({ key, loaded: { kind: "failed", refusal: refusalOf(e) } }),
     );
     return () => {
       live = false;
-      if (shown !== null) release?.(store, shown.value);
     };
   }, [store, key]);
   return state.key === key ? state.loaded : { kind: "loading" };
@@ -375,58 +315,6 @@ export function AttachmentList({
   );
 }
 
-/** The file as the viewer's read found it. */
-function ViewerBody({
-  a,
-  loaded,
-  scroller,
-  controls,
-  onReconsider,
-}: {
-  a: KanbanAttachment;
-  loaded: Loaded<Viewed>;
-  /** The viewer's scrolling region, which a PDF's pages are fitted to. */
-  scroller: RefObject<HTMLElement | null>;
-  /** The place above that region for a file's own controls. */
-  controls: HTMLElement | null;
-  /** Asks "trust this file?" again for a file the person refused. */
-  onReconsider: () => void;
-}): ReactElement {
-  if (loaded.kind === "loading") {
-    return <p role="status">Loading…</p>;
-  }
-  if (loaded.kind === "failed") return <Refused refusal={loaded.refusal} />;
-  const shown = loaded.value;
-  switch (shown.kind) {
-    case "refused":
-      return <Refused refusal={shown.refusal} />;
-    case "ask":
-      return <FileNotOpened trust={shown.trust} onReconsider={onReconsider} />;
-    case "image":
-      return (
-        <img
-          src={shown.url}
-          alt={a.file_name}
-          data-testid="attachment-image"
-          className="max-h-[70vh] w-full rounded-md object-contain"
-        />
-      );
-    case "pdf":
-      return (
-        <PdfView data={shown.data} scroller={scroller} controls={controls} />
-      );
-    case "text":
-      return (
-        <pre
-          data-testid="attachment-text"
-          className="rounded-md bg-muted p-3 text-sm break-words whitespace-pre-wrap"
-        >
-          {shown.text}
-        </pre>
-      );
-  }
-}
-
 /**
  * The short reason, always; the full text, with the file's path, only when
  * the reader opens "More". Native `details`, so keyboard and screen readers
@@ -462,81 +350,116 @@ function Refused({ refusal }: { refusal: Refusal }): ReactElement {
   );
 }
 
+/** What the question about a file says it opens as. */
+function viewerKind(mediaType: string): FileViewerKind {
+  const view = attachmentView(mediaType);
+  return view === "other" ? "file" : view;
+}
+
+/** Where one open of one file stands. */
+type Step =
+  | { kind: "checking" }
+  | { kind: "ask"; trust: AttachmentTrust }
+  | { kind: "denied"; trust: AttachmentTrust }
+  | { kind: "refused"; refusal: Refusal }
+  | { kind: "nowhere" }
+  | { kind: "done" };
+
 /**
- * The viewer for one attachment; closing it returns to the card, with focus
- * on the file that opened it. The viewer is opened by state, not by a Radix
- * trigger, so Radix alone would drop focus to the page body on close.
+ * Opens a file a card links where every file opens, asking first unless the
+ * person already trusts it. A trusted file opens with nothing drawn: no
+ * window comes up between the card and the file. The question, a refusal,
+ * or "you chose not to open it" shows in a small window of its own, and
+ * closing it returns to the control that asked.
  *
- * Only the file scrolls. The title and "Back to card" stay in view at any
- * window size, so the way out is never below the fold.
+ * @param onOpenFile the app's own way to open a file by its path, told which
+ *   attachment it is so its bytes can be read by id; absent where the board
+ *   runs alone, which then says so
+ * @param onDone the open is over: the file opened, or the person left it
  */
-export function AttachmentViewer({
-  viewing,
-  onClose,
+export function CardFileOpen({
+  opening,
+  onOpenFile,
+  onDone,
 }: {
-  viewing: Viewing | null;
-  onClose: () => void;
-}): ReactElement {
+  opening: Opening | null;
+  onOpenFile?: (path: string, attachment: KanbanAttachment) => void;
+  onDone: () => void;
+}): ReactElement | null {
+  if (opening === null) return null;
+  // Keyed by file, so each open is a new read and a new question.
   return (
-    <Dialog open={viewing !== null} onOpenChange={(o) => !o && onClose()}>
-      {viewing !== null && (
-        // Keyed by file, so each open is a new read and a new question.
-        <ViewerWindow
-          key={viewing.attachment.attachment_id}
-          viewing={viewing}
-          onClose={onClose}
-        />
-      )}
-    </Dialog>
+    <OpenOneFile
+      key={opening.attachment.attachment_id}
+      opening={opening}
+      onOpenFile={onOpenFile}
+      onDone={onDone}
+    />
   );
 }
 
-/**
- * One open of one file: the file once the person trusts it, and the "trust
- * this file?" question in the same window until then. While the question is
- * up nothing of the file is on the page, because the desktop sent none of it.
- */
-function ViewerWindow({
-  viewing,
-  onClose,
+function OpenOneFile({
+  opening,
+  onOpenFile,
+  onDone,
 }: {
-  viewing: Viewing;
-  onClose: () => void;
-}): ReactElement {
-  const attachment = viewing.attachment;
+  opening: Opening;
+  onOpenFile?: (path: string, attachment: KanbanAttachment) => void;
+  onDone: () => void;
+}): ReactElement | null {
+  const { attachment, opener } = opening;
   const host = useContext(AttachmentContext);
   const store = host?.store ?? null;
-  const scroller = useRef<HTMLElement>(null);
-  // State, not a ref: the file's view must render again once this exists.
-  const [controls, setControls] = useState<HTMLElement | null>(null);
-  // Goes up when the person trusts the file, so it is read again.
-  const [reads, setReads] = useState(0);
-  const [reconsidering, setReconsidering] = useState(false);
+  const [step, setStep] = useState<Step>({ kind: "checking" });
   const [busy, setBusy] = useState(false);
   // Set and read in the same tick: a double press lands before React shows
   // the buttons as waiting, and one answer must be saved once.
   const saving = useRef(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const loaded = useLoaded<Viewed>(
-    (s) => s.view(attachment),
-    store,
-    `${attachment.attachment_id}:${reads}`,
-    (s, shown) => {
-      if (shown.kind === "image") s.release(shown.url);
-    },
-  );
-  const view = attachmentView(attachment.media_type);
-  const held =
-    loaded.kind === "ready" && loaded.value.kind === "ask"
-      ? loaded.value.trust
-      : null;
-  // A file the person refused says so calmly; it asks only when they ask it to.
-  const asking =
-    held !== null &&
-    view !== "other" &&
-    (held.state !== "denied" || reconsidering)
-      ? { trust: held, kind: view satisfies FileViewerKind }
-      : null;
+  // The latest of each, so the read below runs once per open.
+  const open = useRef(onOpenFile);
+  open.current = onOpenFile;
+  const done = useRef(onDone);
+  done.current = onDone;
+
+  // Opens the file at `path` where every file opens; where the board runs
+  // alone there is no such place, and that is said instead.
+  const openAt = (path: string): void => {
+    const opener = open.current;
+    if (opener === undefined) {
+      setStep({ kind: "nowhere" });
+      return;
+    }
+    setStep({ kind: "done" });
+    opener(path, attachment);
+    done.current();
+  };
+  const openRef = useRef(openAt);
+  openRef.current = openAt;
+
+  useEffect(() => {
+    if (store === null) return;
+    let live = true;
+    store.facts(attachment).then(
+      (trust) => {
+        if (!live) return;
+        if (trust.state === "trusted") {
+          openRef.current(trust.path);
+          return;
+        }
+        setStep(
+          trust.state === "denied"
+            ? { kind: "denied", trust }
+            : { kind: "ask", trust },
+        );
+      },
+      (e: unknown) =>
+        live && setStep({ kind: "refused", refusal: refusalOf(e) }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [store, attachment]);
 
   const answer = async (decision: "trusted" | "denied"): Promise<void> => {
     if (saving.current || store === null) return;
@@ -544,14 +467,14 @@ function ViewerWindow({
     setBusy(true);
     setProblem(null);
     try {
-      await store.decide(attachment, decision);
+      const trust = await store.decide(attachment, decision);
       host?.answered();
-      if (decision === "denied") {
-        onClose();
+      if (decision === "trusted") {
+        openAt(trust.path);
         return;
       }
-      setReconsidering(false);
-      setReads((n) => n + 1);
+      setStep({ kind: "done" });
+      done.current();
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
     } finally {
@@ -560,76 +483,66 @@ function ViewerWindow({
     }
   };
 
+  if (step.kind === "checking" || step.kind === "done") return null;
   return (
-    <DialogContent
-      data-testid="attachment-viewer"
-      data-attachment-id={attachment.attachment_id}
-      data-mode={asking === null ? "file" : "ask"}
-      // Nearly edge to edge on a phone: a page of a PDF fitted to a narrower
-      // viewer is too small to read. A few lines about a file that is not
-      // shown keep a dialog's own width.
-      className={`flex max-h-[92vh] flex-col overflow-hidden max-sm:max-w-[calc(100%-1rem)] max-sm:px-3 ${
-        held === null ? "sm:max-w-3xl" : ""
-      }`}
-      onCloseAutoFocus={(e) => {
-        const opener = viewing.opener;
-        if (opener.isConnected) {
-          e.preventDefault();
-          opener.focus();
-        }
-      }}
-    >
-      {asking !== null ? (
-        <FileTrustPrompt
-          trust={asking.trust}
-          kind={asking.kind}
-          sizeLabel={formatSize(asking.trust.size)}
-          busy={busy}
-          problem={problem}
-          onTrust={() => void answer("trusted")}
-          onDeny={() => void answer("denied")}
-        />
-      ) : (
-        <>
-          <DialogHeader className="shrink-0 pr-10">
-            <DialogTitle className="break-all">
-              {attachment.file_name}
-            </DialogTitle>
-            <DialogDescription>
-              {`Linked file on the desktop · ${attachment.media_type} · ${formatSize(attachment.size)}`}
-            </DialogDescription>
-          </DialogHeader>
-          <div
-            ref={setControls}
-            data-testid="attachment-viewer-controls"
-            // Takes back the dialog's gap below it, so a file's controls sit
-            // right on the file and an empty one adds no space.
-            className="-mb-6 shrink-0"
+    <Dialog open onOpenChange={(o) => !o && onDone()}>
+      <DialogContent
+        data-testid="card-file-open"
+        data-attachment-id={attachment.attachment_id}
+        data-step={step.kind}
+        // The question is long on a phone: only its middle scrolls.
+        className="flex max-h-[92vh] flex-col overflow-hidden max-sm:max-w-[calc(100%-1rem)] max-sm:px-3"
+        // Every other step ends on a Close in words, so one close is drawn.
+        showCloseButton={step.kind === "ask"}
+        onCloseAutoFocus={(e) => {
+          if (opener.isConnected) {
+            e.preventDefault();
+            opener.focus();
+          }
+        }}
+      >
+        {step.kind === "ask" ? (
+          <FileTrustPrompt
+            trust={step.trust}
+            kind={viewerKind(attachment.media_type)}
+            sizeLabel={formatSize(step.trust.size)}
+            busy={busy}
+            problem={problem}
+            onTrust={() => void answer("trusted")}
+            onDeny={() => void answer("denied")}
           />
-          <section
-            ref={scroller}
-            data-testid="attachment-viewer-body"
-            aria-label={`${attachment.file_name} contents`}
-            // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region must take keyboard focus to scroll
-            tabIndex={0}
-            // Both ways: a zoomed PDF page is wider than the viewer.
-            className="min-h-0 flex-1 overflow-auto rounded-md focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            <ViewerBody
-              a={attachment}
-              loaded={loaded}
-              scroller={scroller}
-              controls={controls}
-              onReconsider={() => setReconsidering(true)}
-            />
-          </section>
-          <DialogFooter className="shrink-0">
-            <DialogClose asChild>
-              <Button variant="outline">Back to card</Button>
-            </DialogClose>
-          </DialogFooter>
-        </>
-      )}
-    </DialogContent>
+        ) : (
+          <>
+            <DialogHeader className="shrink-0 pr-10">
+              <DialogTitle className="break-all">
+                {attachment.file_name}
+              </DialogTitle>
+              <DialogDescription>
+                {`Linked file on the desktop · ${formatSize(attachment.size)}`}
+              </DialogDescription>
+            </DialogHeader>
+            {step.kind === "denied" ? (
+              <FileNotOpened
+                trust={step.trust}
+                onReconsider={() => setStep({ kind: "ask", trust: step.trust })}
+              />
+            ) : step.kind === "refused" ? (
+              <Refused refusal={step.refusal} />
+            ) : (
+              <p role="status" data-testid="card-file-nowhere">
+                {NO_VIEWER}
+              </p>
+            )}
+            <DialogFooter className="shrink-0">
+              <DialogClose asChild>
+                <Button variant="outline" size="touch">
+                  Close
+                </Button>
+              </DialogClose>
+            </DialogFooter>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }

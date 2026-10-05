@@ -75,6 +75,90 @@
       "questions": []
     },
     {
+      "key": "e2e-move-mobile-375x667",
+      "title": "Card to move (phone)",
+      "column": "backlog",
+      "body": "A card that moves between columns.",
+      "questions": []
+    },
+    {
+      "key": "e2e-move-tablet-768x1024",
+      "title": "Card to move (tablet)",
+      "column": "backlog",
+      "body": "A card that moves between columns.",
+      "questions": []
+    },
+    {
+      "key": "e2e-move-desktop-1280x800",
+      "title": "Card to move (desktop)",
+      "column": "backlog",
+      "body": "A card that moves between columns.",
+      "questions": []
+    },
+    {
+      "key": "e2e-move-webkit-375x667",
+      "title": "Card to move (WebKit phone)",
+      "column": "backlog",
+      "body": "A card that moves between columns.",
+      "questions": []
+    },
+    {
+      "key": "e2e-move-webkit-768x1024",
+      "title": "Card to move (WebKit tablet)",
+      "column": "backlog",
+      "body": "A card that moves between columns.",
+      "questions": []
+    },
+    {
+      "key": "e2e-move-webkit-1280x800",
+      "title": "Card to move (WebKit desktop)",
+      "column": "backlog",
+      "body": "A card that moves between columns.",
+      "questions": []
+    },
+    {
+      "key": "e2e-archive-mobile-375x667",
+      "title": "Done note (phone)",
+      "column": "backlog",
+      "body": "A note the person is done with.",
+      "questions": []
+    },
+    {
+      "key": "e2e-archive-tablet-768x1024",
+      "title": "Done note (tablet)",
+      "column": "backlog",
+      "body": "A note the person is done with.",
+      "questions": []
+    },
+    {
+      "key": "e2e-archive-desktop-1280x800",
+      "title": "Done note (desktop)",
+      "column": "backlog",
+      "body": "A note the person is done with.",
+      "questions": []
+    },
+    {
+      "key": "e2e-archive-webkit-375x667",
+      "title": "Done note (WebKit phone)",
+      "column": "backlog",
+      "body": "A note the person is done with.",
+      "questions": []
+    },
+    {
+      "key": "e2e-archive-webkit-768x1024",
+      "title": "Done note (WebKit tablet)",
+      "column": "backlog",
+      "body": "A note the person is done with.",
+      "questions": []
+    },
+    {
+      "key": "e2e-archive-webkit-1280x800",
+      "title": "Done note (WebKit desktop)",
+      "column": "backlog",
+      "body": "A note the person is done with.",
+      "questions": []
+    },
+    {
       "key": "e2e-poll-mobile-375x667",
       "title": "Stale note (phone)",
       "column": "backlog",

@@ -38,13 +38,16 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::{
-    ArtifactSummary, CardAnswerOutcome, CardAnswerRequest, CardDeleteOutcome, CardDeleteRequest,
-    EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery, IngestRequest, IngestSummary,
-    KanbanBoard, NodeDetail, SearchRequest, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome,
-    WorkflowStartRequest,
+    ArtifactSummary, CardAnswerOutcome, CardAnswerRequest, CardArchiveRequest, CardChangeOutcome,
+    CardDeleteOutcome, CardDeleteRequest, CardMoveRequest, EnrichmentCoverage, FeApi, FeError,
+    GraphView, GraphViewQuery, IngestRequest, IngestSummary, KanbanBoard, NodeDetail,
+    SearchRequest, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest,
     card_answer::{CardAnswerError, CardAnswerRunner},
     parse_node_id,
-    work_board::{CardDeleteError, KanbanBoardError, kanban_board, kanban_card_delete},
+    work_board::{
+        CardChangeError, CardDeleteError, KanbanBoardError, kanban_board, kanban_card_archive,
+        kanban_card_delete, kanban_card_move,
+    },
     workflow_start::{DeclaredRunError, WorkflowStartError, WorkflowStarter},
 };
 
@@ -79,6 +82,9 @@ pub struct RouterState {
     card_answer: CardAnswerHost,
     /// The runner a start drives, or why this host has none.
     workflow_start: WorkflowStartHost,
+    /// Who a move or an archive made on this host is written as, or `None`
+    /// when the host names nobody.
+    board_person: Option<hylla_work::Author>,
 }
 
 /// Who serves `POST /card_answer` on this host.
@@ -102,6 +108,9 @@ const NO_WORKFLOWS: &str = "this host runs no workflows, so no answer can resume
 
 /// The refusal of a host that never said why it cannot start one.
 const NO_START: &str = "this host runs no workflows, so none can be started here";
+
+/// The refusal of a host that names nobody to write a board change as.
+const NO_PERSON: &str = "this host names no person, so a board change has no one to be written as";
 
 /// Why a [`RouterState`] could not be built.
 #[derive(Debug, thiserror::Error)]
@@ -140,6 +149,7 @@ impl RouterState {
             work: Arc::new(work),
             card_answer: CardAnswerHost::NotHosted(NO_WORKFLOWS.into()),
             workflow_start: WorkflowStartHost::NotHosted(NO_START.into()),
+            board_person: None,
         })
     }
 
@@ -177,6 +187,14 @@ impl RouterState {
     #[must_use]
     pub fn without_workflow_start(mut self, why: impl Into<String>) -> Self {
         self.workflow_start = WorkflowStartHost::NotHosted(why.into().into());
+        self
+    }
+
+    /// Writes every move and archive made through `POST /card_move` and
+    /// `POST /card_archive` as `person`. Without it both answer 501.
+    #[must_use]
+    pub fn with_board_person(mut self, person: hylla_work::Author) -> Self {
+        self.board_person = Some(person);
         self
     }
 }
@@ -250,13 +268,18 @@ pub fn router(state: RouterState) -> Router {
         .route("/kanban_board_mark", get(kanban_board_mark_route))
         .route("/kanban_card", get(kanban_card_route))
         .route("/attachment", get(attachment_route))
-        .route("/attachment_trust", post(attachment_trust_set_route))
+        .route(
+            "/attachment_trust",
+            get(attachment_trust_route).post(attachment_trust_set_route),
+        )
         .route("/file_trust_list", get(file_trust_list))
         .route("/file_trust_revoke", post(file_trust_revoke))
         .route("/attachment_limits", get(attachment_limits_get))
         .route("/attachment_limits_set", post(attachment_limits_set))
         .route("/card_answer", post(card_answer_route))
         .route("/card_delete", post(card_delete_route))
+        .route("/card_move", post(card_move_route))
+        .route("/card_archive", post(card_archive_route))
         .with_state(state)
 }
 
@@ -481,34 +504,40 @@ async fn attachment_route(
     State(state): State<RouterState>,
     Query(q): Query<AttachmentQuery>,
 ) -> Result<Response, SettingsHttpError> {
-    use hylla_work::WorkError as W;
     match crate::work_board::attachment_read(&state.work, &state.settings, &q.id).await {
         Ok((meta, bytes)) => {
             let media = HeaderValue::from_str(&meta.media_type)
                 .map_err(|e| SettingsHttpError::Internal(e.to_string()))?;
             Ok(([(header::CONTENT_TYPE, media)], bytes).into_response())
         }
-        Err(e) => {
-            let status = match &e {
-                KanbanBoardError::Work(W::UnknownAttachment { .. }) => StatusCode::NOT_FOUND,
-                KanbanBoardError::Work(
-                    W::AttachmentGone { .. }
-                    | W::AttachmentChanged { .. }
-                    | W::AttachmentRefused { .. }
-                    | W::AttachmentTooLarge { .. },
-                ) => StatusCode::CONFLICT,
-                // A settings gap the reader can fix, refused in the same words
-                // the desktop app shows, never a server fault.
-                KanbanBoardError::AttachmentLimitsUndeclared => StatusCode::CONFLICT,
-                // Not a fault: the owner has not said yes. The body carries
-                // what the prompt shows.
-                KanbanBoardError::AttachmentUntrusted(_) => StatusCode::FORBIDDEN,
-                _ => return Err(e.into()),
-            };
-            let refusal = crate::work_board::attachment_refusal(&e);
-            Ok((status, Json(refusal)).into_response())
-        }
+        Err(e) => attachment_refused(e),
     }
+}
+
+/// A refused attachment call as the person reads it: the status says whose
+/// it is to fix, and the body is the desktop's own words, `error` naming the
+/// file and `detail` holding its path.
+fn attachment_refused(e: KanbanBoardError) -> Result<Response, SettingsHttpError> {
+    use hylla_work::WorkError as W;
+    let status = match &e {
+        KanbanBoardError::Work(W::UnknownAttachment { .. }) => StatusCode::NOT_FOUND,
+        KanbanBoardError::Work(
+            W::AttachmentGone { .. }
+            | W::AttachmentChanged { .. }
+            | W::AttachmentRefused { .. }
+            | W::AttachmentTooLarge { .. }
+            | W::AttachmentPath { .. },
+        ) => StatusCode::CONFLICT,
+        // A settings gap the reader can fix, refused in the same words the
+        // desktop app shows, never a server fault.
+        KanbanBoardError::AttachmentLimitsUndeclared => StatusCode::CONFLICT,
+        // Not a fault: the owner has not said yes. The body carries what the
+        // prompt shows.
+        KanbanBoardError::AttachmentUntrusted(_) => StatusCode::FORBIDDEN,
+        _ => return Err(e.into()),
+    };
+    let refusal = crate::work_board::attachment_refusal(&e);
+    Ok((status, Json(refusal)).into_response())
 }
 
 /// `{ "id", "decision": "trusted|denied" }` for `POST /attachment_trust`.
@@ -524,18 +553,28 @@ struct AttachmentTrustReq {
 async fn attachment_trust_set_route(
     State(state): State<RouterState>,
     WireJson(req): WireJson<AttachmentTrustReq>,
-) -> Result<Json<crate::work_board::AttachmentTrust>, SettingsHttpError> {
+) -> Result<Response, SettingsHttpError> {
     let decision =
         crate::work_board::owner_decision(&req.decision).map_err(SettingsHttpError::Bad)?;
     let _write = state.settings_write.lock().await;
     match crate::work_board::attachment_trust_set(&state.work, &state.settings, &req.id, decision)
         .await
     {
-        Ok(trust) => Ok(Json(trust)),
-        Err(KanbanBoardError::Work(hylla_work::WorkError::UnknownAttachment { .. })) => Err(
-            SettingsHttpError::NotFound("This file is no longer on the board.".to_owned()),
-        ),
-        Err(e) => Err(e.into()),
+        Ok(trust) => Ok(Json(trust).into_response()),
+        Err(e) => attachment_refused(e),
+    }
+}
+
+/// `GET /attachment_trust?id=`: what Hylla knows about one linked file as it
+/// is now, and whether the owner trusts it, by attachment id only. An unknown
+/// id is a 404; a file gone or over the limit a 409 in the desktop's words.
+async fn attachment_trust_route(
+    State(state): State<RouterState>,
+    Query(q): Query<AttachmentQuery>,
+) -> Result<Response, SettingsHttpError> {
+    match crate::work_board::attachment_trust(&state.work, &state.settings, &q.id).await {
+        Ok(trust) => Ok(Json(trust).into_response()),
+        Err(e) => attachment_refused(e),
     }
 }
 
@@ -610,6 +649,44 @@ async fn card_delete_route(
 ) -> Result<Json<CardDeleteOutcome>, SettingsHttpError> {
     Ok(Json(
         kanban_card_delete(&state.work, &req.card_id, &req.card_version, &req.thread).await?,
+    ))
+}
+
+/// The person a board change on this host is written as.
+fn board_person(state: &RouterState) -> Result<hylla_work::Author, SettingsHttpError> {
+    state
+        .board_person
+        .clone()
+        .ok_or_else(|| SettingsHttpError::NotHosted(NO_PERSON.to_owned()))
+}
+
+/// `POST /card_move`: the person moves a board card to a declared column.
+async fn card_move_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<CardMoveRequest>,
+) -> Result<Json<CardChangeOutcome>, SettingsHttpError> {
+    let person = board_person(&state)?;
+    Ok(Json(
+        kanban_card_move(
+            &state.work,
+            &state.settings,
+            &req.card_id,
+            &req.card_version,
+            &req.column,
+            person,
+        )
+        .await?,
+    ))
+}
+
+/// `POST /card_archive`: the person takes a board card off the board.
+async fn card_archive_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<CardArchiveRequest>,
+) -> Result<Json<CardChangeOutcome>, SettingsHttpError> {
+    let person = board_person(&state)?;
+    Ok(Json(
+        kanban_card_archive(&state.work, &req.card_id, &req.card_version, person).await?,
     ))
 }
 
@@ -749,6 +826,20 @@ impl From<CardDeleteError> for SettingsHttpError {
                 SettingsHttpError::Conflict(e.to_string())
             }
             CardDeleteError::Work(_) => SettingsHttpError::Internal(e.to_string()),
+        }
+    }
+}
+
+impl From<CardChangeError> for SettingsHttpError {
+    fn from(e: CardChangeError) -> Self {
+        match e {
+            CardChangeError::UnknownCard { .. } => SettingsHttpError::NotFound(e.to_string()),
+            CardChangeError::NotABoardCard { .. } | CardChangeError::UndeclaredColumn { .. } => {
+                SettingsHttpError::Bad(e.to_string())
+            }
+            CardChangeError::Drift { .. } => SettingsHttpError::Conflict(e.to_string()),
+            CardChangeError::Board(inner) => inner.into(),
+            CardChangeError::Work(_) => SettingsHttpError::Internal(e.to_string()),
         }
     }
 }
@@ -2397,6 +2488,32 @@ mod tests {
             .expect("infallible");
         assert_eq!(trusted.status(), StatusCode::OK);
 
+        // The facts alone, by GET on the same path: the path and the answer.
+        let facts = |id: &str| {
+            let uri = format!("/attachment_trust?id={}", urlencoding(id));
+            oneshot(
+                app.clone(),
+                axum::http::Request::get(uri)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+        };
+        let read = facts(attached.id.as_str()).await.expect("infallible");
+        assert_eq!(read.status(), StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(read.into_body(), 64 * 1024)
+                .await
+                .expect("body"),
+        )
+        .expect("the facts");
+        assert_eq!(body["state"], "trusted");
+        assert_eq!(
+            body["path"].as_str().map(std::path::Path::new),
+            png.canonicalize().ok().as_deref()
+        );
+        let none = facts(card.id.as_str()).await.expect("infallible");
+        assert_eq!(none.status(), StatusCode::NOT_FOUND);
+
         let ok = get(attached.id.as_str()).await.expect("infallible");
         assert_eq!(ok.status(), StatusCode::OK);
         assert_eq!(ok.headers()[header::CONTENT_TYPE], "image/png");
@@ -2423,6 +2540,31 @@ mod tests {
         );
         let detail = body["detail"].as_str().expect("the path waits behind More");
         assert!(detail.contains("shot.png"), "{detail}");
+
+        // Followed as a link, the edited file is asked about again; gone, it
+        // is a refusal in words, never a server fault.
+        let edited = facts(attached.id.as_str()).await.expect("infallible");
+        assert_eq!(edited.status(), StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(edited.into_body(), 64 * 1024)
+                .await
+                .expect("body"),
+        )
+        .expect("the facts");
+        assert_eq!(body["state"], "changed");
+        std::fs::remove_file(&png).expect("remove");
+        let gone = facts(attached.id.as_str()).await.expect("infallible");
+        assert_eq!(gone.status(), StatusCode::CONFLICT);
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(gone.into_body(), 64 * 1024)
+                .await
+                .expect("body"),
+        )
+        .expect("a JSON refusal");
+        assert_eq!(
+            body["error"],
+            "The file shot.png can't be read where it was attached. Select More to see why."
+        );
     }
 
     /// With no size limit declared, `GET /attachment` is the same refusal the
@@ -2783,6 +2925,124 @@ mod tests {
         assert_eq!(again.status(), StatusCode::NOT_FOUND);
         let held = delete(&parent, &[]).await.expect("infallible");
         assert_eq!(held.status(), StatusCode::CONFLICT);
+    }
+
+    /// `/card_move` and `/card_archive` write as the host's person and refuse
+    /// by status; a host that names nobody answers 501 and writes nothing.
+    #[tokio::test]
+    async fn card_move_and_archive_routes_write_as_the_hosts_person() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        settings.vocab_column_declare("todo", 1000).await.unwrap();
+        settings.vocab_column_declare("done", 1010).await.unwrap();
+        let work = empty_work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).expect("cols");
+        let card = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "k".into(),
+                    author: hylla_work::Author::new("agent").expect("author"),
+                    title: "k".into(),
+                    column: "todo".into(),
+                    body: "b".into(),
+                },
+                &cols,
+            )
+            .await
+            .expect("card");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        // The move is written as the host's person; that the author lands is
+        // the work-board suite's to prove, since this router owns the graph.
+        let nobody = router(
+            RouterState::new(api.clone(), settings.clone(), empty_work().await)
+                .await
+                .expect("state"),
+        );
+        let hosted = router(
+            RouterState::new(api, settings, work)
+                .await
+                .expect("state")
+                .with_board_person(hylla_work::Author::new("evan").expect("person")),
+        );
+        let post = |app: &Router, path: &str, body: serde_json::Value| {
+            let request = axum::http::Request::post(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("request");
+            oneshot(app.clone(), request)
+        };
+        let outcome = |response: Response| async move {
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .expect("body");
+            (
+                status,
+                serde_json::from_slice::<CardChangeOutcome>(&bytes).ok(),
+            )
+        };
+        let version = card.uuid.to_string();
+        let to_done = serde_json::json!({
+            "card_id": card.id.as_str(), "card_version": version, "column": "done",
+        });
+
+        let archive = serde_json::json!({ "card_id": card.id.as_str(), "card_version": version });
+        for (path, body) in [("/card_move", &to_done), ("/card_archive", &archive)] {
+            let unhosted = post(&nobody, path, body.clone()).await.expect("infallible");
+            assert_eq!(unhosted.status(), StatusCode::NOT_IMPLEMENTED, "{path}");
+        }
+
+        let (status, moved) = outcome(
+            post(&hosted, "/card_move", to_done.clone())
+                .await
+                .expect("infallible"),
+        )
+        .await;
+        let moved = moved.expect("an outcome");
+        assert_eq!((status, moved.column.as_str()), (StatusCode::OK, "done"));
+
+        let stale = post(&hosted, "/card_move", to_done)
+            .await
+            .expect("infallible");
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        let nowhere = post(
+            &hosted,
+            "/card_move",
+            serde_json::json!({
+                "card_id": card.id.as_str(), "card_version": moved.version, "column": "x",
+            }),
+        )
+        .await
+        .expect("infallible");
+        assert_eq!(nowhere.status(), StatusCode::BAD_REQUEST);
+
+        let (status, archived) = outcome(
+            post(
+                &hosted,
+                "/card_archive",
+                serde_json::json!({ "card_id": card.id.as_str(), "card_version": moved.version }),
+            )
+            .await
+            .expect("infallible"),
+        )
+        .await;
+        assert_eq!(
+            (status, archived.map(|a| a.archived)),
+            (StatusCode::OK, Some(true))
+        );
+        let unknown = post(
+            &hosted,
+            "/card_archive",
+            serde_json::json!({ "card_id": "hylla.work@main/card/none", "card_version": "v" }),
+        )
+        .await
+        .expect("infallible");
+        assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
     }
 
     /// `/ui_layout` round-trips the one layout row, refuses an invalid layout
@@ -3421,6 +3681,7 @@ mod tests {
             work: Arc::new(empty_work().await),
             card_answer: CardAnswerHost::NotHosted(NO_WORKFLOWS.into()),
             workflow_start: WorkflowStartHost::NotHosted(NO_START.into()),
+            board_person: None,
         };
         let delete_claude = || {
             harness_delete(
@@ -3506,6 +3767,7 @@ mod tests {
             work: Arc::new(empty_work().await),
             card_answer: CardAnswerHost::NotHosted(NO_WORKFLOWS.into()),
             workflow_start: WorkflowStartHost::NotHosted(NO_START.into()),
+            board_person: None,
         };
         let delete_profile = || {
             harness_delete(

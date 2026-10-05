@@ -1,0 +1,366 @@
+// @vitest-environment jsdom
+
+import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import { goBack } from "@/lib/back";
+import {
+  type AttachmentTrust,
+  createHyllaClient,
+  type KanbanAttachment,
+  type KanbanColumn,
+  type KanbanFreeCard,
+} from "@/lib/hylla";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { pickCardAction } from "./cardActions.test-support";
+import { KanbanCardDetail } from "./KanbanCardDetail";
+
+// The card, its menu, its file open and Hylla's own client run for real. Only
+// the desktop answers, through Tauri's own IPC mock, at the true boundary.
+// Installed before any module loads: some ask the desktop as they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  mocks.mockIPC(() => null);
+});
+
+/** Every command the card sent the desktop, with its arguments. */
+let sent: { cmd: string; args: unknown }[] = [];
+/** How the desktop answers each command; a thrown value is its refusal. */
+let desktop: Record<string, (args: unknown) => unknown> = {};
+
+beforeEach(() => {
+  stubDraftStorage();
+  sent = [];
+  desktop = {};
+  mockWindows("main");
+  mockIPC((cmd, args) => {
+    sent.push({ cmd, args });
+    const answer = desktop[cmd];
+    if (answer === undefined) throw `the test's desktop has no ${cmd}`;
+    return answer(args);
+  });
+});
+afterEach(() => {
+  cleanup();
+  clearMocks();
+  vi.unstubAllGlobals();
+});
+
+const ID = "hylla.work@main/card/release";
+const COLUMNS: KanbanColumn[] = [
+  { name: "backlog", label: "Backlog", position: 0 },
+  { name: "waiting_on_human", label: "Waiting on you", position: 1 },
+  { name: "done", label: "Done", position: 2 },
+];
+
+const NOTES: KanbanAttachment = {
+  attachment_id: "hylla.work@main/attachment/notes",
+  file_name: "notes.md",
+  size: 7,
+  sha256: "0".repeat(64),
+  media_type: "text/markdown",
+  author: "orchestrator",
+};
+
+function boardCard(): KanbanFreeCard {
+  return {
+    id: ID,
+    title: "Release name",
+    column: "waiting_on_human",
+    branch: null,
+    body: "",
+    attachments: [NOTES],
+    version: "v1",
+    author: "orchestrator",
+    created_seq: 1,
+    updated_seq: 3,
+    comments: [],
+    questions: [],
+    outcomes: [],
+  };
+}
+
+function facts(state: AttachmentTrust["state"]): AttachmentTrust {
+  return {
+    attachment_id: NOTES.attachment_id,
+    state,
+    file_name: "notes.md",
+    path: "/work/notes.md",
+    size: 7,
+    media_type: "text/markdown",
+    sha256: "0".repeat(64),
+    attached_by: "orchestrator",
+    attached_to: "card",
+    card_title: "Release name",
+  };
+}
+
+function open(
+  props: { onOpenFile?: (path: string) => void; shown?: boolean } = {},
+) {
+  const told = {
+    onClose: vi.fn(),
+    onDeleted: vi.fn(),
+    onArchived: vi.fn(),
+    onMoved: vi.fn(),
+  };
+  const view = render(
+    <KanbanCardDetail
+      card={boardCard()}
+      columns={COLUMNS}
+      client={createHyllaClient({ transport: { kind: "tauri" } })}
+      onAnswered={vi.fn()}
+      {...told}
+      {...props}
+    />,
+  );
+  return { ...told, view };
+}
+
+const pick = (item: string) => pickCardAction(item);
+
+/** What the header says the card's column is. */
+const status = () =>
+  screen
+    .getByRole("region", { name: "Release name" })
+    .querySelector('[data-slot="card-description"]')?.textContent;
+
+describe("the card actions control", () => {
+  it("moves one column right, then left, each from the version the last move left", async () => {
+    let version = 1;
+    desktop.hylla_card_move = (args) => {
+      const { request } = args as { request: { column: string } };
+      version += 1;
+      return {
+        card_id: ID,
+        version: `v${version}`,
+        column: request.column,
+        archived: false,
+      };
+    };
+    const { onMoved } = open();
+
+    await pick("Move right to Done");
+    await waitFor(() => expect(status()).toBe("In Done"));
+    expect(screen.getByTestId("kanban-answer-status").textContent).toBe(
+      "Moved to Done.",
+    );
+    await pick("Move left to Waiting on you");
+    await waitFor(() => expect(status()).toBe("In Waiting on you"));
+
+    expect(sent.map((s) => s.args)).toEqual([
+      { request: { card_id: ID, card_version: "v1", column: "done" } },
+      {
+        request: {
+          card_id: ID,
+          card_version: "v2",
+          column: "waiting_on_human",
+        },
+      },
+    ]);
+    expect(sent.map((s) => s.cmd)).toEqual([
+      "hylla_card_move",
+      "hylla_card_move",
+    ]);
+    expect(onMoved).toHaveBeenCalledTimes(2);
+  });
+
+  it("moves to any declared column by name, and offers the end columns no further step", async () => {
+    desktop.hylla_card_move = () => ({
+      card_id: ID,
+      version: "v2",
+      column: "backlog",
+      archived: false,
+    });
+    open();
+    await pick("Backlog");
+    await waitFor(() => expect(status()).toBe("In Backlog"));
+    fireEvent.keyDown(screen.getByRole("button", { name: "Card actions" }), {
+      key: "Enter",
+    });
+    const menu = await screen.findByRole("menu");
+    expect(
+      within(menu)
+        .getByRole("menuitem", { name: "Move left" })
+        .getAttribute("data-disabled"),
+    ).not.toBeNull();
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Move to…" }));
+    const columns = await screen.findByTestId("kanban-card-move-to");
+    expect(
+      within(columns).getByRole("heading", {
+        name: "Move “Release name” to",
+      }),
+    ).toBeTruthy();
+    expect(
+      within(columns)
+        .getAllByRole("button")
+        .filter((b) => b.hasAttribute("data-move-column"))
+        .map((b) => [
+          b.textContent,
+          (b as HTMLButtonElement).disabled,
+          b.getAttribute("aria-current"),
+        ]),
+    ).toEqual([
+      ["Backlog", true, "true"],
+      ["Waiting on you", false, null],
+      ["Done", false, null],
+    ]);
+  });
+
+  it("archives only after asking, and Cancel archives nothing", async () => {
+    desktop.hylla_card_archive = () => ({
+      card_id: ID,
+      version: "v2",
+      column: "waiting_on_human",
+      archived: true,
+    });
+    const { onArchived } = open();
+
+    await pick("Archive…");
+    const ask = await screen.findByRole("alertdialog", {
+      name: "Archive “Release name”?",
+    });
+    expect(ask.textContent).toContain("Nothing on it is deleted.");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(ask).getByRole("button", { name: "Cancel" }),
+      ),
+    );
+    fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(sent).toEqual([]);
+
+    await pick("Archive…");
+    const again = await screen.findByRole("alertdialog");
+    await act(async () => {
+      fireEvent.click(
+        within(again).getByRole("button", { name: "Archive card" }),
+      );
+    });
+    expect(sent).toEqual([
+      {
+        cmd: "hylla_card_archive",
+        args: { request: { card_id: ID, card_version: "v1" } },
+      },
+    ]);
+    expect(onArchived).toHaveBeenCalledWith("Release name");
+  });
+
+  it("shows a refused move with the desktop's reason, and keeps the card", async () => {
+    desktop.hylla_card_move = () => {
+      throw `card "${ID}" changed since it was read; reload and try again`;
+    };
+    const { onMoved } = open();
+    await pick("Move right to Done");
+    const alert = await screen.findByTestId("kanban-card-actions-error");
+    expect(alert.getAttribute("role")).toBe("alert");
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(alert.textContent).toContain("Move refused");
+    expect(alert.textContent).toContain("changed since it was read");
+    expect(onMoved).not.toHaveBeenCalled();
+    expect(status()).toBe("In Waiting on you");
+  });
+});
+
+describe("a file the card links", () => {
+  const chip = () =>
+    screen.getByRole("button", { name: "Open linked file notes.md, 7 B" });
+
+  it("opens a trusted file where every file opens, with no window of the card's own", async () => {
+    desktop.hylla_attachment_trust = () => facts("trusted");
+    const onOpenFile = vi.fn();
+    open({ onOpenFile });
+    fireEvent.click(chip());
+    await waitFor(() =>
+      expect(onOpenFile).toHaveBeenCalledWith(
+        "/work/notes.md",
+        expect.objectContaining({ mediaType: "text/markdown" }),
+      ),
+    );
+    expect(sent.map((s) => s.args)).toEqual([
+      { attachmentId: NOTES.attachment_id },
+    ]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText("Back to card")).toBeNull();
+  });
+
+  it("asks first about a file never opened, and opens it once trusted", async () => {
+    desktop.hylla_attachment_trust = () => facts("unknown");
+    desktop.hylla_attachment_trust_set = () => facts("trusted");
+    const onOpenFile = vi.fn();
+    open({ onOpenFile });
+    fireEvent.click(chip());
+    const ask = await screen.findByRole("dialog", { name: "Trust this file?" });
+    expect(onOpenFile).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(within(ask).getByTestId("file-trust-allow"));
+    });
+    expect(onOpenFile).toHaveBeenCalledWith(
+      "/work/notes.md",
+      expect.objectContaining({ mediaType: "text/markdown" }),
+    );
+    expect(sent.map((s) => s.cmd)).toEqual([
+      "hylla_attachment_trust",
+      "hylla_attachment_trust_set",
+    ]);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("opens nothing for a file the person chose not to open, and says so", async () => {
+    desktop.hylla_attachment_trust = () => facts("denied");
+    const onOpenFile = vi.fn();
+    open({ onOpenFile });
+    fireEvent.click(chip());
+    const said = await screen.findByTestId("file-trust-denied");
+    expect(said.textContent).toContain("You chose not to open this file.");
+    expect(onOpenFile).not.toHaveBeenCalled();
+  });
+
+  it("says where the board runs alone that files open in the app, after asking about trust as the app does", async () => {
+    desktop.hylla_attachment_trust = () => facts("trusted");
+    open();
+    fireEvent.click(chip());
+    const said = await screen.findByTestId("card-file-nowhere");
+    // One short line that says what to do (DL-521 item 10).
+    expect(said.textContent).toBe(
+      "Open this card in the Hylla app to see its files.",
+    );
+    expect(sent.map((s) => s.cmd)).toEqual(["hylla_attachment_trust"]);
+  });
+});
+
+describe("back while a file is open in front of the card", () => {
+  it("is the card's only while the card is on screen", () => {
+    const shown = open({ shown: false });
+    act(() => {
+      goBack();
+    });
+    expect(shown.onClose).not.toHaveBeenCalled();
+    shown.view.rerender(
+      <KanbanCardDetail
+        card={boardCard()}
+        columns={COLUMNS}
+        client={createHyllaClient({ transport: { kind: "tauri" } })}
+        onAnswered={vi.fn()}
+        onClose={shown.onClose}
+        onDeleted={shown.onDeleted}
+        onArchived={shown.onArchived}
+        onMoved={shown.onMoved}
+        shown
+      />,
+    );
+    act(() => {
+      goBack();
+    });
+    expect(shown.onClose).toHaveBeenCalledTimes(1);
+  });
+});

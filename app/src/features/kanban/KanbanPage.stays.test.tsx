@@ -19,6 +19,8 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { pickCardAction } from "./cardActions.test-support";
+import { wordsOf } from "./CardText.test-support";
 import { answerDraftKey } from "./KanbanCardDetail";
 import KanbanPage from "./KanbanPage";
 import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
@@ -33,6 +35,15 @@ let kept: Storage;
 beforeEach(() => {
   kept = stubDraftStorage();
 });
+
+/** How many typed texts the device keeps; the same store holds other things. */
+function keptTexts(): number {
+  let n = 0;
+  for (let i = 0; i < kept.length; i++) {
+    if (kept.key(i)?.startsWith("hylla:field-draft:")) n += 1;
+  }
+  return n;
+}
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -149,10 +160,10 @@ async function openAndType() {
   render(<KanbanPage client={client} />);
   fireEvent.click(
     await screen.findByRole("button", {
-      name: "Open Release name, 1 open question",
+      name: "Open Release name, 1 open question, new",
     }),
   );
-  const panel = await screen.findByRole("dialog", { name: "Release name" });
+  const panel = await screen.findByRole("region", { name: "Release name" });
   const box = (await screen.findByLabelText(BOX)) as HTMLTextAreaElement;
   fireEvent.change(box, { target: { value: TYPED } });
   expect(kept.getItem(`hylla:field-draft:${answerDraftKey(CARD, Q)}`)).toBe(
@@ -259,7 +270,7 @@ describe("a card open while somebody else changes the board", () => {
     fireEvent.click(
       within(panel).getByRole("button", { name: "Discard my text" }),
     );
-    expect(kept.length).toBe(0);
+    expect(keptTexts()).toBe(0);
     expect(screen.queryByTestId("kanban-answer-closed")).toBe(null);
     expect(screen.queryByLabelText(BOX)).toBe(null);
   });
@@ -346,7 +357,7 @@ describe("a card open while somebody else changes the board", () => {
     );
     expect(screen.queryByTestId("kanban-answer-closed")).toBe(null);
     expect(screen.queryByLabelText(BOX)).toBe(null);
-    await waitFor(() => expect(kept.length).toBe(0));
+    await waitFor(() => expect(keptTexts()).toBe(0));
   });
 
   it("keeps the card open when it leaves the board, says so, and shows the typed text to copy", async () => {
@@ -379,7 +390,7 @@ describe("a card open while somebody else changes the board", () => {
 
     fireEvent.click(keep);
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBe(null));
-    expect(screen.getByRole("dialog", { name: "Release name" })).toBe(panel);
+    expect(screen.getByRole("region", { name: "Release name" })).toBe(panel);
     expect(screen.getByTestId("kanban-card-gone").textContent).toContain(
       "This card is no longer on the board.",
     );
@@ -388,7 +399,7 @@ describe("a card open while somebody else changes the board", () => {
     // Told once: later reads of the same board do not ask again.
     await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS * 1.5));
     expect(screen.queryByRole("alertdialog")).toBe(null);
-    expect(screen.getByRole("dialog", { name: "Release name" })).toBe(panel);
+    expect(screen.getByRole("region", { name: "Release name" })).toBe(panel);
   }, 15_000);
 
   it("shows text stranded on a question someone closed, when the card then leaves the board", async () => {
@@ -464,7 +475,7 @@ describe("a card open while somebody else changes the board", () => {
 
     fireEvent.click(within(ask).getByRole("button", { name: "Keep it open" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBe(null));
-    expect(screen.getByRole("dialog", { name: "Release name" })).toBe(panel);
+    expect(screen.getByRole("region", { name: "Release name" })).toBe(panel);
     expect(screen.getByLabelText(BOX)).toBe(box);
     expect(box.value).toBe(TYPED);
   }, 15_000);
@@ -479,7 +490,7 @@ describe("a card open while somebody else changes the board", () => {
     const read = client.kanbanBoard as ReturnType<typeof vi.fn>;
     fireEvent.keyDown(panel, { key: "Escape" });
     await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Release name" })).toBe(null),
+      expect(screen.queryByRole("region", { name: "Release name" })).toBe(null),
     );
 
     change((c) => ({ ...c, questions: [], comments: [], outcomes: [] }));
@@ -491,7 +502,7 @@ describe("a card open while somebody else changes the board", () => {
         NEXT_READ,
       ),
     );
-    const reopened = await screen.findByRole("dialog", {
+    const reopened = await screen.findByRole("region", {
       name: "Release name",
     });
     expect(reopened.textContent).toContain("Questions (0)");
@@ -692,7 +703,7 @@ describe("a card open while somebody else changes the board", () => {
   it("says nothing was typed when the text was cleared before the card left the board", async () => {
     const { box, change } = await openAndType();
     fireEvent.change(box, { target: { value: "" } });
-    expect(kept.length).toBe(0);
+    expect(keptTexts()).toBe(0);
     change(() => null);
     const ask = await screen.findByRole(
       "alertdialog",
@@ -730,7 +741,7 @@ describe("a card open while somebody else changes the board", () => {
     fireEvent.change(box, { target: { value: "   " } });
     fireEvent.keyDown(panel, { key: "Escape" });
     await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Release name" })).toBe(null),
+      expect(screen.queryByRole("region", { name: "Release name" })).toBe(null),
     );
     change((c) => ({ ...c, questions: [], comments: [], outcomes: [] }));
     fireEvent.click(
@@ -740,7 +751,7 @@ describe("a card open while somebody else changes the board", () => {
         NEXT_READ,
       ),
     );
-    const reopened = await screen.findByRole("dialog", {
+    const reopened = await screen.findByRole("region", {
       name: "Release name",
     });
     expect(reopened.textContent).toContain("Questions (0)");
@@ -773,7 +784,7 @@ describe("a card open while somebody else changes the board", () => {
     expect(ask.textContent).toContain("Nothing you typed is kept here.");
     expect(within(ask).queryAllByRole("textbox")).toEqual([]);
     // The other cards' text is untouched, for the cards it was typed on.
-    expect(kept.length).toBe(2);
+    expect(keptTexts()).toBe(2);
   }, 15_000);
 
   it("does not take a field kept under a question for the answer typed to it", async () => {
@@ -836,7 +847,7 @@ describe("a card open while somebody else changes the board", () => {
         const { panel, change } = await openAndType();
         fireEvent.keyDown(panel, { key: "Escape" });
         await waitFor(() =>
-          expect(screen.queryByRole("dialog", { name: "Release name" })).toBe(
+          expect(screen.queryByRole("region", { name: "Release name" })).toBe(
             null,
           ),
         );
@@ -848,7 +859,7 @@ describe("a card open while somebody else changes the board", () => {
             NEXT_READ,
           ),
         );
-        const reopened = await screen.findByRole("dialog", {
+        const reopened = await screen.findByRole("region", {
           name: "Release name",
         });
         expect(within(reopened).getByLabelText("Your kept text")).toBeTruthy();
@@ -1021,7 +1032,7 @@ describe("a card open while somebody else changes the board", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
     });
-    expect(kept.length).toBe(0);
+    expect(keptTexts()).toBe(0);
     change(() => null);
     const ask = await screen.findByRole(
       "alertdialog",
@@ -1093,11 +1104,11 @@ describe("a card open while somebody else changes the board", () => {
     expect(item.getAttribute("data-question-open")).toBe("false");
     expect(item.textContent).toContain("Answered");
     expect(item.textContent).not.toContain("Open");
-    expect(within(item).getByRole("list", { name: "Answer" }).textContent).toBe(
+    expect(wordsOf(within(item).getByRole("list", { name: "Answer" }))).toBe(
       `${TYPED}You`,
     );
     expect(screen.queryByLabelText(BOX)).toBe(null);
-    expect(kept.length).toBe(0);
+    expect(keptTexts()).toBe(0);
     // Nothing is left to send, so nothing is said about sending.
     expect(screen.getByTestId("kanban-card-gone").textContent).toBe(
       "This card is no longer on the board.Someone archived or deleted it.",
@@ -1142,11 +1153,9 @@ describe("a card open while somebody else changes the board", () => {
       { name: "This card is no longer on the board" },
       NEXT_READ,
     );
-    fireEvent.click(
-      within(ask).getByRole("button", { name: "Close the card" }),
-    );
+    fireEvent.click(within(ask).getByRole("button", { name: "Back to board" }));
     await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Release name" })).toBe(null),
+      expect(screen.queryByRole("region", { name: "Release name" })).toBe(null),
     );
     expect(kept.getItem(`hylla:field-draft:${answerDraftKey(CARD, Q)}`)).toBe(
       TYPED,
@@ -1162,15 +1171,14 @@ describe("a card open while somebody else changes the board", () => {
         await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS * 1.5));
       },
     );
-    fireEvent.click(within(panel).getByText("Delete this card"));
-    fireEvent.click(within(panel).getByRole("button", { name: "Delete card" }));
+    await pickCardAction("Delete…", panel);
     const confirm = await screen.findByRole("alertdialog");
     fireEvent.click(
       within(confirm).getByRole("button", { name: "Delete card" }),
     );
     await waitFor(
       () =>
-        expect(screen.queryByRole("dialog", { name: "Release name" })).toBe(
+        expect(screen.queryByRole("region", { name: "Release name" })).toBe(
           null,
         ),
       { timeout: POLL_INTERVAL_MS * 4 },

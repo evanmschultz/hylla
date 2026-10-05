@@ -2,8 +2,8 @@ import { Button } from "@/components/ui/button";
 import { KeyboardDownGlyph } from "@/components/ui/keyboard-down-glyph";
 import { Textarea } from "@/components/ui/textarea";
 import { appliedZoom } from "@/lib/useZoom";
-import { raisesKeyboard } from "@/mobile/keyboardKeys";
 import { useKeyboardKeys, useStandingKeys } from "@/mobile/KeyboardKeysBar";
+import { raisesKeyboard } from "@/mobile/keyboardKeys";
 import {
   restingLayoutHeight,
   type ViewportBox,

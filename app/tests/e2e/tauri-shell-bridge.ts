@@ -76,9 +76,12 @@ export interface WindowRequest {
 /** Every `hylla_*` command the board issues, mapped to its HTTP route. */
 export const KANBAN_ROUTES: Record<string, string> = {
   hylla_kanban_board: "GET /kanban_board",
+  hylla_kanban_board_mark: "GET /kanban_board_mark",
   hylla_workflow_events: "GET /workflow_events",
   hylla_card_answer: "POST /card_answer",
   hylla_card_delete: "POST /card_delete",
+  hylla_card_move: "POST /card_move",
+  hylla_card_archive: "POST /card_archive",
 };
 
 /**

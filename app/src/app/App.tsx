@@ -34,7 +34,8 @@ import {
   NewEditorDialog,
   useEditorFileSync,
 } from "@/modules/editor";
-import { useDraftNotice } from "@/modules/editor/lib/drafts";
+import { clearDraft, useDraftNotice } from "@/modules/editor/lib/drafts";
+import { type LinkedFile, linkFile } from "@/modules/editor/lib/linkedFiles";
 import {
   saveActiveEditor,
   useSaveShortcut,
@@ -167,6 +168,7 @@ import {
   usePhoneLaunchMirror,
 } from "./hooks/useTerminalTargets";
 import { useWorkspaceSwitcher } from "./hooks/useWorkspaceSwitcher";
+import { boardOnScreen } from "./boardShown";
 import { useTabTrail } from "./tabTrail";
 import {
   type DockedSidebar,
@@ -679,10 +681,20 @@ export default function App() {
   );
   // A tapped question push lands on the board; the board opens the question.
   // On the phone the board is a tab, and closing the question is a step back
-  // to the tab the push took the reader from, if it is still there.
+  // to the tab the push took the reader from, if it is still there. On the
+  // desktop the board is a view: one already on screen, in the main area or
+  // its sidebar, opens the question where it is, and one that is not is
+  // shown where it lives, never moved.
+  const boardShown = boardOnScreen({
+    compact,
+    activeTabKind: activeTab?.kind,
+    main: mainViews,
+    view: FEATURE_VIEW.kanban,
+    inSidebar: LIVE_IN_SIDEBAR.kanban && isViewShowing(FEATURE_VIEW.kanban),
+  });
   useOpenBoardOnLinkedQuestion(
-    () => openHyllaFeature("kanban"),
-    activeTab?.kind === "kanban",
+    () => showFeature("kanban"),
+    boardShown,
     compact ? () => tabTrail.returnHere() : undefined,
   );
 
@@ -745,6 +757,22 @@ export default function App() {
 
   const { pendingAppClose, confirmAppClose, cancelAppClose } =
     useAppCloseGuard(tabsRef);
+
+  // A file closed with unsaved changes is saved, or reverted (DL-456 item
+  // 4). Revert drops the copy the phone keeps until a save or a revert.
+  const revertAndClose = useCallback(() => {
+    const closing = tabsRef.current.find((t) => t.id === pendingCloseTab);
+    if (closing?.kind === "editor") clearDraft(closing.path);
+    confirmClose();
+  }, [pendingCloseTab, confirmClose]);
+  const saveAndClose = useCallback(async () => {
+    if (pendingCloseTab === null) return;
+    const saved = await saveActiveEditor(
+      editorRefs.current.get(pendingCloseTab),
+    );
+    // A failed save says why where saves always do, and the file stays open.
+    if (saved === true) confirmClose();
+  }, [pendingCloseTab, confirmClose]);
 
   useEffect(() => {
     const live = new Set<number>();
@@ -922,6 +950,16 @@ export default function App() {
       else openFileTab(path, pin ?? false);
     },
     [openFileTab, newMarkdownTab],
+  );
+  // A file a board card links opens where every file opens (DL-456), kept
+  // open as an explicit open is. A picture or a PDF in it is read by the
+  // card's attachment id, so the phone, which has no path to it, shows it too.
+  const openCardFile = useCallback(
+    (path: string, linked: LinkedFile) => {
+      linkFile(path, linked);
+      handleOpenFile(path, true);
+    },
+    [handleOpenFile],
   );
 
   const handlePathRenamed = useCallback(
@@ -1640,6 +1678,7 @@ export default function App() {
               kind={kind}
               actions={actions}
               focusKey={focusKeyFor(view, "view")}
+              onOpenFile={openCardFile}
             />
           </KeptView>
         );
@@ -1801,6 +1840,7 @@ export default function App() {
                       onSetMarkdownView={setMarkdownView}
                       onOpenGraph={openGraphFeature}
                       onOpenTerminal={focusTerminalTab}
+                      onOpenFile={openCardFile}
                     />
                   </div>
 
@@ -1934,7 +1974,8 @@ export default function App() {
             tabs={tabs}
             pendingCloseTab={pendingCloseTab}
             onCancelClose={cancelClose}
-            onConfirmClose={confirmClose}
+            onConfirmClose={revertAndClose}
+            onSaveClose={saveAndClose}
             pendingTerminalCloseTab={pendingTerminalCloseTab}
             onCancelTerminalClose={cancelTerminalClose}
             onConfirmTerminalClose={confirmTerminalClose}
