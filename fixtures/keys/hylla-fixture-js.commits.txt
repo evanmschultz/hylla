@@ -1,0 +1,4 @@
+     1 c700647b feat: initial catalog fixture
+     2 ce090747 fix: clamp rounded amounts at zero
+     3 c2cc7ae6 feat: add bulk discount and rename formatCents to formatMoney
+     4 cd369256 refactor: move roundHalfUp into tax and remove legacy total

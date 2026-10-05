@@ -1,0 +1,4 @@
+     1 c923c43f docs: initial docs fixture
+     2 c1a166f8 docs: edit setup, preamble and scratch notes, add glossary
+     3 cc5e8563 docs: remove faq and move scratch notes to ideas
+     4 c63de0e3 docs: fix links to moved and removed pages
