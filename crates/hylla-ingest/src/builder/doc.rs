@@ -261,6 +261,21 @@ where
     Ok(kinds)
 }
 
+/// The kinds [`DocBuilder::build_bytes`] stored in `nodes`, its output for one
+/// file: the same answer [`minted_kinds`] reads off the source, without a
+/// second parse of it.
+pub(crate) fn minted_kinds_of(nodes: &[Node]) -> MintedKinds {
+    let mut kinds = MintedKinds::default();
+    kinds.fixed.insert(MARKDOWN_FILE_KIND);
+    if nodes
+        .iter()
+        .any(|node| node.core.kind.as_str() == MARKDOWN_SECTION_KIND)
+    {
+        kinds.fixed.insert(MARKDOWN_SECTION_KIND);
+    }
+    kinds
+}
+
 /// Every heading section of `src`, in source order.
 fn sections_of<E>(
     file_path: &Utf8Path,

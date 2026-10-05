@@ -88,6 +88,7 @@ impl Conn {
             // A function belongs to the connection, not the file, so every
             // connection that may run a vector search registers it.
             crate::distance::register(&conn)?;
+            conn.set_prepared_statement_cache_capacity(crate::apply::APPLY_STATEMENTS);
             Ok(conn)
         })
         .await?;

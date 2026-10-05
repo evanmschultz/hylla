@@ -13,7 +13,7 @@
 //! `ChangeSet` lands atomically or not at all (SPEC "the sole atomic write
 //! primitive" ruling).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use hylla_model::{
@@ -2135,13 +2135,14 @@ fn write_batch(
     enforce_non_overlap: bool,
 ) -> Result<BatchWriteOutcome, SqliteError> {
     let mut outcome = BatchWriteOutcome::default();
+    let probes = ProbePlan::for_scope(tx, scope_kind, artifact_id, branch, enforce_non_overlap)?;
 
     // Evictions run first (before this batch's own upserts): they close the
     // retired NODE windows under each path AND the incident EDGE windows anchored
     // to those nodes (WG1 / AF7(a)(b)(e)). Per-row + forward-guarded + re-add-aware
     // — see [`evict_paths`].
     if let Some(version) = batch_version {
-        let eviction = evict_paths(tx, cs, scope_kind, artifact_id, branch, version)?;
+        let eviction = evict_paths(tx, cs, scope_kind, artifact_id, branch, version, probes)?;
         outcome.windows_closed += eviction.windows_closed;
         outcome.committed_node_closes.extend(
             eviction
@@ -2163,6 +2164,7 @@ fn write_batch(
             branch,
             node,
             enforce_non_overlap,
+            probes.nodes,
         )?;
         outcome.windows_closed += closed;
         // A close belongs to the NODE that caused it, never to the batch: the
@@ -2186,11 +2188,63 @@ fn write_batch(
             branch,
             edge,
             enforce_non_overlap,
+            probes.edges,
         )?;
     }
 
     Ok(outcome)
 }
+
+/// Which tables a batch must probe row by row before it writes.
+///
+/// A scope holding no row of a table has no window there for a batch row to
+/// close or overlap, so every per-row probe against that table can only answer
+/// "none". The probes are skipped only on that evidence, read inside the
+/// writer's own `IMMEDIATE` transaction, and only for a batch already refused
+/// when it carries two rows for one identity (every caller that enforces
+/// non-overlap checks that before writing): such a batch cannot meet a row of
+/// its own either.
+#[derive(Debug, Clone, Copy)]
+struct ProbePlan {
+    nodes: bool,
+    edges: bool,
+}
+
+impl ProbePlan {
+    fn for_scope(
+        tx: &Connection,
+        scope_kind: &str,
+        artifact_id: &str,
+        branch: &str,
+        enforce_non_overlap: bool,
+    ) -> Result<Self, SqliteError> {
+        if !enforce_non_overlap {
+            return Ok(Self {
+                nodes: true,
+                edges: true,
+            });
+        }
+        let holds = |sql: &str| -> Result<bool, SqliteError> {
+            let mut stmt = tx.prepare_cached(sql)?;
+            Ok(stmt.query_row((scope_kind, artifact_id, branch), |row| row.get(0))?)
+        };
+        Ok(Self {
+            nodes: holds(
+                "SELECT EXISTS (SELECT 1 FROM nodes
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3)",
+            )?,
+            edges: holds(
+                "SELECT EXISTS (SELECT 1 FROM edges
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3)",
+            )?,
+        })
+    }
+}
+
+/// Distinct statement texts this module prepares through the connection's
+/// statement cache. The cache is sized to hold every one at once, so a large
+/// batch never re-prepares a statement the cache evicted between rows.
+pub(crate) const APPLY_STATEMENTS: usize = 27;
 
 /// Closes the version windows an eviction retires (AF7(a)/(b)/(e), WG1): the
 /// still-open NODE windows under each evicted `file_path` AND the incident EDGE
@@ -2228,6 +2282,7 @@ fn evict_paths(
     artifact_id: &str,
     branch: &str,
     version: Snapshot,
+    probes: ProbePlan,
 ) -> Result<BatchWriteOutcome, SqliteError> {
     let mut windows_closed = 0u64;
     // Identities the batch RE-OPENS — their prior window is `apply_node`'s to
@@ -2301,8 +2356,14 @@ fn evict_paths(
     // Corpus scope carries no artifact id root, so no path-derived bounds exist
     // for it and it keeps the locator arm alone.
     let evict_artifact = cs.scope.artifact();
+    // No node row in the scope means nothing under any path to retire.
+    let evicting = if probes.nodes {
+        cs.evict_file_paths.as_slice()
+    } else {
+        &[]
+    };
 
-    for path in &cs.evict_file_paths {
+    for path in evicting {
         // Drain the open rows under the path FIRST (no reentrant statement on
         // `tx` while a query cursor is live), then close each individually.
         let open: Vec<(String, i64)> = match evict_artifact {
@@ -2372,26 +2433,27 @@ fn evict_paths(
                 continue;
             }
             SnapshotWindow::open(Snapshot::new(open_start)).close(close_at)?;
-            tx.execute(
+            tx.prepare_cached(
                 "UPDATE nodes SET version_end = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                    AND node_id = ?5 AND version_start = ?6 AND version_end IS NULL",
-                (
-                    close_at.value(),
-                    scope_kind,
-                    artifact_id,
-                    branch,
-                    node_id.as_str(),
-                    open_start,
-                ),
-            )?;
+            )?
+            .execute((
+                close_at.value(),
+                scope_kind,
+                artifact_id,
+                branch,
+                node_id.as_str(),
+                open_start,
+            ))?;
             windows_closed += 1;
             retired_embedding_windows.insert(crate::reads::parse_node_id(&node_id)?, close_at);
             evicted.insert(node_id);
         }
     }
 
-    if !evicted.is_empty() || !readded_present.is_empty() {
+    // No edge row in the scope means no incident edge to close.
+    if probes.edges && (!evicted.is_empty() || !readded_present.is_empty()) {
         windows_closed += close_incident_edges(
             tx,
             IncidentCloseCtx {
@@ -2424,7 +2486,7 @@ fn open_rows_in_scope<P: rusqlite::Params>(
     sql: &str,
     params: P,
 ) -> Result<Vec<(String, i64)>, SqliteError> {
-    let mut stmt = tx.prepare(sql)?;
+    let mut stmt = tx.prepare_cached(sql)?;
     let mut rows = stmt.query(params)?;
     let mut open = Vec::new();
     while let Some(row) = rows.next()? {
@@ -2593,6 +2655,28 @@ fn close_incident_edges(tx: &Connection, ctx: IncidentCloseCtx<'_>) -> Result<u6
     let mut seen: BTreeSet<(String, String, String, String, i64)> = BTreeSet::new();
     // Each target carries its per-identity close version (DL-63 ruling 2).
     let mut targets: Vec<(String, String, String, String, i64, Snapshot)> = Vec::new();
+    // The batch's own edge identities, read once: per open incident edge they
+    // decide whether the batch re-opens it and where a restatement closes it.
+    let identity = |e: &'_ Edge| {
+        (
+            e.from.as_str().to_owned(),
+            e.to.as_str().to_owned(),
+            e.edge_family.as_str().to_owned(),
+            e.relation_kind.as_deref().unwrap_or("").to_owned(),
+        )
+    };
+    let reopened: HashSet<(String, String, String, String)> = cs
+        .edges
+        .iter()
+        .filter(|e| e.version.version_end.is_none())
+        .map(identity)
+        .collect();
+    let mut restated_at: HashMap<(String, String, String, String), Snapshot> = HashMap::new();
+    for e in cs.edges.iter().filter(|e| e.version.version_end.is_some()) {
+        restated_at
+            .entry(identity(e))
+            .or_insert(e.version.version_start);
+    }
     // RETIRED (absent) nodes probe BOTH endpoints at ANY provenance; RE-ADDED
     // (present) nodes probe OUTBOUND (`from_id`) ONLY and gate on ingest ownership
     // (`ingest_owned_only`) — see the fn doc (fixB / sol-d1-1 + QA-MAJOR). `seen`
@@ -2612,7 +2696,7 @@ fn close_incident_edges(tx: &Connection, ctx: IncidentCloseCtx<'_>) -> Result<u6
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                    AND {column} = ?4 AND version_end IS NULL"
             );
-            let mut stmt = tx.prepare(&sql)?;
+            let mut stmt = tx.prepare_cached(&sql)?;
             let mut rows = stmt.query((scope_kind, artifact_id, branch, node_id))?;
             while let Some(row) = rows.next()? {
                 let from_id: String = row.get(0)?;
@@ -2645,33 +2729,24 @@ fn close_incident_edges(tx: &Connection, ctx: IncidentCloseCtx<'_>) -> Result<u6
                 if !seen.insert(key) {
                     continue;
                 }
-                let identity_eq = |e: &Edge| {
-                    e.from.as_str() == from_id
-                        && e.to.as_str() == to_id
-                        && e.edge_family.as_str() == edge_family
-                        && e.relation_kind.as_deref().unwrap_or("") == relation_kind
-                };
+                let edge_identity = (
+                    from_id.clone(),
+                    to_id.clone(),
+                    edge_family.clone(),
+                    relation_kind.clone(),
+                );
                 // An edge the batch RE-OPENS is `apply_edge`'s to close at its own
                 // version. OUTCOME-AWARE (F-D1-2 item 2, mirror of the node skip):
                 // only an OPEN-window batch row (`version_end` None) re-opens HEAD.
-                if cs
-                    .edges
-                    .iter()
-                    .any(|e| e.version.version_end.is_none() && identity_eq(e))
-                {
+                if reopened.contains(&edge_identity) {
                     continue;
                 }
                 // A pre-CLOSED-window edge row re-states history without re-opening
                 // — close the stale open window at THAT row's `version_start`
                 // (adjacent, never overlapping — DL-63 ruling 2); every other
                 // incident edge closes at the batch MAX. Ruling 1 rejects duplicate
-                // edge identities, so `find`-first is unambiguous.
-                let close_at = cs
-                    .edges
-                    .iter()
-                    .find(|e| e.version.version_end.is_some() && identity_eq(e))
-                    .map(|e| e.version.version_start)
-                    .unwrap_or(version);
+                // edge identities, so the first restatement is the only one.
+                let close_at = restated_at.get(&edge_identity).copied().unwrap_or(version);
                 // Same-start edge restatement (M-D1 m1): open row and restated row
                 // share `version_start`; `apply_edge`'s ON-CONFLICT upsert rewrites
                 // the row in place, so there is no forward window to close here —
@@ -2705,23 +2780,23 @@ fn close_incident_edges(tx: &Connection, ctx: IncidentCloseCtx<'_>) -> Result<u6
             ClobberRemedy::Ingest,
         )?;
         SnapshotWindow::open(Snapshot::new(open_start)).close(close_at)?;
-        tx.execute(
+        tx.prepare_cached(
             "UPDATE edges SET version_end = ?1
              WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
                AND version_start = ?9 AND version_end IS NULL",
-            (
-                close_at.value(),
-                scope_kind,
-                artifact_id,
-                branch,
-                from_id.as_str(),
-                to_id.as_str(),
-                edge_family.as_str(),
-                relation_kind.as_str(),
-                open_start,
-            ),
-        )?;
+        )?
+        .execute((
+            close_at.value(),
+            scope_kind,
+            artifact_id,
+            branch,
+            from_id.as_str(),
+            to_id.as_str(),
+            edge_family.as_str(),
+            relation_kind.as_str(),
+            open_start,
+        ))?;
         windows_closed += 1;
     }
     Ok(windows_closed)
@@ -2778,7 +2853,7 @@ fn graft_open_carryforward(
         // it reads: `kind`, `name` (a tier-2 node's is its whole source
         // expression) and `content` may each legally contain U+0000
         // (`crate::text`), and a short read here would be written back.
-        let mut stmt = tx.prepare(
+        let mut stmt = tx.prepare_cached(
             "SELECT CAST(kind AS BLOB) AS kind,
                             CAST(name AS BLOB) AS name,
                             locator_json,
@@ -2824,7 +2899,7 @@ fn graft_open_carryforward(
         return Ok(());
     }
 
-    let mut stmt = tx.prepare(
+    let mut stmt = tx.prepare_cached(
         "SELECT enrichment_json, veracity, embedding_rejected, structural_only FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                    AND version_end IS NULL",
@@ -2886,7 +2961,7 @@ fn reject_existing_edges_from(
     branch: &str,
     node_id: &NodeId,
 ) -> Result<(), SqliteError> {
-    let mut stmt = tx.prepare(
+    let mut stmt = tx.prepare_cached(
         "SELECT to_id, edge_family, relation_kind, version_start, version_end
              FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND from_id = ?4
@@ -2936,7 +3011,7 @@ fn gate_initialize_content(
     expected_version_start: Snapshot,
     batch_edges: &[Edge],
 ) -> Result<(), SqliteError> {
-    let mut stmt = tx.prepare(
+    let mut stmt = tx.prepare_cached(
         // `content` casts to BLOB so the blankness gate below sees the whole
         // stored value: content may legally begin with U+0000 (`crate::text`),
         // and a populated row read short would look blank and be healed over.
@@ -3314,7 +3389,7 @@ fn cas_gate(
             //     transaction. A working-band edge means the frontier is mid-GDD
             //     edit and no committed grounding claim can be made about it.
             let mut live_children = BTreeSet::<NodeId>::new();
-            let mut stmt = tx.prepare(
+            let mut stmt = tx.prepare_cached(
                 "SELECT to_id, version_start FROM edges
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                        AND from_id = ?4 AND edge_family = 'contains'
@@ -3459,7 +3534,7 @@ fn reject_dangling_edges<'a>(
     branch: &str,
     retired: impl IntoIterator<Item = &'a NodeId>,
 ) -> Result<(), SqliteError> {
-    let mut stmt = tx.prepare(
+    let mut stmt = tx.prepare_cached(
         "SELECT from_id, to_id, relation_kind FROM edges
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                    AND version_end IS NULL AND (from_id = ?4 OR to_id = ?4)
@@ -3620,7 +3695,7 @@ fn live_alias_inventory(
     tx: &Connection,
     concept_id: &NodeId,
 ) -> Result<BTreeSet<NodeId>, SqliteError> {
-    let mut stmt = tx.prepare(
+    let mut stmt = tx.prepare_cached(
         "SELECT from_id FROM edges
              WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = ''
                AND to_id = ?1 AND edge_family = 'depends_on'
@@ -3924,7 +3999,7 @@ fn live_alias_projections(
     tx: &Connection,
     alias_id: &NodeId,
 ) -> Result<Vec<LiveAliasProjection>, SqliteError> {
-    let mut stmt = tx.prepare(
+    let mut stmt = tx.prepare_cached(
         "SELECT to_id, version_start FROM edges
              WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = ''
                AND from_id = ?1 AND edge_family = 'depends_on'
@@ -3951,7 +4026,7 @@ fn first_live_expresses_member(
     tx: &Connection,
     concept_id: &NodeId,
 ) -> Result<Option<String>, SqliteError> {
-    let mut stmt = tx.prepare(
+    let mut stmt = tx.prepare_cached(
         "SELECT from_id FROM edges
              WHERE to_id = ?1 AND edge_family = 'depends_on'
                AND relation_kind = 'expresses' AND version_end IS NULL
@@ -3984,7 +4059,7 @@ fn open_row_version_start(
     branch: &str,
     node_id: &NodeId,
 ) -> Result<Option<i64>, SqliteError> {
-    let mut stmt = tx.prepare(
+    let mut stmt = tx.prepare_cached(
         "SELECT version_start FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND version_end IS NULL",
@@ -4053,7 +4128,7 @@ fn open_cas_row(
     branch: &str,
     node_id: &NodeId,
 ) -> Result<OpenCasRow, SqliteError> {
-    let mut stmt = tx.prepare(
+    let mut stmt = tx.prepare_cached(
         // Every raw-text column the anchors cover casts to BLOB so they see
         // the bytes that were written: `kind`, `name` (a tier-2 node's is its
         // whole source expression) and `content` may each legally contain
@@ -4137,7 +4212,7 @@ fn reject_closed_window_overlap(
     new_start: i64,
     new_end: Option<i64>,
 ) -> Result<(), SqliteError> {
-    let mut stmt = tx.prepare(
+    let mut stmt = tx.prepare_cached(
         "SELECT version_start, version_end FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND version_end IS NOT NULL
@@ -4175,6 +4250,9 @@ fn reject_closed_window_overlap(
 /// Closes any open prior window for `node`'s identity, then upserts its row
 /// at its own `version_start`. Returns how many rows the close step
 /// affected (0 or 1 — an identity has at most one open row at a time).
+///
+/// `probe` is false only when [`ProbePlan`] proved the scope holds no node
+/// row, so there is no window to overlap or close.
 fn apply_node(
     tx: &Connection,
     scope_kind: &str,
@@ -4182,11 +4260,12 @@ fn apply_node(
     branch: &str,
     node: &Node,
     enforce_non_overlap: bool,
+    probe: bool,
 ) -> Result<u64, SqliteError> {
     let node_id = node.core.id.as_str();
     let new_start = node.version.version_start.value();
 
-    if enforce_non_overlap {
+    if enforce_non_overlap && probe {
         reject_closed_window_overlap(
             tx,
             scope_kind,
@@ -4198,15 +4277,19 @@ fn apply_node(
         )?;
     }
 
-    let closed = close_open_node_window(
-        tx,
-        scope_kind,
-        artifact_id,
-        branch,
-        node_id,
-        new_start,
-        node.version.version_end.map(Snapshot::value),
-    )?;
+    let closed = if probe {
+        close_open_node_window(
+            tx,
+            scope_kind,
+            artifact_id,
+            branch,
+            node_id,
+            new_start,
+            node.version.version_end.map(Snapshot::value),
+        )?
+    } else {
+        0
+    };
 
     let file_path = node
         .core
@@ -4247,7 +4330,7 @@ fn apply_node(
     let split_label_json = crate::reads::split_label_json(node.core.split_label.as_ref())?;
     let structural_only = i64::from(node.core.structural_only);
 
-    tx.execute(
+    tx.prepare_cached(
         "INSERT INTO nodes
             (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
              locator_json, version_start, version_end, enrichment_json,
@@ -4270,6 +4353,8 @@ fn apply_node(
             external_calls_json = excluded.external_calls_json,
             split_label_json = excluded.split_label_json,
             structural_only = excluded.structural_only",
+    )?
+    .execute(
         // `params!`, not a tuple: the driver's tuple parameter impls stop at
         // 16 and this binds more.
         rusqlite::params![
@@ -4324,7 +4409,7 @@ fn reject_closed_edge_window_overlap(
     new_start: i64,
     new_end: Option<i64>,
 ) -> Result<(), SqliteError> {
-    let mut stmt = tx.prepare(
+    let mut stmt = tx.prepare_cached(
         "SELECT version_start, version_end FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
@@ -4368,7 +4453,9 @@ fn reject_closed_edge_window_overlap(
 
 /// Closes any open prior window for `edge`'s identity, then upserts its row
 /// at its own `version_start`. See [`apply_node`] for the shared shape and
-/// [`write_batch`] for why `enforce_non_overlap` exists.
+/// [`write_batch`] for why `enforce_non_overlap` exists, and [`ProbePlan`] for
+/// `probe`.
+#[allow(clippy::too_many_arguments)]
 fn apply_edge(
     tx: &Connection,
     scope_kind: &str,
@@ -4376,6 +4463,7 @@ fn apply_edge(
     branch: &str,
     edge: &Edge,
     enforce_non_overlap: bool,
+    probe: bool,
 ) -> Result<u64, SqliteError> {
     let from_id = edge.from.as_str();
     let to_id = edge.to.as_str();
@@ -4387,7 +4475,7 @@ fn apply_edge(
     let relation_kind = edge.relation_kind.as_deref().unwrap_or("");
     let new_start = edge.version.version_start.value();
 
-    if enforce_non_overlap {
+    if enforce_non_overlap && probe {
         reject_closed_edge_window_overlap(
             tx,
             scope_kind,
@@ -4400,18 +4488,22 @@ fn apply_edge(
         )?;
     }
 
-    let closed = close_open_edge_window(
-        tx,
-        scope_kind,
-        artifact_id,
-        branch,
-        from_id,
-        to_id,
-        edge_family,
-        relation_kind,
-        new_start,
-        edge.version.version_end.map(Snapshot::value),
-    )?;
+    let closed = if probe {
+        close_open_edge_window(
+            tx,
+            scope_kind,
+            artifact_id,
+            branch,
+            from_id,
+            to_id,
+            edge_family,
+            relation_kind,
+            new_start,
+            edge.version.version_end.map(Snapshot::value),
+        )?
+    } else {
+        0
+    };
 
     let version_end = edge.version.version_end.map(Snapshot::value);
     // Durable external-fact weight (DL-33 OQ2). The field exists NOW so the
@@ -4420,7 +4512,7 @@ fn apply_edge(
     let veracity = edge.veracity.map(f64::from);
     let (span_ordinal, span_start, span_end) = span_columns(edge)?;
 
-    tx.execute(
+    tx.prepare_cached(
         "INSERT INTO edges
             (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
              algo_provenance, confidence, confidence_tier, veracity, version_start, version_end,
@@ -4436,7 +4528,8 @@ fn apply_edge(
             span_ordinal = excluded.span_ordinal,
             span_start = excluded.span_start,
             span_end = excluded.span_end",
-        rusqlite::params![
+    )?
+    .execute(rusqlite::params![
             scope_kind,
             artifact_id,
             branch,
@@ -4496,7 +4589,7 @@ fn close_open_node_window(
 ) -> Result<u64, SqliteError> {
     // Read and released before the close below writes the same table.
     let open_start: Option<i64> = {
-        let mut stmt = tx.prepare(
+        let mut stmt = tx.prepare_cached(
             "SELECT version_start FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND version_end IS NULL",
@@ -4537,19 +4630,19 @@ fn close_open_node_window(
     // comparison re-derived here.
     SnapshotWindow::open(Snapshot::new(open_start)).close(Snapshot::new(new_start))?;
 
-    tx.execute(
+    tx.prepare_cached(
         "UPDATE nodes SET version_end = ?1
          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 AND node_id = ?5
            AND version_start = ?6 AND version_end IS NULL",
-        (
-            new_start,
-            scope_kind,
-            artifact_id,
-            branch,
-            node_id,
-            open_start,
-        ),
-    )?;
+    )?
+    .execute((
+        new_start,
+        scope_kind,
+        artifact_id,
+        branch,
+        node_id,
+        open_start,
+    ))?;
 
     Ok(1)
 }
@@ -4579,7 +4672,7 @@ fn close_open_edge_window(
 ) -> Result<u64, SqliteError> {
     // Read and released before the close below writes the same table.
     let open_start: Option<i64> = {
-        let mut stmt = tx.prepare(
+        let mut stmt = tx.prepare_cached(
             "SELECT version_start FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
@@ -4622,23 +4715,23 @@ fn close_open_edge_window(
 
     SnapshotWindow::open(Snapshot::new(open_start)).close(Snapshot::new(new_start))?;
 
-    tx.execute(
+    tx.prepare_cached(
         "UPDATE edges SET version_end = ?1
          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
            AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
            AND version_start = ?9 AND version_end IS NULL",
-        (
-            new_start,
-            scope_kind,
-            artifact_id,
-            branch,
-            from_id,
-            to_id,
-            edge_family,
-            relation_kind,
-            open_start,
-        ),
-    )?;
+    )?
+    .execute((
+        new_start,
+        scope_kind,
+        artifact_id,
+        branch,
+        from_id,
+        to_id,
+        edge_family,
+        relation_kind,
+        open_start,
+    ))?;
 
     Ok(1)
 }
@@ -4897,6 +4990,89 @@ mod tests {
             rows.next().await.unwrap().is_none(),
             "exactly two rows total"
         );
+    }
+
+    /// One node and one edge from it, both under `artifact`, opening at
+    /// `version`.
+    fn node_and_edge_on(artifact: &ArtifactRef, version: i64) -> ChangeSet {
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(artifact).segment("thing").build();
+        let mut node = node_at(version);
+        node.core.id = id.clone();
+        node.core.scope = scope.clone();
+        let mut edge = edge_at("dep", version, None);
+        edge.from = id;
+        edge.to = NodeIdBuilder::new(artifact).segment("dep").build();
+        edge.scope = scope.clone();
+        ChangeSet {
+            scope,
+            evict_file_paths: Vec::new(),
+            nodes: vec![node],
+            edges: vec![edge],
+        }
+    }
+
+    /// Every `(branch, version_start, version_end)` row of `table`, in order.
+    async fn branch_windows(
+        storage: &SqliteStorage,
+        table: &str,
+    ) -> Vec<(String, i64, Option<i64>)> {
+        let mut rows = storage
+            .conn
+            .query(
+                &format!(
+                    "SELECT branch, version_start, version_end FROM {table}
+                     ORDER BY branch, version_start"
+                ),
+                (),
+            )
+            .await
+            .expect("window query");
+        let mut windows = Vec::new();
+        while let Some(row) = rows.next().await.expect("window row") {
+            windows.push((
+                row.get(0).expect("branch"),
+                row.get(1).expect("version_start"),
+                row.get(2).expect("version_end"),
+            ));
+        }
+        windows
+    }
+
+    /// The per-row probes are skipped only for a scope holding no row. A
+    /// branch with rows must still have its prior node AND edge windows
+    /// closed, and a fresh branch beside it writes without touching it.
+    #[tokio::test]
+    async fn a_branch_holding_rows_is_probed_and_a_fresh_branch_beside_it_is_not() {
+        let storage = store().await;
+        let main = artifact();
+        let feature = ArtifactRef::new("github.com/me/foo", "feature").unwrap();
+
+        storage
+            .apply(node_and_edge_on(&main, 1))
+            .await
+            .expect("main at v1");
+        let fresh = storage
+            .apply(node_and_edge_on(&feature, 1))
+            .await
+            .expect("feature at v1, a branch holding no row");
+        assert_eq!(fresh.windows_closed, 0);
+
+        let again = storage
+            .apply(node_and_edge_on(&main, 2))
+            .await
+            .expect("main at v2");
+        assert_eq!(
+            again.windows_closed, 2,
+            "the node and edge windows main opened at v1 both close"
+        );
+        let expected = vec![
+            ("feature".to_owned(), 1, None),
+            ("main".to_owned(), 1, Some(2)),
+            ("main".to_owned(), 2, None),
+        ];
+        assert_eq!(branch_windows(&storage, "nodes").await, expected);
+        assert_eq!(branch_windows(&storage, "edges").await, expected);
     }
 
     #[tokio::test]
