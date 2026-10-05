@@ -691,6 +691,62 @@ describe("the keyboard shortcut hint", () => {
   });
 });
 
+// DL-521 item 11: an agent often asks the card's one question in the card's
+// own words. Shown as asked, the question's outlined box around the answer
+// held a second copy of the header and of "About this card".
+describe("a card shows its header and its details once", () => {
+  const TITLE = "Phone files and keys: 11 small design choices";
+  const BODY = "Eleven choices, one picture each.";
+  function askedInItsOwnWords(): KanbanFreeCard {
+    return {
+      ...boardCard(),
+      title: TITLE,
+      body: BODY,
+      questions: [
+        {
+          id: FIRST_Q,
+          author: "orchestrator",
+          title: TITLE,
+          body: BODY,
+          caused_by: null,
+          answers: [],
+        },
+      ],
+    };
+  }
+
+  it("draws one header, one title and one Details", async () => {
+    renderPanel(vi.fn(), askedInItsOwnWords());
+    const panel = screen.getByRole("region", { name: TITLE });
+    await within(panel).findByText(BODY);
+    expect(panel.querySelectorAll('[data-slot="card-header"]')).toHaveLength(1);
+    expect(within(panel).getAllByText(TITLE)).toHaveLength(1);
+    expect(within(panel).getAllByText(BODY)).toHaveLength(1);
+    expect(within(panel).getAllByText("About this card")).toHaveLength(1);
+    expect(within(panel).queryByText("Show full question")).toBeNull();
+  });
+
+  it("names the answer box after the card it answers, so nothing is lost to a screen reader", () => {
+    renderPanel(vi.fn(), askedInItsOwnWords());
+    expect(
+      screen.getByRole("textbox", { name: `Your answer to: ${TITLE}` }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("listitem", { name: TITLE }).dataset.questionId,
+    ).toBe(FIRST_Q);
+  });
+
+  it("still shows a question's own words where they differ from the card's", async () => {
+    const shown = askedInItsOwnWords();
+    shown.questions[0].body = "Pick one per picture.";
+    renderPanel(vi.fn(), shown);
+    const panel = screen.getByRole("region", { name: TITLE });
+    expect(within(panel).getAllByText(TITLE)).toHaveLength(1);
+    expect(within(panel).getByText("Show full question")).toBeTruthy();
+    await within(panel).findByText("Pick one per picture.");
+  });
+});
+
 describe("KanbanCardDetail on a board card", () => {
   it("is headed by the card's title and column, never a run", () => {
     renderPanel(vi.fn(), boardCard());
@@ -873,12 +929,18 @@ describe("KanbanCardDetail on a board card", () => {
 
   // A summary is named by its words; two named alike leave a screen reader's
   // list of controls unable to say which question each one opens.
+  // WebKit joins a name built from several elements with a space, so a
+  // visible span plus a hidden ": …" span was heard as "question : …". The
+  // name is the summary's words then the question's heading, nothing between.
   it("names each Show full question after its own question", () => {
     renderPanel(vi.fn(), boardCard());
+    const summaries = screen
+      .getAllByText("Show full question")
+      .map((el) => el.closest("summary") as HTMLElement);
     // Named by its words then the question's heading, as shown: rendered
     // Markdown, never its marks.
-    const names = screen.getAllByText("Show full question").map((el) =>
-      (el.closest("summary")?.getAttribute("aria-labelledby") ?? "")
+    const names = summaries.map((s) =>
+      (s.getAttribute("aria-labelledby") ?? "")
         .split(" ")
         .map((id) => document.getElementById(id)?.textContent ?? "")
         .join(" "),
@@ -886,6 +948,11 @@ describe("KanbanCardDetail on a board card", () => {
     expect(names).toEqual([
       "Show full question Which name should the release use?",
       "Show full question Show it in the title bar?",
+    ]);
+    // The visible words are all the summary holds, and lead its name.
+    expect(summaries.map((s) => s.textContent)).toEqual([
+      "Show full question",
+      "Show full question",
     ]);
   });
 

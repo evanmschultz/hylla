@@ -1,0 +1,258 @@
+// @vitest-environment jsdom
+
+import { goBack } from "@/lib/back";
+import type {
+  AttachmentTrust,
+  KanbanAttachment,
+  KanbanBoard,
+} from "@/lib/hylla";
+import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
+import type { Tab } from "@/modules/tabs";
+import { ThemeProvider } from "@/modules/theme";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { type ReactElement, useState } from "react";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { useTabTrail } from "../tabTrail";
+import { WorkspaceSurface } from "./WorkspaceSurface";
+
+// The phone's workspace, its board view, the card, its file open and the tab
+// trail run for real. Only the desktop answers, through Tauri's own IPC mock,
+// at the true boundary. Installed before any module loads: some ask the
+// desktop as they import.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  mocks.mockIPC(() => null, { shouldMockEvents: true });
+});
+
+const SHOT: KanbanAttachment = {
+  attachment_id: "hylla.work@main/attachment/a1",
+  file_name: "choice-01.png",
+  size: 8,
+  sha256: "0".repeat(64),
+  media_type: "image/png",
+  author: "orchestrator",
+};
+const SHOT_PATH = "/Users/dev/project/shots/choice-01.png";
+
+function board(): KanbanBoard {
+  return {
+    columns: [{ name: "backlog", label: "Backlog", position: 0 }],
+    runs: [],
+    cards: [],
+    free_cards: [
+      {
+        id: "hylla.work@main/card/shots",
+        title: "Phone files and keys",
+        column: "backlog",
+        branch: null,
+        body: "",
+        attachments: [SHOT],
+        version: "v1",
+        author: "orchestrator",
+        created_seq: 1,
+        updated_seq: 1,
+        comments: [],
+        questions: [],
+        outcomes: [],
+      },
+    ],
+  };
+}
+
+const trusted: AttachmentTrust = {
+  attachment_id: SHOT.attachment_id,
+  state: "trusted",
+  file_name: SHOT.file_name,
+  path: SHOT_PATH,
+  size: SHOT.size,
+  media_type: SHOT.media_type,
+  sha256: SHOT.sha256,
+  attached_by: "orchestrator",
+  attached_to: "card",
+  card_title: "Phone files and keys",
+};
+
+beforeAll(() => {
+  globalThis.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+});
+
+let reads: string[];
+beforeEach(() => {
+  vi.stubEnv("MODE", "mobile");
+  reads = [];
+  let mark = 0;
+  mockWindows("main");
+  mockIPC(
+    (cmd, raw) => {
+      const args = (raw ?? {}) as Record<string, unknown>;
+      switch (cmd) {
+        case "hylla_kanban_board":
+          return board();
+        case "hylla_kanban_board_mark":
+          mark += 1;
+          return { mark: String(mark) };
+        case "hylla_workflow_events":
+          return { items: [], truncated: false };
+        case "hylla_attachment_trust":
+          return trusted;
+        case "hylla_attachment_read":
+          reads.push(String(args.attachmentId));
+          return args.offset === 0
+            ? new ArrayBuffer(SHOT.size)
+            : new ArrayBuffer(0);
+        case "fs_read_file":
+          return { kind: "binary", size: SHOT.size };
+        default:
+          return null;
+      }
+    },
+    { shouldMockEvents: true },
+  );
+  URL.createObjectURL = vi.fn(() => "blob:hylla/choice-01");
+  URL.revokeObjectURL = vi.fn();
+});
+afterEach(async () => {
+  cleanup();
+  await new Promise((r) => setTimeout(r, 0));
+  clearMocks();
+  vi.unstubAllEnvs();
+});
+
+const BOARD_TAB: Tab = { id: 1, kind: "kanban", title: "Board", spaceId: "s" };
+
+/**
+ * The phone's workspace as the app holds it: its tabs, the one on show, the
+ * trail back across them, and opening a file as a new editor tab in front.
+ */
+function Phone({
+  onOpenFile,
+}: {
+  onOpenFile: (path: string, linked: LinkedFile) => void;
+}): ReactElement {
+  const [tabs, setTabs] = useState<Tab[]>([BOARD_TAB]);
+  const [active, setActive] = useState(1);
+  useTabTrail(active, setActive, (id) => tabs.some((t) => t.id === id));
+  const none = () => {};
+  return (
+    <ThemeProvider>
+      <div
+        data-testid="tabs"
+        data-open={tabs.map((t) => t.id).join(",")}
+        data-shown={active}
+      />
+      <WorkspaceSurface
+        tabs={tabs}
+        activeId={active}
+        activeTab={tabs.find((t) => t.id === active)}
+        registerTerminalHandle={none}
+        onSearchReady={none}
+        onCwd={none}
+        onExit={none}
+        onFocusLeaf={none}
+        registerEditorHandle={none}
+        onEditorDirtyChange={none}
+        onEditorCloseTab={none}
+        registerPreviewHandle={none}
+        onPreviewUrlChange={none}
+        onAiDiffAccept={none}
+        onAiDiffReject={none}
+        onOpenCommitFile={none}
+        onGitHistorySearchHandle={none}
+        onSetMarkdownView={none}
+        onOpenGraph={none}
+        onOpenTerminal={none}
+        onOpenFile={(path, linked) => {
+          onOpenFile(path, linked);
+          setTabs((t) => [
+            ...t,
+            {
+              id: 2,
+              kind: "editor",
+              title: "choice-01.png",
+              path,
+              dirty: false,
+              preview: false,
+              spaceId: "s",
+            },
+          ]);
+          setActive(2);
+        }}
+      />
+    </ThemeProvider>
+  );
+}
+
+async function openCardFile() {
+  const onOpenFile = vi.fn<(path: string, linked: LinkedFile) => void>();
+  render(<Phone onOpenFile={onOpenFile} />);
+  const card = await waitFor(
+    () => {
+      const el = document.querySelector<HTMLElement>(
+        '[data-board-card-id="hylla.work@main/card/shots"]',
+      );
+      if (el === null) throw new Error("the board's card is not up yet");
+      return el;
+      // The board is loaded lazily, as the app loads it: the first import is slow.
+    },
+    { timeout: 15_000 },
+  );
+  fireEvent.click(card);
+  const detail = await screen.findByTestId("kanban-card-detail");
+  fireEvent.click(
+    within(detail).getByRole("button", {
+      name: "Open linked file choice-01.png",
+    }),
+  );
+  await waitFor(() => expect(onOpenFile).toHaveBeenCalledTimes(1));
+  return onOpenFile;
+}
+
+describe("a card's file on the phone (DL-456)", () => {
+  it("reaches the app's open from the board, with a read by its attachment id", async () => {
+    const onOpenFile = await openCardFile();
+    const [path, linked] = onOpenFile.mock.calls[0];
+    expect(path).toBe(SHOT_PATH);
+    await linked.read();
+    expect(reads).toContain(SHOT.attachment_id);
+  });
+
+  it("goes back to the card with the file still open, and only then to the board", async () => {
+    await openCardFile();
+    const tabs = screen.getByTestId("tabs");
+    expect([tabs.dataset.open, tabs.dataset.shown]).toEqual(["1,2", "2"]);
+    // Back from the file: the board's tab, with its card still open.
+    act(() => void goBack());
+    expect(tabs.dataset.shown).toBe("1");
+    expect(screen.getByTestId("kanban-card-detail")).toBeTruthy();
+    // Back is not close: the file is still open, with nothing dropped.
+    expect(screen.getByTestId("tabs").dataset.open).toBe("1,2");
+    // Back from the card: the board.
+    act(() => void goBack());
+    await waitFor(() =>
+      expect(screen.queryByTestId("kanban-card-detail")).toBeNull(),
+    );
+    expect(screen.getByTestId("tabs").dataset.open).toBe("1,2");
+  });
+});

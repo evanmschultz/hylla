@@ -26,6 +26,12 @@ vi.mock("@xterm/xterm", () => ({
     rows = 24;
     buffer = { active: { type: "normal", length: 0 } };
     pasted: string[] = [];
+    _core = {
+      _charSizeService: {
+        _measureStrategy: { measure: () => ({ width: 7, height: 16 }) },
+        measure() {},
+      },
+    };
     constructor(options: Record<string, unknown>) {
       this.options = { ...options };
     }

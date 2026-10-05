@@ -1,0 +1,69 @@
+// @vitest-environment jsdom
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const FALLBACK = '"JetBrains Mono", SFMono-Regular, Menlo, monospace';
+
+/**
+ * WebKit as measured in the lane app: `document.fonts.check` answers true for
+ * every family, installed or not, while a `local()` face loads only for an
+ * installed one.
+ */
+function machineWith(installed: string[]): void {
+  vi.stubGlobal(
+    "FontFace",
+    class {
+      private readonly src: string;
+      constructor(_family: string, src: string) {
+        this.src = src;
+      }
+      load() {
+        const name = /local\("(.+)"\)/.exec(this.src)?.[1] ?? "";
+        return installed.includes(name)
+          ? Promise.resolve(this)
+          : Promise.reject(new Error(`no ${name}`));
+      }
+    },
+  );
+  Object.defineProperty(document, "fonts", {
+    configurable: true,
+    value: { check: () => true, load: () => Promise.resolve([]) },
+  });
+}
+
+beforeEach(() => {
+  vi.resetModules();
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("the auto-detected code face", () => {
+  it("is the first INSTALLED candidate, never one the font check only claims", async () => {
+    machineWith(["Hack Nerd Font"]);
+    const fonts = await import("./fonts");
+    expect(await fonts.detectMonoFontFamily()).toBe(
+      `"Hack Nerd Font", ${FALLBACK}`,
+    );
+  });
+
+  it("is the bundled chain when no candidate is installed", async () => {
+    machineWith([]);
+    const fonts = await import("./fonts");
+    expect(await fonts.detectMonoFontFamily()).toBe(FALLBACK);
+  });
+
+  it("a blank face resolves to no installed guess before detection settles", async () => {
+    machineWith(["Hack Nerd Font"]);
+    const fonts = await import("./fonts");
+    expect(fonts.resolveFontFamily("")).toBe(FALLBACK);
+    await fonts.ensureMonoFontsLoaded();
+    expect(fonts.resolveFontFamily("")).toBe(`"Hack Nerd Font", ${FALLBACK}`);
+  });
+
+  it("the shared style's stand-in is never a guess either", async () => {
+    machineWith([]);
+    const fonts = await import("./fonts");
+    expect(fonts.codeFontStack()).toBe(`var(--code-font-family, ${FALLBACK})`);
+  });
+});

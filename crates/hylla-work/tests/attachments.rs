@@ -503,3 +503,83 @@ async fn an_attachment_on_a_run_or_a_missing_node_is_refused() {
         "{on_missing:?}"
     );
 }
+
+/// Pictures attached one per question are read as numbered: the first
+/// attached is listed first. An attachment's id is minted at random, so id
+/// order is a shuffle; eight files leave a pass by chance at 1 in 40,320.
+/// The card moving between attaches gives the card a new version, which must
+/// not reorder what hangs on it.
+#[tokio::test]
+async fn attachments_and_thread_entries_list_in_the_order_they_were_added() {
+    let data = tempfile::tempdir().expect("data dir");
+    let outside = tempfile::tempdir().expect("desktop dir");
+    let work = open(data.path()).await;
+    let columns = DeclaredColumns::new(["todo", "doing"]).expect("columns");
+    let mut card = work
+        .create_card(
+            NewCard {
+                key: "eleven".into(),
+                author: orch(),
+                title: "Eleven choices".into(),
+                column: "todo".into(),
+                body: "one picture each".into(),
+            },
+            &columns,
+        )
+        .await
+        .expect("card");
+    let names: Vec<String> = (1..=8).map(|n| format!("choice-{n:02}.png")).collect();
+    for (n, name) in names.iter().enumerate() {
+        let path = outside.path().join(name);
+        std::fs::write(&path, format!("picture {n}")).expect("write");
+        work.attach(
+            &card.id,
+            orch(),
+            AttachmentFile::probe(&path, None, &policy()).expect("probe"),
+        )
+        .await
+        .expect("attach");
+        let to = if n % 2 == 0 { "doing" } else { "todo" };
+        card = work
+            .move_card(&card, orch(), to, &columns)
+            .await
+            .expect("move");
+    }
+    // Keys that sort backwards: id order would list the last comment first.
+    let keys = ["c-z", "c-y", "c-x"];
+    for key in keys {
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: key.into(),
+                author: orch(),
+                body: key.into(),
+            },
+            &[(WorkEdgeKind::On, card.id.clone())],
+        )
+        .await
+        .expect("comment");
+    }
+
+    let listed = |nodes: Vec<hylla_work::WorkNode>| -> Vec<String> {
+        nodes
+            .iter()
+            .map(|n| n.attachment.as_ref().expect("file").file_name().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        listed(work.attachments_of(&card.id).await.expect("list")),
+        names
+    );
+    let head = work.head().await.expect("head");
+    assert_eq!(
+        listed(head.attachments_of(&card.id).expect("head list")),
+        names
+    );
+    let thread: Vec<String> = head
+        .sources_into(&card.id, WorkEdgeKind::On)
+        .iter()
+        .map(|id| head.node(id).expect("comment").body)
+        .collect();
+    assert_eq!(thread, keys);
+}

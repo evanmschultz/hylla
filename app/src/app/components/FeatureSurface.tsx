@@ -1,6 +1,7 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Spinner } from "@/components/ui/spinner";
 import { VIEW_NAME } from "@/lib/viewNames";
+import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import type { FeatureKind } from "@/modules/tabs";
 import * as React from "react";
 import { holdFocus } from "./holdFocus";
@@ -80,7 +81,7 @@ type Props = {
    */
   focusKey?: number | null;
   /** Opens a file where every file opens; a board card's files go there. */
-  onOpenFile?: (path: string) => void;
+  onOpenFile?: (path: string, linked: LinkedFile) => void;
   /** Whether the view is on screen now, rather than kept behind a tab. */
   shown?: boolean;
 };

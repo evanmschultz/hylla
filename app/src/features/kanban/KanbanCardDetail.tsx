@@ -71,6 +71,7 @@ import {
 } from "@/lib/hylla";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { KEYBOARD_BAR, useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
+import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import { applyMark, type MarkdownMark } from "@/modules/markdown/markdownMarks";
 import type { HeadingLevel } from "@/modules/markdown/MarkdownText";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
@@ -366,6 +367,10 @@ function More({
   return (
     <details className="group rounded-md">
       <summary
+        // Named by its own words, then the named element's words as shown, so
+        // rendered Markdown is heard, never its marks. No separator of our own:
+        // WebKit joins the parts of a name with a space, and a hidden ": "
+        // between them was heard as "question : …".
         aria-labelledby={
           ofId === undefined ? undefined : `${summaryId} ${ofId}`
         }
@@ -1059,8 +1064,36 @@ function focusAnswerBox(box: HTMLTextAreaElement): void {
   box.setSelectionRange(end, end);
 }
 
+/** Whether two pieces of card text say the same thing, spacing aside. */
+function sameWords(a: string | null, b: string | null): boolean {
+  return a !== null && b !== null && a.trim() !== "" && a.trim() === b.trim();
+}
+
+/**
+ * What of a question is drawn, given the card it is on (DL-521 item 11). An
+ * agent often asks a card's one question in the card's own words; those are
+ * already in the header and its Details, so they are not drawn a second time
+ * around the answer box. `headline` is `null` when it is the card's title, and
+ * the question is then named by that title.
+ */
+export function questionShown(
+  question: KanbanQuestion,
+  card: { title: string; body: string | null },
+): { headline: string | null; detail: string | null } {
+  const { headline, detail } = questionText(question);
+  if (question.title === null && sameWords(question.body, card.body)) {
+    return { headline: null, detail: null };
+  }
+  return {
+    headline: sameWords(headline, card.title) ? null : headline,
+    detail: sameWords(detail, card.body) ? null : detail,
+  };
+}
+
 function QuestionItem({
   cardId,
+  cardWords,
+  cardTitleId,
   question,
   index,
   questions,
@@ -1075,6 +1108,10 @@ function QuestionItem({
   sent,
 }: {
   cardId: string;
+  /** The card's title and body, which a question never repeats. */
+  cardWords: { title: string; body: string | null };
+  /** The card's title, which names a question asked in the card's words. */
+  cardTitleId: string;
   question: KanbanQuestion;
   index: number;
   questions: KanbanQuestion[];
@@ -1097,7 +1134,7 @@ function QuestionItem({
   const answers =
     question.answers.length > 0 || sent === null ? question.answers : [sent];
   const open = answers.length === 0;
-  const { headline, detail } = questionText(question);
+  const { headline, detail } = questionShown(question, cardWords);
   // One switch for the whole question: its first line and the rest of it.
   const [shownAs, setShownAs] = useState<ShownAs>("rendered");
   const switchToRaw = (
@@ -1107,7 +1144,9 @@ function QuestionItem({
       of={`question by ${question.author}`}
     />
   );
-  const headingId = useId();
+  const ownHeadingId = useId();
+  // A question in the card's own words is named by the card's title.
+  const headingId = headline === null ? cardTitleId : ownHeadingId;
   const draft = useFieldDraft(answerDraftKey(cardId, question.id));
   const [text, , draftSent] = draft;
   // Text kept here on a question that closed with other words: its box
@@ -1150,21 +1189,24 @@ function QuestionItem({
         linked ? "border-primary" : ""
       }`}
     >
-      <h4 id={headingId} className="text-base font-medium break-words">
-        <CardText
-          inline
-          text={headline}
-          shownAs={shownAs}
-          under={QUESTION_LEVEL}
-        />
-      </h4>
+      {headline !== null && (
+        <h4 id={headingId} className="text-base font-medium break-words">
+          <CardText
+            inline
+            text={headline}
+            shownAs={shownAs}
+            under={QUESTION_LEVEL}
+          />
+        </h4>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <p className="text-xs text-muted-foreground">
           {open ? "Open" : "Answered"} · asked by {question.author}
         </p>
         {/* A question with more to it has its switch with that text, out of
-            the room between the question and its answer box. */}
-        {detail === null && switchToRaw}
+            the room between the question and its answer box. One drawn in
+            none of its own words has nothing to switch. */}
+        {detail === null && headline !== null && switchToRaw}
       </div>
       {question.caused_by !== null && (
         <p className="text-sm" data-follows-up={question.caused_by}>
@@ -1866,8 +1908,8 @@ function CardGone({
  * @param onDeleted a board card was deleted; receives its title
  * @param onArchived a board card was archived; receives its title
  * @param onMoved a board card moved to another column, so the board is stale
- * @param onOpenFile opens a file where every file opens (DL-456); absent
- *   where the board runs alone
+ * @param onOpenFile opens a file where every file opens (DL-456), with how
+ *   to read its bytes by its attachment id; absent where the board runs alone
  * @param shown whether the card is on screen now, so back is the card's to
  *   take; a card kept behind a file opened from it is not
  * @param onStale an answer failed or went unanswered, so the board may be stale
@@ -1905,7 +1947,7 @@ export function KanbanCardDetail({
   onDeleted: (title: string) => void;
   onArchived: (title: string) => void;
   onMoved: () => void;
-  onOpenFile?: (path: string) => void;
+  onOpenFile?: (path: string, linked: LinkedFile) => void;
   shown?: boolean;
   onStale?: () => void;
   reads?: number;
@@ -2304,6 +2346,11 @@ export function KanbanCardDetail({
                   <QuestionItem
                     key={q.id}
                     cardId={card.id}
+                    cardWords={{
+                      title,
+                      body: isBoardCard(card) ? card.body : null,
+                    }}
+                    cardTitleId={titleId}
                     question={q}
                     index={i}
                     questions={card.questions}
@@ -2352,7 +2399,16 @@ export function KanbanCardDetail({
         </div>
         <CardFileOpen
           opening={opening}
-          onOpenFile={onOpenFile}
+          onOpenFile={
+            onOpenFile &&
+            ((path, a) =>
+              // By id, over this card's client: the phone has no path to a
+              // desktop file, and both devices then read it the same way.
+              onOpenFile(path, {
+                mediaType: a.media_type,
+                read: () => client.attachmentRead(a.attachment_id, a.size),
+              }))
+          }
           onDone={() => setOpening(null)}
         />
         <CardGone

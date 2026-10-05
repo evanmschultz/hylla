@@ -754,4 +754,94 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       await wd.until("Back", () => wd.find('[data-testid="kanban-card-back"]')),
     );
   }, 180_000);
+
+  /**
+   * DL-456: a picture and a PDF a card links show in the app's own editor
+   * from the bytes read by the card's attachment id, the way the phone reads
+   * them over the link, and the PDF in Hylla's own PDF view: one viewer.
+   */
+  it("shows a card's picture and PDF in the editor from the bytes its link reads", async () => {
+    await showBoard();
+    const q = mint("media", "A picture and a paper.", "Which one?");
+    const dir = path.join(path.dirname(DATA as string), "realapp-files");
+    mkdirSync(dir, { recursive: true });
+    const repo = path.resolve(
+      path.dirname(new URL(import.meta.url).pathname),
+      "../../..",
+    );
+    const picture = path.join(dir, `choice-${stamp}.png`);
+    const paper = path.join(dir, `paper-${stamp}.pdf`);
+    writeFileSync(
+      picture,
+      readFileSync(path.join(repo, "mobile/src-tauri/icons/128x128.png")),
+    );
+    writeFileSync(
+      paper,
+      readFileSync(path.join(repo, "app/tests/e2e/fixtures/twelve-pages.pdf")),
+    );
+    workWrite("hylla_card_attach", {
+      card_key: q.key,
+      author: ORCH,
+      paths: [picture, paper],
+    });
+    await wd.click(
+      await wd.until(
+        "the card",
+        () => wd.find(`[data-board-card-id="${q.cardId}"]`),
+        30_000,
+      ),
+    );
+
+    /** Opens one of the card's files, trusting it first, as a person would. */
+    async function openFromCard(name: string): Promise<void> {
+      await wd.click(
+        await wd.until(
+          `${name} on the card`,
+          () =>
+            wd.find(
+              `[data-testid="kanban-card-detail"] button[aria-label^="Open linked file ${name}"]`,
+            ),
+          30_000,
+        ),
+      );
+      await wd.click(
+        await wd.until("the trust question", () =>
+          wd.find(
+            '[data-testid="card-file-open"] [data-testid="file-trust-allow"]',
+          ),
+        ),
+      );
+    }
+
+    await openFromCard(path.basename(picture));
+    const shown = await wd.until("the picture in the editor", () =>
+      wd.run<{ src: string; width: number } | null>(
+        `const img = [...document.querySelectorAll('img[data-testid="editor-image"]')]
+           .find((i) => i.alt === arguments[0] && i.complete && i.naturalWidth > 0);
+         return img ? { src: img.src, width: img.naturalWidth } : null;`,
+        path.basename(picture),
+      ),
+    );
+    // From bytes in memory, never a path on this device.
+    expect(shown.src.startsWith("blob:")).toBe(true);
+    expect(shown.width).toBe(128);
+    await shot("board-21-card-picture-in-editor");
+
+    await showBoard();
+    await openFromCard(path.basename(paper));
+    const pages = await wd.until("the PDF's first page drawn", () =>
+      wd.run<number | null>(
+        `const pdf = document.querySelector('[data-testid="editor-pdf"]');
+         const drawn = pdf ? pdf.querySelectorAll("canvas").length : 0;
+         return drawn > 0 ? drawn : null;`,
+      ),
+    );
+    expect(pages).toBeGreaterThan(0);
+    expect(
+      await wd.run<number>(
+        `return document.querySelectorAll('iframe[src^="asset:"], iframe[src*="asset.localhost"]').length`,
+      ),
+    ).toBe(0);
+    await shot("board-22-card-pdf-in-editor");
+  }, 180_000);
 });

@@ -7,6 +7,7 @@ import {
   type KanbanFreeCard,
 } from "@/lib/hylla";
 import { MobileShell } from "@/mobile/MobileShell";
+import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import { loadAppDesign } from "@/styles/tailwindDesign";
 import {
   act,
@@ -193,7 +194,9 @@ function gatedDesktop(start: Record<string, AttachmentTrust["state"]> = {}) {
   };
 }
 
-function panel(onOpenFile = vi.fn<(path: string) => void>()) {
+function panel(
+  onOpenFile = vi.fn<(path: string, linked?: LinkedFile) => void>(),
+) {
   const onClose = vi.fn();
   render(
     <KanbanCardDetail
@@ -284,6 +287,31 @@ describe("board attachments", () => {
     // Nothing of the card's own: no window, no frame, no PDF engine's canvas.
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.querySelector("iframe, embed, object, canvas")).toBeNull();
+  });
+
+  // The phone has no path to a desktop file: what the editor shows of a
+  // picture or a PDF comes by the card's attachment id, as the card's own
+  // thumbnails do, over the same client on both devices.
+  it("hands the editor the file's bytes by its attachment id, never by its path", async () => {
+    const desktop = gatedDesktop({ [PAPER.attachment_id]: "trusted" });
+    const onOpenFile = vi.fn<(path: string, linked?: LinkedFile) => void>();
+    panel(onOpenFile);
+    fireEvent.click(screen.getByRole("button", { name: PAPER_CHIP }));
+    await waitFor(() => expect(onOpenFile).toHaveBeenCalledTimes(1));
+    const [path, linked] = onOpenFile.mock.calls[0];
+    expect(path).toBe("/Users/dev/papers/paper.pdf");
+    expect(linked?.mediaType).toBe("application/pdf");
+    // The card's thumbnails read their own files; only the paper's matter here.
+    const paperReads = () =>
+      desktop.sent.filter(
+        (s) =>
+          s.cmd === "hylla_attachment_read" &&
+          s.args.attachmentId === PAPER.attachment_id,
+      ).length;
+    expect(paperReads()).toBe(0);
+    const bytes = await linked?.read();
+    expect(bytes?.byteLength).toBe(PAPER.size);
+    expect(paperReads()).toBeGreaterThan(0);
   });
 
   it("names a refused file by its name, and shows its path only behind More", async () => {
@@ -606,7 +634,10 @@ describe("trust this file?", () => {
     fireEvent.click(allow);
     fireEvent.click(allow);
     await waitFor(() =>
-      expect(onOpenFile).toHaveBeenCalledWith("/Users/dev/papers/paper.pdf"),
+      expect(onOpenFile).toHaveBeenCalledWith(
+        "/Users/dev/papers/paper.pdf",
+        expect.objectContaining({ mediaType: "application/pdf" }),
+      ),
     );
     expect(desktop.saves().map((s) => s.args)).toEqual([
       { attachmentId: PAPER.attachment_id, decision: "trusted" },
@@ -656,7 +687,10 @@ describe("trust this file?", () => {
       within(open).getByRole("button", { name: "Trust and open" }),
     );
     await waitFor(() =>
-      expect(onOpenFile).toHaveBeenCalledWith("/Users/dev/papers/paper.pdf"),
+      expect(onOpenFile).toHaveBeenCalledWith(
+        "/Users/dev/papers/paper.pdf",
+        expect.objectContaining({ mediaType: "application/pdf" }),
+      ),
     );
     expect(desktop.saves()[1].args).toEqual({
       attachmentId: PAPER.attachment_id,
@@ -718,7 +752,10 @@ describe("trust this file?", () => {
       await within(open).findByRole("button", { name: "Trust and open" }),
     );
     await waitFor(() =>
-      expect(onOpenFile).toHaveBeenCalledWith("/Users/dev/papers/shot.png"),
+      expect(onOpenFile).toHaveBeenCalledWith(
+        "/Users/dev/papers/shot.png",
+        expect.objectContaining({ mediaType: "image/png" }),
+      ),
     );
     await waitFor(() => expect(thumb.querySelector("img")).toBeTruthy());
     // The other image was not answered for, so it stays empty.

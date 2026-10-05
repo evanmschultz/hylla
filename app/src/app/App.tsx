@@ -35,6 +35,7 @@ import {
   useEditorFileSync,
 } from "@/modules/editor";
 import { clearDraft, useDraftNotice } from "@/modules/editor/lib/drafts";
+import { type LinkedFile, linkFile } from "@/modules/editor/lib/linkedFiles";
 import {
   saveActiveEditor,
   useSaveShortcut,
@@ -951,9 +952,13 @@ export default function App() {
     [openFileTab, newMarkdownTab],
   );
   // A file a board card links opens where every file opens (DL-456), kept
-  // open as an explicit open is.
+  // open as an explicit open is. A picture or a PDF in it is read by the
+  // card's attachment id, so the phone, which has no path to it, shows it too.
   const openCardFile = useCallback(
-    (path: string) => handleOpenFile(path, true),
+    (path: string, linked: LinkedFile) => {
+      linkFile(path, linked);
+      handleOpenFile(path, true);
+    },
     [handleOpenFile],
   );
 

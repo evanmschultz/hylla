@@ -883,7 +883,7 @@ export interface KanbanCard {
   step_key: string;
   /** The column the card's open window records; may be undeclared. */
   column: string;
-  /** Files attached to the card itself, in id order. */
+  /** Files attached to the card itself, in the order they were added. */
   attachments?: KanbanAttachment[];
   /** Who created the card. */
   author: string;
@@ -891,11 +891,11 @@ export interface KanbanCard {
   created_seq: number;
   /** As {@link KanbanFreeCard.updated_seq}. */
   updated_seq: number;
-  /** Comments on the card, in id order. */
+  /** Comments on the card, in the order they were added. */
   comments: KanbanEntry[];
-  /** Every question on the card, answered or open, in id order. */
+  /** Every question on the card, answered or open, in the order they were added. */
   questions: KanbanQuestion[];
-  /** Outcomes recorded on the card, in id order. */
+  /** Outcomes recorded on the card, in the order they were added. */
   outcomes: KanbanEntry[];
 }
 
@@ -905,7 +905,7 @@ export interface KanbanEntry {
   id: string;
   author: string;
   body: string;
-  /** Files attached to it, in id order. */
+  /** Files attached to it, in the order they were added. */
   attachments?: KanbanAttachment[];
 }
 
@@ -978,7 +978,7 @@ export interface KanbanQuestion {
   /** Id of the question this one follows up, when it is a follow-up. */
   caused_by: string | null;
   answers: KanbanEntry[];
-  /** Files attached to the question, in id order. */
+  /** Files attached to the question, in the order they were added. */
   attachments?: KanbanAttachment[];
 }
 
@@ -1085,7 +1085,7 @@ export interface KanbanFreeCard {
   /** The branch its work happens on, once linked. */
   branch: string | null;
   body: string;
-  /** Files attached to the card itself, in id order. */
+  /** Files attached to the card itself, in the order they were added. */
   attachments?: KanbanAttachment[];
   /** The card version this read saw; a new one on every change to the card. */
   version: string;

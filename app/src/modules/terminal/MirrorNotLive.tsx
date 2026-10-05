@@ -8,6 +8,7 @@ import {
 } from "@/lib/remote/linkStatus";
 import * as React from "react";
 import { useDesktopName } from "./lib/desktopName";
+import { TYPING_NOT_SENT } from "./lib/linkAwayWords";
 
 /**
  * How long a view may go without its stream before it says so. Opening a
@@ -101,16 +102,27 @@ export function LinkLiveCover({
       off();
     };
   }, []);
-  return live ? children : <MirrorNotLive />;
+  // Its writes go over the link and fail while it is away: nothing holds them.
+  return live ? children : <MirrorNotLive typing={TYPING_NOT_SENT} />;
 }
 
 /**
- * Drawn over a mirrored terminal whose stream is away. The screen under it is
- * the last one the computer sent: it must never read as the terminal now, and
- * what is typed into it is held rather than sent, so it says both and offers
- * the way back.
+ * A mirrored desktop terminal holds what is typed until the link is back,
+ * under the desktop's declared wait (`desktopSession`).
  */
-export function MirrorNotLive(): React.ReactElement {
+const TYPING_HELD = "Typing waits until it is back.";
+
+/**
+ * Drawn over a terminal whose stream is away. The screen under it is the last
+ * one the computer sent: it must never read as the terminal now, and what
+ * typing does depends on the terminal beneath, so it says both and offers the
+ * way back.
+ */
+export function MirrorNotLive({
+  typing = TYPING_HELD,
+}: {
+  typing?: string;
+} = {}): React.ReactElement {
   const computer = useDesktopName();
   return (
     <div
@@ -127,9 +139,7 @@ export function MirrorNotLive(): React.ReactElement {
       <span className="text-xs text-muted-foreground">
         This is the last screen from {computer ?? "the computer"}.
       </span>
-      <span className="text-xs text-muted-foreground">
-        Typing waits until it is back.
-      </span>
+      <span className="text-xs text-muted-foreground">{typing}</span>
       <Button
         variant="outline"
         size="touch"

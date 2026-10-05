@@ -2370,7 +2370,7 @@ impl WorkGraph {
             .await
     }
 
-    /// The attachments on `target` at HEAD, in id order.
+    /// The attachments on `target` at HEAD, in the order they were attached.
     ///
     /// # Errors
     /// Malformed row or storage failure.
@@ -2384,12 +2384,10 @@ impl WorkGraph {
             })
             .try_collect()
             .await?;
-        let mut ids: Vec<NodeId> = rows
-            .into_iter()
-            .filter(|e| e.relation_kind.as_deref() == Some(WorkEdgeKind::AttachedTo.as_str()))
-            .map(|e| e.from)
-            .collect();
-        ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        let ids = head::added_order(
+            rows.iter()
+                .filter(|e| e.relation_kind.as_deref() == Some(WorkEdgeKind::AttachedTo.as_str())),
+        );
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
             out.push(self.read_node(&id).await?);

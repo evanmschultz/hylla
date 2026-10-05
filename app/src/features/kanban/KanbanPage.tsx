@@ -34,6 +34,7 @@ import {
   useLinkedQuestion,
 } from "@/lib/questionLink";
 import { VIEW_NAME } from "@/lib/viewNames";
+import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import {
   dropAnsweredQuestions,
   dropOpenedQuestions,
@@ -188,7 +189,7 @@ export default function KanbanPage({
 }: {
   client?: HyllaClient;
   actions?: ReactNode;
-  onOpenFile?: (path: string) => void;
+  onOpenFile?: (path: string, linked: LinkedFile) => void;
   shown?: boolean;
 } = {}): ReactElement {
   // One seam for the feeds and the answer box, so all three reach one backend.

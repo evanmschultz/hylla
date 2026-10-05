@@ -291,13 +291,12 @@ mod tests {
             );
         }
         for card in files {
-            // The board lists attachments by id, which is minted, not by file.
-            let mut kinds: Vec<_> = card
+            // In the order the seed attached them.
+            let kinds: Vec<_> = card
                 .attachments
                 .iter()
                 .map(|a| (a.file_name.as_str(), a.media_type.as_str()))
                 .collect();
-            kinds.sort_unstable();
             assert_eq!(
                 kinds,
                 [

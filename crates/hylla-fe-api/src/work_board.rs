@@ -607,8 +607,8 @@ pub fn attachment_refusal(e: &KanbanBoardError) -> AttachmentRefusal {
     AttachmentRefusal::with_detail(error, detail)
 }
 
-/// The thread on `card`, each part in id order so a card reads the same on
-/// every read.
+/// The thread on `card`, each part in the order it was added, so a card reads
+/// as it was written, the same on every read.
 fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, KanbanBoardError> {
     let mut thread = CardThread {
         comments: Vec::new(),
@@ -1463,7 +1463,7 @@ mod tests {
                 question(&q.id, "why?", vec![entry(&a1.id, "because")]),
                 question(&q2, "and?", Vec::new()),
             ],
-            "every question with the answers that settle it, open ones included, in id order"
+            "every question with the answers that settle it, open ones included, as asked"
         );
         assert_eq!(alpha_card.outcomes, [entry(&outcome.id, "drafted")]);
     }

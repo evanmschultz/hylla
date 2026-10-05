@@ -75,8 +75,7 @@ export function LinkMark({ size = 14 }: { size?: number }): ReactElement {
 }
 
 /** Said where the board runs on its own, with no file viewer to open in. */
-const NO_VIEWER =
-  "This page shows the board alone. Open the card in the Hylla app to open its files.";
+const NO_VIEWER = "Open this card in the Hylla app to see its files.";
 
 /** A size a reader takes in at a glance. */
 export function formatSize(bytes: number): string {
@@ -373,8 +372,9 @@ type Step =
  * or "you chose not to open it" shows in a small window of its own, and
  * closing it returns to the control that asked.
  *
- * @param onOpenFile the app's own way to open a file by its path; absent
- *   where the board runs alone, which then says so
+ * @param onOpenFile the app's own way to open a file by its path, told which
+ *   attachment it is so its bytes can be read by id; absent where the board
+ *   runs alone, which then says so
  * @param onDone the open is over: the file opened, or the person left it
  */
 export function CardFileOpen({
@@ -383,7 +383,7 @@ export function CardFileOpen({
   onDone,
 }: {
   opening: Opening | null;
-  onOpenFile?: (path: string) => void;
+  onOpenFile?: (path: string, attachment: KanbanAttachment) => void;
   onDone: () => void;
 }): ReactElement | null {
   if (opening === null) return null;
@@ -404,7 +404,7 @@ function OpenOneFile({
   onDone,
 }: {
   opening: Opening;
-  onOpenFile?: (path: string) => void;
+  onOpenFile?: (path: string, attachment: KanbanAttachment) => void;
   onDone: () => void;
 }): ReactElement | null {
   const { attachment, opener } = opening;
@@ -431,7 +431,7 @@ function OpenOneFile({
       return;
     }
     setStep({ kind: "done" });
-    opener(path);
+    opener(path, attachment);
     done.current();
   };
   const openRef = useRef(openAt);

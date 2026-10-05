@@ -281,7 +281,10 @@ describe("a file the card links", () => {
     open({ onOpenFile });
     fireEvent.click(chip());
     await waitFor(() =>
-      expect(onOpenFile).toHaveBeenCalledWith("/work/notes.md"),
+      expect(onOpenFile).toHaveBeenCalledWith(
+        "/work/notes.md",
+        expect.objectContaining({ mediaType: "text/markdown" }),
+      ),
     );
     expect(sent.map((s) => s.args)).toEqual([
       { attachmentId: NOTES.attachment_id },
@@ -301,7 +304,10 @@ describe("a file the card links", () => {
     await act(async () => {
       fireEvent.click(within(ask).getByTestId("file-trust-allow"));
     });
-    expect(onOpenFile).toHaveBeenCalledWith("/work/notes.md");
+    expect(onOpenFile).toHaveBeenCalledWith(
+      "/work/notes.md",
+      expect.objectContaining({ mediaType: "text/markdown" }),
+    );
     expect(sent.map((s) => s.cmd)).toEqual([
       "hylla_attachment_trust",
       "hylla_attachment_trust_set",
@@ -324,7 +330,10 @@ describe("a file the card links", () => {
     open();
     fireEvent.click(chip());
     const said = await screen.findByTestId("card-file-nowhere");
-    expect(said.textContent).toContain("Open the card in the Hylla app");
+    // One short line that says what to do (DL-521 item 10).
+    expect(said.textContent).toBe(
+      "Open this card in the Hylla app to see its files.",
+    );
     expect(sent.map((s) => s.cmd)).toEqual(["hylla_attachment_trust"]);
   });
 });

@@ -964,7 +964,7 @@ pub struct KanbanFreeCard {
     pub branch: Option<String>,
     /// Free text.
     pub body: String,
-    /// Files attached to the card itself, in id order.
+    /// Files attached to the card itself, in the order they were added.
     #[serde(default)]
     pub attachments: Vec<KanbanAttachment>,
     /// The card version this read saw; a new one on every change to the card.
@@ -978,11 +978,11 @@ pub struct KanbanFreeCard {
     /// move, a comment, a question, an answer or an outcome. Files attached
     /// later do not count.
     pub updated_seq: i64,
-    /// Comments on the card, in id order.
+    /// Comments on the card, in the order they were added.
     pub comments: Vec<KanbanEntry>,
-    /// Every question on the card, answered or open, in id order.
+    /// Every question on the card, answered or open, in the order they were added.
     pub questions: Vec<KanbanQuestion>,
-    /// Outcomes recorded on the card, in id order.
+    /// Outcomes recorded on the card, in the order they were added.
     pub outcomes: Vec<KanbanEntry>,
 }
 
@@ -1042,7 +1042,7 @@ pub struct KanbanCard {
     pub step_key: String,
     /// The column the card's open window records.
     pub column: String,
-    /// Files attached to the card itself, in id order.
+    /// Files attached to the card itself, in the order they were added.
     #[serde(default)]
     pub attachments: Vec<KanbanAttachment>,
     /// Who created the card.
@@ -1051,11 +1051,11 @@ pub struct KanbanCard {
     pub created_seq: i64,
     /// As [`KanbanFreeCard::updated_seq`].
     pub updated_seq: i64,
-    /// Comments on the card, in id order.
+    /// Comments on the card, in the order they were added.
     pub comments: Vec<KanbanEntry>,
-    /// Every question on the card, answered or open, in id order.
+    /// Every question on the card, answered or open, in the order they were added.
     pub questions: Vec<KanbanQuestion>,
-    /// Outcomes recorded on the card, in id order.
+    /// Outcomes recorded on the card, in the order they were added.
     pub outcomes: Vec<KanbanEntry>,
 }
 
@@ -1068,7 +1068,7 @@ pub struct KanbanEntry {
     pub author: String,
     /// Its text.
     pub body: String,
-    /// Files attached to it, in id order.
+    /// Files attached to it, in the order they were added.
     #[serde(default)]
     pub attachments: Vec<KanbanAttachment>,
 }
@@ -1086,9 +1086,9 @@ pub struct KanbanQuestion {
     pub body: String,
     /// Id of the question this one follows up, when it is a follow-up.
     pub caused_by: Option<String>,
-    /// Answers, in id order; empty while the question is open.
+    /// Answers, in the order they were added; empty while the question is open.
     pub answers: Vec<KanbanEntry>,
-    /// Files attached to the question, in id order.
+    /// Files attached to the question, in the order they were added.
     #[serde(default)]
     pub attachments: Vec<KanbanAttachment>,
 }

@@ -5,12 +5,6 @@ import { onLinkStatus } from "@/lib/remote/linkStatus";
 import { isPtyGone } from "@/lib/remote/ptyGone";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { usePreferencesStore } from "@/modules/settings/preferences";
-import {
-  terminalBaseFontSize,
-  terminalFontFamilyOf,
-  terminalFontWeightOf,
-  terminalLetterSpacingOf,
-} from "@/modules/settings/store";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { SearchAddon } from "@xterm/addon-search";
@@ -26,6 +20,7 @@ import { clockMark, commandForgotten } from "./commandClock";
 import { DormantRing } from "./dormantRing";
 import { applyTypedModifiers } from "./keyBar";
 import { launchCommandFault } from "./launchCommand";
+import { TYPING_NOT_SENT } from "./linkAwayWords";
 import {
   type CommandMark,
   createShellIntegrationState,
@@ -50,10 +45,6 @@ import {
   acquireSlot,
   applyBackgroundActive,
   applyCursorBlink,
-  applyFontFamily,
-  applyFontSize,
-  applyFontWeight,
-  applyLetterSpacing,
   applyTheme as applyPoolTheme,
   applyScrollback,
   applyWebglPreference,
@@ -242,8 +233,7 @@ function writePty(
 
 // Link words are the phone's: RemoteNotConnected and a dropped link's
 // RemoteError only ever come from its router.
-const LINK_AWAY_WORDS =
-  "Not sent: the phone can't reach your computer. Type it again once it's back.";
+const LINK_AWAY_WORDS = `The phone can't reach your computer. ${TYPING_NOT_SENT}`;
 
 function writeFailed(
   leafId: number,
@@ -1754,26 +1744,7 @@ export function useTerminalSession({
     };
   }, [leafId, blocks]);
 
-  const fontSize = usePreferencesStore(terminalBaseFontSize);
-  useEffect(() => {
-    applyFontSize(fontSize);
-  }, [fontSize]);
-
-  const fontFamily = usePreferencesStore(terminalFontFamilyOf);
-  useEffect(() => {
-    applyFontFamily(fontFamily);
-  }, [fontFamily]);
-
-  const fontWeight = usePreferencesStore(terminalFontWeightOf);
-  useEffect(() => {
-    applyFontWeight(fontWeight);
-  }, [fontWeight]);
-
-  const letterSpacing = usePreferencesStore(terminalLetterSpacingOf);
-  useEffect(() => {
-    applyLetterSpacing(letterSpacing);
-  }, [letterSpacing]);
-
+  // The font follows the settings in the pool itself, for every slot.
   const scrollback = usePreferencesStore((p) => p.terminalScrollback);
   useEffect(() => {
     applyScrollback(scrollback);

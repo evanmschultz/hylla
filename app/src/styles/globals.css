@@ -166,6 +166,12 @@
   html {
     @apply font-sans;
     }
+  /* The setting a Settings search opened: one mark, drawn the same on any row. */
+  [data-search-hit] {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+    border-radius: var(--radius-lg, 0.5rem);
+    }
 }
 
 :root {

@@ -34,8 +34,7 @@ const TEXT = "README.md";
 const PDF = "twelve-pages.pdf";
 
 /** Said where the board runs alone, with no file viewer to open in. */
-const NOWHERE =
-  "This page shows the board alone. Open the card in the Hylla app to open its files.";
+const NOWHERE = "Open this card in the Hylla app to see its files.";
 
 interface FreeCard {
   id: string;
