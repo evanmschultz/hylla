@@ -113,7 +113,7 @@ class FakeDesktop:
     def view(self):
         return {"settings": dict(self.current), "shipped": {**self.current, "enabled": False,
                                                            "listen": None},
-                "full_app_commands": self.full_app, "listening": self.listening}
+                "fullAppCommands": self.full_app, "listening": self.listening}
 
     def answer(self, cmd, args):
         if cmd == "plugin:app|identifier":
