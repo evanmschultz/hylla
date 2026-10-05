@@ -17590,3 +17590,35 @@ picture does not match its number and label.
 
 Broken if: a test writes or empties the Mac clipboard; the phone's Paste key fails while the desktop
 plugin works; the docs do not explain the confirmation.
+
+## DL-523 · GRAPH VIEW PROTOTYPE: BOARD DEFAULTS TO LINEAGE FLOW, CODE TO A FORCE GRAPH, BOTH SWITCHABLE, ALL MUCH BETTER STYLED; BUILT IN THE APP ON REAL CODE AND ITERATED (dev-ruled 2026-10-05, board card 103ce9ea)
+
+The developer: "09 for board 'default' switchable to something more like 01/02, code more 01/02,
+but all our graphs look BETTER PLEASE!! (08), ok for code and option for board, but again much much
+better styling!!" And: "I saw the agents working in playwright with our graphs a week or so ago and
+they looked great (code graph) then they went back to a bland gross version ... So we DO need
+prototype to actually use our code and we NEED to iterate over it and see how it looks with our
+themes".
+
+1. The board's graph defaults to a left-to-right lineage flow (picture 09), switchable to a force
+   graph; code defaults to a force graph (01/02, styled like 08). Every graph is styled much better
+   than today, in our themes.
+2. The prototype is a test page inside the app, in a lane, using the real graph code (cosmos.gl,
+   graphology) and themes, with the ruled cosmos.gl 3.4.1 bump; a second tab shows this repo's real
+   code graph at scale. It is iterated and looked at, with screenshots read each round.
+3. Hover lights the chain with a small popover; click pins it with a docked side panel; Esc unpins.
+4. The whole chain lights by default, with a 1 / 2 / all steps control and counts.
+5. Left and right arrows move a level (foundations on the left); up and down step through the nodes
+   at that level.
+6. Clicking an option previews what it touches; "Choose" records it.
+7. His words go under each item in the Markdown; each is posted to the board through the MCP; a card
+   is made only when a decision needs discussing.
+8. Names: Graph (free) and Flow (layered); a decision tree is Flow on a planning board.
+9. Both a hand-written Flow layout and a layout library (elkjs) are built in the prototype so he can
+   compare; the library comes with the full dependency report (weight and resources, repo,
+   stability, contributor activity, usage, alternatives) before any adoption (DL-382).
+10. The code tab is view-only; comment and edit boxes are decided after use.
+11. Mac only for now.
+
+Broken if: the prototype uses stand-in graph code; a graph ships unstyled or off-theme; a layout
+library is adopted without its report and his yes.
