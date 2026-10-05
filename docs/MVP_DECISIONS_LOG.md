@@ -17123,3 +17123,330 @@ Broken if: a lane guesses instead of asking; a lane idles on an answer while una
 provisional code is not named on the board; a limitation ships looking like the decided behaviour;
 a stopgap outlives his answer.
 
+
+## DL-500 · iPAD AND APPLE PENCIL ARE MVP; THE ORCHESTRATOR WRITES THE UPDATER JUSTIFICATION; AMENDS DL-403 ITEM 9 (dev-ruled 2026-09-28, board card 80b5d1ce, answer 435f3eb5)
+
+The developer: "ipad is ABSOLUTELY mvp. I thought we were building for that the whole time. has the
+mobile work NOT been doing the iPad as well? also, we NEED apple pencil to work in ipad so applets
+can accept drawing and handwriting and stuff! we NEED that for mvp!!!" On the updater: "Yes!!"
+
+1. iPad is an MVP platform, beside macOS and iPhone. This amends DL-403 item 9 ("MVP platforms:
+   macOS and iPhone").
+2. Apple Pencil works on iPad for MVP, so applets can accept drawing and handwriting.
+3. The orchestrator writes the written justification for the Tauri signed updater as a new
+   dependency (DL-382) and brings it to the developer for approval. Signing still waits on the EIN
+   (DL-403 item 9).
+
+Broken if: MVP ships without iPad support; an applet on iPad cannot take Apple Pencil drawing or
+handwriting; a doc lists MVP platforms as macOS and iPhone only.
+
+---
+
+## DL-501 · HYLLA AGENTS MESSAGE ONLY THROUGH THE BOARD; NO SESSION-TO-SESSION MESSAGING FOR SUBAGENTS (dev-ruled 2026-09-27/28, board card eee044f8, answer bb22a270)
+
+The developer: "No, in hylla agents ONLY message through the board. There is ALWAYS a clear and easy
+trace. NO strange weird get session id. That should be cut off in the settings by user for best
+practice. No session to session communication for subagents. Agent to agent communication should be
+through the board, even the prompt that launches them. Hylla workflows needs that to work that way. A
+clear audit trail is meant to be hardcoded, how users define what agents and when and what they do is
+their choice, but communication is meant to be through the mcp and hylla board so it can be tracked
+and audited!"
+
+1. In Hylla, agents message only through the board, over MCP. Every message leaves a clear, easy
+   trace.
+2. No messaging by session id or socket address. A harness's own session-to-session messaging is cut
+   off in the agent's settings, as the shipped best-practice default.
+3. Subagents get no session-to-session communication. Agent-to-agent communication goes through the
+   board, including the prompt that launches an agent.
+4. The audit trail is Hylla's own and fixed. Which agents run, when, and what they do is the user's
+   declaration.
+
+Broken if: a Hylla-launched agent reaches another session by session id or socket with the shipped
+settings; an agent-to-agent message leaves no board record; a launch prompt is passed outside the
+board.
+
+---
+
+## DL-502 · MAC EDITING KEYS WORK IN THE TERMINAL ON DESKTOP AND PHONE (dev-ruled 2026-09-30, board card 4d54bca9, answers d500114d and 130d21e3)
+
+The developer, 2026-09-30 evening: on desktop AND phone, Cmd+Backspace deletes the whole line,
+Option+Backspace a word, "and all other normal things like that". Asked whether it fails on the Mac:
+"Yes. I tried it on my MacBook, the one you are running from. It doesn't work on my desktop. And I
+want it to work from phone as well!" Later on the same card: it works in Ghostty with the same zsh,
+and "cmd delete didn't work on my Mac in Hylla even with normal zsh and not Claude Code". "Find the
+real simplest solution then we harden."
+
+1. In a Hylla terminal, the standard Mac editing chords work as they do in a normal Mac terminal:
+   Cmd+Backspace deletes the line, Option+Backspace deletes a word, and the other usual chords
+   (word and line movement, forward delete) behave the same.
+2. They work at a plain shell prompt and inside a full-screen program such as Claude Code.
+3. The same set can be sent from the phone, through its Keys sheet.
+4. A failure is traced to its real cause before it is fixed, then hardened; "the user's shell
+   config" is not accepted as the cause when the same keys work in Ghostty with the same shell.
+
+Broken if: a chord that works in Ghostty with the same zsh does nothing in a Hylla terminal; a
+chord works at the prompt but not in Claude Code, or the reverse; the phone cannot send it.
+
+---
+
+## DL-503 · EVERY CONNECTION STORES A COUNT AND A WEIGHT FROM DAY ONE; NO MANUAL NODE-SPLIT TOOL (dev-ruled 2026-09-28, board card 2bfd9d95, answers 5d1a8faf and 8c5e559e)
+
+On "what does every connection store from day one?" (A weight, B observation count, C both) the
+developer answered "C". On a manual split tool: "What we are supposed to be doing is splitting nodes
+on a sensible token default, but that's configurable in the settings and can also be passed in as an
+arg at call for ingestion. We have sensible smaller defaults when we auto-split. The users can
+configure it on artifact and node type, and if need be, they can do it by artifact and node type at
+ingestion."
+
+1. Every connection stores, from day one, both an observation count (times found or confirmed) and a
+   weight that starts neutral and is moved by later reviews, never to zero (DL-360 item 4). The
+   algorithm that moves it stays roadmap (RM42).
+2. There is no manual node-split tool. Oversized nodes split automatically at a sensible default
+   size.
+3. The split size is configurable in settings, per artifact type and per node type, and can be
+   passed per ingest call, again by artifact type and node type.
+
+Broken if: a connection row with no count or no weight; a weight that can reach zero; a split size
+that cannot be set per node type or per ingest call.
+
+---
+
+## DL-504 · STOCK-SQLITE PLAN ANSWERS: SIBLING CRATE PER BACKEND, OLD DOCS RETIRED NOT REWRITTEN, INDEX TABLES EXEMPT FROM UUIDS, SCHEMA PORTABLE TO A SERVER DATABASE (dev-ruled 2026-09-28, board card 2da2a493, answer 7d5fa7ad)
+
+The developer: "1. Rename to the obvious and simplest. Considering we will have our org server on
+something other than SQLite, maybe just db, but, considering some logic will be different maybe those
+are different crates? 2. We are supposed to have gotten rid of old MDs just made sure they were fit
+tracked. We are working toward using hylla for all records and communication remember!? So do what
+is best for that! 3. Your rec sounds but as soon as we have proven everything is there and safe and
+will still be there going forward we remove the backup!! 4. Your rec! But remember we are going to
+need things to convert to a real db for our org servers so do what is best to make that easy! 5.
+Your rec sounds just keep me informed!"
+
+1. The backend-neutral storage trait stays in `hylla-storage`; each backend is its own sibling crate
+   (the stock-SQLite one is `hylla-storage-sqlite`, DL-413 item 1), so a future org-server database
+   gets its own crate for its own logic.
+2. Old documents that name libsql are not rewritten; superseded ones are retired from the tree
+   (git keeps them). Records move into Hylla.
+3. SQLite-internal tables and FTS index tables are exempt from DL-321's per-row UUID; they are index
+   structures, not records.
+4. The schema stays easy to convert to a real server database for the org servers.
+5. The orchestrator proposes when the stable app and CLI are swapped together, and keeps the
+   developer informed.
+
+Broken if: a server-database backend added inside the SQLite crate; an evidence or archive record
+rewritten to remove a name; the data model depends on a SQLite-only feature with no plan to convert.
+
+---
+
+## DL-505 · PER-STEP RETRY WAITS FOR THE WORKFLOWS REDESIGN TALK (dev-ruled 2026-09-28, board card 4625b009, answer 14ffc520)
+
+Asked "build per-step retry now (A), or wait for the redesign talk (B)?", the developer answered "B".
+
+1. Per-step retry (MEDIUM-4.1) is not built until the developer and the orchestrator have had the
+   Hylla workflows redesign talk.
+2. Until then only the already-landed fusion removal and audit wiring stand.
+
+Broken if: per-step retry is built into the engine before the redesign talk.
+
+---
+
+## DL-506 · SHIPPED DENY SETS: SUMMARY AND CONCEPT AGENTS GET NO LANGUAGE-SERVER TOOLS; EDITOR AND WORKFLOW AGENTS KEEP THEM (dev-ruled 2026-09-28, board card 4c8d091c, answer 73cdb955)
+
+Asked whether the default deny sets differ by role (A: summary and concept agents get no
+language-server tools, GDD editors and workflow agents keep them, as defaults users can change), the
+developer answered "A".
+
+1. In the shipped default deny sets, summary and concept agents get no language-server tools; they
+   work only from what they are handed.
+2. GDD editor agents and workflow agents keep language-server tools.
+3. These are shipped defaults in settings.db that users can change, never compiled rules.
+
+Broken if: a shipped summary or concept agent can call a language-server tool; a shipped GDD editor
+cannot; the split is enforced by compiled code a user cannot change.
+
+---
+
+## DL-507 · EVERY AGENT BUILDING HYLLA HAS WORKING RUST AND TYPESCRIPT LANGUAGE SERVERS IN ITS OWN LANE (dev-ruled 2026-09-28 and 2026-10-02, board cards 4fa4e451 answer 3a95e2c6, 8ce90cbc, aa6181c4 answer 734a3d72)
+
+The developer: "aren't we supposed to have lsp's the agents use for rust, and TS and so on right now
+... those lsp's the agents use for developing hylla right now would be localized to that branch, so
+it shouldn't conflict with other lanes. we NEED that and it needs to be noted as a necessity and used
+in our hylla md! we need that to develop hylla." On the built plugin: "Land".
+
+1. Every agent developing Hylla has working Rust and TypeScript language servers.
+2. Each lane's servers are rooted at that lane, with that lane's own build folder, so lanes never
+   conflict.
+3. This is a stated necessity in HYLLA.md and is used in agent work.
+4. The built project plugin (lane devlsp) lands, after its test gaps are closed and it is re-checked.
+
+Broken if: an agent in a lane gets no working Rust or TypeScript server; a lane's server reads or
+builds into another lane's folder; HYLLA.md does not state the requirement.
+
+---
+
+## DL-508 · BUILDING HYLLA: ONLY THE ORCHESTRATOR WRITES THE BOARD; AGENTS READ THEIR TASK FROM THE CARD; SUPERSEDED MARKDOWN IS RETIRED; CODEX IS GONE (dev-ruled ~2026-09-28, board card 4eb59a33)
+
+The developer answered "Yes!" to blocking board write tools for every agent but the orchestrator;
+"Yes, until we have the system better built out!" to agents reading their task from the card; "Yes"
+to the markdown clean-up and "Yes!" to retiring 352 old files; "Yes! Also make sure bare (../) is
+clean of png, any scratch code, all cascade stuff (main too for the cascade stuff and PNGs) and the
+MDs need cleaning in bare as well!"; "Codex isn't used"; and on his own notes: "Those should stay in
+the repo, they are clearly open questions right? We will forget them if we move out and we aren't
+super certain that hylla db is stable. Also, you have been making a smaller commits and messages
+that are clear for what docs are being deleted from machine so we can find them easily if needs be
+right?"
+
+1. While Hylla is built with Claude Code workflows, only the orchestrator writes to the board.
+   Workflow agents may read cards, never write them.
+2. Until the system is better built out, a workflow points an agent at its card; the agent reads
+   its task there, reports back to the orchestrator, and the orchestrator posts the outcome.
+3. Superseded markdown is retired from the tree; git keeps it. Retirement commits are small, and
+   their messages name the files removed.
+4. The bare root and `main/` hold no stray PNGs, scratch code or cascade remnants.
+5. Codex is not used; its project state is removed.
+6. The still-open questions from his notes stay with the repo, so they are not forgotten while the
+   Hylla database is not yet proven stable.
+
+Broken if: a workflow agent writes a card or comment; a retirement commit that does not name what it
+removed; a cascade remnant or stray screenshot in the bare root or `main/`.
+
+---
+
+## DL-509 · THE PROMPT SYSTEM: AN INGEST NAMES A PROFILE; TAXONOMY KEYED ON LANGUAGE AND RAW KIND; VISIBLE FENCE; TYPE AND PROMPT SET ARE COLUMNS; SUPERSEDES DL-298 (dev-ruled 2026-09-28, board card 64540e10, answer ee55a18d)
+
+The developer: "Q1: your recs! Q2: a q3: a q4: your recs q5:a of course!! That was always my
+intention the old orch must have misunderstood me! Your thoughts are right and aligned with mine!
+Q6: your recs look good! Q7: a of course!!! You've got it right!"
+
+1. (Q1) The prompt set an ingest names is a PROFILE, with inline composition; the profile declares
+   which types it serves. Components and profiles share one namespace.
+2. (Q2) The prompt taxonomy is keyed on (language, raw kind). The shipped default maps every
+   language to the same keys; users split them by declaration.
+3. (Q3) Every chat body carries its fence visibly; a body with no content slot is refused (DL-253).
+4. (Q4) The declared taxonomy supersedes DL-298 (ingest minting semantic kinds).
+5. (Q5) Artifact type and prompt set are real columns in the corpus artifact table, written in the
+   publication write, and searchable as filters (DL-297 items 6-7).
+6. (Q6) Shipped definitions sit beneath the settings rows; only edits are rows (DL-390 item 2).
+7. (Q7) Shipped prompts are modular: one component per format or language, plus a `default`
+   profile composing them.
+
+Broken if: an ingest resolves its prompt set as a single component; a Rust and a Python function
+cannot get different bodies by declaration; a chat body with no visible fence renders; artifact type
+or prompt set is not filterable.
+
+---
+
+## DL-510 · pdf.js IS APPROVED AS HYLLA'S PDF VIEWER, ON FOUR CONDITIONS (dev-ruled 2026-09-28, board card 76cd1d70, answers d4f7072e and 0f0baadf)
+
+The developer: "Option a seems best, but if opt as long as it is active and trusted!!! Note, we want
+only ts!!!and it needs to work with the newest ts!!! Option b if it actually works and is simplest."
+Then, on pdf.js with four conditions: "A".
+
+1. pdf.js is approved as a new dependency (DL-382) and is the one PDF viewer on desktop and phone.
+2. Condition: pinned to one exact current version, with age, yanks and advisories checked.
+3. Condition: script evaluation off (`isEvalSupported: false`).
+4. Condition: our code stays TypeScript only, and pdf.js is proven to type-check with the current
+   TypeScript before it lands.
+5. Condition: the PDF opens from the linked file, never a copy.
+
+Broken if: a PDF viewer other than pdf.js; pdf.js unpinned or with eval on; a PDF copied to view
+it.
+
+---
+
+## DL-511 · A MODEL'S CONTEXT SIZE IS A PLAIN INTEGER SETTING; HYLLA KEEPS NO TABLE; NOT AN MVP ITEM (dev-ruled ~2026-09-28, board card 9fd7daa5, answers 4ac86b1e and b6060781)
+
+The developer: "is this an mvp thing at all? We can't get it all perfect right now. Let's get it
+working and working right. But if Claude code doesn't recognize a model, so be it. The user should
+know the model and set the settings and so on for that model to what they want!" Then: "Settings can
+take that. If shit is wrong we fail loudly, but not in user input. We don't keep track of anything.
+If the put in a billion, fine, it is an int, the api screams, so we scream (error loudly). What is
+complicated here?"
+
+1. Not an MVP item. Hylla does not work around Claude Code's model catalog; the user knows their
+   model and sets its settings.
+2. A model's context size is a plain integer the user may declare in settings. Hylla keeps no table
+   of sizes and does not guess.
+3. Hylla passes the value on as given. If it is wrong, the API errors and Hylla fails loudly; Hylla
+   does not reject the user's input.
+4. A declared, typed, non-secret integer setting is not barred by DL-164.
+
+Broken if: Hylla ships a table of model context sizes; Hylla refuses a declared integer as too large;
+an API error from a wrong size is swallowed.
+
+---
+
+## DL-512 · AUTO MODE IS A DOCUMENTED BEST PRACTICE, NEVER CODE: OUR EXAMPLES DO NOT USE IT (dev-ruled ~2026-09-28, board card bfd9af8b, answers f2bfc4cf and 19474288)
+
+The developer, first: "we NEED to test and know before we make a decision!!!" After the measured
+test: "We can't hardcoded Turning off auto mode. But we can document it as best practice until the
+time that things change for Claude code! ... default is no auto mode, but, users can do what they
+want and we document it with reasoning ... in docs and tools and tutorial ... I meant our examples
+that we put in our repo. Those don't use Claude code auto mode. We suggest people don't use auto mode
+for subagents. But we don't code any stops or checks for it. Nothing. It is a doc only suggestion and
+we personally adhere to it when using hylla for dogfooding and contributors should have that as their
+starting setup, but can do prototypes and with auto mode until shit has changed with anthropic so our
+rules can change!"
+
+1. Hylla has no code that stops, checks or turns off Claude Code's auto mode.
+2. The example agent definitions in the repo do not use auto mode. Docs, tool docs and the tutorial
+   recommend not using it for subagents, with the measured reasons.
+3. We follow it when dogfooding; contributors start from that setup and may prototype with auto
+   mode.
+4. Hylla's workflow agents have their own isolated instructions and tools; when they cannot do
+   something with them, they say so through the board.
+5. Revisited when Anthropic changes how auto mode works.
+
+Broken if: compiled code blocks, checks or rewrites a user's auto-mode choice; a shipped example
+definition uses auto mode; the docs give no reason.
+
+---
+
+## DL-513 · GRAPH ANSWERS: CONCEPT COMMUNITIES ARE POST-MVP BUT PLANNED; ONE FIXED LIST OF PLUMBING KINDS; FIXTURE REPOS IN THE hylla-io ORG; QUERY WEIGHTS TUNED WITH OVERRIDE; DOUBLE-CLICK NAVIGATES (dev-ruled 2026-09-28, board card c032783d answers 7441bca2 and 8f012796; board card 9293c326)
+
+The developer: "u1: a, i don't think communities are for concepts at all, but maybe in the future
+they would be useful ... either way, communites for concepts will be post mvp. we just can't forget
+them. make sure we plan it and discuss it premvp release!" "U3: a, but also b… we were already
+supposed to make those fixtures their own repos in the Hylla-io org ... so we can get git for them so
+we can make sure ingestion works on multiple commits and versions and everything! U4: yes we need to
+make them their own repos. U5: your rec. ... U6: your recs U7: your recs". On U2 re-asked: "B". On
+where the fixture repos live: "Go b!!" (the hylla-io org).
+
+1. (U1) Communities are structural parity for MVP. Concept communities are post-MVP, and are planned
+   and discussed with the developer before release.
+2. (U2) Hylla's own plumbing kinds (e.g. slot anchors) are one fixed list in code, in one place.
+   Whether a real code kind is included follows the user-declared per-language rules. The
+   import-target stub leaves the fixed list after checking nothing needs it.
+3. (U3, U4) The graphify head-to-head runs once on the pinned Hylla commit now, and moves to fixture
+   repos. The fixture repos, including `hylla-fixture-scale`, are their own repos in the hylla-io
+   org, with several commits and versions; the Cosmos baseline is re-captured on the scale fixture.
+4. (U5) Foundation test U14g is rewritten to go through the GDD copy model when that lands.
+5. (U6) Query weights are a tuned default with an optional override, each marked "untuned" until the
+   benchmark run exists (extends DL-403 item 7).
+6. (U7) Double-click navigates (rule G3); fold moves to the existing button.
+
+Broken if: concept communities reach release without a plan discussed with him; two lists of
+plumbing kinds; a fixture repo outside the hylla-io org; a query weight presented as tuned before
+the benchmark; double-click folds.
+
+---
+
+## DL-514 · THE BOARD-CHANNEL LAUNCH FLAG IS REQUIRED SETUP UNTIL AN APPROVED PLUGIN; THE PLUGIN WAITS UNTIL MVP IS DONE (dev-ruled 2026-09-27, board card d976a741, answers 90db8f07 and 85c9753e)
+
+On making `--dangerously-load-development-channels server:hylla_board` required setup: "Yes until we
+get the official plugin approved or anthropic opens it!" On packaging the channel as a plugin and
+asking Anthropic to approve it: "Yes we will, but only after we have finished all mvp stuff and are
+ready for release."
+
+1. The development-channel launch flag is required setup for every user, and for contributors
+   working on the board or agent communication, until the official plugin is approved or Anthropic
+   opens channels.
+2. Docs, the tutorial and launch templates carry it so nobody types it, with a one-line plain
+   explanation of "dangerously"; Hylla detects a session started without it and says so.
+3. The board channel is packaged as a Claude Code plugin and submitted for Anthropic's approval only
+   after all MVP work is finished and release is ready.
+
+Broken if: a documented launch line without the flag before the plugin is approved; a session
+without the channel that Hylla does not flag; the plugin request sent before MVP is done.
+
+---
