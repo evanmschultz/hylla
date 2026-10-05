@@ -550,6 +550,7 @@ pub async fn run(
             IngestError::UnsupportedLanguage(refusal) => anyhow::Error::new(refusal),
             IngestError::TypeDoesNotCover(refusal) => anyhow::Error::new(refusal),
             IngestError::TypeSplitMismatch(refusal) => anyhow::Error::new(refusal),
+            IngestError::EditSessionOpen(refusal) => anyhow::Error::new(refusal),
             IngestError::PlanRefused(refusal) => {
                 match refusal.downcast::<hylla_prompt::ProfileResolveError>() {
                     Ok(refused) => anyhow::Error::new(*refused),

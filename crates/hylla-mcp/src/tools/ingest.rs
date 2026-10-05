@@ -505,6 +505,14 @@ impl From<IngestToolError> for rmcp::ErrorData {
                         Some(typed_data("plain_text_needs_split_size", refusal)),
                     );
                 }
+                // The caller ends the session (commit or abandon), and the
+                // message names both; the band it holds rides as data.
+                IngestError::EditSessionOpen(refusal) => {
+                    return rmcp::ErrorData::invalid_params(
+                        message,
+                        Some(typed_data("edit_session_open", refusal)),
+                    );
+                }
                 // The file, the ignore list or the declared size fixes each of
                 // these, and every message names the file and the fix.
                 IngestError::TextRoute(_)
@@ -3831,18 +3839,31 @@ mod tests {
             .await
             .expect("open an edit session");
 
-        let err = server
-            .run_ingest(params("0.0.2"))
+        // Through the tool's own wire: the refusal is the caller's to resolve
+        // (commit or abandon), and its fields ride as typed data.
+        let wire = server
+            .hylla_ingest_tool(Parameters(params("0.0.2")))
             .await
+            .map(|_| ())
             .expect_err("an open edit session must refuse the ingest");
-        assert!(
-            matches!(
-                &err,
-                IngestToolError::Ingest(inner)
-                    if matches!(inner.as_ref(), IngestError::EditSessionOpen { .. })
-            ),
-            "{err:?}"
+        assert_eq!(
+            wire.code,
+            rmcp::model::ErrorCode::INVALID_PARAMS,
+            "{wire:?}"
         );
+        let data = wire.data.expect("the refusal rides as data");
+        assert_eq!(data["type"], "edit_session_open", "{data}");
+        assert_eq!(
+            data["artifact"]["artifact_id"], "github.com/hylla-io/mcp-edit-session",
+            "{data}"
+        );
+        assert_eq!(data["artifact"]["branch"], "main", "{data}");
+        assert_eq!(data["band"], 1, "{data}");
+        assert_eq!(
+            data["row_count"], 2,
+            "the open edit plus its closed original"
+        );
+        assert!(wire.message.contains("gdd commit"), "{}", wire.message);
         let head = server
             .storage()
             .get_node(&Scope::Artifact(artifact.clone()), &original.core.id)

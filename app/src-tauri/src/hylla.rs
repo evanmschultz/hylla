@@ -2042,6 +2042,83 @@ mod tests {
         assert_eq!(summary.not_read.total(), 1, "{not_read}");
     }
 
+    /// An open GDD edit session refuses the desktop ingest, and the IPC error
+    /// the form reads carries the pipeline's typed object as data — the same
+    /// fields the CLI, MCP and devserver hand back — while the edit stays open
+    /// (DL-234).
+    #[tokio::test]
+    async fn desktop_ingest_over_an_open_edit_session_refuses_with_the_session_as_data() {
+        use futures_util::StreamExt as _;
+        let (state, storage, _dir) = state().await;
+        let repo_dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(repo_dir.path().join("README.md"), "# Notes\n\nIntro.\n")
+            .expect("write markdown");
+        let repo = Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).expect("utf8");
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/desktop-edit-session", "main").unwrap();
+        let request = |version: &str| IngestRequest {
+            repo: repo.clone(),
+            artifact: artifact.clone(),
+            version: version.into(),
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
+        };
+        ingest_start_impl(&state, request("0.0.1"))
+            .await
+            .expect("first ingest");
+
+        let original = storage
+            .nodes(hylla_model::NodeQuery {
+                scope: Some(hylla_model::Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            })
+            .map(|row| row.expect("node row"))
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .find(|n| n.core.locator.is_some())
+            .expect("a located node to edit");
+        let mut edited = original.clone();
+        edited.core.content = Some("EDITED".into());
+        storage
+            .advance_working(hylla_storage::WorkingAdvance {
+                node: edited,
+                expected_snapshot: original.version.version_start,
+                expected_region_hash: original.core.locator.clone().unwrap().region_hash,
+            })
+            .await
+            .expect("open an edit session");
+
+        let error = ingest_start_impl(&state, request("0.0.2"))
+            .await
+            .expect_err("an open edit session must refuse the ingest");
+        let body = error.wire_body();
+        assert_eq!(
+            body["edit_session_open"],
+            serde_json::json!({
+                "artifact": {
+                    "artifact_id": "github.com/hylla-io/desktop-edit-session",
+                    "branch": "main",
+                },
+                "band": 1,
+                "row_count": 2,
+            }),
+            "{body}"
+        );
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|m| m.contains("has unsaved edits")),
+            "{body}"
+        );
+        let head = storage
+            .get_node(&hylla_model::Scope::Artifact(artifact), &original.core.id)
+            .await
+            .expect("the edited row is open");
+        assert_eq!(head.core.content.as_deref(), Some("EDITED"));
+    }
+
     /// The form's choices come from the same settings.db the ingest checks.
     #[tokio::test]
     async fn ingest_choices_offer_the_seeded_types_and_what_each_set_serves() {
