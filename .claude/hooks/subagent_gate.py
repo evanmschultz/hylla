@@ -2640,6 +2640,17 @@ _ASSIGNING_BUILTINS = frozenset({
 _PRINTERS = frozenset({"printf", "print"})
 
 
+def _literal_export(args) -> bool:
+    """True if an `export` handed `args` assigns only names those words spell.
+
+    Every word must be `NAME=value`: then each name it assigns is in a token,
+    where the touch scan sees it, so it cannot change a name it does not show.
+    An option, a bare name, a redirection or a name built by an expansion keeps
+    `export` an assigning builtin, which voids every binding.
+    """
+    return all(_ASSIGN.match(a) for a in args)
+
+
 def _shell_set_side_effects(tokens, unnameable_ok: bool = False) -> bool:
     """True if a command word in `tokens` can assign a variable by a name it
     is handed, or cannot be named at all.
@@ -2654,6 +2665,8 @@ def _shell_set_side_effects(tokens, unnameable_ok: bool = False) -> bool:
                 return False
             return True
         word = os.path.basename(tokens[i])
+        if word == "export" and _literal_export(tokens[i + 1:]):
+            continue
         if word in _ASSIGNING_BUILTINS:
             return True
         if word in _PRINTERS and any(
