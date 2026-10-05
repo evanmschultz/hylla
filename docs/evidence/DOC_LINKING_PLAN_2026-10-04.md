@@ -13,7 +13,7 @@ None of it is cited below.
 Revision 11: the developer's answers DL-484 and DL-485 are built in. Doc → code links, LLM doc → doc
 links and the drift check are built together; only switching the LLM pass ON waits (graphify parity
 plus his approval). An ingest with no spend cap is refused. A removed doc closes its windows and
-its drift records' windows; nothing is deleted. Q3-Q8 and Q10-Q12 are answered; Q9 is still open.
+its drift records' windows; nothing is deleted. Q3-Q12 are answered (Q9 by DL-485 item 2).
 Revision 10: the last three settings get reader oracles (`initialization_options`, `workspace_symbol_cap`
 in L5a; graph reads for the drift-check model in R-L8); L5d's call-scope reader cases move to L7a;
 F24 is RULED (a). Approved for build.
@@ -67,7 +67,7 @@ section 9 lists what differs from the board card. The changelog is at the end.
 - Q1 ("does a code change re-summarise the docs about it?", card `c98dca80`) is superseded by DL-479 (card `edee35e4`, answered yes). Section 4 builds his answer.
 - Q2 (doc-to-doc sure links) is answered by DL-479 item 2: the same check, only when the user turns it on.
 - Q3, Q4, Q5, Q7, Q12: DL-484 (card `c698d68e`). Q6, Q8, Q10, Q11: DL-485 (card `defbfc5f`). Section 9 records each answer.
-- **Q9 is NOT answered** by either ruling. Built as its Rec (a: owed and reported) until he rules.
+- **Q9 is answered by DL-485 item 2:** the drift checker is built with the links, so no gap; owed-and-reported (a) stays as the safety net.
 
 **The direct route is DL-478's plan, not this one**
 - The board card "Direct API route (DL-478)" (`4ed80513`) holds a 9-lane plan: R-L1 client tools, R-L2 `api` route kind, R-L3 thresholds into settings.db, R-L4 `model_calls` audit, R-L5 the model loop (`ApiSpawner`), R-L6 shipped routes, R-L7 app view, **R-L8 the doc-link judge on this route**, R-L9 proof runs.
@@ -457,7 +457,7 @@ Rules:
   - Ready once the changed node carries its new summary, or at once when the node closed.
   - Context: the doc's content and current summary; the linked node's old and new content and summaries.
   - Prompt coordinates `{ group: workflow, node_type: doc_link, action: drift_check }`. Untrusted content fenced ⟪HYLLA_DATA⟫.
-  - **The draft prompt lives only in a declaration until he reviews it (DL-423 item 5, DL-479 item 4; DL-484 item 2; Q9 open).** It ships with its reviewed body in L7e, after L8r's full report.
+  - **The draft prompt lives only in a declaration until he reviews it (DL-423 item 5, DL-479 item 4; DL-484 item 2).** It ships with its reviewed body in L7e, after L8r's full report.
 - One typed verdict per owed check:
   - `Matches { summary_stale }`: the doc still holds. `summary_stale` says whether the change made its summary wrong (F17).
   - `Drifted { what }`: the doc no longer matches; `what` says how, in one or two sentences.
@@ -813,7 +813,7 @@ A verb lands with the lane that first emits it (1e).
 9. **L7b**, then **L7c ‖ L7d**. L9 (FE) after L7c. R-SP (DL-478 plan) once R-L4 has landed.
 10. R-L8 (DL-478 plan), carrying both feeds, both directions.
 11. L8b → L8l → L8q → L8r (the full report to him).
-12. Then L6c and L7e after his read of the prompts (DL-484 item 2; L7e also Q9, still open, and R-SP); L6c's default flip only with his approval at parity (DL-484 item 3). L10 when GDD copy work lands.
+12. Then L6c and L7e after his read of the prompts (DL-484 item 2; L7e also R-SP); L6c's default flip only with his approval at parity (DL-484 item 3). L10 when GDD copy work lands.
 
 **What R-L8 needs from this plan, and what it does not**
 - It needs L6a and L6b (judge feed, draft prompt) and L7b and L7d (drift feed, draft prompt).
@@ -830,7 +830,7 @@ A verb lands with the lane that first emits it (1e).
 
 **What every lane leaves alone**
 - `DEPENDENCY_VERBS` membership: no lane adds to it (section 4).
-- Any shipped prompt body or shipped doc-link or drift workflow, until L8r's report and his read (DL-484 item 2, DL-423 item 5; Q9 open for the drift check).
+- Any shipped prompt body or shipped doc-link or drift workflow, until L8r's report and his read (DL-484 item 2, DL-423 item 5).
 - The default of the LLM-pass switch: OFF until L8r shows parity and he approves (DL-484 item 3); only L6c flips it.
 - Cross-artifact link edges: none. An external target is data with its `as_ingested_id` (DL-484 item 1).
 - Any delete of a node, edge or drift row on a removal (DL-485 item 4).
@@ -926,7 +926,7 @@ A verb lands with the lane that first emits it (1e).
 ## 9. Questions only the developer can answer (DL-471 form)
 
 **Answered, not asked again:** Q1 (DL-479), Q2 (DL-479 item 2), Q3, Q4, Q5, Q7, Q12 (DL-484, card `c698d68e`), Q6, Q8, Q10, Q11 (DL-485, card `defbfc5f`).
-**Still open: Q9.** DL-484 item 6 sent it to the re-explained card with Q6, Q8, Q10 and Q11, and DL-485 does not answer it. Built as its Rec (a) until he rules.
+**Q9: answered.** His DL-485 answer ("Why don't we build the drift checker at the same time?") puts the drift checker in the same build as the links, so the window Q9 asks about does not exist; any change seen before a check exists is still listed as owed (Rec a) as a safety net.
 Each question below keeps its text as asked, with his answer at the top.
 
 **What differed from the card before the answers** (historical, revision 10). Q3-Q7, Q9 and Q11 are unchanged since revision 5, when they matched the card. Revisions 7, 8 and 9 add no question: the MCP-approval fork (2e) is ruled (DL-483), not asked; F20's temporary-scope precedence is RULED by the orchestrator (revision 9); F24 is RULED by the orchestrator, option a (revision 10, section 8). NOT checked against the card's bytes: revision 8's `hylla_card_get` on `c698d68e` was refused again, with the same message ("this serve is not pinned to a card"); `hylla_board_get` is orchestrator-only, so it was not called.
