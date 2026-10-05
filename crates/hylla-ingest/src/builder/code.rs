@@ -264,31 +264,55 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
                 let mut kinds: Vec<&str> = Vec::new();
                 for &j in siblings {
                     let kind = parsed.blocks[j].kind.as_str();
-                    if content_matches[j].is_none() && !kinds.contains(&kind) {
+                    if !kinds.contains(&kind) {
                         kinds.push(kind);
                     }
                 }
                 let mut decisions: HashMap<usize, SlotDecision> = HashMap::new();
                 for kind in kinds {
-                    let members: Vec<(usize, String)> = siblings
+                    let of_kind = siblings
                         .iter()
-                        .filter(|&&j| parsed.blocks[j].kind == kind && content_matches[j].is_none())
-                        .map(|&j| (j, candidate_slugs[&j].clone()))
+                        .copied()
+                        .filter(|&j| parsed.blocks[j].kind == kind);
+                    let members: Vec<(usize, String)> = of_kind
+                        .clone()
+                        .filter(|&j| content_matches[j].is_none())
+                        .map(|j| (j, candidate_slugs[&j].clone()))
                         .collect();
-                    let (group, anchor_nodes) = resolve_unmatched_group(
-                        self.reader,
+                    // The names the unchanged siblings of this kind carry: a
+                    // recorded slot naming one belongs to that sibling, and
+                    // any other recorded slot to a declaration that is gone.
+                    let held: HashSet<&str> = of_kind
+                        .filter(|&j| content_matches[j].is_some())
+                        .map(|j| candidate_slugs[&j].as_str())
+                        .collect();
+                    let prior = prior_slots(self.reader, &scope, artifact, &parent_segments, kind)
+                        .await
+                        .map_err(BuildError::Registry)?;
+                    if !members.is_empty() {
+                        let (group, anchor_nodes) = resolve_unmatched_group(
+                            &scope,
+                            artifact,
+                            &parent_segments,
+                            kind,
+                            &members,
+                            &prior,
+                            |slug| consumed_slugs.contains(slug) || held.contains(slug),
+                            version,
+                        );
+                        out.nodes.extend(anchor_nodes);
+                        decisions.extend(group);
+                    }
+                    out.nodes.extend(carry_slot_anchors(
                         &scope,
                         artifact,
                         &parent_segments,
                         kind,
-                        &members,
-                        &consumed_slugs,
+                        members.len(),
+                        &prior,
+                        &held,
                         version,
-                    )
-                    .await
-                    .map_err(BuildError::Registry)?;
-                    out.nodes.extend(anchor_nodes);
-                    decisions.extend(group);
+                    ));
                 }
 
                 slot_decisions.extend(settle_sibling_slugs(
@@ -599,9 +623,10 @@ fn prefix_similarity(a: &str, b: &str) -> usize {
 ///
 /// [`registry::resolve`] can only answer "is THIS candidate's name the one
 /// recorded here" (New/Stable/Renamed relative to a single candidate);
-/// [`resolve_unmatched_group`] needs the recorded name itself so it can
-/// compare it against EVERY candidate in the group, not just whichever one
-/// happens to share this anchor's ordinal position. Passing `""` — never a
+/// [`resolve_unmatched_group`] needs the recorded name itself, read by
+/// [`prior_slots`], so it can compare it against EVERY candidate in the group,
+/// not just whichever one happens to share this anchor's ordinal position.
+/// Passing `""` — never a
 /// legal [`SlugDeduper`] output — as the probe candidate guarantees
 /// `registry::resolve` reports `Renamed` (never `Stable`) whenever an
 /// anchor exists, which is exactly the raw recorded value this needs.
@@ -646,31 +671,32 @@ async fn probe_prior_slug<R: NodeLookup>(
 /// anchor for the next ingest — only which prior recorded slug a member is
 /// allowed to CLAIM changes.
 ///
+/// `prior` is every slot the group recorded, not just the first
+/// `members.len()`: a renamed declaration's slot may sit past them, behind an
+/// unchanged or deleted sibling's, and an unseen slot is a rename lost or
+/// claimed by the wrong member. A slot `taken` names a declaration this
+/// ingest already resolved, and no member may claim it.
+///
 /// Returns the resolved [`SlotDecision`] per block index plus every
 /// bookkeeping `registry.SlotAnchor` node this group's members write.
 #[allow(clippy::too_many_arguments)]
-async fn resolve_unmatched_group<R: NodeLookup>(
-    reader: &R,
+fn resolve_unmatched_group(
     scope: &Scope,
     artifact: &ArtifactRef,
     parent_segments: &[String],
     kind: &str,
     members: &[(usize, String)],
-    consumed_slugs: &HashSet<String>,
+    prior: &[String],
+    taken: impl Fn(&str) -> bool,
     version: Snapshot,
-) -> Result<(HashMap<usize, SlotDecision>, Vec<Node>), R::Error> {
-    let mut own_anchor_ids = Vec::with_capacity(members.len());
-    let mut prior_slugs: Vec<Option<String>> = Vec::with_capacity(members.len());
-    for ordinal in 0..members.len() {
-        let mut anchor_segments = parent_segments.to_vec();
-        anchor_segments.push(format!("#{kind}-{ordinal}"));
-        let anchor_id = ids::build_id(artifact, &anchor_segments);
-        let prior = probe_prior_slug(reader, scope, &anchor_id)
-            .await?
-            .filter(|slug| !consumed_slugs.contains(slug));
-        own_anchor_ids.push(anchor_id);
-        prior_slugs.push(prior);
-    }
+) -> (HashMap<usize, SlotDecision>, Vec<Node>) {
+    let own_anchor_ids: Vec<NodeId> = (0..members.len())
+        .map(|ordinal| slot_anchor_id(artifact, parent_segments, kind, ordinal))
+        .collect();
+    let prior_slugs: Vec<Option<String>> = prior
+        .iter()
+        .map(|slug| (!taken(slug)).then(|| slug.clone()))
+        .collect();
 
     // Score every (member, live prior slot) pair. The live slots are gathered
     // first: a group with no recorded slot — every first ingest — scores
@@ -775,7 +801,78 @@ async fn resolve_unmatched_group<R: NodeLookup>(
         decisions.insert(*block_index, decision);
     }
 
-    Ok((decisions, anchor_nodes))
+    (decisions, anchor_nodes)
+}
+
+/// The name-independent slot key of the `ordinal`-th `kind` block under one
+/// parent: what [`resolve_unmatched_group`] reads and writes.
+fn slot_anchor_id(
+    artifact: &ArtifactRef,
+    parent_segments: &[String],
+    kind: &str,
+    ordinal: usize,
+) -> NodeId {
+    let mut anchor_segments = parent_segments.to_vec();
+    anchor_segments.push(format!("#{kind}-{ordinal}"));
+    ids::build_id(artifact, &anchor_segments)
+}
+
+/// Every slug a prior ingest recorded for one `(parent, kind)` group, in
+/// ordinal order.
+///
+/// Reading stops at the first missing ordinal because every ingest writes a
+/// group's slots with no gap: [`resolve_unmatched_group`] fills `0..n` and
+/// [`carry_slot_anchors`] packs what it keeps straight after, and a re-ingest
+/// closes every slot it does not re-state.
+async fn prior_slots<R: NodeLookup>(
+    reader: &R,
+    scope: &Scope,
+    artifact: &ArtifactRef,
+    parent_segments: &[String],
+    kind: &str,
+) -> Result<Vec<String>, R::Error> {
+    let mut slugs = Vec::new();
+    for ordinal in 0.. {
+        let anchor_id = slot_anchor_id(artifact, parent_segments, kind, ordinal);
+        match probe_prior_slug(reader, scope, &anchor_id).await? {
+            Some(slug) => slugs.push(slug),
+            None => break,
+        }
+    }
+    Ok(slugs)
+}
+
+/// Re-states, at ordinals `from` and above, each `prior` slot whose slug an
+/// unchanged sibling still `held`. The first `from` slots are the ones this
+/// ingest's changed blocks wrote, and a re-ingest closes every row of a file
+/// it does not re-state: without this, an unchanged re-ingest would close the
+/// whole registry, and a rename on the ingest after it would find no slot.
+///
+/// A slot naming no current declaration is NOT carried: its declaration is
+/// gone, and a slot that outlived it would hand its identity to whatever
+/// unrelated declaration is added next. The kept slots are packed with no gap,
+/// which is what lets [`prior_slots`] stop at the first missing ordinal.
+#[allow(clippy::too_many_arguments)]
+fn carry_slot_anchors(
+    scope: &Scope,
+    artifact: &ArtifactRef,
+    parent_segments: &[String],
+    kind: &str,
+    from: usize,
+    prior: &[String],
+    held: &HashSet<&str>,
+    version: Snapshot,
+) -> Vec<Node> {
+    prior
+        .iter()
+        .map(String::as_str)
+        .filter(|slug| held.contains(slug))
+        .enumerate()
+        .map(|(n, slug)| {
+            let anchor_id = slot_anchor_id(artifact, parent_segments, kind, from + n);
+            anchor_node(&anchor_id, scope, slug, version)
+        })
+        .collect()
 }
 
 /// Builds the per-file holder node: the root of the file's ordered piece

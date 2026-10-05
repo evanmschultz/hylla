@@ -141,19 +141,25 @@ struct Callee {
 }
 
 impl Callee {
-    /// The callee as data on its caller; `path` root-relative when the server
-    /// placed it inside `root`.
+    /// The callee as data on its caller, every path inside `root` written
+    /// relative to it. `root` is the workspace this run's server was opened at,
+    /// which differs per run and per machine, and a server can name a callee by
+    /// its file (a dynamically imported module), not only place it there.
     fn external(&self, root: &Utf8Path) -> ExternalCall {
         ExternalCall {
-            name: self.name.clone(),
-            detail: self.detail.clone(),
-            path: Utf8Path::new(&self.path)
-                .strip_prefix(root)
-                .map_or_else(|_| self.path.clone(), |rel| rel.to_string()),
+            name: root_relative(root, &self.name),
+            detail: root_relative(root, &self.detail),
+            path: root_relative(root, &self.path),
             line: self.line,
             character: self.character,
         }
     }
+}
+
+/// `text` with every absolute path inside `root` made relative to it.
+fn root_relative(root: &Utf8Path, text: &str) -> String {
+    let inside = format!("{}/", root.as_str().trim_end_matches('/'));
+    text.replace(&inside, "")
 }
 
 /// Asks every session for the outgoing calls of its language's declared units
@@ -580,6 +586,28 @@ mod tests {
             unit("wide_1"),
             "a call at byte 150 belongs to the piece holding byte 150"
         );
+    }
+
+    /// Every field the server wrote a workspace path into is stored relative to
+    /// the root, and a path outside it is kept as the server reported it.
+    #[test]
+    fn an_external_callee_carries_no_workspace_path() {
+        let root = Utf8Path::new("/data/lsp-workspaces/41-0");
+        let mut module = callee(None);
+        module.name = "/data/lsp-workspaces/41-0/src/data.json".to_owned();
+        module.detail = "import(\"/data/lsp-workspaces/41-0/src/data.json\")".to_owned();
+        module.path = "/data/lsp-workspaces/41-0/src/data.json".to_owned();
+        let stored = module.external(root);
+        assert_eq!(stored.name, "src/data.json");
+        assert_eq!(stored.detail, "import(\"src/data.json\")");
+        assert_eq!(stored.path, "src/data.json");
+
+        let std_callee = callee(None).external(root);
+        assert_eq!(
+            std_callee.path, "/root/other.rs",
+            "outside the root: as reported"
+        );
+        assert_eq!(std_callee.name, "helper");
     }
 
     #[test]

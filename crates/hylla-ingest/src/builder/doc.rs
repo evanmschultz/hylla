@@ -148,7 +148,24 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
         src: &[u8],
     ) -> Result<DocBuildOutput, DocBuildError<R::Error>> {
         let sections = sections_of(file_path, src)?;
+        self.build_sections(artifact, version, file_path, src, &sections)
+            .await
+    }
 
+    /// [`Self::build_bytes`] over `sections`, the heading sections already
+    /// read off `src`, so an ingest builds from the one parse its counted
+    /// parser made.
+    ///
+    /// # Errors
+    /// See [`DocBuildError`]'s variants, minus the read and the parse.
+    pub async fn build_sections(
+        &self,
+        artifact: &ArtifactRef,
+        version: Snapshot,
+        file_path: &Utf8Path,
+        src: &[u8],
+        sections: &[MarkdownSection],
+    ) -> Result<DocBuildOutput, DocBuildError<R::Error>> {
         let hasher = XxHasher;
         // bage's XxHasher always emits a 16-char lowercase-hex xxh64 digest
         // — same internal invariant `crate::parser::FileParser` relies on.
@@ -171,7 +188,7 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
         let mut resolved_ids: Vec<NodeId> = Vec::with_capacity(sections.len());
         let mut resolved_segments: Vec<Vec<String>> = Vec::with_capacity(sections.len());
 
-        for section in &sections {
+        for section in sections {
             let (parent_segments, parent_id): (Vec<String>, NodeId) = match section.parent {
                 Some(p) => (resolved_segments[p].clone(), resolved_ids[p].clone()),
                 None => (vec![file_segment.clone()], file_id.clone()),
@@ -244,33 +261,12 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
     }
 }
 
-/// The kinds [`DocBuilder::build_bytes`] stores for `src`, read by the same
-/// parse and section walk, with nothing written.
-pub(crate) fn minted_kinds<E>(
-    file_path: &Utf8Path,
-    src: &[u8],
-) -> Result<MintedKinds, DocBuildError<E>>
-where
-    E: std::error::Error + Send + Sync + 'static,
-{
+/// The kinds [`DocBuilder::build_sections`] stores for `sections`, with
+/// nothing written.
+pub(crate) fn minted_kinds(sections: &[MarkdownSection]) -> MintedKinds {
     let mut kinds = MintedKinds::default();
     kinds.fixed.insert(MARKDOWN_FILE_KIND);
-    if !sections_of(file_path, src)?.is_empty() {
-        kinds.fixed.insert(MARKDOWN_SECTION_KIND);
-    }
-    Ok(kinds)
-}
-
-/// The kinds [`DocBuilder::build_bytes`] stored in `nodes`, its output for one
-/// file: the same answer [`minted_kinds`] reads off the source, without a
-/// second parse of it.
-pub(crate) fn minted_kinds_of(nodes: &[Node]) -> MintedKinds {
-    let mut kinds = MintedKinds::default();
-    kinds.fixed.insert(MARKDOWN_FILE_KIND);
-    if nodes
-        .iter()
-        .any(|node| node.core.kind.as_str() == MARKDOWN_SECTION_KIND)
-    {
+    if !sections.is_empty() {
         kinds.fixed.insert(MARKDOWN_SECTION_KIND);
     }
     kinds
@@ -297,7 +293,16 @@ where
 /// # Errors
 /// bage's parse failure.
 pub fn markdown_sections(src: &[u8]) -> Result<Vec<MarkdownSection>, ParseError> {
-    let tree = Adapter::new().parse(Lang::Markdown, src)?;
+    sections_in(&Adapter::new(), src)
+}
+
+/// [`markdown_sections`], parsed through `parser`: an ingest passes its own
+/// counted parser so every tree it builds is seen.
+pub(crate) fn sections_in(
+    parser: &impl BageParserPort,
+    src: &[u8],
+) -> Result<Vec<MarkdownSection>, ParseError> {
+    let tree = parser.parse(Lang::Markdown, src)?;
     let mut sections = Vec::new();
     let mut counters: HashMap<Option<usize>, u32> = HashMap::new();
     collect_sections(&tree.root, src, None, &mut counters, &mut sections);

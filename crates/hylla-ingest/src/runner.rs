@@ -13,7 +13,7 @@ use hylla_storage::BlobStore;
 use thiserror::Error;
 
 use crate::builder::code::{BuildError, CodeBuilder};
-use crate::builder::doc::{DocBuildError, DocBuilder};
+use crate::builder::doc::{DocBuildError, DocBuilder, MarkdownSection};
 use crate::builder::docload::{DocLoadBuildError, DocLoadBuilder};
 use crate::builder::plain::{self, TextRouteError};
 use crate::builder::registry::NodeLookup;
@@ -285,7 +285,8 @@ where
                 path: walked.path.clone(),
                 source,
             })?;
-            Ok(crate::builder::doc::minted_kinds(&walked.path, &src)?)
+            let sections = markdown_sections(parser, &walked.path, &src)?;
+            Ok(crate::builder::doc::minted_kinds(&sections))
         }
         FileBuilder::Code => {
             let parse_failed = |source| BageBuildError::Parse {
@@ -360,8 +361,11 @@ pub(crate) enum ParsedBage {
         parsed: Box<ParsedFile>,
         facts: Option<FileFacts>,
     },
-    /// Markdown's bytes; its section chain is read by the build.
-    Section { src: Vec<u8> },
+    /// Markdown's bytes and the heading sections read off its one parse.
+    Section {
+        src: Vec<u8>,
+        sections: Vec<MarkdownSection>,
+    },
 }
 
 impl ParsedBage {
@@ -373,14 +377,32 @@ impl ParsedBage {
         }
     }
 
-    /// Every kind building this file stores, read from the parse for code and
-    /// from the built nodes for markdown, so neither is parsed again.
-    pub(crate) fn minted_kinds(&self, built: &FileBuildOutput) -> MintedKinds {
+    /// Every kind building this file stores, read from its one parse, so
+    /// nothing is parsed again for the plan.
+    pub(crate) fn minted_kinds(&self) -> MintedKinds {
         match self {
             Self::Code { parsed, .. } => crate::builder::code::minted_kinds(parsed),
-            Self::Section { .. } => crate::builder::doc::minted_kinds_of(&built.nodes),
+            Self::Section { sections, .. } => crate::builder::doc::minted_kinds(sections),
         }
     }
+}
+
+/// The heading sections of the Markdown `src`, read through `parser` so the
+/// tree is counted with every other the ingest builds.
+fn markdown_sections<RE>(
+    parser: &FileParser,
+    path: &Utf8Path,
+    src: &[u8],
+) -> Result<Vec<MarkdownSection>, DocBuildError<RE>>
+where
+    RE: std::error::Error + Send + Sync + 'static,
+{
+    parser
+        .markdown_sections(src)
+        .map_err(|source| DocBuildError::Parse {
+            path: path.to_owned(),
+            source,
+        })
 }
 
 /// Reads and parses one `Route::Bage` file. A code file is parsed once, and
@@ -406,7 +428,8 @@ where
                     path: walked.path.clone(),
                     source,
                 })?;
-            Ok(ParsedBage::Section { src })
+            let sections = markdown_sections(parser, &walked.path, &src)?;
+            Ok(ParsedBage::Section { src, sections })
         }
         FileBuilder::Code => {
             let parse_failed = |source| BageBuildError::Parse {
@@ -452,9 +475,9 @@ where
     R: NodeLookup,
 {
     match parsed {
-        ParsedBage::Section { src } => {
+        ParsedBage::Section { src, sections } => {
             let out = DocBuilder::new(code_reader)
-                .build_bytes(artifact, version, &walked.path, src)
+                .build_sections(artifact, version, &walked.path, src, sections)
                 .await?;
             Ok(FileBuildOutput {
                 nodes: out.nodes,
@@ -624,6 +647,11 @@ mod tests {
             out.nodes
         );
         assert_eq!(out.blobs_stored, 0);
+        assert_eq!(
+            parser.parses(),
+            1,
+            "the Markdown tree is built by the ingest's parser, once"
+        );
     }
 
     #[tokio::test]
