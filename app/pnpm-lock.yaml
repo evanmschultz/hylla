@@ -256,8 +256,8 @@ importers:
         specifier: 6.43.11
         version: 6.43.11
       '@cosmos.gl/graph':
-        specifier: 3.3.0
-        version: 3.3.0
+        specifier: 3.4.2
+        version: 3.4.2
       '@fontsource-variable/inter':
         specifier: 5.2.8
         version: 5.2.8
@@ -870,9 +870,9 @@ packages:
   '@codemirror/view@6.43.11':
     resolution: {integrity: sha512-2+esucbQX6wB2JYi1eDvdCPFTA31BN8oSy6xCmk3G6CloV11yOvEjYk+gH7kLrP0MuHG94E8WDhjs5oMiu3+Wg==}
 
-  '@cosmos.gl/graph@3.3.0':
-    resolution: {integrity: sha512-9omjbBGJpTAp6spXIPZFN8V4WtLhRwmdxPtPi21fos2FIcttxqHPHvXcjZ1AC+YSee+6XtUWgIpUbH4GERo2fw==}
-    engines: {node: '>=18.0.0', npm: '>=7.0.0'}
+  '@cosmos.gl/graph@3.4.2':
+    resolution: {integrity: sha512-BNGSpaabPG2KkhyVMVVrcBrHE02+dG/PUH1/WUKrLp4UEw1ETGJ0qI98UOdW3X4fHwqTROu3D44v2exp9NW/fA==}
+    engines: {node: '>=22.0.0', npm: '>=10.0.0'}
 
   '@csstools/color-helpers@6.1.1':
     resolution: {integrity: sha512-gLNsunvwf3mCi5u5o46/Z/JcJMnhbHSaZ69rkgPzNM3J4s8hWwpPUQB6/tt0EDFyCiWzxANlx+2LJwpYj4zS1w==}
@@ -7001,7 +7001,7 @@ snapshots:
       style-mod: 4.1.3
       w3c-keyname: 2.2.8
 
-  '@cosmos.gl/graph@3.3.0':
+  '@cosmos.gl/graph@3.4.2':
     dependencies:
       '@luma.gl/core': 9.3.6
       '@luma.gl/engine': 9.3.6(@luma.gl/core@9.3.6)(@luma.gl/shadertools@9.3.6(@luma.gl/core@9.3.6))
