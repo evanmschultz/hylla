@@ -16912,3 +16912,18 @@ Broken if: a GDD edit overwrites a node in place; a replaced node's window close
 or at the wrong point; a doc tells users a project cannot share these declarations; shipped model
 defaults are not backed by fixture measurements.
 
+## DL-492 · THE PHONE LINK USES THE HOME NETWORK WHEN IT ANSWERS AND TAILSCALE OTHERWISE, SWITCHING BY ITSELF (dev-ruled 2026-10-04, board card e6f9fa47)
+
+The developer chose option a ("A"): build it now.
+
+1. At pairing the desktop offers every address it can be reached on (home network, Tailscale), each
+   labelled.
+2. The phone uses the home network when it answers, otherwise Tailscale, and switches by itself
+   when the network changes; the link dot shows which route is in use.
+3. Route order and on/off per route are settings with global, per-device and temporary scopes
+   (DL-483); this order is the default.
+4. One paired key covers every route; no new open ports.
+
+Broken if: a phone on the home network goes over Tailscale; a phone away from home cannot connect
+while Tailscale is up; a route change needs re-pairing.
+
