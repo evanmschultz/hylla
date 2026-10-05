@@ -53,6 +53,11 @@ export function reportDropFailure(reason: string): void {
   report({ action: "drop", reason });
 }
 
+/** Text was read but did not reach the terminal: shown to the person. */
+export function reportPasteFailure(reason: string): void {
+  report({ action: "paste", reason });
+}
+
 /** A drop reached its terminal, so an earlier drop failure is stale. */
 export function clearDropFailure(): void {
   if (failure?.action === "drop") report(null);
