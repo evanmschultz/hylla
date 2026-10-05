@@ -16780,3 +16780,13 @@ Broken if: an ingest writes to a temporary store instead of the database; a fail
 succeeded; a partial artifact answers a query without the user's opt-in; a rerun redoes completed
 work.
 
+## DL-487 · DURING A RE-INGEST, QUERIES SEE THE LAST COMPLETE VERSION (dev-ruled 2026-10-04, board card 9872636b)
+
+The developer chose option a: while a re-ingest of an already complete artifact is unfinished,
+queries are served from the last complete version, as in the Go era; the new version becomes
+queryable the moment it is complete. Nothing half-finished is shown. A first-ever ingest refuses
+queries until complete (DL-486 item 3).
+
+Broken if: a query during a re-ingest sees any row of the unfinished run; the previous complete
+version stops answering before the new one is complete.
+
