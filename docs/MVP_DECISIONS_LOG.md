@@ -16948,3 +16948,37 @@ is an example. Users can do what they want."
 Broken if: summaries go out one node per request by default; a batched node's summary uses another
 node's content; a shipped default routes to a non-US host.
 
+## DL-494 · HYLLA IS NOT INGESTED UNTIL THE FIXTURES ARE PROVEN IN STABLE; STRUCTURAL INGEST MUST BE NEAR-INSTANT; LOCK FILES ARE READ-ONLY NODES; THE API-CALL WATCHER IS BUILT INTO HYLLA (dev-ruled 2026-10-04, board card 3d20cf45)
+
+The developer: "we are NOT supposed to ingest hylla until we have done it and proved it on fixtures
+and those are in stable so I can see the graph"; "As soon as we have parity on graph stuff with
+graphify in fixtures, we should structural and enrich (embeddings only) of hylla and confirm it is
+good and better than our current tools ... we could start dogfooding just on the structural and
+embeddings stuff for hylla, as long as our _ends work right"; "structural, even for hylla shouldn't
+take longer than 2 seconds and NEVER longer than 10. There is a flaw or a serialization problem in
+our design"; lock files "can split and read, but NEVER allow edit ... Certain nodes and things need
+to be marked as read only"; "The Matt pocock should be a hardcoded part of hylla itself. It is a
+part of our audit tooling and is meant to be available to users."
+
+1. Order: prove ingest on the fixture repos and ship it in the stable app so the developer can see
+   and navigate their graphs; reach graphify parity on the fixtures; then a structural +
+   embeddings-only ingest of Hylla, confirmed better than current tools by the developer's own
+   search and navigation; then dogfood Hylla on structure and embeddings, with windows closing
+   correctly on every change. Full GDD dogfooding comes after that. Measurement ingests in scratch
+   data folders are allowed and are not dogfooding.
+2. Structural ingest of a repo the size of Hylla targets about 2 seconds and must never exceed 10
+   seconds on this machine; the current ~33 minutes is a design defect (serialisation), to be found
+   and fixed with measured before/after numbers. This target is the developer's ruling.
+3. Lock files are split and readable but never summarised, and their nodes are READ-ONLY in GDD:
+   agents may not edit them; the system or orchestrator runs the owning tool's command and checks
+   the result. "Read-only" is a declared property per node type, so other system-owned files can be
+   marked the same way.
+4. The API-call watcher (the capture proxy) is built into Hylla as audit tooling and offered to
+   users: it is a ruled exception to HARDCODES-NOTHING for the channel itself, with a good default
+   and room for users to customise. Its implementation language and extension model are an open
+   question.
+
+Broken if: Hylla is ingested for dogfooding before the fixtures are proven and seen in stable; a
+Hylla-sized structural ingest takes over 10 seconds once fixed; an agent edits a lock file; the
+watcher lives only outside Hylla.
+
