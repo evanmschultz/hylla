@@ -29,7 +29,7 @@ Pre-1.0: only the latest release receives security fixes.
 
 ## Not in scope
 
-- Bugs in upstream dependencies (bage, libsql, rmcp, pdfium, tauri, rquickjs) — report those
+- Bugs in upstream dependencies (bage, SQLite/rusqlite, rmcp, pdfium, tauri, rquickjs) — report those
   upstream; tell us too if Hylla's usage makes them exploitable.
 - Vulnerabilities in the external agent harnesses themselves (Claude Code, or any other you declare).
 - Issues requiring an already-compromised machine or user account.
@@ -40,7 +40,7 @@ Pre-1.0: only the latest release receives security fixes.
   The 70% coverage floor is NOT a hard gate locally: when `cargo-llvm-cov` is absent it degrades
   to a reported SKIP (`coverage()` in `xtask/src/main.rs`). The nightly `.github/workflows/coverage.yml`
   IS blocking where it runs.
-- No behavioral mocks in storage tests — real embedded libsql, real parsing.
+- No behavioral mocks in storage tests — real embedded SQLite, real parsing.
 - Workflow hooks run in a capability-scoped, no-JIT JS sandbox (no fs/net/env; ops, memory, and
   time limits).
 > **⚠ STATUS OF THE FOUR BULLETS BELOW (2026-08-07, stated rather than implied).** They describe

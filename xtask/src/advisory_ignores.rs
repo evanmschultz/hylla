@@ -225,6 +225,12 @@ fn duplicates<'a>(file: &str, ids: impl Iterator<Item = &'a str>) -> Vec<String>
         .collect()
 }
 
+/// The `reason` prefix that declares an osv ignore as an npm advisory. cargo-deny reads only Cargo
+/// graphs, so such an ignore can have no meaningful deny.toml twin. It is a prefix rather than its
+/// own key because osv-scanner 2.6.0 refuses the whole config on an unknown `[[IgnoredVulns]]` key
+/// ("unknown keys in config file: IgnoredVulns.ecosystem", exit 127, probed).
+const NPM_MARK: &str = "npm: ";
+
 /// Every parity problem between the two policies, as of `today`.
 pub fn problems(deny_src: &str, osv_src: &str, today: Date) -> Result<Vec<String>> {
     let deny = deny_ignores(deny_src)?;
@@ -240,22 +246,11 @@ pub fn problems(deny_src: &str, osv_src: &str, today: Date) -> Result<Vec<String
         osv.iter().map(|o| o.id.as_str()),
     ));
     for (id, reason) in &deny {
-        match osv.iter().find(|o| &o.id == id) {
-            None => out.push(format!(
+        if !osv.iter().any(|o| &o.id == id) {
+            out.push(format!(
                 "deny.toml ignores {id} with no osv-scanner.toml entry: cargo-deny's ignore carries \
                  no expiry field, so this is a permanent silence with no date to re-read"
-            )),
-            Some(o) => match o.until {
-                None => out.push(format!(
-                    "osv-scanner.toml ignores {id} with no `ignoreUntil`: an ignore is a dated \
-                     decision"
-                )),
-                Some(until) if until <= today => out.push(format!(
-                    "osv-scanner.toml's `ignoreUntil` for {id} has lapsed: re-decide the advisory, \
-                     or record a new date and why"
-                )),
-                Some(_) => {}
-            },
+            ));
         }
         if reason.as_deref().is_none_or(str::is_empty) {
             out.push(format!(
@@ -264,7 +259,27 @@ pub fn problems(deny_src: &str, osv_src: &str, today: Date) -> Result<Vec<String
         }
     }
     for o in &osv {
-        if !deny.iter().any(|(d, _)| *d == o.id) {
+        match o.until {
+            None => out.push(format!(
+                "osv-scanner.toml ignores {} with no `ignoreUntil`: an ignore is a dated decision",
+                o.id
+            )),
+            Some(until) if until <= today => out.push(format!(
+                "osv-scanner.toml's `ignoreUntil` for {} has lapsed: re-decide the advisory, or \
+                 record a new date and why",
+                o.id
+            )),
+            Some(_) => {}
+        }
+        let npm = o.reason.as_deref().is_some_and(|r| r.starts_with(NPM_MARK));
+        if npm && o.id.starts_with("RUSTSEC-") {
+            out.push(format!(
+                "osv-scanner.toml marks {} as `{NPM_MARK}`, but a RustSec advisory is a crate's, \
+                 and cargo-deny must ignore it too",
+                o.id
+            ));
+        }
+        if !npm && !deny.iter().any(|(d, _)| *d == o.id) {
             out.push(format!(
                 "osv-scanner.toml ignores {} with no deny.toml entry: cargo-deny then reports it \
                  and the tier fails on an advisory somebody already decided",
@@ -353,6 +368,27 @@ mod tests {
             "{p:?}"
         );
         assert!(of(&deny(ONE_DENY), ONE_OSV).is_empty());
+    }
+
+    const NPM_OSV: &str = "[[IgnoredVulns]]\nid = \"GHSA-vfj7-8cjw-p6xm\"\nignoreUntil = \
+                           2026-10-22\nreason = \"npm: braces 3.0.3, dev-only\"\n";
+
+    /// cargo-deny reads only Cargo graphs, so an npm advisory can have no meaningful twin there; a
+    /// RustSec one still must, and the npm mark cannot be put on a RustSec id to dodge that.
+    #[test]
+    fn an_npm_ignore_needs_no_deny_twin_and_a_rust_one_still_does() {
+        let d = deny(ONE_DENY);
+        let npm = format!("{ONE_OSV}{NPM_OSV}");
+        assert!(of(&d, &npm).is_empty(), "{:?}", of(&d, &npm));
+        let unmarked = npm.replace("reason = \"npm: ", "reason = \"");
+        red(&d, &unmarked, "GHSA-vfj7-8cjw-p6xm with no deny.toml entry");
+        let rust_marked = ONE_OSV.replace("reason = \"", "reason = \"npm: ");
+        red(&deny(""), &rust_marked, "RUSTSEC-2025-0075");
+        // The npm mark exempts the twin only, never the date.
+        let lapsed = NPM_OSV.replace("2026-10-22", "2024-10-04");
+        red(&d, &format!("{ONE_OSV}{lapsed}"), "has lapsed");
+        let undated = NPM_OSV.replace("ignoreUntil = 2026-10-22\n", "");
+        red(&d, &format!("{ONE_OSV}{undated}"), "no `ignoreUntil`");
     }
 
     #[test]

@@ -7,6 +7,7 @@
 
 #![cfg(target_os = "macos")]
 
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
@@ -88,10 +89,22 @@ impl Daemon {
             thread::sleep(Duration::from_millis(10));
         }
     }
+
+    /// Waits out the exit a handover that worked makes this daemon take,
+    /// so nothing kills it while it is still writing on its way out.
+    fn handed_over(&mut self) {
+        let status = self.gone_within(EXITING);
+        exited_by_itself(self.pid(), status);
+    }
 }
 
 impl Drop for Daemon {
     fn drop(&mut self) {
+        // Exited and reaped: its pid, and any children's parent pid, may
+        // already be another process's.
+        if matches!(self.child.try_wait(), Ok(Some(_))) {
+            return;
+        }
         // A new daemon a failed test left mid-handover outlives its parent.
         for pid in imports_of(self.pid()) {
             // SAFETY: kill(2) on a child this test's daemon started.
@@ -103,13 +116,142 @@ impl Drop for Daemon {
     }
 }
 
-/// A daemon a handover started: no child of this test, so ended by pid.
-struct Adopted(u32);
+/// How long a daemon that handed over has to finish its own exit.
+const EXITING: Duration = Duration::from_secs(10);
+
+/// A daemon that handed over ends by its own `exit(0)`. A kill instead, or
+/// one landing while it exits, cuts off what it writes on its way out.
+fn exited_by_itself(pid: u32, status: Option<std::process::ExitStatus>) {
+    let status =
+        status.unwrap_or_else(|| panic!("pid {pid} still ran {EXITING:?} after handing over"));
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "pid {pid} did not exit by itself after handing over: {status}"
+    );
+}
+
+/// A daemon a handover started. No child of this test, so its exit status
+/// comes from kqueue, which tells any process that may signal it; the watch
+/// is taken at once, while the daemon still runs, or the status is lost.
+struct Adopted {
+    pid: u32,
+    kq: OwnedFd,
+    /// Its wait status once seen; from then on the pid may be another's.
+    exited: Option<libc::c_int>,
+    /// Gone before the watch was taken: no status, and nothing to end.
+    gone_unwatched: bool,
+}
+
+impl Adopted {
+    fn new(pid: u32) -> Self {
+        // SAFETY: kqueue takes no arguments.
+        let fd = unsafe { libc::kqueue() };
+        assert!(fd >= 0, "kqueue: {}", std::io::Error::last_os_error());
+        // SAFETY: kqueue succeeded, so the descriptor is open and ours.
+        let kq = unsafe { OwnedFd::from_raw_fd(fd) };
+        let change = proc_exit(pid, libc::EV_ADD | libc::EV_RECEIPT | libc::EV_ONESHOT);
+        let mut out = proc_exit(pid, 0);
+        let zero = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: one change and one result slot, both live locals.
+        let n = unsafe { libc::kevent(kq.as_raw_fd(), &change, 1, &mut out, 1, &zero) };
+        assert_eq!(
+            n,
+            1,
+            "watching pid {pid}: {}",
+            std::io::Error::last_os_error()
+        );
+        // EV_RECEIPT answers the change with EV_ERROR; data 0 is success.
+        // A copy: the struct is packed, so its fields take no reference.
+        let errno = { out.data };
+        let gone_unwatched = match errno {
+            0 => false,
+            e if e == libc::ESRCH as isize => true,
+            e => panic!("watching pid {pid}: errno {e}"),
+        };
+        Self {
+            pid,
+            kq,
+            exited: None,
+            gone_unwatched,
+        }
+    }
+
+    /// Its exit status once it has exited, within `limit`.
+    fn gone_within(&mut self, limit: Duration) -> Option<std::process::ExitStatus> {
+        assert!(
+            !self.gone_unwatched,
+            "pid {} was gone before it was watched; its status is unknown",
+            self.pid
+        );
+        if self.exited.is_none() {
+            self.exited = self.exit_event(limit);
+        }
+        self.exited.map(std::process::ExitStatus::from_raw)
+    }
+
+    /// The wait status the watch reported within `limit`, if any.
+    fn exit_event(&self, limit: Duration) -> Option<libc::c_int> {
+        let mut out = proc_exit(self.pid, 0);
+        let deadline = Instant::now() + limit;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let wait = libc::timespec {
+                tv_sec: left.as_secs() as libc::time_t,
+                tv_nsec: libc::c_long::from(left.subsec_nanos()),
+            };
+            let kq = self.kq.as_raw_fd();
+            // SAFETY: no changes and one result slot, a live local.
+            let n = unsafe { libc::kevent(kq, std::ptr::null(), 0, &mut out, 1, &wait) };
+            if n == 1 && out.fflags & libc::NOTE_EXIT != 0 {
+                return Some(libc::c_int::try_from(out.data).expect("a wait status"));
+            }
+            if n == -1 {
+                let e = std::io::Error::last_os_error();
+                assert_eq!(
+                    e.kind(),
+                    std::io::ErrorKind::Interrupted,
+                    "waiting on pid {}: {e}",
+                    self.pid
+                );
+            } else if left.is_zero() {
+                return None;
+            }
+        }
+    }
+
+    /// Waits out the exit a handover that worked makes this daemon take,
+    /// so nothing kills it while it is still writing on its way out.
+    fn handed_over(mut self) {
+        let status = self.gone_within(EXITING);
+        exited_by_itself(self.pid, status);
+    }
+}
+
+fn proc_exit(pid: u32, flags: u16) -> libc::kevent {
+    libc::kevent {
+        ident: pid as libc::uintptr_t,
+        filter: libc::EVFILT_PROC,
+        flags,
+        fflags: libc::NOTE_EXIT | libc::NOTE_EXITSTATUS,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    }
+}
 
 impl Drop for Adopted {
     fn drop(&mut self) {
-        // SAFETY: kill(2) on the pid a handover reported as its new daemon.
-        unsafe { libc::kill(self.0 as libc::pid_t, libc::SIGKILL) };
+        let exited = self.exited.is_some() || self.exit_event(Duration::ZERO).is_some();
+        if self.gone_unwatched || exited {
+            // Exited: its pid may already be another process's.
+            return;
+        }
+        // SAFETY: kill(2) on the pid a handover reported as its new daemon,
+        // which the watch says has not exited.
+        unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGKILL) };
     }
 }
 
@@ -452,12 +594,9 @@ fn a_counter_runs_through_a_handover_with_no_gap_and_the_new_daemon_serves_every
     let ticks_before = last_tick(&count.text());
 
     let new_pid = hand_over(&socket, 10_000).expect("the handover");
-    let _new = Adopted(new_pid);
+    let _new = Adopted::new(new_pid);
     assert_ne!(new_pid, old.pid());
-    let status = old
-        .gone_within(Duration::from_secs(5))
-        .expect("the old daemon exits");
-    assert!(status.success(), "{status}");
+    old.handed_over();
     assert!(alive(new_pid));
     assert_eq!(identify(&socket, TIMEOUT).expect("identify").pid, new_pid);
 
@@ -543,22 +682,14 @@ fn exit_codes_and_hang_ups_stay_right_across_a_chain_of_handovers() {
     let (mut closing, closing_pid) = open("closing");
     let (mut between, _) = open("between");
 
-    let second = hand_over(&socket, 10_000).expect("first handover");
-    let _second = Adopted(second);
-    first
-        .gone_within(Duration::from_secs(5))
-        .expect("the first daemon exits");
+    let second = Adopted::new(hand_over(&socket, 10_000).expect("first handover"));
+    first.handed_over();
     // Ends while the second daemon holds it, which is not its parent.
     between.writer.send(b"exit 5\n").expect("send");
     assert_eq!(exit_code(&between), Some(5), "an exit in the second daemon");
 
-    let third = hand_over(&socket, 10_000).expect("second handover");
-    let _third = Adopted(third);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while alive(second) {
-        assert!(Instant::now() < deadline, "the second daemon never exited");
-        thread::sleep(Duration::from_millis(10));
-    }
+    let _third = Adopted::new(hand_over(&socket, 10_000).expect("second handover"));
+    second.handed_over();
     let listed = list(&socket, TIMEOUT).expect("list");
     assert_eq!(
         listed
@@ -611,7 +742,7 @@ fn a_flood_into_a_tiny_ring_crosses_a_handover_with_every_byte() {
     let socket = dir.path().join("s.sock");
     // The new daemon serves its first connection late, so the flood keeps
     // coming while the moved client waits.
-    let _old = Daemon::start(&socket, Some("slow-accept"));
+    let mut old = Daemon::start(&socket, Some("slow-accept"));
     let mut open = shell("flood");
     open.ring_bytes = 1024;
     let mut client = Client::open(&socket, &open, TIMEOUT).expect("open");
@@ -622,7 +753,8 @@ fn a_flood_into_a_tiny_ring_crosses_a_handover_with_every_byte() {
     flood.wait_for("the flood", |t| last_tick(t) >= 2000);
     let at = last_tick(&flood.text());
     let new_pid = hand_over(&socket, 10_000).expect("the handover");
-    let _new = Adopted(new_pid);
+    let _new = Adopted::new(new_pid);
+    old.handed_over();
     flood.wait_for("the flood after the handover", |t| {
         last_tick(t) > at + 20_000
     });
@@ -638,14 +770,15 @@ fn a_shell_that_ends_mid_handover_keeps_its_exit_code() {
     let socket = dir.path().join("s.sock");
     // The old daemon records the exit it knows only after the new one is
     // told what to watch, the window its status must cross.
-    let _old = Daemon::start(&socket, Some("slow-watch,slow-record"));
+    let mut old = Daemon::start(&socket, Some("slow-watch,slow-record"));
     let mut late = Client::open(&socket, &shell("late"), TIMEOUT).expect("open");
     late.send(b"sleep 0.3; echo la$((3+3))te; exit 6\n")
         .expect("send");
     let pid = late.attached().pid;
     drop(late);
     let new_pid = hand_over(&socket, 10_000).expect("the handover");
-    let _new = Adopted(new_pid);
+    let _new = Adopted::new(new_pid);
+    old.handed_over();
     assert!(
         !alive(pid),
         "the shell was meant to end during the handover"
@@ -779,7 +912,7 @@ fn a_daemon_started_during_a_handover_refuses_to_serve() {
 fn seventy_sessions_all_move() {
     let dir = socket_dir();
     let socket = dir.path().join("s.sock");
-    let _old = Daemon::start(&socket, None);
+    let mut old = Daemon::start(&socket, None);
     let names: Vec<String> = (0..70).map(|i| format!("s{i:02}")).collect();
     for name in &names {
         let mut client = Client::open(&socket, &shell(name), TIMEOUT).expect("open");
@@ -790,7 +923,8 @@ fn seventy_sessions_all_move() {
     let before = list(&socket, TIMEOUT).expect("list");
     assert_eq!(before.len(), 70);
     let new_pid = hand_over(&socket, 20_000).expect("the handover");
-    let _new = Adopted(new_pid);
+    let _new = Adopted::new(new_pid);
+    old.handed_over();
     assert_eq!(list(&socket, TIMEOUT).expect("list"), before);
     for listed in &before {
         assert!(alive(listed.pid), "{} died", listed.session);
@@ -807,7 +941,7 @@ fn seventy_sessions_all_move() {
 fn a_closed_shell_still_running_is_forgotten_when_it_ends_in_the_new_daemon() {
     let dir = socket_dir();
     let socket = dir.path().join("s.sock");
-    let _old = Daemon::start(&socket, None);
+    let mut old = Daemon::start(&socket, None);
     let mut stubborn = Client::open(&socket, &shell("stubborn"), TIMEOUT).expect("open");
     stubborn
         .send(b"trap '' HUP; echo tr$((1+1))apped; sleep 1.5; exit 4\n")
@@ -819,7 +953,8 @@ fn a_closed_shell_still_running_is_forgotten_when_it_ends_in_the_new_daemon() {
     assert!(alive(pid), "the shell was meant to ignore its hang-up");
     drop(stubborn);
     let new_pid = hand_over(&socket, 10_000).expect("the handover");
-    let _new = Adopted(new_pid);
+    let _new = Adopted::new(new_pid);
+    old.handed_over();
     assert!(alive(pid), "the handover ended a closed shell early");
     listed_until(&socket, "the closed shell gone", <[Listed]>::is_empty);
     // Reaped a moment after its exit is reported, by whoever inherited it.
@@ -860,6 +995,22 @@ fn a_handover_to_another_program_is_refused_and_nothing_moves() {
     assert_unbroken(&count.text());
 }
 
+/// A daemon that handed over exits by itself, with status 0, and so does the
+/// daemon it handed to once that one hands on: no kill ends either.
+#[test]
+fn a_daemon_that_handed_over_exits_by_itself_and_so_does_the_next() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let mut first = Daemon::start(&socket, None);
+    let (mut closing, pid) = prompt(&socket, "closing");
+    let second = Adopted::new(hand_over(&socket, 10_000).expect("first handover"));
+    first.handed_over();
+    let third = Adopted::new(hand_over(&socket, 10_000).expect("second handover"));
+    second.handed_over();
+    assert!(alive(third.pid), "the third daemon died");
+    close_ends_with_hang_up(&mut closing, pid);
+}
+
 /// An asker that stops waiting before the answer still leaves exactly one
 /// daemon: the old one exits once the new one owns everything, so no copy of
 /// a terminal it kept can hold a closed shell open.
@@ -874,11 +1025,9 @@ fn the_old_daemon_exits_even_when_the_asker_left_before_the_answer() {
         other => panic!("the asker was meant to give up first: {other:?}"),
     }
     let new_pid = served_by_other_than(&socket, old.pid());
-    let _new = Adopted(new_pid);
-    assert!(
-        old.gone_within(Duration::from_secs(5)).is_some(),
-        "the old daemon outlived a handover nobody heard the end of"
-    );
+    let _new = Adopted::new(new_pid);
+    // Outliving a handover nobody heard the end of fails here.
+    old.handed_over();
     close_ends_with_hang_up(&mut closing, pid);
 }
 
@@ -915,7 +1064,7 @@ fn the_new_daemon_serves_everything_whichever_step_the_old_one_dies_after() {
             .unwrap_or_else(|| panic!("{fault}: the old daemon never died"));
         assert_eq!(status.signal(), Some(libc::SIGKILL), "{fault}: {status}");
         let new_pid = served_by_other_than(&socket, old.pid());
-        let _new = Adopted(new_pid);
+        let mut new = Adopted::new(new_pid);
 
         count.wait_for("ticks after the handover", |t| {
             last_tick(t) > ticks_before + 150
@@ -932,8 +1081,12 @@ fn the_new_daemon_serves_everything_whichever_step_the_old_one_dies_after() {
         // adopts from it.
         let asked = hand_over(&socket, 10_000);
         assert!(asked.is_err(), "{fault}: the second handover: {asked:?}");
+        let status = new
+            .gone_within(EXITING)
+            .unwrap_or_else(|| panic!("{fault}: the adopted daemon never died"));
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{fault}: {status}");
         let third = served_by_other_than(&socket, new_pid);
-        let _third = Adopted(third);
+        let _third = Adopted::new(third);
         let at = last_tick(&count.text());
         count.wait_for("ticks after the next handover", |t| last_tick(t) > at + 50);
         assert_unbroken(&count.text());
@@ -960,7 +1113,7 @@ fn an_old_daemon_that_dies_before_the_terminals_moved_leaves_no_daemon_behind() 
         .expect("the old daemon died");
     assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
     let new_pid = new_daemon_in(&log);
-    let new = Adopted(new_pid);
+    let new = Adopted::new(new_pid);
     let deadline = Instant::now() + Duration::from_secs(5);
     while alive(new_pid) || alive(shell_pid) {
         assert!(
@@ -995,7 +1148,7 @@ fn an_old_daemon_that_dies_between_descriptor_batches_leaves_every_arrived_sessi
     old.gone_within(Duration::from_secs(5))
         .expect("the old daemon died");
     let new_pid = served_by_other_than(&socket, old.pid());
-    let _new = Adopted(new_pid);
+    let _new = Adopted::new(new_pid);
     // The first message carries the socket, its lock and the first 62
     // terminals, in the order of the sessions' names.
     let (arrived, lost) = before.split_at(62);
@@ -1084,7 +1237,7 @@ fn every_rollback_after_the_commit_leaves_no_gap_in_the_output() {
 fn a_failed_handover_leaves_the_daemon_free_to_hand_over_next_time() {
     let dir = socket_dir();
     let socket = dir.path().join("s.sock");
-    let _old = Daemon::start(&socket, None);
+    let mut old = Daemon::start(&socket, None);
     let (_shell, pid) = prompt(&socket, "kept");
     let mut elsewhere = request(5000);
     elsewhere.exe = "/bin/sh".into();
@@ -1093,7 +1246,8 @@ fn a_failed_handover_leaves_the_daemon_free_to_hand_over_next_time() {
         Err(ClientError::HandoverFailed(_))
     ));
     let new_pid = hand_over(&socket, 10_000).expect("a handover after a failed one");
-    let _new = Adopted(new_pid);
+    let _new = Adopted::new(new_pid);
+    old.handed_over();
     assert!(alive(pid));
 }
 
@@ -1108,7 +1262,7 @@ fn an_eight_megabyte_paste_crosses_three_handovers_byte_for_byte() {
     let dir = socket_dir();
     let socket = dir.path().join("s.sock");
     let out = dir.path().join("pasted");
-    let _first = Daemon::start(&socket, None);
+    let mut first = Daemon::start(&socket, None);
     let mut open = shell("paste");
     open.argv = vec![
         "/bin/sh".into(),
@@ -1151,7 +1305,7 @@ fn an_eight_megabyte_paste_crosses_three_handovers_byte_for_byte() {
         })
     };
     let pasted = || std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
-    let mut daemons = Vec::new();
+    let mut serving: Option<Adopted> = None;
     for round in 1..=3u64 {
         let deadline = Instant::now() + Duration::from_secs(30);
         while pasted() < round * 2 * MIB {
@@ -1176,7 +1330,11 @@ fn an_eight_megabyte_paste_crosses_three_handovers_byte_for_byte() {
             .join()
             .expect("the asking thread")
             .unwrap_or_else(|e| panic!("round {round}: {e}"));
-        daemons.push(Adopted(new_pid));
+        let handed = serving.replace(Adopted::new(new_pid));
+        match handed {
+            Some(adopted) => adopted.handed_over(),
+            None => first.handed_over(),
+        }
     }
     let _writer = sending
         .join()
@@ -1218,12 +1376,13 @@ fn a_shell_ended_but_not_yet_reaped_keeps_its_exit_code() {
     // The new daemon watches only once the shell has ended, and the old
     // daemon reaps it two seconds after it ends: the kernel refuses the watch
     // and the status is not yet known.
-    let _old = Daemon::start(&socket, Some("watch-once-gone,slow-reap"));
+    let mut old = Daemon::start(&socket, Some("watch-once-gone,slow-reap"));
     let mut late = Client::open(&socket, &shell("late"), TIMEOUT).expect("open");
     late.send(b"exit 6\n").expect("send");
     drop(late);
     let new_pid = hand_over(&socket, 10_000).expect("the handover");
-    let _new = Adopted(new_pid);
+    let _new = Adopted::new(new_pid);
+    old.handed_over();
     let listed = listed_until(&socket, "the late shell ended", |l| {
         l.iter().any(|s| s.session == "late" && s.exited.is_some())
     });
@@ -1240,7 +1399,7 @@ fn a_shell_ended_but_not_yet_reaped_keeps_its_exit_code() {
 fn a_stopped_shell_does_not_stall_a_handover() {
     let dir = socket_dir();
     let socket = dir.path().join("s.sock");
-    let _old = Daemon::start(&socket, None);
+    let mut old = Daemon::start(&socket, None);
     let (mut stopped, pid) = prompt(&socket, "stopped");
     // SAFETY: kill(2) on the shell this test started.
     assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGSTOP) }, 0);
@@ -1250,7 +1409,8 @@ fn a_stopped_shell_does_not_stall_a_handover() {
     // SAFETY: as above.
     assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGCONT) }, 0);
     let new_pid = asked.expect("a handover while a shell is stopped");
-    let _new = Adopted(new_pid);
+    let _new = Adopted::new(new_pid);
+    old.handed_over();
     stopped
         .writer
         .send(b"exit 9\n")

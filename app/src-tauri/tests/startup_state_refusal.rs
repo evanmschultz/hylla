@@ -101,6 +101,6 @@ fn a_settings_db_newer_than_the_build_stops_the_launch_naming_both_versions() {
             std::fs::read(&settings).expect("read settings.db") == before,
         ),
         (Some(1), true, true, true, false, true, true),
-        "stderr: {stderr}"
+        "status: {status}\nstderr: {stderr}"
     );
 }

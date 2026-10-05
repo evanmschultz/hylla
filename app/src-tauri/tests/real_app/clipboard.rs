@@ -88,7 +88,16 @@ pub struct SystemClipboard(i64);
 
 impl SystemClipboard {
     pub async fn note(app: &RealApp, report: &Path) -> Self {
-        Self(app.pasteboard(report).await.system_change_count)
+        let answer = app
+            .native_input(report, serde_json::json!({ "kind": "read_pasteboard" }))
+            .await;
+        // NSPasteboardAccessBehavior: 0 default (ask on a programmatic read),
+        // 1 ask, 2 always allow, 3 always deny; null before macOS 15.4.
+        println!(
+            "system clipboard access behavior: {}",
+            answer["system_access_behavior"]
+        );
+        Self(read(&answer).system_change_count)
     }
 
     /// Fails when the system clipboard changed since `note`. A person copying

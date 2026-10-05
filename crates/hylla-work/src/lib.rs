@@ -6,11 +6,13 @@
 //! this file. That is the whole separation; there is no filter to forget.
 
 mod attachment;
+mod head;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
+pub use head::WorkHead;
 
 use camino::Utf8Path;
 use futures::TryStreamExt;
@@ -2230,6 +2232,49 @@ impl WorkGraph {
         Ok(history)
     }
 
+    /// The first stored version of every node of `kind`, closed or open, by id:
+    /// what each was when it was created. One read for the whole kind, where
+    /// [`history`](Self::history) per node would read every version once per node.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn first_versions(
+        &self,
+        kind: WorkNodeKind,
+    ) -> Result<BTreeMap<NodeId, WorkNodeVersion>, WorkError> {
+        let rows: Vec<Node> = self
+            .storage
+            .nodes(NodeQuery {
+                scope: Some(self.scope.clone()),
+                kinds: vec![kind.as_str().into()],
+                snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::committed(0)?)),
+                ..NodeQuery::default()
+            })
+            .try_collect()
+            .await?;
+        let mut first: BTreeMap<NodeId, &Node> = BTreeMap::new();
+        for row in &rows {
+            let earlier = first
+                .get(&row.core.id)
+                .is_none_or(|held| row.version.version_start < held.version.version_start);
+            if earlier {
+                first.insert(row.core.id.clone(), row);
+            }
+        }
+        first
+            .into_iter()
+            .map(|(id, row)| {
+                Ok((
+                    id,
+                    WorkNodeVersion {
+                        node: decode(row)?,
+                        window: row.version,
+                    },
+                ))
+            })
+            .collect()
+    }
+
     /// Reads a node's outgoing edges at HEAD.
     ///
     /// # Errors
@@ -2261,6 +2306,17 @@ impl WorkGraph {
                 })
             })
             .collect()
+    }
+
+    /// `policy`, also refusing this graph's own data folder, so a probe made
+    /// with it refuses before any write what [`attach`](Self::attach) would
+    /// refuse after the writes before it.
+    #[must_use]
+    pub fn attach_policy(&self, policy: AttachPolicy) -> AttachPolicy {
+        match &self.hylla_data {
+            Some(dir) => policy.refusing_hylla_data(dir),
+            None => policy,
+        }
     }
 
     /// Records `file` as attached to `target`: a new attachment node holding
@@ -2382,10 +2438,7 @@ impl WorkGraph {
             .ok_or_else(|| WorkError::UnknownAttachment {
                 id: id.as_str().to_owned(),
             })?;
-        let policy = match &self.hylla_data {
-            Some(dir) => policy.clone().refusing_hylla_data(dir),
-            None => policy.clone(),
-        };
+        let policy = self.attach_policy(policy.clone());
         let bytes = tokio::task::spawn_blocking(move || file.read_verified(&policy))
             .await
             .map_err(|e| WorkError::AttachmentGone {

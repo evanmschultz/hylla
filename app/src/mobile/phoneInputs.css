@@ -39,11 +39,32 @@ select,
 
 /*
  * A zoomable page makes WebKit hold each tap for a possible double-tap zoom,
- * and a held tap on a button can end without a click. `manipulation` on an
- * ancestor keeps pan and pinch zoom and drops only the double-tap gesture.
+ * and a held tap on a button can end without a click. `manipulation` keeps
+ * pan and pinch zoom and drops only the double-tap gesture.
+ *
+ * WebKit starts afresh at every element that scrolls (`overflow` auto or
+ * scroll, either axis): what an ancestor said stops there, so the root's
+ * value alone leaves every panel, sheet and list that scrolls with the wait.
+ * Every element says it, in the base layer so any utility or inline style
+ * that narrows it further still wins.
  */
 html {
   touch-action: manipulation;
+}
+
+@layer base {
+  * {
+    touch-action: manipulation;
+  }
+}
+
+/*
+ * A switch is drawn smaller than a finger, so the part a finger presses is
+ * grown to the touch size around it, the drawing unchanged. Measured from the
+ * switch's own inner box, so it is the touch size whatever the switch's size.
+ */
+[data-slot="switch"]::after {
+  inset-block: calc((100% - var(--touch-target)) / 2);
 }
 
 /*
@@ -123,7 +144,7 @@ html[data-keyboard="open"] [data-slot="alert-dialog-content"] {
  * Sideways on a phone the keyboard leaves a strip that a card's fixed header
  * fills on its own, so the answer being typed has nowhere to show. Where the
  * panel is that short with the keyboard up, the header, and the answer box's
- * grip and label, give way to the box and its Send. The title and the status
+ * label, give way to the box and its Send. The title and the status
  * line stay for a screen reader; everything returns with the keyboard.
  */
 [data-card-panel] {
@@ -184,7 +205,6 @@ html[data-keyboard="open"] [data-card-tight] [data-card-head-extra] {
    * names keys a phone has none of; the box still reads it as its description.
    */
   html[data-keyboard="open"] [data-card-panel] [data-card-head-extra],
-  html[data-keyboard="open"] [data-card-panel] form > [data-slot="resize-handle"],
   html[data-keyboard="open"] [data-card-panel] form > [data-slot="label"],
   html[data-keyboard="open"] [data-card-panel] form > :last-child > p {
     display: none;

@@ -25,6 +25,7 @@ const LEAST_PADDING = 4;
 
 const BUTTONS = [
   "terminal-keys-open",
+  "terminal-compose-open",
   "terminal-keyboard-toggle",
   "status-more",
 ] as const;
@@ -158,7 +159,11 @@ for (const zoom of [1, 1.5]) {
     oneProjectPerEngine(info);
     await strip(page, SCREENS.phone, zoom, { ownStrip: true });
     await expect(page.getByTestId("phone-status-strip")).toHaveCount(0);
-    for (const button of ["terminal-keys-open", "terminal-keyboard-toggle"]) {
+    for (const button of [
+      "terminal-keys-open",
+      "terminal-compose-open",
+      "terminal-keyboard-toggle",
+    ]) {
       await expectInsidePadding(
         page,
         button,
@@ -194,7 +199,11 @@ for (const zoom of [1, 1.5]) {
     const floating = page.getByTestId("phone-status-strip");
     await expect(floating).toHaveCSS("position", "absolute");
     await expect(page.getByTestId("status-more")).toBeHidden();
-    for (const button of ["terminal-keys-open", "terminal-keyboard-toggle"]) {
+    for (const button of [
+      "terminal-keys-open",
+      "terminal-compose-open",
+      "terminal-keyboard-toggle",
+    ]) {
       const { gap } = await insetsWithin(page, button, "owner-host");
       expect(gap.right, `${button} right`).toBeGreaterThanOrEqual(
         LEAST_PADDING - 0.5,

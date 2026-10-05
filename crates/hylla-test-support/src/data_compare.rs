@@ -1,6 +1,6 @@
-//! Proves a data directory survived a change to the engine under it: every
-//! table and every row of the four databases, compared old against new, and
-//! every other file the directory holds.
+//! Proves a data directory survived a change to it, such as a one-time schema
+//! step: every table and every row of the four databases, compared old
+//! against new, and every other file the directory holds.
 //!
 //! Built for a check that has to be run on the developer's own data, on a COPY
 //! of his data directory, before the copy is trusted. So it names every
@@ -24,9 +24,6 @@
 //!   still matches. A column one side lacks, or whose declared type changed,
 //!   is one difference for the table, never one per row.
 //! - A rowid table's rowids are compared as values, under [`ROWID_COLUMN`].
-//! - A vector column (declared `F32_BLOB` on either side) is compared by its
-//!   decoded floats, bit for bit: a re-encoding that keeps every value is not
-//!   a difference, and one that loses a value is.
 //! - An FTS5 table is compared by what it answers: every token either side's
 //!   indexed text holds is queried on both, and the ranked rowids and bm25
 //!   scores must agree bit for bit. Any other virtual table is a difference,
@@ -37,17 +34,15 @@
 //!   one that is missing from a side or whose bytes changed is a difference.
 //!
 //! **The engine is one seam.** `Handle` is the only code that touches the
-//! SQL driver; everything else works on [`Cell`]. It reads through stock
-//! SQLite, which cannot use the vector index the replaced engine built. On a
-//! side that still carries that index every row is read from the table itself
-//! and never through an index, and `integrity_check` cannot run there, which
-//! is reported as a difference on that side rather than passed over.
-//! `tests/data_compare.rs` holds both to the committed legacy corpus.
+//! SQL driver; everything else works on [`Cell`]. Every row is read from the
+//! table itself and never through an index, so a damaged index cannot stand
+//! in for the rows. An `integrity_check` that cannot run is reported as a
+//! difference on that side rather than passed over.
 //!
-//! Lives in test support rather than xtask because the migration's own tests
-//! call it as a library on fixtures, and the `compare_data_dirs` binary beside
-//! it runs the same code on a real copy; xtask builds neither the storage
-//! driver nor the fixtures.
+//! Lives in test support rather than xtask because tests call it as a library
+//! on the committed fixtures, and the `compare_data_dirs` binary beside it
+//! runs the same code on a real copy; xtask builds neither the storage driver
+//! nor the fixtures.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -302,21 +297,6 @@ pub enum Difference {
         /// Every column whose value differs.
         columns: Vec<String>,
     },
-    /// A vector column holds a blob that does not decode as `f32`s.
-    VectorUndecodable {
-        /// The file name.
-        file: String,
-        /// The table.
-        table: String,
-        /// The column.
-        column: String,
-        /// The side holding it.
-        side: Side,
-        /// The row's key, rendered.
-        key: String,
-        /// The blob's length.
-        bytes: usize,
-    },
     /// A text value whose stored bytes are not UTF-8: SQLite keeps them and
     /// `integrity_check` passes them, but Hylla cannot read them as text.
     TextNotUtf8 {
@@ -443,17 +423,6 @@ impl fmt::Display for Difference {
                 "{file}: {table} row [{key}] changed in {}",
                 columns.join(", ")
             ),
-            Self::VectorUndecodable {
-                file,
-                table,
-                column,
-                side,
-                key,
-                bytes,
-            } => write!(
-                f,
-                "{file}: {table}.{column} row [{key}] on {side} holds {bytes} bytes that are not f32s"
-            ),
             Self::TextNotUtf8 {
                 file,
                 table,
@@ -496,10 +465,6 @@ pub struct TableTally {
     pub old_rows: u64,
     /// Rows read on the new side.
     pub new_rows: u64,
-    /// Vectors decoded on the old side.
-    pub old_vectors: u64,
-    /// Vectors decoded on the new side.
-    pub new_vectors: u64,
 }
 
 /// What one FTS5 table's comparison asked.
@@ -571,13 +536,11 @@ impl fmt::Display for Comparison {
             let rows = |pick: fn(&TableTally) -> u64| db.tables.iter().map(pick).sum::<u64>();
             writeln!(
                 f,
-                "{}: {} tables, {} rows old, {} rows new, {} vectors old, {} vectors new, {} FTS queries",
+                "{}: {} tables, {} rows old, {} rows new, {} FTS queries",
                 db.file,
                 db.tables.len(),
                 rows(|t| t.old_rows),
                 rows(|t| t.new_rows),
-                rows(|t| t.old_vectors),
-                rows(|t| t.new_vectors),
                 db.fts.iter().map(|t| t.queries).sum::<u64>(),
             )?;
             for difference in &db.differences {
@@ -675,9 +638,7 @@ pub fn compare_databases(
 
     for handle in [&old, &new] {
         // A check the engine cannot even run is a failed check, not a failed
-        // comparison: stock SQLite refuses to integrity-check a corpus still
-        // carrying the replaced engine's vector index, and every other
-        // difference still has to be reported.
+        // comparison: every other difference still has to be reported.
         let answer = match handle.strings("PRAGMA integrity_check", "integrity_check") {
             Ok(answer) => answer,
             Err(refused) => vec![format!("the check could not run: {refused}")],
@@ -1013,8 +974,6 @@ struct TablePlan {
     columns: Vec<String>,
     /// Positions in `columns` that identify a row.
     key: Vec<usize>,
-    /// Positions in `columns` holding vectors.
-    vectors: Vec<usize>,
 }
 
 /// One row reduced to what the comparison keeps.
@@ -1022,14 +981,12 @@ struct RowDigest {
     key_bytes: Vec<u8>,
     key_display: String,
     columns: Vec<[u8; 32]>,
-    vectors: u64,
-    undecodable: Vec<(usize, usize)>,
     /// `(position, bytes)` of every text value that is not UTF-8.
     not_utf8: Vec<(usize, usize)>,
 }
 
-/// Counts the rows, and decodes the vectors, of a table only `handle`'s side
-/// holds, into a tally whose other side is zero.
+/// Counts the rows of a table only `handle`'s side holds, into a tally whose
+/// other side is zero.
 fn count_one_side(
     table: &str,
     rowid: bool,
@@ -1038,22 +995,17 @@ fn count_one_side(
 ) -> Result<(), CompareError> {
     let columns = handle.columns(table)?;
     let (plan, _) = table_plan(&report.file, table, rowid, &columns, &columns);
-    let (mut rows, mut vectors) = (0, 0);
-    read_table(handle, table, &plan, |row| {
-        rows += 1;
-        vectors += row.vectors;
-    })?;
-    let (old_rows, new_rows, old_vectors, new_vectors) = match handle.side {
-        Side::Old => (rows, 0, vectors, 0),
-        Side::New => (0, rows, 0, vectors),
+    let mut rows = 0;
+    read_table(handle, table, &plan, |_| rows += 1)?;
+    let (old_rows, new_rows) = match handle.side {
+        Side::Old => (rows, 0),
+        Side::New => (0, rows),
     };
     report.tables.push(TableTally {
         table: table.to_owned(),
         columns: plan.columns,
         old_rows,
         new_rows,
-        old_vectors,
-        new_vectors,
     });
     Ok(())
 }
@@ -1085,7 +1037,6 @@ fn table_plan(
         }
     }
     let mut columns: Vec<String> = Vec::new();
-    let mut vectors = Vec::new();
     let mut shared: Vec<(&ColumnInfo, &ColumnInfo)> = old_columns
         .iter()
         .filter_map(|o| {
@@ -1096,7 +1047,7 @@ fn table_plan(
         })
         .collect();
     shared.sort_by(|a, b| a.0.name.cmp(&b.0.name));
-    for (position, (o, n)) in shared.iter().enumerate() {
+    for (o, n) in &shared {
         if o.declared != n.declared {
             differences.push(Difference::ColumnTypeChanged {
                 file: file.to_owned(),
@@ -1105,10 +1056,6 @@ fn table_plan(
                 old_type: o.declared.clone(),
                 new_type: n.declared.clone(),
             });
-        }
-        let is_vector = |declared: &str| declared.to_ascii_uppercase().starts_with("F32_BLOB");
-        if is_vector(&o.declared) || is_vector(&n.declared) {
-            vectors.push(position);
         }
         columns.push(o.name.clone());
     }
@@ -1131,12 +1078,7 @@ fn table_plan(
     if rowid {
         columns.push(ROWID_COLUMN.to_owned());
     }
-    let plan = TablePlan {
-        columns,
-        key,
-        vectors,
-    };
-    (plan, differences)
+    (TablePlan { columns, key }, differences)
 }
 
 fn compare_table(
@@ -1156,20 +1098,11 @@ fn compare_table(
         columns: plan.columns.clone(),
         old_rows: 0,
         new_rows: 0,
-        old_vectors: 0,
-        new_vectors: 0,
     };
     let mut pending: HashMap<Vec<u8>, Vec<RowDigest>> = HashMap::new();
-    let mut undecodable = Vec::new();
     let mut not_utf8 = Vec::new();
     read_table(old, table, &plan, |row| {
         tally.old_rows += 1;
-        tally.old_vectors += row.vectors;
-        undecodable.extend(
-            row.undecodable
-                .iter()
-                .map(|&(column, bytes)| (Side::Old, row.key_display.clone(), column, bytes)),
-        );
         not_utf8.extend(
             row.not_utf8
                 .iter()
@@ -1182,12 +1115,6 @@ fn compare_table(
     let mut changed = Vec::new();
     read_table(new, table, &plan, |row| {
         tally.new_rows += 1;
-        tally.new_vectors += row.vectors;
-        undecodable.extend(
-            row.undecodable
-                .iter()
-                .map(|&(column, bytes)| (Side::New, row.key_display.clone(), column, bytes)),
-        );
         not_utf8.extend(
             row.not_utf8
                 .iter()
@@ -1227,17 +1154,6 @@ fn compare_table(
     only_old.sort();
     only_new.sort();
     changed.sort();
-    undecodable.sort_by(|a, b| (a.1.as_str(), a.2).cmp(&(b.1.as_str(), b.2)));
-    for (side, key, column, bytes) in undecodable {
-        differences.push(Difference::VectorUndecodable {
-            file: file.to_owned(),
-            table: table.to_owned(),
-            column: plan.columns[column].clone(),
-            side,
-            key,
-            bytes,
-        });
-    }
     not_utf8.sort_by(|a, b| (a.1.as_str(), a.2).cmp(&(b.1.as_str(), b.2)));
     for (side, key, column, bytes) in not_utf8 {
         differences.push(Difference::TextNotUtf8 {
@@ -1295,10 +1211,9 @@ fn read_table(
             }
         })
         .collect();
-    // NOT INDEXED: the replaced engine's vector index is an expression index
-    // whose own b-tree is empty, and stock SQLite reads a covered query
-    // through it and answers no rows at all. Only the table itself is the
-    // truth.
+    // NOT INDEXED: only the table itself is the truth. A query an index covers
+    // may be answered from that index, and a damaged one would answer for
+    // rows it does not hold.
     handle.each_row(
         &format!(
             "SELECT {} FROM {} NOT INDEXED",
@@ -1314,30 +1229,12 @@ fn read_table(
 fn digest_row(plan: &TablePlan, values: &[Cell]) -> RowDigest {
     let mut columns = Vec::with_capacity(values.len());
     let mut canonical = Vec::with_capacity(values.len());
-    let mut vectors = 0;
-    let mut undecodable = Vec::new();
     let mut not_utf8 = Vec::new();
     for (position, value) in values.iter().enumerate() {
         if let Cell::NotUtf8Text(bytes) = value {
             not_utf8.push((position, bytes.len()));
         }
-        let bytes = if plan.vectors.contains(&position) {
-            match value {
-                Cell::Blob(blob) => match decode_f32_blob(blob) {
-                    Some(floats) => {
-                        vectors += 1;
-                        canonical_vector(&floats)
-                    }
-                    None => {
-                        undecodable.push((position, blob.len()));
-                        canonical_value(value)
-                    }
-                },
-                other => canonical_value(other),
-            }
-        } else {
-            canonical_value(value)
-        };
+        let bytes = canonical_value(value);
         columns.push(Sha256::digest(&bytes).into());
         canonical.push(bytes);
     }
@@ -1356,27 +1253,8 @@ fn digest_row(plan: &TablePlan, values: &[Cell]) -> RowDigest {
         key_bytes,
         key_display,
         columns,
-        vectors,
-        undecodable,
         not_utf8,
     }
-}
-
-/// The encoding a stored vector has on both sides of the engine swap: the
-/// floats' little-endian bytes back to back, with no header and no trailer.
-/// Anything else is not a vector.
-#[must_use]
-pub fn decode_f32_blob(blob: &[u8]) -> Option<Vec<f32>> {
-    let (floats, rest) = blob.as_chunks::<4>();
-    if floats.is_empty() || !rest.is_empty() {
-        return None;
-    }
-    Some(
-        floats
-            .iter()
-            .map(|bytes| f32::from_le_bytes(*bytes))
-            .collect(),
-    )
 }
 
 /// Type-tagged so an integer and the text spelling it never collide. Text is
@@ -1406,15 +1284,6 @@ fn canonical_value(value: &Cell) -> Vec<u8> {
             out.push(4);
             out.extend_from_slice(blob);
         }
-    }
-    out
-}
-
-fn canonical_vector(floats: &[f32]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(1 + floats.len() * 4);
-    out.push(5);
-    for float in floats {
-        out.extend_from_slice(&float.to_bits().to_le_bytes());
     }
     out
 }
@@ -1658,15 +1527,6 @@ fn compare_other_files(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_vector_blob_decodes_only_as_whole_little_endian_floats() {
-        let floats = [1.0_f32, -2.5, 0.0, f32::MIN_POSITIVE];
-        let blob: Vec<u8> = floats.iter().flat_map(|f| f.to_le_bytes()).collect();
-        assert_eq!(decode_f32_blob(&blob), Some(floats.to_vec()));
-        assert_eq!(decode_f32_blob(&blob[..blob.len() - 1]), None);
-        assert_eq!(decode_f32_blob(&[]), None);
-    }
 
     #[test]
     fn canonical_values_never_collide_across_types() {

@@ -298,10 +298,22 @@ PRINTER_DENIED = [
     ("prints-stored-secret", "gh auth token >> /dev/tty"),
     # A here-string has no body; the lines after it are commands.
     ("pgrep-command-line", "rg -c x <<< EOF\npgrep -fl y\nEOF"),
+    # A program named through a name the same command binds to it is that program.
+    ("pgrep-command-line", "P=pgrep; $P -fl claude"),
+    ("pgrep-command-line", "P=pgrep; $P -a node"),
+    ("pgrep-command-line", "P=pgrep\n${P} -fl claude"),
+    ("prints-stored-secret", "S=security; $S find-generic-password -s s -w"),
+    ("prints-stored-secret", 'S=/usr/bin/security; "$S" find-generic-password -s s -w'),
+    ("prints-stored-secret", "G=gh; $G auth token"),
 ]
 
 PRINTER_ALLOWED = [
     "pgrep -f claude",
+    "P=pgrep; $P -f claude",
+    "S=security; $S find-generic-password -s s -w > /tmp/k",
+    "H=/Volumes/HyllaBuild/hylla-gate-lane-x/debug/hylla; $H --help",
+    # Inside single quotes the name is never expanded, so nothing runs pgrep.
+    "P=pgrep; echo '$P -fl claude'",
     "pgrep -l claude",
     "pgrep -x cargo",
     "kill $(pgrep -f 'hylla serve')",

@@ -4,14 +4,15 @@
 //!
 //! Unused: cargo-shear, which reads the source with rust-analyzer's parser and runs on stable.
 //! cargo-udeps needs nightly to run, and cargo-machete matches text and misses unused
-//! `[dev-dependencies]` and deps only tests use. cargo-shear is a new tool awaiting approval
-//! (DL-382), so `unused-deps` is a command no gate runs yet; the reason rule below needs no tool
-//! and is gated now.
+//! `[dev-dependencies]` and deps only tests use. `--deny-warnings` because cargo-shear reports
+//! some findings (a source file no target reaches) as warnings and exits 0 on them, and a
+//! finding that passes is one nobody reads.
 //!
 //! A dependency cargo-shear cannot see — one reached only through a macro expansion or a build
 //! script — goes in that manifest's `[package.metadata.cargo-shear] ignored` (or the workspace
-//! table), and its reason in the same table's `reasons`, keyed by the ignored name. A comment is
-//! not a reason: nothing can check one is there. cargo-shear ignores keys it does not know.
+//! table), and a file it flags that is read as data goes in `ignored-paths`. Each entry's reason
+//! goes in the same table's `reasons`, keyed by the ignored name or pattern. A comment is not a
+//! reason: nothing can check one is there. cargo-shear ignores keys it does not know.
 //!
 //! Duplicates: cargo-deny `multiple-versions = "deny"`, one `deny-bans.toml` per graph beside its
 //! manifest. One shared list would warn on every entry some other graph lacks, and a warning that
@@ -75,7 +76,7 @@ pub fn unused_args() -> Vec<Vec<String>> {
     DENY_MANIFESTS
         .iter()
         .map(|m| {
-            ["shear", "--locked", manifest_dir(m)]
+            ["shear", "--locked", "--deny-warnings", manifest_dir(m)]
                 .map(str::to_owned)
                 .to_vec()
         })
@@ -289,7 +290,11 @@ const SHEAR_TABLES: [[&str; 3]; 2] = [
     ["workspace", "metadata", "cargo-shear"],
 ];
 
-/// Problems in one manifest's cargo-shear ignores: an ignored dependency with no reason, or a
+/// The cargo-shear keys that silence a finding: dependency names, and file patterns for a source
+/// file no target reaches. Both need a reason.
+const IGNORE_KEYS: [&str; 2] = ["ignored", "ignored-paths"];
+
+/// Problems in one manifest's cargo-shear ignores: an ignored dependency or path with no reason, or a
 /// reason for a name nothing ignores, which outlives the ignore it once explained.
 pub fn ignore_reason_problems(file: &str, src: &str) -> Result<Vec<String>> {
     let doc: toml::Table = src.parse().with_context(|| format!("parsing {file}"))?;
@@ -301,25 +306,32 @@ pub fn ignore_reason_problems(file: &str, src: &str) -> Result<Vec<String>> {
         }
         let Some(shear) = at else { continue };
         let table = path.join(".");
-        let ignored: Vec<&str> = match shear.get("ignored") {
-            None => Vec::new(),
-            Some(toml::Value::Array(a)) => {
-                let names: Vec<&str> = a.iter().filter_map(toml::Value::as_str).collect();
-                if names.len() != a.len() {
-                    out.push(format!(
-                        "{file}: `[{table}] ignored` holds a non-string entry"
-                    ));
+        let mut ignored: Vec<&str> = Vec::new();
+        let mut malformed = false;
+        for key in IGNORE_KEYS {
+            match shear.get(key) {
+                None => {}
+                Some(toml::Value::Array(a)) => {
+                    let names: Vec<&str> = a.iter().filter_map(toml::Value::as_str).collect();
+                    if names.len() != a.len() {
+                        out.push(format!(
+                            "{file}: `[{table}] {key}` holds a non-string entry"
+                        ));
+                    }
+                    ignored.extend(names);
                 }
-                names
+                Some(other) => {
+                    out.push(format!(
+                        "{file}: `[{table}] {key}` is {}, not a list",
+                        other.type_str()
+                    ));
+                    malformed = true;
+                }
             }
-            Some(other) => {
-                out.push(format!(
-                    "{file}: `[{table}] ignored` is {}, not a list",
-                    other.type_str()
-                ));
-                continue;
-            }
-        };
+        }
+        if malformed {
+            continue;
+        }
         let empty = toml::Table::new();
         let reasons = match shear.get("reasons") {
             None => &empty,
@@ -340,7 +352,7 @@ pub fn ignore_reason_problems(file: &str, src: &str) -> Result<Vec<String>> {
             if why.trim().is_empty() {
                 out.push(format!(
                     "{file}: `{name}` is ignored by cargo-shear with no reason; add \
-                     `reasons.{name} = \"why\"` to `[{table}]`"
+                     `reasons.\"{name}\" = \"why\"` to `[{table}]`"
                 ));
             }
         }
@@ -676,10 +688,39 @@ mod tests {
         assert_eq!(
             u,
             [
-                "shear --locked .",
-                "shear --locked app/src-tauri",
-                "shear --locked mobile/src-tauri"
+                "shear --locked --deny-warnings .",
+                "shear --locked --deny-warnings app/src-tauri",
+                "shear --locked --deny-warnings mobile/src-tauri"
             ]
+        );
+    }
+
+    const IGNORED_PATH: &str = "[package]\nname = \"p\"\n\n[package.metadata.cargo-shear]\n\
+        ignored-paths = [\"tests/fixtures/**/*.rs\"]\n\
+        reasons = { \"tests/fixtures/**/*.rs\" = \"ingest input read as data, never compiled\" }\n";
+
+    /// An ignored path silences a finding exactly as an ignored dependency does.
+    #[test]
+    fn an_ignored_path_needs_a_reason_too() {
+        assert_eq!(ignore_problems(IGNORED_PATH), Vec::<String>::new());
+        let bare = IGNORED_PATH.replace(
+            "reasons = { \"tests/fixtures/**/*.rs\" = \"ingest input read as data, never compiled\" }\n",
+            "",
+        );
+        let p = ignore_problems(&bare);
+        assert!(
+            p.iter()
+                .any(|m| m
+                    .contains("`tests/fixtures/**/*.rs` is ignored by cargo-shear with no reason")),
+            "{p:?}"
+        );
+        let p = ignore_problems(
+            &IGNORED_PATH.replace("[\"tests/fixtures/**/*.rs\"]", "\"tests/fixtures/**/*.rs\""),
+        );
+        assert!(
+            p.iter().any(|m| m
+                .contains("`[package.metadata.cargo-shear] ignored-paths` is string, not a list")),
+            "{p:?}"
         );
     }
 

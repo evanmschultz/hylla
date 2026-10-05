@@ -1496,11 +1496,13 @@ pub fn run() {
     };
     let remote_settings = hylla_state.settings().clone();
     let kept_edits = hylla_state.kept_edits().to_vec();
-    let remote_root = match hylla_config::resolve_data_dirs(&locating_cascade(), None) {
-        Ok(dirs) => dirs.root.path,
+    let data_dirs = match hylla_config::resolve_data_dirs(&locating_cascade(), None) {
+        Ok(dirs) => dirs,
         Err(refusal) => refuse_launch(&refusal.to_string(), STARTUP_REFUSAL_FILE),
     };
+    let remote_root = data_dirs.root.path.clone();
     pty::ids::install(remote_root.as_std_path());
+    pty::shell_init::install(data_dirs.shell_integration().path.as_std_path());
     // Not a refusal: the app runs without it, and each terminal says why it
     // cannot open.
     #[cfg(unix)]
@@ -1845,6 +1847,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_ui_layout_reset,
         settings_cmds::hylla_workflow_events,
         settings_cmds::hylla_kanban_board,
+        settings_cmds::hylla_kanban_board_mark,
+        settings_cmds::hylla_kanban_card,
         attachments::hylla_attachment_read,
         attachments::hylla_attachment_trust_set,
         attachments::hylla_file_trust_list,

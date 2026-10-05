@@ -47,6 +47,10 @@ WATCH_S = 10.0
 LAUNCH_WAIT_S = 60.0
 SECRETISH = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.I)
 _ASN = re.compile(r"ASN:0x[0-9a-fA-F]+-0x[0-9a-fA-F]+")
+# `lsappinfo info -only` has printed both `"pid"=N` and, inside a record of NULL fields, `pid = N`.
+# Anchored at a line start: the full record also carries `token=[... pid=N ...]`.
+_PID = re.compile(r'^\s*(?:"pid"|pid)\s*=\s*(\d+)', re.M)
+_BUNDLE = re.compile(r'^\s*(?:"CFBundleIdentifier"|bundleID)\s*=\s*"([^"]*)"', re.M)
 
 
 class FocusError(RuntimeError):
@@ -69,10 +73,10 @@ def front(runner=None):
         raise FocusError(f"lsappinfo front: {(err or out or '').strip() or 'no ASN'}")
     code, out, err = _run(["lsappinfo", "info", "-only", "bundleid", "-only", "pid",
                            m.group(0) + ":"], runner)
-    pid = re.search(r'"pid"\s*=\s*(\d+)', out or "")
+    pid = _PID.search(out or "")
     if code or not pid:
         raise FocusError(f"lsappinfo info {m.group(0)}: {(err or out or '').strip() or 'no pid'}")
-    bundle = re.search(r'"CFBundleIdentifier"\s*=\s*"([^"]*)"', out)
+    bundle = _BUNDLE.search(out)
     return (bundle.group(1) if bundle else None, int(pid.group(1)))
 
 
@@ -218,7 +222,7 @@ def app_pids(bundle_id, runner=None):
     pids = []
     for asn in _ASN.findall(out or ""):
         code, info, err = _run(["lsappinfo", "info", "-only", "pid", asn + ":"], runner)
-        m = re.search(r'"pid"\s*=\s*(\d+)', info or "")
+        m = _PID.search(info or "")
         if code or not m:
             raise FocusError(f"lsappinfo info {asn}: {(err or info or '').strip() or 'no pid'}")
         pids.append(int(m.group(1)))

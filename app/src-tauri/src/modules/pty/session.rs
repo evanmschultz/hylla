@@ -551,8 +551,7 @@ pub(super) fn spawn_daemon(
     let fanout = declared_fanout(cascade)?;
     ring_floor(reload_ring_bytes)?;
     let name = daemon::session_name(owner, id);
-    // A phone's own terminal is never reattached by a page; the daemon still
-    // keeps the least any desktop terminal may.
+    // Without a declared ring the daemon still keeps the least any terminal may.
     let ring = reload_ring_bytes.unwrap_or(MIN_RELOAD_RING_BYTES);
     let open = daemon::open_request(name.clone(), cmd, size.cols, size.rows, ring)?;
     let client = link.open(&open)?;

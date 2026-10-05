@@ -627,8 +627,100 @@ MERGE_CASES = [
 ]
 
 
+# FLAGS THAT ARE NOT CARGO'S. cargo-deny's `--config` is its own deny.toml, and it never compiles;
+# after `--`, `run`/`test`/`bench` hand the words to the built program. Each case runs from a dir
+# that holds every file it names, so a file-shaped `--config` is a real file. `{F}` is that dir.
+FOREIGN_FILES = {"deny-bans.toml": "[bans]\nmultiple-versions = \"deny\"\n",
+                 "settings.json": "{}\n", "x.toml": target(OUT_ROOT)}
+BOUND = f"{IN} CARGO_BUILD_JOBS={OK}"
+FOREIGN_ALLOWED = [
+    # The shape xtask's ci job runs.
+    f"{BOUND} cargo deny --manifest-path Cargo.toml --config deny-bans.toml check bans",
+    f"{BOUND} cargo deny --manifest-path {{F}}/Cargo.toml --config {{F}}/deny-bans.toml check bans",
+    f"{BOUND} cargo deny --config={{F}}/deny-bans.toml check bans",
+    f"cd {{F}} && {BOUND} cargo deny --config deny-bans.toml check bans",
+    f"{BOUND} cargo-deny deny --config deny-bans.toml check bans",
+    # cargo-deny never starts rustc, so it needs no job bound.
+    f"{IN} cargo deny --version",
+    f"{IN} cargo deny --config deny-bans.toml check bans",
+    # After `--` the built program owns the words.
+    f"{BOUND} cargo run -p hylla-cli -- ingest --config settings.json",
+    f"{BOUND} cargo run -p hylla-cli -- ingest --config=settings.json --out-dir {OUTSIDE}/o",
+    f"{BOUND} cargo test -p hylla-cli -- --config settings.json",
+    f"{BOUND} cargo bench -p hylla-cli -- --target-dir {OUTSIDE}/x",
+    f"sh -c '{BOUND} cargo run -p hylla-cli -- ingest --config settings.json'",
+    # A flag on ANOTHER command on the line is not cargo's.
+    f"echo --target-dir {OUTSIDE}/x; {BOUND} cargo build",
+    # A short cluster with no value-taking letter, or one whose value is glued on, leaves `deny`
+    # the subcommand.
+    f"{BOUND} cargo -vq deny --config deny-bans.toml check bans",
+    f"{BOUND} cargo -vZunstable-options deny --config deny-bans.toml check bans",
+]
+FOREIGN_DENIED = [
+    # A real cargo config file, wherever cargo itself reads `--config`.
+    f"{BOUND} cargo --config x.toml build",
+    f"{BOUND} cargo build --config x.toml",
+    f"{BOUND} cargo --config x.toml deny check bans",
+    f"{BOUND} cargo run --config x.toml -p y -- ingest",
+    f"{BOUND} cargo-clippy clippy --config x.toml",
+    # Cargo's own location flags before `--`.
+    f"{BOUND} cargo run --target-dir {OUTSIDE}/x -p y",
+    f"{BOUND} cargo test --target-dir {OUTSIDE}/x -- --config settings.json",
+    # After `--`, rustc / clippy-driver / rustdoc still write where they are told.
+    f"{BOUND} cargo rustc -- --out-dir {OUTSIDE}/x",
+    f"{BOUND} cargo clippy -- --out-dir {OUTSIDE}/x",
+    f"{BOUND} cargo clippy --config build.target-dir=/tmp",
+    # An unknown external keeps today's reading.
+    f"{BOUND} cargo nextest run -- --config x.toml",
+    # Shell word-splitting and stdin can hand cargo a flag no word on the line shows.
+    f"X='--target-dir {OUTSIDE}/x'; {BOUND} cargo build $X",
+    f"{BOUND} cargo build $(echo --target-dir {OUTSIDE}/x)",
+    f"echo --target-dir {OUTSIDE}/x | {BOUND} xargs cargo build",
+    # cargo-deny still needs its target dir in the root.
+    f"CARGO_BUILD_JOBS={OK} cargo deny check bans",
+    f"CARGO_TARGET_DIR={OUTSIDE}/x cargo deny check bans",
+    # In a short cluster clap gives `-C`/`-Z` the rest of the word, or else the NEXT word, as the
+    # value: `deny` there is a directory and the word after it is the subcommand.
+    f"{BOUND} cargo -Zunstable-options -vC deny build --target-dir {OUTSIDE}/x",
+    f"{BOUND} cargo -qC deny build --target-dir {OUTSIDE}/x",
+    f"{BOUND} cargo -vC deny run --target-dir {OUTSIDE}/x",
+    f"{BOUND} cargo +nightly -Zunstable-options -vC deny build --target-dir {OUTSIDE}/x",
+    f"{BOUND} cargo -vC deny build --config {{F}}/x.toml",
+    f"{BOUND} cargo -vC run rustc -- --out-dir {OUTSIDE}/x",
+    f"{BOUND} cargo -vZ deny build --target-dir {OUTSIDE}/x",
+    # rustc reads RUSTFLAGS as its own arguments.
+    f"RUSTFLAGS='--out-dir {OUTSIDE}/x' {BOUND} cargo build",
+    f"RUSTDOCFLAGS='--out-dir {OUTSIDE}/x' {BOUND} cargo doc",
+    f"CARGO_ENCODED_RUSTFLAGS='--out-dir\x1f{OUTSIDE}/x' {BOUND} cargo build",
+    f"CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS='--out-dir={OUTSIDE}/x' {BOUND} cargo build",
+    f"RUSTFLAGS=\"--out-dir {OUTSIDE}/x $(true)\" {BOUND} cargo build",
+]
+# Compiles, so a job bound is owed.
+FOREIGN_JOBS_DENIED = [
+    f"{IN} cargo nextest run",
+    f"{IN} cargo run -p hylla-cli -- ingest --config settings.json",
+    f"{IN} cargo deny check bans && {IN} cargo build",
+]
+
+
 def main():
     failures = []
+    foreign = tree(FOREIGN_FILES)
+    unbounded = {"CARGO_BUILD_JOBS": None}
+    for command in FOREIGN_ALLOWED:
+        command = command.replace("{F}", foreign)
+        verdict, why = decide(command, env=unbounded, cwd=foreign)
+        if verdict != "allow":
+            failures.append(f"should ALLOW, the flag is not cargo's: {command!r} -> {why}")
+    for command in FOREIGN_DENIED:
+        command = command.replace("{F}", foreign)
+        if decide(command, env=unbounded, cwd=foreign)[0] != "deny":
+            failures.append(f"should DENY, cargo reads that flag: {command!r}")
+    for command in FOREIGN_JOBS_DENIED:
+        verdict, why = decide(command, env=unbounded, cwd=foreign)
+        if verdict != "deny" or "CARGO_BUILD_JOBS" not in why:
+            failures.append(f"should DENY without a job bound: {command!r} -> {verdict} {why}")
+
     for command in DENIED:
         verdict, _ = decide(command)
         if verdict != "deny":
@@ -638,7 +730,6 @@ def main():
         if verdict != "allow":
             failures.append(f"should ALLOW: {command!r} -> {why}")
 
-    unbounded = {"CARGO_BUILD_JOBS": None}
     for command in JOBS_DENIED:
         verdict, why = decide(command, env=unbounded)
         if verdict != "deny":
@@ -715,6 +806,8 @@ def main():
                     "(cd /tmp; cargo build)",
                     "env -C /tmp cargo build",
                     "cargo -C /tmp build",
+                    "cargo -vC /tmp build",
+                    "cargo -vC/tmp build",
                     # Assigning CARGO_HOME moves the shallowest config cargo reads.
                     f"CARGO_HOME={OUTSIDE} cargo build",
                     f"CARGO_HOME={OUTSIDE} CARGO_TARGET_DIR={LANE} cargo build",
@@ -810,6 +903,7 @@ def main():
                                ("cargo +stable fmt", "CARGO_ALIAS_FMT"),
                                ("cargo -q fmt", "CARGO_ALIAS_FMT"),
                                ("cargo -C /tmp fmt", "CARGO_ALIAS_FMT"),
+                               ("cargo -vC /tmp fmt", "CARGO_ALIAS_FMT"),
                                # Global options whose VALUE must not be read as the subcommand.
                                ("cargo --color never fmt", "CARGO_ALIAS_FMT"),
                                ("cargo -Z unstable-options fmt", "CARGO_ALIAS_FMT")):

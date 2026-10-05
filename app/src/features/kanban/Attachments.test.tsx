@@ -103,6 +103,9 @@ function boardCard(): KanbanFreeCard {
     body: "",
     attachments: [SHOT, NOTES, ZIP, PAPER],
     version: "v1",
+    author: "orchestrator",
+    created_seq: 1,
+    updated_seq: 2,
     comments: [
       {
         id: "hylla.work@main/comment/c1",

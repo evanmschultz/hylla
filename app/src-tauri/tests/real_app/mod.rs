@@ -67,12 +67,24 @@ impl RealApp {
             .as_str()
             .unwrap_or_else(|| panic!("no sessionId in {session}"))
             .to_owned();
-        Self {
+        let real = Self {
             app,
             client,
             base,
             session,
-        }
+        };
+        // WebDriver answers before the window has loaded the app's page, and a
+        // page with no IPC bridge yet fails a test's first `invoke`.
+        real.until_ok(
+            "the app's page and its IPC bridge",
+            Duration::from_secs(60),
+            "const done = arguments[arguments.length - 1];
+             done({ ok: document.readyState === 'complete'
+                 && typeof window.__TAURI_INTERNALS__?.invoke === 'function',
+               url: location.href, state: document.readyState });",
+        )
+        .await;
+        real
     }
 
     /// Runs `script` in the page with WebDriver's async arm; the script hands

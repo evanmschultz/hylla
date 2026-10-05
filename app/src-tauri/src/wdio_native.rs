@@ -244,11 +244,19 @@ unsafe fn pasteboard_state(private: &PrivatePasteboard) -> serde_json::Value {
         (*types).iter().map(|t| t.to_string()).collect()
     };
     let system_change_count: isize = msg_send![&*private.system, changeCount];
+    // How macOS would answer a programmatic read of the system clipboard
+    // (`NSPasteboardAccessBehavior`, macOS 15.4+), read without reading the
+    // clipboard: whether the "Paste from Other Apps" alert applies here at all.
+    let asks: Bool = msg_send![&*private.system, respondsToSelector: sel!(accessBehavior)];
+    let system_access_behavior: Option<isize> = asks
+        .as_bool()
+        .then(|| msg_send![&*private.system, accessBehavior]);
     serde_json::json!({
         "private": general == board && named == board,
         "text": if text.is_null() { None } else { Some((*text).to_string()) },
         "types": types,
         "system_change_count": system_change_count,
+        "system_access_behavior": system_access_behavior,
     })
 }
 

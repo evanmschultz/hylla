@@ -2715,7 +2715,7 @@ pub struct EmbeddingApplyReport {
 #[async_trait]
 pub trait VectorIndex: Send + Sync {
     /// The fixed dimensionality this index was CONFIGURED for — the adapter's
-    /// `F32_BLOB(n)` width, supplied as a parameter (never a hardcoded
+    /// vector column width, supplied as a parameter (never a hardcoded
     /// constant; dim-as-parameter ruling DL-88/89). Callers building a probe
     /// vector read this instead of assuming a width, so an `embedding.len() !=
     /// dim()` mismatch is caught before it corrupts distance semantics. `dim`

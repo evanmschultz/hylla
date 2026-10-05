@@ -137,7 +137,7 @@ STEPS = {
     ],
     # `app` goes through the tauri CLI itself, never an equivalent `cargo build`: the CLI exports
     # MACOSX_DEPLOYMENT_TARGET and TAURI_ENV_* into the build, and every build script tracking
-    # them (cc, objc2, tauri, libsql-ffi, the tree-sitter grammars) reran on a plain-cargo seed —
+    # them (cc, objc2, tauri, libsqlite3-sys, the tree-sitter grammars) reran on a plain-cargo seed —
     # measured, 65 dependency units recompiled in the lane. `{override}` is the seed's own
     # identity; a lane passes its own.
     "tauri": [

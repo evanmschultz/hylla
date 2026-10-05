@@ -1,3 +1,4 @@
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { useTheme } from "@/modules/theme";
 import type { SearchAddon } from "@xterm/addon-search";
 import {
@@ -5,23 +6,29 @@ import {
   memo,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
 } from "react";
 import { BlockOverlay } from "./block/BlockOverlay";
 import { BlockWatermark } from "./block/BlockWatermark";
 import { TerminalClipboardMenu } from "./components/TerminalClipboardMenu";
-import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import { drawnRowHeight, ROW_CUT_VAR, useMirrorFit } from "./lib/mirrorFit";
+import {
+  drawnRowHeight,
+  HELD_GRID_HEIGHT,
+  ROW_CUT_VAR,
+  useMirrorFit,
+} from "./lib/mirrorFit";
 import type { RemoteTarget } from "./lib/remote-bridge";
 import { getLiveSlotForLeaf } from "./lib/rendererPool";
 import { trackTouchScroll } from "./lib/touchScroll";
-import { LinkLiveCover, MirrorLiveCover } from "./MirrorNotLive";
-import { LeafOwnerCursor, TerminalOwnerCursor } from "./TerminalOwnerCursor";
+import { useHistoryTop } from "./lib/useHistoryTop";
 import {
   focusLeafInput,
   submitToLeaf,
   useTerminalSession,
 } from "./lib/useTerminalSession";
+import { LinkLiveCover, MirrorLiveCover } from "./MirrorNotLive";
+import { LeafOwnerCursor, TerminalOwnerCursor } from "./TerminalOwnerCursor";
 
 export type TerminalPaneHandle = {
   write: (data: string) => void;
@@ -64,35 +71,79 @@ export const TerminalPane = memo(
   ) {
     const containerRef = useRef<HTMLDivElement>(null);
     const scrollRef = useRef<HTMLDivElement>(null);
+    // Everything a finger can land on, the "has control" cover included: the
+    // cover asks who types, and must not stop anyone reading.
+    const surfaceRef = useRef<HTMLDivElement>(null);
+    const noteRef = useRef<HTMLParagraphElement>(null);
     const downYRef = useRef<number | null>(null);
     const { resolvedMode, effectiveThemeId, customThemes } = useTheme();
-
-    useMirrorFit(leafId, remote !== undefined && visible, scrollRef);
 
     // A mirrored pane exists only on a phone; the phone's own terminals need
     // the same drag, and a desktop build keeps its wheel.
     const mirrored = remote !== undefined;
     const touch = !blocks && (mirrored || isPhoneBuild());
+    // Every phone terminal is drawn in a view that slides when the keyboard
+    // rises (DL-458): its own grid ran on under the keys with nothing to
+    // scroll it.
+    const slides = mirrored || touch;
+    useMirrorFit(
+      leafId,
+      slides && visible,
+      scrollRef,
+      mirrored ? "mirror" : "own",
+      surfaceRef,
+    );
+    const historyTop = useHistoryTop(
+      leafId,
+      remote !== undefined && visible,
+      surfaceRef,
+    );
+
+    // The note sits in the scroll above the grid, so taking it away would lift
+    // every row by its height under the reader's finger. Measured before the
+    // commit that removes it, and given back to the scroll after.
+    const noteGone = useRef<{ top: number; height: number } | null>(null);
+    const noteShownRef = useRef(false);
+    if (noteShownRef.current && !historyTop && noteRef.current) {
+      noteGone.current = {
+        top: scrollRef.current?.scrollTop ?? 0,
+        height: noteRef.current.offsetHeight,
+      };
+    }
+    noteShownRef.current = historyTop;
+    useLayoutEffect(() => {
+      const gone = noteGone.current;
+      noteGone.current = null;
+      const view = scrollRef.current;
+      if (historyTop || !gone || !view) return;
+      view.scrollTop = Math.max(0, gone.top - gone.height);
+    }, [historyTop]);
+
     useEffect(() => {
       if (!touch || !visible) return;
-      const el = mirrored ? scrollRef.current : containerRef.current;
+      const el = surfaceRef.current;
       if (!el) return;
       const term = () => getLiveSlotForLeaf(leafId)?.term;
       return trackTouchScroll(el, {
-        scroller: mirrored ? () => scrollRef.current : undefined,
+        scroller: () => scrollRef.current,
         reach: () => {
           const grid = term();
           const view = scrollRef.current;
           if (!grid || !view) return Number.POSITIVE_INFINITY;
+          // The grid's box is held while something covers the view, and can
+          // reach past the grid's last row.
+          const box = containerRef.current?.clientHeight ?? 0;
           return Math.max(
             0,
-            grid.rows * drawnRowHeight(grid) - view.clientHeight,
+            Math.max(grid.rows * drawnRowHeight(grid), box) +
+              (noteRef.current?.offsetHeight ?? 0) -
+              view.clientHeight,
           );
         },
         term,
         rowHeight: () => drawnRowHeight(term()),
       });
-    }, [leafId, visible, touch, mirrored]);
+    }, [leafId, visible, touch]);
 
     const session = useTerminalSession({
       leafId,
@@ -185,10 +236,15 @@ export const TerminalPane = memo(
       return (
         // The cursor is a sibling of the scroller, not a child: it marks the
         // whole view rather than scrolling away with the grid.
-        <div className="relative h-full w-full" style={hideStyle}>
+        <div
+          ref={surfaceRef}
+          className="relative h-full w-full"
+          style={{ ...hideStyle, touchAction: "none" }}
+        >
           <div
             ref={scrollRef}
             data-mirror-scroll
+            data-phone-scroll
             className="h-full w-full overflow-auto"
             // The drag is handled here, not by the browser: at the pane's end
             // it goes on into the terminal's history, where a native scroll
@@ -198,7 +254,26 @@ export const TerminalPane = memo(
               clipPath: `inset(var(${ROW_CUT_VAR}, 0px) 0 0 0)`,
             }}
           >
-            <div ref={containerRef} className="h-full w-full" />
+            {/* Above the grid's first row, never over it: every row it would
+                cover is one the reader came to the top to read. Outside the
+                grid, so no program's redraw can write over it. */}
+            {historyTop ? (
+              <p
+                ref={noteRef}
+                role="status"
+                data-testid="history-top-note"
+                className="sticky left-0 border-b border-border/60 bg-background px-3 py-2 text-sm text-foreground"
+              >
+                Older output is on the computer.
+                <br />
+                This phone keeps only the newest part.
+              </p>
+            ) : null}
+            <div
+              ref={containerRef}
+              className="w-full"
+              style={{ height: HELD_GRID_HEIGHT }}
+            />
           </div>
           {/* Who has control is said only of a live screen: one that is not
               the terminal as it is now has no control to take. */}
@@ -214,14 +289,35 @@ export const TerminalPane = memo(
     }
 
     return (
-      <div className="relative h-full w-full" style={hideStyle}>
-        <TerminalClipboardMenu leafId={leafId}>
+      <div
+        ref={surfaceRef}
+        className="relative h-full w-full"
+        style={touch ? { ...hideStyle, touchAction: "none" } : hideStyle}
+      >
+        {touch ? (
+          // The grid's box keeps the height it has with nothing over it, so
+          // the keyboard resizes no program; the view slides over the box.
           <div
-            ref={containerRef}
-            className="h-full w-full"
-            style={touch ? { touchAction: "none" } : undefined}
-          />
-        </TerminalClipboardMenu>
+            ref={scrollRef}
+            data-phone-scroll
+            className="h-full w-full overflow-auto"
+            style={{
+              touchAction: "none",
+              clipPath: `inset(var(${ROW_CUT_VAR}, 0px) 0 0 0)`,
+            }}
+          >
+            <div
+              ref={containerRef}
+              className="w-full"
+              style={{ height: HELD_GRID_HEIGHT }}
+            />
+          </div>
+        ) : (
+          // The phone has no right-click; its long-press selects a word.
+          <TerminalClipboardMenu leafId={leafId}>
+            <div ref={containerRef} className="h-full w-full" />
+          </TerminalClipboardMenu>
+        )}
         {isPhoneBuild() ? (
           <LinkLiveCover>
             <LeafOwnerCursor

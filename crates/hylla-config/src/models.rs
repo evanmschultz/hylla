@@ -273,7 +273,7 @@ pub struct ModelEntry {
     pub max_batch_bytes: Option<Resolved<u64>>,
     /// Vector-index dimensionality (`1..=u32::MAX`), embedding algos only, if
     /// configured. Stored as [`NonZeroU32`] — the EXACT type the storage adapter
-    /// `configure_embedding_dim` consumes (`F32_BLOB(n)`, dim = parameter never a
+    /// `configure_embedding_dim` consumes (the vector column's width, a parameter never a
     /// hardcoded constant) — so a resolved width is PROVABLY convertible with no
     /// downstream `as u32` truncation or `NonZeroU32::new` unwrap (S5). The
     /// bound + nonzero-ness are enforced once at [`resolve_algo_model`]; read via
@@ -317,7 +317,7 @@ impl ModelEntry {
     /// Fail-loud vector-width accessor for an algorithm KNOWN to embed.
     ///
     /// [`Self::embedding_dim`] is `Option` because non-embedding algos carry no
-    /// vector width. But the storage vector index (`F32_BLOB(n)`, plan E4a) has
+    /// vector width. But the storage vector column (plan E4a) has
     /// NO default width: a `None` silently read as some fixed dimension is the
     /// exact hardcoded-constant footgun the dim-as-parameter ruling (DL-88/89)
     /// kills. The consuming wiring unit calls THIS instead of unwrapping the

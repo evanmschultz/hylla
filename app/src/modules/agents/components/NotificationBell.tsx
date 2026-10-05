@@ -23,6 +23,8 @@ import { useAgentStore } from "../store/agentStore";
 type Props = {
   onActivate: (tabId: number, leafId: number) => void;
   onActivateLocal: () => void;
+  /** A finger, not a pointer, taps it: the bell takes 44 pt. */
+  touch?: boolean;
 };
 
 function relativeTime(ts: number): string {
@@ -177,7 +179,11 @@ function NotificationRow({
   );
 }
 
-export function NotificationBell({ onActivate, onActivateLocal }: Props) {
+export function NotificationBell({
+  onActivate,
+  onActivateLocal,
+  touch = false,
+}: Props) {
   const [open, setOpen] = useState(false);
   const [hooks, setHooks] = useState<Record<string, boolean>>({});
   const [installing, setInstalling] = useState<string | null>(null);
@@ -252,8 +258,11 @@ export function NotificationBell({ onActivate, onActivateLocal }: Props) {
       <PopoverTrigger asChild>
         <Button
           variant="ghost"
-          size="icon"
-          className="relative size-7 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          size={touch ? "icon-touch" : "icon"}
+          className={cn(
+            "relative shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground",
+            !touch && "size-7",
+          )}
           title="Agent notifications"
         >
           <HugeiconsIcon
@@ -262,7 +271,13 @@ export function NotificationBell({ onActivate, onActivateLocal }: Props) {
             strokeWidth={1.75}
           />
           {badge > 0 ? (
-            <span className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[0.5625rem] font-semibold leading-none text-primary-foreground">
+            <span
+              className={cn(
+                "absolute flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[0.5625rem] font-semibold leading-none text-primary-foreground",
+                // On the bell, not out at the corner of a finger's target.
+                touch ? "top-2 right-2" : "-top-0.5 -right-0.5",
+              )}
+            >
               {badge > 9 ? "9+" : badge}
             </span>
           ) : null}

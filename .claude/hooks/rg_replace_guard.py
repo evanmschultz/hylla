@@ -14,12 +14,21 @@ import re
 import shlex
 import sys
 
+# The resolver every Bash hook shares: `R=rg; $R -rn x` runs rg, and the
+# subagent gate allows a command word spelled that way.
+from subagent_gate import bound_expansion
+
 # A cluster whose FIRST letter is r consumes the rest as the replacement text.
 # `-r n` (separate argument) is a deliberate replace and is allowed through.
 CLUSTER = re.compile(r"^-r.+$")
 
 
 def offending(command: str) -> list[str]:
+    expanded = bound_expansion(command)
+    return _offending(command) + (_offending(expanded) if expanded else [])
+
+
+def _offending(command: str) -> list[str]:
     try:
         tokens = shlex.split(command)
     except ValueError:

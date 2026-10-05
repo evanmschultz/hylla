@@ -12,7 +12,7 @@ import {
   type GitLogEntry,
   native,
 } from "@/modules/ai/lib/native";
-import { fileIconUrl } from "@/modules/explorer/lib/iconResolver";
+import { fileIconUrl, useIconMode } from "@/modules/explorer/lib/iconResolver";
 import { useWorkspaceEnvStore, workspaceScopeKey } from "@/modules/workspace";
 import {
   Copy01Icon,
@@ -1195,7 +1195,7 @@ const FileRow = memo(function FileRow({
 }) {
   const fileName = basename(file.path);
   const dir = dirname(file.path);
-  const iconUrl = fileIconUrl(fileName);
+  const iconUrl = fileIconUrl(fileName, useIconMode());
   return (
     <button
       type="button"

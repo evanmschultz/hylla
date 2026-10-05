@@ -300,7 +300,8 @@ html[data-chrome="borderless"] #settings-root {
  * Downward only: a grid wider than the pane is panned sideways, and must not
  * be cut.
  */
-[data-mirror-scroll] .xterm {
+[data-mirror-scroll] .xterm,
+[data-phone-scroll] .xterm {
   overflow-y: clip;
 }
 .xterm,

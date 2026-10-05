@@ -31,6 +31,7 @@ vi.mock("./TerminalOwnerCursor", () => ({
 }));
 vi.mock("./lib/mirrorFit", () => ({
   ROW_CUT_VAR: "--mirror-row-cut",
+  HELD_GRID_HEIGHT: "max(100%, var(--phone-rest-height, 0px))",
   useMirrorFit: () => {},
   drawnRowHeight: () => 20,
 }));
@@ -38,6 +39,8 @@ vi.mock("./lib/rendererPool", () => ({
   getLiveSlotForLeaf: () => null,
 }));
 vi.mock("./lib/useTerminalSession", () => ({
+  leafReplayCut: () => false,
+  subscribeReplayCut: () => () => {},
   focusLeafInput: () => {},
   submitToLeaf: () => {},
   useTerminalSession: () => ({

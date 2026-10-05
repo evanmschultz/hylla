@@ -7,6 +7,13 @@ import type { Terminal } from "@xterm/xterm";
  * desktop wheel is, one row per row of travel.
  */
 
+/**
+ * Marks an element whose drags are its own. The page's selection keeper
+ * (`mobile/selectionDrag.ts`) stops moves before they reach their target, and
+ * must leave these alone.
+ */
+export const OWN_DRAG_ATTR = "data-own-drag";
+
 /** A finger drifting less than this is a tap or a long-press, not a drag. */
 const SLOP_PX = 10;
 /** Slower than this at lift-off, the view stops where the finger left it. */
@@ -167,6 +174,9 @@ export function trackTouchScroll(
     last = null;
     start = null;
     dragging = false;
+    // A drag is not a tap: left alone, the browser makes a click of its lift,
+    // and a click on the "has control" cover takes the terminal.
+    if (was && e.cancelable) e.preventDefault();
     if (!was || !from || e.touches.length !== 0) return;
     if (Math.abs(speed) < FLING_MIN) return;
     let v = speed;
@@ -183,12 +193,14 @@ export function trackTouchScroll(
   };
 
   const opts = { passive: false } as const;
+  el.setAttribute(OWN_DRAG_ATTR, "");
   el.addEventListener("touchstart", onStart, opts);
   el.addEventListener("touchmove", onMove, opts);
   el.addEventListener("touchend", onEnd, opts);
   el.addEventListener("touchcancel", onEnd, opts);
   return () => {
     stopGlide();
+    el.removeAttribute(OWN_DRAG_ATTR);
     el.removeEventListener("touchstart", onStart);
     el.removeEventListener("touchmove", onMove);
     el.removeEventListener("touchend", onEnd);

@@ -34,6 +34,20 @@ function unlayered(css: string): string {
   const { start, end, body } = floorBlock(css);
   return start < 0 ? css : css.slice(0, start) + body + css.slice(end);
 }
+/** The body of the first `@layer <name> {` block, braces matched; "" if none. */
+function layerBlock(css: string, name: string): string {
+  const open = `@layer ${name} {`;
+  const start = css.indexOf(open);
+  if (start < 0) return "";
+  let depth = 0;
+  for (let i = start + open.length - 1; i < css.length; i++) {
+    if (css[i] === "{") depth++;
+    else if (css[i] === "}" && --depth === 0)
+      return css.slice(start + open.length, i);
+  }
+  throw new Error(`${name} layer block never closes`);
+}
+
 const MAIN = readFileSync(resolve(__dirname, "main.tsx"), "utf8");
 const LAYERS = (() => {
   try {
@@ -169,12 +183,42 @@ describe("phone: every focusable text field renders >= 16px", () => {
     );
   });
 
+  // WebKit resets touch-action at every element that scrolls, so the root's
+  // value never reached the keys sheet's buttons and each tap there waited
+  // for a second one. The control under the finger has to say it itself.
+  // jsdom computes no WebKit "used" value; it shows what the button declares.
+  const SCROLLED_BUTTON =
+    '<div style="overflow-y:auto"><button data-probe>Control</button></div>';
+
+  it("a button inside a scroller declares manipulation itself", () => {
+    const base = layerBlock(CSS, "base");
+    expect(base).toMatch(/\*\s*\{\s*touch-action:\s*manipulation;\s*\}/);
+    const layered = document.createElement("style");
+    layered.textContent = base;
+    document.head.appendChild(layered);
+    try {
+      expect(getComputedStyle(mountCase(SCROLLED_BUTTON)).touchAction).toBe(
+        "manipulation",
+      );
+    } finally {
+      layered.remove();
+    }
+  });
+
+  it("control: the root's value alone leaves that button without it", () => {
+    expect(getComputedStyle(mountCase(SCROLLED_BUTTON)).touchAction).not.toBe(
+      "manipulation",
+    );
+  });
+
   // Panels and dialogs portal out of the shell, so without these they keep
   // the full layout viewport and the keyboard covers their lower part.
   it("panels and dialogs end where the keyboard starts", () => {
     const rules = [...(style.sheet?.cssRules ?? [])] as CSSStyleRule[];
     const rule = (selector: string) =>
-      rules.find((r) => r.selectorText.split(/,\s*/).includes(selector))?.style;
+      // A layer block is a rule with no selector of its own.
+      rules.find((r) => r.selectorText?.split(/,\s*/).includes(selector))
+        ?.style;
     const side = rule('[data-slot="sheet-content"][data-side="right"]');
     expect(side?.getPropertyValue("height")).toBe("var(--vv-height, 100dvh)");
     expect(side?.getPropertyValue("top")).toBe("var(--vv-top, 0px)");

@@ -11,10 +11,10 @@
  * answer is only recorded. Either way the board then re-reads the work graph.
  *
  * Each question leads with one line; the full text is on request, so a long
- * question never lands on the reader first (HYLLA.md Rule Zero). Opened, it
- * scrolls under its answer box, which stays pinned in view, so the developer
- * reads and types at once. The box and the panel are sized to preference, by
- * drag or by keyboard, and the choice is remembered.
+ * question never lands on the reader first (HYLLA.md Rule Zero). Its answer
+ * box sits under it in the flow: one line, growing with the text to
+ * `ANSWER_MAX_LINES`, then scrolling inside. The panel's width is sized to
+ * preference, by drag or by keyboard, and the choice is remembered.
  *
  * ERROR SURFACE (HYLLA.md §9): a refused answer renders `[role="alert"]
  * [data-tone="error"]` with the server's message and keeps the typed text, so
@@ -61,6 +61,7 @@ import {
   useFieldDraft,
 } from "@/lib/fieldDraft";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
+import { useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { usePreferredSize } from "@/modules/workbench/usePreferredSize";
 import {
@@ -100,20 +101,16 @@ import { useCardHeader } from "./useCardHeader";
 /** Either card the board shows. */
 export type DetailCard = KanbanCard | KanbanFreeCard;
 
-/** Where the sizes the developer chose are kept, beside the sidebar widths. */
-export const ANSWER_HEIGHT_KEY = "kanban.answer.height";
+/** Where the panel width the developer chose is kept, beside the sidebar widths. */
 export const SHEET_WIDTH_KEY = "kanban.card-sheet.width";
 
-/** About one line: the smallest the box is dragged to, and what it rests at. */
-export const ANSWER_MIN_PX = 48;
 /**
- * The least a pinned box must be able to grow to: about four lines. With less
- * room than that it would be held to a line or two, and the line above the
- * one being typed could never show; it scrolls with the question instead.
+ * The most lines the answer box grows to; past them its text scrolls inside.
+ * Any taller and the box crowds out the question it answers.
  */
+export const ANSWER_MAX_LINES = 6;
+/** About four lines of answer: the least a tight panel must leave the box. */
 export const ANSWER_GROW_MIN_PX = 96;
-/** About four lines of the question, kept on screen above a pinned box. */
-export const QUESTION_MIN_PX = 96;
 /** The panel's own width, and the narrowest it can be dragged to. */
 export const SHEET_DEFAULT_PX = 448;
 export const SHEET_MIN_PX = 360;
@@ -150,31 +147,6 @@ function useWindowWidth(): number {
   return useSyncExternalStore(onWindowResize, () => window.innerWidth);
 }
 
-/** Whether the answer form is pinned, and the tallest its box may be. */
-export interface AnswerLimits {
-  pinned: boolean;
-  cap: number;
-}
-
-/**
- * From the height of the scroller the form sits in and of the form's own rows
- * around the box (grip, label, Send). Pinned, the box always leaves
- * `QUESTION_MIN_PX` of question above it. A scroller too short for both —
- * the app's shortest window is — does not pin the box: it scrolls with the
- * question, which the reader can then see whole, and fits the scroller.
- */
-export function answerLimits(
-  scrollerPx: number,
-  chromePx: number,
-): AnswerLimits {
-  const room = Math.floor(scrollerPx - chromePx - QUESTION_MIN_PX);
-  if (room >= ANSWER_GROW_MIN_PX) return { pinned: true, cap: room };
-  return {
-    pinned: false,
-    cap: Math.max(ANSWER_GROW_MIN_PX, Math.floor(scrollerPx - chromePx)),
-  };
-}
-
 /**
  * Marks `panel` with `data-card-tight` while its body, under the whole
  * header, is too short for the open answer box at its smallest together with
@@ -200,19 +172,6 @@ export function markTightPanel(panel: HTMLElement): void {
       send.getBoundingClientRect().bottom - box.getBoundingClientRect().bottom,
     );
   if (body.clientHeight < need) panel.dataset.cardTight = "";
-}
-
-/**
- * The height the developer dragged the answer box to, within `cap`. It is the
- * box's height even below what the text needs, which then scrolls inside: a
- * box that will not shrink cannot give room back to the question. Untouched
- * (`null`), the box is one line and grows with its text (`Textarea`).
- */
-export function chosenBoxHeight(
-  chosen: number | null,
-  cap: number,
-): number | null {
-  return chosen === null ? null : clampSize(chosen, ANSWER_MIN_PX, cap);
 }
 
 /** The surface every kept answer is named under, then its card and question. */
@@ -262,15 +221,19 @@ function Section({
 /** Text shown only when asked for; native, so keyboard and screen readers get it free. */
 function More({
   summary,
+  of,
   children,
 }: {
   summary: string;
+  /** Heard after the summary where several share its words, so each names what it opens. */
+  of?: string;
   children: ReactNode;
 }): ReactElement {
   return (
     <details className="group rounded-md">
       <summary className="cursor-pointer rounded-sm text-sm text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring">
-        {summary}
+        <span>{summary}</span>
+        {of !== undefined && <span className="sr-only">: {of}</span>}
       </summary>
       <div className="mt-1 whitespace-pre-wrap">{children}</div>
     </details>
@@ -467,17 +430,8 @@ function AnswerForm({
   const boxId = useId();
   const [text, setText, draftSent] = draft;
   const [state, setState] = useState<AnswerState>({ kind: "idle" });
-  const [chosen, choose] = usePreferredSize(ANSWER_HEIGHT_KEY);
   const form = useRef<HTMLFormElement | null>(null);
   const box = useRef<HTMLTextAreaElement | null>(null);
-  // The height the box grew to, for the grip beside it to report.
-  const [grownPx, setGrownPx] = useState(ANSWER_MIN_PX);
-  const [limits, setLimits] = useState<AnswerLimits>({
-    pinned: true,
-    cap: Number.MAX_SAFE_INTEGER,
-  });
-  const fixed = chosenBoxHeight(chosen, limits.cap);
-  const height = fixed ?? grownPx;
   // A keyboard shortcut is no use where there is no keyboard to press it on.
   const shortcutHint = !isPhoneBuild();
   const attachBox = useCallback(
@@ -488,50 +442,17 @@ function AnswerForm({
     [boxRef],
   );
 
-  // What room the panel leaves, read from the real layout: the panel's
-  // height, the window and the rows around the box all change it.
-  const measure = useCallback(() => {
-    const el = box.current;
-    const outer = form.current;
-    if (el === null || outer === null) return;
-    const scroller = outer.closest<HTMLElement>(
-      '[data-testid="kanban-card-body"]',
-    );
-    if (scroller === null) return;
-    const next = answerLimits(
-      scroller.clientHeight,
-      outer.offsetHeight - el.offsetHeight,
-    );
-    setLimits((was) =>
-      was.pinned === next.pinned && was.cap === next.cap ? was : next,
-    );
-  }, []);
-  useLayoutEffect(measure);
-  useEffect(() => {
-    const scroller = form.current?.closest('[data-testid="kanban-card-body"]');
-    const observer =
-      typeof ResizeObserver === "undefined" || scroller == null
-        ? null
-        : new ResizeObserver(measure);
-    if (scroller != null) observer?.observe(scroller);
-    const stop = onWindowResize(measure);
-    return () => {
-      stop();
-      observer?.disconnect();
-    };
-  }, [measure]);
   // The board keeps polling through a slow send, so the counts that matter are
   // the ones when the send gave up, not when it began.
   const countsNow = useRef({ reads, misses });
   countsNow.current = { reads, misses };
   // The question closing under a box being typed in puts its answer above the
-  // box and takes the room that pinned it. On a phone with the keyboard up
-  // that leaves the box, and the lines saying what became of its text, under
-  // the keyboard. The reader's place is the box: it is kept in view, with
-  // what the form now says and offers under it.
+  // box and pushes it down. On a phone with the keyboard up that leaves the
+  // box, and the lines saying what became of its text, under the keyboard.
+  // The reader's place is the box: it is kept in view, with what the form now
+  // says and offers under it.
   const wasClosed = useRef(closed);
   const settling = useRef(false);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the limits re-lay the form out, and the place is kept through that too.
   useLayoutEffect(() => {
     if (closed && !wasClosed.current) settling.current = true;
     wasClosed.current = closed;
@@ -551,7 +472,7 @@ function AnswerForm({
       settling.current = false;
     });
     return () => cancelAnimationFrame(settled);
-  }, [closed, limits]);
+  }, [closed]);
   const sending = state.kind === "sending" || state.kind === "checking";
   // The server refuses a blank answer too; refusing here spares the round trip.
   const sendable = text.trim() !== "" && !sending;
@@ -601,6 +522,29 @@ function AnswerForm({
     void submit();
   };
 
+  // The phone's keyboard has no chord to send with, so Send rides on the bar
+  // above it, where it stays in reach however the box grows.
+  const declareKeys = useKeyboardKeys(
+    closed
+      ? []
+      : [
+          {
+            id: "send",
+            label: "Send",
+            title: "Send your answer",
+            disabled: !sendable,
+            run: () => void submit(),
+          },
+        ],
+  );
+  const attachForm = useCallback(
+    (el: HTMLFormElement | null) => {
+      form.current = el;
+      declareKeys(el);
+    },
+    [declareKeys],
+  );
+
   // Plain Enter keeps its newline; the modifier chord is the keyboard submit.
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
@@ -612,26 +556,15 @@ function AnswerForm({
   // The panel announces the outcome; the question re-renders answered on the next read.
   if (state.kind === "answered") return null;
 
-  // Pinned to the bottom of the panel's scroller while its question is on
-  // screen, so a long question can be read and answered at once. Its own
-  // background hides the text scrolling under it.
+  // In the flow under its question, never pinned over it: a box held in view
+  // covers the very lines being read.
   return (
     <form
-      ref={form}
+      ref={attachForm}
       onSubmit={onSubmit}
       data-testid="kanban-answer-form"
-      className={`${
-        limits.pinned ? "sticky bottom-0 z-10" : "relative"
-      } -mx-3 flex flex-col gap-1.5 border-t bg-popover px-3 pb-2`}
+      className="flex flex-col gap-1.5 border-t pt-2"
     >
-      <ResizeHandle
-        label="Resize answer box"
-        value={height}
-        min={ANSWER_MIN_PX}
-        max={limits.cap}
-        grows="up"
-        onResize={choose}
-      />
       <Label htmlFor={boxId}>Your answer</Label>
       <Textarea
         id={boxId}
@@ -642,13 +575,9 @@ function AnswerForm({
         onKeyDown={onKeyDown}
         disabled={sending}
         aria-describedby={shortcutHint && !closed ? `${boxId}-hint` : undefined}
-        // One line until there is more to say, so the question stays in
-        // view; a height the developer dragged it to is kept as it is.
-        autoGrow={fixed === null}
-        maxHeight={limits.cap}
-        onHeightChange={setGrownPx}
-        style={fixed === null ? undefined : { height: fixed }}
-        className="min-h-0 overflow-y-auto"
+        // One line until there is more to say, so the question stays in view.
+        maxLines={ANSWER_MAX_LINES}
+        className="min-h-0"
       />
       {state.kind === "checking" && (
         <p
@@ -979,7 +908,11 @@ function QuestionItem({
           )}
         </p>
       )}
-      {detail !== null && <More summary="Show full question">{detail}</More>}
+      {detail !== null && (
+        <More summary="Show full question" of={headline}>
+          {detail}
+        </More>
+      )}
       <AttachmentList attachments={question.attachments} />
       {!open && (
         <ul aria-label="Answer" className="flex flex-col gap-1">

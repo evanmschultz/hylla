@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { movingMark } from "@/lib/boardReader.test-support";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import {
   type HyllaClient,
@@ -105,6 +106,9 @@ function freeCard(): KanbanFreeCard {
     branch: null,
     body: "The next build needs a name.",
     version: "v1",
+    author: "orchestrator",
+    created_seq: 1,
+    updated_seq: 1,
     comments: [],
     questions: [
       {
@@ -137,6 +141,7 @@ async function openAndType() {
   const world = { cards: [freeCard()] };
   const client = {
     kanbanBoard: vi.fn(async () => boardOf(world.cards)),
+    kanbanBoardMark: movingMark(),
     kanbanCardAnswer: vi.fn(),
     kanbanCardDelete: vi.fn(),
     workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),

@@ -110,6 +110,10 @@ not a method this file restates** (DL-355, DL-368). What belongs here is only wh
   developer only when options exist and no recommendation does (DL-337 item 10). **A fork touching the
   SCOPE of a ruled requirement is NEVER the orchestrator's to rule** — order of work is ours, scope is
   his, and silence is never consent (DL-348 item 11).
+- **NO AGENT WORKS AROUND TOOLING (DL-455).** A refused action is never redone another way: no
+  script written to carry it, no other spelling, no other tool to the same effect. A refusal of
+  honest work is a defect in the tooling: report the exact command and refusal, and the tool is
+  fixed with a test. A refusal that is right changes what the agent does.
 - **A DENIED ATTEMPT OUTSIDE THE ALLOWLIST STILL FAILS THE DISPATCH; a forbidden call that SUCCEEDED
   is an immediate stop and a security finding.** This is a boundary, not a review step: what an agent
   reached for is evidence even when the reach was refused.

@@ -310,10 +310,22 @@ pub fn app_pids(id: &str) -> Vec<u32> {
             .output()
             .expect("run lsappinfo info");
         let info = String::from_utf8_lossy(&info.stdout).into_owned();
-        let pid = info
-            .split_once("\"pid\"=")
-            .and_then(|(_, rest)| rest.split_whitespace().next()?.parse().ok());
+        let pid = pid_from_info(&info);
         pids.push(pid.unwrap_or_else(|| panic!("lsappinfo gave no pid for {token}: {info}")));
     }
     pids
+}
+
+/// The pid in `lsappinfo info -only pid` output, which macOS has printed both as
+/// `"pid"=N` and as `pid = N` inside a record of NULL fields. Read only where a
+/// line starts with the key: the full record also carries `token=[… pid=…]`.
+pub fn pid_from_info(info: &str) -> Option<u32> {
+    info.lines().find_map(|line| {
+        let line = line.trim_start();
+        let rest = line
+            .strip_prefix("\"pid\"")
+            .or_else(|| line.strip_prefix("pid"))?;
+        let value = rest.trim_start().strip_prefix('=')?;
+        value.split_whitespace().next()?.parse().ok()
+    })
 }

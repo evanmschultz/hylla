@@ -2,17 +2,21 @@ import { Button } from "@/components/ui/button";
 import { KeyboardDownGlyph } from "@/components/ui/keyboard-down-glyph";
 import { Textarea } from "@/components/ui/textarea";
 import { appliedZoom } from "@/lib/useZoom";
+import { raisesKeyboard } from "@/mobile/keyboardKeys";
+import { useKeyboardKeys, useStandingKeys } from "@/mobile/KeyboardKeysBar";
 import {
   restingLayoutHeight,
   type ViewportBox,
   viewportBox,
 } from "@/mobile/viewport";
+import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { Tab } from "@/modules/tabs";
-import { KeyboardIcon } from "@hugeicons/core-free-icons";
+import { KeyboardIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type RefObject,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -21,16 +25,17 @@ import {
 import { createPortal, flushSync } from "react-dom";
 import { useDesktopPlatform } from "../lib/desktopPlatform";
 import {
+  armModifiers,
   type ChordAction,
   type ChordContext,
   getModifiers,
   pasteBytes,
   resetModifiers,
   subscribeModifiers,
-  tapModifier,
   wordAt,
 } from "../lib/keyBar";
 import { KEYS_OPEN_FLAG, useTerminalKeysSlot } from "../lib/keysSlot";
+import { noteTypedInto } from "../lib/mirrorFit";
 import { clampZoom, MAGNIFY_MIN, trackPinch } from "../lib/pinchGesture";
 import { focusSlot, getSlotForLeaf } from "../lib/rendererPool";
 import {
@@ -46,7 +51,7 @@ import {
 } from "../lib/terminalClipboard";
 import { writeToSession } from "../lib/useTerminalSession";
 import { NerdFontNotice } from "./NerdFontNotice";
-import { TerminalKeySheet } from "./TerminalKeySheet";
+import { modifierNames, TerminalKeySheet } from "./TerminalKeySheet";
 
 const LONG_PRESS_MS = 500;
 /** A finger drifting further than this is a scroll, not a long-press. */
@@ -58,12 +63,20 @@ const REDRAW = "\x0c";
 // A key that took focus would drop the soft keyboard mid-sequence.
 const keepFocus = (e: { preventDefault: () => void }) => e.preventDefault();
 
-/** Return rides in the same write so it can never overtake the paste. */
-function sendPaste(leafId: number, text: string, enter = false): void {
-  if (text.length === 0) return;
+/**
+ * Return rides in the same write so it can never overtake the paste. False
+ * when the terminal has no shell to take it.
+ */
+function sendPaste(leafId: number, text: string, enter = false): boolean {
+  if (text.length === 0) return true;
   const bracketed =
     getSlotForLeaf(leafId)?.term.modes.bracketedPasteMode ?? false;
-  writeToSession(leafId, pasteBytes(text, bracketed) + (enter ? "\r" : ""));
+  const sent = writeToSession(
+    leafId,
+    pasteBytes(text, bracketed) + (enter ? "\r" : ""),
+  );
+  if (sent) noteTypedInto(leafId);
+  return sent;
 }
 
 /** A failed read is shown by the clipboard module; here it only skips the paste. */
@@ -121,7 +134,11 @@ function KeyboardKey({ leafId, up }: { leafId: number; up: boolean }) {
       data-testid="terminal-keyboard-toggle"
       onMouseDown={keepFocus}
       onClick={() => {
-        if (up) hideSoftKeyboard(field());
+        // The one bar above the keyboard, so it hides it for any field on
+        // this screen; only the terminal's own is a choice that lasts.
+        const active = document.activeElement;
+        if (up && raisesKeyboard(active)) active.blur();
+        else if (up) hideSoftKeyboard(field());
         else showSoftKeyboard(field(), () => focusSlot(leafId));
       }}
     >
@@ -134,12 +151,13 @@ function KeyboardKey({ leafId, up }: { leafId: number; up: boolean }) {
   );
 }
 
-/** "Ctrl" or "Ctrl Alt" while held for the next typed key; else nothing. */
-function useArmed(): string {
+/** "Control" or "Control Option" while held for the next typed key; else nothing. */
+function useArmed(macKeyNames: boolean): string {
   return useSyncExternalStore(subscribeModifiers, () => {
     const mods = getModifiers();
-    return [mods.ctrl !== "off" ? "Ctrl" : "", mods.alt !== "off" ? "Alt" : ""]
-      .filter(Boolean)
+    return modifierNames(macKeyNames)
+      .filter((m) => m.mod !== "cmd" && mods[m.mod] !== "off")
+      .map((m) => m.label)
       .join(" ");
   });
 }
@@ -154,14 +172,25 @@ type Props = { leafId: number };
 export function TerminalKeyBar({ leafId }: Props) {
   const box = useKeyboardBox();
   const slot = useTerminalKeysSlot();
-  const desktopIsMac = useDesktopPlatform() === "macos";
-  const armed = useArmed();
+  const desktopOs = useDesktopPlatform();
+  const desktopIsMac = desktopOs === "macos";
+  const macKeyNames = desktopOs === null || desktopIsMac;
+  const armed = useArmed(macKeyNames);
   const [open, setOpen] = useState(false);
   const [sheetHeight, setSheetHeight] = useState(0);
   const [pad, setPad] = useState(0);
   const [composing, setComposing] = useState(false);
   const [draft, setDraft] = useState("");
+  // Said under the box when Insert or Send finds nothing in it.
+  const [composeNote, setComposeNote] = useState<string | null>(null);
+  const composeNoteId = useId();
+  const autocorrect = usePreferencesStore((s) => s.terminalComposeAutocorrect);
   const composeRef = useRef<HTMLTextAreaElement>(null);
+  const composeId = useId();
+  // The terminal's keys stand above the keyboard; a second bar would bury them.
+  const ownKeys = useKeyboardKeys("own");
+  // Its keyboard key hides the keyboard for any field on this screen.
+  const standing = useStandingKeys();
   const padRef = useRef<HTMLDivElement>(null);
   // Whether closing the sheet should hand the keyboard back.
   const keyboardWasUp = useRef(false);
@@ -228,7 +257,7 @@ export function TerminalKeyBar({ leafId }: Props) {
 
   const act = (action: Exclude<ChordAction, { kind: "none" }>) => {
     if (action.kind === "bytes") {
-      writeToSession(leafId, action.data);
+      if (writeToSession(leafId, action.data)) noteTypedInto(leafId);
     } else if (action.kind === "paste") {
       void pasteClipboard(leafId);
     } else {
@@ -246,18 +275,43 @@ export function TerminalKeyBar({ leafId }: Props) {
   };
   const closeCompose = () => {
     setComposing(false);
+    setComposeNote(null);
     focusSlot(leafId);
   };
   // One paste, so a shell or an agent's prompt sees the draft whole; Send
   // then presses Return, Insert leaves the line for editing.
   const deliverCompose = (enter: boolean) => {
-    sendPaste(leafId, draft, enter);
+    // The box, never the last change event: dictation and a keyboard that
+    // types for the reader fill it with no key pressed, and their event can
+    // arrive after this tap or not at all.
+    const text = composeRef.current?.value ?? draft;
+    if (text.length === 0) {
+      setComposeNote(
+        enter
+          ? "Nothing to send. The box is empty."
+          : "Nothing to insert. The box is empty.",
+      );
+      composeRef.current?.focus();
+      return;
+    }
+    if (!sendPaste(leafId, text, enter)) {
+      // The reader's message outlives a shell that is not there to take it.
+      setDraft(text);
+      setComposeNote(
+        enter
+          ? "Not sent. This terminal's shell is not running."
+          : "Not inserted. This terminal's shell is not running.",
+      );
+      composeRef.current?.focus();
+      return;
+    }
     setDraft("");
     closeCompose();
   };
 
   const buttons = (
     <div
+      ref={standing}
       role="toolbar"
       aria-label="Terminal keys"
       className="flex shrink-0 items-center gap-1"
@@ -275,6 +329,31 @@ export function TerminalKeyBar({ leafId }: Props) {
       >
         {armed ? `${armed} +` : "Keys"}
       </Button>
+      {/* On the bar itself, not only in the sheet: a longer message is
+          written often enough that two taps to reach it were one too many. */}
+      <Button
+        variant={composing ? "default" : "outline"}
+        size="touch"
+        data-testid="terminal-compose-open"
+        aria-expanded={composing}
+        aria-controls={composing ? composeId : undefined}
+        aria-label="Compose"
+        title="Write a message, then send it to the terminal"
+        onMouseDown={keepFocus}
+        // It announces itself as expandable, so a second tap must collapse.
+        onClick={composing ? closeCompose : openCompose}
+      >
+        {/* On a strip too narrow for the word beside the terminal's name and
+            who holds it, the word gives way to a pen; its name stays. */}
+        <HugeiconsIcon
+          icon={PencilEdit02Icon}
+          size={20}
+          strokeWidth={1.6}
+          aria-hidden="true"
+          className="hidden @max-[22rem]:block"
+        />
+        <span className="@max-[22rem]:sr-only">Compose</span>
+      </Button>
       <KeyboardKey leafId={leafId} up={box?.keyboard === true} />
     </div>
   );
@@ -282,18 +361,37 @@ export function TerminalKeyBar({ leafId }: Props) {
   return (
     <>
       {composing ? (
-        <div className="flex shrink-0 flex-col gap-1 border-t bg-background p-1">
+        // Stacked over the terminal above it: a mirrored grid is sized by the
+        // desktop and overhangs its pane, and an unpositioned box would sit
+        // under that overhang, its buttons under the terminal's own layers.
+        <div
+          id={composeId}
+          ref={ownKeys}
+          className="relative z-10 flex shrink-0 flex-col gap-1 border-t bg-background p-1"
+        >
           <Textarea
             ref={composeRef}
             aria-label="Compose"
+            // Says what the empty box is for; the name stays on the toggle's word.
+            placeholder="Type here, then Insert or Send"
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            // Commands must arrive as typed; the keyboard's dictation key is
-            // offered with these off, as xterm's own input already shows.
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              setComposeNote(null);
+            }}
+            aria-describedby={composeNote ? composeNoteId : undefined}
+            // A writing app's keyboard by default, because Compose is where
+            // prose is written; the setting gives commands back their raw
+            // keyboard. The terminal's own input is untouched by either.
+            autoCorrect={autocorrect ? "on" : "off"}
+            autoCapitalize={autocorrect ? "sentences" : "off"}
+            spellCheck
           />
+          {/* On the page before it has anything to say: a live region added
+              with its words already in it is not read out. */}
+          <p id={composeNoteId} role="status" className="px-1 text-sm">
+            {composeNote}
+          </p>
           <div className="flex justify-end gap-1">
             <Button variant="ghost" size="touch" onClick={closeCompose}>
               Cancel
@@ -339,12 +437,9 @@ export function TerminalKeyBar({ leafId }: Props) {
         onOpenChange={(next) => setSheet(next)}
         context={context}
         desktopIsMac={desktopIsMac}
+        macKeyNames={macKeyNames}
         onAction={act}
-        onArm={(mods) => {
-          resetModifiers();
-          if (mods.ctrl) tapModifier("ctrl");
-          if (mods.alt) tapModifier("alt");
-        }}
+        onArm={(mods) => armModifiers(mods, context)}
         onPaste={() => void pasteClipboard(leafId)}
         onCompose={openCompose}
         onRedraw={() => writeToSession(leafId, REDRAW)}
