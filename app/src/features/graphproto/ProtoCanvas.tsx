@@ -31,9 +31,11 @@ import type { FlowResult } from "./flowLayout";
 import {
   circleRect,
   type NameSite,
-  nameRect,
+  nameRectAt,
+  nameRects,
   pickNames,
   type Rect,
+  type Side,
 } from "./placement";
 import { roomForNames } from "./separate";
 import type { Hue, ProtoColors, Rgba } from "./themeColors";
@@ -114,6 +116,39 @@ function hueRgba(colors: ProtoColors, hue: Hue | null): Rgba {
   return hue === null ? colors.other : colors.hueRgba[hue];
 }
 
+const measureCanvas =
+  typeof document === "undefined" ? null : document.createElement("canvas");
+
+/**
+ * A name's width on one line, in px, in the font it is drawn in; undefined
+ * where text cannot be measured, so placement falls back to its estimate.
+ */
+function measureText(
+  cache: Map<string, number>,
+  font: string,
+  text: string,
+): number | undefined {
+  const key = `${font}\u0000${text}`;
+  const hit = cache.get(key);
+  if (hit !== undefined) return hit;
+  const ctx = measureCanvas?.getContext("2d") ?? null;
+  if (ctx === null || font === "") return undefined;
+  ctx.font = font;
+  // A pixel of slack for the browser's own rounding.
+  const w = Math.ceil(ctx.measureText(text).width) + 1;
+  // A width taken before the web font loads is the fallback font's: use it, never keep it.
+  if (document.fonts?.status === "loaded") cache.set(key, w);
+  return w;
+}
+
+/** The font a circle's name is drawn in, read from the drawn name itself. */
+function nameFont(el: HTMLElement | null | undefined): string {
+  const under = el?.querySelector(".gp-under");
+  if (!under) return "";
+  const cs = getComputedStyle(under);
+  return `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+}
+
 /** One rem in px: the General font size, which every name here is set in. */
 function rootRemPx(): number {
   return (
@@ -138,6 +173,13 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
     const flowOrigin = useRef({ x: 0, y: 0 });
     /** Each circle's drawn radius in screen px, as last painted. */
     const radiusRef = useRef(CIRCLE_D / 2);
+    /** The side of its circle each written name is on, as last painted. */
+    const sideRef = useRef(new Map<number, Side>());
+    /** Names' measured widths, by font and text. */
+    const widthCache = useRef(new Map<string, number>());
+    const rootRef = useRef<HTMLDivElement>(null);
+    /** The camera shows the whole picture, as a fit left it; a reader's own zoom or a pan clears it. */
+    const fittedRef = useRef(true);
     const baseLinkColors = useRef<Float32Array | null>(null);
     const placedRef = useRef(false);
     const [placed, setPlaced] = useState(false);
@@ -207,7 +249,8 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
         simulationCluster: look === "dots" ? 0.6 : 0,
         simulationCollision: look === "dots" ? 1 : 0,
         simulationCollisionPadding: 0.5,
-        onZoom: () => {
+        onZoom: (_e, userDriven) => {
+          if (userDriven) fittedRef.current = false;
           dirtyRef.current = true;
           propsRef.current.onCamera();
         },
@@ -266,6 +309,7 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
         } else {
           cosmos.fitView(MOVE_MS, FIT_PADDING);
         }
+        fittedRef.current = true;
         dirtyRef.current = true;
         propsRef.current.onLayout?.(false);
       }
@@ -306,6 +350,33 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
         };
       });
 
+      // A board drawn whole stays whole when its room changes (the pinned panel
+      // opening or closing), with the fit's margin kept on every side. The
+      // renderer takes the new size on its next frame, so the fit waits for it.
+      let refit = 0;
+      const resized = new ResizeObserver(() => {
+        if (look !== "boxes") return;
+        window.cancelAnimationFrame(refit);
+        refit = window.requestAnimationFrame(() => {
+          refit = window.requestAnimationFrame(() => {
+            if (
+              !cosmos.isReady ||
+              !fittedRef.current ||
+              !placedRef.current ||
+              settleTimer.current !== null
+            )
+              return;
+            cosmos.fitViewByPointPositions(
+              Array.from(cosmos.getPointPositions()),
+              MOVE_MS,
+              FIT_PADDING,
+            );
+            dirtyRef.current = true;
+          });
+        });
+      });
+      resized.observe(host);
+
       let frame = 0;
       const loop = () => {
         if (dirtyRef.current && cosmos.isReady) {
@@ -318,6 +389,8 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
 
       return () => {
         alive = false;
+        resized.disconnect();
+        window.cancelAnimationFrame(refit);
         window.cancelAnimationFrame(frame);
         if (settleTimer.current !== null)
           window.clearTimeout(settleTimer.current);
@@ -417,6 +490,7 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
         cosmos.setPointPositions(pos, true);
         cosmos.render(undefined, move);
         cosmos.fitViewByPointPositions(Array.from(pos), move, FIT_PADDING);
+        fittedRef.current = true;
         dirtyRef.current = true;
         propsRef.current.onLayout?.(false);
         return;
@@ -617,13 +691,15 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
     /**
      * Only names that sit on no other name, and on no circle that is drawn
      * strong, are written: what the reader points at, has the cursor on or
-     * pinned first, then the best connected. While a chain is lit only its
-     * members compete; otherwise every node does, up to the Graph view's budget.
+     * pinned first, on whichever side of its circle is clear, then the best
+     * connected. While a chain is lit only its members compete; otherwise every
+     * node does, up to the Graph view's budget.
      */
     const nameWithoutOverlap = (scr: [number, number][], r: number) => {
       const p = propsRef.current;
       const lit = p.lit;
       const remPx = rootRemPx();
+      const font = nameFont(boxRefs.current[0]);
       const sites: NameSite[] = [];
       const avoid: Rect[] = [];
       input.indexToId.forEach((id, i) => {
@@ -637,19 +713,42 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
         avoid.push(circleRect(x, y, r));
         sites.push({
           index: i,
-          rect: nameRect(faces[i].title, x, y + r, remPx),
+          rects: nameRects(
+            faces[i].title,
+            x,
+            y,
+            r,
+            remPx,
+            measureText(widthCache.current, font, faces[i].title),
+          ),
           must: asked || lit?.members.get(id) === "focus",
           rank: input.pointDegrees[i],
         });
       });
-      const keep = pickNames(
+      const host = hostRef.current;
+      const pick = pickNames(
         sites,
         avoid,
         lit === null ? LABEL_BUDGET : LIT_LABELS,
+        host === null
+          ? undefined
+          : {
+              left: 0,
+              top: 0,
+              right: host.clientWidth,
+              bottom: host.clientHeight,
+            },
       );
+      sideRef.current = pick.sides;
       boxRefs.current.forEach((el, i) => {
-        if (el) el.dataset.name = keep.has(i) ? "on" : "off";
+        if (!el) return;
+        const side = pick.sides.get(i);
+        el.dataset.name = side === undefined ? "off" : "on";
+        el.dataset.side = side ?? "below";
       });
+      // Read by the real-app check: asked-for names that found no clear side.
+      if (rootRef.current !== null)
+        rootRef.current.dataset.namesCovering = String(pick.covering);
     };
 
     /** The block of nodes linked to nothing gets its name above it, in both views. */
@@ -718,6 +817,7 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
           const pos = cosmos.getPointPositions();
           const k = cosmos.spaceToScreenRadius(1);
           const remPx = rootRemPx();
+          const font = nameFont(boxRefs.current[0]);
           for (const id of ids) {
             const i = input.idToIndex.get(id);
             if (i === undefined) continue;
@@ -744,7 +844,17 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
                   );
             out.push(circleRect(x, y, r));
             if (look === "boxes")
-              out.push(nameRect(faces[i].title, x, y + r, remPx));
+              out.push(
+                nameRectAt(
+                  faces[i].title,
+                  x,
+                  y,
+                  r,
+                  remPx,
+                  sideRef.current.get(i) ?? "below",
+                  measureText(widthCache.current, font, faces[i].title),
+                ),
+              );
           }
           return out;
         },
@@ -778,7 +888,9 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
             .filter(
               (i): i is number => i !== undefined && faces[i].hue !== null,
             );
-          if (at.length > 0) cosmos.fitViewByPointIndices(at, MOVE_MS, 0.25);
+          if (at.length === 0) return;
+          fittedRef.current = false;
+          cosmos.fitViewByPointIndices(at, MOVE_MS, 0.25);
         },
         reveal(id) {
           const cosmos = cosmosRef.current;
@@ -799,10 +911,14 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
             y < b.height - margin
           )
             return;
+          fittedRef.current = false;
           cosmos.zoomToPointByIndex(i, 400, cosmos.getZoomLevel(), true);
         },
         fit() {
-          cosmosRef.current?.fitView(MOVE_MS, FIT_PADDING);
+          const cosmos = cosmosRef.current;
+          if (cosmos === null) return;
+          cosmos.fitView(MOVE_MS, FIT_PADDING);
+          fittedRef.current = true;
         },
       }),
       [input, look, mode, faces],
@@ -832,7 +948,7 @@ export const ProtoCanvas = forwardRef<ProtoCanvasHandle, Props>(
     };
 
     return (
-      <div className="relative h-full w-full overflow-hidden">
+      <div ref={rootRef} className="relative h-full w-full overflow-hidden">
         <div
           ref={hostRef}
           className="absolute inset-0 bg-background"

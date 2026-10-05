@@ -652,11 +652,6 @@ function GraphStage(props: StageProps) {
               ? ""
               : `${cursorFace.tag ? `${cursorFace.tag} ` : ""}${cursorFace.title}. Level ${levelOfCursor ?? "?"}. ${chain?.up.size ?? 0} up, ${chain?.down.size ?? 0} down.`}
           </p>
-          <div className="pointer-events-none absolute right-3 bottom-3 flex items-center gap-1.5 rounded-lg border border-border bg-card/90 px-2.5 py-1.5 text-xs text-muted-foreground shadow-sm">
-            <Kbd>←</Kbd>
-            <Kbd>→</Kbd> level <Kbd>↑</Kbd>
-            <Kbd>↓</Kbd> node <Kbd>Enter</Kbd> pin <Kbd>Esc</Kbd> unpin
-          </div>
           <Button
             variant="outline"
             size="sm"
@@ -698,6 +693,15 @@ function GraphStage(props: StageProps) {
             }}
           />
         ) : null}
+      </div>
+      {/* The keys get a strip of their own, so they never sit on a node. */}
+      <div
+        data-testid="gp-keys"
+        className="flex flex-wrap items-center justify-end gap-1.5 border-t border-border px-4 py-1.5 text-xs text-muted-foreground"
+      >
+        <Kbd>←</Kbd>
+        <Kbd>→</Kbd> level <Kbd>↑</Kbd>
+        <Kbd>↓</Kbd> node <Kbd>Enter</Kbd> pin <Kbd>Esc</Kbd> unpin
       </div>
     </div>
   );

@@ -82,11 +82,12 @@
   line-height: 1;
 }
 
-/* Its width and two lines are what placement.ts's nameRect measures, so the
-   no-overlap rule sees the box that is drawn. */
+/* Its width and two lines are what placement.ts's nameRectAt measures, so the
+   no-overlap rule sees the box that is drawn. Offsets run from inside the
+   circle's 2px border, so 6px leaves placement's 4px gap outside it. */
 .gp-circle .gp-under {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(100% + 6px);
   left: 50%;
   width: max-content;
   max-width: 10rem;
@@ -103,6 +104,30 @@
   text-shadow:
     0 0 3px var(--background),
     0 0 6px var(--background);
+}
+
+/* A name the reader asked for moves to whichever side of its circle is clear
+   (placement.ts's nameRectAt measures each). */
+.gp-circle[data-side="above"] .gp-under {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+.gp-circle[data-side="right"] .gp-under,
+.gp-circle[data-side="left"] .gp-under {
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.gp-circle[data-side="right"] .gp-under {
+  left: calc(100% + 6px);
+  text-align: left;
+}
+
+.gp-circle[data-side="left"] .gp-under {
+  left: auto;
+  right: calc(100% + 6px);
+  text-align: right;
 }
 
 .gp-circle[data-name="off"] .gp-under {
