@@ -87,7 +87,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { AddFiles } from "@/features/attachments/AddFiles";
+import { AddFiles, CARD_FILES_WAIT } from "@/features/attachments/AddFiles";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import {
   AttachmentContext,
@@ -583,6 +583,7 @@ function AnswerForm({
       pasteFrom={box}
       disabled={sending}
       compact
+      waitsOn={CARD_FILES_WAIT}
       onSaved={(saved) => setFiles((was) => [...was, saved])}
     />
   );
@@ -1759,6 +1760,7 @@ export function KanbanCardDetail({
                 <AddFiles
                   client={client}
                   dir={workingFolder}
+                  waitsOn={CARD_FILES_WAIT}
                   onSaved={async (saved) => {
                     await client.cardAttach(card.id, null, [saved.path]);
                     // The board shows the card's files; it reads them now.

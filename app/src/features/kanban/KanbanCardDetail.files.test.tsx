@@ -9,6 +9,7 @@ import type {
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -92,17 +93,6 @@ function client(): HyllaClient {
   } as unknown as HyllaClient;
 }
 
-function pickInto(group: HTMLElement, name: string): void {
-  const input = within(group).getByTestId(
-    "add-files-input",
-  ) as HTMLInputElement;
-  Object.defineProperty(input, "files", {
-    value: [new File(["png"], name, { type: "image/png" })],
-    configurable: true,
-  });
-  fireEvent.change(input);
-}
-
 function panel(c: HyllaClient, onStale = vi.fn()) {
   render(
     <KanbanCardDetail
@@ -117,54 +107,52 @@ function panel(c: HyllaClient, onStale = vi.fn()) {
   return onStale;
 }
 
+// Which project a card's files go to waits on the developer's ruling, so
+// both Add file controls on a card say so and add nothing.
+const WAITS = "Adding files to cards waits on a decision.";
+
 describe("a new file on a card", () => {
-  it("is saved in the working folder's project and linked to the card, and the board is read again", async () => {
+  it("waits on a decision: the control says so, and nothing is saved or linked", async () => {
     const c = client();
-    const onStale = panel(c);
+    panel(c);
     const section = screen.getByRole("region", { name: "Linked files (0)" });
     const [group] = within(section).getAllByTestId("add-files");
-    await within(group).findByText("Saves to hylla/.hylla/attachments");
-    pickInto(group, "layout.png");
-    await waitFor(() =>
-      expect(c.cardAttach).toHaveBeenCalledWith(CARD, null, [
-        saved("layout.png").path,
-      ]),
+    expect(within(group).getByTestId("add-files-waits").textContent).toBe(
+      WAITS,
     );
-    expect(c.attachmentSave).toHaveBeenCalledWith(
-      "/work/hylla/app",
-      expect.any(File),
-      "layout.png",
-    );
-    await waitFor(() => expect(onStale).toHaveBeenCalled());
+    const button = within(group).getByRole("button", { name: "Add file" });
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(button);
+    expect(within(group).queryByTestId("add-files-input")).toBeNull();
+    await act(async () => {});
+    expect(c.attachmentPlace).not.toHaveBeenCalled();
+    expect(c.attachmentSave).not.toHaveBeenCalled();
+    expect(c.cardAttach).not.toHaveBeenCalled();
   });
 });
 
 describe("a new file on an answer", () => {
-  it("rides with the answer, can be left out before sending, and is gone from the box once sent", async () => {
+  it("waits on a decision, and the answer is still sent without files", async () => {
     const c = client();
     panel(c);
     const form = screen.getByTestId("kanban-answer-form");
     const group = within(form).getByTestId("add-files");
-    await within(group).findByText(/Saves to/);
-    pickInto(group, "a.png");
-    await within(form).findByText("a.png");
-    pickInto(group, "b.png");
-    await within(form).findByText("b.png");
-    fireEvent.click(
-      within(form).getByRole("button", { name: "Do not send a.png" }),
+    expect(within(group).getByTestId("add-files-waits").textContent).toBe(
+      WAITS,
     );
-    expect(within(form).queryByText("a.png")).toBeNull();
+    expect(
+      within(group).getByRole("button").getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(within(group).queryByTestId("add-files-input")).toBeNull();
 
     fireEvent.change(within(form).getByRole("textbox"), {
       target: { value: "the second" },
     });
     fireEvent.click(within(form).getByRole("button", { name: "Send answer" }));
     await waitFor(() =>
-      expect(c.kanbanCardAnswer).toHaveBeenCalledWith(CARD, Q, "the second", [
-        saved("b.png").path,
-      ]),
+      expect(c.kanbanCardAnswer).toHaveBeenCalledWith(CARD, Q, "the second"),
     );
-    // The card's own files were not touched by the answer's.
+    expect(c.attachmentSave).not.toHaveBeenCalled();
     expect(c.cardAttach).not.toHaveBeenCalled();
   });
 });

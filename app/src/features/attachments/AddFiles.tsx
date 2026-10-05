@@ -130,7 +130,19 @@ export interface AddFilesProps {
    * file goes is still read out with the button, and said once it is added.
    */
   compact?: boolean;
+  /**
+   * Why adding waits, said in one line in place of where files go. Nothing
+   * is looked up, picked, pasted, dropped or saved while it is set.
+   */
+  waitsOn?: string;
 }
+
+/**
+ * PROVISIONAL, removed once the developer rules which project a card's files
+ * go to: until then Hylla would have to guess the folder, so card and answer
+ * files wait.
+ */
+export const CARD_FILES_WAIT = "Adding files to cards waits on a decision.";
 
 export function AddFiles({
   client,
@@ -140,7 +152,12 @@ export function AddFiles({
   label = "Add file",
   disabled = false,
   compact = false,
+  waitsOn,
 }: AddFilesProps): ReactElement {
+  const paused = waitsOn !== undefined;
+  // Paused takes every way in, as `disabled` does, but keeps the button
+  // reachable so its line is heard.
+  const off = disabled || paused;
   const zone = useRef<HTMLFieldSetElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const statusId = useId();
@@ -155,7 +172,7 @@ export function AddFiles({
   const phone = isPhoneBuild();
 
   useEffect(() => {
-    if (dir === null) {
+    if (dir === null || paused) {
       setPlace({ kind: "none" });
       return;
     }
@@ -169,7 +186,7 @@ export function AddFiles({
     return () => {
       live = false;
     };
-  }, [client, dir]);
+  }, [client, dir, paused]);
 
   // Read in the handlers below without making them change on every render.
   const latest = useRef({ client, dir, onSaved });
@@ -180,10 +197,7 @@ export function AddFiles({
     if (files.length === 0) return;
     setRefusal(null);
     if (dir === null) {
-      setRefusal({
-        message:
-          "Hylla does not know which folder you are working in. Open a folder or a terminal first.",
-      });
+      setRefusal({ message: "Open a folder first." });
       return;
     }
     setBusy(true);
@@ -227,7 +241,7 @@ export function AddFiles({
   // Pasted files: the text stays the box's, the files come here.
   useEffect(() => {
     const target = pasteFrom?.current;
-    if (!target || disabled) return;
+    if (!target || off) return;
     const onPaste = (e: ClipboardEvent) => {
       const files = Array.from(e.clipboardData?.files ?? []);
       if (files.length === 0) return;
@@ -238,12 +252,12 @@ export function AddFiles({
     };
     target.addEventListener("paste", onPaste);
     return () => target.removeEventListener("paste", onPaste);
-  }, [pasteFrom, add, disabled]);
+  }, [pasteFrom, add, off]);
 
   // The desktop window takes files dropped from Finder as paths: the web
   // view never sees their bytes. A drop counts when it lands on this zone.
   useEffect(() => {
-    if (phone || disabled || !isTauriRuntime()) return;
+    if (phone || off || !isTauriRuntime()) return;
     let unlisten: (() => void) | null = null;
     let gone = false;
     let listening: Promise<() => void>;
@@ -270,7 +284,7 @@ export function AddFiles({
       gone = true;
       unlisten?.();
     };
-  }, [phone, disabled, add]);
+  }, [phone, off, add]);
 
   const chosen = (next: AttachmentPlace): void => {
     setPlace({ kind: "ready", place: next });
@@ -298,18 +312,19 @@ export function AddFiles({
       ref={zone}
       aria-label={label}
       data-testid="add-files"
-      // Compact sits beside a label; a refusal takes the whole width.
+      // Compact sits beside a label; a refusal, or the line saying why
+      // adding waits, takes the whole width.
       className={`m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0 ${
-        compact && refusal !== null ? "basis-full" : ""
+        compact && (refusal !== null || paused) ? "basis-full" : ""
       }`}
       onDragOver={(e) => {
-        if (disabled || !e.dataTransfer.types.includes("Files")) return;
+        if (off || !e.dataTransfer.types.includes("Files")) return;
         e.preventDefault();
         e.dataTransfer.dropEffect = "copy";
       }}
       onDrop={(e) => {
         const files = Array.from(e.dataTransfer.files);
-        if (disabled || files.length === 0) return;
+        if (off || files.length === 0) return;
         e.preventDefault();
         void add(files.map((f) => ({ kind: "bytes", blob: f, name: f.name })));
       }}
@@ -327,12 +342,16 @@ export function AddFiles({
                 ? "touch"
                 : "sm"
           }
-          disabled={disabled || busy}
+          disabled={(disabled || busy) && !paused}
+          aria-disabled={paused ? "true" : undefined}
+          className={paused ? "cursor-not-allowed opacity-50" : undefined}
           aria-label={compact ? (busy ? "Adding…" : label) : undefined}
           title={compact ? label : undefined}
           aria-describedby={`${placeId} ${statusId}`}
           data-testid="add-files-button"
-          onClick={() => input.current?.click()}
+          onClick={() => {
+            if (!paused) input.current?.click();
+          }}
         >
           <HugeiconsIcon
             icon={Attachment01Icon}
@@ -342,47 +361,61 @@ export function AddFiles({
           />
           {compact ? null : busy ? "Adding…" : label}
         </Button>
-        <input
-          ref={input}
-          type="file"
-          multiple
-          // The phone's own sheet offers the camera, photos and files.
-          className="sr-only"
-          tabIndex={-1}
-          aria-hidden="true"
-          data-testid="add-files-input"
-          onChange={(e) => {
-            const files = Array.from(e.currentTarget.files ?? []);
-            e.currentTarget.value = "";
-            void add(
-              files.map((f) => ({ kind: "bytes", blob: f, name: f.name })),
-            );
-          }}
-        />
-        <span
-          id={placeId}
-          data-testid="add-files-place"
-          // Compact: heard with the button, not drawn; the same place is
-          // shown in full by the card's own Add file above.
-          className={
-            compact
-              ? "sr-only"
-              : "min-w-0 text-xs break-words text-muted-foreground"
-          }
-        >
-          {place.kind === "none"
-            ? "Hylla does not know which folder this is in yet."
-            : place.kind === "loading"
-              ? "Finding where files go…"
-              : place.kind === "failed"
-                ? place.message
-                : where !== null
-                  ? `Saves to ${where}`
-                  : ready !== null
-                    ? "Not in a git repository. You choose where files go."
-                    : null}
-        </span>
-        {ready !== null && !compact && (
+        {!paused && (
+          <input
+            ref={input}
+            type="file"
+            multiple
+            // The phone's own sheet offers the camera, photos and files.
+            className="sr-only"
+            tabIndex={-1}
+            aria-hidden="true"
+            data-testid="add-files-input"
+            onChange={(e) => {
+              const files = Array.from(e.currentTarget.files ?? []);
+              e.currentTarget.value = "";
+              void add(
+                files.map((f) => ({ kind: "bytes", blob: f, name: f.name })),
+              );
+            }}
+          />
+        )}
+        {paused ? (
+          // Shown in full even when compact: the button alone, dimmed, could
+          // read as broken.
+          <p
+            id={placeId}
+            data-testid="add-files-waits"
+            className="min-w-0 text-xs font-medium break-words text-foreground"
+          >
+            {waitsOn}
+          </p>
+        ) : (
+          <span
+            id={placeId}
+            data-testid="add-files-place"
+            // Compact: heard with the button, not drawn; the same place is
+            // shown in full by the card's own Add file above.
+            className={
+              compact
+                ? "sr-only"
+                : "min-w-0 text-xs break-words text-muted-foreground"
+            }
+          >
+            {place.kind === "none"
+              ? "No folder is open."
+              : place.kind === "loading"
+                ? "Finding where files go…"
+                : place.kind === "failed"
+                  ? place.message
+                  : where !== null
+                    ? `Saves to ${where}`
+                    : ready !== null
+                      ? "Not in a git repository. You choose where files go."
+                      : null}
+          </span>
+        )}
+        {ready !== null && !compact && !paused && (
           <Button
             type="button"
             variant="link"
@@ -394,7 +427,7 @@ export function AddFiles({
           </Button>
         )}
       </div>
-      {!phone && !compact && (
+      {!phone && !compact && !paused && (
         <p className="text-xs text-muted-foreground">
           Or paste or drop files here.
         </p>

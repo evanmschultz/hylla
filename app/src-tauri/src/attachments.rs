@@ -312,23 +312,44 @@ pub(crate) fn clear_copies(dir: &Path) {
 /// where it starts: an [`UploadPart`] as JSON, kept to ASCII by the sender.
 pub(crate) const PART_HEADER: &str = "x-hylla-part";
 
-/// `dir` and the nearest folder of it that exists, by its real path, is
-/// inside a folder this desktop opened: the same rule its file commands
-/// follow, so a new attachment never reaches a place they cannot.
-fn authorized(registry: &WorkspaceRegistry, dir: &str) -> Result<(), AttachmentSaveRefusal> {
-    let path = Path::new(dir);
-    let real = path
+/// `path`, or the nearest part of it that exists, by its real path, is inside
+/// a folder this desktop opened: the same rule its file commands follow, so
+/// an attachment never reaches a place they cannot. The real path follows
+/// links, so a link inside an open folder that leads out of it is outside.
+fn inside_open_folders(
+    registry: &WorkspaceRegistry,
+    path: &str,
+    (what, label): (&str, &str),
+) -> Result<(), AttachmentSaveRefusal> {
+    let real = Path::new(path)
         .ancestors()
         .find(|a| a.exists())
         .and_then(|a| std::fs::canonicalize(a).ok());
     match real {
         Some(real) if registry.is_authorized(&real) => Ok(()),
         _ => Err(AttachmentSaveRefusal {
-            error: "That folder is outside the folders open in Hylla.".to_owned(),
-            detail: Some(format!("Folder: {dir}")),
+            error: format!("That {what} is outside the folders open in Hylla."),
+            detail: Some(format!("{label}: {path}")),
             choose_folder_for: None,
         }),
     }
+}
+
+/// A new attachment's folder is inside a folder this desktop opened.
+fn authorized(registry: &WorkspaceRegistry, dir: &str) -> Result<(), AttachmentSaveRefusal> {
+    inside_open_folders(registry, dir, ("folder", "Folder"))
+}
+
+/// Every file a card or an answer is to link to is inside a folder this
+/// desktop opened. The paths come from the caller, the phone included, so
+/// without this a caller could link, and then read, any file on the computer.
+pub(crate) fn files_authorized(
+    registry: &WorkspaceRegistry,
+    paths: &[String],
+) -> Result<(), AttachmentSaveRefusal> {
+    paths
+        .iter()
+        .try_for_each(|path| inside_open_folders(registry, path, ("file", "File")))
 }
 
 fn refused(e: &AttachmentSaveError) -> AttachmentSaveRefusal {
@@ -484,8 +505,10 @@ pub struct CardAttachRequest {
 /// Tauri-free core of [`hylla_card_attach`].
 pub(crate) async fn card_attach_impl(
     state: &HyllaState,
+    registry: &WorkspaceRegistry,
     request: CardAttachRequest,
 ) -> Result<Vec<KanbanAttachment>, AttachmentSaveRefusal> {
+    files_authorized(registry, &request.paths)?;
     card_attach(
         state.work(),
         state.settings(),
@@ -499,13 +522,15 @@ pub(crate) async fn card_attach_impl(
 }
 
 /// Attaches files on this computer to a card, or to a node on it, as the
-/// developer. Every file is checked before anything is written.
+/// developer. Every file is checked before anything is written, and each
+/// must be inside a folder open in Hylla.
 #[tauri::command]
 pub async fn hylla_card_attach(
     state: State<'_, HyllaState>,
+    registry: State<'_, WorkspaceRegistry>,
     request: CardAttachRequest,
 ) -> Result<Vec<KanbanAttachment>, AttachmentSaveRefusal> {
-    card_attach_impl(&state, request).await
+    card_attach_impl(&state, &registry, request).await
 }
 
 /// The attachment size limit on the wire.
