@@ -165,8 +165,11 @@ CREATE TABLE IF NOT EXISTS nodes (
     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
 );
 
-CREATE INDEX IF NOT EXISTS idx_nodes_identity
-    ON nodes (scope_kind, artifact_id, branch, node_id);
+-- Identity lookups ride the primary key's own index, whose leading columns
+-- are the identity. A second index over those columns alone answered nothing
+-- the key's index cannot, and every write paid for it, so a database that
+-- still holds one sheds it here.
+DROP INDEX IF EXISTS idx_nodes_identity;
 
 CREATE INDEX IF NOT EXISTS idx_nodes_open_by_file
     ON nodes (scope_kind, artifact_id, branch, file_path)
@@ -176,12 +179,12 @@ CREATE TABLE IF NOT EXISTS edges "#,
     edges_columns!(),
     r#";
 
-CREATE INDEX IF NOT EXISTS idx_edges_identity
-    ON edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind);
+-- As for nodes: the primary key's index leads with the edge identity.
+DROP INDEX IF EXISTS idx_edges_identity;
 
 -- Open-edge lookup by `to_id` (F-D1 MIN-2): eviction's incident-edge close
 -- (crate::apply::close_incident_edges) probes per retired node on BOTH endpoints.
--- The `from_id` side rides idx_edges_identity's leading columns; the `to_id` side
+-- The `from_id` side rides the primary key's leading columns; the `to_id` side
 -- had no index, forcing a full-scope open-edge scan under the write lock. This
 -- partial index (open rows only) serves the indexed per-node `to_id` lookup.
 CREATE INDEX IF NOT EXISTS idx_edges_open_by_to
@@ -812,6 +815,76 @@ fn ensure_enrichment_columns(conn: &Connection) -> Result<(), SqliteError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each full (non-partial) index on `table`, with its columns in order.
+    async fn full_indexes(storage: &SqliteStorage, table: &str) -> Vec<(String, Vec<String>)> {
+        let mut names = storage
+            .conn
+            .query(
+                "SELECT name FROM pragma_index_list(?1) WHERE partial = 0 ORDER BY name",
+                [table],
+            )
+            .await
+            .expect("index list");
+        let mut indexes = Vec::new();
+        while let Some(row) = names.next().await.expect("index row") {
+            let name: String = row.get(0).expect("name");
+            let mut columns = storage
+                .conn
+                .query(
+                    "SELECT name FROM pragma_index_info(?1) ORDER BY seqno",
+                    [name.as_str()],
+                )
+                .await
+                .expect("index info");
+            let mut cols = Vec::new();
+            while let Some(col) = columns.next().await.expect("column row") {
+                cols.push(col.get::<String>(0).expect("column"));
+            }
+            indexes.push((name, cols));
+        }
+        indexes
+    }
+
+    /// Every write pays for every index, so no full index on the graph tables
+    /// may answer only what another already answers: none leads with exactly
+    /// the columns of another. A database still holding the identity indexes
+    /// that duplicated the primary keys' leading columns sheds them on open.
+    #[tokio::test]
+    async fn no_graph_index_repeats_the_leading_columns_of_another() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .conn
+            .execute_batch(
+                "CREATE INDEX idx_nodes_identity
+                     ON nodes (scope_kind, artifact_id, branch, node_id);
+                 CREATE INDEX idx_edges_identity
+                     ON edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
+                               relation_kind);",
+            )
+            .await
+            .expect("an older database's identity indexes");
+        storage.ensure_schema().await.expect("reopen");
+
+        for table in ["nodes", "edges"] {
+            let indexes = full_indexes(&storage, table).await;
+            assert!(
+                indexes
+                    .iter()
+                    .any(|(name, _)| name.starts_with("sqlite_autoindex")),
+                "{table}: the primary key's index is listed: {indexes:?}"
+            );
+            for (name, cols) in &indexes {
+                for (other, other_cols) in &indexes {
+                    assert!(
+                        name == other || !other_cols.starts_with(cols),
+                        "{table}: {name} {cols:?} only repeats the lead of {other} {other_cols:?}"
+                    );
+                }
+            }
+        }
+    }
 
     #[tokio::test]
     async fn ensure_schema_is_idempotent() {
@@ -1671,6 +1744,22 @@ mod tests {
         objects
     }
 
+    /// What a refused or failed rebuild leaves of `schema`: everything but the
+    /// redundant identity index, which the open drops before it tries the
+    /// rebuild, so no rollback of the rebuild brings it back.
+    fn without_identity_index(
+        mut schema: Vec<(String, String, String)>,
+    ) -> Vec<(String, String, String)> {
+        let held = schema.len();
+        schema.retain(|(_, name, _)| name != "idx_edges_identity");
+        assert_eq!(
+            schema.len() + 1,
+            held,
+            "the legacy fixture holds the identity index"
+        );
+        schema
+    }
+
     /// A partial span with the legacy edge's endpoints, differing only in
     /// `version_start` so no key collides.
     async fn insert_partial_span(
@@ -1731,7 +1820,8 @@ mod tests {
         );
         assert_eq!(
             edge_index_names(&storage).await,
-            ["idx_edges_identity", "idx_edges_open_by_to"]
+            ["idx_edges_open_by_to"],
+            "the legacy table's own index survives; its redundant identity index does not"
         );
         let edges = hydrated_edges(&storage, &edge).await;
         assert_eq!(edges.len(), 1, "legacy edge survives the rebuild");
@@ -1766,7 +1856,7 @@ mod tests {
         insert_partial_span(&storage, &edge)
             .await
             .expect("legacy table has no CHECK to stop it");
-        let before = edges_schema(&storage).await;
+        let before = without_identity_index(edges_schema(&storage).await);
 
         let err = storage
             .ensure_schema()
@@ -1808,7 +1898,7 @@ mod tests {
             .execute("ALTER TABLE edges ADD COLUMN stray_note TEXT", ())
             .await
             .expect("add stray column");
-        let before = edges_schema(&storage).await;
+        let before = without_identity_index(edges_schema(&storage).await);
 
         let err = storage
             .ensure_schema()
@@ -1869,7 +1959,7 @@ mod tests {
                 .expect("drop probe");
             // Schema AND rows, because "rolled back" is both: an error returned
             // over a half-copied table would satisfy neither.
-            let before_schema = edges_schema(&storage).await;
+            let before_schema = without_identity_index(edges_schema(&storage).await);
             let before_rows = hydrated_edges(&storage, &edge).await;
 
             let err = storage

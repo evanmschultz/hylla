@@ -8,7 +8,7 @@
 //! declaration holding it is the implementor.
 //!
 //! Only the POSITION a query is asked at comes from us — the declaration's own
-//! name inside its own span ([`symbols::name_offset`]). Both hops of the ANSWER
+//! name, where the grammar read it inside its span. Both hops of the ANSWER
 //! are the server's: no name is matched against a server's reply, and no edge
 //! names a node the graph does not already hold.
 //!
@@ -16,11 +16,11 @@
 //! that implements a trait depends on that trait, so the trait's summary is
 //! part of what the implementor's summary accumulates from (DL-348 items 2, 3).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use bage::lsp::{Client, LspError, byte_offset};
+use bage::lsp::{Client, LspError};
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeId, Scope, Snapshot, SnapshotWindow,
@@ -28,10 +28,11 @@ use hylla_model::{
 use thiserror::Error;
 
 use crate::embedding::EmbeddingUnits;
+use crate::lsp::documents::Documents;
+use crate::lsp::ready::ReadyGates;
 use crate::lsp::session::LspSessions;
 use crate::lsp::symbols::{self, LanguageSymbols, Plan, SymbolError};
 use crate::report::{ImplementsGap, ImplementsGapReason};
-use crate::source::SourceTree;
 
 /// Provenance of every edge this pass builds.
 pub const LSP_IMPLEMENTS_PROVENANCE: &str = "lsp.implementation@0.1.0";
@@ -134,7 +135,7 @@ struct Answered {
 /// Asks every session what implements each of its language's declarations.
 ///
 /// `root` is the absolute directory the servers were opened at, holding the
-/// same bytes `source` reads. Readiness is gated exactly as the call pass
+/// same bytes `documents` reads. Readiness is gated exactly as the call pass
 /// gates it: an empty implementation list from a server that has not loaded
 /// the project would otherwise read as "nothing implements this".
 ///
@@ -146,8 +147,9 @@ pub async fn build(
     root: &Utf8Path,
     parallelism: NonZeroUsize,
     units: &EmbeddingUnits,
-    source: &SourceTree,
-    import_uses: &BTreeMap<Utf8PathBuf, usize>,
+    documents: &Documents,
+    ready: &Arc<ReadyGates>,
+    names: &HashMap<NodeId, u64>,
     artifact: &ArtifactRef,
     version: Snapshot,
     nodes: &[Node],
@@ -157,13 +159,14 @@ pub async fn build(
     let mut by_language = symbols::collect(
         &served,
         units,
-        source,
+        documents,
+        names,
         nodes,
         depth,
         EmbeddingUnits::is_named_declaration as symbols::Select,
         EmbeddingUnits::is_implementable as symbols::Select,
     )?;
-    let (queries, unnamed_declarations) = symbols::plan(&mut by_language, import_uses);
+    let (queries, unnamed_declarations) = symbols::plan(&mut by_language);
     let unqueried_languages = unqueried(&served, &queries);
 
     let by_language = Arc::new(by_language);
@@ -172,13 +175,14 @@ pub async fn build(
     let answers = {
         let declared = Arc::clone(&by_language);
         let queries = Arc::clone(&queries);
+        let ready = Arc::clone(ready);
         sessions
             .run_each(parallelism, move |language, client| {
                 let (Some(plan), Some(declared)) = (queries.get(language), declared.get(language))
                 else {
                     return Ok(Answered::default());
                 };
-                implementors(client, &absolute, language, plan, declared)
+                implementors(client, &absolute, language, plan, declared, &ready)
             })
             .await
     };
@@ -198,14 +202,15 @@ pub async fn build(
             continue;
         };
         for implementor in answered.found {
-            let Some((path, (text, file_symbols))) = Utf8Path::new(&implementor.path)
+            let Some((path, (document, file_symbols))) = Utf8Path::new(&implementor.path)
                 .strip_prefix(root)
                 .ok()
                 .and_then(|rel| declared.files.get_key_value(rel))
             else {
                 continue;
             };
-            let byte = byte_offset(text.as_bytes(), implementor.line, implementor.character)
+            let byte = document
+                .byte_offset(implementor.line, implementor.character)
                 .map_err(|e| ImplementsEdgeError::Position {
                     language: answer.language.clone(),
                     path: path.clone(),
@@ -265,30 +270,21 @@ fn implementors(
     language: &str,
     plan: &Plan,
     declared: &LanguageSymbols,
+    ready: &ReadyGates,
 ) -> Result<Answered, LspError> {
-    let text = |path: &Utf8Path| {
-        declared
-            .files
-            .get(path)
-            .map(|(text, _)| text.as_str())
-            .expect("every query's file text is held")
-    };
-    let Some(probe) = symbols::readiness_probe(plan) else {
+    let Some(first) = plan.queries.first() else {
         return Ok(Answered::default());
     };
-    client.await_ready(
-        root.join(&probe.path).as_str(),
-        text(&probe.path),
-        probe.line,
-        probe.character,
-    )?;
+    ready
+        .wait(language, client, root, Some(&first.probe()))
+        .map_err(|not_ready| *not_ready.source)?;
     let mut found = Vec::new();
     let mut progress = symbols::QueryProgress::new("implements", language, plan.queries.len());
     for query in &plan.queries {
         progress.tick();
         let sites = match client.implementation(
             root.join(&query.path).as_str(),
-            text(&query.path),
+            query.document.text(),
             query.line,
             query.character,
         ) {
@@ -312,16 +308,19 @@ fn implementors(
             else {
                 continue;
             };
-            let Some((site_text, site_symbols)) = declared.files.get(&rel) else {
+            let Some((site_document, site_symbols)) = declared.files.get(&rel) else {
                 continue;
             };
-            let at = byte_offset(site_text.as_bytes(), site.start_line, site.start_char)? as u64;
+            let at = site_document.byte_offset(site.start_line, site.start_char)? as u64;
             if names_its_own_obligation(site_symbols, at, &query.node) {
                 continue;
             }
-            for declaration in
-                client.definition(&site.path, site_text, site.start_line, site.start_char)?
-            {
+            for declaration in client.definition(
+                &site.path,
+                site_document.text(),
+                site.start_line,
+                site.start_char,
+            )? {
                 found.push(Implementor {
                     of: query.node.clone(),
                     path: declaration.path,
@@ -378,9 +377,9 @@ mod tests {
             id: hylla_model::NodeIdBuilder::new(&artifact)
                 .segment(format!("{name}-{start}"))
                 .build(),
-            name: name.to_owned(),
             start,
             end,
+            name_at: None,
             depth,
             queryable: true,
         }
@@ -398,10 +397,10 @@ mod tests {
         queries.insert(
             "rust".to_owned(),
             Plan {
-                probe: None,
                 queries: vec![Query {
                     node: symbol("Shape", 0, 10, 1).id,
                     path: "src/shapes.rs".into(),
+                    document: Arc::new(crate::lsp::documents::Document::new(String::new())),
                     line: 0,
                     character: 6,
                     start: 0,

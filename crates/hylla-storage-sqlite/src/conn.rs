@@ -88,6 +88,7 @@ impl Conn {
             // A function belongs to the connection, not the file, so every
             // connection that may run a vector search registers it.
             crate::distance::register(&conn)?;
+            conn.set_prepared_statement_cache_capacity(crate::apply::APPLY_STATEMENTS);
             Ok(conn)
         })
         .await?;
@@ -197,6 +198,12 @@ impl Conn {
     ) -> Result<RawRows, SqliteError> {
         let conn = self.seam.raw().await;
         raw_rows(&conn, sql, params)
+    }
+
+    /// The connection itself, for a test that inspects what it holds rather
+    /// than what it stores, such as its statement cache.
+    pub(crate) async fn connection(&self) -> tokio::sync::MutexGuard<'_, Connection> {
+        self.seam.raw().await
     }
 }
 

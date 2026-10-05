@@ -5,15 +5,15 @@
 //! never disagree about which nodes are in the graph or where their names are.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
-use bage::facts::Resolution;
-use bage::lsp::position_at;
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{Edge, EdgeFamily, Node, NodeCore, NodeId};
 use thiserror::Error;
 
 use crate::embedding::{EmbeddingPlanError, EmbeddingUnits};
-use crate::parser::FileFacts;
+use crate::lsp::documents::{Document, Documents};
+use crate::lsp::ready::Probe;
 use crate::source::SourceTree;
 
 /// The declared nodes of a language could not be gathered.
@@ -38,9 +38,11 @@ pub enum SymbolError {
 #[derive(Debug, Clone)]
 pub(crate) struct Symbol {
     pub(crate) id: NodeId,
-    pub(crate) name: String,
     pub(crate) start: u64,
     pub(crate) end: u64,
+    /// Where the grammar read its name, inside its span: the position it is
+    /// asked about. `None` leaves it unasked.
+    pub(crate) name_at: Option<u64>,
     /// Containers standing above it, from [`containment_depth`]: what
     /// [`innermost`] resolves by.
     pub(crate) depth: u32,
@@ -50,43 +52,45 @@ pub(crate) struct Symbol {
     pub(crate) queryable: bool,
 }
 
-/// A position in a file, as a server takes it.
-#[derive(Debug, Clone)]
-pub(crate) struct Position {
-    pub(crate) path: Utf8PathBuf,
-    pub(crate) line: u32,
-    pub(crate) character: u32,
-}
-
 /// One declaration's name position: what a pass asks its server about.
 #[derive(Debug, Clone)]
 pub(crate) struct Query {
     pub(crate) node: NodeId,
     pub(crate) path: Utf8PathBuf,
+    /// The file the query is about, as the server is sent it.
+    pub(crate) document: Arc<Document>,
     pub(crate) line: u32,
     pub(crate) character: u32,
-    /// The declaration's own span. [`name_offset`] finds the name, never proof
-    /// that the name is a DECLARATION, so a pass that can read where the
-    /// server thinks the answered symbol lives tests it against this.
+    /// The declaration's own span. A pass that can read where the server
+    /// thinks the answered symbol lives tests it against this, so a reply
+    /// about some other symbol is never taken for this one.
     pub(crate) start: u64,
     pub(crate) end: u64,
 }
 
-/// One language's work: where readiness is probed, then every query.
+impl Query {
+    /// The query's own position, as the readiness gate of a language that has
+    /// no planned gate asks it.
+    pub(crate) fn probe(&self) -> Probe {
+        Probe {
+            path: self.path.clone(),
+            document: Arc::clone(&self.document),
+            line: self.line,
+            character: self.character,
+        }
+    }
+}
+
+/// One language's work: every query, in file and span order.
 #[derive(Debug, Default)]
 pub(crate) struct Plan {
-    /// A use of an imported name: it resolves only once the server has loaded
-    /// the project, which a server answering file by file cannot fake. `None`
-    /// when no selected file uses an import; the first query's own position
-    /// probes then, which no cross-file answer depends on.
-    pub(crate) probe: Option<Position>,
     pub(crate) queries: Vec<Query>,
 }
 
 /// Declarations of one language, grouped by root-relative file with its text.
 #[derive(Default)]
 pub(crate) struct LanguageSymbols {
-    pub(crate) files: BTreeMap<Utf8PathBuf, (String, Vec<Symbol>)>,
+    pub(crate) files: BTreeMap<Utf8PathBuf, (Arc<Document>, Vec<Symbol>)>,
 }
 
 /// Declarations of every served language.
@@ -141,36 +145,19 @@ impl ContainmentDepth {
     }
 }
 
-/// The first use of an imported name in each file, from the parser's scope
-/// facts: the readiness probe [`plan`] prefers.
-pub fn first_import_uses<'a>(
-    facts: impl IntoIterator<Item = &'a FileFacts>,
-) -> BTreeMap<Utf8PathBuf, usize> {
-    facts
-        .into_iter()
-        .filter_map(|file| {
-            let byte = file
-                .scopes
-                .as_ref()?
-                .occurrences
-                .iter()
-                .find(|o| o.resolution == Resolution::ImportedName)?
-                .start_byte;
-            Some((file.linkage.file_path.clone(), byte))
-        })
-        .collect()
-}
-
 /// Gathers the nodes `select` admits, of every language in `served`, into
 /// per-language files carrying their text; `queryable` marks the subset the
 /// pass asks its server about, the rest being there to resolve answers onto.
+/// `names` holds where the grammar read each declaration's name.
 ///
 /// # Errors
 /// [`SymbolError`] naming the node or file that failed.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn collect(
     served: &HashSet<String>,
     units: &EmbeddingUnits,
-    source: &SourceTree,
+    documents: &Documents,
+    names: &HashMap<NodeId, u64>,
     nodes: &[Node],
     depth: &ContainmentDepth,
     select: Select,
@@ -194,17 +181,21 @@ pub(crate) fn collect(
         let file = match files.get_mut(&locator.file_path) {
             Some(file) => file,
             None => {
-                let text = read_text(source, &locator.file_path)?;
+                let document = documents.get(&locator.file_path)?;
                 files
                     .entry(locator.file_path.clone())
-                    .or_insert((text, Vec::new()))
+                    .or_insert((document, Vec::new()))
             }
         };
+        let (start, end) = (locator.start_byte, locator.end_byte);
         file.1.push(Symbol {
             id: node.core.id.clone(),
-            name: node.core.name.to_string(),
-            start: locator.start_byte,
-            end: locator.end_byte,
+            start,
+            end,
+            name_at: names
+                .get(&node.core.id)
+                .copied()
+                .filter(|at| (start..end).contains(at)),
             depth: depth.of_node(&node.core.id),
             queryable: queryable(units, &node.core).map_err(|e| SymbolError::Units(Box::new(e)))?,
         });
@@ -212,76 +203,37 @@ pub(crate) fn collect(
     Ok(by_language)
 }
 
-/// One plan per language: the readiness probe and every QUERYABLE
-/// declaration's name position. Sorts each file's symbols outermost-first,
-/// which is what [`innermost`] resolves against. Returns the queryable
-/// declarations whose name does not occur in their own span, so no position
-/// names them to a server.
-pub(crate) fn plan(
-    by_language: &mut ByLanguage,
-    import_uses: &BTreeMap<Utf8PathBuf, usize>,
-) -> (BTreeMap<String, Plan>, Vec<NodeId>) {
+/// One plan per language: every QUERYABLE declaration's name position. Sorts
+/// each file's symbols outermost-first, which is what [`innermost`] resolves
+/// against. Returns the queryable declarations with no name the grammar read
+/// inside their own span, so no position names them to a server.
+pub(crate) fn plan(by_language: &mut ByLanguage) -> (BTreeMap<String, Plan>, Vec<NodeId>) {
     let mut unnamed = Vec::new();
     let mut plans: BTreeMap<String, Plan> = BTreeMap::new();
     for (language, symbols) in by_language.iter_mut() {
         let plan = plans.entry(language.clone()).or_default();
-        plan.probe = symbols.files.iter().find_map(|(path, (text, _))| {
-            let byte = *import_uses.get(path)?;
-            let (line, character) = position_at(text.as_bytes(), byte).ok()?;
-            Some(Position {
-                path: path.clone(),
-                line,
-                character,
-            })
-        });
-        for (path, (text, file_symbols)) in &mut symbols.files {
+        for (path, (document, file_symbols)) in &mut symbols.files {
             file_symbols.sort_by_key(|s| (s.start, std::cmp::Reverse(s.end)));
             for symbol in file_symbols.iter().filter(|s| s.queryable) {
-                match name_offset(text, symbol) {
-                    Some(byte) => {
-                        let (line, character) = position_at(text.as_bytes(), byte)
-                            .expect("a name found in the text has a position in it");
-                        plan.queries.push(Query {
-                            node: symbol.id.clone(),
-                            path: path.clone(),
-                            line,
-                            character,
-                            start: symbol.start,
-                            end: symbol.end,
-                        });
-                    }
+                let position = symbol
+                    .name_at
+                    .and_then(|at| document.position_at(at as usize).ok());
+                match position {
+                    Some((line, character)) => plan.queries.push(Query {
+                        node: symbol.id.clone(),
+                        path: path.clone(),
+                        document: Arc::clone(document),
+                        line,
+                        character,
+                        start: symbol.start,
+                        end: symbol.end,
+                    }),
                     None => unnamed.push(symbol.id.clone()),
                 }
             }
         }
     }
     (plans, unnamed)
-}
-
-/// The position a pass gates its server at, or `None` when the language has
-/// nothing to ask about. Prefers a use of an imported name; falls back to the
-/// first query's own position, which no cross-file answer depends on.
-pub(crate) fn readiness_probe(plan: &Plan) -> Option<Position> {
-    let first = plan.queries.first()?;
-    Some(plan.probe.clone().unwrap_or_else(|| Position {
-        path: first.path.clone(),
-        line: first.line,
-        character: first.character,
-    }))
-}
-
-/// Every selected file's text, keyed by `(language, root-relative path)`: what
-/// a server pass sends as the authoritative content of a document.
-pub(crate) fn texts(by_language: &ByLanguage) -> BTreeMap<(String, Utf8PathBuf), String> {
-    by_language
-        .iter()
-        .flat_map(|(language, symbols)| {
-            symbols
-                .files
-                .iter()
-                .map(move |(path, (text, _))| ((language.clone(), path.clone()), text.clone()))
-        })
-        .collect()
 }
 
 pub(crate) fn read_text(source: &SourceTree, path: &Utf8Path) -> Result<String, SymbolError> {
@@ -292,26 +244,6 @@ pub(crate) fn read_text(source: &SourceTree, path: &Utf8Path) -> Result<String, 
     String::from_utf8(bytes).map_err(|e| SymbolError::Read {
         path: path.to_owned(),
         cause: e.to_string(),
-    })
-}
-
-/// First whole-identifier occurrence of the declaration's name inside its span:
-/// the declaration's own name, which is what a server query is prepared at.
-/// Declaration syntax puts the name before any body, so the first occurrence
-/// is the name rather than a use of it.
-pub(crate) fn name_offset(text: &str, symbol: &Symbol) -> Option<usize> {
-    let name = symbol.name.as_str();
-    if name.is_empty() {
-        return None;
-    }
-    let start = usize::try_from(symbol.start).ok()?;
-    let end = usize::try_from(symbol.end).ok()?.min(text.len());
-    let span = text.get(start..end)?;
-    let ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
-    span.match_indices(name).find_map(|(at, _)| {
-        let before = span[..at].chars().next_back();
-        let after = span[at + name.len()..].chars().next();
-        (!before.is_some_and(ident) && !after.is_some_and(ident)).then_some(start + at)
     })
 }
 
@@ -403,9 +335,9 @@ mod tests {
     fn nested(name: &str, start: u64, end: u64, depth: u32) -> Symbol {
         Symbol {
             id: node_id(&format!("{name}-{start}")),
-            name: name.to_owned(),
             start,
             end,
+            name_at: None,
             depth,
             queryable: true,
         }
@@ -429,12 +361,33 @@ mod tests {
         }
     }
 
+    /// A query is asked where the grammar read the name, and a declaration
+    /// with no such position inside its span is reported unnamed, never asked
+    /// at a guess.
     #[test]
-    fn name_offset_skips_longer_identifiers_holding_the_name() {
+    fn a_query_is_asked_at_the_name_the_grammar_read() {
         let text = "pub fn area_sum() {}\npub fn area() {}\n";
-        assert_eq!(name_offset(text, &symbol("area", 21, 37)), Some(28));
-        assert_eq!(name_offset(text, &symbol("area", 0, 20)), None);
-        assert_eq!(name_offset(text, &symbol("area_sum", 0, 20)), Some(7));
+        let mut named = symbol("area", 21, 37);
+        named.name_at = Some(28);
+        let unnamed = symbol("area_sum", 0, 20);
+        let mut by_language = ByLanguage::new();
+        by_language
+            .entry("rust".to_owned())
+            .or_default()
+            .files
+            .insert(
+                Utf8PathBuf::from("lib.rs"),
+                (
+                    Arc::new(Document::new(text.to_owned())),
+                    vec![unnamed.clone(), named.clone()],
+                ),
+            );
+        let (plans, unasked) = plan(&mut by_language);
+        let queries = &plans["rust"].queries;
+        assert_eq!(queries.len(), 1);
+        assert_eq!((queries[0].line, queries[0].character), (1, 7));
+        assert_eq!(queries[0].node, named.id);
+        assert_eq!(unasked, vec![unnamed.id]);
     }
 
     fn reports(total: usize) -> Vec<usize> {
@@ -505,48 +458,6 @@ mod tests {
             depth.of_node(&node_id("file")),
             0,
             "a root has no container"
-        );
-    }
-
-    fn facts(path: &str, src: &str) -> FileFacts {
-        crate::parser::FileParser::new()
-            .extract_linkage_bytes(Utf8Path::new(path), src.as_bytes(), None)
-            .expect("parse")
-            .expect("a served language has linkage facts")
-    }
-
-    /// A file reaching another file ONLY through a path-qualified call carries
-    /// no import use, so [`readiness_probe`] falls back to a declaration of the
-    /// file's own — which resolves while the workspace is still loading, and
-    /// the call hierarchy then answers EMPTY rather than waiting. A fixture
-    /// written that way tests cross-file calls against a server that may not
-    /// have loaded the project, and its greens are timing.
-    ///
-    /// The `use` STATEMENT is not the probe either: the position is the later
-    /// USE of the imported name.
-    #[test]
-    fn only_a_use_of_an_imported_name_grounds_a_readiness_probe() {
-        let qualified = facts(
-            "a.rs",
-            "mod helpers;\n\npub fn f() -> u32 {\n    helpers::assist(1)\n}\n",
-        );
-        assert!(
-            first_import_uses([&qualified]).is_empty(),
-            "a path-qualified call grounded a probe: {:?}",
-            first_import_uses([&qualified])
-        );
-
-        let src =
-            "use std::mem::take;\n\npub fn g(v: &mut Vec<u32>) -> Vec<u32> {\n    take(v)\n}\n";
-        let imported = facts("b.rs", src);
-        assert_eq!(
-            first_import_uses([&imported])
-                .into_iter()
-                .collect::<Vec<_>>(),
-            vec![(
-                Utf8PathBuf::from("b.rs"),
-                src.rfind("take(v)").expect("the fixture uses the import")
-            )]
         );
     }
 

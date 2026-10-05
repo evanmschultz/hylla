@@ -440,7 +440,7 @@ fn push_exclude_working_band(clauses: &mut Vec<String>, params: &mut Vec<Value>)
 /// `nodes` identity FTS searches, aliased `n`). A committed original closed at a
 /// not-yet-promoted WORKING end-stamp is honored ONLY while NO COMMITTED
 /// successor of the SAME identity (`scope_kind`/`artifact_id`/`branch`/`node_id`
-/// = `idx_nodes_identity`) already superseded it at-or-before `v`:
+/// = the primary key's leading columns) already superseded it at-or-before `v`:
 ///
 /// - P1 (open working successor, `version_start % SCALE != 0`) is NOT committed
 ///   → probe empty → guard passes → the committed original stays FTS-resolvable

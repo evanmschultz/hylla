@@ -11,7 +11,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use bage::facts::Resolution;
-use bage::lsp::{Client, LspError, byte_offset, position_at};
+use bage::lsp::{Client, LspError};
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeId, Scope, Snapshot, SnapshotWindow,
@@ -19,10 +19,11 @@ use hylla_model::{
 use thiserror::Error;
 
 use crate::embedding::{EmbeddingPlanError, EmbeddingUnits};
+use crate::lsp::documents::{Document, Documents};
+use crate::lsp::ready::{Probe, ReadyGates};
 use crate::lsp::session::LspSessions;
-use crate::lsp::symbols::ContainmentDepth;
+use crate::lsp::symbols::{ContainmentDepth, SymbolError};
 use crate::parser::FileFacts;
-use crate::source::SourceTree;
 
 /// Provenance of every edge this pass builds.
 pub const LSP_IMPORTS_PROVENANCE: &str = "lsp.definition@0.1.0";
@@ -94,7 +95,7 @@ struct Unit {
 /// units tiling it.
 #[derive(Debug, Clone)]
 struct FileIndex {
-    text: String,
+    document: Arc<Document>,
     file_id: NodeId,
     units: Vec<Unit>,
 }
@@ -105,14 +106,14 @@ struct Query {
     from: NodeId,
     from_file: NodeId,
     path: Utf8PathBuf,
+    document: Arc<Document>,
     line: u32,
     character: u32,
 }
 
-/// One language's work: where readiness is probed, then every query.
+/// One language's work: every query, in file order.
 #[derive(Debug, Default)]
 struct Plan {
-    probe: Option<(Utf8PathBuf, u32, u32)>,
     queries: Vec<Query>,
 }
 
@@ -129,9 +130,9 @@ struct Definition {
 /// and turns the answers into `imports` edges.
 ///
 /// `root` is the absolute directory the servers were opened at, holding the
-/// same bytes `source` reads. Each server is gated by [`Client::await_ready`]
-/// at the first position it will be asked about: an empty answer from a server
-/// that has not loaded the project would otherwise read as "defined nowhere".
+/// same bytes `documents` reads. Each server first passes its readiness gate
+/// (`ready`): an empty answer from a server that has not loaded the project
+/// would otherwise read as "defined nowhere".
 ///
 /// # Errors
 /// [`ImportEdgeError`] naming the file or server that failed.
@@ -141,7 +142,8 @@ pub async fn build(
     root: &Utf8Path,
     parallelism: NonZeroUsize,
     units: &EmbeddingUnits,
-    source: &SourceTree,
+    documents: &Documents,
+    ready: &Arc<ReadyGates>,
     facts: &[FileFacts],
     artifact: &ArtifactRef,
     version: Snapshot,
@@ -165,11 +167,14 @@ pub async fn build(
         };
         let path = &locator.file_path;
         if !index.contains_key(path) {
-            let text = read_text(source, path)?;
+            let document = documents.get(path).map_err(|e| match e {
+                SymbolError::Read { path, cause } => ImportEdgeError::Read { path, cause },
+                SymbolError::Units(e) => ImportEdgeError::Units(e),
+            })?;
             index.insert(
                 path.clone(),
                 FileIndex {
-                    text,
+                    document,
                     file_id: crate::builder::code::file_node_id(artifact, path.as_str()),
                     units: Vec::new(),
                 },
@@ -228,8 +233,7 @@ pub async fn build(
             let Ok(byte) = u64::try_from(occurrence.start_byte) else {
                 continue;
             };
-            let Ok((line, character)) = position_at(entry.text.as_bytes(), occurrence.start_byte)
-            else {
+            let Ok((line, character)) = entry.document.position_at(occurrence.start_byte) else {
                 continue;
             };
             plan.queries.push(Query {
@@ -237,35 +241,24 @@ pub async fn build(
                     .map_or_else(|| entry.file_id.clone(), |u| u.id.clone()),
                 from_file: entry.file_id.clone(),
                 path: path.clone(),
+                document: Arc::clone(&entry.document),
                 line,
                 character,
             });
         }
     }
-    for plan in plans.values_mut() {
-        plan.probe = plan
-            .queries
-            .first()
-            .map(|q| (q.path.clone(), q.line, q.character));
-    }
 
-    let texts: Arc<BTreeMap<Utf8PathBuf, String>> = Arc::new(
-        index
-            .iter()
-            .map(|(path, file)| (path.clone(), file.text.clone()))
-            .collect(),
-    );
     let plans = Arc::new(plans);
     let absolute = root.to_owned();
     let answers = {
-        let texts = Arc::clone(&texts);
         let plans = Arc::clone(&plans);
+        let ready = Arc::clone(ready);
         sessions
             .run_each(parallelism, move |language, client| {
                 let Some(plan) = plans.get(language) else {
                     return Ok(Vec::new());
                 };
-                definitions(client, &absolute, language, plan, &texts)
+                definitions(client, &absolute, language, plan, &ready)
             })
             .await
     };
@@ -291,18 +284,16 @@ pub async fn build(
             if target.file_id == definition.from_file {
                 continue;
             }
-            let byte = byte_offset(
-                target.text.as_bytes(),
-                definition.line,
-                definition.character,
-            )
-            .map_err(|e| ImportEdgeError::Position {
-                language: answer.language.clone(),
-                path: path.clone(),
-                line: definition.line,
-                character: definition.character,
-                cause: e.to_string(),
-            })? as u64;
+            let byte = target
+                .document
+                .byte_offset(definition.line, definition.character)
+                .map_err(|e| ImportEdgeError::Position {
+                    language: answer.language.clone(),
+                    path: path.clone(),
+                    line: definition.line,
+                    character: definition.character,
+                    cause: e.to_string(),
+                })? as u64;
             let to = innermost(&target.units, byte)
                 .map_or_else(|| target.file_id.clone(), |u| u.id.clone());
             pairs.insert((definition.from_file.clone(), target.file_id.clone()));
@@ -328,30 +319,27 @@ fn definitions(
     root: &Utf8Path,
     language: &str,
     plan: &Plan,
-    texts: &BTreeMap<Utf8PathBuf, String>,
+    ready: &ReadyGates,
 ) -> Result<Vec<Definition>, LspError> {
-    let text = |path: &Utf8Path| {
-        texts
-            .get(path)
-            .map(String::as_str)
-            .expect("every query's file text is held")
-    };
-    let Some((probe_path, probe_line, probe_char)) = plan.probe.clone() else {
+    let Some(first) = plan.queries.first() else {
         return Ok(Vec::new());
     };
-    client.await_ready(
-        root.join(&probe_path).as_str(),
-        text(&probe_path),
-        probe_line,
-        probe_char,
-    )?;
+    let fallback = Probe {
+        path: first.path.clone(),
+        document: Arc::clone(&first.document),
+        line: first.line,
+        character: first.character,
+    };
+    ready
+        .wait(language, client, root, Some(&fallback))
+        .map_err(|not_ready| *not_ready.source)?;
     let mut found = Vec::new();
     let mut progress =
         crate::lsp::symbols::QueryProgress::new("imports", language, plan.queries.len());
     for query in &plan.queries {
         progress.tick();
         let absolute = root.join(&query.path);
-        let here = text(&query.path);
+        let here = query.document.text();
         for at in client.definition(absolute.as_str(), here, query.line, query.character)? {
             // An answer inside the asking file says nothing about another file:
             // a package qualifier resolves to its own import declaration (gopls
@@ -375,17 +363,6 @@ fn definitions(
         }
     }
     Ok(found)
-}
-
-fn read_text(source: &SourceTree, path: &Utf8Path) -> Result<String, ImportEdgeError> {
-    let bytes = source.read(path).map_err(|e| ImportEdgeError::Read {
-        path: path.to_owned(),
-        cause: e.to_string(),
-    })?;
-    String::from_utf8(bytes).map_err(|e| ImportEdgeError::Read {
-        path: path.to_owned(),
-        cause: e.to_string(),
-    })
 }
 
 /// The DEEPEST unit whose span holds `byte`, by containment.

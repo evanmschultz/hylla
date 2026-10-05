@@ -92,6 +92,12 @@ pub struct BuildOutput {
     /// piece) and `renamed-to` (`INFERRED`) edges only — no cross-file edge is
     /// minted from source text.
     pub edges: Vec<Edge>,
+    /// Each declaration node's name start, where a language server is asked
+    /// about it. A name the grammar read outside the declaration's own bytes
+    /// (a function expression named by its binding) is left out: the server
+    /// places such a declaration outside the span the answer is checked
+    /// against.
+    pub name_starts: Vec<(NodeId, u64)>,
 }
 
 /// Builds graph content from parsed files against a store-backed slot
@@ -215,6 +221,13 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
         let mut candidate_slugs: HashMap<usize, String> = HashMap::new();
         let mut resolved_parents: HashSet<Option<usize>> = HashSet::new();
         let mut slot_decisions: HashMap<usize, SlotDecision> = HashMap::new();
+        // Each parent's blocks in source order, gathered once: a file holds
+        // as many parents as blocks, so finding siblings by a scan per parent
+        // would cost the square of the block count.
+        let mut children_of: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
+        for (j, pos) in positions.iter().enumerate() {
+            children_of.entry(pos.parent).or_default().push(j);
+        }
 
         for (i, block) in parsed.blocks.iter().enumerate() {
             let pos: &BlockPos = &positions[i];
@@ -228,16 +241,16 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
             // its siblings, and which slugs are already held is known only
             // once every sibling's content match and rename claim is.
             if resolved_parents.insert(pos.parent) {
-                let siblings: Vec<usize> = (0..parsed.blocks.len())
-                    .filter(|&j| positions[j].parent == pos.parent)
-                    .collect();
+                let siblings: &[usize] = children_of
+                    .get(&pos.parent)
+                    .expect("every block's parent has the block among its children");
 
                 // Scoped by parent path ONLY, deliberately NOT also by
                 // `block.kind`: a resolved `NodeId` carries no kind marker,
                 // so `struct Foo` and `impl Foo` under one parent must be
                 // deduped against EACH OTHER or both mint `Foo` and collide.
                 let dedup_scope = parent_segments.join("/");
-                for &j in &siblings {
+                for &j in siblings {
                     candidate_slugs.insert(
                         j,
                         dedup.next(&dedup_scope, effective_name(&parsed.blocks[j].name)),
@@ -249,7 +262,7 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
                 // doc for why per-block greedy ordinal matching alone is
                 // insufficient.
                 let mut kinds: Vec<&str> = Vec::new();
-                for &j in &siblings {
+                for &j in siblings {
                     let kind = parsed.blocks[j].kind.as_str();
                     if content_matches[j].is_none() && !kinds.contains(&kind) {
                         kinds.push(kind);
@@ -279,7 +292,7 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
                 }
 
                 slot_decisions.extend(settle_sibling_slugs(
-                    &siblings,
+                    siblings,
                     &content_matches,
                     decisions,
                     &candidate_slugs,
@@ -322,6 +335,12 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
                 out.edges.push(rename_edge(&id, &naive_id, &scope, version));
             }
 
+            if let Some(at) = block
+                .name_start
+                .filter(|at| (block.locator.start_byte..block.locator.end_byte).contains(at))
+            {
+                out.name_starts.push((id.clone(), at));
+            }
             out.nodes.push(decl_node(&id, &scope, block, version));
             out.edges.push(contains_edge(
                 &parent_id,
@@ -653,17 +672,22 @@ async fn resolve_unmatched_group<R: NodeLookup>(
         prior_slugs.push(prior);
     }
 
-    // Score every (member, live prior slot) pair.
+    // Score every (member, live prior slot) pair. The live slots are gathered
+    // first: a group with no recorded slot — every first ingest — scores
+    // nothing, rather than walking every member past every empty slot.
+    let live: Vec<(usize, &String)> = prior_slugs
+        .iter()
+        .enumerate()
+        .filter_map(|(ordinal, prior)| Some((ordinal, prior.as_ref()?)))
+        .collect();
     let mut scored: Vec<(usize, usize, usize)> = Vec::new();
     for (member_pos, (_, candidate_slug)) in members.iter().enumerate() {
-        for (prior_ordinal, prior) in prior_slugs.iter().enumerate() {
-            if let Some(prior_slug) = prior {
-                scored.push((
-                    member_pos,
-                    prior_ordinal,
-                    prefix_similarity(candidate_slug, prior_slug),
-                ));
-            }
+        for &(prior_ordinal, prior_slug) in &live {
+            scored.push((
+                member_pos,
+                prior_ordinal,
+                prefix_similarity(candidate_slug, prior_slug),
+            ));
         }
     }
 
@@ -1154,6 +1178,42 @@ mod content_anchor_bounds_tests {
         async fn lookup(&self, _scope: &Scope, _id: &NodeId) -> Result<Option<Node>, Self::Error> {
             Ok(None)
         }
+    }
+
+    /// A minified data file nests hundreds of thousands of blocks under tens of
+    /// thousands of parents. Grouping siblings per parent must cost one pass,
+    /// never a scan of every block per parent (minutes at this size).
+    #[tokio::test]
+    async fn a_one_line_5_mb_json_builds_in_linear_time() {
+        let mut src = String::from("{\"items\":[");
+        let mut n = 0;
+        while src.len() < 5 * 1024 * 1024 {
+            if n > 0 {
+                src.push(',');
+            }
+            src.push_str(&format!(
+                "{{\"id\":{n},\"name\":\"n{n}\",\"tags\":[\"a\",\"b\"],\"meta\":{{\"k\":\"v{n}\"}}}}"
+            ));
+            n += 1;
+        }
+        src.push_str("]}");
+        let parsed = FileParser::new()
+            .parse_bytes(Utf8Path::new("big.json"), src.as_bytes())
+            .unwrap();
+        let artifact = ArtifactRef::new("github.com/me/big", "main").unwrap();
+
+        let started = std::time::Instant::now();
+        let out = CodeBuilder::new(&FreshStore)
+            .build_file(&artifact, Snapshot::committed(1).unwrap(), &parsed)
+            .await
+            .unwrap();
+        let took = started.elapsed();
+        assert!(out.nodes.len() > parsed.blocks.len());
+        assert!(
+            took < std::time::Duration::from_secs(60),
+            "{} blocks built in {took:?}",
+            parsed.blocks.len()
+        );
     }
 
     /// The join between minting and eviction: ids the builder actually EMITS
