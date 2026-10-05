@@ -23,9 +23,19 @@ export class DormantRing {
   private overflowed = false;
 
   constructor(
-    private readonly byteCap = DEFAULT_BYTE_CAP,
+    private byteCap = DEFAULT_BYTE_CAP,
     private readonly blockSize = DEFAULT_BLOCK_SIZE,
   ) {}
+
+  /**
+   * A replay's bytes, held whole whatever the cap: the computer already
+   * bounded the replay by its declared size, so a smaller cap here would cut
+   * what it kept. The cap rises to hold as much from then on.
+   */
+  pushWhole(bytes: Uint8Array): void {
+    this.byteCap = Math.max(this.byteCap, this.total + bytes.length);
+    this.push(bytes);
+  }
 
   push(bytes: Uint8Array): void {
     let offset = 0;

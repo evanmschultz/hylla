@@ -816,6 +816,7 @@ function deliverPtyBytes(leafId: number, bytes: Uint8Array): void {
   // leaves whose buffer was stolen or never bound.
   const slot = getLiveSlotForLeaf(leafId);
   if (slot) slot.term.write(bytes);
+  else if (s.remoteReplaying) s.dormantRing.pushWhole(bytes);
   else s.dormantRing.push(bytes);
 }
 
@@ -1115,7 +1116,7 @@ function writeReplay(
       if (back) term.resize(back[0], back[1]);
     });
   } else {
-    s.dormantRing.push(bytes);
+    s.dormantRing.pushWhole(bytes);
     s.replayInRing = true;
   }
   noteReplay(leafId, got.replayed);

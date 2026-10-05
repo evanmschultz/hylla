@@ -483,7 +483,7 @@ mod tests {
                 after.ring_bytes,
                 after.broadcast_chunks
             ),
-            (None, 262_144, 256)
+            (None, 2_097_152, 256)
         );
     }
 

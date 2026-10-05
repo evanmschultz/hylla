@@ -160,13 +160,15 @@ impl SessionLimits {
     }
 
     /// The snapshot through a fresh sanitizer; the returned `live` carries any
-    /// string the snapshot left open into the stream that continues it.
+    /// string the snapshot left open into the stream that continues it. Marked
+    /// cut only when the phone is missing history the computer still holds,
+    /// since that is what the phone's note tells its reader.
     pub(super) fn replay(&self, replay: &Replay) -> CleanReplay {
         let mut sanitizer = OutputSanitizer::new(self.osc.clone());
         let mut bytes = Vec::with_capacity(replay.bytes.len());
         sanitizer.process(&replay.bytes, &mut bytes);
         CleanReplay {
-            truncated: replay.truncated,
+            truncated: replay.history_cut(),
             bytes,
             live: Live(sanitizer),
         }
@@ -1170,6 +1172,33 @@ pub(crate) mod tests {
             .map(|(k, v)| (k.to_owned(), v.to_owned())),
         ));
         SessionLimits::declared(&cascade).expect("a whole declaration")
+    }
+
+    /// DL-529: the phone's note tells its reader older output is still on the
+    /// computer, so a replay is marked cut only while that is true. One that
+    /// dropped output and then had the screen and its history cleared is not:
+    /// the computer holds nothing older either.
+    #[cfg(unix)]
+    #[test]
+    fn a_replay_is_marked_cut_only_while_the_computer_holds_older_output() {
+        let limits = holding_repaints_for("1");
+        let marked = |bytes: &[u8], truncated: bool| {
+            limits
+                .replay(&Replay {
+                    bytes: bytes.to_vec(),
+                    truncated,
+                })
+                .truncated
+        };
+
+        assert_eq!(
+            (
+                marked(b"line 9000\r\nline 9001\r\n", true),
+                marked(b"line 9000\r\n\x1b[H\x1b[2J\x1b[3J% ", true),
+                marked(b"line 1\r\n", false),
+            ),
+            (true, false, false),
+        );
     }
 
     /// A viewer whose stream is dropped while its repaint holds the terminal a
