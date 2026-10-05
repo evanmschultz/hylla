@@ -163,31 +163,37 @@ pub fn install(app: &tauri::AppHandle) {
     };
     hear_clicks(mtm, &center);
     log::info!("notices: listening for clicks on notices");
+    super::clear_earlier_if_unseen(&app.config().identifier, || {
+        center.removeAllDeliveredNotifications();
+    });
 }
 
-/// Brings the main window forward and tells the webview what to open, or why
-/// nothing can be. Off the main thread: this runs inside the delegate
-/// callback, and window calls from there wait on the very loop that is
-/// running them.
+/// Brings the main window forward, unless the build runs unseen, and tells
+/// the webview what to open, or why nothing can be. Off the main thread:
+/// this runs inside the delegate callback, and window calls from there wait
+/// on the very loop that is running them.
 fn open(app: tauri::AppHandle, opened: Result<Option<NoticeTarget>, LostReason>) {
     tauri::async_runtime::spawn(async move {
-        if let Some(main) = app.get_webview_window("main") {
-            if let Err(e) = main
-                .unminimize()
-                .and_then(|()| main.show())
-                .and_then(|()| main.set_focus())
-            {
-                log::error!("notices: could not bring the window forward: {e}");
-            }
-        }
-        let told = match opened {
-            Ok(Some(target)) => app.emit_to("main", NOTICE_OPEN_EVENT, target),
-            Ok(None) => Ok(()),
-            Err(why) => app.emit_to("main", NOTICE_LOST_EVENT, why),
-        };
-        if let Err(e) = told {
-            log::error!("notices: the window was not told what the click was for: {e}");
-        }
+        super::answer_click(
+            &app.config().identifier,
+            || {
+                let Some(main) = app.get_webview_window("main") else {
+                    return Ok(());
+                };
+                main.unminimize()
+                    .and_then(|()| main.show())
+                    .and_then(|()| main.set_focus())
+                    .map_err(|e| e.to_string())
+            },
+            || {
+                match opened {
+                    Ok(Some(target)) => app.emit_to("main", NOTICE_OPEN_EVENT, target),
+                    Ok(None) => Ok(()),
+                    Err(why) => app.emit_to("main", NOTICE_LOST_EVENT, why),
+                }
+                .map_err(|e| e.to_string())
+            },
+        );
     });
 }
 

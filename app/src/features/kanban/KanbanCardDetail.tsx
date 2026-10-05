@@ -40,6 +40,12 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useBack } from "@/lib/back";
 import {
+  clearFieldDraft,
+  fieldDraftKey,
+  readFieldDraftsUnder,
+  useFieldDraft,
+} from "@/lib/fieldDraft";
+import {
   type CardAnswerOutcome,
   type HyllaClient,
   HyllaClientError,
@@ -49,14 +55,9 @@ import {
   type KanbanFreeCard,
   type KanbanQuestion,
 } from "@/lib/hylla";
-import {
-  clearFieldDraft,
-  fieldDraftKey,
-  readFieldDraftsUnder,
-  useFieldDraft,
-} from "@/lib/fieldDraft";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
+import type { HeadingLevel } from "@/modules/markdown/MarkdownText";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import {
   ArrowDown01Icon,
@@ -90,6 +91,7 @@ import {
   type Viewing,
 } from "./Attachments";
 import { columnLabel, isBoardCard, questionText } from "./board";
+import { CardText, type ShownAs, ShownAsSwitch } from "./CardText";
 import { useCardHeader } from "./useCardHeader";
 
 /** Either card the board shows. */
@@ -173,16 +175,64 @@ function setRef<T>(ref: Ref<T> | undefined, value: T | null): void {
   else if (ref != null) (ref as { current: T | null }).current = value;
 }
 
-function Entry({ entry }: { entry: KanbanEntry }): ReactElement {
+/**
+ * One answer, comment or outcome: its text, its files, who wrote it, and the
+ * switch to its raw text.
+ *
+ * @param kind what it is, said with its switch: "answer", "comment"
+ */
+function Entry({
+  entry,
+  kind,
+  under,
+}: {
+  entry: KanbanEntry;
+  kind: string;
+  /** The level of the heading the entry is listed under. */
+  under: HeadingLevel;
+}): ReactElement {
+  const [shownAs, setShownAs] = useState<ShownAs>("rendered");
   return (
     <li
       data-entry-id={entry.id}
       className="flex flex-col gap-1.5 rounded-md border px-2 py-1.5"
     >
-      <p className="whitespace-pre-wrap">{entry.body}</p>
+      <CardText text={entry.body} shownAs={shownAs} under={under} />
       <AttachmentList attachments={entry.attachments} />
-      <p className="text-xs text-muted-foreground">{entry.author}</p>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <p className="text-xs text-muted-foreground">{entry.author}</p>
+        <ShownAsSwitch
+          shownAs={shownAs}
+          onChange={setShownAs}
+          of={`${kind} by ${entry.author}`}
+        />
+      </div>
     </li>
+  );
+}
+
+/**
+ * The card's heading levels: its title, a section, a question. Card text
+ * names the one it sits under, so its own headings go below it.
+ */
+const TITLE_LEVEL = 2;
+const SECTION_LEVEL = 3;
+const QUESTION_LEVEL = 4;
+
+/** A board card's own text, with the switch to its raw text under it. */
+function CardBody({ text }: { text: string }): ReactElement {
+  const [shownAs, setShownAs] = useState<ShownAs>("rendered");
+  return (
+    <div className="flex flex-col gap-1.5">
+      <CardText text={text} shownAs={shownAs} under={TITLE_LEVEL} />
+      <div className="flex justify-end">
+        <ShownAsSwitch
+          shownAs={shownAs}
+          onChange={setShownAs}
+          of="this card's text"
+        />
+      </div>
+    </div>
   );
 }
 
@@ -207,19 +257,27 @@ function Section({
 /** Text shown only when asked for; native, so keyboard and screen readers get it free. */
 function More({
   summary,
-  of,
+  ofId,
   children,
 }: {
   summary: string;
-  /** Heard after the summary where several share its words, so each names what it opens. */
-  of?: string;
+  /**
+   * The element whose words are heard after the summary where several share
+   * its words, so each names what it opens.
+   */
+  ofId?: string;
   children: ReactNode;
 }): ReactElement {
+  const summaryId = useId();
   return (
     <details className="group rounded-md">
-      <summary className="cursor-pointer rounded-sm text-sm text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring">
-        <span>{summary}</span>
-        {of !== undefined && <span className="sr-only">: {of}</span>}
+      <summary
+        aria-labelledby={
+          ofId === undefined ? undefined : `${summaryId} ${ofId}`
+        }
+        className="cursor-pointer rounded-sm text-sm text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+      >
+        <span id={summaryId}>{summary}</span>
       </summary>
       <div className="mt-1 whitespace-pre-wrap">{children}</div>
     </details>
@@ -377,7 +435,7 @@ export function scrollToShow(
 function AnswerForm({
   cardId,
   question,
-  headline,
+  headingId,
   client,
   onAnswered,
   onStale,
@@ -390,7 +448,11 @@ function AnswerForm({
 }: {
   cardId: string;
   question: KanbanQuestion;
-  headline: string;
+  /**
+   * The question's heading, which names the box: its words as shown, so a
+   * screen reader hears rendered Markdown, not its marks.
+   */
+  headingId: string;
   client: HyllaClient;
   /** The answer landed; `text` is what was sent. */
   onAnswered: (outcome: CardAnswerOutcome, text: string) => void;
@@ -545,10 +607,13 @@ function AnswerForm({
       className="flex flex-col gap-1.5 border-t pt-2"
     >
       <Label htmlFor={boxId}>Your answer</Label>
+      <span id={`${boxId}-to`} hidden>
+        Your answer to:
+      </span>
       <Textarea
         id={boxId}
         ref={attachBox}
-        aria-label={`Your answer to: ${headline}`}
+        aria-labelledby={`${boxId}-to ${headingId}`}
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={onKeyDown}
@@ -836,6 +901,15 @@ function QuestionItem({
     question.answers.length > 0 || sent === null ? question.answers : [sent];
   const open = answers.length === 0;
   const { headline, detail } = questionText(question);
+  // One switch for the whole question: its first line and the rest of it.
+  const [shownAs, setShownAs] = useState<ShownAs>("rendered");
+  const switchToRaw = (
+    <ShownAsSwitch
+      shownAs={shownAs}
+      onChange={setShownAs}
+      of={`question by ${question.author}`}
+    />
+  );
   const headingId = useId();
   const draft = useFieldDraft(answerDraftKey(cardId, question.id));
   const [text, , draftSent] = draft;
@@ -864,11 +938,21 @@ function QuestionItem({
       }`}
     >
       <h4 id={headingId} className="text-base font-medium break-words">
-        {headline}
+        <CardText
+          inline
+          text={headline}
+          shownAs={shownAs}
+          under={QUESTION_LEVEL}
+        />
       </h4>
-      <p className="text-xs text-muted-foreground">
-        {open ? "Open" : "Answered"} · asked by {question.author}
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <p className="text-xs text-muted-foreground">
+          {open ? "Open" : "Answered"} · asked by {question.author}
+        </p>
+        {/* A question with more to it has its switch with that text, out of
+            the room between the question and its answer box. */}
+        {detail === null && switchToRaw}
+      </div>
       {question.caused_by !== null && (
         <p className="text-sm" data-follows-up={question.caused_by}>
           {priorIndex === -1 ? (
@@ -888,15 +972,18 @@ function QuestionItem({
         </p>
       )}
       {detail !== null && (
-        <More summary="Show full question" of={headline}>
-          {detail}
+        <More summary="Show full question" ofId={headingId}>
+          <div className="flex flex-col gap-1.5">
+            <CardText text={detail} shownAs={shownAs} under={QUESTION_LEVEL} />
+            <div className="flex justify-end">{switchToRaw}</div>
+          </div>
         </More>
       )}
       <AttachmentList attachments={question.attachments} />
       {!open && (
         <ul aria-label="Answer" className="flex flex-col gap-1">
           {answers.map((a) => (
-            <Entry key={a.id} entry={a} />
+            <Entry key={a.id} entry={a} kind="answer" under={QUESTION_LEVEL} />
           ))}
         </ul>
       )}
@@ -906,7 +993,7 @@ function QuestionItem({
         <AnswerForm
           cardId={cardId}
           question={question}
-          headline={headline}
+          headingId={headingId}
           client={client}
           onAnswered={onAnswered}
           onStale={onStale}
@@ -924,10 +1011,13 @@ function QuestionItem({
 
 function Entries({
   title,
+  kind,
   entries,
   empty,
 }: {
   title: string;
+  /** What one of them is called: "comment". */
+  kind: string;
   entries: KanbanEntry[];
   empty: string | null;
 }): ReactElement | null {
@@ -939,7 +1029,7 @@ function Entries({
       ) : (
         <ul className="flex flex-col gap-2">
           {entries.map((e) => (
-            <Entry key={e.id} entry={e} />
+            <Entry key={e.id} entry={e} kind={kind} under={SECTION_LEVEL} />
           ))}
         </ul>
       )}
@@ -1666,7 +1756,9 @@ export function KanbanCardDetail({
             </Alert>
           )}
           {isBoardCard(card) && card.body.trim() !== "" && (
-            <More summary="About this card">{card.body}</More>
+            <More summary="About this card">
+              <CardBody key={card.id} text={card.body} />
+            </More>
           )}
           {cardFiles.length > 0 && (
             <Section title={`Linked files (${cardFiles.length})`}>
@@ -1717,11 +1809,13 @@ export function KanbanCardDetail({
           {/* A board card's empty thread is noise; a step's says it has none. */}
           <Entries
             title="Comments"
+            kind="comment"
             entries={card.comments}
             empty={board ? null : "No comments."}
           />
           <Entries
             title="Outcome"
+            kind="outcome"
             entries={card.outcomes}
             empty={board ? null : "No outcome yet."}
           />

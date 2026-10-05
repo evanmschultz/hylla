@@ -87,6 +87,22 @@ export class WebDriver {
     );
   }
 
+  /** One key pressed and let go, as the keyboard sends it: `` is Escape. */
+  async press(key: string): Promise<void> {
+    await call(this.base, "POST", `/session/${this.id}/actions`, {
+      actions: [
+        {
+          type: "key",
+          id: "keyboard",
+          actions: [
+            { type: "keyDown", value: key },
+            { type: "keyUp", value: key },
+          ],
+        },
+      ],
+    });
+  }
+
   /** The window as it is drawn, PNG bytes. */
   async screenshot(): Promise<Buffer> {
     const b64 = (await call(

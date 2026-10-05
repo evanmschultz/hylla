@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { movingMark } from "@/lib/boardReader.test-support";
+import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { HyllaClient, KanbanBoard } from "@/lib/hylla";
 import {
   pendingQuestion,
@@ -16,8 +18,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { movingMark } from "@/lib/boardReader.test-support";
-import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import KanbanPage from "./KanbanPage";
 import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
@@ -545,6 +545,7 @@ describe("KanbanPage board card", () => {
 function readOnly(read: () => KanbanBoard): HyllaClient {
   return {
     kanbanBoard: vi.fn(async () => read()),
+    kanbanBoardMark: movingMark(),
     kanbanCardAnswer: vi.fn(),
     workflowEvents: vi.fn(async () => ({ items: [], truncated: false })),
   } as unknown as HyllaClient;
@@ -693,6 +694,42 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
       timeout: POLL_INTERVAL_MS * 2,
     });
     expect(bell()).toEqual(["hylla.work@main/question/elsewhere"]);
+    useAgentStore.getState().clearNotifications();
+  }, 20_000);
+
+  it("takes a notice out of the bell once a read shows its question answered, with no card open", async () => {
+    const { useAgentStore } = await import("@/modules/agents/store/agentStore");
+    const bell = () =>
+      useAgentStore.getState().notifications.map((n) => n.questionId);
+    useAgentStore.getState().clearNotifications();
+    for (const questionId of [BOARD_Q2, "hylla.work@main/question/elsewhere"])
+      useAgentStore.getState().pushNotification({
+        source: "terminal",
+        agent: "orchestrator",
+        kind: "question",
+        tabId: 0,
+        leafId: 0,
+        title: questionId,
+        questionId,
+      });
+
+    // Nothing is opened here, so only the page's own read can drop it.
+    let read = twoQuestions();
+    render(<KanbanPage client={readOnly(() => read)} />);
+    await screen.findByRole("button", {
+      name: "Open Release name, 2 open questions, new",
+    });
+    expect(bell()).toContain(BOARD_Q2);
+
+    read = twoQuestions();
+    read.free_cards[0].questions[1].answers = [
+      { id: "a2", author: "developer", body: "yes" },
+    ];
+    await waitFor(() => expect(bell()).not.toContain(BOARD_Q2), {
+      timeout: POLL_INTERVAL_MS * 2,
+    });
+    expect(bell()).toEqual(["hylla.work@main/question/elsewhere"]);
+    expect(screen.queryByTestId("kanban-card-detail")).toBeNull();
     useAgentStore.getState().clearNotifications();
   }, 20_000);
 });

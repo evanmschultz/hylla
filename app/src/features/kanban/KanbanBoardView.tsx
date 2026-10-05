@@ -190,10 +190,8 @@ export function KanbanBoardView({
       ))}
       {/* Horizontal scroll-snap column strip: the strip owns the overflow so
           the page body never grows a horizontal scrollbar at any column count. */}
-      {/* `data-keeps-scroll`: opening a card and coming back puts each of
-          these where it was (`keepScroll`). */}
       <div
-        data-keeps-scroll=""
+        data-column-strip=""
         className="flex min-h-0 flex-1 snap-x snap-mandatory gap-3 overflow-x-auto pb-2"
       >
         {columns.map(({ name, label, cards, boardCards }) => (
@@ -215,10 +213,7 @@ export function KanbanBoardView({
             </div>
             {/* The padding holds a bubble that sits out over a card's
                 corner, which the scroller would otherwise cut off. */}
-            <div
-              data-keeps-scroll=""
-              className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-1"
-            >
+            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-1">
               {boardCards.map((card) => (
                 <BoardCard
                   key={card.id}

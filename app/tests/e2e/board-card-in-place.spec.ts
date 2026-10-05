@@ -64,7 +64,7 @@ function mint(
 async function place(page: Page, cardId: string) {
   return page.evaluate((id) => {
     const strip = document.querySelector<HTMLElement>(
-      '[data-testid="kanban-board"] [data-keeps-scroll]',
+      '[data-testid="kanban-board"] [data-column-strip]',
     );
     const button = document.querySelector<HTMLElement>(
       `[data-board-card-id="${id}"]`,
@@ -99,7 +99,7 @@ async function armReturn(page: Page, cardId: string): Promise<void> {
       if (document.querySelector('[data-testid="kanban-card-detail"]')) return;
       seen.disconnect();
       const strip = document.querySelector<HTMLElement>(
-        '[data-testid="kanban-board"] [data-keeps-scroll]',
+        '[data-testid="kanban-board"] [data-column-strip]',
       );
       const button = document.querySelector<HTMLElement>(
         `[data-board-card-id="${id}"]`,
@@ -166,6 +166,11 @@ test.describe("a card in the board's own area (live devserver)", () => {
     await expect(opener).toBeInViewport();
     const before = await place(page, oldest);
     expect(before.column).toBe(COLUMN);
+    // On a phone the card's column is reached sideways, so the way back must
+    // keep the strip's sideways place too, in WebKit as in Chromium.
+    if ((page.viewportSize()?.width ?? 0) < 600) {
+      expect(before.strip, "the strip is scrolled sideways").toBeGreaterThan(0);
+    }
     expect(
       before.page + before.strip + before.list,
       `the board is scrolled before the card opens: ${JSON.stringify(before)}`,

@@ -537,7 +537,7 @@ pub struct CardWriteParams {
     pub card_id: String,
     /// The author; pinned by policy.
     pub agent_id: String,
-    /// Free text.
+    /// The question, in Markdown.
     pub body: String,
 }
 
@@ -558,7 +558,7 @@ pub struct CardNoteParams {
     /// Who writes. The orchestrator must give it. A card-pinned agent writes
     /// as its pinned agent and can name no one else.
     pub author: Option<String>,
-    /// Free text.
+    /// The text, in Markdown.
     pub body: String,
 }
 
@@ -714,9 +714,9 @@ pub struct CardCreateParams {
     pub author: String,
     /// A declared board column.
     pub column: String,
-    /// Short title.
+    /// Short title, shown as written.
     pub title: String,
-    /// Full text.
+    /// Full text, in Markdown.
     pub body: String,
     /// Corpus nodes it concerns.
     #[serde(default)]
@@ -788,9 +788,9 @@ pub struct QuestionAskParams {
     pub card_id: String,
     /// Who asks.
     pub author: String,
-    /// One line: what a notification shows.
+    /// One line: what a notification shows. Markdown.
     pub title: String,
-    /// The full explanation.
+    /// The full explanation, in Markdown.
     pub body: String,
     /// Corpus nodes it concerns.
     #[serde(default)]
@@ -827,7 +827,7 @@ pub struct QuestionAnswerParams {
     pub question_id: String,
     /// Who replies.
     pub author: String,
-    /// The answer, or the follow-up question's full text.
+    /// The answer, or the follow-up question's full text, in Markdown.
     pub body: String,
     /// Present: record the reply as a new question linked to this one, which
     /// stays open. Absent: answer it; a question takes one answer.
@@ -3141,7 +3141,7 @@ impl HyllaServer {
     /// Comments on the card the caller reaches.
     #[tool(
         name = "hylla_card_comment",
-        description = "Adds a comment to a kanban card. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author."
+        description = "Adds a comment to a kanban card. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author. The body is Markdown, shown rendered."
     )]
     async fn hylla_card_comment_tool(
         &self,
@@ -3156,7 +3156,7 @@ impl HyllaServer {
     /// Asks a question on the pinned card as the pinned agent.
     #[tool(
         name = "hylla_card_ask",
-        description = "Raises a question on the pinned kanban card as the pinned agent."
+        description = "Raises a question on the pinned kanban card as the pinned agent. The body is Markdown, shown rendered."
     )]
     async fn hylla_card_ask_tool(
         &self,
@@ -3171,7 +3171,7 @@ impl HyllaServer {
     /// Records an outcome on the card the caller reaches.
     #[tool(
         name = "hylla_card_outcome",
-        description = "Records an outcome on a kanban card. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author."
+        description = "Records an outcome on a kanban card. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author. The body is Markdown, shown rendered."
     )]
     async fn hylla_card_outcome_tool(
         &self,
@@ -3201,7 +3201,7 @@ impl HyllaServer {
     /// Posts a card to a declared column.
     #[tool(
         name = "hylla_card_create",
-        description = "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. A column declared needs_human makes the card ask the developer: a question from its title and text, pushed like any question."
+        description = "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. The text is Markdown, shown rendered. A column declared needs_human makes the card ask the developer: a question from its title and text, pushed like any question."
     )]
     async fn hylla_card_create_tool(
         &self,
@@ -3291,7 +3291,7 @@ impl HyllaServer {
     /// Asks the developer a question on a card.
     #[tool(
         name = "hylla_question_ask",
-        description = "Orch-only: asks a question on a card, with a one-line title for notifications, a full explanation, and optional refs to corpus nodes and work nodes."
+        description = "Orch-only: asks a question on a card, with a one-line title for notifications, a full explanation, and optional refs to corpus nodes and work nodes. Title and explanation are Markdown, shown rendered."
     )]
     async fn hylla_question_ask_tool(
         &self,
@@ -3306,7 +3306,7 @@ impl HyllaServer {
     /// Many board writes in one call, checked whole before any lands.
     #[tool(
         name = "hylla_board_batch",
-        description = "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask, comment, outcome, attach), each with its single tool's arguments and checks. Every item is checked before any is written, so one bad item writes nothing. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed."
+        description = "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask, comment, outcome, attach), each with its single tool's arguments and checks. Every item is checked before any is written, so one bad item writes nothing. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered."
     )]
     async fn hylla_board_batch_tool(
         &self,
@@ -3321,7 +3321,7 @@ impl HyllaServer {
     /// Many writes onto the pinned card in one call.
     #[tool(
         name = "hylla_card_batch",
-        description = "Adds many comments, questions and outcomes to the pinned kanban card as the pinned agent, in order. Every item is checked before any is written; each gets its own audit row and outcome, and a write that fails midway stops the batch and the error lists which items landed."
+        description = "Adds many comments, questions and outcomes to the pinned kanban card as the pinned agent, in order. Every item is checked before any is written; each gets its own audit row and outcome, and a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered."
     )]
     async fn hylla_card_batch_tool(
         &self,
@@ -3336,7 +3336,7 @@ impl HyllaServer {
     /// Answers a question, or records a clarifying question as its reply.
     #[tool(
         name = "hylla_question_answer",
-        description = "Orch-only: answers a question (one answer each), or with follow_up records a clarifying question linked to it by caused_by; the original stays open."
+        description = "Orch-only: answers a question (one answer each), or with follow_up records a clarifying question linked to it by caused_by; the original stays open. The reply is Markdown, shown rendered."
     )]
     async fn hylla_question_answer_tool(
         &self,

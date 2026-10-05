@@ -101,6 +101,114 @@ fn a_focused_window_elsewhere_gets_a_toast_and_an_unfocused_one_a_system_notice(
     assert_eq!(decide(&notices(), &behind, AT_DESK).0, DesktopRoute::System);
 }
 
+/// The real app and the developer's dev build put a notice in front of the
+/// person; a lane's test build, driven behind their work, never does.
+#[test]
+fn only_a_lane_test_build_runs_unseen() {
+    // A build with the WebDriver in it is driven unseen whatever it is named.
+    let driven = cfg!(feature = "wdio");
+    for shown in ["app.hylla", "app.hylla.dev", "app.hylla.testing"] {
+        assert_eq!(runs_unseen(shown), driven, "{shown}");
+    }
+    for unseen in ["app.hylla.test.boardcard", "app.hylla.test.x"] {
+        assert!(runs_unseen(unseen), "{unseen} runs unseen");
+    }
+}
+
+const TEST_BUILD: &str = "app.hylla.test.boardcard";
+const REAL_APP: &str = "app.hylla";
+
+/// A test build never hands macOS a notice; the real app does, unless the
+/// build carries the WebDriver and so runs unseen whatever its name.
+#[test]
+fn a_test_build_posts_no_system_notice() {
+    let mut posted = 0;
+    let shown = post_unless_unseen(TEST_BUILD, || {
+        posted += 1;
+        Ok(())
+    });
+    assert_eq!(shown, Ok(()), "a test build's notice is not an error");
+    assert_eq!(posted, 0, "a test build posted a system notice");
+
+    let mut posted = 0;
+    let shown = post_unless_unseen(REAL_APP, || {
+        posted += 1;
+        Err("the post failed".to_owned())
+    });
+    if cfg!(feature = "wdio") {
+        assert_eq!((posted, shown), (0, Ok(())));
+    } else {
+        assert_eq!(posted, 1, "the real app posts its notice");
+        assert_eq!(
+            shown,
+            Err("the post failed".to_owned()),
+            "a failed post is not hidden"
+        );
+    }
+}
+
+/// A click on a notice tells a test build's webview what to open, and never
+/// brings its window over the developer's work.
+#[test]
+fn a_notice_click_never_raises_a_test_builds_window() {
+    let (mut raised, mut told) = (0, 0);
+    answer_click(
+        TEST_BUILD,
+        || {
+            raised += 1;
+            Ok(())
+        },
+        || {
+            told += 1;
+            Ok(())
+        },
+    );
+    assert_eq!(raised, 0, "a click raised a test build's window");
+    assert_eq!(told, 1, "the webview still hears what the click was for");
+
+    let (mut raised, mut told) = (0, 0);
+    answer_click(
+        REAL_APP,
+        || {
+            raised += 1;
+            Err("no window".to_owned())
+        },
+        || {
+            told += 1;
+            Ok(())
+        },
+    );
+    let expect_raised = usize::from(!cfg!(feature = "wdio"));
+    assert_eq!(
+        raised, expect_raised,
+        "the real app comes forward on a click"
+    );
+    assert_eq!(
+        told, 1,
+        "a window that would not come forward still hears the click"
+    );
+}
+
+/// At launch a test build clears every notice an earlier build left, since a
+/// click on one makes macOS bring the test build forward; the real app keeps
+/// its own.
+#[test]
+fn a_test_build_clears_earlier_notices_at_launch() {
+    let mut cleared = 0;
+    assert!(clear_earlier_if_unseen(TEST_BUILD, || cleared += 1));
+    assert_eq!(cleared, 1, "a test build left earlier notices in place");
+
+    let mut cleared = 0;
+    let said = clear_earlier_if_unseen(REAL_APP, || cleared += 1);
+    let expect = cfg!(feature = "wdio");
+    assert_eq!(said, expect);
+    assert_eq!(
+        cleared,
+        usize::from(expect),
+        "the real app cleared the person's notices"
+    );
+}
+
 #[test]
 fn the_phone_hears_only_when_the_desktop_is_not_in_use_or_a_phone_is_on_the_link() {
     let r = request(NoticeKind::Attention);

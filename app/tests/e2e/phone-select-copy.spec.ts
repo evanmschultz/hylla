@@ -1,5 +1,4 @@
-import { expect, type Page, test, type TestInfo } from "@playwright/test";
-
+import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { BACKEND_ADDR, BACKEND_URL } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 import { framePhoneShell } from "./fake-keyboard";
@@ -153,8 +152,11 @@ function handleDragCancelled(page: Page): Promise<boolean> {
     .getByRole("heading", { name: HEADLINE })
     .evaluate((el) => {
       // Anchored in the text node, as a long-press anchors it: the lock lets
-      // a selection anchored on the element itself through.
-      const text = el.firstChild;
+      // a selection anchored on the element itself through. The heading's
+      // words sit inside its rendered Markdown (DL-464).
+      const text = document
+        .createTreeWalker(el, NodeFilter.SHOW_TEXT)
+        .nextNode();
       if (!(text instanceof Text)) throw new Error("heading holds no text");
       const range = document.createRange();
       range.setStart(text, 0);

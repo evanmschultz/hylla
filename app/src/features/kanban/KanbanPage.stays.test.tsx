@@ -19,6 +19,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { wordsOf } from "./CardText.test-support";
 import { answerDraftKey } from "./KanbanCardDetail";
 import KanbanPage from "./KanbanPage";
 import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
@@ -1071,7 +1072,7 @@ describe("a card open while somebody else changes the board", () => {
     expect(item.getAttribute("data-question-open")).toBe("false");
     expect(item.textContent).toContain("Answered");
     expect(item.textContent).not.toContain("Open");
-    expect(within(item).getByRole("list", { name: "Answer" }).textContent).toBe(
+    expect(wordsOf(within(item).getByRole("list", { name: "Answer" }))).toBe(
       `${TYPED}You`,
     );
     expect(screen.queryByLabelText(BOX)).toBe(null);

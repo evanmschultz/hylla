@@ -14,7 +14,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { invoke } from "@tauri-apps/api/core";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { AgentIcon } from "../lib/agentIcon";
 import { displayAgent } from "../lib/format";
 import type { AgentNotification, AgentStatus } from "../lib/types";
@@ -234,18 +234,26 @@ export function NotificationBell({
     }
   };
 
+  // A row that took the person somewhere put focus there: a terminal, or a
+  // question's answer box. The popover closing a moment later must not take
+  // focus back to the bell.
+  const wentSomewhere = useRef(false);
+
   const activate = (tabId: number, leafId: number) => {
+    wentSomewhere.current = true;
     onActivate(tabId, leafId);
     setOpen(false);
   };
 
   const activateLocal = () => {
+    wentSomewhere.current = true;
     onActivateLocal();
     setOpen(false);
   };
 
   // An opened notice has done its job, so it leaves the list.
   const activateNotification = (n: AgentNotification) => {
+    wentSomewhere.current = true;
     dismissNotification(n.id);
     if (n.source === "local") activateLocal();
     else if (n.questionId !== undefined) {
@@ -290,6 +298,10 @@ export function NotificationBell({
         align="end"
         sideOffset={8}
         className="w-80 overflow-hidden p-0 gap-0.5"
+        onCloseAutoFocus={(e) => {
+          if (wentSomewhere.current) e.preventDefault();
+          wentSomewhere.current = false;
+        }}
       >
         <div className="flex h-10 items-center gap-2 px-3 pt-0.5">
           <span className="flex gap-1 text-[0.8125rem] text-foreground">

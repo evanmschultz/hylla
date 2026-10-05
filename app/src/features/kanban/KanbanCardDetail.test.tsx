@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type {
   CardAnswerOutcome,
   HyllaClient,
@@ -18,9 +19,9 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { questionText } from "./board";
+import { wordsOf } from "./CardText.test-support";
 import {
   answerDraftKey,
   answeredMessage,
@@ -713,6 +714,126 @@ describe("KanbanCardDetail on a board card", () => {
     );
   });
 
+  it("keeps its title the top heading over every heading in its text", async () => {
+    const shown = boardCard();
+    shown.body = "# Plan\n\n## Steps\n\nThe body ends.";
+    shown.comments = [
+      { id: "c1", author: "builder", body: "# Note\n\nThe comment ends." },
+    ];
+    shown.questions = [
+      {
+        id: FIRST_Q,
+        author: "orchestrator",
+        title: "# Which name?",
+        body: "# Why\n\nThe detail ends.",
+        caused_by: null,
+        answers: [
+          {
+            id: "a1",
+            author: "developer",
+            body: "# Fjord\n\nThe answer ends.",
+          },
+        ],
+      },
+    ];
+    renderPanel(vi.fn(), shown);
+    const panel = screen.getByRole("region", { name: "Release name" });
+    for (const end of [
+      "The body ends.",
+      "The comment ends.",
+      "The detail ends.",
+      "The answer ends.",
+    ])
+      await within(panel).findByText(end);
+
+    const headings = [
+      ...panel.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6"),
+    ].map((h) => ({
+      level: Number(h.tagName[1]),
+      words: h.textContent ?? "",
+      markdown: h.hasAttribute("data-markdown-heading"),
+      small: h.className.includes("text-sm"),
+    }));
+    // The title leads, and nothing after it ranks with or above it.
+    expect(headings[0]).toMatchObject({ level: 2, words: "Release name" });
+    expect(headings.slice(1).filter((h) => h.level <= 2)).toEqual([]);
+    // Heading order: never more than one level deeper than the one before.
+    headings.slice(1).forEach((h, i) => {
+      expect(h.level, h.words).toBeLessThanOrEqual(headings[i].level + 1);
+    });
+    // Each Markdown heading sits one level under the heading it is shown under.
+    expect(
+      headings.filter((h) => h.markdown).map((h) => [h.words, h.level]),
+    ).toEqual([
+      ["Plan", 3],
+      ["Steps", 4],
+      ["Why", 5],
+      ["Fjord", 5],
+      ["Note", 4],
+    ]);
+    expect(headings.filter((h) => h.markdown && !h.small)).toEqual([]);
+    // A heading in a question's one line is only its words.
+    expect(
+      screen.getByRole("heading", { level: 4, name: "Which name?" }),
+    ).toBeTruthy();
+  });
+
+  it("places text that starts below `#` by its own top heading, skipping no level", async () => {
+    const shown = boardCard();
+    shown.body = "## Why\n\n### Detail\n\nThe body ends.";
+    shown.comments = [
+      { id: "c1", author: "builder", body: "### Note\n\nThe comment ends." },
+    ];
+    shown.questions = [
+      {
+        id: FIRST_Q,
+        author: "orchestrator",
+        title: "Which name?",
+        body: "## Why\n\nThe detail ends.",
+        caused_by: null,
+        answers: [
+          {
+            id: "a1",
+            author: "developer",
+            body: "#### Fjord\n\nThe answer ends.",
+          },
+        ],
+      },
+    ];
+    renderPanel(vi.fn(), shown);
+    const panel = screen.getByRole("region", { name: "Release name" });
+    for (const end of [
+      "The body ends.",
+      "The comment ends.",
+      "The detail ends.",
+      "The answer ends.",
+    ])
+      await within(panel).findByText(end);
+
+    const headings = [
+      ...panel.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6"),
+    ].map((h) => ({
+      level: Number(h.tagName[1]),
+      words: h.textContent ?? "",
+      markdown: h.hasAttribute("data-markdown-heading"),
+      small: h.className.includes("text-sm"),
+    }));
+    expect(headings[0]).toMatchObject({ level: 2, words: "Release name" });
+    headings.slice(1).forEach((h, i) => {
+      expect(h.level, h.words).toBeLessThanOrEqual(headings[i].level + 1);
+    });
+    expect(
+      headings.filter((h) => h.markdown).map((h) => [h.words, h.level]),
+    ).toEqual([
+      ["Why", 3],
+      ["Detail", 4],
+      ["Why", 5],
+      ["Fjord", 5],
+      ["Note", 4],
+    ]);
+    expect(headings.filter((h) => h.markdown && !h.small)).toEqual([]);
+  });
+
   it("leads each question with one line and keeps the rest behind a disclosure", () => {
     renderPanel(vi.fn(), boardCard());
     const first = screen.getByRole("listitem", {
@@ -735,14 +856,17 @@ describe("KanbanCardDetail on a board card", () => {
   // list of controls unable to say which question each one opens.
   it("names each Show full question after its own question", () => {
     renderPanel(vi.fn(), boardCard());
-    const names = screen
-      .getAllByText("Show full question")
-      .map((el) =>
-        (el.closest("summary")?.textContent ?? "").replace(/\s+/g, " ").trim(),
-      );
+    // Named by its words then the question's heading, as shown: rendered
+    // Markdown, never its marks.
+    const names = screen.getAllByText("Show full question").map((el) =>
+      (el.closest("summary")?.getAttribute("aria-labelledby") ?? "")
+        .split(" ")
+        .map((id) => document.getElementById(id)?.textContent ?? "")
+        .join(" "),
+    );
     expect(names).toEqual([
-      "Show full question: Which name should the release use?",
-      "Show full question: Show it in the title bar?",
+      "Show full question Which name should the release use?",
+      "Show full question Show it in the title bar?",
     ]);
   });
 
@@ -1438,7 +1562,7 @@ describe("an answer just sent", () => {
     });
     expect(item.getAttribute("data-question-open")).toBe("false");
     expect(item.textContent).toContain("Answered · asked by orchestrator");
-    expect(within(item).getByRole("list", { name: "Answer" }).textContent).toBe(
+    expect(wordsOf(within(item).getByRole("list", { name: "Answer" }))).toBe(
       "FjordYou",
     );
     // The other open question is still open, with its own box.
@@ -1474,9 +1598,11 @@ describe("an answer just sent", () => {
     ];
     view.rerender(<KanbanCardDetail card={read} {...props} />);
     expect(
-      within(screen.getByRole("listitem", { name })).getByRole("list", {
-        name: "Answer",
-      }).textContent,
+      wordsOf(
+        within(screen.getByRole("listitem", { name })).getByRole("list", {
+          name: "Answer",
+        }),
+      ),
     ).toBe("Fjorddeveloper");
   });
 });
@@ -1831,5 +1957,152 @@ describe("an answer box opened on a kept answer", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe("card text as Markdown (DL-464)", () => {
+  /** A board card whose every piece of text is written in Markdown. */
+  function markdownCard(): KanbanFreeCard {
+    const c = boardCard();
+    c.body = "The build needs **a name**.\n\n- short\n- easy to say";
+    c.questions = [
+      {
+        id: FIRST_Q,
+        author: "orchestrator",
+        title: null,
+        body: "Use **Fjord**?\nOr `lagom`, see the list.",
+        caused_by: null,
+        answers: [
+          {
+            id: "hylla.work@main/answer/md",
+            author: "developer",
+            body: "**Yes**, Fjord.",
+          },
+        ],
+      },
+    ];
+    c.comments = [
+      {
+        id: "hylla.work@main/comment/md",
+        author: "planner",
+        body: "_Looks_ close.",
+      },
+    ];
+    c.outcomes = [
+      {
+        id: "hylla.work@main/outcome/md",
+        author: "runtime",
+        body: "Named **Fjord**.",
+      },
+    ];
+    return c;
+  }
+
+  const SWITCHES = [
+    "Show this card's text as",
+    "Show question by orchestrator as",
+    "Show answer by developer as",
+    "Show comment by planner as",
+    "Show outcome by runtime as",
+  ];
+
+  it("shows every piece rendered, each with its own switch to raw", async () => {
+    renderPanel(vi.fn(), markdownCard());
+    const panel = screen.getByTestId("kanban-card-detail");
+    // Folded text is still on the page, as a reader who opens it finds it.
+    await waitFor(() =>
+      expect(
+        panel.querySelectorAll(
+          '[data-card-text="rendered"] [data-streamdown="strong"]',
+        ),
+      ).toHaveLength(4),
+    );
+    expect(wordsOf(panel)).not.toContain("**");
+    expect(wordsOf(panel)).not.toContain("`lagom`");
+    expect(
+      panel.querySelector('[data-card-text] [data-streamdown="list-item"]'),
+    ).not.toBeNull();
+    expect(
+      screen.getByRole("heading", { level: 4, name: "Use Fjord?" }),
+    ).toBeTruthy();
+    for (const name of SWITCHES) {
+      const sw = screen.getByRole("group", { name });
+      expect(
+        within(sw)
+          .getByRole("button", { name: "Rendered" })
+          .getAttribute("aria-pressed"),
+      ).toBe("true");
+      expect(
+        within(sw)
+          .getByRole("button", { name: "Raw" })
+          .getAttribute("aria-pressed"),
+      ).toBe("false");
+    }
+  });
+
+  it("switches one piece to its raw text and back, leaving the others rendered", async () => {
+    renderPanel(vi.fn(), markdownCard());
+    const comment = (await screen.findByText("planner")).closest("li");
+    if (comment === null) throw new Error("no comment");
+    await waitFor(() => expect(comment.querySelector("em")).not.toBeNull());
+    const sw = screen.getByRole("group", {
+      name: "Show comment by planner as",
+    });
+    fireEvent.click(within(sw).getByRole("button", { name: "Raw" }));
+    expect(comment.querySelector('[data-card-text="raw"]')?.textContent).toBe(
+      "_Looks_ close.",
+    );
+    expect(
+      within(sw)
+        .getByRole("button", { name: "Raw" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    // The others are untouched.
+    expect(
+      screen
+        .getByTestId("kanban-card-detail")
+        .querySelectorAll('[data-card-text="raw"]'),
+    ).toHaveLength(1);
+
+    // One switch takes the whole question, its first line and the rest.
+    const question = screen.getByRole("group", {
+      name: "Show question by orchestrator as",
+    });
+    fireEvent.click(within(question).getByRole("button", { name: "Raw" }));
+    const item = document.querySelector(`[data-question-id="${FIRST_Q}"]`);
+    expect(item?.querySelector("h4")?.textContent).toBe("Use **Fjord**?");
+    expect(
+      [...(item?.querySelectorAll('[data-card-text="raw"]') ?? [])].map(
+        (el) => el.textContent,
+      ),
+    ).toEqual(["Use **Fjord**?", "Or `lagom`, see the list."]);
+
+    fireEvent.click(within(sw).getByRole("button", { name: "Rendered" }));
+    await waitFor(() =>
+      expect(comment.querySelector("em")?.textContent).toBe("Looks"),
+    );
+    expect(comment.querySelector('[data-card-text="raw"]')).toBeNull();
+  });
+
+  it("names an answer box by its question as shown, never by its marks", async () => {
+    const c = markdownCard();
+    c.questions[0].answers = [];
+    renderPanel(vi.fn(), c);
+    expect(
+      await screen.findByLabelText("Your answer to: Use Fjord?"),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText(/\*\*/)).toBeNull();
+  });
+
+  it("shows text someone typed as written, Markdown and all, once raw", async () => {
+    renderPanel(vi.fn(), markdownCard());
+    const body = screen.getByRole("group", {
+      name: "Show this card's text as",
+    });
+    fireEvent.click(within(body).getByRole("button", { name: "Raw" }));
+    expect(
+      body.closest("details")?.querySelector('[data-card-text="raw"]')
+        ?.textContent,
+    ).toBe("The build needs **a name**.\n\n- short\n- easy to say");
   });
 });

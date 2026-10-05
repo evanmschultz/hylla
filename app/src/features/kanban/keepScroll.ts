@@ -1,8 +1,11 @@
 /**
  * Where the board is scrolled to, kept while a card takes its place and put
- * back when the reader returns (DL-460): the page around the board, the
- * column strip, and each column. The board stays mounted while hidden, so
- * these are the same elements on return; only their offsets are lost.
+ * back when the reader returns (DL-460). The board stays mounted while
+ * hidden, and the engine keeps the offsets of the boxes inside it: the column
+ * strip and each column come back where they were, measured in Chromium and
+ * WebKit (`board-card-in-place.spec.ts`). What is lost is the scroll of the
+ * boxes AROUND the board, the page above all, which shrinks to the card's
+ * height while it is shown; those are put back here.
  *
  * The board can change while a card is open: cards added above, or answered
  * away from the waiting list. So the card the reader left from is put back
@@ -21,9 +24,6 @@ export function keepScroll(
   for (let el: HTMLElement | null = root; el; el = el.parentElement) {
     if (el.scrollTop !== 0 || el.scrollLeft !== 0)
       at.push({ el, top: el.scrollTop, left: el.scrollLeft });
-  }
-  for (const el of root.querySelectorAll<HTMLElement>("[data-keeps-scroll]")) {
-    at.push({ el, top: el.scrollTop, left: el.scrollLeft });
   }
   const anchorTop = anchor?.getBoundingClientRect().top ?? null;
   return (anchorNow) => {

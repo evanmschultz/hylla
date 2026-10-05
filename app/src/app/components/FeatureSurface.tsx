@@ -45,13 +45,17 @@ const SHOW_WAIT_FRAMES = 30;
 /**
  * Focuses `el` once it is on screen. A view asked into a folded sidebar is
  * adopted only after the sidebar has unfolded, and focus on a detached node
- * goes nowhere.
+ * goes nowhere. Focus the view itself has put somewhere inside it by then
+ * stays there: a question opened from a notice has its answer box focused,
+ * and taking focus to the view's edge would lose it.
  */
-function focusWhenShown(el: HTMLElement | null): () => void {
+export function focusWhenShown(el: HTMLElement | null): () => void {
   let frame = 0;
   let left = SHOW_WAIT_FRAMES;
   const tryFocus = () => {
     if (el?.isConnected && el.getClientRects().length > 0) {
+      if (el.contains(document.activeElement) && document.activeElement !== el)
+        return;
       holdFocus(el);
       return;
     }
