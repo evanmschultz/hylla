@@ -17015,3 +17015,33 @@ Broken if: a valid repo cannot be ingested; a monorepo part is left out or made 
 structural ingest of parts runs serially; the card header is rendered twice; the down arrow closes
 the keyboard or tapping text outside the box leaves it open.
 
+## DL-496 · GDD MERGE ORDER IS CONFIGURABLE; VERSION MEANS SEMVER AND A RECONCILIATION TOOL KEEPS WINDOWS TRUE; GDD ITERATIONS ARE CLAIMS AND COUNTS, NOT HISTORY; CORE TENET: PAUSE ONLY WHAT DEPENDS ON AN OPEN QUESTION (dev-ruled 2026-10-04, board card 4bd57c54)
+
+The developer, on the GDD copy plan's questions:
+
+1. (Q1) The merge order is a setting: default enrich on the task branch, then promote (DL-474);
+   promoting first and enriching after is an option, so nobody is forced to wait.
+2. (Version) "Version" means the project's semver release, which changes only when the project
+   bumps it; many personal projects have none. A snapshot is a local ingestion (each ingest or
+   merge). A git hash is the commit. A query "at version X" of code resolves to the EARLIEST git hash
+   carrying X — the released code; later hashes with the same version are drafts. For non-code
+   artifacts with no semver, versions are drafts and releases, with "draft" as the middle step;
+   whether that needs new database fields or extends the existing ones is an open question.
+3. A reconciliation tool sweeps the version, git-hash and snapshot windows of an existing artifact
+   against the real bytes and git history and corrects them: it runs on every new ingest of an
+   existing artifact, on pull-request review, and on demand; the user is prompted with what changed
+   and may send the result to the project's running agents so they query the right thing. The
+   database may drift only momentarily. Git-hash ordinals compare with <, <=, >, >= and =; an open
+   end is effectively infinity.
+4. (Q2/Q3) GDD iterations are not kept as node history: each edit an agent makes records a
+   one-sentence claim of what and why, with a count, in audit.db, linked to that edit's tool calls.
+   Git runs only once checks are green. A configurable GDD try limit escalates to the board (and the
+   user, per settings) when reached. Whether a short optional retention of intermediate versions is
+   worth having is decided after a small debate.
+5. CORE TENET (HYLLA.md §4): never build on an assumption. A lane that needs the developer's answer
+   sends a board notice, pauses only the parts that depend on it, and keeps doing the rest.
+
+Broken if: the merge order is fixed; a version query of code returns a later draft instead of the
+first release commit; windows disagree with git and nothing corrects them; GDD keeps every
+intermediate version; a lane builds on a guess instead of pausing that part.
+
