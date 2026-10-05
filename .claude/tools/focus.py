@@ -15,14 +15,24 @@ shell carries no such mark.
 WHY A WRAPPER FOR A BARE BINARY: `open` launches bundles only. A cargo-built `hylla-app` is placed
 in a minimal `.app` beside itself (hard link, so no bytes are copied) and launched as a bundle.
 
-WHY TRANSITIONS, NEVER "IS FRONTMOST": the developer may click a lane window to look at it. The
-check fails when the front CHANGES TO a watched app while it watches, which is what a launch or a
-test step does; a watched app already in front when the watch begins cannot be told apart from his
-own click, so it is reported, never counted as a pass or a failure. An unreadable front app is a
-failure: a check that cannot see is not a check that passed. When the front app QUITS, macOS hands
-the front to the next window in order, which can be a lane window sitting just behind it; that is
-measured here (another agent's app quit and a lane app became frontmost) and is reported, not
-counted, because the lane did nothing.
+WHY TRANSITIONS: the check fails when the front CHANGES TO a watched app while it watches, which is
+what a launch or a test step does. An unreadable front app is a failure: a check that cannot see is
+not a check that passed. When the front app QUITS, macOS hands the front to the next window in
+order, which can be a lane window sitting just behind it; that is reported, not counted, because the
+lane did nothing.
+
+WHY A TEST APP ALREADY IN FRONT FAILS: an agent runs the check around a step that drives the app.
+If the app holds the front when the watch begins, every key the step sends lands in it and every key
+the developer types does too, whoever put it there. Measured: a lane app held the front for an hour
+and a half after a window manager handed it over, and the check said "ok". A shared simulator
+viewer in front at the start is still only reported: it may be the developer's own.
+
+WHY LANE WINDOWS ARE PARKED (`park`): the developer runs AeroSpace, which tiles every new window into
+his focused workspace and, when a window there closes, activates another window there. Measured
+from WindowServer's log: eleven times in one night a lane app quit and AeroSpace's connection made a
+SIBLING lane app frontmost within 60 ms, taking the front from his own app, until that lane was
+released. A lane window moved to its own AeroSpace workspace is never a candidate, and moving it
+activates nothing.
 
 WHY NO ENV VALUE THAT LOOKS SECRET: `open --env` puts the value in argv, which every process can
 read.
@@ -134,11 +144,16 @@ class Watch:
         return self.verdict()
 
     def verdict(self):
-        """{"took": [(t, app)], "notes": [...], "errors": [...]}. Failed when took or errors."""
-        took, notes = [], []
+        """{"took", "front_at_start", "notes", "errors", "seen"}. Failed when any of took,
+        front_at_start or errors is non-empty."""
+        took, notes, at_start = [], [], []
         if self.seen and self.owned(self.seen[0][1]):
-            notes.append(f"{_label(self.seen[0][1])} was already frontmost when the watch began: "
-                         "a take-over cannot be told apart from the developer's own click")
+            first = self.seen[0][1]
+            if first[0] in SIM_VIEWERS:
+                notes.append(f"{_label(first)} was already frontmost when the watch began: a "
+                             "shared viewer may be the developer's own")
+            else:
+                at_start.append(first)
         for i, ((_, prev), (t, app)) in enumerate(zip(self.seen, self.seen[1:]), start=1):
             if self.owned(app) and not self.owned(prev):
                 if i in self.handoffs:
@@ -146,8 +161,8 @@ class Watch:
                                  f"{_label(prev)} exited: macOS handed it the front; not counted")
                 else:
                     took.append((t, app))
-        return {"took": took, "notes": notes, "errors": list(self.errors),
-                "seen": list(self.seen)}
+        return {"took": took, "front_at_start": at_start, "notes": notes,
+                "errors": list(self.errors), "seen": list(self.seen)}
 
 
 def _alive(pid):
@@ -161,7 +176,7 @@ def _alive(pid):
 
 
 def failed(verdict):
-    return bool(verdict["took"] or verdict["errors"])
+    return bool(verdict["took"] or verdict.get("front_at_start") or verdict["errors"])
 
 
 def _label(app):
@@ -170,7 +185,10 @@ def _label(app):
 
 
 def describe(verdict):
-    lines = [f"TOOK FOCUS at +{t}s: {_label(app)}" for t, app in verdict["took"]]
+    lines = [f"IN FRONT WHEN THE WATCH BEGAN: {_label(app)} — whatever a step sends now lands in "
+             "front of the developer; stop, release it, and drive nothing until his own app is "
+             "in front" for app in verdict.get("front_at_start", [])]
+    lines += [f"TOOK FOCUS at +{t}s: {_label(app)}" for t, app in verdict["took"]]
     lines += [f"FRONT UNREADABLE at +{t}s: {e}" for t, e in verdict["errors"]]
     lines += [f"note: {n}" for n in verdict["notes"]]
     if not failed(verdict):
@@ -292,6 +310,64 @@ def open_shared(app, runner=None, sleep=time.sleep, wait_s=LAUNCH_WAIT_S, clock=
         sleep(0.25)
 
 
+AEROSPACE_ID = "bobko.aerospace"
+LANE_WORKSPACE = "hylla-lanes"
+# A lane window appears once the page has painted; measured within seconds of launch.
+PARK_WAIT_S = 30.0
+_WINDOW_ROW = re.compile(r"^\s*(\d+)\|(\d+)\|(.*?)\s*$")
+
+
+def _windows(cli, runner):
+    """{window id: (pid, workspace)} of every window AeroSpace manages."""
+    code, out, err = _run([cli, "list-windows", "--all", "--format",
+                           "%{window-id}|%{app-pid}|%{workspace}"], runner)
+    if code:
+        raise FocusError(f"aerospace list-windows: {(err or out).strip()}")
+    rows = {}
+    for line in (out or "").splitlines():
+        m = _WINDOW_ROW.match(line)
+        if not m:
+            raise FocusError(f"aerospace list-windows printed {line!r}, not id|pid|workspace")
+        rows[int(m.group(1))] = (int(m.group(2)), m.group(3))
+    return rows
+
+
+def park(pid, runner=None, cli=None, sleep=time.sleep, clock=time.monotonic, wait_s=PARK_WAIT_S,
+         which=shutil.which):
+    """Moves every window of app `pid` out of the developer's AeroSpace workspace into
+    LANE_WORKSPACE (module docstring). Returns a line saying what it did.
+
+    AeroSpace not running: nothing tiles or refocuses, so nothing to do. Running but its CLI
+    missing or failing, or no window of `pid` within `wait_s`: FocusError, because a lane window
+    left in his workspace is exactly what hands the front over.
+    """
+    if not app_pids(AEROSPACE_ID, runner):
+        return "no AeroSpace running: nothing to park"
+    cli = cli or which("aerospace")
+    if not cli:
+        raise FocusError("AeroSpace runs but its `aerospace` CLI is not on PATH: cannot move the "
+                         "lane window out of the developer's workspace")
+    deadline = clock() + wait_s
+    while True:
+        mine = sorted(w for w, (p, _) in _windows(cli, runner).items() if p == pid)
+        if mine:
+            break
+        if clock() >= deadline:
+            raise FocusError(f"AeroSpace shows no window of pid {pid} within {wait_s:g}s: it was "
+                             "not moved out of the developer's workspace")
+        sleep(0.25)
+    for window in mine:
+        code, out, err = _run([cli, "move-node-to-workspace", "--window-id", str(window),
+                               LANE_WORKSPACE], runner)
+        if code:
+            raise FocusError(f"aerospace move-node-to-workspace {window}: {(err or out).strip()}")
+    rows = _windows(cli, runner)
+    left = [w for w in mine if rows.get(w, (pid, LANE_WORKSPACE))[1] != LANE_WORKSPACE]
+    if left:
+        raise FocusError(f"windows {left} of pid {pid} are still outside {LANE_WORKSPACE}")
+    return f"parked {len(mine)} window(s) of pid {pid} in AeroSpace workspace {LANE_WORKSPACE}"
+
+
 def wrap_binary(exe, bundle_id, name=None, dest_dir=None):
     """A minimal `.app` around a bare executable, so `open -g` can launch it. Returns its path.
 
@@ -359,6 +435,7 @@ def main(argv):
         # Before the watch ends, so a caller that sees the failure can still stop the app.
         print(f"pid {pid}", flush=True)
         w.pids.add(pid)
+        print(park(pid), flush=True)
         time.sleep(args.seconds)
     finally:
         v = w.stop()

@@ -20,9 +20,11 @@
                                                        put test cards on the lane test app's board
     python3 -B lanes.py release <job>                  what land.py runs: processes, sims, data
 
-APPS AND SIMULATORS LAUNCH IN THE BACKGROUND, VISIBLE, NEVER IN FRONT (`focus.py`). `app` and `sim`
-watch the front app through the launch and exit 1 if theirs took it; `focus-check` runs the same
-watch around any later step.
+APPS AND SIMULATORS LAUNCH IN THE BACKGROUND, NEVER IN FRONT (`focus.py`). `app` and `sim` watch the
+front app through the launch and exit 1 if theirs took it; `focus-check` runs the same watch around
+any later step, and fails when the lane's app is ALREADY in front as it begins. Under AeroSpace,
+`app` moves the lane window to its own workspace (`focus.park`): left in the developer's, it is
+what AeroSpace activates when another lane's app quits. WebDriver screenshots still render there.
 
 A SIMULATOR BOOTS HEADLESS; THE VIEWER IS OPT-IN (`sim --show`). `simctl io <udid> screenshot`
 needs no viewer. `--show` reuses a running viewer (Simulator.app, or Device Hub from Xcode 27) and
@@ -903,25 +905,29 @@ def build_app(repo, job, root=None, wdio=False):
     return bundle, conf, data, secs
 
 
-def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH_S):
-    """Launch the lane app in the BACKGROUND and prove it did not take the front.
+def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH_S,
+               launch=focus.launch, park=focus.park, sleep=time.sleep, watch=focus.Watch):
+    """Launch the lane app in the BACKGROUND, park its window off the developer's AeroSpace
+    workspace (`focus.park`), and prove it did not take the front.
 
-    Returns (pid, verdict). The app gets launchd's environment plus HYLLA_DATA_DIR and `env`, never
-    this shell's, which may carry a session's tokens. It is recorded before the watch, so a launch
-    that took focus is still stopped by `release`.
+    Returns (pid, verdict, parked). The app gets launchd's environment plus HYLLA_DATA_DIR and
+    `env`, never this shell's, which may carry a session's tokens. It is recorded before the watch,
+    so a launch that took focus, or a window that could not be parked, is still stopped by
+    `release`.
     """
     root = reap._root(root)
     path, _ = lanetest.ensure(job, root)
-    w = focus.Watch([conf["identifier"]]).start()
+    w = watch([conf["identifier"]]).start()
     try:
-        pid = focus.launch(bundle, {"HYLLA_DATA_DIR": data, **(env or {})},
-                           os.path.join(path, "app.log"))
+        pid = launch(bundle, {"HYLLA_DATA_DIR": data, **(env or {})},
+                     os.path.join(path, "app.log"))
         lanetest.record(job, pid, "app", root)
         w.pids.add(pid)
-        time.sleep(watch_s)
+        parked = park(pid)
+        sleep(watch_s)
     finally:
         verdict = w.stop()
-    return pid, verdict
+    return pid, verdict, parked
 
 
 def sim_viewer(runner=None):
@@ -1766,9 +1772,10 @@ def main(argv):
             env = focus._kv(args.env)
             if args.wdio:
                 env.setdefault("TAURI_WEBDRIVER_PORT", str(_free_port()))
-            pid, verdict = launch_app(args.job, bundle, conf, data, env=env)
+            pid, verdict, parked = launch_app(args.job, bundle, conf, data, env=env)
             print(f"launched pid {pid} in the background, HYLLA_DATA_DIR={data}; "
                   f"`lanes.py release {args.job}` stops it")
+            print(parked)
             if args.wdio:
                 print(f"WebDriver: http://127.0.0.1:{env['TAURI_WEBDRIVER_PORT']}")
             print(focus.describe(verdict))
