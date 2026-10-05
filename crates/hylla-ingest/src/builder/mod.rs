@@ -27,6 +27,7 @@ pub use code::{BuildError, BuildOutput, CodeBuilder, file_node_id};
 pub use container::{ARTIFACT_KIND, CONTAINER_KIND_PREFIX, LanguageContainers, build_containers};
 pub use doc::{
     DocBuildError, DocBuildOutput, DocBuilder, MARKDOWN_FILE_KIND, MARKDOWN_SECTION_KIND,
+    MarkdownSection, markdown_sections,
 };
 pub use docload::{
     DocLoadBuildError, DocLoadBuilder, DocLoadOutput, PAGED_DOC_KIND, PAGED_PAGE_KIND, PageContent,

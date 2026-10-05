@@ -4,6 +4,11 @@ import { useEffect } from "react";
 import { useTerminalDropStore } from "./dropStore";
 import { formatDroppedPaths } from "./quoteShellPath";
 import { pasteIntoLeaf } from "./rendererPool";
+import {
+  clearDropFailure,
+  reasonOf,
+  reportDropFailure,
+} from "./terminalClipboard";
 
 function leafIdAt(position: { x: number; y: number }): number | null {
   const { x, y } = dropPointToCss(position);
@@ -16,7 +21,9 @@ function leafIdAt(position: { x: number; y: number }): number | null {
 
 /** Wires native OS file drops into the terminal pane under the cursor: shows a
  * drop overlay on that pane while dragging, and bracketed-pastes the
- * shell-quoted path(s) on drop. Drops outside any terminal leaf are ignored. */
+ * shell-quoted path(s) on drop. Drops outside any terminal leaf are left to
+ * what is there; a drop on a terminal that cannot be typed is shown, never
+ * dropped silently. */
 export function useTerminalFileDrop(): void {
   useEffect(() => {
     let disposed = false;
@@ -36,10 +43,18 @@ export function useTerminalFileDrop(): void {
         }
         if (p.type === "drop") {
           setTarget(null);
-          if (!p.paths.length) return;
           const leafId = leafIdAt(p.position);
-          if (leafId !== null) {
-            pasteIntoLeaf(leafId, formatDroppedPaths(p.paths));
+          if (leafId === null) return;
+          if (!p.paths.length) {
+            reportDropFailure(
+              "The drop carried no file path. Drop a saved file, for example from Finder.",
+            );
+            return;
+          }
+          if (pasteIntoLeaf(leafId, formatDroppedPaths(p.paths))) {
+            clearDropFailure();
+          } else {
+            reportDropFailure("The terminal under the drop is not open.");
           }
         }
       })
@@ -47,7 +62,11 @@ export function useTerminalFileDrop(): void {
         if (disposed) fn();
         else unlisten = fn;
       })
-      .catch((err) => console.error("[hylla] drag-drop listen failed:", err));
+      .catch((err) =>
+        reportDropFailure(
+          `Hylla cannot receive dropped files: ${reasonOf(err)}`,
+        ),
+      );
 
     return () => {
       disposed = true;

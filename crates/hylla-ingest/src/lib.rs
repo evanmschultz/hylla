@@ -83,7 +83,7 @@ pub use lsp::session::{
 pub use lsp::workspace::{LspWorkspace, WorkspaceError};
 pub use not_read::{NotRead, NotReadGroup, NotReadReason};
 pub use parser::{FileParser, ParseFileError, ParsedBlock, ParsedFile, ReExportSite};
-pub use pipeline::{IngestError, IngestPipeline};
+pub use pipeline::{EditSessionOpen, IngestError, IngestPipeline};
 pub use plan::{IngestPlan, KindSource, PlanGate, PlanRefusal, plan_kinds};
 pub use refutation::{
     RefutationError, RefutationMarkReport, RefutationPolicy, SEED_CREDIBILITY_FACTOR,

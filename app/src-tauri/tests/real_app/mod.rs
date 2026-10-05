@@ -10,6 +10,7 @@
 
 #[path = "../background/mod.rs"]
 mod background;
+pub mod clipboard;
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -19,6 +20,15 @@ pub use background::Reaped;
 
 /// Path to a binary built with `--features wdio`.
 pub const BIN_ENV: &str = "HYLLA_REALAPP_BIN";
+
+/// The wdio binary. An opt-in test is `#[ignore]`d, so a default run reports it
+/// SKIPPED; one asked for with `--run-ignored` must run, so a missing binary
+/// fails it as NOT RUN rather than passing it.
+pub fn wdio_bin(test: &str) -> String {
+    std::env::var(BIN_ENV).unwrap_or_else(|_| {
+        panic!("NOT RUN {test}: set {BIN_ENV} to a binary built with --features wdio")
+    })
+}
 
 /// One running app and one WebDriver session on it.
 pub struct RealApp {
@@ -57,12 +67,24 @@ impl RealApp {
             .as_str()
             .unwrap_or_else(|| panic!("no sessionId in {session}"))
             .to_owned();
-        Self {
+        let real = Self {
             app,
             client,
             base,
             session,
-        }
+        };
+        // WebDriver answers before the window has loaded the app's page, and a
+        // page with no IPC bridge yet fails a test's first `invoke`.
+        real.until_ok(
+            "the app's page and its IPC bridge",
+            Duration::from_secs(60),
+            "const done = arguments[arguments.length - 1];
+             done({ ok: document.readyState === 'complete'
+                 && typeof window.__TAURI_INTERNALS__?.invoke === 'function',
+               url: location.href, state: document.readyState });",
+        )
+        .await;
+        real
     }
 
     /// Runs `script` in the page with WebDriver's async arm; the script hands
@@ -93,6 +115,34 @@ impl RealApp {
             }
             assert!(Instant::now() < deadline, "{what}: last answer {value}");
             tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    /// Sends `input` through AppKit (`src/wdio_native.rs`): WebDriver's own
+    /// actions are page events and never reach WebKit's key equivalents or
+    /// menus. Returns what AppKit reported, read from `report`.
+    pub async fn native_input(&self, report: &Path, input: serde_json::Value) -> serde_json::Value {
+        // A report left from an earlier input would be read as this one's.
+        let _ = std::fs::remove_file(report);
+        let asked = self
+            .run_async_with(
+                "const done = arguments[arguments.length - 1];
+                 window.__TAURI_INTERNALS__.invoke('plugin:event|emit',
+                   { event: 'wdio-native-input', payload: { input: arguments[0], report: arguments[1] } })
+                   .then(() => done({ ok: true }), (e) => done({ ok: false, error: String(e) }));",
+                serde_json::json!([input, report.display().to_string()]),
+            )
+            .await;
+        assert_eq!(asked["ok"], serde_json::Value::Bool(true), "{asked}");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Ok(text) = std::fs::read_to_string(report) {
+                let answer: serde_json::Value = serde_json::from_str(&text).expect("report json");
+                assert!(answer.get("error").is_none(), "native input: {answer}");
+                return answer;
+            }
+            assert!(Instant::now() < deadline, "native input {input}: no report");
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
 

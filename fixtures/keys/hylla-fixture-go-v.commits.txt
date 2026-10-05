@@ -1,0 +1,4 @@
+c1 877090e264db92cb8143d48390fcb12a2db21899 feat: initial catalog fixture
+c2 03adfe829bbd31f9ff0dd708d25d16607b460c87 fix: clamp rounded amounts at zero
+c3 776bc4f9baf02c6345f64fd912473e3f5c65ef4b feat: add bulk discount and rename FormatCents to FormatMoney
+c4 4dc0de6a2bf1b9a25a9bc02a0c3f52f23aea6d95 refactor: move RoundHalfUp into tax and remove legacy package

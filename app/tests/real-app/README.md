@@ -84,6 +84,38 @@ SKIP. It opens a window, so it is opt-in.
 `HYLLA_REALAPP_SHOT` is optional. Read the screenshot it writes — a green run is
 not acceptance for a surface.
 
+## The clipboard tests
+
+`real_app_card_text.rs` and `real_app_terminal_paste.rs` copy and paste. The
+system clipboard is the person's, so a `wdio` build never writes it:
+
+- Every copy and paste in that build uses a private pasteboard
+  (`use_private_pasteboard` in `src/wdio_native.rs`). Tests put text, a file or
+  a picture there through `RealApp::put_text` and its siblings.
+- Each test reads the system clipboard's change count at the start and the end,
+  and fails if it moved.
+
+They open a window, so they are `#[ignore]`d: a default run reports them
+SKIPPED.
+
+- Run them with `--run-ignored only` and `HYLLA_REALAPP_BIN` set.
+- Build the tests with the same features as the binary
+  (`--features wdio,tauri/custom-protocol`). Otherwise nextest rebuilds
+  `hylla-app` without WebDriver into the same target dir.
+- Asked for but unable to run (no binary), a test fails as NOT RUN. It never
+  passes unrun.
+
+`real_app_pastes_a_copied_file_by_name_and_a_copied_picture_empty` puts a
+Finder-style file copy, then a picture, on the clipboard and records the bytes a
+program gets from Cmd+V. A copied file must arrive as its name: Claude Code
+matches that name to the clipboard's file and reads the picture. An empty paste
+makes Claude Code read the clipboard's image, and for a copied file that image
+is the file's generic icon.
+
+`real_app_terminal_drop.rs` drops two files on a terminal running `cat` and
+checks the escaped paths it reads. It is opt-in the same way. The drop uses a
+private pasteboard, so it never touches the system clipboard.
+
 ## Not in CI
 
 It needs a windowing session and a real corpus, so nothing gates on it yet.

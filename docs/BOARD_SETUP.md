@@ -103,6 +103,8 @@ claude --dangerously-load-development-channels server:hylla_board
 - `OPENROUTER_API_KEY` (and `NTFY_TOKEN`, if used) must be set in that shell.
 - Without the flag, answers still land on the board. Claude is just not woken.
 - **After any restart, tell Claude to read the board** (`hylla_board_get`).
+  - A short read: `include_threads: false`, or `columns`, `card_ids`, `changed_since`.
+  - One card: `hylla_card_get`.
 
 ## 7. Test it (2 minutes)
 

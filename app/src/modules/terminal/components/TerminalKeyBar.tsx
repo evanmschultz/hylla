@@ -2,8 +2,8 @@ import { Button } from "@/components/ui/button";
 import { KeyboardDownGlyph } from "@/components/ui/keyboard-down-glyph";
 import { Textarea } from "@/components/ui/textarea";
 import { appliedZoom } from "@/lib/useZoom";
-import { raisesKeyboard } from "@/mobile/keyboardKeys";
 import { useKeyboardKeys, useStandingKeys } from "@/mobile/KeyboardKeysBar";
+import { raisesKeyboard } from "@/mobile/keyboardKeys";
 import {
   restingLayoutHeight,
   type ViewportBox,
@@ -77,6 +77,12 @@ function sendPaste(leafId: number, text: string, enter = false): boolean {
   );
   if (sent) noteTypedInto(leafId);
   return sent;
+}
+
+/** A failed read is shown by the clipboard module; here it only skips the paste. */
+async function pasteClipboard(leafId: number): Promise<void> {
+  const text = await readTerminalClipboard();
+  if (text !== null) sendPaste(leafId, text);
 }
 
 function useKeyboardBox(): ViewportBox | null {
@@ -253,7 +259,7 @@ export function TerminalKeyBar({ leafId }: Props) {
     if (action.kind === "bytes") {
       if (writeToSession(leafId, action.data)) noteTypedInto(leafId);
     } else if (action.kind === "paste") {
-      void readTerminalClipboard().then((t) => sendPaste(leafId, t));
+      void pasteClipboard(leafId);
     } else {
       const term = getSlotForLeaf(leafId)?.term;
       const text = term?.getSelection() ?? "";
@@ -434,9 +440,7 @@ export function TerminalKeyBar({ leafId }: Props) {
         macKeyNames={macKeyNames}
         onAction={act}
         onArm={(mods) => armModifiers(mods, context)}
-        onPaste={() =>
-          void readTerminalClipboard().then((t) => sendPaste(leafId, t))
-        }
+        onPaste={() => void pasteClipboard(leafId)}
         onCompose={openCompose}
         onRedraw={() => writeToSession(leafId, REDRAW)}
         onHeight={setSheetHeight}

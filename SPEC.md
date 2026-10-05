@@ -118,7 +118,7 @@ Normative detail for Hylla. Ratified intent = `docs/MVP_DECISIONS_LOG.md` (resol
 **INV-047 — Bulk edge re-pointing is one forward-only batch transition** driven by an external LSP reference set; the storage write path must support it as one transaction.
 *F:* a rename applying edge re-points across multiple transactions. *G:* storage port contract suite.
 
-**INV-048 — No uncommitted identity reaches the live graph.** A closed old identity on a live branch persists only if it reached a committed snapshot. Path changes made only inside a GDD copy reach the live graph solely through ingest of the merged files (DES-160); how long the copy's own history is kept follows the user's declared retention setting, never a compiled deletion.
+**INV-048 — No uncommitted identity reaches the live graph.** A closed old identity on a live branch persists only if it reached a committed snapshot. Path changes made only inside a GDD copy reach the live graph solely through the merge's promotion of the copy branch, after a byte-verify structural ingest (DL-474, DL-489, DL-491); how long the copy's own history is kept follows the user's declared retention setting, never a compiled deletion.
 *F:* a copy-only identity appearing on the live branch other than through ingest of merged files. *G:* GATE-OWED `copy_only_identity_reaches_live_only_via_ingest`.
 
 **INV-049 — Stable-slug-on-first-encounter.** A slug is cached at first ingest; later ingests prefer the cached slug regardless of rename and emit a rename alias edge when the title-derived slug changes. The old slug remains the canonical id and continues to resolve — author heading renames must not churn node ids.

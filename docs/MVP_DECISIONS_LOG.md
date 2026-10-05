@@ -16696,3 +16696,289 @@ approve and can deny, with details, of course, like every other MCP-based settin
 Broken if: a setting lacks a temporary or per-project scope; an MCP change other than the channel
 shape takes effect without the user's approval; a temporary change outlives its period.
 
+## DL-484 · DOC-LINKING ANSWERS: EXTERNAL IDS AS IF INGESTED, PROMPTS REVIEWED AFTER A FULL REPORT, ON AT GRAPHIFY PARITY WITH APPROVAL, PER-LANGUAGE FIXTURE REPOS PROVE VERSIONING BEFORE DOGFOOD (dev-ruled 2026-10-04, board card c698d68e)
+
+The developer, on the doc-linking plan's questions (his numbering 1-5 = Q3-Q7):
+
+1. (Q3) Links pointing outside the repo are kept as data on the doc node for MVP, and every
+   standard-library or third-party target carries the id it would have "as if we were ingesting it
+   into Hylla itself", taken from the language server, so later cross-artifact and cross-repo
+   mapping is fast and exact.
+2. (Q4) After the benchmark, a full report with all numbers; the developer then reads every prompt
+   as its template before it ships.
+3. (Q5) The LLM link pass turns on by default, with the developer's approval, once it is at parity
+   with graphify (it need not beat it yet). graphify is kept up to date in every lane and on main and
+   is always used for planning, building and review until Hylla replaces it.
+4. (Q7) Test fixtures are their own repos, built so their contents are exactly known: one per MVP
+   language (TS, JS, Rust, Python, Go) plus at least one mixed-language repo; some versioned
+   (releases), some by git hash; several commits each. Tests ingest, commit, re-ingest and prove
+   that version and snapshot and git-hash windows close correctly, new ones open, nothing is lost,
+   and only what changed is re-summarised, before Hylla itself is ingested (dogfood), because a
+   full Hylla ingest is costly and must never be repeated from scratch.
+5. (Q12) Community-detection weight is separate from a found connection's weight: LLM-found links
+   may carry community weight 0.
+6. Q6, Q8, Q9, Q10 and Q11 are to be re-explained more simply on a new card.
+
+Broken if: an external target's id differs from the id Hylla would mint ingesting it; a prompt ships
+before the developer reads it; the link pass turns on without his approval; Hylla is dogfooded
+before the per-language fixtures prove versioning and incremental re-ingest.
+
+## DL-485 · DOC LINKING IS BUILT ALL AT ONCE; NO INGEST WITHOUT A SPEND CAP; A REMOVED DOC'S HISTORY IS NEVER DELETED; SUPERSEDES DL-475 ITEM 3 (dev-ruled 2026-10-04, board card defbfc5f)
+
+The developer: "Q6: A, you grade them and have me spot-check them ... we can set up a key, you and
+I together." "Q8. I don't see any reason to wait ... Why don't we build and do it all at once? ...
+Why don't we build the drift checker at the same time?" "Q10: We refuse the whole ingest until the
+cap is set ... proven that the caps work and that, if a cap is hit and then raised with dev
+approval, ingest doesn't redo the work that was already done." "Q11: ... that node_end metadata
+just gets closed ... It doesn't go away. The whole point of HYLLA is that we can filter on
+versions, Git hash, and snapshot history ... Make sure that we're not getting rid of nodes ... not
+... having to ingest the whole repo as if it's wholly new and then losing all the history".
+
+1. (Q6) The orchestrator's agents propose the answer key for the doc-link benchmark and grade it; the
+   developer spot-checks. Fixtures are small and fast, and include docs-only and PDF fixtures as well
+   as code.
+2. (Q8) Doc-to-code links, LLM doc-to-doc links and the drift checker are built together, not in
+   sequence. Only switching the LLM pass ON by default waits for graphify parity and the developer's
+   approval (DL-484 item 3). Supersedes DL-475 item 3 ("built only after the benchmark").
+3. (Q10) An ingest with no declared spend cap is refused before it starts. Caps are built, proven and
+   hardened: hitting a cap, then raising it with the developer's approval, finishes the run without
+   redoing completed work.
+4. (Q11) Nothing is ever deleted from the graph by a removal: a removed doc's node and edges have
+   their window closed at the removing version, git hash and snapshot, and stay queryable in
+   history. An open drift record on that doc closes with the doc's window, at the same point, and
+   stays in history too.
+5. Re-ingest is always incremental: only what changed is re-done; history is never thrown away.
+
+Broken if: a removal deletes a node, edge or drift record; an ingest runs without a cap; raising a
+hit cap redoes completed work; the drift checker or LLM doc links are deferred behind another lane.
+
+## DL-486 · INGEST WRITES STRAIGHT TO THE DATABASE IN BATCHES; AN ARTIFACT IS NOT QUERYABLE UNTIL ITS DECLARED INGEST IS COMPLETE (dev-ruled 2026-10-04, board card 24ae5ad1)
+
+The developer, rejecting a staging-file design: "You do structural, build the graph in batches, and
+then you do enrichment and update the DB batch by batch, and you keep going. If something breaks in a
+batch ... You store those things that did succeed from memory straight into the database, and then
+you send the error saying it stopped." "A partially ingested database shouldn't be queryable unless
+the user specifically asks for that to be allowed. Default is no." "If you specifically said you
+wanted full enrichment ... if not every single embedding and summary is in there, you don't allow a
+query, and you request finishing the ingestion." "go and look at the Go era model for handling this
+... It's no new temporary file. It goes straight to the database. We do it in batches so we don't
+overload with thousands of calls." "just a Wi-Fi outage could kill an ingest."
+
+1. No staging file. Structural results are written straight to the database in batches; enrichment
+   (embeddings and summaries) updates the database batch by batch.
+2. When a batch fails after retries run out, everything that succeeded is written before the run
+   stops loudly; what failed is known and recorded, and a rerun picks up only that.
+3. An artifact whose declared ingest (e.g. full enrichment: every embedding and summary) is not
+   complete is not queryable. A query is refused and asks to finish the ingest. A user may allow
+   querying a partial artifact; the default is no.
+4. Calls go out in batches under the adaptive control of DL-481, so a large ingest never floods the
+   endpoint with thousands of single calls.
+5. The Go-era ingest is the reference model for this behaviour; it is studied before the plan is
+   finalised.
+
+Broken if: an ingest writes to a temporary store instead of the database; a failure loses work that
+succeeded; a partial artifact answers a query without the user's opt-in; a rerun redoes completed
+work.
+
+## DL-487 · DURING A RE-INGEST, QUERIES SEE THE LAST COMPLETE VERSION (dev-ruled 2026-10-04, board card 9872636b)
+
+The developer chose option a: while a re-ingest of an already complete artifact is unfinished,
+queries are served from the last complete version, as in the Go era; the new version becomes
+queryable the moment it is complete. Nothing half-finished is shown. A first-ever ingest refuses
+queries until complete (DL-486 item 3).
+
+Broken if: a query during a re-ingest sees any row of the unfinished run; the previous complete
+version stops answering before the new one is complete.
+
+## DL-488 · SCROLLING A TERMINAL FROM THE PHONE NEVER TAKES CONTROL; THE PHONE'S REPLAY KEEPS THE TERMINAL'S MODES (dev-ruled 2026-10-04, board card cc8b35e4)
+
+The developer accepted the recommendations ("your recs look good though. Just make sure the
+connection is FAST and smooth!").
+
+1. Wheel or drag scrolling sent from the phone to a fullscreen program (e.g. Claude Code) is not
+   typing: it never takes control of the terminal and never resizes it to the phone.
+2. Every replay the desktop sends carries the terminal's current modes (alternate screen, mouse
+   tracking and encoding, bracketed paste, cursor keys and visibility) at its front, so a cut replay
+   still scrolls the way the desktop does; after a cut alternate-screen replay the phone gets a full
+   repaint.
+3. The phone link stays fast: the fix adds no round trips to typing or scrolling.
+
+Broken if: a phone scroll takes control or resizes the desktop terminal; a reconnected phone cannot
+scroll a fullscreen program's history; the fix slows the link.
+
+## DL-489 · HOW GDD WORKS: AGENTS ACT ONLY THROUGH GDD TOOLS; THE SYSTEM WRITES FILES, EDGES AND THE DB BRANCH; OTHERS SUMMARISE; VERIFY, THEN MERGE INTO THE USER'S BRANCH (dev-ruled 2026-10-04, board card 1f855907)
+
+The developer's words are kept in full with the card's answer; this entry states the rules.
+
+1. A GDD agent has no harness read or write tools; it acts only through Hylla's GDD MCP tools. The
+   system edits the files on the branch checkout (through bage), runs formatting and linting, and in
+   the same step updates the artifact's branch in the database, which links to its parent branch
+   instead of copying it (copy-on-write).
+2. The writing agent never writes its own edges or summaries. Edges are built by the system from the
+   language server and tree-sitter as files are created, edited and deleted, so agents and reviewers
+   can navigate during the work. Doc-to-code edges are proposed by one agent and confirmed by a
+   second. Summaries are written by a separate agent by default (configurable).
+3. When a node changes, every node that contains it or depends on it has its old window closed (version,
+   snapshot, git hash) and a new one opened with a new summary; a new node linking to existing ones
+   does the same.
+4. Formatting and linting never run while bage holds a file: they queue and run file by file, then
+   on the whole project before any git step. A building agent runs only its own tests and stays alive
+   until they are green, escalating on the board if it cannot. The system orders writes so agents
+   never fail because another agent's write is in flight, and a busy file gets a clear "wait, then
+   retry" message.
+5. Before merge, a full structural ingest of the branch byte-verifies that nodes and edges match the
+   code (no drift); then the user-defined tests, full CI and linting run; then Hylla fires the merge
+   by itself, per the user's (or the repo's) settings.
+6. A merge targets the user's checked-out branch, not necessarily main. Work branches nest: an
+   agent's or small group's branch merges into a feature branch, which merges into the checked-out
+   branch. Every git step runs through Hylla, so it is tracked and nothing drifts; a git conflict
+   stops loudly and is fixed with GDD, with the graph showing what is affected and why.
+7. Enrichment is local in MVP (not shared). Content embeddings run when the user chooses; summaries
+   run at merge by default, configurable to run at each successful merge into the checked-out
+   branch. Maintainers run a full ingest with enrichment to evaluate a pull request.
+8. Open for discussion (board card): the names for the nested branches; where repo-shared defaults
+   live (the developer mentioned a repo `.hylla/` with a local override, against DL-390); and the
+   shipped defaults that make Hylla good, fast and moderately priced from the first use.
+
+Broken if: a GDD agent edits a file or writes an edge or its own summary; linting runs while bage
+holds a file; a merge runs before the byte-verify ingest and the user's checks pass; a git conflict
+is silent.
+
+## DL-490 · STRUCTURE IS GO/NO-GO, ENRICHMENT GAPS NEVER BLOCK QUERIES; FAST-INGEST ANSWERS; AMENDS DL-486 ITEM 3 (dev-ruled 2026-10-04, board card 034ce602)
+
+The developer: "It should always be queryable. It just tells you what isn't ingested properly. And
+points you to the index of what failed and why ... Graph nav and keyword always work because
+structural is a go no go!!" On the four questions: "Q3: ok, but we keep comparing ... we should have
+an index of concepts ... (make sure this is in the prerelease card)"; "Q4: your rec of time sounds
+good, that is configurable, and users can configure auto retries at a set time"; "Q5 yes. If they
+are proven best, stable and active! ... You pass judgment ... and only ask me again if it is
+different than what you just recommended"; "Q7: user configures what happens there and we have
+sensible defaults erring on fail loudly with clear errors and reasoning ... Auto split should only be
+an option the user picks and we prompt with a warning".
+
+1. The structural pass is go/no-go: a version becomes queryable only once its structure is fully
+   written. Before that, the previous structurally complete version is served (DL-487).
+2. Missing enrichment (summaries, embeddings) never blocks a query. Graph navigation and keyword
+   search always work; every response that touches incomplete enrichment says what is not fully
+   ingested and points to the index of what failed and why, so an agent or a person can tell
+   whether what they seek is likely in the failed set. Amends DL-486 item 3 (refuse until complete)
+   and its opt-in.
+3. (Q3) Concept extraction starts per subtree as soon as that subtree is summarised; results keep
+   being compared, and if quality drops the wait-for-everything mode or a new design returns. The
+   prerelease checklist carries a corpus-wide concept index so concepts inside and outside the
+   artifact map at the same time; under GDD, concept mappings to nodes being edited are temporary
+   rows that stay if the node ends byte-unchanged, or are re-checked after enrichment if it changed.
+4. (Q4) Waiting on an overloaded endpoint fails after a declared total wait time; users may also
+   declare automatic retries at a set time, since providers do go down briefly.
+5. (Q5) `httpdate` and `fastrand` may be added once confirmed best, stable and active under the
+   dependency rules; the orchestrator judges and asks again only if the finding differs from its
+   recommendation.
+6. (Q7) What happens when a provider refuses a piece as too long is the user's setting; the default
+   fails loud with a clear error and reasoning and notifies the user so they can fix the provider
+   setting. Automatic splitting is an opt-in the user confirms after a warning that it is likely not
+   best practice for their results.
+
+Broken if: a query is refused because enrichment is incomplete; a response hides missing enrichment;
+an unfinished structural pass is served; automatic splitting runs without the user's confirmation.
+
+## DL-491 · GDD CONFIRMED (DL-489) WITH MERGE-TIME CLOSING; BRANCH NAMES; .hylla/ PROJECT DEFAULTS; SHIPPED DEFAULTS ARE A STARTING POINT PROVEN ON FIXTURES (dev-ruled 2026-10-04, board card d769b84b)
+
+The developer confirmed the DL-489 understanding ("It looks like you pretty much grasped it this
+time") and added:
+
+1. A GDD create or edit always makes a NEW node in the working branch and marks the node it
+   replaces. At the database merge (after every user-defined check is green and the git merge
+   succeeds), each replaced node's window closes at the git hash, version and snapshot it belonged to
+   before the edit. Structural ingest and edge checks run throughout GDD and once more at merge as a
+   byte, language-server and tree-sitter correctness test. This is why GDD agents have no file, git
+   or other ordinary tools.
+2. A user may turn GDD off or customise it; the docs recommend not customising, because its checks
+   and balances are what is tested and harness changes are too fast to test every variant.
+3. (A) Nested branch names: task branch → feature branch → base branch (the user's checked-out
+   branch).
+4. (B) A project's tracked `.hylla/` folder (DL-465) is the place for what a team or open-source
+   project must share in MVP, since databases do not sync and boards are not shared: workflows,
+   skills, agent definitions, prompt groups, taxonomies, lagom policies, and project defaults such as
+   when enrichment runs and the lint, format and test commands. It is imported into settings.db for
+   that project with the person's approval (DL-465); local settings win. Any doc that still says
+   "settings.db only, no files" is wrong and is corrected.
+5. (C) Shipped defaults start as recommended (direct API route; tiered open models; embeddings
+   3-small; estimated cost and a cap before the first ingest; summaries at merge) and are tuned by
+   testing: answer keys for the fixture repos are built with OAuth Claude (Sonnet and/or Opus) and
+   spot-checked; the smallest models that meet them, the real cost and the scaling are measured on
+   the fixtures, then on Hylla itself, and refined while dogfooding.
+
+Broken if: a GDD edit overwrites a node in place; a replaced node's window closes before the merge
+or at the wrong point; a doc tells users a project cannot share these declarations; shipped model
+defaults are not backed by fixture measurements.
+
+## DL-492 · THE PHONE LINK USES THE HOME NETWORK WHEN IT ANSWERS AND TAILSCALE OTHERWISE, SWITCHING BY ITSELF (dev-ruled 2026-10-04, board card e6f9fa47)
+
+The developer chose option a ("A"): build it now.
+
+1. At pairing the desktop offers every address it can be reached on (home network, Tailscale), each
+   labelled.
+2. The phone uses the home network when it answers, otherwise Tailscale, and switches by itself
+   when the network changes; the link dot shows which route is in use.
+3. Route order and on/off per route are settings with global, per-device and temporary scopes
+   (DL-483); this order is the default.
+4. One paired key covers every route; no new open ports.
+
+Broken if: a phone on the home network goes over Tailscale; a phone away from home cannot connect
+while Tailscale is up; a route change needs re-pairing.
+
+## DL-493 · SUMMARY REQUESTS ARE BATCHED FOR SPEED; SHIPPED DEFAULTS USE ONLY US-HOSTED PROVIDERS; SPEED RUN ON GPT-OSS-120B WITH A $5 CAP (dev-ruled 2026-10-04, board card 6157ae7a)
+
+The developer: "Q6: your recs for now." "Q9: your rec isn't right. We need it FAST so if not
+batching it makes it slow, we need to batch it. Also, we only want providers through open router
+that are us based. They can be Chinese models, but hosted on us servers by us companies (together ai)
+is an example. Users can do what they want."
+
+1. (Q6) The fixture speed run uses `openai/gpt-oss-120b` through OpenRouter on a US host, with a
+   $5 spend cap per run, for now.
+2. (Q9) Summary requests carry several ready nodes per request, sized by a declared budget, so
+   ingest is fast. Each node keeps its own fenced context and gets its own structured result; a
+   node never receives another node's content as its own input (DL-480 item 1 holds per node), and a
+   failed or malformed result fails only that node, which is retried. Quality is compared with
+   one-node requests on the fixtures before the default is fixed.
+3. Shipped defaults route OpenRouter only to US-based providers hosting the model on US servers (e.g.
+   Together AI); the model's origin does not matter. The provider allow-list is a setting; users may
+   choose any provider.
+
+Broken if: summaries go out one node per request by default; a batched node's summary uses another
+node's content; a shipped default routes to a non-US host.
+
+## DL-494 · HYLLA IS NOT INGESTED UNTIL THE FIXTURES ARE PROVEN IN STABLE; STRUCTURAL INGEST MUST BE NEAR-INSTANT; LOCK FILES ARE READ-ONLY NODES; THE API-CALL WATCHER IS BUILT INTO HYLLA (dev-ruled 2026-10-04, board card 3d20cf45)
+
+The developer: "we are NOT supposed to ingest hylla until we have done it and proved it on fixtures
+and those are in stable so I can see the graph"; "As soon as we have parity on graph stuff with
+graphify in fixtures, we should structural and enrich (embeddings only) of hylla and confirm it is
+good and better than our current tools ... we could start dogfooding just on the structural and
+embeddings stuff for hylla, as long as our _ends work right"; "structural, even for hylla shouldn't
+take longer than 2 seconds and NEVER longer than 10. There is a flaw or a serialization problem in
+our design"; lock files "can split and read, but NEVER allow edit ... Certain nodes and things need
+to be marked as read only"; "The Matt pocock should be a hardcoded part of hylla itself. It is a
+part of our audit tooling and is meant to be available to users."
+
+1. Order: prove ingest on the fixture repos and ship it in the stable app so the developer can see
+   and navigate their graphs; reach graphify parity on the fixtures; then a structural +
+   embeddings-only ingest of Hylla, confirmed better than current tools by the developer's own
+   search and navigation; then dogfood Hylla on structure and embeddings, with windows closing
+   correctly on every change. Full GDD dogfooding comes after that. Measurement ingests in scratch
+   data folders are allowed and are not dogfooding.
+2. Structural ingest of a repo the size of Hylla targets about 2 seconds and must never exceed 10
+   seconds on this machine; the current ~33 minutes is a design defect (serialisation), to be found
+   and fixed with measured before/after numbers. This target is the developer's ruling.
+3. Lock files are split and readable but never summarised, and their nodes are READ-ONLY in GDD:
+   agents may not edit them; the system or orchestrator runs the owning tool's command and checks
+   the result. "Read-only" is a declared property per node type, so other system-owned files can be
+   marked the same way.
+4. The API-call watcher (the capture proxy) is built into Hylla as audit tooling and offered to
+   users: it is a ruled exception to HARDCODES-NOTHING for the channel itself, with a good default
+   and room for users to customise. Its implementation language and extension model are an open
+   question.
+
+Broken if: Hylla is ingested for dogfooding before the fixtures are proven and seen in stable; a
+Hylla-sized structural ingest takes over 10 seconds once fixed; an agent edits a lock file; the
+watcher lives only outside Hylla.
+

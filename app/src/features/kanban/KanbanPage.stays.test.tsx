@@ -304,6 +304,37 @@ describe("a card open while somebody else changes the board", () => {
     expect(panel.textContent).toContain("Copied.");
   });
 
+  it("shows a refused copy as an error alert with the reason", async () => {
+    vi.stubGlobal("navigator", {
+      ...navigator,
+      clipboard: {
+        writeText: async () => {
+          throw new DOMException("Write permission denied.", "NotAllowedError");
+        },
+      },
+    });
+    const { panel, change } = await openAndType();
+    change((c) => ({
+      ...c,
+      questions: [
+        {
+          ...c.questions[0],
+          answers: [{ id: "a1", author: "orchestrator", body: "Withdrawn." }],
+        },
+      ],
+    }));
+    await screen.findByTestId("kanban-answer-closed", undefined, NEXT_READ);
+    await act(async () => {
+      fireEvent.click(
+        within(panel).getByRole("button", { name: "Copy my text" }),
+      );
+    });
+    const alert = within(panel).getByRole("alert");
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(alert.textContent).toContain("Couldn't copy.");
+    expect(alert.textContent).toContain("Write permission denied.");
+  });
+
   /**
    * A send that gave up can still land. The question then reads answered with
    * this reader's own words, which is not somebody else closing it.

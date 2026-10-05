@@ -1,0 +1,4 @@
+c1 5e3e8d681d5c828c17d6855e4eea31b8d7a74624 feat: initial catalog fixture
+c2 22a10808041a549c7c6720c457bc146080cf66fd fix: clamp rounded amounts at zero
+c3 fbe99f3cc4747543f219e0f3ebaf3b41d747db18 feat: add bulk discount and rename format_cents to format_money
+c4 a1099f09e1c4085980dc8db8bced8efbc88a51af refactor: move round_half_up into tax and remove legacy total

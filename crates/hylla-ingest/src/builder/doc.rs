@@ -262,16 +262,27 @@ where
 }
 
 /// Every heading section of `src`, in source order.
-fn sections_of<E>(file_path: &Utf8Path, src: &[u8]) -> Result<Vec<SectionInfo>, DocBuildError<E>>
+fn sections_of<E>(
+    file_path: &Utf8Path,
+    src: &[u8],
+) -> Result<Vec<MarkdownSection>, DocBuildError<E>>
 where
     E: std::error::Error + Send + Sync + 'static,
 {
-    let tree = Adapter::new()
-        .parse(Lang::Markdown, src)
-        .map_err(|source| DocBuildError::Parse {
-            path: file_path.to_owned(),
-            source,
-        })?;
+    markdown_sections(src).map_err(|source| DocBuildError::Parse {
+        path: file_path.to_owned(),
+        source,
+    })
+}
+
+/// Every heading section of the Markdown `src`, in source order — the ONE
+/// definition of a section, shared by ingest and by the GDD edit leg's
+/// re-parse, so an edited file's sections are the sections ingest minted.
+///
+/// # Errors
+/// bage's parse failure.
+pub fn markdown_sections(src: &[u8]) -> Result<Vec<MarkdownSection>, ParseError> {
+    let tree = Adapter::new().parse(Lang::Markdown, src)?;
     let mut sections = Vec::new();
     let mut counters: HashMap<Option<usize>, u32> = HashMap::new();
     collect_sections(&tree.root, src, None, &mut counters, &mut sections);
@@ -284,14 +295,22 @@ where
 /// section including any nested sub-sections, matching how
 /// `crate::builder::ids::nest` treats an enclosing code block), and its
 /// ordinal among sibling sections sharing that parent.
-struct SectionInfo {
-    parent: Option<usize>,
-    title: String,
-    start_byte: usize,
-    end_byte: usize,
-    start_line: usize,
-    end_line: usize,
-    ordinal: u32,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkdownSection {
+    /// Index of the enclosing section in the same output, `None` at the top.
+    pub parent: Option<usize>,
+    /// The heading text, trimmed — the section node's name.
+    pub title: String,
+    /// Inclusive start byte of the whole section.
+    pub start_byte: usize,
+    /// Exclusive end byte of the whole section, sub-sections included.
+    pub end_byte: usize,
+    /// 1-based first line.
+    pub start_line: usize,
+    /// 1-based last line.
+    pub end_line: usize,
+    /// Position among the sections sharing `parent`.
+    pub ordinal: u32,
 }
 
 /// Recursively collects every `section` node under `node` into `out`, in
@@ -308,7 +327,7 @@ fn collect_sections(
     src: &[u8],
     parent: Option<usize>,
     counters: &mut HashMap<Option<usize>, u32>,
-    out: &mut Vec<SectionInfo>,
+    out: &mut Vec<MarkdownSection>,
 ) {
     for child in &node.children {
         if child.kind == "section" {
@@ -326,7 +345,7 @@ fn collect_sections(
                 Some(title) => {
                     let ordinal = *counters.entry(parent).or_insert(0);
                     counters.insert(parent, ordinal + 1);
-                    out.push(SectionInfo {
+                    out.push(MarkdownSection {
                         parent,
                         title,
                         start_byte: child.start_byte,

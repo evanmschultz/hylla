@@ -559,12 +559,12 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     // Kanban card surface over work.db. card_id and agent_id are pinned per
     // spawn and checked against the serve's own pin: the read is `O`, the three
-    // writes `Wc`. A comment or outcome also answers the orchestrator's unpinned
-    // serve, for a card it names. The board is `Sm`: only the orchestrator's
-    // unpinned serve reads it whole.
+    // writes `Wc`. The read, a comment and an outcome also answer the
+    // orchestrator's unpinned serve, for a card it names. The board is `Sm`:
+    // only the orchestrator's unpinned serve reads it.
     ToolSpec {
         wire_name: "hylla_card_get",
-        summary: "Reads the pinned kanban card with its comments, questions (and answers) and outcomes.",
+        summary: "Reads one kanban card with its comments, questions (and answers) and outcomes. A card-pinned agent reads only its pinned card. The orchestrator reads any card, by its whole key or the start of exactly one key; a start several keys share is refused naming them.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::O,
@@ -596,7 +596,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_board_get",
-        summary: "Orch-only: lists every kanban card with its comments, open questions and outcomes. Archived cards are left out unless include_archived is true.",
+        summary: "Orch-only: lists kanban cards with their comments, questions and outcomes. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::Sm,
