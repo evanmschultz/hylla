@@ -17740,3 +17740,16 @@ Broken if: a separate "Waiting on you" block returns; a column or card cannot be
 person; a hidden column cannot be shown again; the phone shows more than one column at a time; the
 desktop column count follows the window and not the panel; search ignores a filter it was given;
 vector search is offered while board embeddings are off.
+
+## DL-532 · A CARD'S TEXT STAYS `body` IN THE DATABASE AND API; THE APP LABELS IT "Details"; ATTACHMENTS SHARE ONE "+" (dev-ruled 2026-10-05, in chat)
+
+1. The stored field keeps its name `body` (the work node payload, the Rust types, the board MCP and
+   `card.body`). No migration.
+2. Everywhere the app shows it, the label is "Details" (DL-521), never "About this card".
+3. Attachments: one shared "+" component, the same on phone and desktop. On the phone it sits at the
+   far left of the keyboard bar above the system keyboard and beside Compose; on the desktop on the
+   card. Every attachment shows on its card, tied to the comment or the creation it came with, with
+   its metadata (DL-520 for where files are saved).
+
+Broken if: the label reads anything but "Details"; the "+" is a different component on phone and
+desktop; an attachment shows without the comment or creation it belongs to.
