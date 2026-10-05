@@ -24,6 +24,7 @@ beforeEach(() => {
           rel: "src/main.ts",
           name: "main.ts",
           is_dir: false,
+          score: 140,
         },
       ],
       total: 450,
@@ -129,15 +130,17 @@ describe("what the file search says reads as body text", () => {
       screen.getByTestId("explorer-search-skipped-protected"),
     );
     expect(skipped.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText("Library")).toBeNull();
+    expect(screen.queryByText(/Library/)).toBeNull();
     fireEvent.click(skipped);
     expect(skipped.getAttribute("aria-expanded")).toBe("true");
     const list = document.getElementById(
       skipped.getAttribute("aria-controls") ?? "",
     );
-    expect(list?.textContent).toBe("Library/w");
+    // The whole path, on one line, so its end can be the part kept; the
+    // marks that hold its direction are not read as characters.
+    expect(list?.textContent?.replace(/‎/g, "")).toBe("/w/Library");
     fireEvent.click(skipped);
-    expect(screen.queryByText("Library")).toBeNull();
+    expect(screen.queryByText(/Library/)).toBeNull();
   });
 
   it("gives a hit's path at body size, muted as the rest of what it says", async () => {

@@ -45,6 +45,7 @@ const file = (name: string): FakeEntry => ({ name, kind: "file" });
 const ROOT = "/walk";
 const LONG_FILE = "a-rather-long-file-name-for-search-hits.txt";
 const LONG_FOLDER = "a-very-long-folder-name-that-will-not-fit";
+const PROTECTED = "Pics.photoslibrary";
 
 const DISK = new FakeDisk({
   "/walk": [dir("fxc"), dir("src"), file("README.md")],
@@ -57,7 +58,11 @@ const DISK = new FakeDisk({
       file(`zt-${String(i).padStart(2, "0")}.txt`),
     ),
   ],
-  [`/walk/fxc/zeta/${LONG_FOLDER}`]: [file(LONG_FILE)],
+  [`/walk/fxc/zeta/${LONG_FOLDER}`]: [
+    file(LONG_FILE),
+    // A guarded folder deep enough that its path outruns the panel.
+    { name: PROTECTED, kind: "dir", protected: true },
+  ],
   "/walk/src": [dir("lib"), file("main.ts")],
   "/walk/src/lib": [dir("deep"), file("util.ts")],
   "/walk/src/lib/deep": [file("x.ts")],

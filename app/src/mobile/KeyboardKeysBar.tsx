@@ -125,24 +125,24 @@ function sidePanelOf(field: HTMLElement): HTMLElement | null {
  * that panel's own width, so it is the panel's last row and never runs on
  * under the dimmed screen beside it.
  */
-function useBarSpan(
-  field: HTMLElement,
-): { left: number; width: number } | null {
-  const [span, setSpan] = useState<{ left: number; width: number } | null>(
-    null,
-  );
+type BarSpan = { left: number; width: number; side: "left" | "right" };
+
+function useBarSpan(field: HTMLElement): BarSpan | null {
+  const [span, setSpan] = useState<BarSpan | null>(null);
   useLayoutEffect(() => {
     const panel = sidePanelOf(field);
     if (panel === null) {
       setSpan(null);
       return;
     }
+    // Which edge faces the dimmed screen, and so carries the panel's line.
+    const side = panel.dataset.side === "right" ? "right" : "left";
     const read = () => {
       const r = panel.getBoundingClientRect();
       setSpan((was) =>
         was !== null && was.left === r.left && was.width === r.width
           ? was
-          : { left: r.left, width: r.width },
+          : { left: r.left, width: r.width, side },
       );
     };
     read();
@@ -211,8 +211,13 @@ function Bar({
       className={cn(
         "pointer-events-auto fixed z-[60] flex items-center gap-1 border-t bg-background pt-1 pb-[calc(var(--safe-bottom,0px)+var(--spacing))] [[data-keyboard=open]_&]:pb-1",
         // A side panel already keeps off the notch; its own edge is the bar's.
+        // That edge is a faint line the panel's fill stops inside of, so the
+        // bar draws the same line there, not a fill a line's width past it.
         span
-          ? "px-1"
+          ? [
+              "bg-clip-padding px-1",
+              span.side === "left" ? "border-r" : "border-l",
+            ]
           : "inset-x-0 pr-[calc(var(--safe-right,0px)+var(--spacing))] pl-[calc(var(--safe-left,0px)+var(--spacing))]",
       )}
     >

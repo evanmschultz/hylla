@@ -451,18 +451,18 @@ function inKeysFont(page: Page, selector: string) {
 }
 
 /**
- * The marks a keyboard prints (⇧ ⌦ ⌃ ⌥ ⌘ ⎋ ⇥) are drawn in the font that has
+ * The marks a keyboard prints (⇧ ⌦ ⌃ ⌥ ⌘ ⎋) are drawn in the font that has
  * them: on their keys and in the line that reads a held combination back (the
  * strip's Keys button while a hold is armed is `TerminalKeyBar.test.tsx`'s).
  * The interface and code fonts have none of them, and on the phone the
- * fallback drew ⇧ and ⌦ at about half a letter's height.
+ * fallback drew ⇧ and ⌦ at about half a letter's height. ⇥ stayed that small
+ * in every font the phone has, so it is an icon (the test after this one).
  *
  * WHAT THIS CANNOT SEE: the size a glyph is drawn at on the phone. A Mac's
  * engines fall back to fonts that draw these marks full size either way, so
  * a measure of the ink here passes with or without the fix; the phone's own
  * fallback is seen on the simulator. The keys font's first face, the system
- * font, maps six of the seven and its next, Apple Symbols, the seventh (⇥),
- * read from the fonts' own character maps.
+ * font, maps all six, read from the font's own character map.
  */
 test("every key mark is drawn in the keys font, wherever it shows", async ({
   page,
@@ -487,9 +487,11 @@ test("every key mark is drawn in the keys font, wherever it shows", async ({
     page,
     marks.map((m) => `[data-testid="${key(m)}"]`).join(","),
   );
-  // Control: the instrument read every key it was sent to.
+  // Control: the instrument read every key it was sent to. Tab's ⇥ is an
+  // icon, not a character (`Tab's mark is the size…` below), so Tab's text
+  // is empty and Shift Tab's is Shift's mark.
   expect(onKeys.map((k) => k.text).sort()).toEqual(
-    ["⇧", "⌃", "⌥", "⌘", "⎋", "⇥", "⌦", "⇧⇥"].sort(),
+    ["⇧", "⌃", "⌥", "⌘", "⎋", "", "⌦", "⇧"].sort(),
   );
   // And it tells the fonts apart: a letter key is in the code font.
   const letter = await inKeysFont(page, `[data-testid="${key("C")}"]`);
@@ -508,6 +510,151 @@ test("every key mark is drawn in the keys font, wherever it shows", async ({
     "marks drawn in a font that lacks them",
   ).toEqual([]);
 });
+
+/**
+ * The ink of each piece of each named key's mark, CSS px: a character by the
+ * extent its font draws (canvas, in the key's own computed font), an icon by
+ * its drawn paths.
+ */
+function markInk(page: Page, names: string[]) {
+  return page.evaluate((testIds) => {
+    const ctx = document.createElement("canvas").getContext("2d");
+    if (ctx === null) throw new Error("no 2d canvas");
+    return testIds.map((id) => {
+      const el = document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+      if (el === null) throw new Error(`no key ${id}`);
+      const cs = getComputedStyle(el);
+      ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+      const pieces: { mark: string; w: number; h: number }[] = [];
+      const walk = (node: Node) => {
+        if (node instanceof SVGSVGElement) {
+          const rs = [...node.querySelectorAll("path")].map((p) =>
+            p.getBoundingClientRect(),
+          );
+          const left = Math.min(...rs.map((r) => r.left));
+          const right = Math.max(...rs.map((r) => r.right));
+          const top = Math.min(...rs.map((r) => r.top));
+          const bottom = Math.max(...rs.map((r) => r.bottom));
+          pieces.push({
+            mark: `icon:${node.getAttribute("data-key-mark") ?? "?"}`,
+            w: right - left,
+            h: bottom - top,
+          });
+          return;
+        }
+        if (node.nodeType === Node.TEXT_NODE) {
+          // Whole characters, a variation selector kept with its mark.
+          for (const ch of (node.textContent ?? "").match(/.︎?/gu) ?? []) {
+            if (ch.trim() === "") continue;
+            const m = ctx.measureText(ch);
+            pieces.push({
+              mark: ch,
+              w: m.actualBoundingBoxLeft + m.actualBoundingBoxRight,
+              h: m.actualBoundingBoxAscent + m.actualBoundingBoxDescent,
+            });
+          }
+          return;
+        }
+        for (const c of node.childNodes) walk(c);
+      };
+      walk(el);
+      return { id, pieces };
+    });
+  }, names.map(key));
+}
+
+/**
+ * ⇥ drew at about half a letter's height on the phone, beside a full-size ⇧
+ * and arrows: no font the phone falls back to draws it larger. Tab and Shift
+ * Tab show it as large as the marks around them, at the usual text size and
+ * the largest.
+ *
+ * WHAT THIS CANNOT SEE: which font iOS itself falls back to. A Mac's engines
+ * may draw ⇥ full size from a font the phone lacks, so a glyph passing here
+ * is no proof for the phone; the drawn icon is the same on both.
+ */
+for (const largest of [false, true]) {
+  test(`Tab's mark is the size of Shift's and the arrows', ${largest ? "largest" : "usual"} text`, async ({
+    page,
+  }, info) => {
+    oneProjectPerEngine(info);
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.goto("/kanban.html", { waitUntil: "load" });
+    await page.addScriptTag({
+      type: "module",
+      content:
+        'import { mountTerminalKeys } from "/tests/e2e/mount/terminalKeys.tsx"; mountTerminalKeys();',
+    });
+    await expect(page.getByRole("button", { name: "Keys" })).toBeVisible({
+      timeout: 30_000,
+    });
+    await page.evaluate(() => document.fonts.ready);
+    if (largest) {
+      await page.evaluate(
+        (size) => {
+          document.documentElement.style.fontSize = size;
+        },
+        rootFontSize({ fontSize: FONT_SIZE_MAX }),
+      );
+    }
+    await page.getByRole("button", { name: "Keys" }).click();
+    await expect(page.getByRole("dialog", { name: "Keys" })).toBeVisible();
+
+    const ink = await markInk(page, [
+      "Shift",
+      "Right",
+      "Down",
+      "Tab",
+      "Shift Tab",
+    ]);
+    const piece = (id: string, i: number) => {
+      const p = ink.find((k) => k.id === key(id))?.pieces[i];
+      if (p === undefined) throw new Error(`no piece ${i} of ${id}`);
+      return p;
+    };
+    const shift = piece("Shift", 0);
+    const right = piece("Right", 0);
+    const down = piece("Down", 0);
+    // Control: the instrument read real ink from each mark it compares with.
+    for (const p of [shift, right, down]) {
+      expect(p.w * p.h, `${p.mark} has ink`).toBeGreaterThan(20);
+    }
+    const tabs = [piece("Tab", 0), piece("Shift Tab", 1)];
+    // Shift Tab's first mark is Shift's own, drawn as Shift's key draws it.
+    expect(piece("Shift Tab", 0).mark).toBe("⇧");
+    const report = tabs.map((t) => ({
+      mark: t.mark,
+      heightOfShift: +(t.h / shift.h).toFixed(2),
+      widthOfArrow: +(t.w / right.w).toFixed(2),
+    }));
+    info.annotations.push({
+      type: "ink",
+      description: JSON.stringify({ ink, report }),
+    });
+    for (const r of report) {
+      // As tall as Shift's mark, near enough to read as one set...
+      expect
+        .soft(r.heightOfShift, `${r.mark} height / ⇧ height`)
+        .toBeGreaterThanOrEqual(0.6);
+      expect
+        .soft(r.heightOfShift, `${r.mark} height / ⇧ height`)
+        .toBeLessThanOrEqual(1.25);
+      // ...and about as wide as an arrow.
+      expect
+        .soft(r.widthOfArrow, `${r.mark} width / → width`)
+        .toBeGreaterThanOrEqual(0.8);
+      expect
+        .soft(r.widthOfArrow, `${r.mark} width / → width`)
+        .toBeLessThanOrEqual(1.6);
+    }
+    await picture(
+      page,
+      info,
+      `terminal-keys-tab-mark-${largest ? "largest" : "usual"}`,
+    );
+  });
+}
 
 /**
  * How far a line's text reaches past the line's own box, top and bottom, CSS

@@ -67,6 +67,7 @@ vi.mock("@tauri-apps/api/core", () => ({
               rel: "main.ts",
               name: "main.ts",
               is_dir: false,
+              score: 140,
             },
           ],
           total: 1,

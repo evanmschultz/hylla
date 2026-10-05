@@ -1065,8 +1065,9 @@ describe("TerminalKeyBar", () => {
         .map((b) => [b.textContent, b.getAttribute("aria-label")]);
     expect(group("Key")).toEqual([
       ["⎋", "Escape"],
-      ["⇥", "Tab"],
-      ["⇧⇥", "Shift Tab"],
+      // ⇥ is an icon, not a character (the test above).
+      ["", "Tab"],
+      ["⇧", "Shift Tab"],
       ["←", "Left"],
       ["↓", "Down"],
       ["↑", "Up"],
@@ -1091,6 +1092,35 @@ describe("TerminalKeyBar", () => {
     expect(
       words.filter((w) => !["Paste", "Compose", "Redraw"].includes(w)),
     ).toEqual([]);
+  });
+
+  /**
+   * ⇥ drew at about half a letter's height on the phone: no font iOS falls
+   * back to draws it larger. Tab's mark is an icon sized by the text, as the
+   * marks beside it are; Shift Tab keeps Shift's own mark before it.
+   */
+  it("draws Tab's mark as an icon that grows with the text", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    await waitFor(() => expect(inSheet("Tab")).toBeTruthy());
+    for (const [name, text] of [
+      ["Tab", ""],
+      ["Shift Tab", "⇧"],
+    ]) {
+      const button = inSheet(name);
+      const icons = button.querySelectorAll('svg[data-key-mark="tab"]');
+      expect({ name, text: button.textContent, icons: icons.length }).toEqual({
+        name,
+        text,
+        icons: 1,
+      });
+      const icon = icons[0];
+      // Read out by the key's name, never as a picture of its own.
+      expect(icon.getAttribute("aria-hidden")).toBe("true");
+      // Sized in em, so the largest text size draws it larger too.
+      expect(icon.getAttribute("class") ?? "").toMatch(/\bsize-\[[\d.]+em\]/);
+    }
   });
 
   /**

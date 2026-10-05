@@ -37,7 +37,7 @@
     /* The General font settings write these on each window's root. */
     --font-sans: var(--ui-font-family, 'Inter Variable', sans-serif);
     --font-mono: var(--code-font-family, "JetBrains Mono", SFMono-Regular, Menlo, monospace);
-    /* The keyboard's own marks (⇧ ⌦ ⌃ ⌥ ⌘ ⎋ ⇥). Neither font above has them,
+    /* The keyboard's own marks (⇧ ⌦ ⌃ ⌥ ⌘ ⎋). Neither font above has them,
      * and the fallback an engine reaches for draws some at half a letter's
      * height; the system font is the one a Mac and an iPhone print them in. */
     --font-keys: -apple-system, BlinkMacSystemFont, system-ui, "Apple Symbols", "Segoe UI Symbol", sans-serif;

@@ -134,6 +134,7 @@ export class FakeDisk {
           rel: string;
           name: string;
           is_dir: boolean;
+          score: number;
         }[] = [];
         const skipped: string[] = [];
         const walk = (dir: string, rel: string) => {
@@ -149,6 +150,8 @@ export class FakeDisk {
                 rel: r,
                 name: e.name,
                 is_dir: e.kind === "dir",
+                // This stand-in does not rank: every hit ties, in walk order.
+                score: 0,
               });
             }
             if (e.kind === "dir") walk(`${dir}/${e.name}`, r);

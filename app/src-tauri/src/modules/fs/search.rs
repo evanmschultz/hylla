@@ -3,6 +3,7 @@ use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use serde::Serialize;
 
+use std::cmp::Ordering;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -19,6 +20,9 @@ pub struct SearchHit {
     /// File name only.
     pub name: String,
     pub is_dir: bool,
+    /// The matcher's score for this hit, higher better, so a reader of the
+    /// list can tell a tie from a ranking.
+    pub score: u32,
 }
 
 #[derive(Serialize)]
@@ -163,6 +167,7 @@ pub fn search_in(
             rel,
             name,
             is_dir,
+            score: 0,
         });
     }
 
@@ -183,23 +188,69 @@ pub fn search_in(
 }
 
 /// Every candidate that matches the query (path-aware, smart-case), best
-/// first. Ties break toward shorter relative paths.
+/// first, each carrying its score. Ties break toward the shorter relative
+/// path, then by name in natural order, then by path, so the order never
+/// depends on the order the walk met the files in.
 fn rank_fuzzy(cands: Vec<SearchHit>, query: &str) -> Vec<SearchHit> {
     let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
     let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
     let mut buf = Vec::new();
 
-    let mut scored = Vec::with_capacity(cands.len());
-    for (i, c) in cands.iter().enumerate() {
-        if let Some(s) = pattern.score(Utf32Str::new(&c.rel, &mut buf), &mut matcher) {
-            scored.push((s, i));
+    let mut scored: Vec<SearchHit> = cands
+        .into_iter()
+        .filter_map(|mut c| {
+            let s = pattern.score(Utf32Str::new(&c.rel, &mut buf), &mut matcher)?;
+            c.score = s;
+            Some(c)
+        })
+        .collect();
+    scored.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| a.rel.len().cmp(&b.rel.len()))
+            .then_with(|| natural_cmp(&a.name, &b.name))
+            .then_with(|| a.rel.cmp(&b.rel))
+    });
+    scored
+}
+
+/// Names as a reader orders them: case aside, and runs of digits by their
+/// value, so `file2` comes before `file10`. Names alike in that order fall
+/// back to their bytes, so the order is total.
+fn natural_cmp(a: &str, b: &str) -> Ordering {
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return a.cmp(b),
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(p), Some(q)) if p.is_ascii_digit() && q.is_ascii_digit() => {
+                let m = digit_run(&mut x);
+                let n = digit_run(&mut y);
+                let (m, n) = (m.trim_start_matches('0'), n.trim_start_matches('0'));
+                let by_value = m.len().cmp(&n.len()).then_with(|| m.cmp(n));
+                if by_value != Ordering::Equal {
+                    return by_value;
+                }
+            }
+            (Some(p), Some(q)) => {
+                let by_letter = p.to_lowercase().cmp(q.to_lowercase());
+                if by_letter != Ordering::Equal {
+                    return by_letter;
+                }
+                x.next();
+                y.next();
+            }
         }
     }
-    scored.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| cands[a.1].rel.len().cmp(&cands[b.1].rel.len()))
-    });
-    scored.into_iter().map(|(_, i)| cands[i].clone()).collect()
+}
+
+fn digit_run(it: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
+    let mut run = String::new();
+    while let Some(c) = it.next_if(char::is_ascii_digit) {
+        run.push(c);
+    }
+    run
 }
 
 #[derive(Serialize)]
@@ -330,7 +381,12 @@ mod tests {
             rel: rel.to_string(),
             name: rel.rsplit('/').next().unwrap_or(rel).to_string(),
             is_dir: false,
+            score: 0,
         }
+    }
+
+    fn rels(out: &[SearchHit]) -> Vec<&str> {
+        out.iter().map(|h| h.rel.as_str()).collect()
     }
 
     #[test]
@@ -343,6 +399,63 @@ mod tests {
         let out = rank_fuzzy(cands, "config");
         assert_eq!(out[0].rel, "config.rs");
         assert!(!out.iter().any(|h| h.rel == "src/main.rs"));
+    }
+
+    #[test]
+    fn rank_fuzzy_sends_each_hit_its_score_best_first() {
+        let out = rank_fuzzy(
+            vec![hit("src/deeply/nested/config.rs"), hit("config.rs")],
+            "config",
+        );
+        assert!(out.iter().all(|h| h.score > 0), "every hit carries a score");
+        assert!(
+            out.windows(2).all(|w| w[0].score >= w[1].score),
+            "scores never rise down the list: {:?}",
+            out.iter().map(|h| h.score).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn rank_fuzzy_lists_tied_hits_in_natural_name_order() {
+        // Fed in walk-like disorder; every one scores alike against "f".
+        let cands = vec![
+            hit("file130.txt"),
+            hit("file10.txt"),
+            hit("file124.txt"),
+            hit("file9x.txt"),
+            hit("File119.txt"),
+            hit("file2.txt"),
+            hit("file118.txt"),
+        ];
+        let out = rank_fuzzy(cands, "f");
+        let first = out[0].score;
+        assert!(
+            out.iter().all(|h| h.score == first),
+            "the fixture must tie on score: {:?}",
+            out.iter().map(|h| (&h.rel, h.score)).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            rels(&out),
+            [
+                "file2.txt",
+                "file9x.txt",
+                "file10.txt",
+                "file118.txt",
+                "File119.txt",
+                "file124.txt",
+                "file130.txt",
+            ]
+        );
+    }
+
+    #[test]
+    fn natural_cmp_reads_digits_by_value_and_ignores_case() {
+        assert_eq!(natural_cmp("file2", "file10"), Ordering::Less);
+        assert_eq!(natural_cmp("file9x.txt", "file10.txt"), Ordering::Less);
+        assert_eq!(natural_cmp("File119", "file124"), Ordering::Less);
+        assert_eq!(natural_cmp("file118", "File119"), Ordering::Less);
+        assert_eq!(natural_cmp("a", "a"), Ordering::Equal);
+        assert_ne!(natural_cmp("A", "a"), Ordering::Equal);
     }
 
     #[test]

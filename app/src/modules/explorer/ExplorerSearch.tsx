@@ -49,6 +49,8 @@ type SearchHit = {
   rel: string;
   name: string;
   is_dir: boolean;
+  /** The desktop matcher's score, higher better. */
+  score: number;
 };
 
 type SearchResult = {
@@ -100,7 +102,11 @@ const HIT_ORDERS: readonly { value: HitOrder; label: string }[] = [
   { value: "name", label: "A–Z" },
 ];
 
-/** The hits as the reader asked to see them. */
+/**
+ * The hits as the reader asked to see them. Best match is the desktop's
+ * order as sent: it ranks every match before paging, ties included, so a
+ * sort here could only lose its ranking.
+ */
 function arrange(
   hits: readonly SearchHit[],
   kind: HitKind,
@@ -111,7 +117,10 @@ function arrange(
   );
   if (order === "name") {
     kept.sort((a, b) =>
-      a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+      a.name.localeCompare(b.name, undefined, {
+        sensitivity: "base",
+        numeric: true,
+      }),
     );
   }
   return kept;
@@ -630,6 +639,9 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
   },
 );
 
+/** LEFT-TO-RIGHT MARK: holds a path's edge slashes to its own direction. */
+const LRM = "‎";
+
 /**
  * The guarded folders a search did not enter: a count, and on a tap, which.
  * Each is named, with where it is, so the reader can open it on purpose.
@@ -685,11 +697,12 @@ function SkippedProtected({
                 touch && "pl-8",
               )}
             >
-              <span className="max-w-[75%] shrink-0 truncate">
-                {baseName(f)}
-              </span>
-              <span className="ml-auto min-w-0 truncate text-muted-foreground">
-                {folderOf(f)}
+              {/* The end of a guarded folder's path is what tells it from
+                  the next, and their starts are alike: the path gives way at
+                  its start. Right-to-left puts the cut there; a left-to-right
+                  mark at each end keeps the path's own slashes in place. */}
+              <span dir="rtl" className="min-w-0 flex-1 truncate text-left">
+                {`${LRM}${f}${LRM}`}
               </span>
             </li>
           ))}

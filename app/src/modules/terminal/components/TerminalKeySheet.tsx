@@ -6,6 +6,8 @@ import {
   SheetDescription,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { ArrowRightToLineIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ComponentProps,
   type ReactNode,
@@ -172,14 +174,41 @@ const KEY_BOX = "h-auto min-h-(--touch-target) shrink-0 whitespace-nowrap";
 /**
  * How a key's label is drawn. A mark is drawn in the font that has the
  * keyboard's marks (`font-keys`), larger: neither the code font nor the
- * interface font has ⌃ ⌥ ⇧ ⌘ ⎋ ⇥ ⌦, and the fallback they take them from
- * draws some a fraction of a letter's height. Letters and F-keys keep the
+ * interface font has ⌃ ⌥ ⇧ ⌘ ⎋ ⌦, and the fallback they take them from
+ * draws some a fraction of a letter's height. ⇥ is drawn small by every font
+ * the phone has, so it is an icon (`KeyMarks`). Letters and F-keys keep the
  * code font, as a keyboard's own legends read.
  */
 function keyFace(label: string): string {
   return /^(?:[A-Z]|F\d{1,2})$/.test(label)
     ? `${KEY_BOX} font-mono`
-    : `${KEY_BOX} font-keys text-lg leading-none`;
+    : // No gap: a mark drawn as an icon sits beside the next as glyphs do.
+      `${KEY_BOX} gap-0 font-keys text-lg leading-none`;
+}
+
+/** The tab mark, the one no font the phone falls back to draws full size. */
+const TAB_MARK = "⇥";
+
+/**
+ * A key's label as drawn: its marks as text, but ⇥ as an icon sized by the
+ * text, so it stands as large as ⇧ and the arrows at any text size. The
+ * label itself stays the text, for the line that reads a chord back.
+ */
+function KeyMarks({ label }: { label: string }): ReactNode {
+  const at = label.indexOf(TAB_MARK);
+  if (at < 0) return label;
+  return (
+    <>
+      {label.slice(0, at)}
+      <HugeiconsIcon
+        icon={ArrowRightToLineIcon}
+        data-key-mark="tab"
+        aria-hidden="true"
+        className="size-[1.25em]"
+      />
+      {label.slice(at + TAB_MARK.length)}
+    </>
+  );
 }
 
 /**
@@ -283,7 +312,7 @@ function KeyButton({
         tap.onClick(e);
       }}
     >
-      {def.label}
+      <KeyMarks label={def.label} />
     </Button>
   );
 }
@@ -519,7 +548,7 @@ export function TerminalKeySheet({
                 </>
               ) : (
                 <span data-key-marks className="font-keys">
-                  {chord}
+                  <KeyMarks label={chord} />
                 </span>
               )}
             </p>

@@ -348,9 +348,49 @@ test.describe("the phone's Files panel", () => {
     const barBox = await bar.boundingBox();
     if (panel === null || barBox === null) throw new Error("not laid out");
     // The bar spans the panel, not the screen.
-    expect(barBox.x, "bar's left").toBeCloseTo(panel.x, 0);
-    expect(barBox.width, "bar's width").toBeCloseTo(panel.width, 0);
     expect(barBox.width).toBeLessThan(size.width - 10);
+    // Exactly: on the simulator a bar about a point wider than the panel
+    // showed past its edge over the dimmed screen. The box, and the edge
+    // each one paints: the panel's fill stops inside its own right border.
+    const edges = await page.evaluate(() => {
+      const read = (el: Element | null) => {
+        if (el === null) throw new Error("not on the page");
+        const r = el.getBoundingClientRect();
+        const cs = getComputedStyle(el);
+        const border = Number.parseFloat(cs.borderRightWidth);
+        return {
+          left: r.left,
+          right: r.right,
+          fillRight:
+            cs.backgroundClip === "border-box" ? r.right : r.right - border,
+          border,
+          borderColor: border > 0 ? cs.borderRightColor : "none",
+        };
+      };
+      return {
+        panel: read(document.querySelector('[data-slot="sheet-content"]')),
+        bar: read(document.querySelector('[data-testid="keyboard-bar"]')),
+      };
+    });
+    expect
+      .soft(Math.abs(edges.bar.left - edges.panel.left), "left edges apart")
+      .toBeLessThanOrEqual(0.01);
+    expect
+      .soft(Math.abs(edges.bar.right - edges.panel.right), "right edges apart")
+      .toBeLessThanOrEqual(0.01);
+    expect
+      .soft(
+        Math.abs(edges.bar.fillRight - edges.panel.fillRight),
+        "painted fills' right ends apart",
+      )
+      .toBeLessThanOrEqual(0.01);
+    expect
+      .soft(edges.bar.borderColor, "right edge's line")
+      .toBe(edges.panel.borderColor);
+    info.annotations.push({
+      type: "edges",
+      description: JSON.stringify(edges),
+    });
     // And the panel's content runs down to it: no band between.
     const contentBottom = await page
       .locator('[data-slot="sheet-content"] [data-sidebar-group]')
@@ -365,6 +405,97 @@ test.describe("the phone's Files panel", () => {
     await showKeyboard(page, 0);
     await expect(bar).toBeHidden();
     await expect(rail).toBeVisible();
+  });
+
+  /**
+   * A guarded folder's path is long; its end is what tells one from another.
+   * On the simulator both read "/Volumes/HyllaBuild…" and nothing more. The
+   * path gives way at its start, so its last folders and the name stay.
+   */
+  test("a skipped folder's path gives way at its start, keeping its end", async ({
+    page,
+  }, info) => {
+    phoneOnly(info);
+    await mount(page, "files");
+    await drawer(page).getByRole("button", { name: "Search files" }).click();
+    const box = drawer(page).getByRole("textbox", { name: "Search files" });
+    await box.fill("a");
+    const skipped = drawer(page).getByTestId(
+      "explorer-search-skipped-protected",
+    );
+    await expect(skipped).toHaveText("1 protected folder skipped");
+    await skipped.click();
+    const line = drawer(page).locator("li", { hasText: "Pics.photoslibrary" });
+    await expect(line).toBeVisible();
+    const full =
+      "/walk/fxc/zeta/a-very-long-folder-name-that-will-not-fit/Pics.photoslibrary";
+    await expect(line).toHaveAttribute("title", full);
+
+    const seen = await line.evaluate((li, whole) => {
+      // The text node holding the path, whatever wraps it; marks that hold
+      // its direction are not characters a reader sees.
+      const MARKS = /[‎‏]/g;
+      const walker = document.createTreeWalker(li, NodeFilter.SHOW_TEXT);
+      let text: Text | null = null;
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        if ((n.textContent ?? "").replace(MARKS, "") === whole)
+          text = n as Text;
+      }
+      if (text === null) return null;
+      const raw = text.data;
+      let clip: HTMLElement | null = text.parentElement;
+      while (clip && getComputedStyle(clip).overflow === "visible")
+        clip = clip.parentElement;
+      if (clip === null) return null;
+      const box = clip.getBoundingClientRect();
+      const at = (from: number, to: number) => {
+        const r = document.createRange();
+        r.setStart(text as Text, from);
+        r.setEnd(text as Text, to);
+        return r.getBoundingClientRect();
+      };
+      const shown = [...raw]
+        .map((ch, i) => ({ ch, r: at(i, i + 1) }))
+        .filter(({ ch }) => !MARKS.test(ch));
+      // A character cut away is drawn nowhere: outside the box, or (WebKit)
+      // reported with no width at all.
+      const drawn = shown.filter(
+        ({ r }) => r.width > 0 && r.left >= box.left - 0.5,
+      );
+      const lastSlash = raw.lastIndexOf("/");
+      const name = at(lastSlash + 1, raw.replace(/‎$/, "").length);
+      const cs = getComputedStyle(clip);
+      const ctx = document.createElement("canvas").getContext("2d");
+      if (ctx === null) return null;
+      ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+      const ellipsisWidth = ctx.measureText("…").width;
+      const firstDrawn = drawn[0]?.r.left ?? Number.NaN;
+      return {
+        overflows: clip.scrollWidth > clip.clientWidth + 1,
+        nameInside:
+          name.left >= box.left - 0.5 && name.right <= box.right + 0.5,
+        startCut: drawn.length < shown.length && drawn[0]?.ch !== whole[0],
+        // The ellipsis then the path, with no gap between them.
+        gap: firstDrawn - box.left - ellipsisWidth,
+        ellipsis: cs.textOverflow,
+        at: {
+          box: [box.left, box.right],
+          firstDrawn,
+          name: [name.left, name.right],
+        },
+      };
+    }, full);
+    await picture(page, info, "files-8-skipped-path-end");
+    info.annotations.push({ type: "path", description: JSON.stringify(seen) });
+    expect(seen, "the path's text and its clipping box").not.toBeNull();
+    // Control: the path is longer than its line, so something gives way.
+    expect(seen?.overflows).toBe(true);
+    expect(seen?.nameInside, "the folder's own name, whole").toBe(true);
+    expect(seen?.startCut, "the start gives way").toBe(true);
+    expect(seen?.ellipsis).toBe("ellipsis");
+    expect(seen?.gap ?? Number.NaN, "gap after the ellipsis, px").toBeLessThan(
+      4,
+    );
   });
 
   test("a left-edge swipe goes up a folder, and at the top closes the panel", async ({
