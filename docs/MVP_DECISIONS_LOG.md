@@ -16982,3 +16982,36 @@ Broken if: Hylla is ingested for dogfooding before the fixtures are proven and s
 Hylla-sized structural ingest takes over 10 seconds once fixed; an agent edits a lock file; the
 watcher lives only outside Hylla.
 
+## DL-495 · INGEST TAKES EVERY VALID REPO, A MONOREPO IS ONE ARTIFACT INGESTED IN PARALLEL; THE CARD HEADER IS ONE ELEMENT; THE API WATCHER IS RUST WITH TS CUSTOMISATION (dev-ruled 2026-10-04, board card 72a7a38a)
+
+The developer, on the four ingest problems, the watcher and the card header:
+
+1. Ingest must handle every valid program, including code that is allowed but not best practice
+   (e.g. `use std::fmt::Write as _;`). Such patterns go into the fixtures so we know Rust repos
+   ingest. When code is valid but poor practice, the ingest report and the agent (over MCP) get a
+   warning naming the pattern, why it is slower or weaker, and a best-practice reference. A research
+   and debate team finds what Hylla is doing wrong with the language server or tree-sitter.
+2. Unparsable files mean Hylla is wrong or the code is wrong: both are fixed, in separate branches
+   within the lane (our code, and the fixture or repo code), with clear errors and warnings to the
+   agent and the user at ingest.
+3. A monorepo is ONE artifact. Every package in it ingests, including those in a separate build
+   workspace (e.g. a Tauri app crate). Structural ingest of all packages runs in parallel; the
+   language server gives the path id of every target (in or out of the workspace, stdlib and third
+   party included), stored on the node, so edges are connected in a fast, parallel clean-up step.
+   It works the same for every language and for mixed-language repos. A neutral name for the parts
+   of a monorepo, clear in every language, is chosen and explained in the docs.
+4. The fixes come from research and debate, then the orchestrator explains and recommends simply
+   and the developer agrees: the simplest, safest, fastest best-practice solution, refactoring where
+   needed, never a hack.
+5. The API watcher (which also counts OAuth/subscription use) is built in Rust inside Hylla; any
+   customisation is TypeScript.
+6. Board card on the phone: the card's header and the sticky header are ONE element (no repeat).
+   The first upward swipe, or an up-arrow button, hides it at once (no waiting, no jump); a
+   down-arrow shows it and keeps it open. The keyboard closes only on a touch outside the header,
+   the text box and the keyboard button — tapping the details text closes it, as in normal apps.
+   This is fixed in the next front-end lane.
+
+Broken if: a valid repo cannot be ingested; a monorepo part is left out or made a separate artifact;
+structural ingest of parts runs serially; the card header is rendered twice; the down arrow closes
+the keyboard or tapping text outside the box leaves it open.
+
