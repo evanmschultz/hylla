@@ -459,6 +459,40 @@ impl RemoteSession {
         let session = self.session.upgrade()?;
         size_of(&session)
     }
+
+    /// The first half of making the program draw its whole screen again: one
+    /// row taller (one shorter at the largest size). A program hears of a
+    /// resize only when the size changes, so the same size twice would tell it
+    /// nothing. Blocking, as every resize is.
+    pub(crate) fn grow(&self) -> Result<Grown, String> {
+        let session = self.session.upgrade().ok_or("session closed")?;
+        let (cols, rows) =
+            size_of(&session).ok_or_else(|| format!("pty {}: size unreadable", self.id))?;
+        let taller = (cols, rows.checked_add(1).unwrap_or(rows - 1));
+        resize(&session, self.id, taller.0, taller.1)?;
+        Ok(Grown {
+            was: (cols, rows),
+            taller,
+        })
+    }
+
+    /// The second half: back to the size before [`Self::grow`]. A terminal
+    /// sized by someone else meanwhile keeps their size, which is the one it
+    /// should have and which told the program already. Blocking.
+    pub(crate) fn restore(&self, grown: Grown) -> Result<(), String> {
+        let session = self.session.upgrade().ok_or("session closed")?;
+        if size_of(&session) != Some(grown.taller) {
+            return Ok(());
+        }
+        resize(&session, self.id, grown.was.0, grown.was.1)
+    }
+}
+
+/// A terminal made a row taller to have its program redraw.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Grown {
+    was: (u16, u16),
+    taller: (u16, u16),
 }
 
 pub(crate) struct RemoteAttach {
@@ -1005,6 +1039,18 @@ pub(crate) mod test_support {
         pub(crate) fn has_phone_fanout(&self) -> bool {
             self.session.fanout.is_some()
         }
+
+        /// Hands the session's viewers more than the 1 MiB its fanout keeps,
+        /// in thousands of chunks and without yielding, as a program printing
+        /// faster than they read: a viewer of a narrow fanout falls behind and
+        /// is resynced from a cut replay.
+        pub(crate) fn outrun_viewers(&self) {
+            let fanout = self.session.fanout.as_ref().expect("a shared session");
+            let lines = b"history line\r\n".repeat(36);
+            for _ in 0..4096 {
+                fanout.publish(&lines);
+            }
+        }
     }
 
     impl Drop for Spawned {
@@ -1068,12 +1114,71 @@ pub(crate) mod test_support {
         phone_link: bool,
         reload_ring_bytes: Option<usize>,
     ) -> Spawned {
+        spawn_declared(
+            map,
+            id,
+            owner,
+            cmd,
+            on_data,
+            on_exit,
+            phone_link.then_some("256"),
+            reload_ring_bytes,
+        )
+    }
+
+    /// What `tests/fixtures/resize_listener.mjs` prints once Node reports the
+    /// terminal back at the size it was opened at: the program redrew at it.
+    pub(crate) const REDRAWN_AT_ITS_SIZE: &[u8] = b"resized-80x24";
+
+    pub(crate) enum Flood {
+        /// Prints past the 1 MiB the fanout keeps before it says it is ready.
+        AtStart,
+        Never,
+    }
+
+    /// `tests/fixtures/resize_listener.mjs` on a desktop terminal: a real
+    /// Node program, which redraws only when Node reports a resize, as ink and
+    /// so Claude Code do. Its fanout holds two unread chunks per viewer, so
+    /// [`Spawned::outrun_viewers`] makes a viewer fall behind.
+    pub(crate) fn resize_listener(id: u32, flood: Flood, on_data: Channel<Response>) -> Spawned {
+        let mut program = CommandBuilder::new("node");
+        program.arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/resize_listener.mjs"
+        ));
+        if matches!(flood, Flood::AtStart) {
+            program.arg("flood");
+        }
+        spawn_declared(
+            LIVE.clone(),
+            id,
+            Owner::Desktop,
+            program,
+            on_data,
+            Channel::new(|_| Ok(())),
+            Some("2"),
+            Some(1 << 20),
+        )
+    }
+
+    /// `broadcast_chunks`: `None` when no phone-link row declares the fanout.
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_declared(
+        map: Sessions,
+        id: u32,
+        owner: Owner,
+        cmd: CommandBuilder,
+        on_data: Channel<Response>,
+        on_exit: Channel<i32>,
+        broadcast_chunks: Option<&str>,
+        reload_ring_bytes: Option<usize>,
+    ) -> Spawned {
         let mut cascade = hylla_config::Cascade::new();
-        if phone_link {
+        if let Some(chunks) = broadcast_chunks {
             cascade.push(hylla_config::Layer::from_pairs(
                 [
                     ("HYLLA_REMOTE_TERMINAL__REPLAY_RING_BYTES", "1048576"),
-                    ("HYLLA_REMOTE_TERMINAL__BROADCAST_CHUNKS", "256"),
+                    ("HYLLA_REMOTE_TERMINAL__BROADCAST_CHUNKS", chunks),
                 ]
                 .into_iter()
                 .map(|(k, v)| (k.to_owned(), v.to_owned())),

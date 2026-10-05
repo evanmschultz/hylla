@@ -16,6 +16,7 @@
     "typing_hold_ms": 400,
     "typing_wait_limit_ms": 10000,
     "typing_queue_max": 256,
+    "repaint_hold_ms": 100,
     "outbound_frames": 1024,
     "concurrent_calls": 16,
     "pending_handshakes": 8,

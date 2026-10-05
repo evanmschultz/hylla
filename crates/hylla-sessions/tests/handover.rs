@@ -762,6 +762,41 @@ fn a_flood_into_a_tiny_ring_crosses_a_handover_with_every_byte() {
     assert_unbroken(&flood.text());
 }
 
+/// The modes a full-screen program set long before what its ring now keeps
+/// travel with the ring: the new daemon's replay still opens in them.
+#[test]
+fn the_modes_a_cut_ring_opens_in_cross_a_handover() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let mut old = Daemon::start(&socket, None);
+    let mut open = shell("modes");
+    open.ring_bytes = 1024;
+    let mut client = Client::open(&socket, &open, TIMEOUT).expect("open");
+    client
+        .send(
+            b"printf '\\033[?1049h\\033[?1000h\\033[?1006h'; yes line | head -n 2000; \
+              echo done-$((2*3))\n",
+        )
+        .expect("send");
+    read_until(&mut client, "done-6");
+    drop(client);
+    let header: &[u8] = b"\x1b[?1049h\x1b[?1000h\x1b[?1006h";
+    let before = replay_of(&socket, "modes");
+
+    let new_pid = hand_over(&socket, 10_000).expect("the handover");
+    let _new = Adopted::new(new_pid);
+    old.handed_over();
+    let after = replay_of(&socket, "modes");
+
+    assert_eq!(
+        (before.starts_with(header), after.starts_with(header)),
+        (true, true),
+        "before {:?}\nafter {:?}",
+        String::from_utf8_lossy(&before[..48.min(before.len())]),
+        String::from_utf8_lossy(&after[..48.min(after.len())]),
+    );
+}
+
 /// A shell that ends after the old daemon counted it but before the new one
 /// could watch it: its status must travel with it, or its exit code is lost.
 #[test]

@@ -19,6 +19,7 @@ function handlers(): RemoteHandlers & { order: string[] } {
     ),
     onSize: vi.fn((c: number, r: number) => order.push(`size:${c}x${r}`)),
     onReplayBegin: vi.fn((t: boolean) => order.push(`replay-begin:${t}`)),
+    onReplayEnd: vi.fn(() => order.push("replay-end")),
     onClose: vi.fn(),
   };
 }
@@ -37,7 +38,12 @@ describe("attachRemote", () => {
     });
     conn.emit("frame", { kind: "replay-end" });
     conn.emit("frame", { kind: "size", cols: 100, rows: 30 });
-    expect(h.order).toEqual(["replay-begin:true", "data:snap", "size:100x30"]);
+    expect(h.order).toEqual([
+      "replay-begin:true",
+      "data:snap",
+      "replay-end",
+      "size:100x30",
+    ]);
   });
 
   it("close() detaches without sending a kill", async () => {

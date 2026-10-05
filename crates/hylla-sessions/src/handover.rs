@@ -29,6 +29,7 @@ use crate::daemon::{
     start_reader, start_waiter,
 };
 use crate::exits::Watcher;
+use crate::modes::Modes;
 use crate::proto::{self, Exited, Handover, HandoverResult, PROTOCOL, ProtoError, Tag};
 use crate::ring::Ring;
 
@@ -167,6 +168,10 @@ struct Carried {
     truncated: bool,
     written: u64,
     ring_len: u64,
+    /// The modes in force where the ring begins, as the header a client
+    /// reads them from. Absent from a daemon that kept none.
+    #[serde(default)]
+    front: Vec<u8>,
     /// The exit the old daemon already recorded.
     exited: Option<Exited>,
     /// An exit the old daemon knows but has not recorded yet: the shell's
@@ -462,6 +467,7 @@ fn run_give(
             truncated: sink.ring.truncated(),
             written: sink.ring.written(),
             ring_len: bytes.len() as u64,
+            front: sink.ring.front().header(),
             exited: sink.exited,
             status: sink
                 .exited
@@ -1031,7 +1037,15 @@ pub fn take(import: Import) -> Result<(Daemon, PathBuf), DaemonError> {
             (None, Some(_)) if carried.exited.is_none() => ExitSource::Unwatched,
             _ => ExitSource::Watched,
         };
-        let ring = Ring::restore(carried.ring_cap, carried.truncated, carried.written, ring);
+        let mut front = Modes::default();
+        front.feed(&carried.front);
+        let ring = Ring::restore(
+            carried.ring_cap,
+            carried.truncated,
+            carried.written,
+            ring,
+            front,
+        );
         let (session, output) = Session::new(
             carried.pid,
             File::from(master),

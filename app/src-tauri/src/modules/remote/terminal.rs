@@ -234,6 +234,7 @@ async fn stream(
     let Ok(mut sanitizer) = send_replay(&mut socket, &replay, limits).await else {
         return;
     };
+    limits.repaint_after(&session, &replay).await;
     drop(replay);
     // What the other side's burst held off, oldest first. `/ws` has no
     // read-only mode, so the viewer's keystrokes wait here and land themselves
@@ -279,7 +280,10 @@ async fn stream(
                     }
                 }
                 Some(Delivery::Resync(replay)) => match send_replay(&mut socket, &replay, limits).await {
-                    Ok(fresh) => sanitizer = fresh,
+                    Ok(fresh) => {
+                        sanitizer = fresh;
+                        limits.repaint_after(&session, &replay).await;
+                    }
                     Err(LinkDown) => return,
                 },
                 None => return socket.close(CLOSE_SESSION_ENDED).await,
@@ -304,7 +308,13 @@ async fn stream(
         // order this viewer typed in.
         while retry_after.is_none() {
             let Some(typed) = waiting.front() else { break };
-            if let Err(held) = typist.typing(limits.typing_hold()) {
+            // A wheel step reads: it takes nothing and waits on nobody (DL-488).
+            let claimed = if share::is_interaction(typed) {
+                typist.typing(limits.typing_hold())
+            } else {
+                Ok(())
+            };
+            if let Err(held) = claimed {
                 log::debug!("remote: input held off: {held}");
                 waited += held.retry_after;
                 if past_wait_limit(waited, limits.typing_wait_limit()) {
@@ -403,6 +413,7 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__TYPING_HOLD_MS", "5000"),
                 ("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "10000"),
                 ("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "256"),
+                ("HYLLA_REMOTE_TERMINAL__REPAINT_HOLD_MS", "50"),
             ]
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v.to_owned())),
@@ -961,6 +972,196 @@ mod tests {
         drop(tx);
         reader.abort();
         drop(pty);
+    }
+
+    /// DL-488 on `/ws`: a wheel step is reading, so it neither waits out the
+    /// desktop's typing nor takes the terminal from it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_ws_viewers_wheel_step_lands_at_once_and_takes_nothing() {
+        const ID: u32 = 5151;
+        let (pty, desktop) = cat(ID);
+        let server = server_with(&[
+            ("HYLLA_REMOTE_TERMINAL__TYPING_HOLD_MS", "30000"),
+            ("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "60000"),
+        ])
+        .await;
+        let (mut ws, _) = authed(&server).await;
+        attach(&mut ws, ID).await.expect("the viewer attaches");
+        let (mut tx, _phone, reader) = collect_output(ws);
+        // The desktop is mid-burst for the next 30 s.
+        super::share::typed_locally(ID);
+
+        tx.send(input(b"\x1b[<64;7;3M"))
+            .await
+            .expect("the viewer scrolls");
+        wait_for("the wheel step lands", &desktop, b"<64;7;3M", 1).await;
+        let owner = super::share::owner_of(ID).and_then(|o| o.owner);
+
+        assert_eq!(
+            owner.map(|o| o.connection),
+            Some(super::super::share::DESKTOP_CONNECTION)
+        );
+        drop(tx);
+        reader.abort();
+        super::share::release(ID, super::super::share::DESKTOP_CONNECTION);
+        drop(pty);
+    }
+
+    /// Every frame one `/ws` viewer receives, in order, read as fast as they
+    /// arrive.
+    struct Frames {
+        seen: Arc<Mutex<Vec<Vec<u8>>>>,
+        reader: tokio::task::JoinHandle<()>,
+    }
+
+    impl Frames {
+        /// Sends ATTACH for `id` and keeps every frame after it.
+        async fn attach(mut ws: Ws, id: u32) -> Self {
+            let mut frame = vec![0x02];
+            frame.extend(id.to_string().into_bytes());
+            ws.send(&frame).await;
+            let seen: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+            let into = seen.clone();
+            let reader = tokio::spawn(async move {
+                while let Ok(frame) = ws.recv().await {
+                    into.lock().unwrap().push(frame);
+                }
+            });
+            Self { seen, reader }
+        }
+
+        fn output(&self) -> Vec<u8> {
+            self.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|f| f.strip_prefix(&[super::TAG_OUTPUT]))
+                .flatten()
+                .copied()
+                .collect()
+        }
+
+        /// The marker of every replay-begin, in order.
+        fn begins(&self) -> Vec<u8> {
+            self.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|f| match f.as_slice() {
+                    [super::TAG_REPLAY, marker] if *marker != super::REPLAY_END => Some(*marker),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn ended_replays(&self) -> usize {
+            let end = [super::TAG_REPLAY, super::REPLAY_END];
+            self.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|f| f.as_slice() == end)
+                .count()
+        }
+
+        /// `false` once 10 s pass without it, so a missing frame fails the
+        /// assertion that follows rather than hanging.
+        async fn until(&self, done: impl Fn(&Self) -> bool) -> bool {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !done(self) {
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            true
+        }
+    }
+
+    impl Drop for Frames {
+        fn drop(&mut self) {
+            self.reader.abort();
+        }
+    }
+
+    /// DL-488 on `/ws`: a viewer attaching to a full-screen program that has
+    /// printed more than the replay keeps is sent a cut replay, so the program
+    /// is made to draw its whole screen again, at the size it has.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_ws_viewer_attaching_to_a_cut_full_screen_program_gets_a_repaint() {
+        const ID: u32 = 5161;
+        let (channel, desktop) = desktop_channel();
+        let pty = test_support::resize_listener(ID, test_support::Flood::AtStart, channel);
+        wait_for("the program is past its replay", &desktop, b"ready-42", 1).await;
+        let server = server().await;
+        let (ws, _) = authed(&server).await;
+
+        let viewer = Frames::attach(ws, ID).await;
+        let redrawn = viewer
+            .until(|v| contains(&v.output(), test_support::REDRAWN_AT_ITS_SIZE) > 0)
+            .await;
+
+        assert_eq!(
+            (
+                viewer.begins(),
+                redrawn,
+                crate::modules::pty::live_size(ID),
+                pty.alive(),
+            ),
+            (
+                vec![super::REPLAY_BEGIN_TRUNCATED],
+                true,
+                Some((80, 24)),
+                true
+            ),
+            "viewer ends {:?}",
+            String::from_utf8_lossy(&viewer.output()[viewer.output().len().saturating_sub(200)..]),
+        );
+    }
+
+    /// DL-488 on a `/ws` resync: a viewer that fell behind a full-screen
+    /// program is sent a fresh replay, cut like any other, so the program draws
+    /// its whole screen again then too. The replay it attached to was whole,
+    /// so nothing was redrawn before it fell behind.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_ws_viewer_resynced_to_a_cut_full_screen_program_gets_a_repaint() {
+        const ID: u32 = 5162;
+        let (channel, desktop) = desktop_channel();
+        let pty = test_support::resize_listener(ID, test_support::Flood::Never, channel);
+        wait_for("the program is ready", &desktop, b"ready-42", 1).await;
+        let server = server().await;
+        let (ws, _) = authed(&server).await;
+
+        let viewer = Frames::attach(ws, ID).await;
+        let attached = viewer.until(|v| v.ended_replays() == 1).await;
+        pty.outrun_viewers();
+        let resynced = viewer
+            .until(|v| v.begins().contains(&super::REPLAY_BEGIN_TRUNCATED))
+            .await;
+        let redrawn = viewer
+            .until(|v| contains(&v.output(), test_support::REDRAWN_AT_ITS_SIZE) > 0)
+            .await;
+
+        assert_eq!(
+            (
+                attached,
+                viewer.begins().first().copied(),
+                resynced,
+                redrawn,
+                crate::modules::pty::live_size(ID),
+                pty.alive(),
+            ),
+            (
+                true,
+                Some(super::REPLAY_BEGIN_COMPLETE),
+                true,
+                true,
+                Some((80, 24)),
+                true,
+            ),
+            "viewer ends {:?}",
+            String::from_utf8_lossy(&viewer.output()[viewer.output().len().saturating_sub(200)..]),
+        );
     }
 
     /// The wait limit bounds the queue in time only. Without a count a viewer
