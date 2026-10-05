@@ -1,6 +1,6 @@
-import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
 import type { Result } from "axe-core";
+import { AxeBuilder } from "./a11y-scan";
 
 /**
  * About & licences, rendered. Layout and keyboard focus are properties jsdom
