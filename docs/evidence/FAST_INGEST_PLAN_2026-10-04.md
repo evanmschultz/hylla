@@ -1,8 +1,12 @@
-# Fast ingest plan (DL-481) — revision 4
+# Fast ingest plan (DL-481) — revision 5
 
 **What this is:** the plan to make ingest as fast as the endpoint allows, with no lost work.
-**Rulings it applies:** DL-481 (all items), DL-483, DL-480 items 5-7, DL-320 items 1-3, DL-161,
-DL-351 item 2, DL-478, DL-382, HYLLA §1 and §3.
+**Rulings it applies:** DL-481 (all items), DL-483, DL-480 items 5-7, **DL-485 items 3 and 5**,
+DL-320 items 1-3, DL-161, DL-351 item 2, DL-478, DL-382, HYLLA §1 and §3.
+- **DL-485 item 3:** an ingest with no declared spend cap is refused before it starts. A hit cap,
+  raised with the developer's approval, finishes the run without redoing completed work (L7).
+- **DL-485 item 5:** re-ingest is always incremental; only what changed is re-done; history is
+  never thrown away (§2.7, L1).
 **Sources:** three read-only sweeps (pipeline, tests, published practice), one review (9 blockers),
 key cites re-read for this revision. Every best-practice claim carries a URL.
 **Line numbers are hints.** Re-derive each one before editing (HYLLA §12).
@@ -82,6 +86,8 @@ key cites re-read for this revision. Every best-practice claim carries a URL.
 
 10. **No spend cap exists.** `rg 'spend_cap|SpendCap|max_spend' crates` finds nothing.
     DL-480 item 7 cannot be met. (Absence by search only; not yet refuted by a second agent.)
+    - So today an ingest with no cap starts and runs. DL-485 item 3 requires it refused before it
+      starts. Breaks DL-480 item 7 and DL-485 item 3. Fixed by L7.
 
 11. **The direct API route is not wired into runtime routes.**
     `crates/hylla-runtime/src/routes.rs:560` accepts `claude`, `codex`, `omp` only (DL-478 item 1).
@@ -254,6 +260,18 @@ Reset formats parsed:
 - The write is guarded by CAS on (node uuid, facet, content fingerprint). A late duplicate is a no-op.
 - A restart offers only owed items.
 - Provider calls change nothing on the provider, so a retry costs only spend.
+- **A spend-cap suspension is the same as a restart** (DL-485 item 3, L7): raising the cap offers
+  only owed items; nothing completed is re-sent.
+- **Re-ingest is always incremental, and history is never thrown away (DL-485 item 5).**
+  - Only what changed is re-done: a node whose own bytes and dependencies did not change keeps its
+    summary and vectors (carry-over, DL-348 item 3; L9 proves vectors are reused).
+  - A changed or removed node closes its window at the new version, git hash and snapshot. Its old
+    row stays, queryable by a temporal query. No ingest path deletes a published node, edge,
+    summary or vector.
+  - Never ingest the whole repo again as if it were new: a resume or re-ingest that rebuilds from
+    nothing and drops the old windows breaks this ruling.
+  - Reading (orchestrator's, recorded): the owed-row table is a work queue, not history. Abandon
+    clearing the owed rows of a candidate that never published (§2.14) does not break item 5.
 
 ### 2.8 Batching (DL-481 item 5)
 
@@ -632,6 +650,9 @@ is started from an applied ingest was not traced; L1 derives it.
   - **Abandon also deletes every owed row stamped with its candidate**, in its own transaction, and
     its surface states what it will destroy (§2.14 (a), (c)). This is new code in abandon; the
     abandon dump test covers it.
+- **Resume never throws history away (DL-485 item 5):** a resume continues the same candidate from
+  its checkpoint and owed rows; it never re-ingests from nothing, and it never deletes a closed
+  window. A resume after a cap raise is the same path (L7).
 - **Resume must skip the walk, parse and LSP passes, without losing digest protection:**
   - Today the request digest is computed from a full rebuild (`pipeline.rs:2319`). It covers the
     built `ChangeSet`, so it catches any input change. `IngestDigestConflict` (`:2343`) refuses a
@@ -1009,6 +1030,15 @@ is started from an applied ingest was not traced; L1 derives it.
   cost (OpenRouter returns `usage.cost` in every response,
   [usage accounting](https://openrouter.ai/docs/use-cases/usage-accounting)). Hitting the cap
   suspends the run (DL-311 item 2); raising it resumes.
+- **No cap declared → the ingest is refused before it starts (DL-485 item 3).** Checked before the
+  walk and before any write: a typed error names the missing cap and where to declare it. Zero
+  mutation, zero model calls, no checkpoint. This covers every ingest surface (MCP, CLI, app) and
+  every test ingest; existing tests that ingest gain a declared cap in this lane.
+- **Raising a hit cap needs the developer's approval** (DL-485 item 3): through the shared approval
+  prompt (DL-480 item 6, L7f) when asked over MCP; in the app the user is the one acting. The run
+  then finishes from the owed set, redoing nothing (§2.7).
+- "Caps are built, proven and hardened" (DL-485 item 3): every oracle below is red first, and each
+  red mutation is watched to fail.
 - **In the applied window (B2):** a suspension keeps the checkpoint `Applied`, the structure, every
   landed vector and summary, and the owed set. Resume continues from the owed set. The head moves
   only at finalize, as in §2.14 (d).
@@ -1021,10 +1051,22 @@ is started from an applied ingest was not traced; L1 derives it.
     raised, the server log shows requests only for owed items.
   - `an_unenforceable_cap_fails_loud_before_any_call`: a response with no cost field; zero
     requests after the first; a typed error names the route.
+  - `an_ingest_with_no_cap_is_refused_before_it_starts` (DL-485 item 3): no cap at any scope; the
+    typed refusal names the cap; read back: corpus rows, checkpoint, owed rows and audit
+    `model_calls` are unchanged, and the server log shows zero requests.
+  - `a_raised_cap_finishes_without_rework` (DL-485 item 3): after the suspension, the raise is
+    approved; per completed item the server log shows exactly one request across the whole run,
+    and every summary and vector written before the cap reads back unchanged.
+  - `a_reingest_keeps_history` (DL-485 item 5): ingest, change one function, re-ingest; a query at
+    the first snapshot returns the old row; only the changed node and what depends on it got new
+    summary requests.
 - **Red mutations:**
   1. Ignore the cap.
   2. On the cap, fail and discard; the resume re-sends completed items.
   3. Read a missing cost as zero.
+  4. Treat a missing cap as unlimited (or start the ingest and refuse only the model calls); the
+     no-cap test sees rows written or requests sent.
+  5. Delete the closed window's row on re-ingest; `a_reingest_keeps_history` finds no old row.
 
 #### L8 `control-settings-surface` and L8f `control-settings-panel`
 
@@ -1378,6 +1420,20 @@ item 11). Posted to him on the board by the orchestrator, recommending C (and D 
 ---
 
 ## Changelog
+
+### Revision 5 (2026-10-04)
+
+- **DL-485 item 3 built in:** an ingest with no declared spend cap is refused before it starts,
+  zero mutation and zero calls (§1 item 10, L7). Raising a hit cap needs the developer's approval
+  and finishes from the owed set without rework (§2.7, L7). L7 gains the oracles
+  `an_ingest_with_no_cap_is_refused_before_it_starts` and `a_raised_cap_finishes_without_rework`,
+  and red mutation 4; existing test ingests gain a declared cap in L7.
+- **DL-485 item 5 built in:** re-ingest is always incremental and history is never thrown away
+  (§2.7, L1 resume). L7 gains `a_reingest_keeps_history` and red mutation 5. Recorded reading:
+  abandon clearing an unpublished candidate's owed rows does not break it.
+- The developer's open questions are unchanged: Q3 (concepts timing), Q4 (count vs time), Q5
+  (dependencies), Q7 (over-cap). This revision does not touch the simple-vs-complex staging choice
+  either (it is not written in this file).
 
 ### Revision 4 (2026-10-04)
 
