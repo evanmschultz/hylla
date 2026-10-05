@@ -16927,3 +16927,24 @@ The developer chose option a ("A"): build it now.
 Broken if: a phone on the home network goes over Tailscale; a phone away from home cannot connect
 while Tailscale is up; a route change needs re-pairing.
 
+## DL-493 · SUMMARY REQUESTS ARE BATCHED FOR SPEED; SHIPPED DEFAULTS USE ONLY US-HOSTED PROVIDERS; SPEED RUN ON GPT-OSS-120B WITH A $5 CAP (dev-ruled 2026-10-04, board card 6157ae7a)
+
+The developer: "Q6: your recs for now." "Q9: your rec isn't right. We need it FAST so if not
+batching it makes it slow, we need to batch it. Also, we only want providers through open router
+that are us based. They can be Chinese models, but hosted on us servers by us companies (together ai)
+is an example. Users can do what they want."
+
+1. (Q6) The fixture speed run uses `openai/gpt-oss-120b` through OpenRouter on a US host, with a
+   $5 spend cap per run, for now.
+2. (Q9) Summary requests carry several ready nodes per request, sized by a declared budget, so
+   ingest is fast. Each node keeps its own fenced context and gets its own structured result; a
+   node never receives another node's content as its own input (DL-480 item 1 holds per node), and a
+   failed or malformed result fails only that node, which is retried. Quality is compared with
+   one-node requests on the fixtures before the default is fixed.
+3. Shipped defaults route OpenRouter only to US-based providers hosting the model on US servers (e.g.
+   Together AI); the model's origin does not matter. The provider allow-list is a setting; users may
+   choose any provider.
+
+Broken if: summaries go out one node per request by default; a batched node's summary uses another
+node's content; a shipped default routes to a non-US host.
+
