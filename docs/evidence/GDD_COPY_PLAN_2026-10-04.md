@@ -33,8 +33,8 @@ It replaces `docs/evidence/GDD_COPY_MODEL_PLAN_2026-09-22.md`; that plan's paths
   (3.2a).
 - **What shares a copy is the user's declared grouping** (DL-322 item 2, 3.11), never a compiled
   one-task-per-agent.
-- **Two docs contradict DL-474** and must be corrected (section 8): HYLLA §1's GDD merge bullet
-  and SPEC INV-048 both still say the merge re-ingests.
+- **HYLLA §1's GDD merge bullet and SPEC INV-048 now follow DL-474** (corrected in `e07b52367`):
+  a GDD merge never re-ingests (section 8).
 
 ---
 
@@ -827,7 +827,9 @@ Each line is one wave. At most two Rust lanes. Only one lane per wave edits `gdd
 
 ## 7. Developer questions
 
-Card "GDD copy plan: 4 questions only you can answer" (`4bd57c54`).
+Card "GDD copy plan: 4 questions only you can answer" (`4bd57c54`, closed). P1, P2, Q4 and the
+L23 windows question are asked on card "Version audit: most of DL-496 is NOT built yet…"
+(`c251b115`), questions 2, 3, 4 and 1.
 
 - **Q1 · ANSWERED (DL-496 item 1):** merge order is a setting, default enrich-then-promote (3.5).
 - **Q2, Q3 · ANSWERED (DL-496 item 4):** iterations are not node history; claim + count in
@@ -866,10 +868,8 @@ Card "GDD copy plan: 4 questions only you can answer" (`4bd57c54`).
 
 ## 8. Doc defects this plan finds (orchestrator's to correct; the DL wins)
 
-- **HYLLA §1, the GDD merge bullet**: "then ingest carries a summary over only where…". DL-474
-  item 2: a merge never re-ingests.
-- **SPEC INV-048**: "reach the live graph solely through ingest of the merged files". Same
-  conflict with DL-474.
+- **HYLLA §1, the GDD merge bullet** and **SPEC INV-048**: corrected in `e07b52367` to DL-474
+  item 2 (a merge never re-ingests; the copy branch is promoted after a byte-verify ingest).
 - **SPEC INV-021 / INV-041** still describe the working band as the current mechanism; true today,
   false after L16.
 - **`packaging/lagom/gdd-editor.toml`** names shadow tools; fixed in L0.
@@ -881,7 +881,8 @@ Card "GDD copy plan: 4 questions only you can answer" (`4bd57c54`).
 **Dropped from this pass, on purpose:**
 - The app surfaces are named in "Later" only, with no oracle yet. Non-code copies, retention and
   concept temporary rows now have PROVISIONAL lanes (L17-L19), held on Q4.
-- Per-version uuids (DL-217) are not built here; new tables carry one.
+- Per-version uuids (DL-217) are not built in L0-L16; L22 (section 4a) builds them. New tables
+  carry one.
 - Doc→code edge proposal and confirmation are left to the doc-linking plan.
 
 **Unknown, stated, not guessed:**
