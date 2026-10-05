@@ -67,6 +67,12 @@ type Props = {
   /** Offered only on a build with the in-app AI chat, which it feeds. */
   onAttachToAgent?: (path: string) => void;
   gitStatus?: GitStatusSnapshot | null;
+  /**
+   * Told the folder a person choosing a folder here means: the folder row
+   * selected, else the folder on screen. Lets the same browser choose a
+   * folder, as it does when a project's attachments need one.
+   */
+  onFolderShown?: (folder: string) => void;
 };
 
 /** One rendered row in the flattened, virtualized explorer tree. */
@@ -338,6 +344,7 @@ export const FileExplorer = memo(
       onRevealInTerminal,
       onAttachToAgent: attachWhenChatOn,
       gitStatus,
+      onFolderShown,
     },
     ref,
   ) {
@@ -525,6 +532,16 @@ export const FileExplorer = memo(
         setSelectedPath(null);
       }
     }, [entryIndexByPath, selectedPath]);
+
+    // The folder a person choosing one means: the folder row they selected,
+    // or else the folder on screen.
+    const folderShown =
+      selectedPath !== null && isDirAt(selectedPath) === true
+        ? selectedPath
+        : (listRoot ?? rootPath);
+    useEffect(() => {
+      if (folderShown !== null) onFolderShown?.(folderShown);
+    }, [folderShown, onFolderShown]);
 
     const selectedRowIndex =
       selectedPath !== null ? entryIndexByPath.get(selectedPath) : undefined;

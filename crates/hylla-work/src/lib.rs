@@ -2308,6 +2308,39 @@ impl WorkGraph {
             .collect()
     }
 
+    /// Whether `node` is `card` or hangs on it: a comment, question or outcome
+    /// by its `on` edge, an answer through its question's.
+    ///
+    /// # Errors
+    /// Malformed edge row or storage failure.
+    pub async fn hangs_on(&self, node: &WorkNode, card: &NodeId) -> Result<bool, WorkError> {
+        let edge_to = |kind: WorkEdgeKind, id: &NodeId| {
+            let id = id.clone();
+            async move {
+                Ok::<_, WorkError>(
+                    self.edges_from(&id)
+                        .await?
+                        .into_iter()
+                        .find(|e| e.kind == kind)
+                        .map(|e| e.to),
+                )
+            }
+        };
+        Ok(match node.kind {
+            WorkNodeKind::Card => node.id == *card,
+            WorkNodeKind::Comment | WorkNodeKind::Question | WorkNodeKind::Outcome => {
+                edge_to(WorkEdgeKind::On, &node.id).await?.as_ref() == Some(card)
+            }
+            WorkNodeKind::Answer => match edge_to(WorkEdgeKind::Answers, &node.id).await? {
+                Some(question) => {
+                    edge_to(WorkEdgeKind::On, &question).await?.as_ref() == Some(card)
+                }
+                None => false,
+            },
+            _ => false,
+        })
+    }
+
     /// `policy`, also refusing this graph's own data folder, so a probe made
     /// with it refuses before any write what [`attach`](Self::attach) would
     /// refuse after the writes before it.

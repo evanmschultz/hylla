@@ -113,7 +113,7 @@ fn write_number(at: Snapshot) -> i64 {
     at.value() / Snapshot::SCALE
 }
 
-fn attachment_of(node: &WorkNode) -> Result<KanbanAttachment, KanbanBoardError> {
+pub(crate) fn attachment_of(node: &WorkNode) -> Result<KanbanAttachment, KanbanBoardError> {
     let file = node
         .attachment
         .as_ref()

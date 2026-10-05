@@ -686,6 +686,62 @@ pub fn pty_has_foreground_job(state: tauri::State<PtyState>, id: u32) -> Result<
     Ok(foreground_job(session))
 }
 
+/// The folder session `id`'s shell is in now, read from the system rather
+/// than from what the shell printed: a phone's mirror of the terminal never
+/// receives the shell's folder reports. `None` when it cannot be read.
+#[tauri::command]
+pub fn pty_cwd(state: tauri::State<PtyState>, id: u32) -> Result<Option<String>, String> {
+    let sessions = state.sessions.read().unwrap();
+    let session = sessions.get(&id).ok_or_else(|| {
+        log::warn!("pty_cwd: unknown session id={id}");
+        "no session".to_string()
+    })?;
+    let shell_pid = session.shell_pid;
+    if shell_pid == 0 {
+        return Ok(None);
+    }
+    Ok(process_cwd(shell_pid))
+}
+
+#[cfg(target_os = "macos")]
+fn process_cwd(pid: u32) -> Option<String> {
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_vnodepathinfo>()).ok()?;
+    // SAFETY: an all-zero proc_vnodepathinfo is a valid value of a C struct
+    // of integers and byte arrays; proc_pidinfo fills at most `size` bytes.
+    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    // SAFETY: the buffer is live, writable and exactly `size` bytes long.
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            (&raw mut info).cast(),
+            size,
+        )
+    };
+    if got != size {
+        return None;
+    }
+    let path = info.pvi_cdir.vip_path.as_flattened();
+    let end = path.iter().position(|c| *c == 0)?;
+    let bytes: Vec<u8> = path[..end].iter().map(|c| c.to_ne_bytes()[0]).collect();
+    String::from_utf8(bytes).ok().filter(|p| !p.is_empty())
+}
+
+#[cfg(target_os = "linux")]
+fn process_cwd(pid: u32) -> Option<String> {
+    std::fs::read_link(format!("/proc/{pid}/cwd"))
+        .ok()?
+        .to_str()
+        .map(str::to_owned)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn process_cwd(_pid: u32) -> Option<String> {
+    None
+}
+
 fn foreground_job(session: &Session) -> bool {
     let shell_pid = session.shell_pid;
     if shell_pid == 0 {
@@ -1133,6 +1189,22 @@ mod tests {
     use super::*;
 
     const PHONE: Owner = Owner::Remote(PhoneKey([7; 32]));
+
+    /// A process's folder is read from the system, by its real path; a pid
+    /// with no process reads as unknown, never as some other folder.
+    #[test]
+    fn a_process_folder_is_read_from_the_system() {
+        let here = std::env::current_dir()
+            .and_then(std::fs::canonicalize)
+            .expect("this test's folder");
+        let read = process_cwd(std::process::id()).expect("readable");
+        assert_eq!(
+            std::fs::canonicalize(&read).expect("a real folder"),
+            here,
+            "{read}"
+        );
+        assert_eq!(process_cwd(u32::try_from(i32::MAX).expect("fits")), None);
+    }
 
     fn cat() -> CommandBuilder {
         CommandBuilder::new("cat")

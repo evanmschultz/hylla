@@ -20,7 +20,13 @@ const ROWS = Array.from({ length: 40 }, (_, i) =>
   `${i} `.padEnd(120, "terminal output "),
 );
 
-export function mountCompose(options: { autocorrect?: boolean } = {}): void {
+export function mountCompose(
+  options: {
+    autocorrect?: boolean;
+    /** The terminal's folder on the desktop, for a file added in Compose. */
+    cwd?: string;
+  } = {},
+): void {
   if (options.autocorrect !== undefined) {
     // As the stored setting arrives on a phone that turned it off.
     usePreferencesStore.setState({
@@ -45,7 +51,7 @@ export function mountCompose(options: { autocorrect?: boolean } = {}): void {
           {ROWS.join("\n")}
         </pre>
       </div>
-      <TerminalKeyBar leafId={LEAF} />
+      <TerminalKeyBar leafId={LEAF} cwd={options.cwd ?? null} />
     </>,
   );
 }

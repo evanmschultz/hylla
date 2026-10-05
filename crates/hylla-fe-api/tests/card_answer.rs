@@ -296,6 +296,59 @@ async fn card_answer_on_a_board_card_records_the_developers_answer() {
     );
 }
 
+/// Files sent with an answer hang on the answer as references; a file that cannot be attached is
+/// refused before the answer is written, so no answer lands without the files it was sent with.
+#[tokio::test(flavor = "multi_thread")]
+async fn card_answer_with_files_attaches_them_or_writes_nothing() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    fixture
+        .settings()
+        .await
+        .seed_default_attachment_limits()
+        .await
+        .expect("limits");
+    let work = fixture.work().await;
+    let (card, question) = board_card_with_question(&work, "files").await;
+    let runner = fixture.runner().await;
+    let files = tempfile::tempdir().expect("files");
+    let shot = files.path().join("shot.png");
+    std::fs::write(&shot, b"\x89PNG\r\n\x1a\nanswer").expect("shot");
+    let shot = shot.to_str().expect("utf8").to_owned();
+
+    let err = runner
+        .answer_with_files(
+            &card,
+            &question,
+            ANSWER,
+            vec![
+                shot.clone(),
+                files.path().join("gone.png").display().to_string(),
+            ],
+        )
+        .await
+        .expect_err("one file is missing");
+    assert!(matches!(err, CardAnswerError::Attachment(_)), "{err:?}");
+    assert!(
+        work.nodes_of(WorkNodeKind::Answer)
+            .await
+            .expect("answers")
+            .is_empty(),
+        "a refused file wrote an answer"
+    );
+
+    let outcome = runner
+        .answer_with_files(&card, &question, ANSWER, vec![shot])
+        .await
+        .expect("answered with the file");
+    let answer_id = parse_node_id(&outcome.answer_id).expect("answer id");
+    let head = work.head().await.expect("head");
+    let attached = head.attachments_of(&answer_id).expect("attachments");
+    assert_eq!(attached.len(), 1);
+    let file = attached[0].attachment.as_ref().expect("a file");
+    assert_eq!(file.file_name(), "shot.png");
+    assert_eq!(attached[0].author.as_str(), DEVELOPER);
+}
+
 /// A board answer resumes nothing, so a host declaring no run bounds still takes it.
 #[tokio::test(flavor = "multi_thread")]
 async fn card_answer_on_a_board_card_needs_no_run_declaration() {

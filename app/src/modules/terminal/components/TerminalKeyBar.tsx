@@ -1,9 +1,12 @@
 import { Button } from "@/components/ui/button";
 import { KeyboardDownGlyph } from "@/components/ui/keyboard-down-glyph";
 import { Textarea } from "@/components/ui/textarea";
+import { AddFiles } from "@/features/attachments/AddFiles";
+import { createHyllaClient, type SavedAttachment } from "@/lib/hylla";
 import { appliedZoom } from "@/lib/useZoom";
-import { raisesKeyboard } from "@/mobile/keyboardKeys";
+import { useWorkingFolder } from "@/lib/workingFolder";
 import { useKeyboardKeys, useStandingKeys } from "@/mobile/KeyboardKeysBar";
+import { raisesKeyboard } from "@/mobile/keyboardKeys";
 import {
   restingLayoutHeight,
   type ViewportBox,
@@ -13,11 +16,13 @@ import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { Tab } from "@/modules/tabs";
 import { KeyboardIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { invoke } from "@tauri-apps/api/core";
 import {
   type RefObject,
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -36,7 +41,9 @@ import {
 } from "../lib/keyBar";
 import { KEYS_OPEN_FLAG, useTerminalKeysSlot } from "../lib/keysSlot";
 import { noteTypedInto } from "../lib/mirrorFit";
+import { findLeafCwd } from "../lib/panes";
 import { clampZoom, MAGNIFY_MIN, trackPinch } from "../lib/pinchGesture";
+import { formatDroppedPaths } from "../lib/quoteShellPath";
 import { focusSlot, getSlotForLeaf } from "../lib/rendererPool";
 import {
   applySoftKeyboard,
@@ -51,7 +58,11 @@ import {
   writeTerminalClipboard,
 } from "../lib/terminalClipboard";
 import { useTap } from "../lib/useTap";
-import { writeToSession } from "../lib/useTerminalSession";
+import {
+  desktopPtyForLeaf,
+  leafCwd,
+  writeToSession,
+} from "../lib/useTerminalSession";
 import { NerdFontNotice } from "./NerdFontNotice";
 import { modifierNames, TerminalKeySheet } from "./TerminalKeySheet";
 
@@ -169,15 +180,40 @@ function useArmed(macKeyNames: boolean): string {
   });
 }
 
-type Props = { leafId: number };
+type Props = {
+  leafId: number;
+  /** The terminal's folder on the desktop; a file added in Compose belongs to its project. */
+  cwd?: string | null;
+};
+
+/**
+ * `path` written into `value` where the cursor is, as a dropped file's path
+ * is written into a terminal: shell-quoted, with a space either side.
+ */
+export function withPathAt(
+  value: string,
+  path: string,
+  start: number,
+  end: number = start,
+): { value: string; caret: number } {
+  const before = value.slice(0, start);
+  const lead = before === "" || /\s$/.test(before) ? "" : " ";
+  const inserted = `${lead}${formatDroppedPaths([path])}`;
+  return {
+    value: before + inserted + value.slice(end),
+    caret: start + inserted.length,
+  };
+}
 
 /**
  * The keys a phone keyboard lacks, behind one button. A standing row of them
  * took two rows from every terminal, and a full-screen program's prompt and
  * status lines were what it pushed out of view.
  */
-export function TerminalKeyBar({ leafId }: Props) {
+export function TerminalKeyBar({ leafId, cwd = null }: Props) {
   const box = useKeyboardBox();
+  const client = useMemo(() => createHyllaClient(), []);
+  const workingFolder = useWorkingFolder((s) => s.folder);
   const slot = useTerminalKeysSlot();
   const desktopOs = useDesktopPlatform();
   const desktopIsMac = desktopOs === "macos";
@@ -315,6 +351,38 @@ export function TerminalKeyBar({ leafId }: Props) {
     setDraft("");
     closeCompose();
   };
+  // The folder the shell is in, asked of the desktop as Compose opens: a
+  // mirrored terminal's tab carries none, because the link does not pass on
+  // the shell's own folder reports.
+  const [shellDir, setShellDir] = useState<string | null>(null);
+  useEffect(() => {
+    if (!composing || cwd !== null) return;
+    const id = desktopPtyForLeaf(leafId);
+    if (id === null) return;
+    let live = true;
+    invoke<string | null>("pty_cwd", { id }).then(
+      (dir) => live && setShellDir(dir),
+      // Not knowing is said where it matters: Add attachment refuses then.
+      (e: unknown) => console.warn("[hylla] the terminal's folder:", e),
+    );
+    return () => {
+      live = false;
+    };
+  }, [composing, cwd, leafId]);
+  // A file added here is saved on the desktop; its path there is what the
+  // terminal's program is given, written where the cursor was.
+  const insertPath = (saved: SavedAttachment) => {
+    const field = composeRef.current;
+    const value = field?.value ?? draft;
+    const start = field?.selectionStart ?? value.length;
+    const end = field?.selectionEnd ?? start;
+    const next = withPathAt(value, saved.path, start, end);
+    flushSync(() => {
+      setDraft(next.value);
+      setComposeNote(null);
+    });
+    field?.setSelectionRange(next.caret, next.caret);
+  };
 
   const buttons = (
     <div
@@ -399,6 +467,15 @@ export function TerminalKeyBar({ leafId }: Props) {
           <p id={composeNoteId} role="status" className="px-1 text-sm">
             {composeNote}
           </p>
+          <div className="px-1">
+            <AddFiles
+              client={client}
+              dir={cwd ?? shellDir ?? leafCwd(leafId) ?? workingFolder}
+              pasteFrom={composeRef}
+              label="Add attachment"
+              onSaved={insertPath}
+            />
+          </div>
           <div className="flex justify-end gap-1">
             <Button variant="ghost" size="touch" onClick={closeCompose}>
               Cancel
@@ -675,16 +752,18 @@ function TerminalEditMenu({
 
 function PhoneTerminalControls({
   leafId,
+  cwd,
   surface,
 }: {
   leafId: number;
+  cwd: string | null;
   surface?: RefObject<HTMLElement | null>;
 }) {
   const { at, dismiss } = useTerminalGestures(surface, leafId);
   return (
     <>
       <NerdFontNotice />
-      <TerminalKeyBar leafId={leafId} />
+      <TerminalKeyBar leafId={leafId} cwd={cwd} />
       {at ? (
         <TerminalEditMenu leafId={leafId} at={at} dismiss={dismiss} />
       ) : null}
@@ -715,6 +794,7 @@ export function ActiveTerminalKeyBar({
     <PhoneTerminalControls
       key={tab.activeLeafId}
       leafId={tab.activeLeafId}
+      cwd={findLeafCwd(tab.paneTree, tab.activeLeafId) ?? tab.cwd ?? null}
       surface={surface}
     />
   );

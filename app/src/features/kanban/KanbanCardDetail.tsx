@@ -53,6 +53,7 @@ import {
   type KanbanEntry,
   type KanbanFreeCard,
   type KanbanQuestion,
+  type SavedAttachment,
 } from "@/lib/hylla";
 import {
   clearFieldDraft,
@@ -86,13 +87,17 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { AddFiles } from "@/features/attachments/AddFiles";
+import { useWorkingFolder } from "@/lib/workingFolder";
 import {
   AttachmentContext,
   AttachmentList,
   type AttachmentStore,
   AttachmentViewer,
   createAttachmentStore,
+  formatSize,
   LINK_NOTE,
+  LinkMark,
   type Viewing,
 } from "./Attachments";
 import { columnLabel, isBoardCard, questionText } from "./board";
@@ -430,6 +435,9 @@ function AnswerForm({
   const boxId = useId();
   const [text, setText, draftSent] = draft;
   const [state, setState] = useState<AnswerState>({ kind: "idle" });
+  // Files saved on the desktop for this answer, sent with it.
+  const [files, setFiles] = useState<SavedAttachment[]>([]);
+  const workingFolder = useWorkingFolder((s) => s.folder);
   const form = useRef<HTMLFormElement | null>(null);
   const box = useRef<HTMLTextAreaElement | null>(null);
   // A keyboard shortcut is no use where there is no keyboard to press it on.
@@ -496,11 +504,20 @@ function AnswerForm({
     if (!sendable || closed) return;
     setState({ kind: "sending" });
     try {
-      const outcome = await client.kanbanCardAnswer(cardId, question.id, text);
+      const outcome =
+        files.length === 0
+          ? await client.kanbanCardAnswer(cardId, question.id, text)
+          : await client.kanbanCardAnswer(
+              cardId,
+              question.id,
+              text,
+              files.map((f) => f.path),
+            );
       // Sent: the one moment the kept copy goes, and the text with it, so
       // the answered question never reads as still holding text to send.
       draftSent();
       setText("");
+      setFiles([]);
       setState({ kind: "answered" });
       onAnswered(outcome, text);
     } catch (err) {
@@ -556,6 +573,20 @@ function AnswerForm({
   // The panel announces the outcome; the question re-renders answered on the next read.
   if (state.kind === "answered") return null;
 
+  // The button alone, beside Send, on a line the form already has, so the
+  // question keeps its room above a raised keyboard. The card's own Add file
+  // above shows where files go.
+  const addFiles = (
+    <AddFiles
+      client={client}
+      dir={workingFolder}
+      pasteFrom={box}
+      disabled={sending}
+      compact
+      onSaved={(saved) => setFiles((was) => [...was, saved])}
+    />
+  );
+
   // In the flow under its question, never pinned over it: a box held in view
   // covers the very lines being read.
   return (
@@ -579,6 +610,42 @@ function AnswerForm({
         maxLines={ANSWER_MAX_LINES}
         className="min-h-0"
       />
+      {!closed && (
+        <>
+          {files.length > 0 && (
+            <ul
+              aria-label="Files sent with your answer"
+              data-testid="kanban-answer-files"
+              className="flex flex-wrap gap-2"
+            >
+              {files.map((f) => (
+                <li
+                  key={f.path}
+                  className="flex min-h-11 max-w-full items-center gap-2 rounded-md border px-2 text-sm"
+                >
+                  <LinkMark size={16} />
+                  <span className="truncate">{f.file_name}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    {formatSize(f.size)}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-touch"
+                    aria-label={`Do not send ${f.file_name}`}
+                    disabled={sending}
+                    onClick={() =>
+                      setFiles((was) => was.filter((x) => x.path !== f.path))
+                    }
+                  >
+                    <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
       {state.kind === "checking" && (
         <p
           role="status"
@@ -670,6 +737,7 @@ function AnswerForm({
                 ? "Sending…"
                 : "Send answer"}
           </Button>
+          {addFiles}
           {shortcutHint && (
             <p id={`${boxId}-hint`} className="text-xs text-muted-foreground">
               Ctrl+Enter or ⌘+Enter sends.
@@ -1469,6 +1537,7 @@ export function KanbanCardDetail({
   };
 
   const cardFiles = card?.attachments ?? [];
+  const workingFolder = useWorkingFolder((s) => s.folder);
   // A discard changes only the device's store, which no render watches: the
   // questions whose text this reader threw away are held here to leave it out.
   const [discarded, setDiscarded] = useState<string[]>([]);
@@ -1680,12 +1749,23 @@ export function KanbanCardDetail({
               {isBoardCard(card) && card.body.trim() !== "" && (
                 <More summary="About this card">{card.body}</More>
               )}
-              {cardFiles.length > 0 && (
-                <Section title={`Linked files (${cardFiles.length})`}>
-                  <p className="text-muted-foreground">{LINK_NOTE}</p>
-                  <AttachmentList attachments={cardFiles} />
-                </Section>
-              )}
+              <Section title={`Linked files (${cardFiles.length})`}>
+                {cardFiles.length > 0 && (
+                  <>
+                    <p className="text-muted-foreground">{LINK_NOTE}</p>
+                    <AttachmentList attachments={cardFiles} />
+                  </>
+                )}
+                <AddFiles
+                  client={client}
+                  dir={workingFolder}
+                  onSaved={async (saved) => {
+                    await client.cardAttach(card.id, null, [saved.path]);
+                    // The board shows the card's files; it reads them now.
+                    onStale?.();
+                  }}
+                />
+              </Section>
               <Section title={`Questions (${card.questions.length})`}>
                 {card.questions.length === 0 ? (
                   <p className="text-muted-foreground">No questions.</p>

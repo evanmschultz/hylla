@@ -173,6 +173,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-card.spec.ts": "not-readiness",
   "board-card-delete.spec.ts": "not-readiness",
   "board-long-question.spec.ts": "not-readiness",
+  "board-new-attachment.spec.ts": "not-readiness",
   "board-open-card-stays.spec.ts": "not-readiness",
   "board-sort-filter.spec.ts": "not-readiness",
   "concept-groups.spec.ts": "not-readiness",

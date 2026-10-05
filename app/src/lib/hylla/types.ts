@@ -930,6 +930,36 @@ export interface KanbanAttachment {
 }
 
 /**
+ * Where a new attachment made while working in one folder is saved — mirror
+ * of `hylla_fe_api::attachment_save::AttachmentPlace`.
+ */
+export interface AttachmentPlace {
+  /** The project's root: its git repository's, or the folder itself. */
+  project: string;
+  /** Whether the project is a git repository. */
+  in_repo: boolean;
+  /** Where a new file goes; `null` until one is chosen outside a repository. */
+  folder: string | null;
+  /** Whether `folder` is the project's own choice rather than the default. */
+  chosen: boolean;
+}
+
+/**
+ * One new file saved on the desktop for attaching — mirror of
+ * `hylla_fe_api::attachment_save::SavedAttachment`.
+ */
+export interface SavedAttachment {
+  /** Absolute path on the desktop. */
+  path: string;
+  /** Its name, which can differ from the one sent when that was taken. */
+  file_name: string;
+  size: number;
+  sha256: string;
+  /** Read off the bytes, e.g. `image/png`. */
+  media_type: string;
+}
+
+/**
  * Whether the owner trusts a linked file to be opened. `changed` means they
  * decided when the file's content was different, so Hylla asks again;
  * `unknown` means they were never asked.

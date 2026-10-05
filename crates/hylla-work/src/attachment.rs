@@ -131,6 +131,28 @@ impl AttachPolicy {
             .map(|(_, reason)| reason.clone())
     }
 
+    /// Why no file may be written into `folder` to be attached, judged as a
+    /// probe of a file there would judge it, before anything is written. The
+    /// folder need not exist yet.
+    #[must_use]
+    pub fn folder_refusal(&self, folder: &Path) -> Option<String> {
+        if !folder.is_absolute() {
+            return Some("the folder must be an absolute path".to_owned());
+        }
+        if let Some(reason) = self.refusal(folder) {
+            return Some(reason);
+        }
+        if let Some(reason) = ancestor_refusal(folder, &self.refused_ids()) {
+            return Some(reason);
+        }
+        // Where the nearest folder that exists really leads, so a symlink
+        // on the way into a refused place is caught by its real name.
+        let existing = folder.ancestors().find(|a| a.exists())?;
+        let real = std::fs::canonicalize(existing).ok()?;
+        let rest = folder.strip_prefix(existing).ok()?;
+        self.refusal(&real.join(rest))
+    }
+
     /// The home folders whose hidden entries and `Library` are refused: the
     /// account's, and `$HOME`'s when that names another.
     fn homes(&self) -> impl Iterator<Item = &Path> {

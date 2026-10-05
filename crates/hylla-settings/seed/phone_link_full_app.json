@@ -1,6 +1,6 @@
 [
   "pty_open", "pty_write", "pty_resize", "pty_close",
-  "pty_has_foreground_process", "pty_has_foreground_job",
+  "pty_has_foreground_process", "pty_has_foreground_job", "pty_cwd",
   "pty_shell_name", "pty_list_shells",
   "remote_sessions", "remote_pty_attach", "terminal_owner", "terminal_take",
   "list_subdirs", "fs_read_dir", "fs_read_file", "fs_write_file", "fs_stat",
@@ -40,6 +40,8 @@
   "hylla_workflow_events", "hylla_kanban_board", "hylla_kanban_board_mark",
   "hylla_kanban_card", "hylla_attachment_read",
   "hylla_attachment_trust_set",
+  "hylla_attachment_place", "hylla_attachment_place_choose",
+  "hylla_attachment_save", "hylla_card_attach",
   "hylla_card_delete", "hylla_workflow_upsert",
   "hylla_workflow_list", "hylla_workflow_get",
   "hylla_routes_set", "hylla_routes_list",

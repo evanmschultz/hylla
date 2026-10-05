@@ -122,6 +122,8 @@ pub struct HyllaState {
     workflow_start: WorkflowStarter,
     /// Verified attachment bytes while a reader asks for them in parts.
     part_reads: crate::attachments::PartReads,
+    /// New attachments arriving in parts, from this window or the phone.
+    uploads: hylla_fe_api::attachment_save::Uploads,
 }
 
 impl HyllaState {
@@ -138,6 +140,11 @@ impl HyllaState {
     /// The attachment reads being served in parts.
     pub(crate) fn part_reads(&self) -> &crate::attachments::PartReads {
         &self.part_reads
+    }
+
+    /// The new attachments being received in parts.
+    pub(crate) fn uploads(&self) -> &hylla_fe_api::attachment_save::Uploads {
+        &self.uploads
     }
 
     /// Borrows the work graph the kanban board is read from.
@@ -337,9 +344,20 @@ async fn card_answer_impl(
     request: CardAnswerRequest,
 ) -> Result<CardAnswerOutcome, String> {
     runner
-        .answer(&request.card_id, &request.question_id, &request.text)
+        .answer_with_files(
+            &request.card_id,
+            &request.question_id,
+            &request.text,
+            request.attachments,
+        )
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| match e {
+            // A refused file in the person's words: the answer was not written.
+            hylla_fe_api::card_answer::CardAnswerError::Attachment(inner) => {
+                hylla_fe_api::attachment_save::attachment_save_refusal(&inner).error
+            }
+            other => other.to_string(),
+        })
 }
 
 /// The IPC leg of the devserver's `POST /card_answer`: the developer's answer to a card's
@@ -722,6 +740,7 @@ async fn build_state_from(
         card_answer,
         workflow_start,
         part_reads: crate::attachments::PartReads::default(),
+        uploads: hylla_fe_api::attachment_save::Uploads::default(),
     })
 }
 
@@ -820,6 +839,8 @@ async fn seed_and_capture_donor(
     settings.seed_default_address_order().await?;
     // Insert-if-absent: an attachment read refuses without a declared limit.
     settings.seed_default_attachment_limits().await?;
+    // Insert-if-absent: a new attachment refuses without a declared folder.
+    settings.seed_default_attachment_folder().await?;
     settings.seed_default_notices().await?;
     settings.seed_default_terminal_sessions().await?;
     let donor = settings
@@ -998,6 +1019,7 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Sqlit
             card_answer,
             workflow_start,
             part_reads: crate::attachments::PartReads::default(),
+            uploads: hylla_fe_api::attachment_save::Uploads::default(),
         },
         storage,
     )
@@ -2150,6 +2172,7 @@ mod tests {
                 card_id: card_id.to_owned(),
                 question_id: "hylla.work@main/question/q".to_owned(),
                 text: "yes".to_owned(),
+                attachments: Vec::new(),
             },
         )
         .await
@@ -2183,6 +2206,7 @@ mod tests {
                 card_id,
                 question_id,
                 text: "yes".to_owned(),
+                attachments: Vec::new(),
             },
         )
         .await
@@ -2201,6 +2225,7 @@ mod tests {
             card_id: card_id.clone(),
             question_id: question_id.to_owned(),
             text: text.to_owned(),
+            attachments: Vec::new(),
         };
 
         let outcome = card_answer_impl(state.card_answer(), request(&question_id, "call it hylla"))

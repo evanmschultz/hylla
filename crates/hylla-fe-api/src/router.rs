@@ -79,6 +79,8 @@ pub struct RouterState {
     card_answer: CardAnswerHost,
     /// The runner a start drives, or why this host has none.
     workflow_start: WorkflowStartHost,
+    /// New files arriving in parts.
+    uploads: Arc<crate::attachment_save::Uploads>,
 }
 
 /// Who serves `POST /card_answer` on this host.
@@ -140,6 +142,7 @@ impl RouterState {
             work: Arc::new(work),
             card_answer: CardAnswerHost::NotHosted(NO_WORKFLOWS.into()),
             workflow_start: WorkflowStartHost::NotHosted(NO_START.into()),
+            uploads: Arc::default(),
         })
     }
 
@@ -257,6 +260,17 @@ pub fn router(state: RouterState) -> Router {
         .route("/attachment_limits_set", post(attachment_limits_set))
         .route("/card_answer", post(card_answer_route))
         .route("/card_delete", post(card_delete_route))
+        .route("/attachment_place", get(attachment_place_route))
+        .route(
+            "/attachment_place_choose",
+            post(attachment_place_choose_route),
+        )
+        // The size limit is the declared one, read per request in the handler.
+        .route(
+            "/attachment_save",
+            post(attachment_save_route).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route("/card_attach", post(card_attach_route))
         .with_state(state)
 }
 
@@ -628,9 +642,166 @@ async fn card_answer_route(
     };
     Ok(Json(
         runner
-            .answer(&req.card_id, &req.question_id, &req.text)
+            .answer_with_files(&req.card_id, &req.question_id, &req.text, req.attachments)
             .await?,
     ))
+}
+
+/// `GET /attachment_place?dir=`: where a new attachment made while working in
+/// `dir` is saved, or that the person must choose a folder first.
+async fn attachment_place_route(
+    State(state): State<RouterState>,
+    Query(q): Query<PlaceQuery>,
+) -> Response {
+    match crate::attachment_save::attachment_place(&state.settings, std::path::Path::new(&q.dir))
+        .await
+    {
+        Ok(place) => Json(place).into_response(),
+        Err(e) => save_refused(&e),
+    }
+}
+
+#[derive(Deserialize)]
+struct PlaceQuery {
+    dir: String,
+}
+
+/// `{ "project", "folder" }` for `POST /attachment_place_choose`; a `null`
+/// folder removes the project's choice.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlaceChoice {
+    project: String,
+    folder: Option<String>,
+}
+
+/// `POST /attachment_place_choose`: records where one project saves new
+/// attachments and answers the new place.
+async fn attachment_place_choose_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<PlaceChoice>,
+) -> Response {
+    let _write = state.settings_write.lock().await;
+    match crate::attachment_save::attachment_place_choose(
+        &state.work,
+        &state.settings,
+        &req.project,
+        req.folder.as_deref(),
+    )
+    .await
+    {
+        Ok(place) => Json(place).into_response(),
+        Err(e) => save_refused(&e),
+    }
+}
+
+/// `POST /attachment_save?part=<json>` with the part's bytes as the body:
+/// one part of a new file, the whole file when it is one part. The body is
+/// read only up to the declared size limit.
+async fn attachment_save_route(
+    State(state): State<RouterState>,
+    Query(q): Query<SaveQuery>,
+    body: axum::body::Body,
+) -> Response {
+    let part: crate::attachment_save::UploadPart = match serde_json::from_str(&q.part) {
+        Ok(part) => part,
+        Err(e) => {
+            return SettingsHttpError::Bad(format!("`part` is not an upload part: {e}"))
+                .into_response();
+        }
+    };
+    let limit = match state.settings.attachment_limits().await {
+        Ok(Some(limits)) => usize::try_from(limits.max_bytes.get()).unwrap_or(usize::MAX),
+        Ok(None) => {
+            return save_refused(&crate::attachment_save::AttachmentSaveError::LimitsUndeclared);
+        }
+        Err(e) => return SettingsHttpError::Settings(e).into_response(),
+    };
+    let bytes = match axum::body::to_bytes(body, limit).await {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            return SettingsHttpError::Bad(format!("the part could not be read: {e}"))
+                .into_response();
+        }
+    };
+    match state
+        .uploads
+        .part(&state.work, &state.settings, part, &bytes)
+        .await
+    {
+        Ok(step) => Json(step).into_response(),
+        Err(e) => save_refused(&e),
+    }
+}
+
+#[derive(Deserialize)]
+struct SaveQuery {
+    part: String,
+}
+
+/// `{ "card_id", "target_id"?, "paths" }` for `POST /card_attach`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CardAttachReq {
+    card_id: String,
+    #[serde(default)]
+    target_id: Option<String>,
+    paths: Vec<String>,
+}
+
+/// `POST /card_attach`: attaches files on this computer to a card, or to a
+/// node on it, as the developer.
+async fn card_attach_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<CardAttachReq>,
+) -> Response {
+    let runner = match &state.card_answer {
+        CardAnswerHost::Hosted(runner) => runner,
+        CardAnswerHost::NotHosted(why) => {
+            return SettingsHttpError::NotHosted(why.to_string()).into_response();
+        }
+    };
+    match crate::attachment_save::card_attach(
+        &state.work,
+        &state.settings,
+        runner.developer(),
+        &req.card_id,
+        req.target_id.as_deref(),
+        req.paths,
+    )
+    .await
+    {
+        Ok(attached) => Json(attached).into_response(),
+        Err(e) => save_refused(&e),
+    }
+}
+
+/// A refused save, attach or folder choice: a 4xx carrying the person's
+/// words, a 500 for a store fault.
+fn save_refused(e: &crate::attachment_save::AttachmentSaveError) -> Response {
+    use crate::attachment_save::AttachmentSaveError as E;
+    let status = match e {
+        E::Settings(_) | E::Board(_) | E::Io { .. } => StatusCode::INTERNAL_SERVER_ERROR,
+        E::Work(
+            hylla_work::WorkError::AttachmentPath { .. }
+            | hylla_work::WorkError::AttachmentTooLarge { .. },
+        ) => StatusCode::CONFLICT,
+        E::Work(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        E::NotACard { .. } | E::TargetNotOnCard { .. } => StatusCode::NOT_FOUND,
+        E::NotAFolder { .. } | E::NotAProject { .. } | E::BadName { .. } | E::Upload { .. } => {
+            StatusCode::BAD_REQUEST
+        }
+        E::NoFolder { .. }
+        | E::DefaultUndeclared
+        | E::LimitsUndeclared
+        | E::TooLarge { .. }
+        | E::FolderRefused { .. } => StatusCode::CONFLICT,
+    };
+    (
+        status,
+        Json(crate::attachment_save::attachment_save_refusal(e)),
+    )
+        .into_response()
 }
 
 /// `POST /workflow_run`: starts the DECLARED workflow the request names, under the capability it
@@ -767,6 +938,10 @@ impl From<CardAnswerError> for SettingsHttpError {
             CardAnswerError::AlreadyAnswered { .. }
             | CardAnswerError::GateNotWaiting { .. }
             | CardAnswerError::GateExpired { .. } => SettingsHttpError::Conflict(e.to_string()),
+            // A file the answer carries was refused; the answer was not written.
+            CardAnswerError::Attachment(inner) => SettingsHttpError::Conflict(
+                crate::attachment_save::attachment_save_refusal(&inner).error,
+            ),
             // Settings here is only the gate read, so none of its 4xx variants is the caller's.
             CardAnswerError::Settings(_)
             | CardAnswerError::Board(_)
@@ -832,6 +1007,9 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::RelativeArtifactRoot { .. }
                     | SettingsError::UnknownTrustDecision { .. }
                     | SettingsError::TrustPathTooBroad { .. }
+                    // An attachments folder the caller named that is not an
+                    // absolute path, or a default that leaves the repository.
+                    | SettingsError::InvalidAttachmentFolder { .. }
                     | SettingsError::InvalidTimeout { .. }
                     // Client sent a profile carrying resolved env VALUES, which
                     // Hylla refuses to persist by design (HYLLA.md §12) → bad
@@ -3421,6 +3599,7 @@ mod tests {
             work: Arc::new(empty_work().await),
             card_answer: CardAnswerHost::NotHosted(NO_WORKFLOWS.into()),
             workflow_start: WorkflowStartHost::NotHosted(NO_START.into()),
+            uploads: Arc::default(),
         };
         let delete_claude = || {
             harness_delete(
@@ -3506,6 +3685,7 @@ mod tests {
             work: Arc::new(empty_work().await),
             card_answer: CardAnswerHost::NotHosted(NO_WORKFLOWS.into()),
             workflow_start: WorkflowStartHost::NotHosted(NO_START.into()),
+            uploads: Arc::default(),
         };
         let delete_profile = || {
             harness_delete(

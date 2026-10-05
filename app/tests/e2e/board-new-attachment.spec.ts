@@ -1,0 +1,334 @@
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import AxeBuilder from "@axe-core/playwright";
+import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import { transitionsDone } from "./a11y-ipc";
+import { collectBrowserErrors } from "./console-collectors";
+import { workWrite } from "./work-writes";
+
+/**
+ * A NEW FILE IS SAVED IN THE PROJECT'S ATTACHMENTS FOLDER, AND THE BOARD LINKS
+ * TO IT (DL-473, DL-520). Against the LIVE devserver: each file the page adds
+ * is written on disk by the backend, into `<git root>/.hylla/attachments/`,
+ * and only its path, size and hash reach the board. The same component adds a
+ * file to a card, to an answer, and to the phone terminal's Compose box.
+ *
+ * Every case makes its own repository, card and question, so a retry starts
+ * from nothing anyone touched. The clipboard is never read: a paste is an
+ * event the page is handed, carrying a file the spec made.
+ */
+
+const ORCH = "e2e-orchestrator";
+const HEADLINE = "Which layout?";
+const WCAG = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
+const PNG = Buffer.from(
+  "89504e470d0a1a0a0000000d4948445200000001000000010806000000" +
+    "1f15c4890000000d49444154789c6360f8cfc0f01f0005000201e2b7e3" +
+    "a10000000049454e44ae426082",
+  "hex",
+);
+
+/** A git repository of this test's own, with a folder to work in. */
+function repo(info: TestInfo): { root: string; work: string } {
+  const root = info.outputPath("project");
+  mkdirSync(path.join(root, ".git"), { recursive: true });
+  mkdirSync(path.join(root, "src"), { recursive: true });
+  return { root, work: path.join(root, "src") };
+}
+
+/** A card with one open question, made by the orchestrator. */
+function mint(info: TestInfo, what: string): { nodeId: string } {
+  const key = `e2e-newfile-${what}-${info.project.name}-${Date.now().toString(36)}`;
+  const card = workWrite("hylla_card_create", {
+    card_id: key,
+    author: ORCH,
+    column: "backlog",
+    title: `New file: ${what}`,
+    body: "Minted by board-new-attachment.spec.ts.",
+  }) as { node_id: string };
+  workWrite("hylla_question_ask", {
+    card_id: key,
+    author: ORCH,
+    title: HEADLINE,
+    body: "Attach a picture of it.",
+  });
+  return { nodeId: card.node_id };
+}
+
+async function openCard(page: Page, nodeId: string, dir: string) {
+  await page.goto(`/kanban.html?dir=${encodeURIComponent(dir)}`);
+  const opener = page.locator(`[data-board-card-id="${nodeId}"]`);
+  await expect(opener).toBeVisible({ timeout: 30_000 });
+  await opener.click();
+  const detail = page.getByTestId("kanban-card-detail");
+  await expect(detail).toBeVisible();
+  return detail;
+}
+
+async function picture(page: Page, info: TestInfo, name: string) {
+  await transitionsDone(page);
+  await page.screenshot({
+    path: info.outputPath(`${name}-${info.project.name}.png`),
+  });
+}
+
+test.describe("a new file (live devserver)", () => {
+  test("added to a card, it is saved in the repository's folder and the card links to it", async ({
+    page,
+  }, info) => {
+    const errors = collectBrowserErrors(page);
+    const { root, work } = repo(info);
+    const card = mint(info, "card");
+    const detail = await openCard(page, card.nodeId, work);
+    // By its words, not its count: the count changes once the file is linked.
+    const files = detail.getByRole("region", { name: /^Linked files/ });
+    await expect(files).toHaveAccessibleName("Linked files (0)");
+    await expect(files.getByTestId("add-files-place")).toHaveText(
+      "Saves to project/.hylla/attachments",
+    );
+    const add = files.getByRole("button", { name: "Add file" });
+    await expect(add).toBeVisible();
+    // A finger's size wherever the panel is a phone's.
+    const box = await add.boundingBox();
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(
+      info.project.name.includes("375") ? 32 : 24,
+    );
+
+    await files.getByTestId("add-files-input").setInputFiles({
+      name: "layout.png",
+      mimeType: "image/png",
+      buffer: PNG,
+    });
+    await expect(files.getByTestId("add-files-status")).toHaveText(
+      "Added layout.png.",
+    );
+    const saved = path.join(root, ".hylla", "attachments", "layout.png");
+    expect(readFileSync(saved).equals(PNG)).toBe(true);
+    // The board read again: the card links to the file it saved.
+    await expect(files).toHaveAccessibleName("Linked files (1)", {
+      timeout: 15_000,
+    });
+    const linked = detail.getByRole("button", {
+      name: "Open linked file layout.png",
+    });
+    await expect(linked).toBeVisible();
+    // Like every linked file, its bytes wait for the person's "trust this
+    // file?" (DL-420), so its picture is not drawn yet.
+    await expect(linked).toContainText("Not opened yet");
+    await picture(page, info, "new-file-on-card");
+
+    const axe = await new AxeBuilder({ page })
+      .include('[data-testid="kanban-card-detail"]')
+      .withTags(WCAG)
+      .analyze();
+    expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
+    // The one error a page reports here is the thumbnail's held-back read.
+    const others = errors.filter((e) => !/status of 403 \(Forbidden\)/.test(e));
+    expect(others, others.join("\n")).toEqual([]);
+  });
+
+  test("pasted into an answer, it is sent with the answer", async ({
+    page,
+  }, info) => {
+    const errors = collectBrowserErrors(page);
+    const { root, work } = repo(info);
+    const card = mint(info, "answer");
+    const detail = await openCard(page, card.nodeId, work);
+    const form = detail.getByTestId("kanban-answer-form");
+    const box = form.getByRole("textbox", {
+      name: `Your answer to: ${HEADLINE}`,
+    });
+    await box.fill("This one.");
+    await expect(form.getByTestId("add-files-place")).toHaveText(
+      "Saves to project/.hylla/attachments",
+    );
+    // A paste the page is handed, holding a file this spec made.
+    await box.evaluate((el, bytes) => {
+      const file = new File([new Uint8Array(bytes)], "image.png", {
+        type: "image/png",
+      });
+      const paste = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(paste, "clipboardData", {
+        value: { files: [file], types: ["Files"] },
+      });
+      el.dispatchEvent(paste);
+    }, Array.from(PNG));
+    const sent = form.getByRole("list", {
+      name: "Files sent with your answer",
+    });
+    await expect(sent.getByRole("listitem")).toHaveCount(1);
+    await expect(sent).toContainText(/Pasted .*\.png/);
+    // The typed text is the box's own; the paste added none.
+    await expect(box).toHaveValue("This one.");
+    await picture(page, info, "new-file-on-answer");
+
+    await form.getByRole("button", { name: "Send answer" }).click();
+    await expect(detail.getByTestId("kanban-answer-status")).toHaveText(
+      "Answer saved.",
+    );
+    // The one file in the folder is the pasted one, byte for byte.
+    const folder = path.join(root, ".hylla", "attachments");
+    const names = readdirSync(folder);
+    expect(names).toEqual([expect.stringMatching(/^Pasted .*\.png$/)]);
+    expect(readFileSync(path.join(folder, names[0])).equals(PNG)).toBe(true);
+    // The answer, as the orchestrator reads the board, links to that file.
+    await expect
+      .poll(
+        () => {
+          const board = workWrite("hylla_board_get", {
+            include_archived: true,
+          }) as {
+            cards: {
+              node_id: string;
+              questions: {
+                answers: { attachments?: { path: string }[] }[];
+              }[];
+            }[];
+          };
+          const read = board.cards.find((c) => c.node_id === card.nodeId);
+          return read?.questions[0]?.answers[0]?.attachments?.map(
+            (a) => a.path,
+          );
+        },
+        { timeout: 15_000 },
+      )
+      .toEqual([path.join(folder, names[0])]);
+    // The answer's file, read back by the board, waits on trust too (DL-420).
+    const others = errors.filter((e) => !/status of 403 \(Forbidden\)/.test(e));
+    expect(others, others.join("\n")).toEqual([]);
+  });
+
+  test("a name that would hide the file is refused in words, and nothing is saved", async ({
+    page,
+  }, info) => {
+    const { root, work } = repo(info);
+    const card = mint(info, "refused");
+    const detail = await openCard(page, card.nodeId, work);
+    const files = detail.getByRole("region", { name: /^Linked files/ });
+    await expect(files.getByTestId("add-files-place")).toHaveText(/Saves to/);
+    await files.getByTestId("add-files-input").setInputFiles({
+      name: ".hidden",
+      mimeType: "text/plain",
+      buffer: Buffer.from("x"),
+    });
+    const alert = files.getByRole("alert");
+    await expect(alert).toBeVisible();
+    await expect(alert).toHaveAttribute("data-tone", "error");
+    await expect(alert).toContainText(
+      'Hylla cannot save a file named ".hidden": a name starting with a dot hides the file.',
+    );
+    expect(() =>
+      readFileSync(path.join(root, ".hylla", "attachments", ".hidden")),
+    ).toThrow();
+    await picture(page, info, "new-file-refused");
+  });
+
+  test("outside any repository, nothing is saved until a folder is chosen", async ({
+    page,
+  }, info) => {
+    const plain = mkdtempSync(path.join(tmpdir(), "hylla-e2e-norepo-"));
+    try {
+      const card = mint(info, "norepo");
+      const detail = await openCard(page, card.nodeId, plain);
+      const files = detail.getByRole("region", { name: /^Linked files/ });
+      await expect(files.getByTestId("add-files-place")).toHaveText(
+        "Not in a git repository. You choose where files go.",
+      );
+      const input = files.getByTestId("add-files-input");
+      const photo = { name: "photo.png", mimeType: "image/png", buffer: PNG };
+      await input.setInputFiles(photo);
+      const picker = page.getByTestId("attachment-folder-picker");
+      await expect(picker).toBeVisible();
+      await expect(
+        picker.getByRole("heading", { name: "Where files go" }),
+      ).toBeVisible();
+      await picture(page, info, "new-file-choose-folder");
+      // Nothing was saved while the question was open.
+      expect(readdirSync(plain, { recursive: true })).toEqual([]);
+      await picker.getByRole("button", { name: "Cancel" }).click();
+      await expect(files.getByRole("alert")).toContainText(
+        "Not added: photo.png. Hylla saves nothing until you choose a folder.",
+      );
+      expect(readdirSync(plain, { recursive: true })).toEqual([]);
+
+      // Chosen: the waiting file is saved there, and the choice is kept.
+      await input.setInputFiles(photo);
+      await expect(picker).toBeVisible();
+      const name = path.basename(plain);
+      await expect(picker.getByTestId("attachment-folder-chosen")).toHaveText(
+        `Files will go to ${name}`,
+      );
+      await picker.getByRole("button", { name: "Use this folder" }).click();
+      await expect(picker).toBeHidden();
+      await expect(files.getByTestId("add-files-status")).toHaveText(
+        "Added photo.png.",
+      );
+      expect(readFileSync(path.join(plain, "photo.png")).equals(PNG)).toBe(
+        true,
+      );
+      await page.reload();
+      const again = await openCard(page, card.nodeId, plain);
+      await expect(
+        again
+          .getByRole("region", { name: /^Linked files/ })
+          .getByTestId("add-files-place"),
+      ).toHaveText(`Saves to ${name}`);
+    } finally {
+      rmSync(plain, { recursive: true, force: true });
+    }
+  });
+});
+
+test.describe("Compose: Add attachment (live devserver)", () => {
+  test("the file goes to the desktop and its path is written into Compose", async ({
+    page,
+  }, info) => {
+    test.skip(
+      /1280x800/.test(info.project.name),
+      "Compose is the phone's; it is judged at the phone and tablet sizes",
+    );
+    const errors = collectBrowserErrors(page);
+    const { root, work } = repo(info);
+    await page.goto("/kanban.html", { waitUntil: "load" });
+    await page.addScriptTag({
+      type: "module",
+      content: `import { mountCompose } from "/tests/e2e/mount/compose.tsx"; mountCompose(${JSON.stringify({ cwd: work })});`,
+    });
+    const compose = page.getByRole("button", { name: "Compose" });
+    await expect(compose).toBeVisible({ timeout: 30_000 });
+    await compose.click();
+    const box = page.getByRole("textbox", { name: "Compose" });
+    await box.fill("Look at ");
+    await expect(page.getByTestId("add-files-place")).toHaveText(
+      "Saves to project/.hylla/attachments",
+    );
+    await expect(
+      page.getByRole("button", { name: "Add attachment" }),
+    ).toBeVisible();
+    await page.getByTestId("add-files-input").setInputFiles({
+      name: "screen shot.png",
+      mimeType: "image/png",
+      buffer: PNG,
+    });
+    const saved = path.join(root, ".hylla", "attachments", "screen shot.png");
+    await expect(box).toHaveValue(`Look at ${saved.replace(/ /g, "\\ ")} `);
+    expect(readFileSync(saved).equals(PNG)).toBe(true);
+    await picture(page, info, "compose-attachment");
+    const axe = await new AxeBuilder({ page })
+      .include('[data-testid="add-files"]')
+      .withTags(WCAG)
+      .analyze();
+    expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
+    // The mounted bar has no shell, and the terminal modules it loads listen
+    // for the desktop's events at import; with no desktop that listen fails.
+    const others = errors.filter((e) => !/transformCallback/.test(e));
+    expect(others, others.join("\n")).toEqual([]);
+  });
+});

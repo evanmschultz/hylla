@@ -178,6 +178,14 @@ html[data-keyboard="open"] [data-card-tight] [data-card-head-extra] {
 }
 
 /*
+ * With the keyboard up the answer's shortcut hint names keys the keyboard on
+ * screen has none of, and its line is one the question needs.
+ */
+html[data-keyboard="open"] [data-card-panel] form > :last-child > p {
+  display: none;
+}
+
+/*
  * Below a sideways iPad's strip (about 320 pt), which fits the header and the
  * box together, and above a sideways iPhone's (under 200 pt), which does not.
  *

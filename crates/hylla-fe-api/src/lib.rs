@@ -9,6 +9,10 @@
 //! a second, parallel path — both hold the same `Arc<dyn FeApi>`.
 
 pub mod api;
+/// A new file attached from the app, saved into the project's attachments
+/// folder and attached by reference; feature-gated with the board it lands on.
+#[cfg(feature = "work-board")]
+pub mod attachment_save;
 /// The developer answers a card's question and the run waiting on it resumes;
 /// feature-gated because it binds the runtime that drives the run.
 #[cfg(feature = "card-answer")]

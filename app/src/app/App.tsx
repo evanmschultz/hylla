@@ -12,6 +12,7 @@ import { usePresence } from "@/lib/usePresence";
 import { useZoom } from "@/lib/useZoom";
 import { isMarkdownPath } from "@/lib/utils";
 import { TABS_VIEW_NAME, VIEW_NAME } from "@/lib/viewNames";
+import { useWorkingFolder } from "@/lib/workingFolder";
 import {
   AgentNotificationsBridge,
   nextAttentionTarget,
@@ -699,6 +700,10 @@ export default function App() {
   );
 
   useWindowTitle(activeTab, explorerRoot);
+  // A card's new attachment belongs to the project the explorer shows.
+  useEffect(() => {
+    useWorkingFolder.getState().set(explorerRoot);
+  }, [explorerRoot]);
 
   useEffect(() => {
     setActiveSearchAddon(

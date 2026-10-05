@@ -1102,6 +1102,10 @@ pub struct CardAnswerRequest {
     pub question_id: String,
     /// The answer; on a run's card it is also the value the waiting gate resumes with.
     pub text: String,
+    /// Absolute paths of files on the desktop to attach to the answer, each
+    /// checked before the answer is written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
 }
 
 /// What an accepted answer wrote and how the resumed run ended. The run fields are all `None` for

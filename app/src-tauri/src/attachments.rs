@@ -15,15 +15,21 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use hylla_fe_api::attachment_save::{
+    attachment_place, attachment_place_choose, attachment_save_refusal, card_attach, copy_in,
+    AttachmentPlace, AttachmentSaveError, AttachmentSaveRefusal, SavedAttachment, UploadPart,
+    UploadStep,
+};
 use hylla_fe_api::work_board::{
     attachment_read, attachment_refusal, attachment_trust_set, file_trust_rows, owner_decision,
     sentence, the_file, AttachmentRefusal, AttachmentTrust, FileTrustRow, KanbanBoardError,
 };
-use hylla_fe_api::WorkError;
+use hylla_fe_api::{KanbanAttachment, WorkError};
 use hylla_settings::{AttachmentLimits, SettingsDb};
 use tauri::State;
 
 use crate::hylla::HyllaState;
+use crate::modules::workspace::WorkspaceRegistry;
 
 /// How long verified bytes wait for their next part. A reader that stops
 /// half way, such as a phone whose link dropped, never asks again, so what it
@@ -300,6 +306,206 @@ pub(crate) fn clear_copies(dir: &Path) {
             dir.display()
         ),
     }
+}
+
+/// The header naming which file a part of a new attachment belongs to and
+/// where it starts: an [`UploadPart`] as JSON, kept to ASCII by the sender.
+pub(crate) const PART_HEADER: &str = "x-hylla-part";
+
+/// `dir` and the nearest folder of it that exists, by its real path, is
+/// inside a folder this desktop opened: the same rule its file commands
+/// follow, so a new attachment never reaches a place they cannot.
+fn authorized(registry: &WorkspaceRegistry, dir: &str) -> Result<(), AttachmentSaveRefusal> {
+    let path = Path::new(dir);
+    let real = path
+        .ancestors()
+        .find(|a| a.exists())
+        .and_then(|a| std::fs::canonicalize(a).ok());
+    match real {
+        Some(real) if registry.is_authorized(&real) => Ok(()),
+        _ => Err(AttachmentSaveRefusal {
+            error: "That folder is outside the folders open in Hylla.".to_owned(),
+            detail: Some(format!("Folder: {dir}")),
+            choose_folder_for: None,
+        }),
+    }
+}
+
+fn refused(e: &AttachmentSaveError) -> AttachmentSaveRefusal {
+    if matches!(
+        e,
+        AttachmentSaveError::Settings(_)
+            | AttachmentSaveError::Board(_)
+            | AttachmentSaveError::Io { .. }
+    ) {
+        log::warn!("hylla: a new attachment failed: {e}");
+    }
+    attachment_save_refusal(e)
+}
+
+/// Tauri-free core of [`hylla_attachment_place`].
+pub(crate) async fn attachment_place_impl(
+    state: &HyllaState,
+    registry: &WorkspaceRegistry,
+    dir: &str,
+) -> Result<AttachmentPlace, AttachmentSaveRefusal> {
+    authorized(registry, dir)?;
+    attachment_place(state.settings(), Path::new(dir))
+        .await
+        .map_err(|e| refused(&e))
+}
+
+/// Where a new attachment made while working in `dir` is saved, shown before
+/// the person adds one; no folder when they must choose one first.
+#[tauri::command]
+pub async fn hylla_attachment_place(
+    state: State<'_, HyllaState>,
+    registry: State<'_, WorkspaceRegistry>,
+    dir: String,
+) -> Result<AttachmentPlace, AttachmentSaveRefusal> {
+    attachment_place_impl(&state, &registry, &dir).await
+}
+
+/// Tauri-free core of [`hylla_attachment_place_choose`].
+pub(crate) async fn attachment_place_choose_impl(
+    state: &HyllaState,
+    registry: &WorkspaceRegistry,
+    project: &str,
+    folder: Option<&str>,
+) -> Result<AttachmentPlace, AttachmentSaveRefusal> {
+    authorized(registry, project)?;
+    if let Some(folder) = folder {
+        authorized(registry, folder)?;
+    }
+    attachment_place_choose(state.work(), state.settings(), project, folder)
+        .await
+        .map_err(|e| refused(&e))
+}
+
+/// Records the folder one project saves new attachments in, chosen in
+/// Hylla's own file browser; `None` returns the project to its default.
+#[tauri::command]
+pub async fn hylla_attachment_place_choose(
+    state: State<'_, HyllaState>,
+    registry: State<'_, WorkspaceRegistry>,
+    project: String,
+    folder: Option<String>,
+) -> Result<AttachmentPlace, AttachmentSaveRefusal> {
+    attachment_place_choose_impl(&state, &registry, &project, folder.as_deref()).await
+}
+
+/// Tauri-free core of [`hylla_attachment_save`]: `part` is the
+/// [`PART_HEADER`] value, `bytes` the part itself.
+pub(crate) async fn attachment_save_impl(
+    state: &HyllaState,
+    registry: &WorkspaceRegistry,
+    part: &str,
+    bytes: &[u8],
+) -> Result<UploadStep, AttachmentSaveRefusal> {
+    let part: UploadPart = serde_json::from_str(part).map_err(|e| AttachmentSaveRefusal {
+        error: "Hylla could not read which file this is. Add it again.".to_owned(),
+        detail: Some(format!("{PART_HEADER}: {e}")),
+        choose_folder_for: None,
+    })?;
+    authorized(registry, &part.dir)?;
+    state
+        .uploads()
+        .part(state.work(), state.settings(), part, bytes)
+        .await
+        .map_err(|e| refused(&e))
+}
+
+/// One part of a new attachment, raw, with [`PART_HEADER`] naming it; the
+/// whole file when it fits one part. The part that completes the file saves
+/// it in the project's attachments folder and answers where.
+#[tauri::command]
+pub async fn hylla_attachment_save(
+    state: State<'_, HyllaState>,
+    registry: State<'_, WorkspaceRegistry>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<UploadStep, AttachmentSaveRefusal> {
+    let missing = |what: &str| AttachmentSaveRefusal {
+        error: "Hylla could not read this file. Add it again.".to_owned(),
+        detail: Some(format!("hylla_attachment_save: {what}")),
+        choose_folder_for: None,
+    };
+    let part = request
+        .headers()
+        .get(PART_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| missing("no part header"))?;
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err(missing("the body is not raw bytes"));
+    };
+    attachment_save_impl(&state, &registry, part, bytes).await
+}
+
+/// Tauri-free core of [`hylla_attachment_copy_in`].
+pub(crate) async fn attachment_copy_in_impl(
+    state: &HyllaState,
+    registry: &WorkspaceRegistry,
+    dir: &str,
+    source: &str,
+) -> Result<SavedAttachment, AttachmentSaveRefusal> {
+    authorized(registry, dir)?;
+    copy_in(state.work(), state.settings(), dir, source)
+        .await
+        .map_err(|e| refused(&e))
+}
+
+/// A file dragged in from Finder, saved as a NEW attachment: a copy of it
+/// goes into the project's attachments folder, as a pasted file does. Only
+/// this window takes a drop, so only it has this command; the phone sends a
+/// file's bytes instead.
+#[tauri::command]
+pub async fn hylla_attachment_copy_in(
+    state: State<'_, HyllaState>,
+    registry: State<'_, WorkspaceRegistry>,
+    dir: String,
+    source: String,
+) -> Result<SavedAttachment, AttachmentSaveRefusal> {
+    attachment_copy_in_impl(&state, &registry, &dir, &source).await
+}
+
+/// What `hylla_card_attach` asks: files on this computer, onto a card or a
+/// node on it.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardAttachRequest {
+    /// Work-graph node id of the card.
+    pub card_id: String,
+    /// A node on the card to attach to instead of the card itself.
+    #[serde(default)]
+    pub target_id: Option<String>,
+    /// Absolute paths of the files.
+    pub paths: Vec<String>,
+}
+
+/// Tauri-free core of [`hylla_card_attach`].
+pub(crate) async fn card_attach_impl(
+    state: &HyllaState,
+    request: CardAttachRequest,
+) -> Result<Vec<KanbanAttachment>, AttachmentSaveRefusal> {
+    card_attach(
+        state.work(),
+        state.settings(),
+        state.card_answer().developer(),
+        &request.card_id,
+        request.target_id.as_deref(),
+        request.paths,
+    )
+    .await
+    .map_err(|e| refused(&e))
+}
+
+/// Attaches files on this computer to a card, or to a node on it, as the
+/// developer. Every file is checked before anything is written.
+#[tauri::command]
+pub async fn hylla_card_attach(
+    state: State<'_, HyllaState>,
+    request: CardAttachRequest,
+) -> Result<Vec<KanbanAttachment>, AttachmentSaveRefusal> {
+    card_attach_impl(&state, request).await
 }
 
 /// The attachment size limit on the wire.
