@@ -69,6 +69,10 @@ export function modifierNames(desktopIsMac: boolean): ModDef[] {
  */
 function keyGroups(desktopIsMac: boolean): { title: string; keys: KeyDef[] }[] {
   const control = desktopIsMac ? "⌃" : "Ctrl";
+  // U+FE0E asks for the plain mark: these two have an emoji form, which iOS
+  // draws as a coloured tile among the other keys' marks.
+  const home = "↖︎";
+  const end = "↘︎";
   return [
     {
       title: "Key",
@@ -100,8 +104,8 @@ function keyGroups(desktopIsMac: boolean): { title: string; keys: KeyDef[] }[] {
     {
       title: "Move",
       keys: [
-        { name: "Home", label: "↖", key: "home" },
-        { name: "End", label: "↘", key: "end" },
+        { name: "Home", label: home, key: "home" },
+        { name: "End", label: end, key: "end" },
         { name: "Page Up", label: "⇞", key: "pageup", repeats: true },
         {
           name: "Page Down",
@@ -111,13 +115,13 @@ function keyGroups(desktopIsMac: boolean): { title: string; keys: KeyDef[] }[] {
         },
         {
           name: "Control Home",
-          label: `${control}↖`,
+          label: `${control}${home}`,
           key: "home",
           mods: { ctrl: true },
         },
         {
           name: "Control End",
-          label: `${control}↘`,
+          label: `${control}${end}`,
           key: "end",
           mods: { ctrl: true },
         },
@@ -498,8 +502,10 @@ export function TerminalKeySheet({
               role="status"
               data-testid="chord-preview"
               // One line of one height, whatever it says: a taller line, or a
-              // second one, moves every key above it.
-              className="h-5 truncate text-sm leading-5"
+              // second one, moves every key above it. The height is the text's
+              // own line, never px: the font size setting moves text alone
+              // (`globals.css`), and a px line cut the letters at its largest.
+              className="h-lh truncate text-sm"
             >
               {!holding ? (
                 "Tap a key to send it."
@@ -518,7 +524,7 @@ export function TerminalKeySheet({
             <p
               role={holding && blocked ? "alert" : undefined}
               data-tone={holding && blocked ? "error" : undefined}
-              className="h-4 text-destructive text-xs leading-4"
+              className="h-lh text-destructive text-xs"
             >
               {holding && blocked ? blocked : null}
             </p>

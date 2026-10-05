@@ -1070,12 +1070,12 @@ describe("TerminalKeyBar", () => {
       ...["C", "D", "Z", "L", "R", "A", "E", "U", "W", "K"].map((c) => [c, c]),
     ]);
     expect(group("Move")).toEqual([
-      ["↖", "Home"],
-      ["↘", "End"],
+      ["↖︎", "Home"],
+      ["↘︎", "End"],
       ["⇞", "Page Up"],
       ["⇟", "Page Down"],
-      ["⌃↖", "Control Home"],
-      ["⌃↘", "Control End"],
+      ["⌃↖︎", "Control Home"],
+      ["⌃↘︎", "Control End"],
     ]);
     // No key carries a word where its mark fits.
     const words = within(sheet())
@@ -1086,6 +1086,30 @@ describe("TerminalKeyBar", () => {
     expect(
       words.filter((w) => !["Paste", "Compose", "Redraw"].includes(w)),
     ).toEqual([]);
+  });
+
+  /**
+   * iOS draws a mark that has an emoji form, such as Home's ↖, as a coloured
+   * picture unless the text asks for the plain form (U+FE0E). Seen on the
+   * simulator: Home and End were blue tiles among the drawn marks.
+   */
+  it("asks for the plain form of every mark that has an emoji form", async () => {
+    desktopOs = "macos";
+    const { forgetDesktopPlatform } = await import("../lib/desktopPlatform");
+    forgetDesktopPlatform();
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    await waitFor(() => expect(inSheet("Command")).toBeTruthy());
+    const marks = within(sheet())
+      .getAllByRole("button")
+      .map((b) => b.textContent ?? "");
+    const pictures = marks.filter((t) =>
+      /\p{Extended_Pictographic}(?!︎)/u.test(t),
+    );
+    // Control: the sheet does hold marks that have an emoji form.
+    expect(marks.some((t) => /\p{Extended_Pictographic}/u.test(t))).toBe(true);
+    expect(pictures).toEqual([]);
   });
 
   /**

@@ -14,7 +14,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { usePreferencesStore } from "@/modules/settings/preferences";
-import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import {
   ArrowDown01Icon,
@@ -40,28 +39,6 @@ type Props = {
   fallbackLabel?: string | null;
 };
 
-/**
- * A finger needs 44 pt where a pointer needs the badge. On the phone each
- * folder's tap area reaches 44 pt while what it draws stays small; the strip
- * already stands that tall for its Save and More.
- */
-function phoneTap(): string {
-  return isPhoneBuild()
-    ? "flex min-h-(--touch-target) min-w-(--touch-target) items-center justify-center"
-    : "";
-}
-
-/**
- * Which folders sit in the strip and which fold into the path menu. On the
- * phone each folder is a 44 pt control, and the strip shares its width with
- * Keys, Compose and More: a top folder left beside the menu pushed the current
- * folder under them, so every folder above it folds away there.
- */
-function splitParents<T>(parents: T[]): { lead: T | undefined; rest: T[] } {
-  if (isPhoneBuild()) return { lead: undefined, rest: parents };
-  return { lead: parents[0], rest: parents.slice(1) };
-}
-
 function dirname(path: string): string {
   const i = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   if (i <= 0) return "/";
@@ -84,9 +61,7 @@ export function CwdBreadcrumb({
   if (filePath) {
     const dir = dirname(filePath);
     const name = basename(filePath);
-    const { lead: first, rest: middle } = splitParents(
-      segmentsFromCwd(dir, home),
-    );
+    const [first, ...middle] = segmentsFromCwd(dir, home);
     return (
       <Breadcrumb>
         {/* Clipped, not scrolled: a scroller takes the overflow and cut the
@@ -132,9 +107,7 @@ export function CwdBreadcrumb({
 
   const segments = segmentsFromCwd(cwd, home);
   const current = segments[segments.length - 1];
-  const { lead: firstParent, rest: middleParents } = splitParents(
-    segments.slice(0, -1),
-  );
+  const [firstParent, ...middleParents] = segments.slice(0, -1);
   return (
     <Breadcrumb>
       <BreadcrumbList className="gap-1 text-xs sm:gap-1.5">
@@ -182,11 +155,7 @@ function BreadcrumbSegment({
     <>
       <BreadcrumbItem className="shrink-0">
         <BreadcrumbLink asChild>
-          <button
-            type="button"
-            onClick={onClick}
-            className={`cursor-pointer ${phoneTap()}`}
-          >
+          <button type="button" onClick={onClick} className="cursor-pointer">
             <Badge
               variant="outline"
               className="gap-1 text-muted-foreground hover:text-foreground"
@@ -247,7 +216,7 @@ function CurrentSegmentDropdown({
         <button
           type="button"
           aria-current="page"
-          className={`flex max-w-full cursor-pointer items-center gap-1 rounded-sm px-1 py-0.5 text-foreground hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none ${phoneTap()}`}
+          className="flex max-w-full cursor-pointer items-center gap-1 rounded-sm px-1 py-0.5 text-foreground hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
         >
           {label === "~" ? (
             <HugeiconsIcon
@@ -315,7 +284,7 @@ function CollapsedSegments({
               type="button"
               aria-label="Go to a folder in this path"
               title="Go to a folder in this path"
-              className={`flex items-center justify-center rounded-sm px-1 text-muted-foreground hover:bg-accent hover:text-foreground ${phoneTap()}`}
+              className="flex items-center justify-center rounded-sm px-1 text-muted-foreground hover:bg-accent hover:text-foreground"
             >
               <HugeiconsIcon
                 icon={MoreHorizontalIcon}

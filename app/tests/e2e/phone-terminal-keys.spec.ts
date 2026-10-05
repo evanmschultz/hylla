@@ -1,5 +1,15 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import {
+  expect,
+  type Locator,
+  type Page,
+  type TestInfo,
+  test,
+} from "@playwright/test";
+import {
+  FONT_SIZE_MAX,
+  rootFontSize,
+} from "../../src/modules/settings/fontSettings";
 import { collectBrowserErrors } from "./console-collectors";
 import { picture } from "./picture";
 import { expectInsideScroller, expectNoOverlap, expectSteady } from "./steady";
@@ -425,3 +435,60 @@ for (const zoom of [1, 1.5, 1.55]) {
     });
   });
 }
+
+/**
+ * How far a line's text reaches past the line's own box, top and bottom, CSS
+ * px: the box clips (`truncate`), so a reach past it is a letter cut.
+ */
+function textReach(line: Locator) {
+  return line.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const text = range.getBoundingClientRect();
+    return {
+      said: el.textContent ?? "",
+      above: Math.max(0, box.top - text.top),
+      below: Math.max(0, text.bottom - box.bottom),
+    };
+  });
+}
+
+/**
+ * The General font size moves text and nothing else (`globals.css`), so a
+ * line held to a fixed height in px kept 14 px text's height at 24 px: the
+ * line under the keys lost the bottoms of its letters on the phone.
+ */
+test("at the largest font size, the lines under the keys show their letters whole", async ({
+  page,
+}, info) => {
+  oneProjectPerEngine(info);
+  test.setTimeout(90_000);
+  await mount(page, 1);
+  await page.evaluate(
+    (size) => {
+      document.documentElement.style.fontSize = size;
+    },
+    rootFontSize({ fontSize: FONT_SIZE_MAX }),
+  );
+  await page.getByRole("button", { name: "Keys" }).click();
+  const sheet = page.getByRole("dialog", { name: "Keys" });
+  await expect(sheet).toBeVisible();
+
+  const preview = sheet.getByTestId("chord-preview");
+  const lines: Awaited<ReturnType<typeof textReach>>[] = [];
+  lines.push(await textReach(preview));
+  await page.getByTestId(key("Command")).click();
+  await page.getByTestId(key("D")).click();
+  await expect(sheet.getByRole("alert")).toContainText("Mac keeps");
+  lines.push(await textReach(preview));
+  lines.push(await textReach(sheet.getByRole("alert")));
+
+  // Control: each reading saw text, so a zero reach is a reading, not a miss.
+  expect(lines.map((l) => l.said.length > 0)).toEqual([true, true, true]);
+  expect(
+    lines.filter((l) => l.above > 0.5 || l.below > 0.5),
+    "lines whose letters run past their box",
+  ).toEqual([]);
+  await picture(page, info, "terminal-keys-largest-font");
+});

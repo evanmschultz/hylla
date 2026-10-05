@@ -175,6 +175,99 @@ test.describe("the phone's Files panel", () => {
     await picture(page, info, "files-2-up-to-src");
   });
 
+  /**
+   * A menu let go by a tap elsewhere goes, and the panel under it stays: on
+   * the simulator, a tap in the panel's empty space to put the path menu away
+   * closed the whole Files panel with it. Every menu the panel opens.
+   */
+  test.describe("with a finger, a tap away from a menu", () => {
+    test.use({ hasTouch: true });
+
+    async function tapOn(page: Page, target: Locator): Promise<void> {
+      const box = await target.boundingBox();
+      expect(box, "a box to tap").not.toBeNull();
+      await page.touchscreen.tap(
+        (box?.x ?? 0) + (box?.width ?? 0) / 2,
+        (box?.y ?? 0) + (box?.height ?? 0) / 2,
+      );
+    }
+
+    /**
+     * Opens the menu, then taps the panel's empty space, below its few rows
+     * and its menus. The panel is measured before the menu opens: an open
+     * menu hides the rest from the accessibility tree.
+     */
+    async function putAway(
+      page: Page,
+      open: () => Promise<Locator>,
+    ): Promise<void> {
+      const panel = await drawer(page).boundingBox();
+      expect(panel).not.toBeNull();
+      const empty = {
+        x: (panel?.x ?? 0) + (panel?.width ?? 0) / 2,
+        y: (panel?.y ?? 0) + (panel?.height ?? 0) * 0.7,
+      };
+      // Control, read while nothing covers the panel: the spot is inside it
+      // and holds no row or control of its own.
+      expect(
+        await page.evaluate(({ x, y }) => {
+          const at = document.elementFromPoint(x, y);
+          return {
+            inPanel: at?.closest('[data-slot="sheet-content"]') != null,
+            onControl: at?.closest('button, [role="treeitem"], input') != null,
+          };
+        }, empty),
+      ).toEqual({ inPanel: true, onControl: false });
+      const item = await open();
+      await expect(item).toBeVisible();
+      await page.touchscreen.tap(empty.x, empty.y);
+      await expect(item).toBeHidden();
+    }
+
+    test("puts the path menu away and keeps the panel", async ({
+      page,
+    }, info) => {
+      phoneOnly(info);
+      await mount(page, "files");
+      await into(page, "src");
+      await into(page, "lib");
+      await into(page, "deep");
+      await putAway(page, async () => {
+        await tapOn(
+          page,
+          path(page).getByRole("button", { name: "More folders above" }),
+        );
+        return page.getByRole("menuitem", { name: "walk" });
+      });
+      await expect(drawer(page)).toBeVisible();
+      await expect(folderName(page)).toHaveText("deep");
+      expect(await page.evaluate(() => window.__phoneFiles)).toEqual([]);
+      await picture(page, info, "files-path-menu-put-away");
+    });
+
+    test("puts the search's filter menu away and keeps the panel", async ({
+      page,
+    }, info) => {
+      phoneOnly(info);
+      await mount(page, "files");
+      await into(page, "src");
+      await tapOn(
+        page,
+        drawer(page).getByRole("button", { name: "Search files" }),
+      );
+      const box = drawer(page).getByRole("textbox", { name: "Search files" });
+      await expect(box).toBeVisible();
+      await putAway(page, async () => {
+        await tapOn(page, page.getByTestId("explorer-search-filter"));
+        return page.getByRole("menuitemradio").first();
+      });
+      await expect(drawer(page)).toBeVisible();
+      await expect(box).toBeVisible();
+      expect(await page.evaluate(() => window.__phoneFiles)).toEqual([]);
+      await picture(page, info, "files-filter-menu-put-away");
+    });
+  });
+
   test("a left-edge swipe goes up a folder, and at the top closes the panel", async ({
     page,
   }, info) => {
