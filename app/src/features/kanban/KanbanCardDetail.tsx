@@ -319,7 +319,8 @@ function linkAway(err: unknown): boolean {
  * says that instead: the text beside it can still be selected by hand.
  */
 function CopyText({ text }: { text: string }): ReactElement {
-  const [said, setSaid] = useState<"copied" | "refused" | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null);
   return (
     <>
       <Button
@@ -327,12 +328,17 @@ function CopyText({ text }: { text: string }): ReactElement {
         variant="outline"
         size="touch"
         onClick={() => {
+          const said = (why: string | null) => {
+            setCopied(why === null);
+            setRefused(why);
+          };
           const done = navigator.clipboard?.writeText(text);
-          if (done === undefined) setSaid("refused");
+          if (done === undefined) said("this view has no clipboard");
           else
             done.then(
-              () => setSaid("copied"),
-              () => setSaid("refused"),
+              () => said(null),
+              (e: unknown) =>
+                said(e instanceof Error ? e.message || e.name : String(e)),
             );
         }}
       >
@@ -340,12 +346,13 @@ function CopyText({ text }: { text: string }): ReactElement {
       </Button>
       {/* Always mounted: a live region inserted with its text is not announced. */}
       <span role="status" className="text-sm text-muted-foreground">
-        {said === "copied"
-          ? "Copied."
-          : said === "refused"
-            ? "Couldn't copy. Select the text and copy it."
-            : null}
+        {copied ? "Copied." : null}
       </span>
+      {refused !== null && (
+        <p role="alert" data-tone="error" className="text-sm text-destructive">
+          Couldn't copy. Select the text and copy it. Reason: {refused}
+        </p>
+      )}
     </>
   );
 }
@@ -1102,6 +1109,7 @@ function DeleteCard({
             </Button>
           </AlertDialogTrigger>
           <AlertDialogContent
+            data-readable=""
             onOpenAutoFocus={(e) => {
               // Land on Cancel: the destructive choice must be a deliberate move.
               e.preventDefault();
@@ -1305,6 +1313,7 @@ function CardGone({
     <AlertDialog open={open} onOpenChange={(next) => !next && onKeep()}>
       <AlertDialogContent
         data-testid="kanban-card-gone-ask"
+        data-readable=""
         onOpenAutoFocus={(e) => {
           e.preventDefault();
           const keep = (
@@ -1524,6 +1533,9 @@ export function KanbanCardDetail({
             // Gives way to the answer where the keyboard leaves too little
             // room for both (`phoneInputs.css`).
             data-card-panel=""
+            // Everything a card says can be selected and copied
+            // (`globals.css`); its controls still only press.
+            data-readable=""
             data-card-head={head.hidden ? "hidden" : "shown"}
             // Only the body scrolls: with the keyboard up the panel is short,
             // and a scrolling header slides the title and Close under the

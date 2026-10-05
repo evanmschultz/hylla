@@ -16723,3 +16723,124 @@ Broken if: an external target's id differs from the id Hylla would mint ingestin
 before the developer reads it; the link pass turns on without his approval; Hylla is dogfooded
 before the per-language fixtures prove versioning and incremental re-ingest.
 
+## DL-485 · DOC LINKING IS BUILT ALL AT ONCE; NO INGEST WITHOUT A SPEND CAP; A REMOVED DOC'S HISTORY IS NEVER DELETED; SUPERSEDES DL-475 ITEM 3 (dev-ruled 2026-10-04, board card defbfc5f)
+
+The developer: "Q6: A, you grade them and have me spot-check them ... we can set up a key, you and
+I together." "Q8. I don't see any reason to wait ... Why don't we build and do it all at once? ...
+Why don't we build the drift checker at the same time?" "Q10: We refuse the whole ingest until the
+cap is set ... proven that the caps work and that, if a cap is hit and then raised with dev
+approval, ingest doesn't redo the work that was already done." "Q11: ... that node_end metadata
+just gets closed ... It doesn't go away. The whole point of HYLLA is that we can filter on
+versions, Git hash, and snapshot history ... Make sure that we're not getting rid of nodes ... not
+... having to ingest the whole repo as if it's wholly new and then losing all the history".
+
+1. (Q6) The orchestrator's agents propose the answer key for the doc-link benchmark and grade it; the
+   developer spot-checks. Fixtures are small and fast, and include docs-only and PDF fixtures as well
+   as code.
+2. (Q8) Doc-to-code links, LLM doc-to-doc links and the drift checker are built together, not in
+   sequence. Only switching the LLM pass ON by default waits for graphify parity and the developer's
+   approval (DL-484 item 3). Supersedes DL-475 item 3 ("built only after the benchmark").
+3. (Q10) An ingest with no declared spend cap is refused before it starts. Caps are built, proven and
+   hardened: hitting a cap, then raising it with the developer's approval, finishes the run without
+   redoing completed work.
+4. (Q11) Nothing is ever deleted from the graph by a removal: a removed doc's node and edges have
+   their window closed at the removing version, git hash and snapshot, and stay queryable in
+   history. An open drift record on that doc closes with the doc's window, at the same point, and
+   stays in history too.
+5. Re-ingest is always incremental: only what changed is re-done; history is never thrown away.
+
+Broken if: a removal deletes a node, edge or drift record; an ingest runs without a cap; raising a
+hit cap redoes completed work; the drift checker or LLM doc links are deferred behind another lane.
+
+## DL-486 · INGEST WRITES STRAIGHT TO THE DATABASE IN BATCHES; AN ARTIFACT IS NOT QUERYABLE UNTIL ITS DECLARED INGEST IS COMPLETE (dev-ruled 2026-10-04, board card 24ae5ad1)
+
+The developer, rejecting a staging-file design: "You do structural, build the graph in batches, and
+then you do enrichment and update the DB batch by batch, and you keep going. If something breaks in a
+batch ... You store those things that did succeed from memory straight into the database, and then
+you send the error saying it stopped." "A partially ingested database shouldn't be queryable unless
+the user specifically asks for that to be allowed. Default is no." "If you specifically said you
+wanted full enrichment ... if not every single embedding and summary is in there, you don't allow a
+query, and you request finishing the ingestion." "go and look at the Go era model for handling this
+... It's no new temporary file. It goes straight to the database. We do it in batches so we don't
+overload with thousands of calls." "just a Wi-Fi outage could kill an ingest."
+
+1. No staging file. Structural results are written straight to the database in batches; enrichment
+   (embeddings and summaries) updates the database batch by batch.
+2. When a batch fails after retries run out, everything that succeeded is written before the run
+   stops loudly; what failed is known and recorded, and a rerun picks up only that.
+3. An artifact whose declared ingest (e.g. full enrichment: every embedding and summary) is not
+   complete is not queryable. A query is refused and asks to finish the ingest. A user may allow
+   querying a partial artifact; the default is no.
+4. Calls go out in batches under the adaptive control of DL-481, so a large ingest never floods the
+   endpoint with thousands of single calls.
+5. The Go-era ingest is the reference model for this behaviour; it is studied before the plan is
+   finalised.
+
+Broken if: an ingest writes to a temporary store instead of the database; a failure loses work that
+succeeded; a partial artifact answers a query without the user's opt-in; a rerun redoes completed
+work.
+
+## DL-487 · DURING A RE-INGEST, QUERIES SEE THE LAST COMPLETE VERSION (dev-ruled 2026-10-04, board card 9872636b)
+
+The developer chose option a: while a re-ingest of an already complete artifact is unfinished,
+queries are served from the last complete version, as in the Go era; the new version becomes
+queryable the moment it is complete. Nothing half-finished is shown. A first-ever ingest refuses
+queries until complete (DL-486 item 3).
+
+Broken if: a query during a re-ingest sees any row of the unfinished run; the previous complete
+version stops answering before the new one is complete.
+
+## DL-488 · SCROLLING A TERMINAL FROM THE PHONE NEVER TAKES CONTROL; THE PHONE'S REPLAY KEEPS THE TERMINAL'S MODES (dev-ruled 2026-10-04, board card cc8b35e4)
+
+The developer accepted the recommendations ("your recs look good though. Just make sure the
+connection is FAST and smooth!").
+
+1. Wheel or drag scrolling sent from the phone to a fullscreen program (e.g. Claude Code) is not
+   typing: it never takes control of the terminal and never resizes it to the phone.
+2. Every replay the desktop sends carries the terminal's current modes (alternate screen, mouse
+   tracking and encoding, bracketed paste, cursor keys and visibility) at its front, so a cut replay
+   still scrolls the way the desktop does; after a cut alternate-screen replay the phone gets a full
+   repaint.
+3. The phone link stays fast: the fix adds no round trips to typing or scrolling.
+
+Broken if: a phone scroll takes control or resizes the desktop terminal; a reconnected phone cannot
+scroll a fullscreen program's history; the fix slows the link.
+
+## DL-489 · HOW GDD WORKS: AGENTS ACT ONLY THROUGH GDD TOOLS; THE SYSTEM WRITES FILES, EDGES AND THE DB BRANCH; OTHERS SUMMARISE; VERIFY, THEN MERGE INTO THE USER'S BRANCH (dev-ruled 2026-10-04, board card 1f855907)
+
+The developer's words are kept in full with the card's answer; this entry states the rules.
+
+1. A GDD agent has no harness read or write tools; it acts only through Hylla's GDD MCP tools. The
+   system edits the files on the branch checkout (through bage), runs formatting and linting, and in
+   the same step updates the artifact's branch in the database, which links to its parent branch
+   instead of copying it (copy-on-write).
+2. The writing agent never writes its own edges or summaries. Edges are built by the system from the
+   language server and tree-sitter as files are created, edited and deleted, so agents and reviewers
+   can navigate during the work. Doc-to-code edges are proposed by one agent and confirmed by a
+   second. Summaries are written by a separate agent by default (configurable).
+3. When a node changes, every node that contains it or depends on it has its old window closed (version,
+   snapshot, git hash) and a new one opened with a new summary; a new node linking to existing ones
+   does the same.
+4. Formatting and linting never run while bage holds a file: they queue and run file by file, then
+   on the whole project before any git step. A building agent runs only its own tests and stays alive
+   until they are green, escalating on the board if it cannot. The system orders writes so agents
+   never fail because another agent's write is in flight, and a busy file gets a clear "wait, then
+   retry" message.
+5. Before merge, a full structural ingest of the branch byte-verifies that nodes and edges match the
+   code (no drift); then the user-defined tests, full CI and linting run; then Hylla fires the merge
+   by itself, per the user's (or the repo's) settings.
+6. A merge targets the user's checked-out branch, not necessarily main. Work branches nest: an
+   agent's or small group's branch merges into a feature branch, which merges into the checked-out
+   branch. Every git step runs through Hylla, so it is tracked and nothing drifts; a git conflict
+   stops loudly and is fixed with GDD, with the graph showing what is affected and why.
+7. Enrichment is local in MVP (not shared). Content embeddings run when the user chooses; summaries
+   run at merge by default, configurable to run at each successful merge into the checked-out
+   branch. Maintainers run a full ingest with enrichment to evaluate a pull request.
+8. Open for discussion (board card): the names for the nested branches; where repo-shared defaults
+   live (the developer mentioned a repo `.hylla/` with a local override, against DL-390); and the
+   shipped defaults that make Hylla good, fast and moderately priced from the first use.
+
+Broken if: a GDD agent edits a file or writes an edge or its own summary; linting runs while bage
+holds a file; a merge runs before the byte-verify ingest and the user's checks pass; a git conflict
+is silent.
+

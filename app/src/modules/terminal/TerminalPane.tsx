@@ -11,6 +11,7 @@ import {
 } from "react";
 import { BlockOverlay } from "./block/BlockOverlay";
 import { BlockWatermark } from "./block/BlockWatermark";
+import { TerminalClipboardMenu } from "./components/TerminalClipboardMenu";
 import {
   drawnRowHeight,
   HELD_GRID_HEIGHT,
@@ -312,7 +313,10 @@ export const TerminalPane = memo(
             />
           </div>
         ) : (
-          <div ref={containerRef} className="h-full w-full" />
+          // The phone has no right-click; its long-press selects a word.
+          <TerminalClipboardMenu leafId={leafId}>
+            <div ref={containerRef} className="h-full w-full" />
+          </TerminalClipboardMenu>
         )}
         {isPhoneBuild() ? (
           <LinkLiveCover>

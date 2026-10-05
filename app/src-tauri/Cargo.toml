@@ -144,10 +144,6 @@ objc2-foundation = { version = "=0.3.2", features = [
 	"NSUserNotification",
 ] }
 
-# WebKitGTK can't read external clipboard copies; mac/win webviews can.
-[target.'cfg(target_os = "linux")'.dependencies]
-tauri-plugin-clipboard-manager = "=2.3.2"
-
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "=3.6.3", default-features = false, features = [
 	"windows-native",
@@ -164,6 +160,9 @@ windows-sys = { version = "=0.61.2", features = [
 ] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# The terminal's copy and paste: WKWebView refuses a page's clipboard read, and
+# WebKitGTK cannot see copies made in other apps.
+tauri-plugin-clipboard-manager = "=2.3.2"
 tauri-plugin-autostart = "=2.5.1"
 tauri-plugin-window-state = "=2.4.1"
 

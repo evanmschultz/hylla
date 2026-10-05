@@ -1,4 +1,4 @@
-# Doc linking plan (DL-476, DL-479)
+# Doc linking plan (DL-476, DL-479, DL-484, DL-485)
 
 **APPROVED FOR BUILD — remaining oracle completeness is enforced per lane by each lane's independent check (orchestrator ruling, revision 10).**
 
@@ -10,6 +10,10 @@ Since revision 7's grounding (`0640b4405`) the code that changed is board, card 
 (`git diff --stat 0640b4405..HEAD -- crates SPEC.md HYLLA.md Cargo.toml`: `hylla-fe-api` work board,
 `hylla-mcp` `card.rs` and `board_channel.rs`, `hylla-work` `head.rs`, `hylla-settings` phone link).
 None of it is cited below.
+Revision 11: the developer's answers DL-484 and DL-485 are built in. Doc → code links, LLM doc → doc
+links and the drift check are built together; only switching the LLM pass ON waits (graphify parity
+plus his approval). An ingest with no spend cap is refused. A removed doc closes its windows and
+its drift records' windows; nothing is deleted. Q3-Q12 are answered (Q9 by DL-485 item 2).
 Revision 10: the last three settings get reader oracles (`initialization_options`, `workspace_symbol_cap`
 in L5a; graph reads for the drift-check model in R-L8); L5d's call-scope reader cases move to L7a;
 F24 is RULED (a). Approved for build.
@@ -29,7 +33,19 @@ section 9 lists what differs from the board card. The changelog is at the end.
 **Rulings it builds on**
 - DL-476: deterministic links and the LLM pass; doc to code and doc to doc; every doc format in a repo; tied to concepts; benchmarked against graphify.
 - DL-479: a code change runs a **drift check** on every linked doc. A matching doc is re-summarised only if its summary went stale; a drifted doc is flagged with the change named, never rewritten, and listed in the ingest report. Doc-to-doc checks are opt-in. Supersedes DL-475 item 2.
-- DL-475 items 1 and 3: LLM doc-to-doc links are `Inferred`, switchable per project, and "built only after the doc-link benchmark against graphify". Item 2 is superseded by DL-479.
+- DL-475 item 1: LLM doc-to-doc links are `Inferred` and switchable per project. Item 2 is superseded by DL-479. **Item 3 ("built only after the doc-link benchmark") is superseded by DL-485 item 2.**
+- DL-484 (answers Q3, Q4, Q5, Q7, Q12):
+  - item 1: an out-of-repo link is kept as data on the doc node; a standard-library or third-party target carries the id Hylla would mint ingesting it, taken from the language server;
+  - item 2: after the benchmark, a full report with all numbers; then he reads every prompt as its template before it ships;
+  - item 3: the LLM link pass turns ON by default, with his approval, once it is at parity with graphify;
+  - item 4: test fixtures are their own repos, one per MVP language plus a mixed one, several commits each, proving windows and incremental re-ingest before dogfood;
+  - item 5: community weight is separate from a found connection's weight; LLM-found links may weigh 0 for communities.
+- DL-485 (answers Q6, Q8, Q10, Q11):
+  - item 1: the orchestrator's agents propose and grade the answer key; he spot-checks; fixtures are small and fast, including docs-only and PDF fixtures;
+  - item 2: doc → code links, LLM doc → doc links and the drift checker are built together; only switching the LLM pass ON waits (DL-484 item 3);
+  - item 3: an ingest with no declared spend cap is refused before it starts; a hit cap raised with his approval finishes without redoing completed work;
+  - item 4: a removal deletes nothing; a removed doc's node and edges close their window at the removing version, git hash and snapshot; an open drift record closes with them and stays in history;
+  - item 5: re-ingest is always incremental; history is never thrown away.
 - DL-478: summaries, concept work AND doc-link edge work run on the direct OpenAI-compatible route, with Hylla's graph tools in-process; no other tool by default; proof is "each kind of work run at least twice through the developer's OpenRouter key" (item 5).
 - DL-480 (the direct route's rules, answering DL-478's questions):
   - item 1: a summary model gets ONLY the submit tool; reading other nodes is for concept and doc-link work only;
@@ -50,6 +66,8 @@ section 9 lists what differs from the board card. The changelog is at the end.
 **Answered since revision 3**
 - Q1 ("does a code change re-summarise the docs about it?", card `c98dca80`) is superseded by DL-479 (card `edee35e4`, answered yes). Section 4 builds his answer.
 - Q2 (doc-to-doc sure links) is answered by DL-479 item 2: the same check, only when the user turns it on.
+- Q3, Q4, Q5, Q7, Q12: DL-484 (card `c698d68e`). Q6, Q8, Q10, Q11: DL-485 (card `defbfc5f`). Section 9 records each answer.
+- **Q9 is answered by DL-485 item 2:** the drift checker is built with the links, so no gap; owed-and-reported (a) stays as the safety net.
 
 **The direct route is DL-478's plan, not this one**
 - The board card "Direct API route (DL-478)" (`4ed80513`) holds a 9-lane plan: R-L1 client tools, R-L2 `api` route kind, R-L3 thresholds into settings.db, R-L4 `model_calls` audit, R-L5 the model loop (`ApiSpawner`), R-L6 shipped routes, R-L7 app view, **R-L8 the doc-link judge on this route**, R-L9 proof runs.
@@ -176,7 +194,13 @@ section 9 lists what differs from the board card. The changelog is at the end.
 
 **Where an out-of-artifact target is stored**
 - A typed field on `NodeCore`, `external_links: Vec<ExternalLink>`, built like `external_calls`.
-- `ExternalLink`: the form (URL, path outside the artifact, DOI), the target text as written, and the link's byte span.
+- `ExternalLink`: the form (URL, path outside the artifact, DOI, **code outside the artifact**), the target text as written, the link's byte span, and **`as_ingested_id: Option<NodeId>`**.
+- **`as_ingested_id` (DL-484 item 1, lane L3x):** for a standard-library or third-party code target, the id Hylla would mint if it ingested that package itself.
+  - Taken from the language server's answer: its location gives the package root and the root-relative path; the symbol gives the name chain.
+  - Built by the SAME id code the code builder uses (`hylla-model/src/ids.rs`: `NodeIdBuilder`, `escape_name_segment`), never a copy of it.
+  - The `<artifact_id>@<branch>` prefix for a package is fork **F25** (section 8).
+  - A URL, a path outside the artifact and a DOI carry none: no language server names them.
+  - Why: cross-artifact and cross-repo mapping later becomes an exact id match, not a search.
 - **Its own corpus column**, `nodes.external_links_json TEXT`, added by an additive migration like `external_calls_json` (`schema.rs:700-709`). A NULL column reads as an empty list. Every SELECT and the upsert that name `external_calls_json` name the new column too (section 0 row).
 - Never a free-form metadata bag, never through `hylla_graph_edit_update_metadata`.
 - Sorted and distinct, `#[serde(default, skip_serializing_if = "Vec::is_empty")]`.
@@ -267,7 +291,11 @@ The untitled section node (L2d) has no heading, so no anchor ever matches it.
 - The cap member needs a settings migration, as v29 did for `initialization_options` (`migrate.rs:1064-1074`).
 
 Rules that follow:
-- Dependency symbols are invisible under workspace scope. Correct: a name in a dependency is outside the artifact. Reported as unresolved.
+- Dependency symbols are invisible under workspace scope, so they never make an edge: a name in a dependency is outside the artifact.
+- **External lookup (DL-484 item 1, lane L3x):** a name with ZERO workspace matches is asked once more with dependency symbols in scope.
+  - Exactly one exact match outside the artifact → an `ExternalLink` with its `as_ingested_id`; no edge.
+  - Zero → unresolved; several → ambiguous; at the cap → `cap_reached`. Each counted and named, as today.
+  - How each server is asked for dependency symbols (a second session with dependency scope, or a per-query form) is measured by L0b's probe and declared in the server definition, never in code.
 - Server settings live only in the declared definitions, never in code.
 
 ### 1c. PDF in a repo
@@ -312,10 +340,7 @@ Rules that follow:
 - An LLM link still closes when either END is evicted (`apply.rs` evicted-node probe).
 - **RULED by the orchestrator:** DES-115's doc-side `implements` becomes `realizes` (already in this table). `implements` already means type → trait (`edge.rs:358-360`). A SPEC DES-115 edit is owed: the rename and the `judged-*` verbs (`SPEC.md:260-262`). The orchestrator writes it.
 - `references` is not reused: it is a dependency verb.
-- **DL-360 item 4 and the 0.0 weights: an INFERENCE, not a ruling — Q12 asks him.**
-  - The ruling: "a connection found is NEVER weighted to zero". Its "A DISTINCT AXIS" bullet separates that connection weight from `veracity` and `activation` only (`MVP_DECISIONS_LOG.md`, DL-360 item 4).
-  - It does not name community-detection weights. Reading them as a separate axis is this plan's inference, resting on DL-402 item 4 as refined by DL-403 item 7 (community edge weights ship tuned defaults with an optional override; no graph behaviour is a user control by default).
-  - Six labels already weigh 0.0 for grouping (`community_edge_weights.json:17-22`). Whether that, and 0.0 for the LLM-tier verbs here, sits within DL-360 item 4 is Q12. Until he answers, the weights are declared data and change by a seed edit, not code.
+- **DL-360 item 4 and the 0.0 weights: RULED by DL-484 item 5 (Q12).** Community-detection weight is separate from a found connection's weight, so LLM-found links weigh 0.0 for communities. Their connection weight is never zero (DL-360 item 4). The weights stay declared data in `community_edge_weights.json` (DL-402 item 4, DL-403 item 7).
 
 ---
 
@@ -354,7 +379,7 @@ Rules:
 - Waits until every summary in the artifact is done (INV-125, beside DL-481 item 3).
   - **This is a real data dependency, not a wave.** Source 1 is an exact top-k over summary vectors. Run before every summary exists, it would silently miss every node whose summary vector is not yet written, and exact search must never silently under-return (HYLLA §1 foundation item 8). Source 2 needs concept extraction, which INV-125 orders after summaries.
   - **The developer's open Q3 on the fast-ingest plan** ("Should concept extraction start before the whole artifact is summarised?", per subtree, `docs/evidence/FAST_INGEST_PLAN_2026-10-04.md` §5.3) may change INV-125. If it does, this wait is re-read against his answer, not kept by habit.
-- **Doc-to-doc candidates are built only after graphify's doc-to-doc baseline is recorded (L8g).** What else "after the benchmark" requires is Q8.
+- **Doc-to-doc candidates are built beside doc-to-code ones (DL-485 item 2, superseding DL-475 item 3).** L5c waits for no benchmark lane. Only switching the pass ON by default waits: graphify parity and his approval (DL-484 item 3).
 
 ### 2b. Judging
 
@@ -367,9 +392,10 @@ Rules:
 - Ceiling: read the pair's context; write ONE verdict for that pair.
 - The verdict is yes/no, a confidence 0-1 (DL-393 item 4), and one verb from 1e.
 - **The draft prompt starts from LiSSA's chain-of-thought "Prompt 2"** (reason, then yes or no inside `<trace></trace>`), plus confidence and verb.
-- **The draft and the workflow live ONLY in the benchmark declaration until his prompt review (Q4, DL-423 item 5).**
+- **The draft and the workflow live ONLY in the benchmark declaration until his prompt review (DL-484 item 2, DL-423 item 5).**
+  - The order: the benchmark runs; L8r gives him a full report with all numbers; then he reads every prompt as its template.
   - A shipped `doc-links.json` cannot exist without a shipped prompt body: seeding refuses it (`UnseededPrompt`).
-  - So the shipped definition and its prompt land together, in L6c, after Q4.
+  - So the shipped definition and its prompt land together, in L6c, after his read.
 - Untrusted content is fenced ⟪HYLLA_DATA⟫; rendering fails loud without the fence.
 
 ### 2c. Tiers and provenance
@@ -384,7 +410,7 @@ Rules:
 - `algo_provenance`: route, judge model id, prompt version.
 - A verdict node records candidate sources, scores, and shared concept senses.
 - `Ambiguous` is not stored. INV-064: an undecidable case emits nothing and says so.
-- A "no" verdict deletes nothing: the candidate stays, with its scores. DL-360 item 4's "never zero" binds the connection weight, and no lane here writes one. Whether it also binds community weights is Q12 (1e).
+- A "no" verdict deletes nothing: the candidate stays, with its scores. DL-360 item 4's "never zero" binds the connection weight, and no lane here writes one. It does not bind community weights (DL-484 item 5; 1e).
 
 ### 2d. Drift checks (DL-479)
 
@@ -431,7 +457,7 @@ Rules:
   - Ready once the changed node carries its new summary, or at once when the node closed.
   - Context: the doc's content and current summary; the linked node's old and new content and summaries.
   - Prompt coordinates `{ group: workflow, node_type: doc_link, action: drift_check }`. Untrusted content fenced ⟪HYLLA_DATA⟫.
-  - **The draft prompt lives only in a declaration until he reviews it (DL-423 item 5, DL-479 item 4; Q4, Q9).** It ships with its reviewed body in L7e.
+  - **The draft prompt lives only in a declaration until he reviews it (DL-423 item 5, DL-479 item 4; DL-484 item 2).** It ships with its reviewed body in L7e, after L8r's full report.
 - One typed verdict per owed check:
   - `Matches { summary_stale }`: the doc still holds. `summary_stale` says whether the change made its summary wrong (F17).
   - `Drifted { what }`: the doc no longer matches; `what` says how, in one or two sentences.
@@ -446,13 +472,20 @@ Rules:
 **The drift record is a real table, not a metadata bag** (fork F18)
 - A corpus side table `doc_drift` in `hylla.db`, beside `activation` and `external_facts` (`schema.rs:217-240`). Written by narrow typed storage ops, never `apply()`.
 - One row per owed check. Every row carries a UUID (DL-321).
+- **Every row has a window, like a node (DL-485 item 4):** the snapshot that opened it, and, once closed, the snapshot, version and commit (when git-backed) that closed it. A row is never deleted.
 - Columns, built now: artifact and branch; the doc's path id; the link's verb and tier (`inferred_link` = tier is `Inferred`); the linked node's path id; **its OLD and NEW `version_start`** (the snapshot that opened each version, `schema.rs:153`; DL-219 calls it `snapshot_start`) **and its OLD and NEW own-change hash** (`region_hash`, or the locator-less hash above), NEW being `closed` when it closed; the NEW `version_start` is a RECORD of which version was checked, never a trigger (every re-ingest mints one, section 0); the snapshot that found the change, and the commit when git-backed; the check's model id and prompt version; the verdict; the state.
 - **Columns owed to DL-217:** the linked node's OLD and NEW per-version UUIDs. No such UUID exists yet (section 0). They are added by an additive migration in the lane that lands DL-217 on nodes, not here. That is a named dependency, not a gap: `version_start` plus the path id already names one version exactly.
-- States: `owed` → `matched` | `drifted`; `drifted` → `accepted` | `fixed`; `owed` | `drifted` → `removed`. No other move. A typed error refuses any other.
-- **Never cleared silently** (DL-479 item 6). Only three ways out of `drifted`:
+- States: `owed` → `matched` | `drifted`; `drifted` → `accepted` | `fixed`. No other move. A typed error refuses any other.
+- **Never cleared silently** (DL-479 item 6). Only two ways out of `drifted`:
   - `fixed`: the doc's own bytes changed, a re-check ran on the new doc, and it returned `Matches`. The record names the doc change that fixed it.
   - `accepted`: the user marked it, through the app or MCP with the same power. The record names who (their @id, DL-414) and when.
-  - `removed` (**pending Q11, built as its Rec**): the doc itself was deleted, or its branch closed. The record names the snapshot that removed it, and the next ingest report lists it once, as removed. It is never listed as open again. An `owed` row on a removed doc takes the same exit: its check can no longer run.
+- **A removed doc (DL-485 item 4, Q11): nothing is deleted.**
+  - The doc's nodes and edges close their window at the removing version, git hash and snapshot, as every removal does. They stay queryable in history.
+  - Every `doc_drift` row on that doc closes its window at the SAME point, in the same transaction as the doc's window close (the way a deleted node's embedding window closes with it, HYLLA §1; L7s names the seam), keeping its state (`owed`, `drifted`, or any other).
+  - So a query with no version, snapshot or git information (open windows only, HYLLA §1) no longer shows the doc or its drift. A query at an older snapshot still shows both, the drift still open there.
+  - A closed `owed` row is never re-offered: its doc is gone at the head.
+  - The removing ingest's report names each record its removal closed. Later reports do not: a closed row is not open drift.
+  - No `removed` state, and no storage op that deletes a row.
 - Re-ingesting an unchanged doc changes nothing on an open record.
 
 **Open drift is visible on the doc itself, not only in the report**
@@ -464,16 +497,18 @@ Rules:
 **The ingest report** (`IngestReport`, `report.rs:1345`) gains a drift section:
 - checks owed by this ingest; checks run; matched; drifted (each doc, the change, "inferred link" when so);
 - every drift record still open in the artifact, not only this ingest's (item 6);
-- records removed since the last report, once each (Q11);
-- checks not run, and why (no declared tier, no spend declared, spend reached, owed before the prompt ships);
+- records whose window this ingest closed because their doc was removed (DL-485 item 4);
+- checks not run, and why (no declared tier, spend cap reached, owed before the prompt ships). "No spend declared" cannot appear: such an ingest is refused before it starts (DL-485 item 3);
 - model calls and spend for the checks, counted toward the ingest's declared spend (item 5).
 - Checks finish after `hylla_ingest` returns, as summaries do. So the drift section is re-readable by the ingest's snapshot and fills in as checks complete (F22).
 
 **Spend** (DL-479 item 5)
 - Checks count toward the ingest's declared spend, read from R-L4's `model_calls` rows.
 - No declared spend exists today (section 0). **R-SP builds it, in the DL-478 plan (RULED by the orchestrator).**
-- **At the cap (DL-480 item 7):** the remaining checks stay `owed`, the report names them, and the user is prompted to raise the cap and finish the run. On a raise they run from where they stopped; no completed verdict is redone or lost.
-- **A cap is required per ingest (DL-480 item 7).** That rules out Q10's b (no limit) and c (a shipped amount). What is left of Q10 is what happens when none is declared; Rec a stands: drift checks and judge calls stay owed and are reported "no spend declared". How DL-480 item 7 applies to summaries is the DL-478 plan's (R-SP).
+- **At the cap (DL-480 item 7, DL-485 item 3):** the remaining checks stay `owed`, the report names them, and the user is prompted to raise the cap and finish the run. On a raise, approved by him (an MCP-requested raise waits on R-AP), they run from where they stopped; no completed verdict, judge call or summary is redone or lost.
+- **No cap declared → the WHOLE ingest is refused before it starts (DL-485 item 3, Q10).** Zero mutation, zero model calls, a typed error naming the missing cap. This covers summaries, judge calls and drift checks alike. It replaces the revision-10 Rec (owed and reported).
+- Both are R-SP's to build and prove, in the DL-478 plan. This plan's lanes only depend on them.
+- **Every ingest a test or the gate runs must now declare a cap**, the deterministic tier included (5e). Moving the existing ingest tests onto a declared cap is R-SP's.
 
 ### 2e. Switches and every other setting this plan adds
 
@@ -524,9 +559,9 @@ Rules:
 
 **The switches**
 - **The sure-link minting switch** (section 4): one declared setting gates L2b's Markdown pass, L3's code-name pass and L4's PDF pass together. Seeded OFF (global) until L7a; L7a's seed turns it ON.
-- **The LLM link pass** (DL-475 item 3): per direction (doc → code, doc → doc), at every scope above.
+- **The LLM link pass** (DL-475 item 1): per direction (doc → code, doc → doc), at every scope above.
   - Off: no new candidates or verdicts. Existing judged links are kept, hidden from default serving, and the report says so. Their drift checks still run (F21).
-  - Its default is Q5.
+  - **Its default (DL-484 item 3, Q5):** shipped OFF. It turns ON by default, per direction, only once L8r shows that direction at parity with graphify AND the developer approves. Beating graphify is not required. The flip is L6c's seed change.
 - **Doc → doc drift checks** (DL-479 item 2): off unless turned on, at any scope above or per ingest call.
   - The call value is an `hylla_ingest` argument, a CLI flag and a Tauri command argument. Over MCP, an `hylla_ingest` call carrying it is "a different run" (DL-480 item 5): the run waits for approval before any doc → doc check, whatever the value.
   - Precedence: F20 (RULED): call, then project, then global; at each level a live temporary value beats the permanent one.
@@ -580,7 +615,9 @@ Rules:
 
 ---
 
-## 5. Benchmark (DL-348 item 9; DL-475 item 3)
+## 5. Benchmark (DL-348 item 9; DL-484 items 2, 3; DL-485 item 1)
+
+The benchmark gates only two things: switching the LLM pass ON by default (DL-484 item 3) and shipping a prompt (DL-484 item 2). It gates no building (DL-485 item 2).
 
 **Why build our own gold set:** no published dataset measures doc-to-doc linking inside a code repo.
 - The doc-to-code sets (CoEST, ArDoCo / TransArC) are Java. Java is not an MVP language.
@@ -598,30 +635,39 @@ Rules:
 
 | Set | What | Gold |
 |---|---|---|
-| D1 doc-link fixture (lane LD1) | small repo: Markdown, one PDF, Rust + Go + Python + TS code, every link form in section 1; **a second commit with planted drift cases** (below) | sure links and drift outcomes: exact by construction. LLM-tier links: human-labelled (Q6) |
-| D2 this repo at one pinned commit | real docs, mostly code-span links | pooled judgments on a stratified sample of ~60 doc sections (Q6), labelled on the board (L8l) |
+| D1 doc-link fixture (lane LD1) | small repo: Markdown, one PDF, Rust + Go + Python + TS code, every link form in section 1; **a second commit with planted drift cases** (below) | sure links and drift outcomes: exact by construction. LLM-tier links: agent-proposed and agent-graded, spot-checked by him (DL-485 item 1) |
+| D1d docs-only fixture (lane LD1) | small repo: Markdown and one PDF, no code; doc → doc links of every 1a and 1c form; a second commit with planted doc → doc drift and a removed doc with open drift | as D1 |
+| D1p PDF fixture (lane LD1) | small repo: PDFs only; internal GoTo links, a URI link to a repo path, a DOI; a second commit changing text on a linked page | as D1 |
+| D2 this repo at one pinned commit | real docs, mostly code-span links | pooled judgments on a stratified sample of ~60 doc sections, agent-graded and spot-checked (DL-485 item 1; L8l) |
 | D3 one public Python / Go / TS repo with docs (lane L8d) | generalisation | same pooling and labelling; pin and licence recorded and validated |
 
-**D1's first commit also holds** a Markdown file with sections nested at least two deep, each level with text of its own (L2d's no-double-embed check), a fenced block tagged ` ```rs ` (L5a's `fence_languages` reader case), and a link that resolves only under a project rule set whose path base differs from the shipped one (L5a's F7 reader case).
+**D1's first commit also holds** a Markdown file with sections nested at least two deep, each level with text of its own (L2d's no-double-embed check), a fenced block tagged ` ```rs ` (L5a's `fence_languages` reader case), and a link that resolves only under a project rule set whose path base differs from the shipped one (L5a's F7 reader case). **For L3x (DL-484 item 1):** a code span naming a standard-library item and one naming an item of a small third-party package the Rust fixture depends on, each matching nothing in the artifact.
 
-**D1's second commit plants one of each:** a function changed so its doc is now wrong (drift); a function changed so its doc still holds but its summary is stale; a function changed with no effect on its doc; a function renamed that an unchanged doc names; a function moved to another module that an unchanged doc names; a doc edited to fix a planted drift; **a sibling changed in the same file as a documented function, the documented function's bytes untouched** (no owed row, F16); a function that a `realizes` link points from, changed; a doc with open drift, deleted (Q11); **a section changed inside a Markdown file another doc links to by file (`doc.File` target); text changed on a PDF page an internal link lands on (`doc.Page` target, no locator)** (F16); **in a Markdown file another doc links to by file, only the preamble before the first heading changed, no section touched; a Markdown file with no headings, linked to by file, its text changed** (L2c).
+**D1's second commit plants one of each:** a function changed so its doc is now wrong (drift); a function changed so its doc still holds but its summary is stale; a function changed with no effect on its doc; a function renamed that an unchanged doc names; a function moved to another module that an unchanged doc names; a doc edited to fix a planted drift; **a sibling changed in the same file as a documented function, the documented function's bytes untouched** (no owed row, F16); a function that a `realizes` link points from, changed; a doc with open drift, deleted (DL-485 item 4: its windows close, nothing is deleted); **a section changed inside a Markdown file another doc links to by file (`doc.File` target); text changed on a PDF page an internal link lands on (`doc.Page` target, no locator)** (F16); **in a Markdown file another doc links to by file, only the preamble before the first heading changed, no section touched; a Markdown file with no headings, linked to by file, its text changed** (L2c).
 
-Where D1 lives is Q7. Publishing it is outward-facing and needs his action.
+**Where the fixtures live (DL-484 item 4, Q7):** each is its own repo, built so its contents are exactly known, with several commits; some versioned by release, some by git hash only.
+- They sit beside DL-484 item 4's per-language fixture repos (one per MVP language plus a mixed one); D1 may be the mixed one if its contents serve both.
+- **Small and fast (DL-485 item 1):** every fixture ingests, with all its oracles, quickly enough to run in the gate.
+- Creating a repo is outward-facing: he creates it (or approves the flow that does); LD1 builds the contents.
+- D2 and D3 are benchmark datasets, not fixtures: no gate test ingests them.
 
 **Pooled judgments** (standard IR pooling):
 - Pool every link Hylla and graphify predict for the sampled sections, using graphify's recorded baseline of THAT dataset (L8g).
 - Annotators add links both systems missed.
-- **Gold is never model-made alone.** Agent annotators propose; a human decides (Q6).
+- **Who grades (DL-485 item 1, Q6):** the orchestrator's agents propose the answer key and grade it; the developer spot-checks. "We set up a key, you and I together."
 - Agent annotators come from a model family DIFFERENT from the judge's, and from each other.
-- Agreement is reported (Cohen's κ between annotators, and agents vs the human on the shared subset).
+- Agreement is reported: Cohen's κ between the agent annotators, and the agents vs his answers on the spot-checked sample.
+- A published number says the key is agent-graded and spot-checked, with the spot-check's size and agreement (comms rigor, HYLLA §1).
 
-**Where he labels (lane L8l):** on the board, through its question tools, in short batches. No new UI.
-- A pair he has not answered is NOT gold and NOT a negative. It is counted as unjudged.
+**Where he spot-checks (lane L8l):** on the board, through its question tools, in short batches. No new UI.
+- A random sample of graded pairs, stratified by dataset and agent verdict.
+- Where he disagrees, his answer wins for that pair, and the disagreement rate is reported.
+- A sampled pair he has not answered is counted as unchecked, never as confirmed.
 
 ### 5c. graphify baselines (recorded, fresh; lane L8g)
 
 - The current graph's doc edges come from an old LLM extraction. NOT a baseline.
-- **One recorded baseline per dataset, at that dataset's pinned commit: D1, D2, D3.** Each records: graphify version, its model and route, the command, wall time and cost, and the output graph's hash.
+- **One recorded baseline per dataset, at that dataset's pinned commit: D1, D1d, D1p, D2, D3.** Each records: graphify version, its model and route, the command, wall time and cost, and the output graph's hash.
 - D2's and D3's pools (5b) draw graphify's predictions from these baselines.
 - Each LLM run spends money: a declared, recorded run, like Hylla's LLM tier.
 
@@ -650,7 +696,7 @@ Where D1 lives is Q7. Publishing it is outward-facing and needs his action.
 ### 5e. How it runs and where results go
 
 - A `hylla-bench` declaration and binary, like `hylla-h2h`. Inputs validated before anything is written (`hylla-bench/src/lib.rs:1-9`).
-- The deterministic tier runs in the gate: no model.
+- The deterministic tier runs in the gate: no model. Its ingests still declare a spend cap, or they are refused (DL-485 item 3).
 - The LLM tier is a declared, recorded run on real models, never in CI (DL-360 item 5). An undeclared run is a named SKIP. It runs on DL-478's direct route (F12).
 - It runs twice, judge and drift checks both. Those runs are also DL-478 item 5's proof for doc-link work, so R-L9 does not repeat them.
 - **Every run goes through the developer's OpenRouter key** (DL-478 item 5), read from the env at spawn, never stored or put in argv.
@@ -661,7 +707,9 @@ Where D1 lives is Q7. Publishing it is outward-facing and needs his action.
 - **The manifest declares the route's model for each kind of work: summary, judge, drift check.** A shipped route carries no model until the user chooses one (DL-480 item 4), so a run with no model written runs nothing.
   - L8b writes all three to settings.db for the benchmark projects BEFORE the first call, and the run directory records them.
   - A manifest missing any one of the three is refused before any call.
-- **Each run turns the doc → code LLM pass ON for the D1, D2 and D3 projects** (L5a's switch; shipped OFF until Q5), and sets each ingest's spend through R-SP to the manifest's declared spend (DL-480 item 7: a cap is required). Without both, no judge or drift call runs and there are no verdicts to score.
+- **Each run turns the LLM pass ON, both directions, for the D1, D1d, D1p, D2 and D3 projects** (L5a's switch; shipped OFF until parity and his approval, DL-484 item 3), and sets each ingest's spend cap through R-SP to the manifest's declared spend. Without the switch no judge call runs; without the cap the ingest is refused before it starts (DL-485 item 3).
+- **Doc → doc links are scored in the same runs as doc → code** (DL-485 item 2): L5c is built before L8b, so no later re-run is needed for it.
+- **After the runs, L8r writes him a full report with all numbers** (DL-484 item 2): every score, per tier and direction, the retrieval-only arm, the sweep, drift scores, cost, and the key's spot-check agreement. Then he reads every prompt as its template; nothing ships before.
 - **How L8b writes those settings: the benchmark manifest, applied in-process by the test harness.** The manifest is the developer's own declaration of the run. `hylla-bench` reads it and writes each value at project scope through `hylla-settings`' typed API, in its own process, the way the app writes a user's change. **It never goes through MCP, so DL-483 item 3 raises no approval prompt.** A run that sent these changes over MCP would wait on R-AP; that is not this path. The run records that it raised no approval request.
 - **The run directory holds what it reads from audit.db.** DL-480 item 3 compacts a call to counts and digests after a declared age (default 7 days). So L8b copies each call's cost, model id and verdict into the run directory at run time; `results.json` never re-reads audit.db.
 - Results: `docs/evidence/benchmarks/doc-links/{key,runs/<date>-<sha>}/` holding `manifest.json`, `results.json`, `table.md`.
@@ -685,14 +733,15 @@ Where D1 lives is Q7. Publishing it is outward-facing and needs his action.
 - The fenced-block info-string map, seeded from Linguist aliases (F19).
 - Language server `initialization_options` for `workspace/symbol` and each server's `workspace_symbol_cap` (F13, F14).
 - The sure-link minting switch: one setting for L2b, L3 and L4; seeded OFF until L7a's seed turns it ON (section 4).
-- LLM pass on/off per project and per direction (DL-475 item 3).
+- LLM pass on/off per project and per direction (DL-475 item 1); shipped OFF until parity and his approval (DL-484 item 3).
 - Doc → doc drift checks on/off: global, project, temporary, call (DL-479 item 2; DL-483).
 - Prefilter k and its ceiling, cosine threshold per embedding model, total budget.
 - Judge threshold per judge model (stored where R-L3 puts thresholds).
 - The judge route and the drift-check task tier, each with its model, and any extra tool, off by default (DL-478 items 3, 4; R-L2, R-L6).
 - The judge prompt body and the drift-check prompt body, by their coordinates and prompt set.
-- The `doc-links` workflow definition (after Q4).
-- The ingest's spend: global, project, temporary, call (R-SP, DL-478 plan; DL-483); required per ingest, raised at the cap (DL-480 item 7).
+- The `doc-links` workflow definition (after L8r's report and his prompt read, DL-484 item 2).
+- The ingest's spend: global, project, temporary, call (R-SP, DL-478 plan; DL-483); required per ingest, an ingest with none refused before it starts, raised at the cap with his approval and resumed without redoing work (DL-480 item 7, DL-485 item 3).
+- The artifact-id rule for an external package's `as_ingested_id` prefix, if F25 makes it declared.
 - The benchmark declaration.
 - Community weights for the new verbs (DL-402 item 4 keeps these declared; DL-403 item 7: shipped tuned defaults with an optional override, never a required declaration).
 - Graph reads for the drift-check model: on/off, off by default (DL-480 items 1, 2).
@@ -709,58 +758,62 @@ A verb lands with the lane that first emits it (1e).
 | Lane | Seam | Oracle | Mutation that turns it red | Needs | Kind |
 |---|---|---|---|---|---|
 | **L8z** h2h on main | re-run the head-to-head on current main; each blocker found becomes its own lane, one seam each | a recorded run where `hylla-keyword` and `hylla-vector` rows SCORE; a blocked row still renders BLOCKED | per blocker lane: revert its fix → that arm re-blocks with the same reason | — (card MEDIUM-14) | run, then Rust per blocker |
-| **LD1** D1 fixture | the D1 repo (Markdown, one PDF, Rust, Go, Python, TS), its second commit with the planted drift cases (5b), and its gold key (sure links + drift outcomes); a key validator in `hylla-bench` | each language's toolchain accepts its fixture code at both commits; every form in 1a, 1b, 1c and every planted drift case has a key entry whose byte span holds that text | delete one form's instance from the fixture → the validator names it missing | Q7 (rec a) | data + Rust (small) |
+| **LD1** D1, D1d, D1p fixtures | the D1 repo (Markdown, one PDF, Rust, Go, Python, TS), the docs-only D1d and the PDF-only D1p (DL-485 item 1), each with its second commit of planted cases (5b) and its gold key (sure links + drift outcomes); a key validator in `hylla-bench`. Each its own small, fast repo (DL-484 item 4) | each language's toolchain accepts its fixture code at both commits; every form in 1a, 1b, 1c and every planted drift case has a key entry whose byte span holds that text, in whichever fixture holds it; each fixture's full ingest with its oracles fits the gate | delete one form's instance from a fixture → the validator names it missing | DL-484 item 4: he creates the repos (outward action) | data + Rust (small) |
 | **L0a** bage markdown | INLINE CST for `inline` nodes, plus BLOCK `link_reference_definition`; pin `tree-sitter-md = "=0.5.3"` (DL-357). bage release, Hylla bumps (DL-307) | exact byte ranges for every 1a form and every code span; a reference use and its definition both found | skip the inline pass → the code-span and inline-link ranges are missing | — | Rust (bage) |
 | **L0b** bage symbols | `Client::workspace_symbol`, same readiness rule as `definition`; returns the result count beside the results. Recorded probe of all four MVP servers with the settings of 1b | real rust-analyzer: a function found with `all_symbols` and not with the default. Probe table saved as evidence, per server: the returned `name` and `containerName` format, and whether the declared cap holds | send the default `kind` → the function-found assertion fails | L0a released first | Rust (bage) + probe |
 | **L1a** model order | `is_dependency_ordering` requires `Extracted`; fix the two `Inferred` test helpers (`ready.rs:283`, `hylla-mcp` `enrich.rs:2586`). **Runs the whole workspace's tests** (`--workspace --all-targets --all-features`): same-named helpers sit in six crates (section 0) | an `Inferred` `imports` edge does not order in the frontier or carry-over; every workspace test passes | remove the tier check → red | — | Rust |
 | **L1b** GDD tier | mode-2 `add_edge` tier rule per F8 | no tier → `Inferred`, does not order, said in the result; agent `EXTRACTED` on a dependency verb → refused; **agent `EXTRACTED` on `documents`, `links-to` or `cites` → refused (INV-064), matched by verb name** | (1) accept `EXTRACTED` again → the refusal test fails. (2) drop `documents` from the refused names → the `documents` refusal test fails | L1a, F8 ruled | Rust |
-| **L2a** model field + column | `NodeCore.external_links` (typed, like `external_calls`); corpus column `nodes.external_links_json` by additive migration; NULL reads as an empty list; every SELECT and the upsert that name `external_calls_json` name it too | round-trips through the real SQLite adapter; a database created before the migration opens, gains the column, and its old rows read with an empty list | a NULL column read as an error instead of an empty list → the old-row read fails | — | Rust |
+| **L2a** model field + column | `NodeCore.external_links` (typed, like `external_calls`), `ExternalLink` carrying `as_ingested_id: Option<NodeId>` (filled by L3x); corpus column `nodes.external_links_json` by additive migration; NULL reads as an empty list; every SELECT and the upsert that name `external_calls_json` name it too | round-trips through the real SQLite adapter; a database created before the migration opens, gains the column, and its old rows read with an empty list | a NULL column read as an error instead of an empty list → the old-row read fails | — | Rust |
 | **L2c** `doc.File` locator + container rule | the Markdown builder gives `doc.File` a whole-file `Locator` (`0..len`; `region_hash` over the whole file; the `file_raw_hash` and `file_norm_hash` already computed at `doc.rs:155-158`), the shape GDD's create leg already mints (`gdd.rs:2917`, `:2924`). **The locator is for change detection only (B1, RULED).** In the same change: the embedding plan routes `doc.File` to its file's language declaration, as it routes `file.Source` (`embedding.rs:1265-1280`), and the seeded `markdown` declaration gains `doc.File` as a `container` (DL-377), reaching installs as a new seed row (`unit_rules.rs:588-596`). A `doc.File` whose path routes to no declared language (GDD's plain-text leg, `gdd.rs:6204-6210`) is a typed refusal, never a silent skip; L2c measures whether it reaches the embedding plan. Finds and names every reader that branches on a `doc.File` locator. **Runs the whole workspace's tests** | real bage on real Markdown: the locator validates and spans the file; `region_hash` changes on a preamble-only edit and on an edit to a file with no headings; a byte-identical re-ingest leaves it unchanged. **Rows read, never a count (DL-192):** on D1 in enrichment mode, a `doc.File` with no summary has no embedding row; once summarised it has exactly one, its summary; no row holds its locator span; structural mode embeds nothing and says so. Every workspace test passes | (1) start the span at the first section's byte → the preamble-only case keeps its hash → red. (2) mint the locator only when the file has sections → the headless case has no hash → red. **(3) make `doc.File` content-eligible (declare it a `unit`, or drop its route) → a duplicate whole-file vector appears → red** | — | Rust |
 | **L2d** untitled section node | the Markdown builder mints one untitled section node for the bytes before the first heading section, and for the whole of a file with no headings (B1, RULED). Kind `doc.Section`, so it is stored once, embedded and summarised like any section, with no new prompt coordinate. Its span comes from the bytes: `0` to the first top-level heading section's start, or `0..len`; a range of only whitespace mints none. A fixed id segment outside slug space (`#preamble`; L2d confirms `derive_slug` never emits a leading `#`) and a fixed non-empty name (an empty one is refused, `node.rs:612-616`). **It takes no `#section-N` ordinal and no registry anchor**, so no existing section's id moves (`doc.rs:315-324`). `minted_kinds` and the planner list `doc.Section` for a headless file (`doc.rs:247-262`, `plan.rs:375-384`), so DL-378's prompt check sees it. **Also owns DL-377's no-double-embed check for nested sections (revision 9):** a parent section's span holds its sub-sections (`doc.rs:281-286`) and structural eligibility embeds the exact span (`node.rs:575-578`), so a parent stops embedding its children's bytes by **F24, RULED (a): a parent section embeds only its own bytes, from its heading to its first sub-section's start; a sub-section's bytes embed once, in the sub-section**. L2d names the seam (a declared narrowing of the embed input) | **No byte embeds twice across a section and its sub-sections (DL-377), rows read, never a count (DL-192):** on a D1 file with sections nested at least two deep, the byte ranges behind every content embedding row of a section and of each of its descendants are pairwise disjoint; a summary row is not a content row. On D1's preamble and headless files: **every byte is in exactly one of the untitled node and the top-level `doc.Section`s** (their spans tile `0..len`, no gap, no overlap; whitespace-only gaps named); `doc.File` is outside this count (change detection only, L2c); a file with a preamble keeps every existing section id and anchor id it had before L2d; the untitled node gets a content embedding row and a summary (rows read, DL-192); a file that starts with a heading mints none | (1) skip the untitled node (today's behaviour) → the preamble bytes are in no node → the tiling check names them → red. (2) give it a `#section-N` ordinal → every later section's anchor id shifts → the unchanged-id check fails → red. **(3) restore today's whole-span content embed for a section with sub-sections → a sub-section's bytes sit behind two content rows → the disjointness check names them → red** | L2c | Rust |
 | **L3s** server declarations + fence map | `workspace_symbol_cap` member + settings migration; seed `initialization_options` and caps for all four servers from L0b's probe (1b); `previously_shipped` hashes for every changed body; the `fence_languages` rule set (F19) + its migration. Their MCP and Tauri setters are L5a's (2e), so L3s does not wait on R-AP | a fresh install gets the new bodies; **an install whose row holds today's body and has NO seed record (no `shipped_seed_rows` row, or NULL `seeded_hash`) is REPLACED on reseed**; an install with a record is replaced by its record; an edited row is kept. `rs` maps to `rust`; an unmapped word maps to nothing | drop one new `previously_shipped` entry → the no-record install keeps the old body → red | L0b | Rust |
 | **L2b** ingest markdown | Markdown link pass after the builders, over EVERY doc each ingest; declared resolution rule set (F7); anchors from current heading text; registers `documents`, `links-to`; adds the sure-link minting switch as its own seed set, with a per-set seeder that calls `conffile_verdict`, seeded OFF until L7a (section 4) | with the switch OFF (shipped default): no link edge minted. With it ON inside the test, D1: exact edge set; broken link and anchor named; a renamed heading resolves by its NEW text; a link in a preamble or a headless file starts from the untitled section node, never from `doc.File`; a removed link closes on re-ingest; at D1's second commit a linked file that moved → the unchanged doc's link re-points or is named broken | (1) drop a verb from the IN list → the removed link stays open. (2) run the pass on changed docs only → the moved-file case keeps a closed target, unreported. (3) ignore the switch → the OFF case mints edges | L0a, L1a, L2a, L2d, LD1 | Rust |
 | **L3** ingest/lsp | code-span and fenced-block mentions through `workspace/symbol`, over EVERY doc each ingest; fenced blocks mapped through `fence_languages`; code-span paths; behind L2b's sure-link minting switch | switch OFF → no edge. Switch ON inside the test, real servers on D1: unique name → edge; one name in two modules → no edge, reported; a capped query → `cap_reached`; no declared cap → `cap_unknown`. At D1's second commit: a moved function → the unchanged doc's edge re-points to the new node; a renamed one → no edge, the report names the doc and the name | (1) "take the first result" → the two-modules case mints an edge. (2) "missing cap = uncapped" → the `cap_unknown` case mints an edge. (3) re-resolve changed docs only → the moved-function edge stays on the closed node. (4) read a lane-own setting instead of the shared switch → the OFF case mints edges | L0b, L1a, L2b, L3s, LD1 | Rust |
+| **L3x** external target ids (DL-484 item 1) | after L3's workspace lookup finds ZERO matches for a name, one lookup with dependency symbols in scope, in the form L0b's probe recorded and the server definition declares (1b); exactly one exact match outside the artifact → an `ExternalLink` with `as_ingested_id`, minted by the code builder's own id code (`NodeIdBuilder`, `escape_name_segment`) from the server's location (package root, root-relative path) and the symbol's name chain, with F25's artifact prefix; zero / several / capped → counted and named, no id guessed | on D1: the third-party name's stored `as_ingested_id` EQUALS the id of that node when the third-party package is ingested by itself into a scratch data dir as its own artifact (F25's id), compared byte for byte; the standard-library name gets an id by the same derivation over the location the server returned; no edge is minted for either; a name with an in-artifact match never reaches the external lookup | (1) build the path segment from the absolute path instead of the package-root-relative one → the ids differ → red. (2) mint the name segments without `escape_name_segment` → a name holding `/` differs → red (D1 plants one). (3) take the first of several external matches → the ambiguous case gets an id → red | L0b, L2a, L3, LD1, F25 ruled | Rust |
 | **L4** doc/docload | PDF GoTo and URI links; DOI to `external_links`; behind L2b's sure-link minting switch | switch OFF → no edge. Switch ON inside the test, D1's PDF: an internal link and a file link → exact edges; hostile-PDF tests unchanged | (1) land GoTo on the source page instead of the destination → the internal-link edge is wrong. (2) ignore the switch → the OFF case mints edges | L1a, L2a, L2b, LD1 | Rust |
-| **L5a** link settings | the MCP and Tauri setters, same power, for every link setting this plan adds (2e): the sure-link minting switch, the F7 rule set, `fence_languages`, the server `initialization_options` and `workspace_symbol_cap` (L5a finds the setters that exist today and adds any missing surface), the LLM-pass switch per direction (OFF until Q5), cosine and judge thresholds, k and its ceiling, budget. **Each at global, project and temporary scope through S-SC; every MCP change, any direction, waits for approval through R-AP (DL-483, B2 RULED).** **Moves the readers of L2b's and L3s's settings onto S-SC's one resolver** (in L2b, L3 and L4, including L3's lookup-time read of `workspace_symbol_cap`; and the two existing readers of `initialization_options`, `declared_language_servers` in `hylla-mcp/src/tools/ingest.rs:251-301` and `language_servers` in `hylla-fe-api/src/api.rs:753-851`, which build each ingest's server list; 2e); after L5a no reader of these settings reads a row itself | each setting set and read back on MCP and Tauri at each scope; an invalid one refused before any write; **an MCP change in each direction (pass ON and pass OFF; a threshold raised and lowered) is pending and unapplied until approved, applied after approval, and a denial returns its details to the caller**; the same change from Tauri applies at once; a temporary value applies during its period and the prior value is back after it. **At each reader (2e), on D1:** (a) L2b, sure-link switch: global OFF + project ON → the ingest mints Markdown links; an expired temporary project ON → the next ingest mints none. (b) L2b, F7 rule set: global = the shipped rule set + project = one whose path base differs → a D1 link that resolves only under the project rule mints; an expired temporary project rule set → the next ingest resolves by the global rule. (c) L3, sure-link switch: as (a), for code-name edges. (d) L3, `fence_languages`: global map without `rs` + project map with `rs → rust` → a D1 ` ```rs ` block's name mints an edge; an expired temporary project map → the next ingest mints none and counts `rs` unmapped. (e) L4, sure-link switch: as (a), for PDF link edges. **(l) L3, `workspace_symbol_cap`:** global cap 100 + a project cap equal to a D1 query's result count → that query is reported `cap_reached` and mints no edge; an expired temporary project cap → the next ingest resolves by the global cap 100 and mints the edge. **(m) `initialization_options`, MCP reader (`declared_language_servers`):** global rust-analyzer body at the server's default `kind` (`only_types`) + a project body with `kind: all_symbols` → an MCP `hylla_ingest` of D1 under the project finds a D1 function by name and mints its edge, which the global body does not; an expired temporary project body → the next ingest does not find it. **(n) `initialization_options`, app reader (`language_servers`):** as (m), for an ingest started through the Tauri command. **Owed by L5b, listed here (L5b lands after L5a):** (f) LLM-pass switch (doc → code): global OFF + project ON → the ingest builds candidates; an expired temporary ON → the next ingest builds none. (g) k, (h) its ceiling, (i) the cosine threshold, (j) the judge threshold, (k) the total budget: global value A + project value B → the ingest's candidates, retry, kept hits, stored verdicts or cut count follow B; an expired temporary B → the next ingest follows A | (1) let the MCP setter skip validation → the invalid-value test fails. (2) apply an MCP "pass OFF" or a lowered threshold before approval → the pending test reads the new value → red. (3) let one setter bypass R-AP → its pending test fails → red. **(4) one per reader, (a)-(n): make that reader read the global row instead of the resolver → its project case follows the global value → red** ((l): the project-cap query mints an edge; (m), (n): the function is not found under the project) | R-L3 (threshold store), **S-SC with R-AP (card `3836e5c2`, RULED)**, L2b, L3, L3s, L4 | Rust |
+| **L5a** link settings | the MCP and Tauri setters, same power, for every link setting this plan adds (2e): the sure-link minting switch, the F7 rule set, `fence_languages`, the server `initialization_options` and `workspace_symbol_cap` (L5a finds the setters that exist today and adds any missing surface), the LLM-pass switch per direction (OFF until parity and his approval, DL-484 item 3), cosine and judge thresholds, k and its ceiling, budget. **Each at global, project and temporary scope through S-SC; every MCP change, any direction, waits for approval through R-AP (DL-483, B2 RULED).** **Moves the readers of L2b's and L3s's settings onto S-SC's one resolver** (in L2b, L3 and L4, including L3's lookup-time read of `workspace_symbol_cap`; and the two existing readers of `initialization_options`, `declared_language_servers` in `hylla-mcp/src/tools/ingest.rs:251-301` and `language_servers` in `hylla-fe-api/src/api.rs:753-851`, which build each ingest's server list; 2e); after L5a no reader of these settings reads a row itself | each setting set and read back on MCP and Tauri at each scope; an invalid one refused before any write; **an MCP change in each direction (pass ON and pass OFF; a threshold raised and lowered) is pending and unapplied until approved, applied after approval, and a denial returns its details to the caller**; the same change from Tauri applies at once; a temporary value applies during its period and the prior value is back after it. **At each reader (2e), on D1:** (a) L2b, sure-link switch: global OFF + project ON → the ingest mints Markdown links; an expired temporary project ON → the next ingest mints none. (b) L2b, F7 rule set: global = the shipped rule set + project = one whose path base differs → a D1 link that resolves only under the project rule mints; an expired temporary project rule set → the next ingest resolves by the global rule. (c) L3, sure-link switch: as (a), for code-name edges. (d) L3, `fence_languages`: global map without `rs` + project map with `rs → rust` → a D1 ` ```rs ` block's name mints an edge; an expired temporary project map → the next ingest mints none and counts `rs` unmapped. (e) L4, sure-link switch: as (a), for PDF link edges. **(l) L3, `workspace_symbol_cap`:** global cap 100 + a project cap equal to a D1 query's result count → that query is reported `cap_reached` and mints no edge; an expired temporary project cap → the next ingest resolves by the global cap 100 and mints the edge. **(m) `initialization_options`, MCP reader (`declared_language_servers`):** global rust-analyzer body at the server's default `kind` (`only_types`) + a project body with `kind: all_symbols` → an MCP `hylla_ingest` of D1 under the project finds a D1 function by name and mints its edge, which the global body does not; an expired temporary project body → the next ingest does not find it. **(n) `initialization_options`, app reader (`language_servers`):** as (m), for an ingest started through the Tauri command. **Owed by L5b, listed here (L5b lands after L5a):** (f) LLM-pass switch (doc → code): global OFF + project ON → the ingest builds candidates; an expired temporary ON → the next ingest builds none. (g) k, (h) its ceiling, (i) the cosine threshold, (j) the judge threshold, (k) the total budget: global value A + project value B → the ingest's candidates, retry, kept hits, stored verdicts or cut count follow B; an expired temporary B → the next ingest follows A | (1) let the MCP setter skip validation → the invalid-value test fails. (2) apply an MCP "pass OFF" or a lowered threshold before approval → the pending test reads the new value → red. (3) let one setter bypass R-AP → its pending test fails → red. **(4) one per reader, (a)-(n): make that reader read the global row instead of the resolver → its project case follows the global value → red** ((l): the project-cap query mints an edge; (m), (n): the function is not found under the project) | R-L3 (threshold store), **S-SC with R-AP (card `3836e5c2`, RULED)**, L2b, L3, L3s, L4 | Rust |
 | **L5d** drift settings | doc → doc drift checks on/off at global, project, temporary and call scope; the call value as an `hylla_ingest` argument, a CLI flag and a Tauri command argument; precedence F20; graph reads for the drift-check model on/off (off by default). **Every MCP change, any direction, waits for approval through R-AP, the `hylla_ingest` argument included (DL-483, B2 RULED)** | each scope set and read back on MCP and Tauri; global off + call on → resolves on; project on + call off → resolves off; a temporary project ON resolves on during its period and off after; an MCP global or project change, ON or OFF, is pending until approved. **At the reader, L7a (2e), owed by L7a and listed here (L7a lands after L5d):** global OFF + project ON → at D1's second commit a changed `links-to` target makes one owed row; an expired temporary project ON → the next ingest makes none; a live temporary project OFF over a permanent project ON → none (F20). **The call-scope reader cases (an MCP `hylla_ingest` carrying the argument runs no doc → doc check until approved) moved to L7a in revision 10, owed by L7a: no check exists to run before L7a's trigger** | (1) resolve project before call → the call-off case resolves on → red. (2) **moved to L7a, owed by L7a (revision 10)**. (3) apply an MCP "OFF" before approval → the pending test reads OFF → red. (4) ignore a temporary value's end → it still resolves on after its period → red. **(5) make L7a's trigger read the global row instead of the resolver → the project-ON case makes no row → red** | **S-SC with R-AP (card `3836e5c2`, RULED)** | Rust |
-| **L7s** drift store | `doc_drift` side table (F18) + storage trait ops: record owed, record verdict, accept, fix, remove, list open, list by snapshot, list removed since a snapshot; the state machine with a typed refusal; columns of 2d (old/new `version_start` and `region_hash`; DL-217 UUID columns later, by that lane) | round-trips on the real SQLite adapter; every legal move succeeds, `owed → removed` and `drifted → removed` included (Q11 Rec); `drifted → matched`, `drifted → owed`, any move out of `removed`, and a clear with no accept, fix or remove are refused | allow `drifted → matched` → the "never cleared silently" test passes a silent clear → red | — | Rust |
+| **L7s** drift store | `doc_drift` side table (F18) + storage trait ops: record owed, record verdict, accept, fix, **close the windows of every row on a doc at a snapshot (with its version and commit)**, list open, list as of a snapshot, list closed by a snapshot; the state machine with a typed refusal; columns of 2d (window start and end; old/new `version_start` and `region_hash`; DL-217 UUID columns later, by that lane). **No op deletes a row (DL-485 item 4).** Names the seam that closes drift windows in the same transaction as the doc's window close | round-trips on the real SQLite adapter; every legal move succeeds; `drifted → matched`, `drifted → owed`, and a clear with no accept or fix are refused; **window close: a row closed at snapshot S is returned by "as of S−1" with its state unchanged and not by "open" or "as of S"; the storage trait exposes no delete of a drift row** | (1) allow `drifted → matched` → the "never cleared silently" test passes a silent clear → red. (2) make window close delete the row → the "as of S−1" read is empty → red | — | Rust |
 | **L5b** doc→code candidates | `hylla-concept::doclink` queue: prefilter with one retry at the ceiling (2a), shared concept, ambiguous mentions; budget report; registers `doc-link-candidate`; **reads every setting through S-SC's resolver (2e)** | seeded vectors → candidates equal exact top-k at threshold; a kind-filtered shortfall triggers exactly one retry at the ceiling and is reported; switch off → empty feed; **L5a's reader oracles (f)-(k)** | (1) flip the threshold compare → red. (2) **L5a's mutation (4) for (f)-(k):** read the global row → red | L1a, L3, L5a | Rust |
-| **L5c** doc→doc candidates | same queue, doc-to-doc pairs | as L5b on D1's doc pairs | as L5b | L5b, L8g recorded, Q8 | Rust |
+| **L5c** doc→doc candidates | same queue, doc-to-doc pairs; reads the doc → doc LLM-pass switch through S-SC's resolver. **Built beside L5b and the drift lanes; waits for no benchmark lane (DL-485 item 2)** | as L5b on D1's and D1d's doc pairs; the doc → doc switch OFF → no doc → doc candidate while doc → code still builds; L5a's reader oracles (f)-(k), for the doc → doc direction | as L5b; plus: read the doc → code switch for doc → doc pairs → the OFF case builds candidates → red | L5b | Rust |
 | **L6a** mcp verdicts | three MCP tools (generated docs); `judged-*` and `realizes` verbs; verdict node | scripted agent over the real binary: verdict → `Inferred` edge with provenance; reject kept; a second write refused; re-ingest of the doc leaves the judged link OPEN | put `judged-documents` in the IN class → re-ingest closes the link → red | L5b | Rust |
 | **L6b** bench declaration | the `doc-links` workflow and the draft judge prompt, inside the benchmark declaration only | the declaration validates; shipped defaults unchanged; seeding still passes | remove the draft body from the declaration → validation refuses it | L6a | Rust + data |
 | **L7a** drift trigger | at ingest end: every drift-checked link (1e) whose linked end's own-change hash (`region_hash`, or the locator-less hash of 2d), name or path changed, or whose linked path id has no open node at the new snapshot → one owed row (F16); a new `version_start` alone is never a trigger; a linked kind with no locator and not on 2d's list → typed error; carry-over keeps the doc's summary; the report's drift section (owed, not run and why); seeds the sure-link minting switch ON; **reads the doc → doc drift switch through S-SC's resolver (2e)** | **L5d's reader oracle** (project beats global; an expired temporary ON stops). **Call scope, owed by L7a (moved from L5d, revision 10), at D1's second commit with a changed `links-to` target:** global OFF + call ON → one owed row; project ON + call OFF → none; an MCP `hylla_ingest` carrying the argument, not yet approved → no owed doc → doc row. **Switch:** after a fresh seed, L2b's, L3's and L4's passes all mint on D1; an install seeded OFF by an earlier build, row unedited (it carries a seed record), flips ON on reseed; an edited OFF row is kept; a row the user wrote before the first seed is kept as edited. **Unchanged re-ingest:** D1's first commit ingested twice → no owed row at all. **D1 second commit:** the changed function's documenting section has one owed row naming the change, summary carried; **a sibling changed in the same file → no row for the untouched function's doc**; the judged-link case has a row marked inferred; a changed function a `realizes` link points from → a row on the doc end (the link's TO end); the renamed-function case has a row naming the closure; **the moved-function case has a row naming the old path id's closure, and the edge re-points**; **a `links-to` target `doc.File` whose section changed → one row; a `links-to` target `doc.Page` whose chunk changed → one row; a `links-to` target `doc.File` whose preamble alone changed → one row; a `links-to` target `doc.File` with no headings whose text changed → one row**; doc→doc off → a changed linked doc makes no row, on → one; a function changed only through its callee → no row | (1) skip `judged-*` verbs in the trigger → the inferred-link case has no row → red. (2) trigger on `content_fingerprint` → the sibling case makes a row → red. (3) treat a closed prior window (or a new `version_start`) as closure → the no-change re-ingest makes rows → red. (4) leave descendants out of a locator-less container's hash → the `doc.Page` case has no row → red. (5) drop the switch from L2b's per-set seeder → the unedited OFF install stays OFF on reseed → red. (6) compute `doc.File`'s own-change hash from its descendants only, ignoring its own `region_hash` → the preamble-only and no-headings cases have no row → red. **(7) L5d's mutation (5): read the global row → red.** **(8) owed by L7a, L5d's former mutation (2): honour the MCP call argument before approval → an owed doc → doc row appears unapproved → red** | L7s, L2b, L2c, L3, L4, L5d, L6a, L11 | Rust |
 | **L7b** drift verdict | `hylla_drift_ready` / `_context` / `hylla_submit_drift_verdict` (generated docs); the three outcomes of 2d; restart re-offers owed rows | scripted agent over the real binary: `Matches{false}` → summary kept, row matched; `Matches{true}` → the doc re-offered on the enrichment feed, its file's summary too; `Drifted` → record open, summary kept, doc bytes unchanged; a second verdict refused; kill and restart → owed rows re-offered | on `Drifted`, invalidate the summary too → the "summary kept on drift" assertion fails | L7a | Rust |
-| **L7c** drift resolution + report | `accepted` (MCP + Tauri, same power, the user's @id recorded); `fixed` (a changed doc with open drift owes a re-check; `Matches` closes it as fixed, naming the doc change); `removed` (Q11 Rec: the doc deleted or its branch closed → the record names the removing snapshot, listed once); every report lists all open drift; the report's drift section re-readable by snapshot (F22); **open drift on the doc's own reads: `hylla_node_full` and `hylla_graph_nav`** | accept → record names who and when; edit the planted doc → re-check → fixed; re-ingest of an unchanged doc → the record stays open and is listed; delete the planted drifted doc → `removed`, named once in the next report, absent from the one after; `hylla_node_full` and `hylla_graph_nav` on a drifted doc show its open record | (1) let a re-ingest of the unchanged doc close the record → red. (2) hide open drift from `hylla_node_full` → the read test fails. (3) hide the open-drift mark from `hylla_graph_nav` → its read test fails. (4) list a removed record in every report → the "once" test fails | L7b | Rust |
+| **L7c** drift resolution + report | `accepted` (MCP + Tauri, same power, the user's @id recorded); `fixed` (a changed doc with open drift owes a re-check; `Matches` closes it as fixed, naming the doc change); **a removed doc (DL-485 item 4): the ingest that closes the doc's window closes every drift row on it at the same snapshot, version and commit, through L7s's op, deleting nothing**; every report lists all open drift; the removing ingest's report names the rows it closed; the report's drift section re-readable by snapshot (F22); **open drift on the doc's own reads: `hylla_node_full` and `hylla_graph_nav`**, which answer a snapshot or version query too | accept → record names who and when; edit the planted doc → re-check → fixed; re-ingest of an unchanged doc → the record stays open and is listed; **remove the planted drifted doc (D1 and D1d second commits): a query at the OLD snapshot still returns the doc node and its open drift record (state `drifted`); a query at the NEW snapshot, and one with no temporal argument, return neither; a history query returns the record with its window ended at the removing snapshot, version and git hash; its `owed` sibling is not re-offered; the removing ingest's report names it, the next report does not list it as open**; `hylla_node_full` and `hylla_graph_nav` on a drifted doc show its open record | (1) let a re-ingest of the unchanged doc close the record → red. (2) hide open drift from `hylla_node_full` → the read test fails. (3) hide the open-drift mark from `hylla_graph_nav` → its read test fails. **(4) delete the drift row (or the doc node) on removal instead of closing its window → the old-snapshot query lacks it → red. (5) leave the drift row's window open when the doc closes → the no-temporal-argument query lists drift on a doc that is gone → red** | L7b | Rust |
 | **L7d** drift draft | the drift-check task tier and the draft prompt, inside the benchmark and proof declarations only | the declaration validates; shipped defaults unchanged; seeding still passes | remove the draft body → validation refuses it | L7b | Rust + data |
-| **R-SP** ingest spend (DL-478 plan; was L5e) | **RULED by the orchestrator: owned by the DL-478 plan.** Declared spend (global, project, temporary, call; DL-483), required per ingest (DL-480 item 7); an MCP change to it, any direction, waits on R-AP; counted from R-L4 `model_calls` rows attributed to the ingest; judge and drift calls both count; at the cap the rest stay owed and are named, and the user is prompted to raise it and finish; no spend declared → per Q10 | what this plan needs of it: scripted route at a fixed cost per call, spend = two calls → the third check stays owed and the report names "spend reached"; raise the cap → the third check runs, the first two are not re-run; no spend declared → no check or judge call runs, all named owed (Q10 Rec) | (1) count judge calls only → the third check runs → red. (2) restart owed checks from the first on a raise → the first two run twice → red | R-L4, L7b, Q10 | DL-478 plan |
+| **R-SP** ingest spend (DL-478 plan; was L5e) | **RULED by the orchestrator: owned by the DL-478 plan.** Declared spend (global, project, temporary, call; DL-483), required per ingest (DL-480 item 7); an MCP change to it, any direction, waits on R-AP; counted from R-L4 `model_calls` rows attributed to the ingest; summary, judge and drift calls all count; at the cap the rest stay owed and are named, and the user is prompted to raise it and finish; **no cap declared → the whole ingest is refused before it starts (DL-485 item 3, Q10)**; a raise requested over MCP waits on R-AP | what this plan needs of it: scripted route at a fixed cost per call, spend = two calls → the third check stays owed and the report names "spend reached"; raise the cap with approval → the third check runs, the first two are not re-run, and no completed summary or verdict is redone (`model_calls` rows read: exactly one call per unit of work); **no cap declared → a typed refusal naming the missing cap, before any write: the corpus, `doc_drift` and `model_calls` read back unchanged, zero model calls** | (1) count judge calls only → the third check runs → red. (2) restart owed checks from the first on a raise → the first two run twice → red. **(3) treat a missing cap as unlimited, or start the ingest and refuse only the model work → the no-cap case writes rows → red** | R-L4, L7b | DL-478 plan |
 | **R-L8** judge and drift check on the route | DL-478 plan's L8: the doc-link feed AND the drift-check feed (L7b) through the direct route. **RULED by the orchestrator: R-L8 carries both** | that plan's oracle, covering both feeds; **plus the reader oracle owed for graph reads for the drift-check model (2e; listed under "What R-L8 needs from this plan")** | that plan's mutation; plus that reader's: read the global row → red | R-L5, L6a, L6b, L7b, L7d | DL-478 plan |
 | **L8s** scorer, sweep, validators | edge-set scorer (unordered and directed); both projections of 5d; offline judge-threshold sweep; retrieval-only arm; drift scorer; **dataset-declaration validator: a pinned commit and a licence record required** | a planted wrong edge drops precision below 1.0; a missing gold file refuses the run; a graphify reversed pair still matches; a function-ended graphify edge maps to its file; the sweep reproduces from recorded verdicts; a dataset with no licence record refuses | compare pairs as ordered → the reversed-pair case misses | LD1 | Rust |
 | **L8d** D3 repo | pick one public Python / Go / TS repo with docs; pin a commit; record its licence, in L8s's declaration | L8s's validator accepts the declaration; all its servers start | remove the licence record → L8s's validator refuses | L8s | data |
-| **L8g** graphify baselines | recorded fresh `graphify extract` on D1, D2 and D3, each at its pinned commit (5c) | each manifest's graph hash matches its stored graph; L8s's projection of each reproduces its `results.json` | change one byte of one stored graph → the hash check refuses | L8s, L8d, LD1 | recorded run |
+| **L8g** graphify baselines | recorded fresh `graphify extract` on D1, D1d, D1p, D2 and D3, each at its pinned commit (5c) | each manifest's graph hash matches its stored graph; L8s's projection of each reproduces its `results.json` | change one byte of one stored graph → the hash check refuses | L8s, L8d, LD1 | recorded run |
 | **L8q** doc-question key | doc questions → gold code files, for the retrieval-effect metric; check whether any Hylla arm reads link edges (5d) | the h2h harness accepts the key on the pinned tree | a qrel naming a file absent from the tree → refused (confirm the harness checks this; if not, add it here) | L8z, Q6 | data (+ Rust if the check is missing) |
-| **L8b** bench runs | two recorded real-model runs on the direct route, through the developer's OpenRouter key (DL-478 item 5): first summarise ALL of D1, D2 and D3 (INV-125: candidates wait for every summary; summary models get only the submit tool, DL-480 item 1), then judge, then drift checks on D1's second commit; **turns the doc → code LLM pass ON for the D1, D2 and D3 projects (L5a) and sets each ingest's spend through R-SP to the manifest's judge + drift spend** (plus the summary spend); the manifest declares all three spends; **the manifest declares the route's model for each kind of work (summary, judge, drift), and L8b writes all three for the benchmark projects before the first call (DL-480 item 4: a shipped route carries no model)**; **every setting L8b writes goes from the manifest through `hylla-settings`' typed API in the harness's own process, at project scope, never over MCP, so no approval prompt is raised (5e)**; copies each call's cost, model id and verdict into the run directory at run time (audit.db compacts after a declared age, DL-480 item 3); pools predictions with graphify's (L8g) for labelling | each run directory reproduces from its manifest; each run's cost, per kind of work (summary, judge, drift), reads back from `model_calls` rows at run time and is stored in the run directory; a manifest without a declared summary spend is refused before any call; **a manifest missing the summary, judge or drift model is refused before any call; the three models read back from settings.db before the first call and match the manifest; the run records no approval request** | (1) edit a recorded verdict → the reproduce check fails. (2) drop the R-SP spend from the ingest → no judge or drift verdicts → the reproduce check fails. (3) drop the judge model from what L8b writes → no judge verdicts → the reproduce check fails | R-L4, R-L8, **R-SP**, L5a, L6b, L7d, L8s, L8g, LD1 | run |
-| **L8l** labelling | D2 and D3 pooled pairs posted to the board in batches; answers read back into the gold key (5b) | an answer reads back exactly; an unanswered pair is counted unjudged, never negative | treat unanswered as "no" → the unjudged count goes to zero → red | L8b, Q6 | Rust (small) + board |
-| **L8r** bench results | scores, sweep, retrieval-only arm, drift scores, retrieval effect, cost, tables | `table.md` regenerates byte-for-byte from `results.json` | change one gold entry → the score changes, and the reproduce check fails | R-L4, L8l, L8q | run |
-| **L6c** ship the judge | shipped `doc-links.json` plus its reviewed prompt body | seeding seeds both | remove the body → `UnseededPrompt` | Q4 answered, L8r | Rust |
-| **L7e** ship the drift check | shipped drift-check task tier plus its reviewed prompt body | seeding seeds both; a fresh install's code change runs a check with no user declaration beyond a route with its chosen model (DL-480 item 4) and a spend (DL-480 item 7; Q10 a) | remove the body → `UnseededPrompt` | Q4, Q9, Q10 answered, L8r, R-SP | Rust |
+| **L8b** bench runs | two recorded real-model runs on the direct route, through the developer's OpenRouter key (DL-478 item 5): first summarise ALL of D1, D1d, D1p, D2 and D3 (INV-125: candidates wait for every summary; summary models get only the submit tool, DL-480 item 1), then judge, both directions (L5b and L5c, DL-485 item 2), then drift checks on the fixtures' second commits; **turns the LLM pass ON, both directions, for those projects (L5a) and sets each ingest's spend cap through R-SP to the manifest's judge + drift spend** (plus the summary spend; with no cap the ingest is refused, DL-485 item 3); the manifest declares all three spends; **the manifest declares the route's model for each kind of work (summary, judge, drift), and L8b writes all three for the benchmark projects before the first call (DL-480 item 4: a shipped route carries no model)**; **every setting L8b writes goes from the manifest through `hylla-settings`' typed API in the harness's own process, at project scope, never over MCP, so no approval prompt is raised (5e)**; copies each call's cost, model id and verdict into the run directory at run time (audit.db compacts after a declared age, DL-480 item 3); pools predictions with graphify's (L8g) for labelling | each run directory reproduces from its manifest; each run's cost, per kind of work (summary, judge, drift), reads back from `model_calls` rows at run time and is stored in the run directory; a manifest without a declared summary spend is refused before any call; **a manifest missing the summary, judge or drift model is refused before any call; the three models read back from settings.db before the first call and match the manifest; the run records no approval request** | (1) edit a recorded verdict → the reproduce check fails. (2) drop the R-SP spend cap from the ingest → the ingest is refused before it starts → no verdicts → the reproduce check fails. (3) drop the judge model from what L8b writes → no judge verdicts → the reproduce check fails | R-L4, R-L8, **R-SP**, L5a, L6b, L7d, L8s, L8g, LD1 | run |
+| **L8l** key grading + spot-check | agent annotators (two families, neither the judge's) propose and grade the key for D1-D3's LLM-tier pairs (DL-485 item 1); a stratified random sample posted to the board in batches for his spot-check; his answers read back and win per pair (5b) | an answer reads back exactly; a sampled pair he has not answered is counted unchecked, never confirmed; κ and his disagreement rate computed from the read-back | treat an unanswered sampled pair as confirmed → the unchecked count goes to zero → red | L8b | Rust (small) + board |
+| **L8r** bench results + full report | scores, sweep, retrieval-only arm, drift scores, retrieval effect, cost, tables; **the full report to him with all numbers (DL-484 item 2)**: every score per tier and direction, graphify's on the same sets, the key's spot-check agreement, cost per kind of work, and whether each direction is at parity with graphify | `table.md` and the report regenerate byte-for-byte from `results.json`; the report holds every metric `results.json` holds | (1) change one gold entry → the score changes, and the reproduce check fails. (2) drop one metric from the report → the "every metric" check names it → red | R-L4, L8l, L8q | run |
+| **L6c** ship the judge | shipped `doc-links.json` plus its reviewed prompt body; **the LLM-pass switch's shipped default flips ON, per direction, only with his recorded approval on L8r's report at parity (DL-484 item 3)**, through `conffile_verdict` | seeding seeds both; an unedited OFF row flips ON on reseed; an edited OFF row is kept | (1) remove the body → `UnseededPrompt`. (2) drop the default flip from the seeder's set → the unedited OFF row stays OFF on reseed → red. His approval is a process gate the orchestrator checks before landing the flip, not a code check | L8r's report, then his read of the prompt (DL-484 item 2); his approval for the flip (DL-484 item 3) | Rust |
+| **L7e** ship the drift check | shipped drift-check task tier plus its reviewed prompt body | seeding seeds both; a fresh install's code change runs a check with no user declaration beyond a route with its chosen model (DL-480 item 4) and a spend cap (DL-480 item 7, DL-485 item 3) | remove the body → `UnseededPrompt` | L8r's report, then his read of the prompt (DL-484 item 2); Q9; R-SP | Rust |
 | **L9** FE | links on node and graph views with a tier mark; the LLM-pass switch; the doc→doc drift switch; each setting's scope (global, project, temporary with its end time; DL-483); the open-drift list with its accept action; **open drift on the doc's own node view**, with accept. An MCP-requested change is shown by R-AP's one shared component; L9 builds no approval UI | Playwright on a real backend, plus the real app, seen and read (Rule Zero); a drifted doc's node view names its open record | (1) drop the tier mark's accessible name → the Playwright role query fails. (2) hide open drift from the node view → the node-view query fails | L5a, L5d, L6a, L7c | FE only |
 | **L10** GDD | GDD copy mints the same deterministic edges and owes the same drift checks (DL-474); **owns the `doc.File` name defect** (GDD's final path component, `gdd.rs:6246-6251`, vs ingest's root-relative path, `doc.rs:380`) and fixes it to one name; GDD mints the untitled section node as L2d does | GDD-built graph and drift rows equal the ingest-built ones on D1, `doc.File` names included; **GDD's whole-file `region_hash` (`gdd.rs:6267`) equals ingest's `hash_region` over the same bytes (L2c)**, tested, not assumed | (1) skip the link pass on the GDD path → the graphs differ. (2) restore GDD's final-component name → the `doc.File` names differ → red | GDD copy work, L2b, L3, L7a, LD1 | Rust |
 | **L11** first-summary order | `waits_for_first_summary` (F15): the frontier waits on `Extracted` `documents`; carry-over unchanged. **Lands before L7a turns links ON** (section 4) | with the sure-link switch ON inside the test: D1 first ingest: a doc section is offered only after the code it documents is summarised; D1 second commit: the doc's summary is carried, not invalidated | (1) put `documents` in `DEPENDENCY_VERBS` → the second-commit doc summary is invalidated → red. (2) **frontier half:** let the frontier ignore `documents` → the doc is offered before its code is summarised → red | F15 ruled, L1a, L2b, LD1 | Rust |
 
-**Order** (two Rust lanes at a time):
+**Order** (two Rust lanes at a time; DL-485 item 2: doc → code links, LLM doc → doc links and the drift checker are built together):
+- **No building lane waits on the benchmark.** The only benchmark gates are switching the LLM pass ON by default (L6c: parity plus his approval, DL-484 item 3) and shipping a prompt (L6c, L7e: L8r's full report, then his read, DL-484 item 2).
+- Each lane starts the moment its needs have landed and a Rust slot is free (DL-481 item 3). The steps below are the expected sequence, not waves.
+- The link chain (L5b → L5c → L6a) and the drift chain (L7s → L7a → L7b → L7c) interleave in the two slots; neither is held for the other beyond a real dependency.
+
 1. L8z ‖ L1a. Each blocker L8z finds takes the next free Rust slot.
 2. L0a ‖ LD1.
-3. L0b (after L0a's release) ‖ L2a. Then, as slots free: L1b once F8 is ruled; L7s; **L2c, then L2d** (both edit `builder/doc.rs`, so one after the other; L2d before L2b).
+3. L0b (after L0a's release) ‖ L2a. Then, as slots free: **L7s** (needs nothing; the drift store starts early); L1b once F8 is ruled; **L2c, then L2d** (both edit `builder/doc.rs`, so one after the other; L2d before L2b).
 4. L3s ‖ L2b.
-5. L3 ‖ L4. As slots free: L5a once R-L3 and S-SC with R-AP (card `3836e5c2`) have landed, and after L2b, L3s, L3 and L4, whose readers it moves onto the resolver; L5d once S-SC with R-AP has landed.
-6. L8s ‖ L5b.
-7. **After L8s:** L8d (data), then L8g (recorded runs on D1, D2, D3). Neither takes a Rust slot; they run beside steps 8-10.
-8. L6a ‖ L11 (once F15 is ruled; L11 needs only L2b, so it may start as early as step 5).
-9. **L6b ‖ L7a.** L7a waits for L11, L3 and L4: it turns all three passes ON.
-10. **L7b.** Then L7c ‖ L7d. L9 (FE) after L7c. R-SP (DL-478 plan) once R-L4 has landed and Q10 is answered.
-11. R-L8 (DL-478 plan), carrying both feeds.
-12. L8b → L8l → L8q → L8r.
-13. Then L5c (after Q8 and L8g; then a later L8b re-run scores L5c's own links, Q8), L6c (after Q4 and L8r), L7e (after Q4, Q9, Q10, L8r and R-SP), L10, when unblocked.
+5. L3 ‖ L4. As slots free: **L11** (needs only L2b); L3x (after L3, once F25 is ruled); L5a once R-L3 and S-SC with R-AP (card `3836e5c2`) have landed, and after L2b, L3s, L3 and L4, whose readers it moves onto the resolver; L5d once S-SC with R-AP has landed.
+6. **L5b ‖ L8s.**
+7. **L5c ‖ L6a** (both need only L5b). After L8s: L8d (data), then L8g (recorded runs on D1, D1d, D1p, D2, D3); neither takes a Rust slot.
+8. **L7a ‖ L6b.** L7a waits for L7s, L11, L3, L4, L5d and L6a: it turns all three sure-link passes ON.
+9. **L7b**, then **L7c ‖ L7d**. L9 (FE) after L7c. R-SP (DL-478 plan) once R-L4 has landed.
+10. R-L8 (DL-478 plan), carrying both feeds, both directions.
+11. L8b → L8l → L8q → L8r (the full report to him).
+12. Then L6c and L7e after his read of the prompts (DL-484 item 2; L7e also R-SP); L6c's default flip only with his approval at parity (DL-484 item 3). L10 when GDD copy work lands.
 
 **What R-L8 needs from this plan, and what it does not**
 - It needs L6a and L6b (judge feed, draft prompt) and L7b and L7d (drift feed, draft prompt).
@@ -771,16 +824,16 @@ A verb lands with the lane that first emits it (1e).
 - The route itself (R-L1, R-L2, R-L5) is proven on existing work by R-L9: summaries, concept extraction and concept verdicts.
 - DL-478 item 5's fourth kind of work, doc-link edge work, is proven by L8b's two runs, judge and drift check both.
 
-**DL-475 item 3, in its own words:** LLM doc-to-doc links are "built only after the doc-link benchmark against graphify". So L5c cannot start before L8g has recorded graphify's doc-to-doc baselines. Q8 asks what else that requires.
+**DL-475 item 3 is superseded by DL-485 item 2** ("I don't see any reason to wait ... build and do it all at once"). L5c no longer needs L8g or any benchmark lane. Its links are scored in L8b's same runs as doc → code.
 
-**Crates touched:** bage (L0a, L0b); `hylla-model` (L1a, L2a, L11); `hylla-settings` (L2b's switch, L2c's unit-rule row, L3s, L5a, L5d, L7a's seed); `hylla-storage` (L7s trait ops); `hylla-storage-sqlite` (L2a column, L7s table, verb classes); `hylla-test-support` (verb mirror); `hylla-search` (weights); `hylla-ingest` (L2b, L2c, L2d, L3, L4, L7a, report); `hylla-enrich` (L7b re-offer, L11 frontier); `hylla-doc`; `hylla-concept` (new `doclink` module, F3); `hylla-mcp`; `hylla-cli` (L5d call flag); `app/src-tauri` (setters in L5a, L5d, L7c); `hylla-workflow/definitions` (L6c, L7e only); `hylla-bench`; `app/` (L9); `hylla-gdd` (L10 only). No route code: that is the DL-478 plan's.
+**Crates touched:** bage (L0a, L0b); `hylla-model` (L1a, L2a, L11); `hylla-settings` (L2b's switch, L2c's unit-rule row, L3s, L5a, L5d, L7a's seed); `hylla-storage` (L7s trait ops); `hylla-storage-sqlite` (L2a column, L7s table, verb classes); `hylla-test-support` (verb mirror); `hylla-search` (weights); `hylla-ingest` (L2b, L2c, L2d, L3, L3x, L4, L7a, L7c's window close, report); `hylla-enrich` (L7b re-offer, L11 frontier); `hylla-doc`; `hylla-concept` (new `doclink` module, F3); `hylla-mcp`; `hylla-cli` (L5d call flag); `app/src-tauri` (setters in L5a, L5d, L7c); `hylla-workflow/definitions` (L6c, L7e only); `hylla-bench`; `app/` (L9); `hylla-gdd` (L10 only). No route code: that is the DL-478 plan's.
 
-**What every lane leaves alone while answers are pending**
+**What every lane leaves alone**
 - `DEPENDENCY_VERBS` membership: no lane adds to it (section 4).
-- Any shipped prompt body or shipped doc-link or drift workflow (Q4, Q9, DL-423 item 5).
-- The default of the LLM-pass switch: OFF until Q5 is answered.
-- Cross-artifact link edges: none (Q3).
-- Doc-to-doc LLM candidates (Q8, DL-475 item 3).
+- Any shipped prompt body or shipped doc-link or drift workflow, until L8r's report and his read (DL-484 item 2, DL-423 item 5).
+- The default of the LLM-pass switch: OFF until L8r shows parity and he approves (DL-484 item 3); only L6c flips it.
+- Cross-artifact link edges: none. An external target is data with its `as_ingested_id` (DL-484 item 1).
+- Any delete of a node, edge or drift row on a removal (DL-485 item 4).
 - `hylla-gdd`, until L10.
 - Concept refine semantics, beyond read-only evidence.
 - `veracity`: no doc-link or drift lane writes it.
@@ -796,7 +849,7 @@ A verb lands with the lane that first emits it (1e).
 - **F2 Ordering needs `Extracted`:** one seam (L1a).
 - **F3 Home of the LLM pass:** a `doclink` module in `hylla-concept`.
 - **F4 Code-span paths are sure links; a line suffix lands on the file.** Line numbers go stale (HYLLA §12).
-- **F5 Gold method:** pooled judgments; agent annotators from two model families, both different from the judge's; κ reported; a human decides gold. His part is Q6.
+- **F5 Gold method:** pooled judgments; agent annotators from two model families, both different from the judge's, propose and grade the key; κ reported; **he spot-checks a sample and his answer wins per pair (DL-485 item 1, Q6)**.
 - **F6 Granularity:** links start at the narrowest `doc.Section`. No paragraph nodes now.
 - **F7 Link resolution is a declared, seeded rule set.** Rec: ship the GitHub convention as a seeded, versioned rule set in settings.db. Rejected: one compiled convention (a repo written for Obsidian or MkDocs gets wrong links, silently).
 - **F8 GDD tier under DL-474** (INV-063 already decides it). Rec: no tier stays `Inferred` and does not order; agent `EXTRACTED` on a dependency verb is REFUSED.
@@ -818,6 +871,11 @@ A verb lands with the lane that first emits it (1e).
 - **F24 How a section with sub-sections stops embedding its children's bytes (L2d; DL-377). RULED by the orchestrator (revision 10): a.** A parent section embeds only its own bytes; a sub-section's bytes are embedded once, in the sub-section. L2d no longer waits on F24. Unit rules key on kind, and a leaf and a parent section are both `doc.Section`.
   - **a. RULED: a parent section embeds only its own bytes**: from its heading to its first sub-section's start. Every byte stays behind exactly one content row, and a parent's lead text is searchable before its summary exists. Costs: the embed input is no longer the exact locator span (`node.rs:575-578`), so it needs a declared narrowing; L2d names the seam.
   - **b. Rejected: a section with sub-sections is a container** (embeds only its summary, DL-377 item 1). Costs: a unit rule keyed on more than kind, and a parent's lead text is not vector-searchable until summarised (DL-377 item 3 says so where a user meets it).
+
+- **F25 The artifact prefix of an external target's `as_ingested_id` (L3x; DL-484 item 1). For the orchestrator to rule.** An id is `<artifact_id>@<branch>/<path>/<names>` (`ids.rs`), and the artifact id is whatever the ingest that minted it was given. So "the id it would have if ingested" needs a rule for what artifact id that ingest would use.
+  - **a. Rec: the package's registry coordinate and its locked version** (for example `crates.io/serde@1.0.210`), read from the lock file the fixture's language uses. Which part fills the `@<branch>` slot (the version, or a fixed branch with the version in the artifact id) is part of this ruling. A standard-library item uses its toolchain's name and version. The rule is declared data per language, seeded, never compiled. Cost: a dependency ingest must be given the same id to match; L3x's oracle proves that by ingesting the package under it.
+  - **b. The package's source path as the language server reports it.** Rejected: machine-specific (a cargo registry cache path), so not the same on two machines.
+  - **The developer's, if it reads as DL-484 item 1's scope** ("as if we were ingesting it into Hylla itself" may assume a naming he has in mind).
 
 ### Ruled by the orchestrator (revision 5)
 
@@ -852,18 +910,33 @@ A verb lands with the lane that first emits it (1e).
 - **F24 RULED (a):** a parent section embeds only its own bytes, from its heading to its first sub-section's start; a sub-section's bytes are embedded once, in the sub-section. L2d builds it and no longer waits on F24. Rejected: (b), a parent section as a container.
 - **APPROVED FOR BUILD.** Remaining oracle completeness is enforced per lane by each lane's independent check.
 
+### Developer rulings built in (revision 11: DL-484, DL-485)
+
+- **Built together (DL-485 item 2):** L5c and the drift lanes wait for no benchmark lane; the order (section 7) interleaves them. DL-475 item 3 is superseded.
+- **Switch ON (DL-484 item 3):** the only benchmark gate on the LLM pass is its default flip, at parity with graphify and with his approval, in L6c.
+- **Spend cap (DL-485 item 3):** no cap → the whole ingest is refused before it starts; raise-and-resume redoes nothing. R-SP owns both.
+- **Removal (DL-485 item 4):** no `removed` state; drift rows carry a window and close with their doc's; nothing is deleted (2d, L7s, L7c).
+- **External ids (DL-484 item 1):** new lane L3x and `ExternalLink.as_ingested_id`; F25 open for the orchestrator.
+- **Gold (DL-485 item 1):** agents propose and grade, he spot-checks (5b, F5, L8l); fixtures D1d (docs only) and D1p (PDF) join D1.
+- **Prompts (DL-484 item 2):** L8r's full report, then his read of every prompt, then L6c and L7e.
+- **Community weight 0 (DL-484 item 5):** ruled acceptable for LLM-found links (1e).
+
 ---
 
 ## 9. Questions only the developer can answer (DL-471 form)
 
-**Answered, not asked again:** Q1 (DL-479), Q2 (DL-479 item 2). Open: Q3-Q12, posted on the board as one card, "Doc linking plan: 10 questions for you (Q3–Q12), each with a Rec — answer in one line" (`c698d68e`).
+**Answered, not asked again:** Q1 (DL-479), Q2 (DL-479 item 2), Q3, Q4, Q5, Q7, Q12 (DL-484, card `c698d68e`), Q6, Q8, Q10, Q11 (DL-485, card `defbfc5f`).
+**Q9: answered.** His DL-485 answer ("Why don't we build the drift checker at the same time?") puts the drift checker in the same build as the links, so the window Q9 asks about does not exist; any change seen before a check exists is still listed as owed (Rec a) as a safety net.
+Each question below keeps its text as asked, with his answer at the top.
 
-**What differs from the card** (for the orchestrator's correction). Q3-Q7, Q9 and Q11 are unchanged since revision 5, when they matched the card. Revisions 7, 8 and 9 add no question: the MCP-approval fork (2e) is ruled (DL-483), not asked; F20's temporary-scope precedence is RULED by the orchestrator (revision 9); F24 is RULED by the orchestrator, option a (revision 10, section 8). NOT checked against the card's bytes: revision 8's `hylla_card_get` on `c698d68e` was refused again, with the same message ("this serve is not pinned to a card"); `hylla_board_get` is orchestrator-only, so it was not called.
+**What differed from the card before the answers** (historical, revision 10). Q3-Q7, Q9 and Q11 are unchanged since revision 5, when they matched the card. Revisions 7, 8 and 9 add no question: the MCP-approval fork (2e) is ruled (DL-483), not asked; F20's temporary-scope precedence is RULED by the orchestrator (revision 9); F24 is RULED by the orchestrator, option a (revision 10, section 8). NOT checked against the card's bytes: revision 8's `hylla_card_get` on `c698d68e` was refused again, with the same message ("this serve is not pinned to a card"); `hylla_board_get` is orchestrator-only, so it was not called.
 - **Q8, option a, "Means":** the card lacks the later-L8b-re-run clause. The plan's text now reads: "L8s and L8g record the scorer and graphify's doc-to-doc links; then L5c builds Hylla's; a later L8b re-run, with the doc → doc pass on for the benchmark projects only, produces L5c's own scores; it stays off for users until those scores are in."
 - **Q10:** the card lacks the paragraph "Narrowed by DL-480 item 7" under "What is asked". With it, b (no limit) and c (a shipped amount) no longer fit the ruling. What is left to answer is a: with no spend declared, drift checks and judge calls are owed and reported, not the whole ingest refused.
 - **Q12:** the card lacks the DL-403 item 7 cites. In "Words", *Community weight* ends "Declared per edge kind (DL-402 item 4), shipped as tuned defaults with an optional override (DL-403 item 7)". In "Why", "(DL-402 item 4, refined by DL-403 item 7)".
 
 ### Q3. Links that point outside the repo's artifact
+
+**ANSWERED, DL-484 item 1: a, plus ids.** Kept as data on the doc node for MVP; every standard-library or third-party target carries the id Hylla would mint ingesting it, from the language server (1b, L3x, F25).
 
 **What is asked:** a doc in repo A links to a file Hylla holds in another artifact B, or a PDF cites a paper ingested on its own. What should exist?
 **Why it matters:** it decides whether Hylla can jump from one repo's docs into another repo's code.
@@ -892,6 +965,8 @@ A verb lands with the lane that first emits it (1e).
 
 ### Q4. When do you review the two new prompts: the link judge and the drift check?
 
+**ANSWERED, DL-484 item 2: b, with a full report.** After the benchmark, a full report with all numbers (L8r); then he reads every prompt as its template before it ships (L6c, L7e).
+
 **What is asked:** both need new prompts. DL-423 item 5 and DL-479 item 4 say you review them before they ship. Before or after the first benchmark numbers?
 **Why it matters:** neither can ship before your review, so this sets when they can.
 **Words:**
@@ -913,6 +988,8 @@ A verb lands with the lane that first emits it (1e).
 **Why:** the drafts never ship before your review, and numbers make the review concrete.
 
 ### Q5. When does the LLM link pass switch on by default?
+
+**ANSWERED, DL-484 item 3: on by default at parity with graphify, with his approval.** It need not beat graphify yet (2e, L6c).
 
 **What is asked:** DL-475 makes it switchable. What should a new project get, and what must the benchmark show first?
 **Why it matters:** the default decides whether most users ever see LLM links, and what they spend.
@@ -941,6 +1018,8 @@ A verb lands with the lane that first emits it (1e).
 
 ### Q6. Who decides what the right links are (the gold set)?
 
+**ANSWERED, DL-485 item 1: b.** The orchestrator's agents propose and grade the key; he spot-checks. Fixtures small and fast, docs-only and PDF ones included (5b, F5, LD1, L8l).
+
 **What is asked:** scores need a list of correct links. A model-made list alone would grade a model with a model. Whose judgement is the gold?
 **Why it matters:** any number we publish against graphify is only as honest as this list.
 **Words:**
@@ -968,6 +1047,8 @@ A verb lands with the lane that first emits it (1e).
 
 ### Q7. Where does the D1 test repo live, and is it published?
 
+**ANSWERED, DL-484 item 4: its own repo.** Fixtures are their own repos with exactly known contents, one per MVP language plus a mixed one, several commits each, proving windows and incremental re-ingest before dogfood (5b, LD1).
+
 **What is asked:** the benchmark needs a small purpose-built repo (D1). A new public repo is an outward action only you can take.
 **Why it matters:** others can rerun the benchmark only if they can get D1.
 **Words:**
@@ -988,6 +1069,8 @@ A verb lands with the lane that first emits it (1e).
 **Why:** it needs no outward action now and loses nothing.
 
 ### Q8. What must exist before LLM doc-to-doc links are built?
+
+**ANSWERED, DL-485 item 2: neither a nor b. Nothing.** Doc → code links, LLM doc → doc links and the drift checker are built together; only switching the pass ON waits (DL-484 item 3). Supersedes DL-475 item 3 (2a, section 7).
 
 **What is asked:** DL-475 item 3 says "built only after the doc-link benchmark against graphify". But the benchmark cannot score Hylla's doc-to-doc links until they exist. Which reading?
 **Why it matters:** read strictly, the feature can never be built.
@@ -1010,6 +1093,8 @@ A verb lands with the lane that first emits it (1e).
 **Why:** no doc-to-doc LLM link reaches a user without a measured comparison to graphify, and it is the only order that can run.
 
 ### Q9. Until the drift-check prompt ships, what happens when code under a sure doc link changes?
+
+**STILL OPEN.** Not answered by DL-484 or DL-485. Built as Rec a until he rules.
 
 **What is asked:** DL-479 says every linked doc is checked, and the check's prompt waits for your review (Q4). Sure doc links (Markdown links, code names) can land before that. What happens in between, and for a user who declares no model for the check?
 **Why it matters:** DL-479's broken-if is "a code change leaves a linked doc unchecked".
@@ -1036,6 +1121,8 @@ A verb lands with the lane that first emits it (1e).
 **Why:** it keeps every change visible and checked as soon as a check exists, without shipping an unreviewed prompt.
 
 ### Q10. What does an ingest do when no spend is declared?
+
+**ANSWERED, DL-485 item 3: none of a, b, c. The whole ingest is refused before it starts.** Caps are built, proven and hardened: a hit cap, raised with his approval, finishes the run without redoing completed work (2d, R-SP). The Rec below (a) is superseded.
 
 **What is asked:** DL-479 item 5 counts check cost toward "the ingest's declared spend". No such declaration exists yet; the DL-478 plan builds it (R-SP). When a user has declared none, what happens to drift checks and judge calls?
 **Narrowed by DL-480 item 7** ("a declared spend cap is required per ingest"): b and c below no longer fit that ruling. What is left is a: confirm that, with none declared, the model work is owed and reported rather than the whole ingest refused.
@@ -1065,6 +1152,8 @@ A verb lands with the lane that first emits it (1e).
 
 ### Q11. A doc with open drift gets deleted (or its branch closes)
 
+**ANSWERED, DL-485 item 4: none of a, b, c as written. Nothing is deleted.** The doc's node and edges close their window at the removing version, git hash and snapshot and stay in history; an open drift record closes with the doc's window at that point and stays queryable in history (2d, L7s, L7c). The `removed` state of Rec a is dropped.
+
 **What is asked:** a doc carries an open drift record. Then the doc is deleted, or the branch it lives on closes. What happens to the record?
 **Why it matters:** DL-479 item 6 says a flag is "never cleared silently" and leaves only by a fix or your accept. A deleted doc can be neither fixed nor usefully accepted.
 **Words:**
@@ -1090,6 +1179,8 @@ A verb lands with the lane that first emits it (1e).
 **Why:** it keeps DL-479 item 6's rule (named, reported) without listing drift on docs that no longer exist. L7s and L7c build it as the Rec, marked pending this answer.
 
 ### Q12. Does "a found connection is never weighted to zero" (DL-360) cover community-detection weights for LLM-found links?
+
+**ANSWERED, DL-484 item 5: a.** Community weight is separate from a found connection's weight; LLM-found links may carry community weight 0 (1e).
 
 **What is asked:** DL-360 item 4 says a found connection is never weighted to zero. Today six link kinds sit at 0.0 in community detection, for grouping only. This plan gives LLM-found doc links 0.0 there too. Does your ruling cover that weight?
 **Why it matters:** the plan reads your ruling as binding the connection weight only. That reading is an inference: the ruling separates the connection weight from `veracity` and `activation`, and names no grouping weight.
@@ -1142,6 +1233,8 @@ A verb lands with the lane that first emits it (1e).
 - Reader oracles: revision 10 adds them for `initialization_options` (L5a (m), (n): read by `declared_language_servers` and `language_servers` when each ingest builds its server list), `workspace_symbol_cap` (L5a (l): read by L3's `cap_reached` / `cap_unknown` rule at lookup time) and graph reads for the drift-check model (R-L8). The ingest spend's reader oracles are R-SP's, in the DL-478 plan; not written here.
 - Whether any other code reads `initialization_options` beyond the two readers named: found by search, not proven absent (HYLLA §12). L5a's independent check confirms it.
 - Whether a numeric setting's reader (k, its ceiling, the thresholds, the budget) can show a project value on D1 with a visible difference: not measured. L5b picks values that change D1's result and says so in its oracle.
+- **Revision 11, not measured:** how each MVP server returns dependency symbols for L3x's external lookup (L0b's probe owes it); whether today's removal path closes a doc node's window or evicts it (the `apply.rs` evicted-node probe was not read for this; L7c's old-snapshot oracle covers the doc node as well as its drift row, so a delete turns it red); whether the existing ingest tests already declare anything R-SP's required cap can read (R-SP's).
+- F25 (external id artifact prefix) is open for the orchestrator, possibly the developer's. Q9 is open for the developer.
 - Rustdoc intra-doc links inside code comments: out of scope. A block's doc comment belongs to that block (DL-423 item 4); its drift is DL-421 item 4's score.
 
 ---
@@ -1261,3 +1354,16 @@ A verb lands with the lane that first emits it (1e).
 3. **R-L8:** carries the owed reader oracle for graph reads for the drift-check model, under "What R-L8 needs from this plan", with a read-the-global-row mutation; the reader table lists it.
 4. **F24 RULED by the orchestrator: (a).** A parent section embeds only its own bytes; a sub-section's bytes are embedded once, in the sub-section. Recorded in F24 and section 8; L2d no longer needs F24; section 0, 9 and "did not cover" updated.
 5. **APPROVED FOR BUILD** — remaining oracle completeness is enforced per lane by each lane's independent check (orchestrator ruling, revision 10). Marked at the top and in section 8.
+
+### Revision 11 (the developer's answers: DL-484, DL-485)
+
+1. **Q8, built together (DL-485 item 2):** every "built only after the benchmark" gate is removed; DL-475 item 3 is marked superseded (rulings list, 2a, section 7, section 8). L5c needs only L5b, reads its own direction's switch, and scores in L8b's same runs (no later re-run). The order is rewritten so the link chain (L5b → L5c → L6a) and the drift chain (L7s early → L7a → L7b → L7c) interleave in two Rust slots; L11 moves to step 5.
+2. **Q5, switch ON (DL-484 item 3):** the only benchmark gate on the LLM pass is its default flip, per direction, at parity with graphify plus his approval, in L6c (2e, section 6, L5a, L6c).
+3. **Q10, spend cap (DL-485 item 3):** no cap → the whole ingest is refused before it starts, zero mutation, zero model calls; the "owed, no spend declared" Rec is replaced (2d spend, report section, section 6). R-SP's oracle gains the refusal (rows read back unchanged) and mutation (3); raise-and-resume redoes no summary or verdict. L8b's mutation (2) now expects the refusal. The gate's deterministic tier and every test ingest must declare a cap (5e; R-SP moves them).
+4. **Q11, removal (DL-485 item 4):** the `removed` state is dropped. `doc_drift` rows carry a window and close with their doc's window at the removing version, git hash and snapshot, in the same transaction; nothing is deleted (2d). L7s gains the window-close op, no delete op, and mutation (2); L7c gains the old-snapshot / new-snapshot oracle and mutations (4) delete instead of close, (5) leave the window open.
+5. **Q3, external ids (DL-484 item 1):** `ExternalLink.as_ingested_id`, minted by the builder's own id code from the language server's answer (section 1, 1b). New lane **L3x** with an equality oracle against the third-party package ingested as its own artifact, and three mutations. New fork **F25** (artifact prefix) for the orchestrator. D1 plants a standard-library and a third-party name.
+6. **Q6, gold (DL-485 item 1):** agents propose and grade the key; he spot-checks a stratified sample and his answer wins per pair (5b, F5, L8l). New small fixtures **D1d** (docs only) and **D1p** (PDF only) in LD1, in L8g's baselines and L8b's runs.
+7. **Q7, fixtures (DL-484 item 4):** each fixture is its own small repo with several commits; he creates the repos (5b, LD1).
+8. **Q4, prompts (DL-484 item 2):** L8r writes the full report with all numbers, with an "every metric" check and mutation; L6c and L7e wait for his read of each prompt (2b, 2d, L6c, L7e).
+9. **Q12 (DL-484 item 5):** community weight 0 for LLM-found links is ruled acceptable (1e, 2c).
+10. **Section 9:** Q3-Q8 and Q10-Q12 marked answered with their DL; **Q9 is still open** (neither ruling answers it) and stays built as its Rec.
