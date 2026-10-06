@@ -2,6 +2,8 @@
 //! agent hooks in the user's agent configs, and the legacy store files. Only
 //! the running process shows the startup path calls them.
 //!
+//! Also, that a launch naming no HOME gets one of its own.
+//!
 //! Unix only: the binary finds HOME through `dirs`, which reads `$HOME` there
 //! and the Windows known-folder API, which no variable redirects. On Windows
 //! these launches would read and edit the real user's files.
@@ -146,6 +148,65 @@ fn a_forked_agent_hook_is_rewritten_when_the_app_starts() {
         1,
         "{claude_text}"
     );
+}
+
+/// Files under `dir`, at any depth.
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    read.flatten()
+        .flat_map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => files_under(&e.path()),
+            Ok(t) if t.is_file() => vec![e.path()],
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+/// A launch that names no HOME still never gets the developer's: the app
+/// writes its first files (its log) into a home the launch made, and that
+/// home goes with the launch.
+#[test]
+fn a_launch_without_a_home_gets_one_of_its_own() {
+    let launch = Launch::new();
+    let path = |p: &Path| p.to_str().expect("a utf-8 temp dir").to_owned();
+    let mut app = background::launch(
+        Path::new(env!("CARGO_BIN_EXE_hylla-app")),
+        &[
+            ("HYLLA_DATA_DIR", path(launch.data_root.path())),
+            ("HYLLA_DESKTOP__REFUSAL_DIALOG", "record".to_owned()),
+            (
+                "HYLLA_DESKTOP__REFUSAL_DIALOG_RECORD",
+                path(&launch.record_file),
+            ),
+        ],
+        None,
+    );
+    let home = app.home().to_path_buf();
+    assert_ne!(
+        Some(&home),
+        std::env::var_os("HOME").map(PathBuf::from).as_ref(),
+        "the launch kept this process's HOME"
+    );
+    let wrote = wait_for(&mut app, || !files_under(&home).is_empty());
+    // The web view's store follows CFFIXED_USER_HOME, and is made a moment
+    // after the app's first write.
+    let webkit = app
+        .bundle_id()
+        .map(|id| home.join("Library/WebKit").join(id));
+    let webkit_here = webkit
+        .as_ref()
+        .map(|dir| wait_for(&mut app, || !files_under(dir).is_empty()));
+    app.stop();
+    let written = files_under(&home);
+    drop(app);
+    eprintln!("the app wrote, in its own home: {written:#?}");
+    assert!(wrote, "the app wrote nothing under {}", home.display());
+    assert!(!home.exists(), "{} outlived the launch", home.display());
+    if let (Some(dir), Some(here)) = (webkit, webkit_here) {
+        assert!(here, "WebKit wrote nothing in {}", dir.display());
+    }
 }
 
 #[test]

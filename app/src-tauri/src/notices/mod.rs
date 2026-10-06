@@ -577,13 +577,19 @@ fn show_on_desktop(app: &tauri::AppHandle, request: &NoticeRequest) -> Result<()
 /// drives (`app.hylla.test.<job>`).
 const TEST_BUILD_PREFIX: &str = "app.hylla.test.";
 
+/// Whether `identifier` names a lane's test build.
+#[must_use]
+pub fn is_test_build(identifier: &str) -> bool {
+    identifier.starts_with(TEST_BUILD_PREFIX)
+}
+
 /// Whether this build runs unseen, behind the developer's own work: a lane's
 /// test build, or any build carrying the in-app WebDriver. Such a build puts
 /// nothing in front of them. Its system notice would read exactly as the real
 /// app's, and a click on it would bring the test window over their work.
 #[must_use]
 pub fn runs_unseen(identifier: &str) -> bool {
-    cfg!(feature = "wdio") || identifier.starts_with(TEST_BUILD_PREFIX)
+    cfg!(feature = "wdio") || is_test_build(identifier)
 }
 
 /// One system notice; a click opens `target`, or only brings the app forward.

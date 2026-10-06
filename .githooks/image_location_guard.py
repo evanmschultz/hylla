@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Deny a `git commit` that introduces an image outside the places images belong.
+"""Refuse a commit that introduces an image outside the places images belong.
+
+Run by `.githooks/pre-commit`, from the top of the worktree being committed to.
 
 WHY: development screenshots reach history and stay there. An image is committed
 in seconds and is permanent, and nothing downstream ever asks what it was for.
@@ -12,25 +14,20 @@ So the predicate is inverted. A small, stable set of locations is allowed and
 the open-ended rest is refused, which needs no foresight about what the next
 capture will be called.
 
-THE UNDECIDABLE CASE DENIES. An image in a documentation location that no
+THE UNDECIDABLE CASE REFUSES. An image in a documentation location that no
 committed document names is not readable from its bytes: it may be evidence for
 a live claim or a leftover capture, and only a citation can tell them apart. The
 refusal names the citation as what would decide it. An unreadable git index
-denies for the same reason — knowing nothing is not knowing it is clean.
+refuses for the same reason — knowing nothing is not knowing it is clean.
 
 LIMITS, as the holes that have been LOOKED FOR rather than a proof there are no
 others:
-  - It reads a command string, so a shell alias or function wrapping `git` is
-    invisible to it, exactly as `subagent_gate.py` and `commit_fmt_guard.py` are.
-    This is a convenience at the point of the write, never a capability boundary.
+  - `git commit --no-verify` skips every pre-commit check, this one included.
   - It gates ADDED paths only. An image already tracked in a refused location
     stays committable, because blocking every future commit that touches it
     would be a hard-stop with no way to clear it. Those are removed by hand.
   - Extension-keyed: a capture committed as `shot.bin` passes. Sniffing magic
     bytes would close that and has not been built.
-  - `git commit -a` stages modifications, not new files, so it cannot introduce
-    an image; an untracked image reaches a commit only through `git add`, which
-    this sees as a staged addition.
   - A reference is a basename appearing in a committed text file. A document
     that names an image and is itself dead still counts as a citation.
 """
@@ -38,22 +35,16 @@ others:
 from __future__ import annotations
 
 import enum
-import json
 import os
 import subprocess
 import sys
-from pathlib import Path, PurePosixPath
-
-sys.path.insert(0, str(Path(__file__).parent))
-
-# Reused rather than re-derived: this lexer survived an adversarial review that
-# refuted an earlier version of it, and a second copy would not inherit that.
-from commit_fmt_guard import _commit_repo, _is_commit  # noqa: E402
+from pathlib import PurePosixPath
 
 
 class Verdict(enum.Enum):
     ALLOW = 0
-    DENY = 2
+    # git aborts the commit on any nonzero exit.
+    DENY = 1
 
 
 ALLOW = Verdict.ALLOW
@@ -117,6 +108,8 @@ def classify(path: str, referenced: bool) -> tuple[Verdict, str]:
 def staged_images(repo: str) -> list[str]:
     """Image paths this commit would ADD.
 
+    Read from the index git is committing (the hook inherits its GIT_INDEX_FILE),
+    so `git commit <path>` and `git commit -a` are judged on what they carry.
     Raises rather than returning empty when the index cannot be read: an
     unreadable index is the undecidable environment, and an empty list would be
     indistinguishable from a clean one.
@@ -190,23 +183,7 @@ def _refusal(refused: list[tuple[str, str]]) -> str:
 
 
 def main() -> int:
-    try:
-        payload = json.load(sys.stdin)
-    except (json.JSONDecodeError, ValueError):
-        # No payload is no evidence of a commit at all, so there is nothing to
-        # refuse; the hook was not asked about anything.
-        return ALLOW.value
-
-    if (payload.get("tool_name") or payload.get("tool")) != "Bash":
-        return ALLOW.value
-
-    command = (payload.get("tool_input") or {}).get("command") or ""
-    if not isinstance(command, str) or not _is_commit(command):
-        return ALLOW.value
-
-    repo = _commit_repo(command) or payload.get("cwd") \
-        or os.environ.get("CLAUDE_PROJECT_DIR") or "."
-
+    repo = os.getcwd()
     try:
         candidates = staged_images(repo)
         refused = [
