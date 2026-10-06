@@ -18021,3 +18021,24 @@ unreadable number reports PASS or 0.
 
 Broken if: a change makes something that worked worse; a structural ingest takes over 60 s; a
 refactor lands without a before-capture to compare against.
+
+## DL-549 · TESTFLIGHT AND APPLE PUSH; NTFY DEPRECATED, THEN REMOVED BEHIND GATES (dev-ruled 2026-10-05, card e51e4c7a; supersedes DL-342 item 1, DL-391 item 3, DL-393 item 2 and DL-403 item 9)
+
+1. The phone app ships to the developer through TestFlight from his personal (individual) Apple
+   developer account, App Store Connect record "Hylla Workbench" (a changeable label),
+   `io.hylla.mobile`, SKU `hylla-mobile`. Dev builds stay direct installs. No public release from
+   this account; a Hylla organisation account comes later.
+2. Pushes go through Apple's push service (APNs), sent by the desktop app itself with the
+   developer's own token key (one key, sandbox and production, team scoped), read from the
+   environment by name and never stored in settings.db or git.
+3. ntfy is marked deprecated and keeps working beside APNs: every notice goes to both. It is
+   switched off only after Apple push is seen on his real phone at home, on cellular, locked and
+   closed, and after an over-the-air TestFlight update; it is removed with nothing left behind
+   only after a full day on APNs alone. The Mac clean-up list is his to approve.
+4. A push says nothing private ("A card needs you" plus the card id); the phone fetches the
+   real text over the link. Version stays 0.0.1; the build number only goes up. The desktop is
+   notarized later. The iPhone side is a small Swift plugin in the repo; the desktop signs with
+   `ring`, already compiled in. The developer answers Apple's encryption question himself.
+
+Broken if: ntfy is switched off before the gates pass; a key or its value reaches git or
+settings.db; a push carries card text.
