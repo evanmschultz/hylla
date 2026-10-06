@@ -17914,3 +17914,28 @@ Claude Code feature without a written reason.
 
 Broken if: a promised-file drop still shows the stopgap message after the lane lands; a second
 version of `block2` enters the build.
+
+## DL-543 · DEV TOOLING: RETIRE, SHRINK, REPLACE; BREAK IT, CONFIRM, HARDEN (dev-ruled 2026-10-05, card c1163d29; extends DL-533 and DL-541)
+
+1. All six recommendations of research team 6 are approved:
+   - retire the dead pieces (board_write_guard's shell half, BOARD_PROTOCOL.md, `.githooks/pre-push`,
+     stale guard mentions, brief boilerplate that repeats CLAUDE.md);
+   - add an auto-mode `soft_deny` line in the developer's user settings: subagents never commit or
+     push;
+   - the sandbox stays off and `secret_guard` stays;
+   - probe the lane `target` link and `WorktreeCreate` in one lane before switching;
+   - delete `targetgc.py`;
+   - DL-431's lane limit stays a written rule.
+2. Fix the fail-opens: `fail_closed.py` gets its own timeout, and `board_write_guard` refuses
+   unreadable input. Shrink `subagent_gate` to git and gh write verbs, and run the shell guards in
+   one process.
+3. No dev tooling simulates the product. Python that stands in for what Hylla will do itself is
+   retired, not grown.
+4. Quality comes from **break it, confirm, harden**, in Claude Code workflow best practice: a builder,
+   then an agent that tries to break the change and confirms the break, then hardening. No
+   cascade-style audit rituals, record-keeping or QA ceremony.
+5. Every builder looks for the obvious, simplest, best-practice solution first. A research step
+   that checks how others solve it, online if needed, comes before anything clever.
+
+Broken if: a workflow adds an audit or QA ritual that does not try to break the change; a builder
+ships a mechanism without first showing the simple, standard way fails.
