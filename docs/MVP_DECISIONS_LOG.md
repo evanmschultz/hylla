@@ -17956,3 +17956,13 @@ ships a mechanism without first showing the simple, standard way fails.
 
 Broken if: `rustc`, `cargo` or `rust-analyzer` resolve to Homebrew in an agent shell or the editor;
 the Rust toolchain stays behind the latest stable more than a few days past its 72-hour window.
+
+## DL-545 · NO PILL SHAPES; CORNER SIZE PICKED FROM SCREENSHOTS (dev-ruled 2026-10-05; narrows DL-425 and DL-534 item 5)
+
+1. No control, badge, chip, button or menu item is pill-shaped (fully rounded ends). The one
+   exception: a small single-line search text input.
+2. Every other corner uses the one corner-size variable (DL-425). The developer picks its value from
+   real-app screenshots of the candidate sizes, desktop and phone, before any other choice.
+
+Broken if: a fully rounded button, badge or chip appears anywhere in the app; the corner size is
+chosen without the developer seeing the candidates.
