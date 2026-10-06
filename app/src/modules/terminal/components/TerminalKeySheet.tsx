@@ -672,8 +672,8 @@ export function TerminalKeySheet({
                       }
                       what={`${title} keys`}
                       foldsTo="bottom"
-                      // Which group is open is read out, and drawn filled.
-                      aria-expanded={shown}
+                      // Which group is open is read out (the arrow's own
+                      // aria-expanded), and drawn filled.
                       aria-controls={shown ? groupId : undefined}
                       data-testid={`terminal-keys-group-${title}`}
                     />

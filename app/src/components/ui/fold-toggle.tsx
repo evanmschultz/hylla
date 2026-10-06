@@ -8,6 +8,7 @@
  */
 
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { useTap } from "@/modules/terminal/lib/useTap";
 import { ArrowDown01Icon, ArrowUp01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -15,7 +16,14 @@ import type { ComponentProps, ReactElement } from "react";
 
 type FoldToggleProps = Omit<
   ComponentProps<typeof Button>,
-  "onClick" | "aria-label" | "title" | "children" | "type" | "variant" | "size"
+  | "onClick"
+  | "aria-label"
+  | "aria-expanded"
+  | "title"
+  | "children"
+  | "type"
+  | "variant"
+  | "size"
 > & {
   folded: boolean;
   onToggle: () => void;
@@ -36,6 +44,7 @@ export function FoldToggle({
   what,
   foldsTo = "top",
   label,
+  className,
   ...rest
 }: FoldToggleProps): ReactElement {
   const name = folded ? `Show ${what}` : `Hide ${what}`;
@@ -49,10 +58,19 @@ export function FoldToggle({
       variant="ghost"
       size={label ? "touch" : "icon-touch"}
       aria-label={name}
+      // The state as a state, so it is heard as one and not only in the name.
+      aria-expanded={!folded}
       title={name}
       onMouseDown={(e) => e.preventDefault()}
       {...tap}
       {...rest}
+      // An open part is the usual state, and the arrow alone says it: filled
+      // as a menu's open trigger is, every open comment would carry a disc.
+      // A worded toggle, one of a row of which one is open, keeps the fill.
+      className={cn(
+        label ? undefined : "aria-expanded:bg-transparent",
+        className,
+      )}
     >
       {label}
       <HugeiconsIcon

@@ -58,8 +58,13 @@ export function attachmentView(mediaType: string): AttachmentView {
   return "other";
 }
 
-/** Said once beside a card's files, so no one takes them for copies. */
-export const LINK_NOTE = "Links to files on the desktop. Nothing is copied.";
+/**
+ * Said once beside a card's files: the board holds a link to each, never the
+ * file. True of a file linked where it lay and of one saved into the
+ * project's attachments folder alike, which is where each says it is.
+ */
+export const LINK_NOTE =
+  "Links to files on the desktop. The board keeps no copy.";
 
 /** The mark on every file control: this is a link, not a copy. */
 export function LinkMark({ size = 14 }: { size?: number }): ReactElement {

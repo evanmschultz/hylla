@@ -889,6 +889,8 @@ export interface KanbanCard {
   author: string;
   /** As {@link KanbanFreeCard.created_seq}. */
   created_seq: number;
+  /** As {@link KanbanFreeCard.topped_seq}. */
+  topped_seq: number;
   /** As {@link KanbanFreeCard.updated_seq}. */
   updated_seq: number;
   /** Comments on the card, in the order they were added. */
@@ -1143,6 +1145,11 @@ export interface KanbanFreeCard {
    * orders cards by age and is not a clock time: `work.db` records none.
    */
   created_seq: number;
+  /**
+   * The `work.db` write that put the card on top: its creation, or the latest
+   * escalation on it. "Newest first" orders by it.
+   */
+  topped_seq: number;
   /**
    * The latest `work.db` write to the card or its thread: an edit, a move, a
    * comment, a question, an answer or an outcome. Files attached later do not

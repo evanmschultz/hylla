@@ -70,6 +70,7 @@ import {
 import { keepScroll } from "./keepScroll";
 import { NewCardPanel } from "./NewCard";
 import {
+  countCommentsOnce,
   forgetClosed,
   markSeen,
   openOn,
@@ -319,15 +320,24 @@ export default function KanbanPage({
     else if (to === "button") newCardButton.current?.focus();
   }, [creating]);
 
-  // What this reader has seen, so a card asking something new wears a
-  // bubble. Opening a card sees its questions and takes their notices out of
-  // the bell; a re-read while it is open sees any it gained.
+  // What this reader has seen, so a card asking something new, or holding a
+  // comment someone else wrote, wears a bubble. Opening a card sees its
+  // questions and comments and takes their notices out of the bell; a re-read
+  // while it is open sees any it gained.
   const seen = useSeenQuestions();
   useEffect(() => {
     if (openCard === null) return;
     markSeen(openOn(openCard));
-    dropOpenedQuestions(openCard.questions.map((q) => q.id));
+    dropOpenedQuestions([
+      ...openCard.questions.map((q) => q.id),
+      ...openCard.comments.map((c) => c.id),
+    ]);
   }, [openCard]);
+  // Before paint, so the comments already on the board when this device
+  // first reads it never flash a bubble.
+  useLayoutEffect(() => {
+    if (board !== null) countCommentsOnce(board);
+  }, [board]);
   // Each read: what is answered leaves the bell, and what is no longer open
   // is forgotten, so the seen list never outgrows the board.
   useEffect(() => {
@@ -392,8 +402,11 @@ export default function KanbanPage({
       refresh();
     }
     if (board === null) return;
-    const holder = [...board.cards, ...board.free_cards].find((c) =>
-      c.questions.some((q) => q.id === linked.id),
+    // A comment's push opens the card it is on, as a question's does.
+    const holder = [...board.cards, ...board.free_cards].find(
+      (c) =>
+        c.questions.some((q) => q.id === linked.id) ||
+        c.comments.some((e) => e.id === linked.id),
     );
     if (holder === undefined) {
       if (board === boardAtTap.current.board) return;
@@ -447,8 +460,12 @@ export default function KanbanPage({
       data-board-page=""
       // Clip, not hidden: a hidden overflow makes this box a scroller of its
       // own, which never scrolls, and the finder would stick to it instead
-      // of to the view that does.
-      className={`flex ${away ? "h-dvh" : "min-h-dvh"} flex-col gap-4 overflow-x-clip p-4 @min-[48rem]:p-6`}
+      // of to the view that does. A card shown or being made is exactly as
+      // tall as the page and scrolls inside itself: clipped both ways, the
+      // view around it has nothing to scroll, so neither the phone's focus
+      // scroll nor a field brought above the keyboard can slide the page
+      // and leave a gap under the card.
+      className={`flex ${away ? "h-dvh overflow-clip" : "min-h-dvh overflow-x-clip"} flex-col gap-4 p-4 @min-[48rem]:p-6`}
     >
       <header className="flex flex-wrap items-center gap-3">
         {actions ? (

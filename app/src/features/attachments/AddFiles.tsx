@@ -27,12 +27,14 @@ import {
   type SavedAttachment,
 } from "@/lib/hylla";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import { Add01Icon } from "@hugeicons/core-free-icons";
+import { useTap } from "@/modules/terminal/lib/useTap";
+import { Add01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   lazy,
   type ReactElement,
+  type ReactNode,
   type RefObject,
   Suspense,
   useCallback,
@@ -42,6 +44,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 
 const FolderPicker = lazy(() => import("./FolderPicker"));
 
@@ -77,16 +80,34 @@ export function pastedName(file: File, now: Date = new Date()): string {
 }
 
 /**
- * A folder said short: from the project's name when it is inside `project`,
- * in full otherwise.
+ * Why the "+" is held back: a new file is saved in the open folder's project,
+ * and with none open there is nowhere to save it. Said before anything is
+ * picked, so nothing is picked only to be refused.
+ */
+export const NO_FOLDER = "Open a terminal or folder to add files.";
+
+/** The folder Hylla keeps a project's own files in, under the project's root. */
+const PROJECT_OWN = "/.hylla/";
+
+/**
+ * A folder said short: from the project's name when it is inside `project`.
+ * A folder under a project's own `.hylla` folder names that project itself,
+ * so it is said from that project's name even where `project` is unknown or
+ * another one; only a folder chosen outside any project is said in full.
  */
 export function folderLabel(folder: string, project: string | null): string {
-  if (project === null) return folder;
-  const name = project.slice(project.lastIndexOf("/") + 1);
-  if (folder === project) return name;
-  return folder.startsWith(`${project}/`)
-    ? `${name}/${folder.slice(project.length + 1)}`
-    : folder;
+  if (project !== null) {
+    const name = project.slice(project.lastIndexOf("/") + 1);
+    if (folder === project) return name;
+    if (folder.startsWith(`${project}/`))
+      return `${name}/${folder.slice(project.length + 1)}`;
+  }
+  const own = folder.lastIndexOf(PROJECT_OWN);
+  if (own > 0) {
+    const root = folder.slice(0, own);
+    return folderLabel(folder, root);
+  }
+  return folder;
 }
 
 /** Where a file goes, said short: inside the project, from the project's name. */
@@ -204,6 +225,17 @@ export interface AddFilesProps {
    * it would squeeze the buttons beside it.
    */
   inBar?: boolean;
+  /**
+   * Where a refusal is drawn, such as above the text box this "+" sits under:
+   * drawn in the "+"'s own row it would push the "+" off its line, and below
+   * a box pinned over the phone's keyboard it would be out of sight.
+   */
+  alertsIn?: HTMLElement | null;
+  /**
+   * Where a compact "+" says why it is held back, such as the line under the
+   * row it sits in.
+   */
+  noteIn?: HTMLElement | null;
 }
 
 export function AddFiles({
@@ -215,8 +247,12 @@ export function AddFiles({
   disabled = false,
   compact = false,
   inBar = false,
+  alertsIn = null,
+  noteIn = null,
 }: AddFilesProps): ReactElement {
   const off = disabled;
+  // No folder, no project to save into: the "+" is held back, and why is said.
+  const noFolder = dir === null;
   const zone = useRef<HTMLFieldSetElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const statusId = useId();
@@ -237,6 +273,15 @@ export function AddFiles({
     const top = zone.current?.getBoundingClientRect().top;
     if (top !== undefined) setAbove(window.innerHeight - top + BAR_GAP_PX);
   }, [inBar, refusal]);
+  // On a finger's lift: iOS WebKit can hold the click back.
+  const dismissTap = useTap(() => setRefusal(null));
+  // Drawn where the caller said, it is brought into view as it lands: in a
+  // short box over the phone's keyboard that place can be scrolled away.
+  const refusalBox = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (inBar || alertsIn === null || refusal === null) return;
+    refusalBox.current?.scrollIntoView?.({ block: "nearest" });
+  }, [inBar, alertsIn, refusal]);
 
   // Read in the handlers below without making them change on every render.
   const latest = useRef({ client, dir, onSaved });
@@ -247,7 +292,7 @@ export function AddFiles({
     if (files.length === 0) return;
     setRefusal(null);
     if (dir === null) {
-      setRefusal({ message: "Open a folder first." });
+      setRefusal({ message: NO_FOLDER });
       return;
     }
     setBusy(true);
@@ -356,15 +401,26 @@ export function AddFiles({
 
   const ready = place.kind === "ready" ? place.place : null;
   const where = ready === null ? null : placeLabel(ready);
+  // A bar draws its refusal over the screen itself; anywhere else it goes
+  // where the caller said, else under the "+".
+  const placed = (alert: ReactElement): ReactNode =>
+    !inBar && alertsIn !== null ? createPortal(alert, alertsIn) : alert;
+  // Compact, why the "+" is held back is drawn on a line of its own where
+  // the caller said: beside the button in a narrow box it wrapped to a word
+  // a line.
+  const noted = (note: ReactElement): ReactNode =>
+    compact && noFolder && noteIn !== null ? createPortal(note, noteIn) : note;
 
   return (
     <fieldset
       ref={zone}
       aria-label={label}
       data-testid="add-files"
-      // Compact sits beside a label; a refusal takes the whole width.
-      className={`m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0 ${
-        inBar ? "shrink-0" : compact && refusal !== null ? "basis-full" : ""
+      // Positioned, so its out-of-sight parts (the file input, the words
+      // heard with the "+") stay inside whatever scrolls it: placed against
+      // the card instead, they reached past it and made the page scroll.
+      className={`relative m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0 ${
+        inBar ? "shrink-0" : ""
       }`}
       onDragOver={(e) => {
         if (off || !e.dataTransfer.types.includes("Files")) return;
@@ -378,7 +434,10 @@ export function AddFiles({
         void add(files.map((f) => ({ kind: "bytes", blob: f, name: f.name })));
       }}
     >
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      {/* Compact, the "+" keeps its line beside Send and only its words wrap. */}
+      <div
+        className={`flex items-center gap-x-2 gap-y-1 ${compact ? "" : "flex-wrap"}`}
+      >
         <Button
           type="button"
           // In a bar it is drawn as the keys beside it are.
@@ -394,7 +453,7 @@ export function AddFiles({
                 ? "touch"
                 : "sm"
           }
-          disabled={disabled || busy}
+          disabled={disabled || busy || noFolder}
           aria-label={compact ? (busy ? "Adding…" : label) : undefined}
           title={compact ? label : undefined}
           aria-describedby={`${placeId} ${statusId}`}
@@ -417,6 +476,7 @@ export function AddFiles({
           className="sr-only"
           tabIndex={-1}
           aria-hidden="true"
+          disabled={noFolder}
           data-testid="add-files-input"
           onChange={(e) => {
             const files = Array.from(e.currentTarget.files ?? []);
@@ -426,29 +486,33 @@ export function AddFiles({
             );
           }}
         />
-        <span
-          id={placeId}
-          data-testid="add-files-place"
-          // Compact: heard with the button, not drawn; the same place is
-          // shown in full by the card's own comment box.
-          className={
-            compact
-              ? "sr-only"
-              : "min-w-0 text-xs break-words text-muted-foreground"
-          }
-        >
-          {place.kind === "none"
-            ? "No folder is open."
-            : place.kind === "loading"
-              ? "Finding where files go…"
-              : place.kind === "failed"
-                ? place.message
-                : where !== null
-                  ? `Saves to ${where}`
-                  : ready !== null
-                    ? "Not in a git repository. You choose where files go."
-                    : null}
-        </span>
+        {noted(
+          <span
+            id={placeId}
+            data-testid="add-files-place"
+            // Compact: heard with the button, not drawn, unless it is why the
+            // button is held back; a reason nobody can see is no reason. A
+            // bar of keys has no room for words: there the terminal it types
+            // into always has a folder.
+            className={
+              compact && (!noFolder || inBar)
+                ? "sr-only"
+                : "min-w-0 text-xs break-words text-muted-foreground"
+            }
+          >
+            {noFolder
+              ? NO_FOLDER
+              : place.kind === "loading"
+                ? "Finding where files go…"
+                : place.kind === "failed"
+                  ? place.message
+                  : where !== null
+                    ? `Saves to ${where}`
+                    : ready !== null
+                      ? "Not in a git repository. You choose where files go."
+                      : null}
+          </span>,
+        )}
         {ready !== null && !compact && (
           <Button
             type="button"
@@ -479,47 +543,76 @@ export function AddFiles({
       >
         {status}
       </p>
-      {refusal !== null && (
-        <Alert
-          variant="destructive"
-          data-tone="error"
-          role="alert"
-          className={
-            inBar ? "fixed inset-x-4 z-50 w-auto shadow-md" : undefined
-          }
-          style={inBar ? { bottom: above ?? 0 } : undefined}
-        >
-          <AlertTitle>{refusal.title ?? "File not added"}</AlertTitle>
-          <AlertDescription>
-            <div>{refusal.message}</div>
-            {refusal.detail !== undefined && (
-              <details className="mt-1">
-                <summary className="cursor-pointer underline-offset-2 hover:underline">
-                  More
-                </summary>
-                <div className="mt-1 break-all whitespace-pre-line">
-                  {refusal.detail}
-                </div>
-              </details>
-            )}
-            {inBar && (
-              // Drawn over the terminal, so it goes when the person is done
-              // reading it rather than staying on the output.
+      {refusal !== null &&
+        placed(
+          <Alert
+            ref={refusalBox}
+            variant="destructive"
+            data-tone="error"
+            role="alert"
+            className={
+              inBar
+                ? "fixed inset-x-4 z-50 w-auto shadow-md"
+                : alertsIn !== null
+                  ? "flex items-start gap-2"
+                  : undefined
+            }
+            style={inBar ? { bottom: above ?? 0 } : undefined}
+          >
+            <div
+              className={alertsIn !== null && !inBar ? "min-w-0 flex-1" : ""}
+            >
+              <AlertTitle>{refusal.title ?? "File not added"}</AlertTitle>
+              <AlertDescription>
+                <div>{refusal.message}</div>
+                {refusal.detail !== undefined && (
+                  <details className="mt-1">
+                    <summary className="cursor-pointer underline-offset-2 hover:underline">
+                      More
+                    </summary>
+                    <div className="mt-1 break-all whitespace-pre-line">
+                      {refusal.detail}
+                    </div>
+                  </details>
+                )}
+                {inBar && (
+                  // Drawn over the terminal, so it goes when the person is
+                  // done reading it rather than staying on the output.
+                  <Button
+                    type="button"
+                    variant="outline"
+                    // A bar's keys are a finger's size; the alert's own red
+                    // is for its words, not the button's.
+                    size="touch"
+                    className="mt-2 text-foreground"
+                    onClick={() => setRefusal(null)}
+                  >
+                    Dismiss
+                  </Button>
+                )}
+              </AlertDescription>
+            </div>
+            {!inBar && alertsIn !== null && (
+              // Over the box being typed in, it goes when the person is done
+              // reading it, as a refused send's does (`SendRefused`), on the
+              // one line it shares with the words, so it takes no row.
               <Button
                 type="button"
-                variant="outline"
-                // A bar's keys are a finger's size; the alert's own red is
-                // for its words, not the button's.
-                size="touch"
-                className="mt-2 text-foreground"
-                onClick={() => setRefusal(null)}
+                variant="ghost"
+                size="icon-touch"
+                aria-label="Dismiss this error"
+                // The press keeps focus in the box being typed in, as the
+                // fold arrow's does: focus leaving it gives the thread its
+                // room back (`phoneInputs.css`), which moved this button from
+                // under the pointer before the click, and the keyboard went.
+                onMouseDown={(e) => e.preventDefault()}
+                {...dismissTap}
               >
-                Dismiss
+                <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
               </Button>
             )}
-          </AlertDescription>
-        </Alert>
-      )}
+          </Alert>,
+        )}
       {choosing !== null && (
         <Suspense fallback={null}>
           <FolderPicker

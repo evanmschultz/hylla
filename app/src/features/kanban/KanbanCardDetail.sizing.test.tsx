@@ -26,6 +26,7 @@ function longCard(): KanbanFreeCard {
     version: "v-long",
     author: "orchestrator",
     created_seq: 1,
+    topped_seq: 1,
     updated_seq: 1,
     comments: [],
     questions: [
@@ -157,6 +158,15 @@ describe.each([
     expect(body.className).toMatch(/\bflex-\[1_1_6rem\]/);
     expect(dock.className).toMatch(/\bmin-h-0\b/);
     expect(dock.className).toMatch(/\boverflow-y-auto\b/);
+  });
+
+  // Six lines and a file left the thread a sliver on a phone. The thread
+  // keeps a floor of its own, in rem, and the box scrolls inside what is left.
+  it("leaves the thread a usable least height however tall the box grows", () => {
+    renderPanel();
+    const thread = screen.getByTestId("kanban-card-body");
+    expect(thread.className).toMatch(/\bmin-h-\[min\(\d+(\.\d+)?rem,\d+%\)\]/);
+    expect(thread.className).not.toMatch(/\bmin-h-0\b/);
   });
 
   it("has no drag handle, so no remembered height can open it tall", () => {

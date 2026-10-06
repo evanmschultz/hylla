@@ -192,7 +192,7 @@ test.describe("board card linked files (live devserver)", () => {
     );
 
     const files = detail.getByRole("region", { name: "Linked files (3)" });
-    await expect(files).toContainText("Nothing is copied.");
+    await expect(files).toContainText("The board keeps no copy.");
     const thumb = files.getByRole("button", {
       name: `Open linked file ${IMAGE}`,
     });

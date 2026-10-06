@@ -568,7 +568,7 @@ async fn build_state_with(
 
 /// The author of every answer, move and archive typed into this shell: the desktop is the
 /// developer's own process.
-pub(crate) const DEVELOPER: &str = "developer";
+pub(crate) const DEVELOPER: &str = hylla_fe_api::DEVELOPER;
 
 /// THE ONE ROUTE to this host's api, every seam included.
 ///

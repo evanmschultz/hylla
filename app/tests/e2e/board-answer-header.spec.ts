@@ -221,7 +221,9 @@ test.describe("answering a board question (live devserver)", () => {
       // A long question is read by scrolling the thread; nothing is laid
       // over it, the header stays away, and the box stays pinned under it,
       // in view, with what is typed.
-      await question.getByText("Show full question").click();
+      await question
+        .getByRole("button", { name: /^Show full question/ })
+        .click();
       await box.focus();
       await expect
         .poll(async () => (await layout(page)).scrollable)
@@ -549,7 +551,7 @@ test.describe("answering a board question (live devserver)", () => {
     const errors = collectBrowserErrors(page);
     const card = await longCard(page, testInfo);
     const { detail, question } = await open(page, card, false);
-    await question.getByText("Show full question").click();
+    await question.getByRole("button", { name: /^Show full question/ }).click();
     const shot = (step: string) =>
       page.screenshot({
         path: testInfo.outputPath(
@@ -567,7 +569,7 @@ test.describe("answering a board question (live devserver)", () => {
     const markTop = () =>
       detail
         .getByTestId("kanban-card-body")
-        .locator("details[open] > div")
+        .locator("[data-fold-body]:not([hidden])")
         .first()
         .evaluate((el) => el.getBoundingClientRect().top);
 
@@ -795,7 +797,7 @@ test.describe("answering a board question (live devserver)", () => {
     expect(saidAt?.y ?? 1e9, "said above the box").toBeLessThan(boxAt?.y ?? 0);
     // Nothing copied: one title, one Details.
     await expect(detail.getByText(TITLE, { exact: true })).toHaveCount(1);
-    await detail.getByText("About this card").click();
+    await detail.getByRole("button", { name: "Show details" }).click();
     await expect(detail.getByText(BODY, { exact: true })).toHaveCount(1);
     const axe = await new AxeBuilder({ page })
       .include('[data-testid="kanban-card-detail"]')

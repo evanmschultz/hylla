@@ -16,7 +16,13 @@ import {
 } from "@testing-library/react";
 import { createRef, StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AddFiles, pastedName, placeLabel } from "./AddFiles";
+import {
+  AddFiles,
+  folderLabel,
+  NO_FOLDER,
+  pastedName,
+  placeLabel,
+} from "./AddFiles";
 
 // The folder browser is the app's file explorer, which reads the desktop's
 // folders over IPC; here a stand-in says which folder the person chose.
@@ -269,17 +275,90 @@ describe("AddFiles", () => {
     expect(onSaved).not.toHaveBeenCalled();
   });
 
-  it("refuses to guess a project when no folder is open", async () => {
+  it.each([
+    [false],
+    [true],
+  ])("with no folder open (compact %s), holds the + back and says why before anything is picked", (compact) => {
     const client = fakeClient();
-    render(<AddFiles client={client} dir={null} onSaved={vi.fn()} />);
-    // Said before anything is added, never a blank where the place goes.
-    expect(screen.getByTestId("add-files-place").textContent).toBe(
-      "No folder is open.",
+    render(
+      <AddFiles
+        client={client}
+        dir={null}
+        compact={compact}
+        onSaved={vi.fn()}
+      />,
     );
-    pick([new File(["x"], "a.png")]);
+    // No picker is offered that could only refuse what it picked.
+    const button = screen.getByTestId("add-files-button");
+    expect(button.hasAttribute("disabled")).toBe(true);
+    expect(
+      (screen.getByTestId("add-files-input") as HTMLInputElement).disabled,
+    ).toBe(true);
+    // The reason is drawn, compact too, and heard with the button.
+    const place = screen.getByTestId("add-files-place");
+    expect(place.textContent).toBe(NO_FOLDER);
+    expect(place.className).not.toContain("sr-only");
+    expect(button.getAttribute("aria-describedby")?.split(" ")).toContain(
+      place.id,
+    );
+  });
+
+  it("refuses a pasted file when no folder is open, in the same words", async () => {
+    const client = fakeClient();
+    const box = createRef<HTMLTextAreaElement>();
+    render(
+      <>
+        <textarea ref={box} aria-label="Answer" />
+        <AddFiles
+          client={client}
+          dir={null}
+          pasteFrom={box}
+          onSaved={vi.fn()}
+        />
+      </>,
+    );
+    const pasted = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(pasted, "clipboardData", {
+      value: { files: [new File(["x"], "a.png")] },
+    });
+    act(() => {
+      box.current?.dispatchEvent(pasted);
+    });
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toBe("File not addedOpen a folder first.");
+    expect(alert.textContent).toBe(`File not added${NO_FOLDER}`);
     expect(client.attachmentSave).not.toHaveBeenCalled();
+  });
+
+  it("draws a refusal where its caller says, and never moves the + for it", async () => {
+    const client = fakeClient({
+      attachmentSave: vi.fn(async () => {
+        throw new HyllaClientError("tauri", "Too big.");
+      }),
+    });
+    const slot = document.createElement("div");
+    document.body.append(slot);
+    try {
+      render(
+        <AddFiles
+          client={client}
+          dir="/work/hylla"
+          compact
+          alertsIn={slot}
+          onSaved={vi.fn()}
+        />,
+      );
+      await screen.findByText(/Saves to/);
+      pick([new File(["x"], "a.png")]);
+      const alert = await screen.findByRole("alert");
+      expect(slot.contains(alert)).toBe(true);
+      expect(screen.getByTestId("add-files").contains(alert)).toBe(false);
+      // The group keeps its place beside Send; nothing makes it a row of its own.
+      expect(screen.getByTestId("add-files").className).not.toContain(
+        "basis-full",
+      );
+    } finally {
+      slot.remove();
+    }
   });
 });
 
@@ -301,5 +380,16 @@ describe("names and places", () => {
       "/elsewhere/files",
     );
     expect(placeLabel({ ...REPO, folder: null })).toBeNull();
+  });
+
+  it("with no project known, says a project's attachments folder from the project's name, never the desktop's full path", () => {
+    expect(
+      folderLabel("/Volumes/Build/lane/workspace/.hylla/attachments", null),
+    ).toBe("workspace/.hylla/attachments");
+    expect(folderLabel("/work/hylla/.hylla/attachments/2026", null)).toBe(
+      "hylla/.hylla/attachments/2026",
+    );
+    // A folder the person chose outside any project has nothing shorter.
+    expect(folderLabel("/elsewhere/files", null)).toBe("/elsewhere/files");
   });
 });

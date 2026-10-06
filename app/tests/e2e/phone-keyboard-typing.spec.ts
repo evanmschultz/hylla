@@ -263,7 +263,7 @@ async function openOnPhone(page: Page, card: FreeCard) {
     name: `Your reply to: ${HEADLINE}`,
   });
   await expect(box).toBeFocused();
-  await question.getByText("Show full question").click();
+  await question.getByRole("button", { name: /^Show full question/ }).click();
   await box.focus();
   return { detail, box };
 }

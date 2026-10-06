@@ -1,0 +1,29 @@
+{
+  "name": "hylla-lsp",
+  "description": "Rust and TypeScript language servers rooted in this checkout (main or a lane), building in its own scratch dir. See .claude/tools/lsp.py.",
+  "lspServers": {
+    "rust": {
+      "command": "python3",
+      "args": ["-B", "${CLAUDE_PROJECT_DIR}/.claude/tools/lsp.py", "rust"],
+      "workspaceFolder": "${CLAUDE_PROJECT_DIR}",
+      "extensionToLanguage": {
+        ".rs": "rust"
+      }
+    },
+    "typescript": {
+      "command": "python3",
+      "args": ["-B", "${CLAUDE_PROJECT_DIR}/.claude/tools/lsp.py", "typescript"],
+      "workspaceFolder": "${CLAUDE_PROJECT_DIR}",
+      "extensionToLanguage": {
+        ".ts": "typescript",
+        ".tsx": "typescriptreact",
+        ".mts": "typescript",
+        ".cts": "typescript",
+        ".js": "javascript",
+        ".jsx": "javascriptreact",
+        ".mjs": "javascript",
+        ".cjs": "javascript"
+      }
+    }
+  }
+}

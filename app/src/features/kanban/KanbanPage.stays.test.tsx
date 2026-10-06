@@ -119,6 +119,7 @@ function freeCard(): KanbanFreeCard {
     version: "v1",
     author: "orchestrator",
     created_seq: 1,
+    topped_seq: 1,
     updated_seq: 1,
     comments: [],
     questions: [
@@ -1106,7 +1107,8 @@ describe("a card open while somebody else changes the board", () => {
     expect(item.textContent).toContain("Closed");
     expect(item.textContent).not.toContain("Open");
     expect(wordsOf(within(item).getByRole("list", { name: "Replies" }))).toBe(
-      `${TYPED}You`,
+      // Who wrote it leads, on the line its fold arrow ends.
+      `You${TYPED}`,
     );
     expect(screen.queryByLabelText(BOX)).toBe(null);
     expect(keptTexts()).toBe(0);

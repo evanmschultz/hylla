@@ -386,7 +386,14 @@ export function Composer({
   );
 
   // The one "+" (DL-532). Compact, it sits beside Send on a line the form
-  // already has, so the text keeps its room above a raised keyboard.
+  // already has, so the text keeps its room above a raised keyboard. What it
+  // refuses is said above the box: under Send, a box pinned over the phone's
+  // keyboard puts it out of sight.
+  const [alerts, setAlerts] = useState<HTMLDivElement | null>(null);
+  // With no folder open, a compact "+" says why it is held back beside it,
+  // where its row has room, else on the line under it, never squeezed to a
+  // word a line.
+  const [note, setNote] = useState<HTMLDivElement | null>(null);
   const addFiles = (
     <AddFiles
       client={client}
@@ -394,6 +401,8 @@ export function Composer({
       pasteFrom={box}
       disabled={sending}
       compact={!filesInFull}
+      alertsIn={alerts}
+      noteIn={note}
       onSaved={(saved) => setFiles((was) => [...was, saved])}
     />
   );
@@ -435,6 +444,14 @@ export function Composer({
           {namedBy.lead}
         </span>
       )}
+      {/* Takes no room until something is said in it. */}
+      <div
+        ref={setAlerts}
+        data-composer-alerts=""
+        // Brought up with the box over the phone's keyboard (`viewport.ts`).
+        data-shown-with-field=""
+        className="flex flex-col gap-1.5 empty:hidden"
+      />
       <div
         id={`${boxId}-body`}
         data-composer-body=""
@@ -520,24 +537,36 @@ export function Composer({
         )}
         {!closed && filesInFull && addFiles}
         {footer ?? (
+          // Send and the "+" share one part of the row that never wraps, so
+          // the "+" keeps its place beside Send. The words after them stay on
+          // the row where it has room for them, and wrap under it where not.
           <div
             data-composer-send-row=""
             className="flex flex-wrap items-center gap-x-3 gap-y-1"
           >
-            <Button
-              type="submit"
-              disabled={!sendable}
-              {...tap}
-              onClick={onSendClick}
-            >
-              {sendLabel}
-            </Button>
-            {!filesInFull && addFiles}
+            <span className="flex shrink-0 items-center gap-x-3">
+              <Button
+                type="submit"
+                disabled={!sendable}
+                {...tap}
+                onClick={onSendClick}
+              >
+                {sendLabel}
+              </Button>
+              {!filesInFull && addFiles}
+            </span>
+            {!filesInFull && (
+              <div
+                ref={setNote}
+                data-composer-note=""
+                className="flex min-w-0 flex-[1_1_8rem] empty:hidden"
+              />
+            )}
             {shortcutHint && (
               <p
                 id={`${boxId}-hint`}
                 data-composer-hint=""
-                className="text-xs text-muted-foreground"
+                className="min-w-0 flex-[1_1_10rem] text-xs text-muted-foreground"
               >
                 Ctrl+Enter or ⌘+Enter sends.
               </p>

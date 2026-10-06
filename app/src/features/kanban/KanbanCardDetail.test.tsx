@@ -61,6 +61,7 @@ function card(): KanbanCard {
     column: "review",
     author: "runtime",
     created_seq: 1,
+    topped_seq: 1,
     updated_seq: 4,
     comments: [
       {
@@ -117,6 +118,7 @@ function boardCard(): KanbanFreeCard {
     version: "v-release",
     author: "orchestrator",
     created_seq: 1,
+    topped_seq: 1,
     updated_seq: 3,
     comments: [],
     questions: [
@@ -856,8 +858,8 @@ describe("a card shows its header and its details once", () => {
     expect(panel.querySelectorAll('[data-slot="card-header"]')).toHaveLength(1);
     expect(within(panel).getAllByText(TITLE)).toHaveLength(1);
     expect(within(panel).getAllByText(BODY)).toHaveLength(1);
-    expect(within(panel).getAllByText("About this card")).toHaveLength(1);
-    expect(within(panel).queryByText("Show full question")).toBeNull();
+    expect(within(panel).getAllByText("Details")).toHaveLength(1);
+    expect(within(panel).queryByText("Full question")).toBeNull();
   });
 
   it("names the answer box after the card it answers, so nothing is lost to a screen reader", () => {
@@ -891,7 +893,7 @@ describe("a card shows its header and its details once", () => {
     renderPanel(vi.fn(), shown);
     const panel = screen.getByRole("region", { name: TITLE });
     expect(within(panel).getAllByText(TITLE)).toHaveLength(1);
-    expect(within(panel).getByText("Show full question")).toBeTruthy();
+    expect(within(panel).getByText("Full question")).toBeTruthy();
     await within(panel).findByText("Pick one per picture.");
   });
 
@@ -1066,15 +1068,19 @@ describe("KanbanCardDetail on a board card", () => {
     expect(headings.filter((h) => h.markdown && !h.small)).toEqual([]);
   });
 
-  it("leads each question with one line and keeps the rest behind a disclosure", () => {
+  it("leads each question with one line and keeps the rest folded behind the one fold arrow", () => {
     renderPanel(vi.fn(), boardCard());
     const first = screen.getByRole("listitem", {
       name: "Which name should the release use?",
     });
-    const more = within(first).getByText("Show full question");
-    expect(more.closest("summary")).not.toBe(null);
-    expect(more.closest("details")?.open).toBe(false);
-    expect(within(first).getByText("Fjord or Lagom.")).toBeTruthy();
+    const arrow = within(first).getByRole("button", {
+      name: "Show full question Which name should the release use?",
+    });
+    expect(arrow.getAttribute("aria-expanded")).toBe("false");
+    const rest = within(first).getByText("Fjord or Lagom.");
+    expect(rest.closest("[hidden]")).not.toBe(null);
+    fireEvent.click(arrow);
+    expect(rest.closest("[hidden]")).toBe(null);
     // A titled question keeps its title as the headline and its body on request.
     const follow = screen.getByRole("listitem", {
       name: "Show it in the title bar?",
@@ -1089,14 +1095,14 @@ describe("KanbanCardDetail on a board card", () => {
   // WebKit joins a name built from several elements with a space, so a
   // visible span plus a hidden ": …" span was heard as "question : …". The
   // name is the summary's words then the question's heading, nothing between.
-  it("names each Show full question after its own question", () => {
+  it("names each full question's arrow after its own question", () => {
     renderPanel(vi.fn(), boardCard());
-    const summaries = screen
-      .getAllByText("Show full question")
-      .map((el) => el.closest("summary") as HTMLElement);
+    const arrows = screen.getAllByRole("button", {
+      name: /^Show full question/,
+    });
     // Named by its words then the question's heading, as shown: rendered
     // Markdown, never its marks.
-    const names = summaries.map((s) =>
+    const names = arrows.map((s) =>
       (s.getAttribute("aria-labelledby") ?? "")
         .split(" ")
         .map((id) => document.getElementById(id)?.textContent ?? "")
@@ -1106,11 +1112,13 @@ describe("KanbanCardDetail on a board card", () => {
       "Show full question Which name should the release use?",
       "Show full question Show it in the title bar?",
     ]);
-    // The visible words are all the summary holds, and lead its name.
-    expect(summaries.map((s) => s.textContent)).toEqual([
-      "Show full question",
-      "Show full question",
-    ]);
+    // Opened, it says so in its name too.
+    fireEvent.click(arrows[0]);
+    expect(
+      screen.getByRole("button", {
+        name: "Hide full question Which name should the release use?",
+      }),
+    ).toBe(arrows[0]);
   });
 
   it("links a follow-up to its original question and moves focus there", () => {
@@ -1808,7 +1816,7 @@ describe("an answer just sent", () => {
       "Question · Closed · asked by orchestrator",
     );
     expect(wordsOf(within(item).getByRole("list", { name: "Replies" }))).toBe(
-      "FjordYou",
+      "YouFjord",
     );
     // The other open question is still open, and the box moves on to it.
     expect(
@@ -1849,7 +1857,7 @@ describe("an answer just sent", () => {
           name: "Replies",
         }),
       ),
-    ).toBe("Fjorddeveloper");
+    ).toBe("developerFjord");
   });
 });
 
@@ -2272,8 +2280,17 @@ describe("card text as Markdown (DL-464)", () => {
     "Show outcome by runtime as",
   ];
 
+  /** Opens the card's Details and its question's full text, folded at first. */
+  function unfoldAll(): void {
+    fireEvent.click(screen.getByRole("button", { name: "Show details" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /^Show full question/ }),
+    );
+  }
+
   it("shows every piece rendered, each with its own switch to raw", async () => {
     renderPanel(vi.fn(), markdownCard());
+    unfoldAll();
     const panel = screen.getByTestId("kanban-card-detail");
     // Folded text is still on the page, as a reader who opens it finds it.
     await waitFor(() =>
@@ -2308,6 +2325,7 @@ describe("card text as Markdown (DL-464)", () => {
 
   it("switches one piece to its raw text and back, leaving the others rendered", async () => {
     renderPanel(vi.fn(), markdownCard());
+    unfoldAll();
     const comment = (await screen.findByText("planner")).closest("li");
     if (comment === null) throw new Error("no comment");
     await waitFor(() => expect(comment.querySelector("em")).not.toBeNull());
@@ -2362,13 +2380,164 @@ describe("card text as Markdown (DL-464)", () => {
 
   it("shows text someone typed as written, Markdown and all, once raw", async () => {
     renderPanel(vi.fn(), markdownCard());
+    unfoldAll();
     const body = screen.getByRole("group", {
       name: "Show this card's text as",
     });
     fireEvent.click(within(body).getByRole("button", { name: "Raw" }));
     expect(
-      body.closest("details")?.querySelector('[data-card-text="raw"]')
+      body.parentElement?.parentElement?.querySelector('[data-card-text="raw"]')
         ?.textContent,
     ).toBe("The build needs **a name**.\n\n- short\n- easy to say");
+  });
+});
+
+/**
+ * A comment someone writes while the card is open shows in its thread at the
+ * next read, marked new. A reader at the end of the card is taken to it; one
+ * reading higher up is offered a button instead, so nothing moves under them.
+ */
+describe("a comment arriving while the card is open", () => {
+  const EARLIER = {
+    id: "hylla.work@main/comment/earlier",
+    author: "planner",
+    body: "Looks close.",
+  };
+  const ARRIVED = {
+    id: "hylla.work@main/comment/arrived",
+    author: "builder",
+    body: "Built and tested.",
+  };
+  const OWN = {
+    id: "hylla.work@main/comment/own",
+    author: "developer",
+    body: "My own note.",
+  };
+  const withComments = (...comments: (typeof EARLIER)[]): KanbanFreeCard => ({
+    ...boardCard(),
+    comments,
+  });
+  const props = {
+    client: clientWith(vi.fn()),
+    onAnswered: vi.fn(),
+    onClose: vi.fn(),
+    onDeleted: vi.fn(),
+    onArchived: vi.fn(),
+    onMoved: vi.fn(),
+  };
+
+  /** What `scrollIntoView` was asked to show; jsdom lays out nothing. */
+  let shown: Element[];
+  beforeEach(() => {
+    shown = [];
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      value(this: HTMLElement) {
+        shown.push(this);
+      },
+    });
+  });
+  afterEach(() => {
+    delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+  });
+
+  /** Gives the card's body a size and a place it is scrolled to. */
+  function scrolledTo(body: HTMLElement, top: number, height: number): void {
+    Object.defineProperty(body, "clientHeight", {
+      configurable: true,
+      value: 400,
+    });
+    Object.defineProperty(body, "scrollHeight", {
+      configurable: true,
+      value: height,
+    });
+    body.scrollTop = top;
+    fireEvent.scroll(body);
+  }
+
+  const entry = (body: string) =>
+    screen.getByText(body).closest("li") as HTMLElement;
+
+  it("shows it marked New and brings it into view when the reader was at the end", () => {
+    const view = render(
+      <KanbanCardDetail card={withComments(EARLIER)} {...props} />,
+    );
+    const body = screen.getByTestId("kanban-card-body");
+    scrolledTo(body, 600, 1000);
+    shown = [];
+
+    view.rerender(
+      <KanbanCardDetail
+        card={withComments(EARLIER, OWN, ARRIVED)}
+        {...props}
+      />,
+    );
+
+    const arrived = entry(ARRIVED.body);
+    expect(within(arrived).getByText("New")).toBeTruthy();
+    expect(arrived.hasAttribute("data-entry-new")).toBe(true);
+    // Already there when the card opened, or his own: not news.
+    for (const old of [EARLIER.body, OWN.body]) {
+      expect(entry(old).hasAttribute("data-entry-new")).toBe(false);
+      expect(within(entry(old)).queryByText("New")).toBeNull();
+    }
+    expect(shown).toContain(arrived);
+    expect(screen.queryByRole("button", { name: "New comment" })).toBeNull();
+    // Said where the card says its other news, so a screen reader hears it.
+    expect(screen.getByTestId("kanban-answer-status").textContent).toBe(
+      "New comment from builder.",
+    );
+  });
+
+  it("offers a New comment button to a reader higher up, and takes them there on a press", () => {
+    const view = render(
+      <KanbanCardDetail card={withComments(EARLIER)} {...props} />,
+    );
+    const body = screen.getByTestId("kanban-card-body");
+    scrolledTo(body, 0, 1000);
+    shown = [];
+
+    view.rerender(
+      <KanbanCardDetail card={withComments(EARLIER, ARRIVED)} {...props} />,
+    );
+
+    const arrived = entry(ARRIVED.body);
+    expect(within(arrived).getByText("New")).toBeTruthy();
+    expect(shown).toEqual([]);
+    const jump = screen.getByRole("button", { name: "New comment" });
+    expect(jump.textContent).toBe("New comment ↓");
+
+    fireEvent.click(jump);
+    expect(shown).toContain(arrived);
+    expect(document.activeElement).toBe(arrived);
+    expect(screen.queryByRole("button", { name: "New comment" })).toBeNull();
+  });
+
+  it("drops the button once the reader scrolls down to the comment", () => {
+    const view = render(
+      <KanbanCardDetail card={withComments(EARLIER)} {...props} />,
+    );
+    const body = screen.getByTestId("kanban-card-body");
+    scrolledTo(body, 0, 1000);
+    view.rerender(
+      <KanbanCardDetail card={withComments(EARLIER, ARRIVED)} {...props} />,
+    );
+    expect(screen.getByRole("button", { name: "New comment" })).toBeTruthy();
+
+    act(() => scrolledTo(body, 600, 1000));
+    expect(screen.queryByRole("button", { name: "New comment" })).toBeNull();
+  });
+
+  it("a tapped comment push lands on that comment", async () => {
+    render(
+      <KanbanCardDetail
+        card={withComments(EARLIER, ARRIVED)}
+        {...props}
+        focusQuestionId={ARRIVED.id}
+      />,
+    );
+    const arrived = entry(ARRIVED.body);
+    await waitFor(() => expect(document.activeElement).toBe(arrived));
+    expect(shown).toContain(arrived);
   });
 });

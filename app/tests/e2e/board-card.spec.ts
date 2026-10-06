@@ -115,7 +115,7 @@ test.describe("board card (live devserver)", () => {
       exact: false,
     });
     await expect(more).toBeHidden();
-    await q1.getByText("Show full question").click();
+    await q1.getByRole("button", { name: /^Show full question/ }).click();
     await expect(more).toBeVisible();
 
     // A follow-up links back to its original.

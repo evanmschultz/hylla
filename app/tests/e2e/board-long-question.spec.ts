@@ -107,7 +107,7 @@ test.describe("long board question (live devserver)", () => {
     );
     await expect(box).toBeFocused();
 
-    await question.getByText("Show full question").click();
+    await question.getByRole("button", { name: /^Show full question/ }).click();
     // The question is Markdown (DL-464): its numbered lines are a list, and
     // the tenth is its tenth item.
     const midLine = question
@@ -261,7 +261,9 @@ test.describe("long board question (live devserver)", () => {
       await expect(box).toBeFocused();
 
       // Clickable, not under the box.
-      await question.getByText("Show full question").click({ timeout: 5_000 });
+      await question
+        .getByRole("button", { name: /^Show full question/ })
+        .click({ timeout: 5_000 });
       await expect(
         question
           .locator("[data-card-text] li")

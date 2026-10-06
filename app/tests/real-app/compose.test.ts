@@ -235,6 +235,80 @@ describe.skipIf(WEBDRIVER === undefined)(
       ).toBe(PNG_HEX);
       await shot("compose-5-comment-sent");
       expect(await axe('[data-testid="kanban-card-detail"]')).toEqual([]);
+      // The comment just sent is in view in the thread, not scrolled off.
+      await wd.until("the sent comment in view", async () =>
+        (await wd.run<boolean>(
+          `const body = document.querySelector('[data-testid="kanban-card-body"]');
+           const e = [...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')]
+             .find((x) => (x.textContent ?? "").includes("Here is what I saw."));
+           if (!body || !e) return false;
+           const b = body.getBoundingClientRect();
+           const r = e.getBoundingClientRect();
+           return r.top < b.bottom && r.bottom > b.top;`,
+        ))
+          ? true
+          : null,
+      );
+    });
+
+    it("folds Details and each comment with the one arrow, and says where each file is in the project's words", async () => {
+      const detail = '[data-testid="kanban-card-detail"]';
+      // No disclosure triangle anywhere on the card (DL-546 item 1).
+      expect(
+        await wd.run<number>(
+          `return document.querySelectorAll(arguments[0] + " details, " + arguments[0] + " summary").length;`,
+          detail,
+        ),
+      ).toBe(0);
+      await press(
+        "the Details arrow",
+        `${detail} button[aria-label="Show details"]`,
+      );
+      await wd.until("the card's Details, shown", async () =>
+        (await wd.run<boolean>(
+          `const t = [...document.querySelectorAll(arguments[0] + " [data-fold-body]")]
+             .find((x) => (x.textContent ?? "").includes("Made by the"));
+           return t !== undefined && !t.closest("[hidden]");`,
+          detail,
+        ))
+          ? true
+          : null,
+      );
+      const files = await wd.run<string>(
+        `return [...document.querySelectorAll(arguments[0] + " section")]
+           .find((s) => (s.textContent ?? "").startsWith("Linked files"))?.textContent ?? "";`,
+        detail,
+      );
+      expect(files).toContain("The board keeps no copy.");
+      expect(files).not.toContain("Nothing is copied");
+      // Where it was saved, from the project's name, never the full path.
+      expect(files).toMatch(/Saved in [^/][^ ]*\/\.hylla\/attachments/);
+      await shot("compose-6-details-open");
+
+      const folded = await wd.run<string | null>(
+        `const e = [...document.querySelectorAll(arguments[0] + " [data-entry-id]")]
+           .find((x) => (x.textContent ?? "").includes("Here is what I saw."));
+         const arrow = e?.querySelector('button[aria-label^="Hide comment by"]');
+         if (!arrow) return null;
+         arrow.setAttribute("data-realapp-fold", "");
+         return arrow.getAttribute("aria-expanded");`,
+        detail,
+      );
+      expect(folded).toBe("true");
+      await press("the comment's arrow", "[data-realapp-fold]");
+      await wd.until("the comment folded", async () =>
+        (await wd.run<boolean>(
+          `const a = document.querySelector("[data-realapp-fold]");
+           const e = a?.closest("[data-entry-id]");
+           const words = [...(e?.querySelectorAll("p") ?? [])]
+             .find((p) => (p.textContent ?? "").includes("Here is what I saw."));
+           return a?.getAttribute("aria-expanded") === "false" && words?.closest("[hidden]") != null;`,
+        ))
+          ? true
+          : null,
+      );
+      await shot("compose-7-comment-folded");
+      expect(await axe(detail)).toEqual([]);
       await press("Back to board", '[data-testid="kanban-card-back"]');
     });
   },

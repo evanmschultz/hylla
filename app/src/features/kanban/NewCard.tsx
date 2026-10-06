@@ -155,6 +155,8 @@ export function NewCardPanel({
     <section
       aria-labelledby={headingId}
       data-testid="kanban-new-card"
+      // Gives way to the form as an open card does (`phoneInputs.css`).
+      data-new-card-panel=""
       data-readable=""
       className="relative flex min-h-0 flex-1 flex-col rounded-lg border bg-card text-sm text-card-foreground"
       onKeyDown={(e) => {
@@ -164,7 +166,14 @@ export function NewCardPanel({
         onClose();
       }}
     >
-      <div className="flex flex-col gap-2 p-4">
+      {/* One pane scrolls, heading and form together: with the keyboard up
+          the panel is short, and a heading fixed above a second scroller
+          took the room the fields needed. A field typed in is brought above
+          the keyboard by scrolling this pane (`viewport.ts`). */}
+      <div
+        data-new-card-body=""
+        className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4"
+      >
         <div>
           <Button
             variant="outline"
@@ -184,8 +193,6 @@ export function NewCardPanel({
             This board declares no columns, so a card has nowhere to go.
           </p>
         )}
-      </div>
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-4">
         <Composer
           client={client}
           testId="kanban-new-card-form"

@@ -57,6 +57,36 @@ describe("the one fold arrow (DL-546 item 1)", () => {
     expect(toggle.getAttribute("data-size")).toBe("touch");
   });
 
+  it.each([
+    [false, "true"],
+    [true, "false"],
+  ] as const)("folded %s, says the part is expanded %s", (folded, expanded) => {
+    render(<FoldToggle folded={folded} onToggle={vi.fn()} what="comment" />);
+    // The state is said as a state, not only in the changing name.
+    expect(screen.getByRole("button").getAttribute("aria-expanded")).toBe(
+      expanded,
+    );
+  });
+
+  it("draws no disc for an open part, and keeps one for the open word of a row", () => {
+    render(
+      <>
+        <FoldToggle folded={false} onToggle={vi.fn()} what="comment" />
+        <FoldToggle
+          folded={false}
+          onToggle={vi.fn()}
+          what="Move keys"
+          label="Move"
+        />
+      </>,
+    );
+    const arrow = screen.getByRole("button", { name: "Hide comment" });
+    expect(arrow.className).toContain("aria-expanded:bg-transparent");
+    expect(arrow.className).not.toContain("aria-expanded:bg-muted");
+    const word = screen.getByRole("button", { name: "Hide Move keys" });
+    expect(word.className).toContain("aria-expanded:bg-muted");
+  });
+
   it("folds on a press that never takes focus from the text being typed", () => {
     const onToggle = vi.fn();
     render(

@@ -87,6 +87,7 @@ function boardCard(): KanbanFreeCard {
     version: "v1",
     author: "orchestrator",
     created_seq: 1,
+    topped_seq: 1,
     updated_seq: 3,
     comments: [],
     questions: [],
