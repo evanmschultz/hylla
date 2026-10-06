@@ -17966,3 +17966,93 @@ the Rust toolchain stays behind the latest stable more than a few days past its 
 
 Broken if: a fully rounded button, badge or chip appears anywhere in the app; the corner size is
 chosen without the developer seeing the candidates.
+
+## DL-546 · ONE SOLUTION PER JOB: REUSE IT, OR STOP AND ASK; PROOF IS SEEN, ACTED AND TIMED (dev-ruled 2026-10-05; extends DL-543 and the reuse rule)
+
+1. Anything that looks or works one way in one place looks and works the same everywhere: one
+   component, one piece of logic, reused. Expand and collapse is ONE control, an up/down arrow at
+   the right edge, used by card Details, each comment, the input box and every other section.
+2. A card's thread is comments. The person's input box writes a comment; it stays pinned at the
+   bottom while the thread scrolls, and folds with the same arrow control.
+3. Before building something that already has a solution, a builder reuses that solution. If a
+   better way exists, it STOPS and asks; with the developer's yes, every existing use moves to the
+   new way in one change. DRY the right way: for UX, speed and maintainability, not at any cost.
+   This holds for front end, back end and core.
+4. Every lane proves its change against how it worked before, with real visuals, real actions and
+   real measurements of speed that stay meaningful under machine load. It replaces stand-in tests
+   in the area it touches with real integration tests (DL-435).
+5. A new comment on a card notifies the developer like any normal app: a badge on the card and an
+   alert. The orchestrator can send a comment as an escalation, which also moves the card back to
+   the top as if it were new.
+
+Broken if: two components do the same job with different looks or behaviour; a lane builds a
+second solution without asking; a change ships with no before-and-after proof; the developer
+misses a comment that asked him something.
+
+## DL-547 · SPEED IS PROVEN BY COUNTED WORK; TIME IS SHOWN, NEVER GATED (dev-ruled 2026-10-05, card 34230b8a)
+
+1. Gates fail on work counts the code reports (language-server requests by kind, SQL statements,
+   rows written, storage calls, front-end renders per action) and on growth checks at n, 2n and
+   4n. Wall time, CPU time, instructions, frame timings and load are recorded and shown, never
+   gated. A number a machine cannot read shows SKIP, never PASS or 0.
+2. The ingest phase timer records one cost record per phase: wall, CPU, waiting for a core,
+   blocked time, instructions and cycles where readable, the language server's CPU, and load.
+3. Every lane shows before and after: old main and the lane run in turns on one fixture, 5 to 10
+   pairs, with medians and ranges. Faster means counts, CPU, instructions or the longest wait went
+   down, even when wall time rose under load.
+4. Hosted CI does not gate on instruction counts (`gungraun` is not adopted). Speed history is one
+   JSON evidence file per lane. Moving the already-pinned `libc` into `hylla-ingest` is a move,
+   not a new dependency.
+
+Broken if: a gate fails on wall time alone; a lane claims a speedup without paired runs; an
+unreadable number reports PASS or 0.
+
+## DL-548 · SAME OR BETTER, NEVER A REGRESSION; INGEST UNDER A MINUTE, ENRICHMENT UNDER 20 MINUTES (dev-ruled 2026-10-05)
+
+1. Every fix and refactor leaves behaviour that was right the same or better, never worse. What
+   it was is captured before the change (graph node and edge sets, API answers, screenshots, work
+   counts), and the change is proven against it with tests and DL-547 metrics.
+2. A structural ingest of a real repository never takes longer than 60 seconds, and should be far
+   faster. An enrichment run finishes in under 20 minutes; the model API sets most of that time, so
+   Hylla's own share must carry no waste.
+3. Duplication and tangled code are fixed deliberately, in measured steps that never break working
+   behaviour, balanced against feature work; Hylla itself becomes the tool for finding them once it
+   is fast, with graphify until then.
+
+Broken if: a change makes something that worked worse; a structural ingest takes over 60 s; a
+refactor lands without a before-capture to compare against.
+
+## DL-549 · TESTFLIGHT AND APPLE PUSH; NTFY DEPRECATED, THEN REMOVED BEHIND GATES (dev-ruled 2026-10-05, card e51e4c7a; supersedes DL-342 item 1, DL-391 item 3, DL-393 item 2 and DL-403 item 9)
+
+1. The phone app ships to the developer through TestFlight from his personal (individual) Apple
+   developer account, App Store Connect record "Hylla Workbench" (a changeable label),
+   `io.hylla.mobile`, SKU `hylla-mobile`. Dev builds stay direct installs. No public release from
+   this account; a Hylla organisation account comes later.
+2. Pushes go through Apple's push service (APNs), sent by the desktop app itself with the
+   developer's own token key (one key, sandbox and production, team scoped), read from the
+   environment by name and never stored in settings.db or git.
+3. ntfy is marked deprecated and keeps working beside APNs: every notice goes to both. It is
+   switched off only after Apple push is seen on his real phone at home, on cellular, locked and
+   closed, and after an over-the-air TestFlight update; it is removed with nothing left behind
+   only after a full day on APNs alone. The Mac clean-up list is his to approve.
+4. A push says nothing private ("A card needs you" plus the card id); the phone fetches the
+   real text over the link. Version stays 0.0.1; the build number only goes up. The desktop is
+   notarized later. The iPhone side is a small Swift plugin in the repo; the desktop signs with
+   `ring`, already compiled in. The developer answers Apple's encryption question himself.
+
+Broken if: ntfy is switched off before the gates pass; a key or its value reaches git or
+settings.db; a push carries card text.
+
+## DL-550 · SIZES ARE RELATIVE (REM/EM), NOT HARD PIXELS; JUDGING SHOTS SHOW THE THING CLEARLY (dev-ruled 2026-10-06, card 373fff9b; extends DL-545)
+
+1. Front-end sizes, spacing, type, corners and gaps use relative units (rem, or em where a size
+   should follow its own text), so everything scales with the person's text size and zoom. Hard
+   pixels only where a physical pixel is the point (a hairline border, a device-pixel canvas).
+   The corner-size variable is in rem.
+2. Existing hard-pixel sizes move to relative units, and a check stops new ones, counted so the
+   number only goes down (DL-548: same or better, proven with screenshots).
+3. Screenshots for the developer to judge are clean and close: nothing drawn over what is being
+   judged, a plain text label above each one, and the detail large enough to see.
+
+Broken if: a new hard-pixel size appears outside the allowed cases; a judging screenshot hides
+the thing being judged.

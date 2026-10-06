@@ -62,6 +62,7 @@ function card(): KanbanCard {
     column: "review",
     author: "runtime",
     created_seq: 1,
+    topped_seq: 1,
     updated_seq: 4,
     comments: [
       {
@@ -118,6 +119,7 @@ function boardCard(): KanbanFreeCard {
     version: "v-release",
     author: "orchestrator",
     created_seq: 1,
+    topped_seq: 1,
     updated_seq: 3,
     comments: [],
     questions: [
@@ -2270,5 +2272,155 @@ describe("card text as Markdown (DL-464)", () => {
       body.closest("details")?.querySelector('[data-card-text="raw"]')
         ?.textContent,
     ).toBe("The build needs **a name**.\n\n- short\n- easy to say");
+  });
+});
+
+/**
+ * A comment someone writes while the card is open shows in its thread at the
+ * next read, marked new. A reader at the end of the card is taken to it; one
+ * reading higher up is offered a button instead, so nothing moves under them.
+ */
+describe("a comment arriving while the card is open", () => {
+  const EARLIER = {
+    id: "hylla.work@main/comment/earlier",
+    author: "planner",
+    body: "Looks close.",
+  };
+  const ARRIVED = {
+    id: "hylla.work@main/comment/arrived",
+    author: "builder",
+    body: "Built and tested.",
+  };
+  const OWN = {
+    id: "hylla.work@main/comment/own",
+    author: "developer",
+    body: "My own note.",
+  };
+  const withComments = (...comments: (typeof EARLIER)[]): KanbanFreeCard => ({
+    ...boardCard(),
+    comments,
+  });
+  const props = {
+    client: clientWith(vi.fn()),
+    onAnswered: vi.fn(),
+    onClose: vi.fn(),
+    onDeleted: vi.fn(),
+    onArchived: vi.fn(),
+    onMoved: vi.fn(),
+  };
+
+  /** What `scrollIntoView` was asked to show; jsdom lays out nothing. */
+  let shown: Element[];
+  beforeEach(() => {
+    shown = [];
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      value(this: HTMLElement) {
+        shown.push(this);
+      },
+    });
+  });
+  afterEach(() => {
+    delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+  });
+
+  /** Gives the card's body a size and a place it is scrolled to. */
+  function scrolledTo(body: HTMLElement, top: number, height: number): void {
+    Object.defineProperty(body, "clientHeight", {
+      configurable: true,
+      value: 400,
+    });
+    Object.defineProperty(body, "scrollHeight", {
+      configurable: true,
+      value: height,
+    });
+    body.scrollTop = top;
+    fireEvent.scroll(body);
+  }
+
+  const entry = (body: string) =>
+    screen.getByText(body).closest("li") as HTMLElement;
+
+  it("shows it marked New and brings it into view when the reader was at the end", () => {
+    const view = render(
+      <KanbanCardDetail card={withComments(EARLIER)} {...props} />,
+    );
+    const body = screen.getByTestId("kanban-card-body");
+    scrolledTo(body, 600, 1000);
+    shown = [];
+
+    view.rerender(
+      <KanbanCardDetail
+        card={withComments(EARLIER, OWN, ARRIVED)}
+        {...props}
+      />,
+    );
+
+    const arrived = entry(ARRIVED.body);
+    expect(within(arrived).getByText("New")).toBeTruthy();
+    expect(arrived.hasAttribute("data-entry-new")).toBe(true);
+    // Already there when the card opened, or his own: not news.
+    for (const old of [EARLIER.body, OWN.body]) {
+      expect(entry(old).hasAttribute("data-entry-new")).toBe(false);
+      expect(within(entry(old)).queryByText("New")).toBeNull();
+    }
+    expect(shown).toContain(arrived);
+    expect(screen.queryByRole("button", { name: "New comment" })).toBeNull();
+    // Said where the card says its other news, so a screen reader hears it.
+    expect(screen.getByTestId("kanban-answer-status").textContent).toBe(
+      "New comment from builder.",
+    );
+  });
+
+  it("offers a New comment button to a reader higher up, and takes them there on a press", () => {
+    const view = render(
+      <KanbanCardDetail card={withComments(EARLIER)} {...props} />,
+    );
+    const body = screen.getByTestId("kanban-card-body");
+    scrolledTo(body, 0, 1000);
+    shown = [];
+
+    view.rerender(
+      <KanbanCardDetail card={withComments(EARLIER, ARRIVED)} {...props} />,
+    );
+
+    const arrived = entry(ARRIVED.body);
+    expect(within(arrived).getByText("New")).toBeTruthy();
+    expect(shown).toEqual([]);
+    const jump = screen.getByRole("button", { name: "New comment" });
+    expect(jump.textContent).toBe("New comment ↓");
+
+    fireEvent.click(jump);
+    expect(shown).toContain(arrived);
+    expect(document.activeElement).toBe(arrived);
+    expect(screen.queryByRole("button", { name: "New comment" })).toBeNull();
+  });
+
+  it("drops the button once the reader scrolls down to the comment", () => {
+    const view = render(
+      <KanbanCardDetail card={withComments(EARLIER)} {...props} />,
+    );
+    const body = screen.getByTestId("kanban-card-body");
+    scrolledTo(body, 0, 1000);
+    view.rerender(
+      <KanbanCardDetail card={withComments(EARLIER, ARRIVED)} {...props} />,
+    );
+    expect(screen.getByRole("button", { name: "New comment" })).toBeTruthy();
+
+    act(() => scrolledTo(body, 600, 1000));
+    expect(screen.queryByRole("button", { name: "New comment" })).toBeNull();
+  });
+
+  it("a tapped comment push lands on that comment", async () => {
+    render(
+      <KanbanCardDetail
+        card={withComments(EARLIER, ARRIVED)}
+        {...props}
+        focusQuestionId={ARRIVED.id}
+      />,
+    );
+    const arrived = entry(ARRIVED.body);
+    await waitFor(() => expect(document.activeElement).toBe(arrived));
+    expect(shown).toContain(arrived);
   });
 });

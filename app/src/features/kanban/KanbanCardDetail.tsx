@@ -124,6 +124,7 @@ import {
 } from "./Attachments";
 import { columnLabel, isBoardCard, questionText } from "./board";
 import { CardText, type ShownAs, ShownAsSwitch } from "./CardText";
+import { othersCommentsOn } from "./seen";
 import { useCardHeader } from "./useCardHeader";
 
 /** Either card the board shows. */
@@ -283,22 +284,41 @@ function Entry({
   entry,
   kind,
   under,
+  fresh = false,
+  linked = false,
 }: {
   entry: KanbanEntry;
   kind: string;
   /** The level of the heading the entry is listed under. */
   under: HeadingLevel;
+  /** Written by someone else while the card was open. */
+  fresh?: boolean;
+  /** The one a tapped push opened. */
+  linked?: boolean;
 }): ReactElement {
   const [shownAs, setShownAs] = useState<ShownAs>("rendered");
   return (
     <li
       data-entry-id={entry.id}
-      className="flex flex-col gap-1.5 rounded-md border px-2 py-1.5"
+      data-entry-new={fresh || undefined}
+      // Focus lands here from a tapped push or the "New comment" button.
+      tabIndex={-1}
+      className={`flex flex-col gap-1.5 rounded-md border px-2 py-1.5 focus-visible:outline-2 focus-visible:outline-ring ${
+        fresh || linked ? "border-primary" : ""
+      }`}
     >
       <CardText text={entry.body} shownAs={shownAs} under={under} />
       <AttachmentList attachments={entry.attachments} />
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        <p className="text-xs text-muted-foreground">{entry.author}</p>
+        <p className="text-xs text-muted-foreground">
+          {fresh && (
+            <>
+              <span className="font-medium text-primary">New</span>
+              {" · "}
+            </>
+          )}
+          {entry.author}
+        </p>
         <ShownAsSwitch
           shownAs={shownAs}
           onChange={setShownAs}
@@ -942,15 +962,18 @@ function focusesBoxUnasked(): boolean {
 }
 
 /**
- * Moves focus to the question a tapped push named — its answer box when it is
- * open and the build focuses one unasked — and brings it into view. `false`
- * when the panel does not hold it.
+ * Moves focus to the question or comment a tapped push named — a question's
+ * answer box when it is open and the build focuses one unasked — and brings
+ * it into view. `false` when the panel does not hold it.
  */
-function focusLinkedQuestion(questionId: string): boolean {
+function focusLinkedQuestion(nodeId: string): boolean {
   const panel = document.querySelector('[data-testid="kanban-card-detail"]');
-  const item = [
-    ...(panel?.querySelectorAll<HTMLElement>("[data-question-id]") ?? []),
-  ].find((el) => el.dataset.questionId === questionId);
+  const item =
+    [
+      ...(panel?.querySelectorAll<HTMLElement>("[data-question-id]") ?? []),
+    ].find((el) => el.dataset.questionId === nodeId) ??
+    entryIn(panel, nodeId) ??
+    undefined;
   if (item === undefined) return false;
   const box = item.querySelector("textarea");
   if (box === null || !focusesBoxUnasked()) item.focus();
@@ -1293,12 +1316,18 @@ function Entries({
   kind,
   entries,
   empty,
+  fresh = NONE_FRESH,
+  linked = null,
 }: {
   title: string;
   /** What one of them is called: "comment". */
   kind: string;
   entries: KanbanEntry[];
   empty: string | null;
+  /** Those written by someone else while the card was open. */
+  fresh?: ReadonlySet<string>;
+  /** The one a tapped push opened. */
+  linked?: string | null;
 }): ReactElement | null {
   if (entries.length === 0 && empty === null) return null;
   return (
@@ -1308,12 +1337,138 @@ function Entries({
       ) : (
         <ul className="flex flex-col gap-2">
           {entries.map((e) => (
-            <Entry key={e.id} entry={e} kind={kind} under={SECTION_LEVEL} />
+            <Entry
+              key={e.id}
+              entry={e}
+              kind={kind}
+              under={SECTION_LEVEL}
+              fresh={fresh.has(e.id)}
+              linked={e.id === linked}
+            />
           ))}
         </ul>
       )}
     </Section>
   );
+}
+
+const NONE_FRESH: ReadonlySet<string> = new Set();
+
+/** Within this many pixels of the end, the reader is reading the newest. */
+const NEAR_END_PX = 48;
+
+function nearEnd(scroller: HTMLElement): boolean {
+  return (
+    scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <=
+    NEAR_END_PX
+  );
+}
+
+/** A thread entry on the open card, by its node id. */
+function entryIn(panel: Element | null, id: string): HTMLElement | null {
+  return (
+    [...(panel?.querySelectorAll<HTMLElement>("[data-entry-id]") ?? [])].find(
+      (el) => el.dataset.entryId === id,
+    ) ?? null
+  );
+}
+
+/** What has come in on the open card since it opened. */
+type Arrivals = {
+  cardId: string;
+  /** Comments others wrote while it was open, each marked new. */
+  fresh: ReadonlySet<string>;
+  /** The newest, offered with a button while the reader is higher up. */
+  waiting: string | null;
+};
+
+/**
+ * The comments someone else writes while a card is open, from one board read
+ * to the next. Each is marked new, and `say` is told who wrote the newest. A
+ * reader at the end of the card, where the newest shows, is taken to it; one
+ * reading higher up is offered a button, so nothing moves under them. His own
+ * comments are never news.
+ */
+function useArrivingComments(
+  card: DetailCard | null,
+  scroller: HTMLElement | null,
+  say: (cardId: string, text: string) => void,
+): {
+  fresh: ReadonlySet<string>;
+  waiting: string | null;
+  goToWaiting: () => void;
+  onScroll: () => void;
+} {
+  const [arrivals, setArrivals] = useState<Arrivals | null>(null);
+  const known = useRef<{ cardId: string; ids: Set<string> } | null>(null);
+  // Measured after every render and every scroll, so a new comment is judged
+  // by where the reader was before it came.
+  const atEnd = useRef(true);
+  const cardId = card?.id ?? null;
+  const othersIds = card === null ? [] : othersCommentsOn(card);
+  const othersKey = othersIds.join("\n");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `othersKey` stands for the ids; a re-read with the same comments changes nothing.
+  useLayoutEffect(() => {
+    if (cardId === null) {
+      known.current = null;
+      return;
+    }
+    if (known.current?.cardId !== cardId) {
+      known.current = { cardId, ids: new Set(othersIds) };
+      return;
+    }
+    const seen = known.current.ids;
+    const came = othersIds.filter((id) => !seen.has(id));
+    if (came.length === 0) return;
+    for (const id of came) seen.add(id);
+    const newest = came[came.length - 1];
+    const author =
+      card?.comments.find((c) => c.id === newest)?.author ?? "someone";
+    const follow = atEnd.current;
+    setArrivals((was) => {
+      const prior = was?.cardId === cardId ? was.fresh : NONE_FRESH;
+      return {
+        cardId,
+        fresh: new Set([...prior, ...came]),
+        waiting: follow ? null : newest,
+      };
+    });
+    say(cardId, `New comment from ${author}.`);
+    if (follow)
+      entryIn(scroller, newest)?.scrollIntoView?.({ block: "nearest" });
+  }, [cardId, othersKey, scroller]);
+  useLayoutEffect(() => {
+    if (scroller !== null) atEnd.current = nearEnd(scroller);
+  });
+  const mine =
+    arrivals !== null && arrivals.cardId === cardId ? arrivals : null;
+  const clearWaiting = () =>
+    setArrivals((was) => (was === null ? was : { ...was, waiting: null }));
+  // Focus moves once the button is gone: the button held it, and taking a
+  // focused element off the page drops focus to the page itself.
+  const [landing, setLanding] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    if (landing === null) return;
+    const el = entryIn(scroller, landing);
+    el?.scrollIntoView?.({ block: "center" });
+    el?.focus({ preventScroll: true });
+    setLanding(null);
+  }, [landing, scroller]);
+  return {
+    fresh: mine?.fresh ?? NONE_FRESH,
+    waiting: mine?.waiting ?? null,
+    goToWaiting: () => {
+      const waiting = mine?.waiting ?? null;
+      if (waiting === null) return;
+      setLanding(waiting);
+      clearWaiting();
+    },
+    onScroll: () => {
+      if (scroller === null) return;
+      atEnd.current = nearEnd(scroller);
+      if (atEnd.current && mine?.waiting != null) clearWaiting();
+    },
+  };
 }
 
 /** Every thread node a delete takes: questions, their answers, comments, outcomes. */
@@ -2119,6 +2274,11 @@ export function KanbanCardDetail({
   // Re-decided when the keyboard or a turn resizes the panel, and when the
   // card's header or answer box may have changed.
   const [panel, setPanel] = useState<HTMLElement | null>(null);
+  const [cardBody, setCardBody] = useState<HTMLDivElement | null>(null);
+  // Said on the card's status line, as its other news is.
+  const arriving = useArrivingComments(card, cardBody, (cardId, text) =>
+    setSaved({ cardId, text }),
+  );
   const head = useCardHeader(panel, cardId);
   useTouchOutsidePutsKeyboardAway(panel);
   useLayoutEffect(() => {
@@ -2325,6 +2485,8 @@ export function KanbanCardDetail({
           </p>
         </div>
         <div
+          ref={setCardBody}
+          onScroll={arriving.onScroll}
           data-testid="kanban-card-body"
           // No bottom padding: a pinned answer box sticks to the padding's
           // edge, which would leave the question showing below it. The
@@ -2421,6 +2583,8 @@ export function KanbanCardDetail({
             kind="comment"
             entries={card.comments}
             empty={board ? null : "No comments."}
+            fresh={arriving.fresh}
+            linked={focusQuestionId}
           />
           <Entries
             title="Outcome"
@@ -2428,6 +2592,21 @@ export function KanbanCardDetail({
             entries={card.outcomes}
             empty={board ? null : "No outcome yet."}
           />
+          {arriving.waiting !== null && (
+            // Held at the bottom of what shows while the reader is higher
+            // up, so the comment below is one press away.
+            <div className="pointer-events-none sticky bottom-2 z-10 flex shrink-0 justify-center">
+              <Button
+                variant="default"
+                size={isPhoneBuild() ? "touch" : "sm"}
+                className="pointer-events-auto shadow-md"
+                onClick={arriving.goToWaiting}
+              >
+                New comment
+                <span aria-hidden="true"> ↓</span>
+              </Button>
+            </div>
+          )}
           <div aria-hidden className="h-2 shrink-0" />
         </div>
         <CardFileOpen

@@ -484,12 +484,26 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
         cmd(root, "python3", &["-B", ".claude/tools/land_test.py"]),
         // The graph rebuild land and lanes wait on; its refusals keep a stale graph from passing.
         cmd(root, "python3", &["-B", ".claude/tools/lanegraph_test.py"]),
-        // targetgc.py must stay report-only; its suite locks the absence of a delete path.
-        cmd(root, "python3", &["-B", ".claude/tools/targetgc_test.py"]),
         // The device sweep deletes simulators and containers; its refusals need the same lock.
         cmd(root, "python3", &["-B", ".claude/tools/devices_test.py"]),
         // The check that fails an agent whose app or simulator takes the developer's front app.
         cmd(root, "python3", &["-B", ".claude/tools/focus_test.py"]),
+        // lanes.py mints lanes and refreshes the seeds every lane is cloned from; its refusals
+        // keep a stale or foreign seed out of a lane.
+        cmd(root, "python3", &["-B", ".claude/tools/lanes_test.py"]),
+        cmd(
+            root,
+            "python3",
+            &["-B", ".claude/tools/lanes_board_seed_test.py"],
+        ),
+        cmd(
+            root,
+            "python3",
+            &["-B", ".claude/tools/lanes_declare_test.py"],
+        ),
+        cmd(root, "python3", &["-B", ".claude/tools/lanes_pair_test.py"]),
+        // The sweep arm that deletes a dead lane's test simulators.
+        cmd(root, "python3", &["-B", ".claude/tools/lanetest_test.py"]),
         // The hook that keeps cargo builds on the scratch volume; a refusal nothing runs is
         // a refusal that has quietly stopped firing.
         cmd(
@@ -1558,9 +1572,13 @@ mod tests {
             ".claude/tools/worktrees_test.py",
             ".claude/tools/land_test.py",
             ".claude/tools/lanegraph_test.py",
-            ".claude/tools/targetgc_test.py",
             ".claude/tools/devices_test.py",
             ".claude/tools/focus_test.py",
+            ".claude/tools/lanes_test.py",
+            ".claude/tools/lanes_board_seed_test.py",
+            ".claude/tools/lanes_declare_test.py",
+            ".claude/tools/lanes_pair_test.py",
+            ".claude/tools/lanetest_test.py",
             ".claude/hooks/cargo_target_guard_test.py",
             ".claude/hooks/secret_guard_test.py",
             ".claude/hooks/fail_closed_test.py",
@@ -1577,8 +1595,9 @@ mod tests {
         }
     }
 
-    /// A hook suite added beside the others is a guard no gate runs until someone lists it, so
-    /// each directory is the list: every one runs in `lint` unless it is named here as no guard.
+    /// A hook or tool suite added beside the others is one no gate runs until someone lists it,
+    /// so each directory is the list: every one runs in `lint` unless it is named here as no
+    /// guard.
     #[test]
     fn lint_runs_every_hook_suite_on_disk() {
         // A hook that reminds; it refuses no tool call.
@@ -1586,7 +1605,11 @@ mod tests {
         let l = labels("lint");
         // Positive control per directory: an empty or unreadable one must not pass as "all
         // listed".
-        for (rel, at_least) in [(".claude/hooks", 7), (".githooks", 3)] {
+        for (rel, at_least) in [
+            (".claude/hooks", 7),
+            (".githooks", 3),
+            (".claude/tools", 11),
+        ] {
             let dir = root().join(rel);
             let mut seen = 0;
             for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {rel}: {e}")) {

@@ -74,13 +74,31 @@ function StatusRow({
   );
 }
 
-const NOTIF_LABEL: Record<AgentNotification["kind"], string> = {
+/** What an agent's or a command's row says after its name. */
+const NOTIF_LABEL: Record<
+  Exclude<AgentNotification["kind"], keyof typeof BOARD_KIND>,
+  string
+> = {
   attention: "needs input",
   finished: "finished",
   error: "failed",
   command: "finished",
-  question: "· board question",
 };
+
+/**
+ * What a board notice is, said first: its title can be long and is the part
+ * cut short, so the kind always shows.
+ */
+const BOARD_KIND = {
+  question: "Question",
+  comment: "Comment",
+} as const;
+
+function isBoardKind(
+  kind: AgentNotification["kind"],
+): kind is keyof typeof BOARD_KIND {
+  return kind in BOARD_KIND;
+}
 
 const HOOK_AGENTS = ["claude", "codex", "gemini"] as const;
 
@@ -168,10 +186,22 @@ function NotificationRow({
           />
         )}
       </span>
-      <span className="min-w-0 flex-1 truncate text-sm text-foreground">
-        {n.title ?? displayAgent(n.agent)}{" "}
-        <span className="text-muted-foreground">{NOTIF_LABEL[n.kind]}</span>
-      </span>
+      {isBoardKind(n.kind) ? (
+        // The separator is the row's own text, never inside an element, so
+        // its spaces stay in the row's name.
+        <span className="flex min-w-0 flex-1 gap-1 text-sm text-foreground">
+          <span className="shrink-0 font-medium">{BOARD_KIND[n.kind]}</span>
+          {" · "}
+          <span className="min-w-0 truncate">
+            {n.title ?? displayAgent(n.agent)}
+          </span>
+        </span>
+      ) : (
+        <span className="min-w-0 flex-1 truncate text-sm text-foreground">
+          {n.title ?? displayAgent(n.agent)}{" "}
+          <span className="text-muted-foreground">{NOTIF_LABEL[n.kind]}</span>
+        </span>
+      )}
       <span className="shrink-0 text-[0.625rem] tabular-nums text-muted-foreground">
         {relativeTime(n.at)}
       </span>

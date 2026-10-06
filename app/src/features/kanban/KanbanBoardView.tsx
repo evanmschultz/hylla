@@ -23,8 +23,9 @@ export type OpenCard = (cardId: string, opener: HTMLButtonElement) => void;
 export const NEW_WORDS = ", new";
 
 /**
- * The bubble on a card's upper-right corner while it asks something this
- * reader has not opened yet (`seen.ts`). Drawn only: the card's own name says
+ * The bubble on a card's upper-right corner while it asks something, or holds
+ * a comment someone else wrote, that this reader has not opened yet
+ * (`seen.ts`). Drawn only: the card's own name says
  * "new", so it is read out once.
  */
 export function UnseenBubble(): ReactElement {

@@ -1481,7 +1481,7 @@ pub fn run() {
     match fs::protected::ProtectedSet::from_desktop(
         &desktop,
         hylla_config::Layer::from_env(),
-        dirs::home_dir().as_deref(),
+        &fs::protected::homes(),
     ) {
         Ok(set) => fs::protected::install(set),
         Err(refusal) => refuse_launch(&refusal, SETTINGS_REFUSAL_FILE),
@@ -1557,7 +1557,9 @@ pub fn run() {
             // Not a refusal: the hooks live in the agents' own config files, and
             // one that stays unconverted shows as off in the notifications panel,
             // where enabling it again rewrites it.
-            for failure in agent::migrate_legacy_hooks() {
+            for failure in
+                agent::migrate_legacy_hooks(&_app.config().identifier, dirs::home_dir().as_deref())
+            {
                 log::error!("agent notifications: {failure}");
             }
             notices::install(_app.handle());

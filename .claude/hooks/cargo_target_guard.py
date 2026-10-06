@@ -629,9 +629,10 @@ def _split_wrapper(name, args):
             i += 1
     rest = args[i + positionals:]
     # `time` is a reserved word and binds a following assignment as a prefix; reading every
-    # wrapper that way only ever finds more invocations, never fewer.
+    # wrapper that way only ever finds more invocations, never fewer. `--` ends env's options but
+    # not its assignments, so any word holding `=` is still skipped there.
     k = 0
-    while k < len(rest) and ASSIGN_WORD.match(rest[k]):
+    while k < len(rest) and (ASSIGN_WORD.match(rest[k]) or (name == "env" and "=" in rest[k])):
         k += 1
     return rest[k:], opts, unknown
 
