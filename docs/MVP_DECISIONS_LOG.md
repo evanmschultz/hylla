@@ -17829,3 +17829,15 @@ board's controls stay permanently open; agent ids repeat.
 
 Broken if: an agent id repeats; a compacted agent gets a new id; a demo is cut from MVP without a
 new ruling; deny rules for those two guards appear in settings.
+
+## DL-536 · AUTO MODE STAYS; SAFETY GUARDS ARE PROVEN RED-FIRST (dev-ruled 2026-10-05, board card dde2ef85: "A")
+
+1. Auto mode stays the default permission mode (set by /doctor, 2026-10-05).
+2. Its classifier refuses edits that weaken a safety guard, so for safety-guard code the verify
+   stage (HYLLA §4) proves a guard by running its test against the code from before the guard (or
+   before the change) — git always has it — and watching it fail. Everything else keeps the
+   ordinary break-on-purpose check.
+3. Hardening a guard is never blocked. If a hand-made break is ever truly needed, the developer
+   switches that session out of auto mode for that check.
+
+Broken if: a safety guard lands with no test watched failing against the earlier code.
