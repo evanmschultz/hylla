@@ -1,22 +1,95 @@
-"""Every spelling of `git worktree add` is refused; everything else passes."""
+"""Every spelling of `git worktree add` aimed at the Hylla repository, or at a repository the
+guard cannot name, is refused; one aimed at another repository passes; everything else passes."""
 
 import json
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 GUARD = Path(__file__).with_name("lane_mint_guard.py")
+# The worktree this test file sits in: a Hylla worktree, whichever lane or main it is.
+HYLLA_WORKTREE = Path(__file__).resolve().parents[2]
 
 
-def decide(command: str, tool: str = "Bash") -> str:
+def decide(command: str, tool: str = "Bash", cwd: str | None = None) -> str:
+    event = {"tool_name": tool, "tool_input": {"command": command}}
+    if cwd is not None:
+        event["cwd"] = cwd
     out = subprocess.run(
         [sys.executable, "-B", str(GUARD)],
-        input=json.dumps({"tool_name": tool, "tool_input": {"command": command}}),
+        input=json.dumps(event),
         capture_output=True,
         text=True,
         check=True,
     ).stdout
     return "deny" if '"deny"' in out else "allow"
+
+
+def git(*args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+
+def repo_target_failures() -> list[str]:
+    """Which repository `worktree add` reaches decides: another repo (bage has no lanes.py) is
+    allowed, the Hylla repo however it is reached is refused, and an unnamed target is refused."""
+    hylla_common = git(
+        "-C", str(HYLLA_WORKTREE), "rev-parse", "--path-format=absolute", "--git-common-dir"
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        other = Path(tmp, "other").resolve()
+        other.mkdir()
+        git("-C", str(other), "init", "-q", "-b", "main")
+        git("-C", str(other), "commit", "-q", "--allow-empty", "-m", "x")
+        # A second copy of Hylla elsewhere: a different git dir, still a repo lanes.py serves.
+        copy = Path(tmp, "copy").resolve()
+        (copy / ".claude" / "tools").mkdir(parents=True)
+        (copy / ".claude" / "tools" / "lanes.py").write_text("")
+        git("-C", str(copy), "init", "-q", "-b", "main")
+        git("-C", str(copy), "add", ".")
+        git("-C", str(copy), "commit", "-q", "-m", "x")
+        lane = f"{tmp}/lanes/lsp-pipeline"
+        bage_style = f"git worktree add -q -b perf/lsp-pipeline {lane} main"
+        allowed = [
+            (f"cd {other} && {bage_style}", None),
+            (f"git -C {other} worktree add -q -b perf/x {lane} main", None),
+            (bage_style, str(other)),
+            (f"git --git-dir={other}/.git worktree add -q -b perf/x {lane} main", None),
+        ]
+        denied = [
+            (bage_style, str(HYLLA_WORKTREE)),
+            (f"cd {HYLLA_WORKTREE} && {bage_style}", None),
+            (f"git -C {HYLLA_WORKTREE} worktree add -q -b x {lane} main", None),
+            (f"cd {other} && git -C {HYLLA_WORKTREE} worktree add -q -b x {lane} main", None),
+            (f"cd {hylla_common} && {bage_style}", None),
+            (f"git --git-dir={hylla_common} worktree add -q -b x {lane} main", None),
+            (f"cd {copy} && {bage_style}", None),
+            # Unresolvable targets fail closed.
+            (bage_style, None),
+            (f"cd $REPO && {bage_style}", str(other)),
+            (f"git -C $REPO worktree add {lane}", str(other)),
+            (f"cd ~/x && {bage_style}", str(other)),
+            (f"cd {tmp}/missing && {bage_style}", None),
+            (f"cd {other} || {bage_style}", None),
+            (f"cd {other}; {bage_style}", None),
+            (f"(cd {other}) && {bage_style}", str(HYLLA_WORKTREE)),
+            (f"cd {other} && echo $(git worktree add {lane})", None),
+            (f"cd {other} && bash -c '{bage_style}'", None),
+            (f"cd {other} && GIT_DIR={hylla_common} {bage_style}", None),
+            (f"cd {other} && env GIT_DIR={hylla_common} {bage_style}", None),
+            (f"cd {other} && git -c core.worktree=/x worktree add {lane}", None),
+            (f"cd {other} && pushd {HYLLA_WORKTREE} && {bage_style}", None),
+            (f"cd {other} && {bage_style} && git -C {HYLLA_WORKTREE} worktree add {lane}2", None),
+            (f"cd {other} && cd .. && cd {HYLLA_WORKTREE} && {bage_style}", None),
+        ]
+        out = [f"should ALLOW (cwd={c}): {cmd}" for cmd, c in allowed if decide(cmd, cwd=c) != "allow"]
+        out += [f"should DENY (cwd={c}): {cmd}" for cmd, c in denied if decide(cmd, cwd=c) != "deny"]
+    return out
 
 
 DENIED = [
@@ -180,7 +253,14 @@ def pre_commit_advice_failures() -> list[str]:
 def main() -> int:
     failures = pre_commit_advice_failures()
     failures += [f"should DENY: {c}" for c in DENIED if decide(c) != "deny"]
+    # The same spellings from inside a Hylla worktree, as the hook sees them in a session here.
+    failures += [
+        f"should DENY (cwd=hylla): {c}"
+        for c in DENIED
+        if decide(c, cwd=str(HYLLA_WORKTREE)) != "deny"
+    ]
     failures += [f"should ALLOW: {c}" for c in ALLOWED if decide(c) != "allow"]
+    failures += repo_target_failures()
     if decide("git worktree add x", tool="Read") != "allow":
         failures.append("should ALLOW: non-Bash tool")
     for line in failures:
