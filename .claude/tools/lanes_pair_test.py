@@ -333,6 +333,10 @@ def refuses_a_list_that_does_not_ship_before_anything_else():
         expect("--declare board", pair(r, "--declare", "board"), 3,
                "the one that ships is full-app")
         expect_untouched("--declare board", r, asked=False)
+    with rig() as r:
+        expect("--declare with no lane checkout", pair(r, "--declare", "full-app"), 3,
+               "no lane checkout", f"{os.sep}wt-x")
+        expect_untouched("--declare with no lane checkout", r, asked=False)
 
 
 def steps_of(r):
@@ -426,7 +430,7 @@ def a_failing_phone_step_fails_loud_without_the_link():
 @case
 def declare_runs_after_pairing_through_the_declare_verb():
     with rig() as r:
-        got = pair(r, "--declare", "full-app")
+        got = pair(r, "--declare", "full-app", "--lane", dt.LANE)
         expect("pair --declare full-app", got, 0)
         code, out, _ = got
         if code:
