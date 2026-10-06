@@ -15,6 +15,8 @@ const FACE_BYTES: Record<number, ArrayBuffer> = {
   400: new ArrayBuffer(4),
   700: new ArrayBuffer(8),
 };
+/** A family installed with its regular face only, as Andale Mono ships. */
+const REGULAR_ONLY = "Plain Mono";
 
 /** What the host is asked, in order, and what it answers. */
 const host = vi.hoisted(() => ({
@@ -35,11 +37,16 @@ vi.mock("@tauri-apps/api/core", () => ({
     if (cmd === "installed_font_family") {
       const name = String(args.name);
       await host.gates.get(name);
-      if (host.system.has(name)) return { family: name, system: true };
+      if (host.system.has(name)) {
+        return { family: name, system: true, bold: true };
+      }
       const known = IOSEVKA_NAMES.some(
         (n) => n.toLowerCase() === name.trim().toLowerCase(),
       );
-      if (known) return { family: IOSEVKA, system: false };
+      if (known) return { family: IOSEVKA, system: false, bold: true };
+      if (name === REGULAR_ONLY) {
+        return { family: REGULAR_ONLY, system: false, bold: false };
+      }
       throw { kind: "not_installed", family: name };
     }
     if (cmd === "installed_font_face") {
@@ -49,6 +56,8 @@ vi.mock("@tauri-apps/api/core", () => ({
         throw { kind: "read", path: `/fonts/${family}.ttf`, error: "denied" };
       }
       if (family === IOSEVKA && bytes) return bytes;
+      // The host answers any weight with the nearest face: here, the regular.
+      if (family === REGULAR_ONLY) return FACE_BYTES[400];
       throw { kind: "not_installed", family };
     }
     throw new Error(`unexpected ${cmd}`);
@@ -143,6 +152,32 @@ describe("every spelling of an installed font", () => {
     stacks.forEach((s, i) => {
       expect(s).toBe(`"${alias}", ${stackOf(spellings[i] ?? "")}`);
     });
+  });
+
+  it("with no bold face, registers the regular only, so bold is drawn bold", async () => {
+    const face = await fresh();
+    await face.loadTerminalFace(stackOf(REGULAR_ONLY), "normal");
+    expect(face.terminalFontRefusal()).toBeNull();
+    // The regular face registered at 700 would be drawn for bold as it is.
+    expect(added.map((a) => a.weight)).toEqual(["400"]);
+    expect(
+      host.asked
+        .filter((a) => a.cmd === "installed_font_face")
+        .map((a) => a.args.weight),
+    ).toEqual([400]);
+    // The missing bold does not hold the face back from the terminal.
+    expect(face.terminalStack(stackOf(REGULAR_ONLY), "normal")).toBe(
+      `"${added[0]?.family}", ${stackOf(REGULAR_ONLY)}`,
+    );
+  });
+
+  it("with no bold face and a bold setting, registers the regular at its own weight", async () => {
+    const face = await fresh();
+    await face.loadTerminalFace(stackOf(REGULAR_ONLY), "bold");
+    expect(added.map((a) => a.weight)).toEqual(["400"]);
+    expect(face.terminalStack(stackOf(REGULAR_ONLY), "bold")).toBe(
+      `"${added[0]?.family}", ${stackOf(REGULAR_ONLY)}`,
+    );
   });
 
   it("a font macOS ships is drawn as declared, with no web font", async () => {

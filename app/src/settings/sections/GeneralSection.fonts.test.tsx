@@ -21,7 +21,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     // The font lookup as `fonts.rs` answers: one installed font, by name.
     if (cmd === "installed_font_family") {
       if (args.name === "IosevkaTerm Nerd Font Mono") {
-        return { family: args.name, system: false };
+        return { family: args.name, system: false, bold: true };
       }
       throw { kind: "not_installed", family: args.name };
     }

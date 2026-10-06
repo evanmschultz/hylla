@@ -84,7 +84,9 @@ vi.mock("@tauri-apps/api/core", () => ({
     args: { family: string; weight: number; name: string },
   ) => {
     if (cmd === "installed_font_family") {
-      if (args.name === INSTALLED) return { family: INSTALLED, system: false };
+      if (args.name === INSTALLED) {
+        return { family: INSTALLED, system: false, bold: true };
+      }
       throw { kind: "not_installed", family: args.name };
     }
     if (cmd !== "installed_font_face") throw new Error(`unexpected ${cmd}`);

@@ -62,6 +62,10 @@ pub struct InstalledFamily {
     pub family: String,
     /// A font macOS ships, which every canvas draws already.
     pub system: bool,
+    /// The family has an upright face of its own at a bold weight. Without
+    /// one the page registers the regular face only, so WebKit draws bold
+    /// itself; the regular face registered as bold would draw bold as regular.
+    pub bold: bool,
 }
 
 /// The installed family `name` means, by any of its names in any case, once
@@ -113,9 +117,12 @@ fn not_installed(name: &str) -> FontFaceError {
 }
 
 fn family_of_name(name: &str) -> Result<InstalledFamily, FontFaceError> {
-    let faces = installed_faces()?;
-    let family = resolve_family(&faces, name).ok_or_else(|| not_installed(name))?;
-    let path = nearest_upright(&faces, family, 400).ok_or_else(|| not_installed(name))?;
+    family_in(&installed_faces()?, name)
+}
+
+fn family_in(faces: &[Face], name: &str) -> Result<InstalledFamily, FontFaceError> {
+    let family = resolve_family(faces, name).ok_or_else(|| not_installed(name))?;
+    let path = nearest_upright(faces, family, 400).ok_or_else(|| not_installed(name))?;
     let system = path.starts_with(SYSTEM_FONTS);
     if !system && is_collection(path)? {
         return Err(FontFaceError::Collection {
@@ -126,7 +133,17 @@ fn family_of_name(name: &str) -> Result<InstalledFamily, FontFaceError> {
     Ok(InstalledFamily {
         family: family.to_owned(),
         system,
+        bold: has_bold_face(faces, family),
     })
+}
+
+/// Whether `family` has an upright face at CSS 600 or heavier. A medium face
+/// registered as bold would be drawn as it is, thinner than bold.
+fn has_bold_face(faces: &[Face], family: &str) -> bool {
+    let bold_from = core_text_weight(600);
+    faces
+        .iter()
+        .any(|f| f.family == family && !f.italic && f.weight >= bold_from)
 }
 
 fn face_bytes(name: &str, weight: u16) -> Result<Vec<u8>, FontFaceError> {
@@ -235,7 +252,11 @@ fn core_text_weight(css: u16) -> f64 {
     }
     for pair in POINTS.windows(2) {
         let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
-        if css <= x1 {
+        // Exact at a named point: a face Core Text reports at 0.3 is at 600.
+        if css == x1 {
+            return y1;
+        }
+        if css < x1 {
             return y0 + (y1 - y0) * (css - x0) / (x1 - x0);
         }
     }
@@ -477,6 +498,22 @@ mod matching {
     }
 
     #[test]
+    fn only_a_face_of_its_own_at_a_bold_weight_is_bold() {
+        let faces = installed();
+        assert!(has_bold_face(&faces, "IosevkaTerm Nerd Font Mono"));
+        // Regular only: bold is the regular face, which is not bold.
+        assert!(!has_bold_face(&faces, "Decoy"));
+        let mut lighter = faces.clone();
+        lighter.retain(|f| f.postscript != "IosevkaTermNFM-Bold");
+        // An italic bold or a medium face is no upright bold either.
+        lighter.push(iosevka("IosevkaTermNFM-BoldItalic", "", 0.4, true));
+        lighter.push(iosevka("IosevkaTermNFM-Medium", "", 0.23, false));
+        assert!(!has_bold_face(&lighter, "IosevkaTerm Nerd Font Mono"));
+        lighter.push(iosevka("IosevkaTermNFM-SemiBold", "", 0.3, false));
+        assert!(has_bold_face(&lighter, "IosevkaTerm Nerd Font Mono"));
+    }
+
+    #[test]
     fn the_weight_picks_an_upright_face_of_the_resolved_family() {
         let faces = installed();
         let family = resolve_family(&faces, "IosevkaTerm NFM").unwrap();
@@ -537,7 +574,8 @@ mod tests {
                 family_of_name(typed),
                 Ok(InstalledFamily {
                     family: FAMILY.into(),
-                    system: true
+                    system: true,
+                    bold: true,
                 }),
                 "{typed:?}"
             );
@@ -582,7 +620,62 @@ mod tests {
             family_of_name("menlo"),
             Ok(InstalledFamily {
                 family: "Menlo".into(),
-                system: true
+                system: true,
+                bold: true,
+            })
+        );
+    }
+
+    #[test]
+    fn a_family_with_no_bold_face_says_so() {
+        // Andale Mono ships as one regular face and nothing else.
+        assert_eq!(
+            family_of_name("Andale Mono"),
+            Ok(InstalledFamily {
+                family: "Andale Mono".into(),
+                system: true,
+                bold: false,
+            })
+        );
+    }
+
+    /// `family`'s regular face copied out of the system folder, where a user's
+    /// own fonts live, under a family name of its own.
+    fn installed_copy(dir: &Path, family: &str, of: &str) -> Vec<Face> {
+        let from = face_path(of, 400).expect("system face");
+        let path = dir.join(from.file_name().unwrap());
+        std::fs::copy(&from, &path).unwrap();
+        vec![Face {
+            family: family.into(),
+            postscript: family.replace(' ', ""),
+            display: family.into(),
+            weight: 0.0,
+            italic: false,
+            path,
+        }]
+    }
+
+    #[test]
+    fn a_users_collection_is_refused_before_the_page_registers_it() {
+        let dir = tempfile::tempdir().unwrap();
+        // The positive control: the same lookup on a single face accepts it.
+        let single = installed_copy(dir.path(), "Courier Copy", FAMILY);
+        assert_eq!(
+            family_in(&single, "courier copy"),
+            Ok(InstalledFamily {
+                family: "Courier Copy".into(),
+                system: false,
+                bold: false,
+            })
+        );
+        // Menlo's file holds all four faces: a web font is one.
+        let collection = installed_copy(dir.path(), "Menlo Copy", "Menlo");
+        let path = collection[0].path.display().to_string();
+        assert_eq!(
+            family_in(&collection, "Menlo Copy"),
+            Err(FontFaceError::Collection {
+                family: "Menlo Copy".into(),
+                path
             })
         );
     }

@@ -16,7 +16,11 @@ import {
 import { detectMonoFontFamily, resolveFontFamily } from "@/lib/fonts";
 import { cn } from "@/lib/utils";
 import { UnlockWithSetting } from "@/mobile/UnlockWithSetting";
-import { FONT_SIZES } from "@/modules/settings/fontSettings";
+import {
+  FONT_SIZES,
+  type TerminalFontField,
+  terminalFontField,
+} from "@/modules/settings/fontSettings";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import type { ThemePref } from "@/modules/settings/store";
@@ -721,18 +725,17 @@ function SizeSelect({
   );
 }
 
-type TerminalFontProblem = { field: "terminal" | "code"; reason: string };
+type TerminalFontProblem = { field: TerminalFontField; reason: string };
 
 /**
  * Why the terminal cannot draw the font it is set to, and which field sets
- * that font: its own while the switch is on and the box is filled, else the
- * Code font. Asked of the host the terminal asks, so the two always agree.
+ * that font (`terminalFontField`). Asked of the host the terminal asks, so the
+ * two always agree.
  */
 function useTerminalFontProblem(phone: boolean): TerminalFontProblem | null {
-  const override = usePreferencesStore((s) => s.terminalFontOverride);
   const own = usePreferencesStore((s) => s.terminalFontFamily);
   const code = usePreferencesStore((s) => s.codeFontFamily);
-  const field = override && own.trim() ? "terminal" : "code";
+  const field = usePreferencesStore(terminalFontField);
   const family = field === "terminal" ? own.trim() : code;
   const [found, setFound] = useState<{ family: string; reason: string }>();
   useEffect(() => {

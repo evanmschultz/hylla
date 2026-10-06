@@ -30,9 +30,11 @@ const PAGE_FAMILIES = new Set([
 
 /** xterm's bold weight: `fontWeightBold` is left at its default. */
 const BOLD = 700;
+/** The lightest weight `fonts.rs` counts as a bold face. */
+const BOLD_FROM = 600;
 
 /** What the host says a typed name means (`fonts.rs`, `InstalledFamily`). */
-type Installed = { family: string; system: boolean };
+type Installed = { family: string; system: boolean; bold: boolean };
 
 type Lookup = { ok: true; found: Installed } | { ok: false; reason: string };
 
@@ -61,9 +63,15 @@ function cssWeight(weight: string): number {
   return Number.isFinite(n) && n > 0 ? n : 400;
 }
 
-/** The weights a terminal draws at: its own, and bold. */
-function weightsFor(weight: string): number[] {
-  return [...new Set([cssWeight(weight), BOLD])];
+/**
+ * The weights to register the family's faces at: the terminal's own and bold.
+ * A family with no bold face is registered once, below bold, so WebKit draws
+ * bold itself: the regular face registered as bold is drawn as it is.
+ */
+function weightsFor(weight: string, found: Installed): number[] {
+  const own = cssWeight(weight);
+  if (!found.bold) return [own >= BOLD_FROM ? 400 : own];
+  return [...new Set([own, BOLD])];
 }
 
 /** The first family of a stack, unquoted, when the page may lack it. */
@@ -174,7 +182,9 @@ export async function loadTerminalFace(
   let reason: string | null = lookup.ok ? null : lookup.reason;
   if (lookup.ok && !lookup.found.system) {
     const failed = await Promise.all(
-      weightsFor(weight).map((w) => loadWeight(lookup.found.family, w)),
+      weightsFor(weight, lookup.found).map((w) =>
+        loadWeight(lookup.found.family, w),
+      ),
     );
     reason = failed.find((r) => r !== null) ?? null;
   }
@@ -191,7 +201,7 @@ export function terminalStack(stack: string, weight: string): string {
   const head = installedHead(stack);
   const found = head ? familyOf.get(head) : undefined;
   if (!found || found.system) return stack;
-  const ready = weightsFor(weight).every((w) =>
+  const ready = weightsFor(weight, found).every((w) =>
     loaded.has(`${found.family}\u0000${w}`),
   );
   return ready ? `"${aliasFor(found.family)}", ${stack}` : stack;
