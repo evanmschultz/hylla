@@ -1581,8 +1581,8 @@ mod tests {
     /// each directory is the list: every one runs in `lint` unless it is named here as no guard.
     #[test]
     fn lint_runs_every_hook_suite_on_disk() {
-        // Hooks that record or remind; none of them refuses a tool call.
-        const NOT_GUARDS: [&str; 2] = ["agent_audit_test.py", "wave_hygiene_test.py"];
+        // A hook that reminds; it refuses no tool call.
+        const NOT_GUARDS: [&str; 1] = ["wave_hygiene_test.py"];
         let l = labels("lint");
         // Positive control per directory: an empty or unreadable one must not pass as "all
         // listed".

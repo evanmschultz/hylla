@@ -2151,7 +2151,7 @@ CASES += [
      "ALLOW"),
     # The twins: the same grammar still judges every file it names.
     ("chmod +x on a repo hook stays refused",
-     "chmod +x .claude/hooks/agent_record.sh", BUILD, "DENY-MECHANISM"),
+     "chmod +x .claude/hooks/subagent_gate.py", BUILD, "DENY-MECHANISM"),
     ("dd onto a repo file stays refused", "dd if=/dev/zero of=HYLLA.md",
      BUILD, "DENY-MECHANISM"),
     ("chmod octal on a repo file", "chmod 755 HYLLA.md", BUILD,
