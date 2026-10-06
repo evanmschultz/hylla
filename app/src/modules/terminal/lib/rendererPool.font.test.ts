@@ -83,7 +83,12 @@ beforeAll(() => {
   globalThis.requestAnimationFrame = () => 0;
   globalThis.cancelAnimationFrame = () => {};
   pool.configureRendererPool({
-    resolveLeaf: () => ({ writeToPty() {}, resizePty() {}, kickPty() {} }),
+    resolveLeaf: () => ({
+      writeToPty() {},
+      inputRefusal: () => null,
+      resizePty() {},
+      kickPty() {},
+    }),
     evictLeaf() {},
     isLeafFocused: () => false,
     isLeafBlocks: () => false,

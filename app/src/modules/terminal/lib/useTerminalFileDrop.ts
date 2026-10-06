@@ -49,10 +49,13 @@ export function useTerminalFileDrop(): void {
             reportDropFailure(NO_PATH_DROP);
             return;
           }
-          if (pasteIntoLeaf(leafId, formatDroppedPaths(p.paths))) {
+          const pasted = pasteIntoLeaf(leafId, formatDroppedPaths(p.paths));
+          if (pasted.reached) {
             clearDropFailure();
           } else {
-            reportDropFailure("The terminal under the drop is not open.");
+            reportDropFailure(
+              `The terminal is not taking input right now: ${pasted.reason}.`,
+            );
           }
         }
       })

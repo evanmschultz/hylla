@@ -629,6 +629,22 @@ ensureAgentActivityListener((ptyId) => {
   if (s) scheduleHiddenRelease(leafId, s);
 });
 
+/**
+ * Why typing sent now would reach no shell, or null when it would. The
+ * bridge below and xterm's disabled stdin both drop typing without a word, so
+ * a paste asks first and is never shown as done when it went nowhere.
+ */
+function typingRefusal(s: Session): string | null {
+  if (s.replyMute > 0)
+    return "it is redrawing its screen; try again in a moment";
+  if (s.spawnFailed)
+    return "its shell is not running; press Enter in it for a new shell";
+  if (s.shellExited) return "its shell has ended";
+  if (s.blocks && s.blockMode === "prompt")
+    return "at a prompt it takes typing in the input bar below";
+  return null;
+}
+
 configureRendererPool({
   resolveLeaf(leafId) {
     const s = sessions.get(leafId);
@@ -645,6 +661,7 @@ configureRendererPool({
         if (s.pty) writePty(leafId, s, s.pty, data);
         else queuePendingInput(s, data);
       },
+      inputRefusal: () => typingRefusal(s),
       resizePty: (cols, rows) => {
         // The desktop owns a remote session's size; only its Size frames set
         // it. A terminal another device took is theirs on the same terms, and

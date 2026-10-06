@@ -26,6 +26,7 @@ vi.mock("@xterm/xterm", () => ({
     rows = 24;
     buffer = { active: { type: "normal", length: 0 } };
     pasted: string[] = [];
+    dataListener: ((d: string) => void) | null = null;
     _core = {
       _charSizeService: {
         _measureStrategy: { measure: () => ({ width: 7, height: 16 }) },
@@ -38,7 +39,8 @@ vi.mock("@xterm/xterm", () => ({
     open() {}
     loadAddon() {}
     attachCustomKeyEventHandler() {}
-    onData() {
+    onData(cb: (d: string) => void) {
+      this.dataListener = cb;
       return { dispose() {} };
     }
     clear() {}
@@ -47,8 +49,12 @@ vi.mock("@xterm/xterm", () => ({
     write() {}
     focus() {}
     refresh() {}
+    // As xterm does: with stdin disabled a paste is discarded, otherwise it
+    // fires onData before returning.
     paste(text: string) {
+      if (this.options.disableStdin) return;
       this.pasted.push(text);
+      this.dataListener?.(text);
     }
     hasSelection() {
       return false;
@@ -88,9 +94,12 @@ vi.mock("@tauri-apps/api/webview", () => ({
 }));
 
 const { acquireSlot, configureRendererPool } = await import("./rendererPool");
-const { clipboardFailure, dismissClipboardFailure } = await import(
-  "./terminalClipboard"
-);
+const { clipboardFailure, dismissClipboardFailure, reportDropFailure } =
+  await import("./terminalClipboard");
+
+// The session's side of the bridge: what reached the shell, and why typing
+// would not right now (null when it would).
+const shell = { written: [] as string[], refusal: null as string | null };
 const { useTerminalFileDrop } = await import("./useTerminalFileDrop");
 
 beforeAll(() => {
@@ -101,7 +110,10 @@ beforeAll(() => {
   };
   configureRendererPool({
     resolveLeaf: () => ({
-      writeToPty() {},
+      writeToPty(d: string) {
+        if (shell.refusal === null) shell.written.push(d);
+      },
+      inputRefusal: () => shell.refusal,
       resizePty() {},
       kickPty() {},
     }),
@@ -118,6 +130,8 @@ beforeEach(() => {
   dismissClipboardFailure();
   drag.handler = null;
   drag.listenError = null;
+  shell.written = [];
+  shell.refusal = null;
 });
 afterEach(() => {
   cleanup();
@@ -125,14 +139,14 @@ afterEach(() => {
 });
 
 let nextLeaf = 100;
-function bind(leafId: number) {
+function bind(leafId: number, shellExited = false) {
   const slot = acquireSlot({
     leafId,
     container: document.createElement("div"),
     snapshot: null,
     altScreen: false,
     drainRing: () => {},
-    shellExited: false,
+    shellExited,
     searchQuery: null,
     cols: 80,
     rows: 24,
@@ -140,7 +154,10 @@ function bind(leafId: number) {
     registerOsc: () => [],
     onSearchReady: () => {},
   });
-  return slot.term as unknown as { pasted: string[] };
+  // The pool holds five slots and hands an earlier test's terminal back.
+  const term = slot.term as unknown as { pasted: string[] };
+  term.pasted = [];
+  return term;
 }
 
 /** A pane for `leafId` filling the window, so every drop point lands on it. */
@@ -169,7 +186,50 @@ describe("a file dropped on a terminal", () => {
     await listening();
     drop(["/tmp/it's mine.png"]);
     expect(term.pasted).toEqual(["/tmp/it\\'s\\ mine.png "]);
+    expect(shell.written).toEqual(["/tmp/it\\'s\\ mine.png "]);
     expect(clipboardFailure()).toBeNull();
+  });
+
+  it("clears an earlier drop alert once a drop lands", async () => {
+    const leaf = nextLeaf++;
+    bind(leaf);
+    paneOnScreen(leaf);
+    await listening();
+    reportDropFailure("an earlier drop failed");
+    drop(["/tmp/a.png"]);
+    expect(shell.written).toEqual(["/tmp/a.png "]);
+    expect(clipboardFailure()).toBeNull();
+  });
+
+  // The shell is mid-replay (a phone mirror or a reattach): its bridge drops
+  // whatever is typed, so the paste reaches nobody.
+  it("shows why when the terminal drops typing right now", async () => {
+    const leaf = nextLeaf++;
+    bind(leaf);
+    paneOnScreen(leaf);
+    await listening();
+    shell.refusal = "it is redrawing its screen; try again in a moment";
+    drop(["/tmp/a.png"]);
+    expect(shell.written).toEqual([]);
+    expect(clipboardFailure()).toMatchObject({ action: "drop" });
+    expect(clipboardFailure()?.reason).toBe(
+      "The terminal is not taking input right now: it is redrawing its screen; try again in a moment.",
+    );
+  });
+
+  // xterm discards a paste while stdin is disabled: an ended shell, or a
+  // blocks-mode prompt that takes typing in its own input bar.
+  it("shows why when the terminal has stdin disabled", async () => {
+    const leaf = nextLeaf++;
+    bind(leaf, true);
+    paneOnScreen(leaf);
+    await listening();
+    drop(["/tmp/a.png"]);
+    expect(shell.written).toEqual([]);
+    expect(clipboardFailure()).toMatchObject({ action: "drop" });
+    expect(clipboardFailure()?.reason).toMatch(
+      /^The terminal is not taking input right now: /,
+    );
   });
 
   it("types a screenshot thumbnail's staged file by its own path", async () => {

@@ -1,4 +1,9 @@
 import { dropPointToCss, NO_PATH_DROP } from "@/lib/dropPoint";
+import {
+  clearDropFailure,
+  reasonOf,
+  reportDropFailure,
+} from "@/modules/terminal/lib/terminalClipboard";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -70,7 +75,10 @@ export function useExplorerFileDrop({ rootPath, isDir, onCopied }: Options) {
             destDir: dir,
             workspace: currentWorkspaceEnv(),
           })
-            .then(() => onCopied(dir))
+            .then(() => {
+              clearDropFailure();
+              onCopied(dir);
+            })
             .catch((err) => toast.error(`Copy failed: ${String(err)}`));
         }
       })
@@ -79,7 +87,9 @@ export function useExplorerFileDrop({ rootPath, isDir, onCopied }: Options) {
         else unlisten = fn;
       })
       .catch((err) =>
-        console.error("[hylla] explorer drop listen failed:", err),
+        reportDropFailure(
+          `Hylla cannot receive dropped files: ${reasonOf(err)}`,
+        ),
       );
 
     return () => {
