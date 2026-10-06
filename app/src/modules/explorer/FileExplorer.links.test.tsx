@@ -114,6 +114,72 @@ it("a click on a link to a folder opens it in place", async () => {
   await waitFor(() => expect(row("/proj/to-src/main.ts")).toBeNull());
 });
 
+it("a folder opened again shows what changed in it while it was folded", async () => {
+  render(<FileExplorer rootPath="/proj" onOpenFile={() => {}} />);
+  await listed();
+  fireEvent.click(row("/proj/to-src") as HTMLElement);
+  await waitFor(() => expect(row("/proj/to-src/main.ts")).not.toBeNull());
+  fireEvent.click(row("/proj/to-src") as HTMLElement);
+  await waitFor(() => expect(row("/proj/to-src/main.ts")).toBeNull());
+  // Folded, nothing watches it: only a fresh read can learn of this.
+  const folder = DISK.folders["/proj/to-src"];
+  folder.push({ name: "added.ts", kind: "file" });
+  try {
+    fireEvent.click(row("/proj/to-src") as HTMLElement);
+    await waitFor(() => expect(row("/proj/to-src/added.ts")).not.toBeNull());
+  } finally {
+    folder.pop();
+  }
+  // Folded again: the tree remembers what was open for the next case's mount.
+  fireEvent.click(row("/proj/to-src") as HTMLElement);
+  await waitFor(() => expect(row("/proj/to-src/main.ts")).toBeNull());
+});
+
+/** Arrows down the tree, as the keyboard does, until `path` is selected. */
+function arrowTo(path: string): HTMLElement {
+  const tree = document.querySelector<HTMLElement>('[role="tree"]');
+  if (!tree) throw new Error("no tree");
+  for (let i = 0; i < 10; i++) {
+    const at = tree.getAttribute("aria-activedescendant");
+    if (at && document.getElementById(at) === row(path)) return tree;
+    fireEvent.keyDown(tree, { key: "ArrowDown" });
+  }
+  throw new Error(`the arrows never reached ${path}`);
+}
+
+it("Enter opens a link as a click does: a folder in place, a file in the editor", async () => {
+  const onOpenFile = vi.fn();
+  render(<FileExplorer rootPath="/proj" onOpenFile={onOpenFile} />);
+  await listed();
+  fireEvent.keyDown(arrowTo("/proj/to-src"), { key: "Enter" });
+  await waitFor(() => expect(row("/proj/to-src/main.ts")).not.toBeNull());
+  expect(row("/proj/to-src")?.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.keyDown(arrowTo("/proj/to-readme"), { key: "Enter" });
+  await waitFor(() =>
+    expect(onOpenFile).toHaveBeenCalledWith("/proj/to-readme"),
+  );
+  expect(onOpenFile).toHaveBeenCalledTimes(1);
+  fireEvent.click(row("/proj/to-src") as HTMLElement);
+  await waitFor(() => expect(row("/proj/to-src/main.ts")).toBeNull());
+});
+
+it("a link that leads nowhere opens in the editor, which says why", async () => {
+  // `fs_stat` follows the link, so one to nothing is refused as missing.
+  mockIPC(
+    (cmd, args) => {
+      if (cmd === "fs_stat") throw "No such file or directory (os error 2)";
+      return DISK.handle(cmd, args);
+    },
+    { shouldMockEvents: true },
+  );
+  const onOpenFile = vi.fn();
+  render(<FileExplorer rootPath="/proj" onOpenFile={onOpenFile} />);
+  await listed();
+  fireEvent.click(row("/proj/to-src") as HTMLElement);
+  await waitFor(() => expect(onOpenFile).toHaveBeenCalledWith("/proj/to-src"));
+  expect(row("/proj/to-src")?.hasAttribute("aria-expanded")).toBe(false);
+});
+
 it("a click on a link to a file opens it in the editor", async () => {
   const onOpenFile = vi.fn();
   render(<FileExplorer rootPath="/proj" onOpenFile={onOpenFile} />);

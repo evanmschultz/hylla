@@ -502,6 +502,8 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     (failure: unknown, root: string | null, epoch: number) => void
   >(() => undefined);
   const skipExpansionWatchRef = useRef(false);
+  /** The open folders the last expansion pass saw, to tell which just opened. */
+  const openSeenRef = useRef<Set<string>>(expanded);
   const rootPathRef = useRef(rootPath);
   const rootEpochRef = useRef(0);
   const requestGenerationsRef = useRef<Map<string, number>>(new Map());
@@ -945,6 +947,11 @@ export function useFileTree(rootPath: string | null, options?: Options) {
   // new scope is skipped because the root lifecycle already reconciled the
   // restored expansion snapshot.
   useEffect(() => {
+    // A folded folder holds no watch lease, so what changed in it while folded
+    // was never heard: a folder that just opened is read again, cached or not.
+    const seen = openSeenRef.current;
+    const opened = new Set([...expanded].filter((p) => !seen.has(p)));
+    openSeenRef.current = expanded;
     if (skipExpansionWatchRef.current) {
       skipExpansionWatchRef.current = false;
       return;
@@ -983,7 +990,7 @@ export function useFileTree(rootPath: string | null, options?: Options) {
         for (const path of expanded) {
           if (
             isUnder(path, rootPath) &&
-            !nodesRef.current[path] &&
+            (!nodesRef.current[path] || opened.has(path)) &&
             !inFlightGenerationsRef.current.has(path)
           ) {
             void fetchChildren(path);

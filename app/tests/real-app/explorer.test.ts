@@ -258,16 +258,24 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
     });
 
     type Reply = {
-      hits: { path: string; rel: string; name: string; is_dir: boolean }[];
+      hits: {
+        path: string;
+        rel: string;
+        name: string;
+        is_dir: boolean;
+        score?: number;
+      }[];
       total: number;
       truncated: boolean;
       scan_limit: number;
       skipped_protected: string[];
     };
-    /** Everything but the order: the ranking is the desktop's alone. */
+    /** Everything but the order and score: the ranking is the desktop's alone. */
     const unranked = (r: Reply) => ({
       ...r,
-      hits: [...r.hits].sort((a, b) => a.rel.localeCompare(b.rel)),
+      hits: [...r.hits]
+        .map(({ score: _score, ...hit }) => hit)
+        .sort((a, b) => a.rel.localeCompare(b.rel)),
     });
     const ask = (query: string, page: { limit?: number; offset?: number }) => ({
       root: sroot,
