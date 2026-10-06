@@ -328,10 +328,19 @@ pub async fn warn_if_ntfy_declared(settings: SettingsDb) {
 /// token. It reads the declared variables from this app's environment, else a
 /// new terminal's: opened from Finder or the Dock, the app has none of them.
 static APPLE: LazyLock<Arc<ApnsSender>> = LazyLock::new(|| {
-    Arc::new(
-        ApnsSender::new(ApnsEndpoints::apple()).with_vars(Arc::new(AppThenTerminal::login_shell())),
-    )
+    Arc::new(desktop_sender(
+        ApnsEndpoints::apple(),
+        AppThenTerminal::login_shell(),
+    ))
 });
+
+/// A sender to `endpoints` that reads the declared variables from this app's environment, else
+/// from `vars`'s terminal. The app's sender and the tests build theirs here, so the tests prove the
+/// lookup the app sends with.
+#[must_use]
+pub(crate) fn desktop_sender(endpoints: ApnsEndpoints, vars: AppThenTerminal) -> ApnsSender {
+    ApnsSender::new(endpoints).with_vars(Arc::new(vars))
+}
 
 /// Sends one push to the phone and says what happened. The text is the
 /// request's title and body on one line; the tap opens the terminal on the

@@ -12,7 +12,7 @@ import {
   writeTerminalClipboard,
 } from "../lib/terminalClipboard";
 
-const ITEM = "gap-2 rounded-xl px-2.5 py-1.5 text-[0.8125rem]";
+const ITEM = "gap-2 rounded-sm px-2.5 py-1.5 text-[0.8125rem]";
 
 /** Pastes into the terminal on screen for `leafId`; an empty read still pastes. */
 export async function pasteIntoLeaf(leafId: number): Promise<void> {

@@ -1,6 +1,11 @@
 import type { TerminalPalette, Theme, ThemeColors, ThemeMode } from "./types";
 
-const COLOR_VAR: Record<keyof ThemeColors, string> = {
+// A theme sets colours only. The corner size is the app's one value
+// (`--radius` in `globals.css`), so a theme's `radius` is read and never
+// written: a theme that rounded its own corners would make pills.
+type AppliedColor = Exclude<keyof ThemeColors, "radius">;
+
+const COLOR_VAR: Record<AppliedColor, string> = {
   background: "--background",
   foreground: "--foreground",
   card: "--card",
@@ -28,7 +33,6 @@ const COLOR_VAR: Record<keyof ThemeColors, string> = {
   sidebarAccentForeground: "--sidebar-accent-foreground",
   sidebarBorder: "--sidebar-border",
   sidebarRing: "--sidebar-ring",
-  radius: "--radius",
 };
 
 const ANSI_VARS: readonly string[] = [
@@ -86,7 +90,7 @@ export function clearTheme(): void {
 }
 
 function writeColors(root: HTMLElement, c: ThemeColors): void {
-  for (const k of Object.keys(c) as (keyof ThemeColors)[]) {
+  for (const k of Object.keys(COLOR_VAR) as AppliedColor[]) {
     const v = c[k];
     if (v) root.style.setProperty(COLOR_VAR[k], v);
   }

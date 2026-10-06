@@ -40,7 +40,9 @@ biome cannot parse, broken toolchain — ALLOWS and prints the real error, becau
 unrecognised cause would hard-stop the only actor permitted to commit and would name a cause that is
 not the real one. The same hook refuses an added image outside the places images belong
 (`.githooks/image_location_guard.py`). git runs it for every commit however it is spelled;
-`git commit --no-verify` skips it, and a clone with no pre-commit shim in its hooks dir never runs it.
+`git commit --no-verify` skips it, and a clone with no pre-commit shim in its hooks dir never runs it:
+install the shim once per clone (`CONTRIBUTING.md`, "Install the commit hook"). The shim fails loud
+when the tracked hook is missing (DL-544 item 2).
 It is a convenience, NOT a capability boundary. **Neither is `subagent_gate.py` (DL-288, DL-543).**
 It reads a subagent's command string and refuses exactly this, nothing more:
 - git: `commit`, `merge`, `rebase`, `reset`, `push`, `pull`, `cherry-pick`, `revert`, `am`,

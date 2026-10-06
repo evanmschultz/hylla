@@ -56,9 +56,11 @@ pub(crate) fn terminal_env() -> Option<HashMap<String, String>> {
     read_terminal_env(&mut terminal_shell(&shell, PRINT_ENV))
 }
 
-/// A command printing only `names` from the environment, so nothing else a person's shell holds
-/// reaches this process. `None` when a name is not a plain variable name: the shell would read it
-/// as code.
+/// A command printing the environment's entries for `names`, so the rest of what a person's shell
+/// holds mostly stays in it. Not all of it: `grep` matches `^` after any newline, so a variable
+/// whose value holds a newline then `NAME=` is printed whole, and only [`terminal_vars`]'s name
+/// check keeps it out. `None` when a name is not a plain variable name: the shell would read it as
+/// code.
 fn print_only(names: &[&str]) -> Option<String> {
     let plain = |name: &&str| {
         let mut bytes = name.bytes();
@@ -153,5 +155,58 @@ mod tests {
                 ("HYLLA_TV_C".to_owned(), String::new()),
             ])
         );
+    }
+
+    /// A stand-in for a login shell whose environment is exactly `env`, so nothing the test
+    /// process inherited reaches it. It skips the terminal flags and runs the command it is given.
+    #[cfg(unix)]
+    fn fake_shell(dir: &std::path::Path, env: &[&str]) -> String {
+        use std::os::unix::fs::PermissionsExt as _;
+        let quoted: Vec<String> = env.iter().map(|pair| format!("'{pair}'")).collect();
+        let script = format!(
+            "#!/bin/sh\nwhile [ \"$#\" -gt 0 ] && [ \"$1\" != -c ]; do shift; done\n\
+             exec /usr/bin/env -i PATH=/usr/bin:/bin {} /bin/sh \"$@\"\n",
+            quoted.join(" ")
+        );
+        let path = dir.join("fake-shell");
+        std::fs::write(&path, script).expect("write the shell");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        path.to_str().expect("utf-8").to_owned()
+    }
+
+    /// Another variable whose value holds a newline then an asked name and `=` never comes back as
+    /// that name, nor as itself: `grep` lets its whole entry through, and the name check drops it.
+    #[cfg(unix)]
+    #[test]
+    fn a_value_holding_an_asked_name_after_a_newline_never_comes_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let decoy = "HYLLA_TV_OTHER=x\nAPNS_KEY_ID=from-another-value";
+        for (set, want) in [
+            (
+                vec![decoy, "APNS_KEY_ID=from-the-shell"],
+                HashMap::from([("APNS_KEY_ID".to_owned(), "from-the-shell".to_owned())]),
+            ),
+            (vec![decoy], HashMap::new()),
+        ] {
+            let shell = fake_shell(dir.path(), &set);
+
+            // Where grep lets the decoy through, the name check is what drops it.
+            #[cfg(target_os = "macos")]
+            {
+                let raw = env0_pairs(
+                    &between_markers(&mut terminal_shell(
+                        &shell,
+                        &print_only(&["APNS_KEY_ID"]).expect("plain"),
+                    ))
+                    .expect("both markers"),
+                );
+                assert!(
+                    raw.contains_key("HYLLA_TV_OTHER"),
+                    "grep printed the decoy, so this test reaches the name check"
+                );
+            }
+
+            assert_eq!(terminal_vars(&shell, &["APNS_KEY_ID"]), Some(want));
+        }
     }
 }

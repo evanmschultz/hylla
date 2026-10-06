@@ -1,7 +1,6 @@
 //! [`graph_stats`] — whole-scope node/edge/kind counts plus an edge
-//! confidence-tier breakdown (graphify parity:
-//! `docs/archive/RUST_REWRITE_LESSONS.md`'s "graph_stats | none" row — v1 had no
-//! aggregate view at all).
+//! confidence-tier breakdown (graphify parity: an aggregate view of the
+//! whole scope).
 //!
 //! Counts are exhaustive, never sampled: this drains
 //! [`hylla_storage::Storage::nodes`]/[`hylla_storage::Storage::edges`] (both

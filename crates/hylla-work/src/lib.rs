@@ -187,7 +187,18 @@ impl Author {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Whether this is the person the board notifies, who never needs telling
+    /// about what he wrote himself.
+    #[must_use]
+    pub fn is_developer(&self) -> bool {
+        self.0 == DEVELOPER
+    }
 }
+
+/// The author the desktop and the phone write as: the person the board
+/// notifies.
+pub const DEVELOPER: &str = "developer";
 
 /// Input for [`WorkGraph::create`].
 #[derive(Debug, Clone)]
@@ -229,6 +240,9 @@ pub struct WorkNode {
     pub archived: bool,
     /// The file an attachment node refers to; `None` on every other kind.
     pub attachment: Option<AttachmentFile>,
+    /// A comment sent as an escalation, which puts its card back on top of
+    /// the board. `false` on every other kind.
+    pub escalated: bool,
 }
 
 /// A pointer from a work node to one corpus node.
@@ -791,6 +805,8 @@ struct Payload {
     archived: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     attachment: Option<AttachmentFile>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    escalated: bool,
 }
 
 impl Payload {
@@ -805,6 +821,7 @@ impl Payload {
             refs: node.refs.clone(),
             archived: node.archived,
             attachment: node.attachment.clone(),
+            escalated: node.escalated,
         }
     }
 }
@@ -909,6 +926,9 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         (None, true) => return Err(corrupt("attachment node carries no file".to_owned())),
         (Some(_), false) => return Err(corrupt(format!("{kind:?} node carries a file"))),
     }
+    if payload.escalated && kind != WorkNodeKind::Comment {
+        return Err(corrupt(format!("{kind:?} node is marked an escalation")));
+    }
     Ok(WorkNode {
         id: node.core.id.clone(),
         uuid: payload.uuid,
@@ -921,6 +941,7 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         refs: payload.refs,
         archived: payload.archived,
         attachment: payload.attachment,
+        escalated: payload.escalated,
     })
 }
 
@@ -1049,6 +1070,33 @@ impl WorkGraph {
         new: NewWorkNode,
         links: &[(WorkEdgeKind, NodeId)],
     ) -> Result<WorkNode, WorkError> {
+        self.create_marked(new, links, false).await
+    }
+
+    /// Writes a comment on `card` as an escalation, which puts the card back
+    /// on top of the board.
+    ///
+    /// # Errors
+    /// [`WorkError::WrongKind`] for any kind but a comment, refused before
+    /// anything is written; otherwise as [`create`](Self::create).
+    pub async fn escalate(&self, new: NewWorkNode, card: NodeId) -> Result<WorkNode, WorkError> {
+        if new.kind != WorkNodeKind::Comment {
+            return Err(WorkError::WrongKind {
+                id: self.id_for(new.kind, &new.key)?,
+                expected: WorkNodeKind::Comment,
+                found: new.kind,
+            });
+        }
+        self.create_marked(new, &[(WorkEdgeKind::On, card)], true)
+            .await
+    }
+
+    async fn create_marked(
+        &self,
+        new: NewWorkNode,
+        links: &[(WorkEdgeKind, NodeId)],
+        escalated: bool,
+    ) -> Result<WorkNode, WorkError> {
         let fresh = WorkNode {
             id: self.id_for(new.kind, &new.key)?,
             uuid: Uuid::new_v4(),
@@ -1061,6 +1109,7 @@ impl WorkGraph {
             refs: Vec::new(),
             archived: false,
             attachment: None,
+            escalated,
         };
         self.insert(fresh, &new.key, links).await
     }
@@ -1147,6 +1196,7 @@ impl WorkGraph {
             refs,
             archived: false,
             attachment: None,
+            escalated: false,
         };
         self.insert(fresh, &new.key, &links).await
     }
@@ -1333,6 +1383,7 @@ impl WorkGraph {
             refs: new.refs,
             archived: false,
             attachment: None,
+            escalated: false,
         };
         self.insert(fresh, &new.key, &links).await
     }
@@ -1977,6 +2028,7 @@ impl WorkGraph {
                     refs: Vec::new(),
                     archived: false,
                     attachment: None,
+                    escalated: false,
                 },
                 key,
             }),
@@ -2308,6 +2360,39 @@ impl WorkGraph {
             .collect()
     }
 
+    /// Whether `node` is `card` or hangs on it: a comment, question or outcome
+    /// by its `on` edge, an answer through its question's.
+    ///
+    /// # Errors
+    /// Malformed edge row or storage failure.
+    pub async fn hangs_on(&self, node: &WorkNode, card: &NodeId) -> Result<bool, WorkError> {
+        let edge_to = |kind: WorkEdgeKind, id: &NodeId| {
+            let id = id.clone();
+            async move {
+                Ok::<_, WorkError>(
+                    self.edges_from(&id)
+                        .await?
+                        .into_iter()
+                        .find(|e| e.kind == kind)
+                        .map(|e| e.to),
+                )
+            }
+        };
+        Ok(match node.kind {
+            WorkNodeKind::Card => node.id == *card,
+            WorkNodeKind::Comment | WorkNodeKind::Question | WorkNodeKind::Outcome => {
+                edge_to(WorkEdgeKind::On, &node.id).await?.as_ref() == Some(card)
+            }
+            WorkNodeKind::Answer => match edge_to(WorkEdgeKind::Answers, &node.id).await? {
+                Some(question) => {
+                    edge_to(WorkEdgeKind::On, &question).await?.as_ref() == Some(card)
+                }
+                None => false,
+            },
+            _ => false,
+        })
+    }
+
     /// `policy`, also refusing this graph's own data folder, so a probe made
     /// with it refuses before any write what [`attach`](Self::attach) would
     /// refuse after the writes before it.
@@ -2320,8 +2405,9 @@ impl WorkGraph {
     }
 
     /// Records `file` as attached to `target`: a new attachment node holding
-    /// the file's path, size, hash and media type, with its `attached_to` edge,
-    /// in one guarded write. The file itself is never copied.
+    /// the file's path, size, hash, media type and the time it was attached,
+    /// with its `attached_to` edge, in one guarded write. The file itself is
+    /// never copied.
     ///
     /// # Errors
     /// [`WorkError::UnknownRef`] for a missing target,
@@ -2364,7 +2450,8 @@ impl WorkGraph {
             branch: None,
             refs: Vec::new(),
             archived: false,
-            attachment: Some(file),
+            attachment: Some(file.added_now()?),
+            escalated: false,
         };
         self.insert(fresh, &key, &[(WorkEdgeKind::AttachedTo, target.clone())])
             .await

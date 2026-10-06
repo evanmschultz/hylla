@@ -220,7 +220,7 @@ export function StatusBar({
             <PopoverTrigger asChild>
               <button
                 type="button"
-                className="flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[0.65625rem] font-medium text-amber-700 outline-none focus-visible:ring-3 focus-visible:ring-ring/30 dark:text-amber-400"
+                className="flex shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-amber-500/15 px-2 py-0.5 text-[0.65625rem] font-medium text-amber-700 outline-none focus-visible:ring-3 focus-visible:ring-ring/30 dark:text-amber-400"
               >
                 <HugeiconsIcon
                   icon={IncognitoIcon}

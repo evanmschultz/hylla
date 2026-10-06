@@ -936,7 +936,7 @@ mod tests {
                 added,
                 sets.contains(&before_this),
             ),
-            (10, 10, true, [true], true)
+            (11, 11, true, [true], true)
         );
     }
 

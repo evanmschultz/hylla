@@ -10,7 +10,7 @@ This was a read-only pass. I made no edits, no git writes, no board writes and n
   - It did not run the app, the simulator or Playwright, so no screenshot exists.
   - It did not open the dogfood database.
   - It did not query the live corpus.
-  - It did not read `docs/evidence/LANE_STATE_2026-09-23.md`, `MVP_OWED_MAP` or `RECOVERY_OWED`.
+  - It did not read the lane-state or owed-map snapshots (both deleted under DL-540) or `RECOVERY_OWED`.
 - **The hook refused some read-only commands:** pipes into `cut`, a regex containing braces, and a `$(...)` substitution. I re-ran each without that form. None was a write.
 
 ---

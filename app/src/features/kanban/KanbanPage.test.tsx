@@ -47,6 +47,7 @@ function board(answered: boolean): KanbanBoard {
         column: "waiting_on_human",
         author: "runtime",
         created_seq: 1,
+        topped_seq: 1,
         updated_seq: answered ? 3 : 2,
         comments: [],
         questions: [
@@ -103,11 +104,11 @@ describe("KanbanPage answer whose link dropped", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Open card draft, new" }),
     );
-    const box = await screen.findByLabelText("Your answer to: may I publish?");
+    const box = await screen.findByLabelText("Your reply to: may I publish?");
     fireEvent.change(box, { target: { value: "yes" } });
     const reads = kanbanBoard.mock.calls.length;
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
     // The re-read the failure asks for, failing on the link that is down.
     await waitFor(() =>
@@ -120,16 +121,16 @@ describe("KanbanPage answer whose link dropped", () => {
     await waitFor(
       () =>
         expect(
-          screen.queryByLabelText("Your answer to: may I publish?"),
+          screen.queryByLabelText("Your reply to: may I publish?"),
         ).toBeNull(),
       { timeout: POLL_INTERVAL_MS * 2 },
     );
 
-    expect(midway).not.toContain("No reply to your answer");
+    expect(midway).not.toContain("No response yet");
     expect(midway).not.toContain("Not sent");
     expect(midway).toContain("Checking");
     expect(screen.getByTestId("kanban-card-detail").textContent).toContain(
-      "Answered",
+      "Closed",
     );
   }, 20_000);
 
@@ -161,11 +162,11 @@ describe("KanbanPage answer whose link dropped", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Open card draft, new" }),
     );
-    const box = await screen.findByLabelText("Your answer to: may I publish?");
+    const box = await screen.findByLabelText("Your reply to: may I publish?");
     fireEvent.change(box, { target: { value: "yes" } });
     const reads = kanbanBoard.mock.calls.length;
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
     await waitFor(
       () => expect(kanbanBoard.mock.calls.length).toBeGreaterThan(reads + 2),
@@ -175,7 +176,7 @@ describe("KanbanPage answer whose link dropped", () => {
 
     const dialog = screen.getByTestId("kanban-card-detail");
     expect(dialog.textContent).toContain("Checking");
-    expect(dialog.textContent).not.toContain("No reply to your answer");
+    expect(dialog.textContent).not.toContain("No response yet");
     expect(within(dialog).queryByRole("alert")).toBeNull();
   }, 20_000);
 });
@@ -212,10 +213,10 @@ describe("KanbanPage answer that timed out with the link up", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Open card draft, new" }),
     );
-    const box = await screen.findByLabelText("Your answer to: may I publish?");
+    const box = await screen.findByLabelText("Your reply to: may I publish?");
     fireEvent.change(box, { target: { value: "yes" } });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
 
     const dialog = screen.getByTestId("kanban-card-detail");
@@ -224,16 +225,16 @@ describe("KanbanPage answer that timed out with the link up", () => {
       {},
       { timeout: POLL_INTERVAL_MS * 3 },
     );
-    expect(alert.textContent).toContain("No reply to your answer");
+    expect(alert.textContent).toContain("No response yet");
     expect(alert.textContent).toContain("store locked");
     expect(dialog.textContent).not.toContain("Checking");
     const kept = screen.getByLabelText(
-      "Your answer to: may I publish?",
+      "Your reply to: may I publish?",
     ) as HTMLTextAreaElement;
     expect(kept.value).toBe("yes");
     expect(kept.disabled).toBe(false);
     expect(
-      (screen.getByRole("button", { name: "Send answer" }) as HTMLButtonElement)
+      (screen.getByRole("button", { name: "Send reply" }) as HTMLButtonElement)
         .disabled,
     ).toBe(false);
   }, 20_000);
@@ -265,11 +266,11 @@ describe("KanbanPage card detail", () => {
     });
     fireEvent.click(cardButton);
 
-    const box = await screen.findByLabelText("Your answer to: may I publish?");
+    const box = await screen.findByLabelText("Your reply to: may I publish?");
     fireEvent.change(box, { target: { value: "yes" } });
     const reads = kanbanBoard.mock.calls.length;
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
 
     expect(kanbanCardAnswer).toHaveBeenCalledWith(CARD_ID, Q_ID, "yes");
@@ -283,12 +284,12 @@ describe("KanbanPage card detail", () => {
     await waitFor(
       () =>
         expect(
-          screen.queryByLabelText("Your answer to: may I publish?"),
+          screen.queryByLabelText("Your reply to: may I publish?"),
         ).toBeNull(),
       beforeNextPoll,
     );
     expect(screen.getByTestId("kanban-card-detail").textContent).toContain(
-      "Answered",
+      "Closed",
     );
 
     fireEvent.keyDown(screen.getByTestId("kanban-card-detail"), {
@@ -325,6 +326,7 @@ function boardOnly(answered: boolean): KanbanBoard {
         version: "v1",
         author: "orchestrator",
         created_seq: 1,
+        topped_seq: 1,
         updated_seq: answered ? 3 : 2,
         comments: [],
         questions: [
@@ -376,15 +378,15 @@ describe("KanbanPage board card", () => {
 
     const dialog = await screen.findByRole("region", { name: "Release name" });
     expect(dialog.textContent).not.toContain("Run ");
-    const box = await screen.findByLabelText("Your answer to: Which name?");
+    const box = await screen.findByLabelText("Your reply to: Which name?");
     fireEvent.change(box, { target: { value: "Fjord" } });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
 
     expect(kanbanCardAnswer).toHaveBeenCalledWith(BOARD_CARD, BOARD_Q, "Fjord");
     const status = screen.getByTestId("kanban-answer-status");
-    expect(status.textContent).toBe("Answer saved.");
+    expect(status.textContent).toBe("Reply saved.");
     expect(document.activeElement).toBe(status);
     await waitFor(
       () =>
@@ -394,7 +396,7 @@ describe("KanbanPage board card", () => {
       { timeout: POLL_INTERVAL_MS / 4 },
     );
     expect(screen.getByTestId("kanban-card-detail").textContent).toContain(
-      "Answered",
+      "Closed",
     );
   });
 
@@ -529,11 +531,11 @@ describe("KanbanPage board card", () => {
     fireEvent.click(answer);
     await screen.findByRole("region", { name: "Release name" });
 
-    fireEvent.change(screen.getByLabelText("Your answer to: Which name?"), {
+    fireEvent.change(screen.getByLabelText("Your reply to: Which name?"), {
       target: { value: "Fjord" },
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
     // Nothing left open, so nothing waits.
     await waitFor(() =>
@@ -656,6 +658,62 @@ describe("KanbanPage card in the board's place (DL-460)", () => {
     );
   }, 20_000);
 
+  it("puts a bubble on a card someone else comments on, never for his own comment, and clears it on open", async () => {
+    const withComments = (...by: [string, string][]): KanbanBoard => {
+      const b = boardOnly(true);
+      b.free_cards[0].comments = by.map(([id, author]) => ({
+        id,
+        author,
+        body: "A note.",
+      }));
+      return b;
+    };
+    let read = withComments(["c-old", "orchestrator"]);
+    const client = readOnly(() => read);
+    const reads = () =>
+      (client.kanbanBoard as ReturnType<typeof vi.fn>).mock.calls.length;
+    render(<KanbanPage client={client} />);
+    // What was on the board the first time this device read it is not news.
+    const quiet = await screen.findByRole("button", {
+      name: "Open Release name",
+    });
+    expect(quiet.querySelector("[data-unseen]")).toBeNull();
+
+    // His own comment is never news to him.
+    read = withComments(["c-old", "orchestrator"], ["c-own", "developer"]);
+    const before = reads();
+    await waitFor(() => expect(reads()).toBeGreaterThan(before), {
+      timeout: POLL_INTERVAL_MS * 2,
+    });
+    await act(async () => {});
+    expect(document.querySelector("[data-unseen]")).toBeNull();
+
+    // Anyone else's is.
+    read = withComments(
+      ["c-old", "orchestrator"],
+      ["c-own", "developer"],
+      ["c-new", "orchestrator"],
+    );
+    const fresh = await screen.findByRole(
+      "button",
+      { name: "Open Release name, new" },
+      { timeout: POLL_INTERVAL_MS * 2 },
+    );
+    expect(fresh.querySelector("[data-unseen]")).not.toBeNull();
+
+    fireEvent.click(fresh);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Back to board" }),
+    );
+    const opened = await screen.findByRole("button", {
+      name: "Open Release name",
+    });
+    expect(opened.querySelector("[data-unseen]")).toBeNull();
+    expect(
+      JSON.parse(localStorage.getItem("hylla:board-seen") ?? "[]"),
+    ).toContain("c-new");
+  }, 20_000);
+
   it("takes the card's question notices out of the bell on open, and answered ones on the next read", async () => {
     const { useAgentStore } = await import("@/modules/agents/store/agentStore");
     const push = (questionId: string) =>
@@ -774,7 +832,7 @@ describe("KanbanPage linked question", () => {
     // Not the card's first open question: the one the push named.
     await waitFor(() =>
       expect(document.activeElement).toBe(
-        screen.getByLabelText("Your answer to: Ship it tonight?"),
+        screen.getByLabelText("Your reply to: Ship it tonight?"),
       ),
     );
     expect(
@@ -941,6 +999,7 @@ describe("KanbanPage finding cards", () => {
       version: `${key}-v`,
       author: key === "c" ? "developer" : "orchestrator",
       created_seq: seq,
+      topped_seq: seq,
       updated_seq: seq,
       comments: [],
       questions: open

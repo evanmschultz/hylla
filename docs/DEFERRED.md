@@ -39,7 +39,7 @@ roadmap[30]{id,what,why_deferred,unblocked_by}:
   RM28,"GRADE VERACITY BEYOND THE FIXED MAP, AND MAKE ITS CONSTANTS DECLARABLE (DL-257). WHAT ALREADY SHIPS, so nobody 'simplifies' it away: crates/hylla-ingest/src/retraction/apply.rs veracity_for maps FOUR retraction kinds to THREE values - Retracted 0.0, Concern 0.5, Corrected 0.5, Reinstated None - production-wired through `hylla ingest retractions`, range-validated fail-loud on nodes and edges. Reinstated deliberately returns None (restores no-external-fact-asserted) rather than a fabricated 1.0, and Corrected reuses the concern midpoint rather than inventing a fourth constant. THE SIGNAL IS ALREADY GRADED; IT IS NOT A BOOLEAN. Deferred is the algorithm that grades beyond a fixed lookup: how strongly a refutation reduces credibility, whether and how the reduction attenuates along the dependency closure, and how independent signals combine. ALSO OWED HERE AND LIVE TODAY: those three constants are COMPILED with no declaration path, so a user cannot override what Concern is worth - a HARDCODES-NOTHING violation on a shipped route.","the fixed map is honest for ONE signal source and four declared kinds; grading beyond it needs either more sources or real data on how flags spread, and a confidence number nobody can falsify is worse than no number. Making the constants declarable is cheap but pointless before the algorithm that consumes them is decided.","transitive propagation shipped and dogfooded, giving real data on how flags actually spread; pairs with RM29, since WHO may refute determines what a grade can mean"
   RM29,"COMMUNITY-LEGITIMACY MECHANISM FOR REFUTATION - OUTSIDE CONTRIBUTION EXPLICITLY WANTED (DL-257). A refutation must reflect the judgement of the scientific community writ large, not one user clicking once. Decide who may assert a refutation, what evidence an assertion carries, how competing assertions resolve, and how a local graph reconciles an external consensus signal. This is an open invitation for community input, not a question Hylla settles alone.","MVP has NO such mechanism and must never imply one. The MVP signal is the FIXED GRADED MAP in RM28 (veracity_for), sourced from named DOI-keyed retraction sources. Corpus-scale veracity determination over the scientific literature, and fast lookup at that scale, are not within MVP reach, and a single overstated sentence about detecting refuted science is worse than shipping nothing here because it invites trust the mechanism cannot carry.","post-MVP community RFC alongside RM14 and RM18; needs the fixed map plus propagation live first, so there is something real to attach legitimacy to"
   RM30,"FORMAT CONVERSION BEYOND MARKDOWN (DL-258): graph to document, and conversion between richer document types - docx, epub, PDF. MVP GDD scope is code AND Markdown, a directory of many Markdown files being a first-class case; beyond those two Hylla builds only what bage actually parses and ships it WITHOUT a correctness promise, finding the limits by execution and STATING them. Markdown is the one rich-ish target MVP owes.","at MVP the graph reaches text and simple formats and stops there. A conversion promise for a format bage cannot faithfully parse is a promise Hylla cannot keep, and a limit found by testing and left out of the docs is a documentation defect.","MVP GDD proven on code and on a directory of Markdown; then per-format, each landing with its stated limits"
-  RM31,"FLAG AN ARTIFACT THAT DEPENDS ON AN OUTDATED DEPENDENCY WITH KNOWN VULNERABILITIES (DL-257). Reuses the refutation substrate: the vulnerable thing is marked and the mark bubbles TRANSITIVELY along actual dependency edges to every dependant, exactly as a refuted paper marks what cites it - a function carrying a vulnerability compromises every block relying on it, directly or through an intermediary. Bounded the same way: a codebase that has not adopted the affected version is not marked, at any distance. The review flag is the same one, and per DL-257 it is visible on every surface and permanent at MVP - which is precisely the behaviour this consumer wants, since the record that an old version or git hash carried a vulnerability is the thing worth keeping.","rides on the SPEC INV-217 marking substrate; conformance state for that substrate lives in docs/HANDOFF.md and is deliberately not restated here. Building this consumer before the mechanism it rides on would fix the design to one application. Vulnerability data is itself a cross-surface JOIN of SARIF findings rather than re-detection, so this composes two existing surfaces and adds no detector.","SPEC INV-217 transitive marking shipped, plus the SARIF findings join reachable per artifact"
+  RM31,"FLAG AN ARTIFACT THAT DEPENDS ON AN OUTDATED DEPENDENCY WITH KNOWN VULNERABILITIES (DL-257). Reuses the refutation substrate: the vulnerable thing is marked and the mark bubbles TRANSITIVELY along actual dependency edges to every dependant, exactly as a refuted paper marks what cites it - a function carrying a vulnerability compromises every block relying on it, directly or through an intermediary. Bounded the same way: a codebase that has not adopted the affected version is not marked, at any distance. The review flag is the same one, and per DL-257 it is visible on every surface and permanent at MVP - which is precisely the behaviour this consumer wants, since the record that an old version or git hash carried a vulnerability is the thing worth keeping.","rides on the SPEC INV-217 marking substrate; conformance state for that substrate lives in git, the code graph and the board (DL-447) and is deliberately not restated here. Building this consumer before the mechanism it rides on would fix the design to one application. Vulnerability data is itself a cross-surface JOIN of SARIF findings rather than re-detection, so this composes two existing surfaces and adds no detector.","SPEC INV-217 transitive marking shipped, plus the SARIF findings join reachable per artifact"
   RM32,"GIVE Extract, Refine AND CrossJudge REAL PRODUCTION CONSUMERS (DL-260). All three are PRESENT IN THE PROMPT REGISTRY and referenced only by the registry and its own tests; no production path looks any of them up. MVP classifies them DeferredRoadmap and prompt resolution REFUSES a deferred key with a typed error naming the kind and this row - it does NOT silently fall back to a builtin, because a prompt that resolves to something nobody declared is the HARDCODES-NOTHING failure the fence exists to prevent. Registry presence is NOT acceptance; the roadmap work is the CONSUMER, not the template. Post-MVP each kind is unblocked independently - they are three separate pieces of work sharing one row only because they share one cause.","MVP is happy-path by standing ruling and does not build a consumer merely because a template exists. The alternative - wiring a consumer now to make a registry-coverage check pass - would ship an unexercised production path to satisfy a test, which is the tail wagging the dog. Deferring is only honest because resolution FAILS LOUD on a deferred key rather than degrading quietly.","per kind, when a real consumer is actually wanted. Nothing in MVP is blocked on this and no MVP unit may be re-scoped on account of it; an agent proposing to build these before MVP feature-complete should be pointed at DL-260."
   RM33,"What is deferred is ONLY the startup-reconcile CONVENIENCE - running the pending-declaration reconcile at process start on each surface rather than at next ingest. THE CORRECTNESS FIX IS NOT DEFERRED AND MUST NOT BE READ OUT OF THIS ROW: the finalize-then-die window is an OPEN DEFECT owed recovery or compensation under SPEC INV-078.","INV-078 IS NOT SATISFIED by the pending half being unaddressable — the failure runs the other way. Corpus finalization publishes the new head ATOMICALLY, so a process dying after finalization and before settings promotion leaves the COMMITTED binding readable and STALE over a corpus that has already moved - addressable inconsistent state, and every later enrichment then reads a profile never bound to the corpus it is enriching. Narrowing INV-078 in a NODE COMMENT has no authority under DL-262, whoever writes it. Only the TIMING of an already-correct reconcile is a legitimate deferral.","the recovery or compensation path shipped and graded first; the startup TIMING optimisation after. Do NOT cite this row as authority for deferring the correctness fix."
 ```
@@ -66,12 +66,12 @@ ruled[3]{id,what,why,revisit}:
 
 ```toon
 open_q[8]{id,q,owning_lane,needed_for}:
-  OQ1,"RESOLVED (DL-10 2026-07-13): NO license file in repo (GitLab API verified), CC0 unconfirmed → do NOT bundle; fetch-at-use ingester + citation","weights","closed — design constraint recorded in docs/archive/WAVE2_PLAN.md"
+  OQ1,"RESOLVED (DL-10 2026-07-13): NO license file in repo (GitLab API verified), CC0 unconfirmed → do NOT bundle; fetch-at-use ingester + citation","weights","closed — design constraint recorded in DL-10"
   OQ2,"veracity propagation edge family: containment vs analogy (retracted paper → concepts grounded in it)","weights","EG1 design; SPEC silent today"
   OQ3,"CLOSED: the retraction value map is the fixed map in crates/hylla-ingest/src/retraction/apply.rs veracity_for (DL-257; values in RM28). Conflicting notices resolve deterministically (select_winner: latest date, then source priority). Declarable constants and grading beyond the fixed map = RM28","weights","closed"
-  OQ4,"RESOLVED (DL-10): non-versioned external_ids(scheme,value,node_id) registry + dormant retraction_sources side-table, two-sided lazy join; veracity on paper-root only at MVP","weights+ingest","closed — design in docs/archive/WAVE2_PLAN.md"
-  OQ5,"RESOLVED (DL-10): 3 categories / 14 modes verified from arXiv 2503.13657v3 HTML; exact strings in docs/archive/WAVE2_PLAN.md = W8 classifier enum","workflow-engine","closed"
-  OQ6,"RESOLVED (DL-10): tillsyn RESTART docs mined — MCP naming/event taxonomy/step_key/cache-key/kanban-fold carried into docs/archive/WAVE2_PLAN.md; daemon/PTY/mobile/Store dropped","workflow-engine","closed"
+  OQ4,"RESOLVED (DL-10): non-versioned external_ids(scheme,value,node_id) registry + dormant retraction_sources side-table, two-sided lazy join; veracity on paper-root only at MVP","weights+ingest","closed — design in DL-10"
+  OQ5,"RESOLVED (DL-10): 3 categories / 14 modes verified from arXiv 2503.13657v3 HTML; exact strings in DL-10 = W8 classifier enum","workflow-engine","closed"
+  OQ6,"RESOLVED (DL-10): tillsyn RESTART docs mined — MCP naming/event taxonomy/step_key/cache-key/kanban-fold carried into DL-10; daemon/PTY/mobile/Store dropped","workflow-engine","closed"
   OQ7,"audit.db retention default window (§14.5 audit.retention config key)","workflow-engine","RESOLVED (dev 2026-07-13): default = 30d, settable, 'forever' allowed"
   OQ8,"RESOLVED (DL-10): §1.1.30 binds the SPAWNER — consumer-driven path spawns nothing (no rundir); ANY Hylla-initiated spawn routes through hylla-harness RunDir + lagom pinning; no third path, enrich/concept never spawn directly","workflow-engine+enrich+concept","closed — W5 AC5 + W9 lock it"
 ```
@@ -516,168 +516,6 @@ The DEFAULT refusal path is unaffected — it mutates nothing. Scope is the over
 Fix = either ONE apply+publish transaction, or durable deleted-row undo state that
 `abandon_ingest_candidate` restores. Neither is ruled; DL-234 deliberately leaves this open. Out of
 MVP scope unless the override arm ships before the single-transaction shape.
-
-## AF37 · write-gate residuals a parse-level boundary cannot close (Sol plan-QA, routed 2026-08-23)
-`GF-B1`/`GF-B2` close two containment bypasses and two fail-open paths in `.claude/hooks/subagent_gate.py`,
-but the gate parses SHELL TEXT and is not OS-enforced — `docs/cascades/FORMAT.md:145` already concedes
-this. These remain OPEN after gate-fix lands and MUST NOT be assumed closed by it:
-(a) **hardlinks** — `ln` is validated on its LAST operand only, so an in-scope link can mutate an
-out-of-repo inode and `realpath` cannot detect it; (b) **same-command symlink creation** — every
-segment is validated BEFORE execution, so `ln -s` followed by a write sees a nonexistent lexical
-target at validation and follows the new symlink at execution; (c) **unenumerated mutators** — any
-command absent from `MUTATING_CMDS` falls through ALLOW; (d) **`mv` source** — only the destination is
-checked, though moving an out-of-repo source mutates its directory; (e) **the `cd`-then-write escape** - SEPARATORS splits on `&&` and `cd` is in no table, so a segment can change the shell cwd and a later segment writes a relative in-scope path outside the repo. Resolving relative targets against a fixed root CANNOT see this: it is segment ordering, not path resolution. Needs cross-segment cwd tracking or a fail-closed on `cd` for confined personas; (f) **client-supplied `cwd` on the VALIDATOR-EXEMPTION path** — `REPO_CWD` derives from the hook
-payload, which is trusted input, and still governs `_is_validator_run`; (g) **malformed payload** — when the payload
-itself fails to parse, `agent_id` is never read, so no confined/unconfined discriminator exists and the
-gate MUST allow rather than brick the main loop; (h) **non-`cas_` agent types** — `GF-B2` makes an
-unrecognised `cas_*` persona fail CLOSED, but built-in harness agent types keep today's
-unconfined-unless-listed behaviour, because confining them would break the shipped `Explore` case at
-`.claude/hooks/subagent_gate_test.py:127`; (i) **the deny path itself can raise** — after
-`GF-B2`, a `deny()` inside the exception handler that fails (a broken stdout, for instance)
-escapes `main()`, exits non-zero, is non-blocking, and therefore ALLOWS a confined persona.
-Narrow, but the same fail-open class `GF-B2` exists to close; (j) **the `.json` node-record
-exclusion is LEXICAL while containment is RESOLVED** — `_confined` tests `.json` on the
-normalized text but decides ancestry on the realpath'd target, so a PRE-EXISTING symlink inside
-the root aliasing a node record defeats it in two allowed segments: `ln -s <record>.json
-docs/cascades/r` (validated on its last operand, in scope) then a write to `docs/cascades/r`
-(lexically not `.json`, resolving under the root). The record is then rewritten outside
-NODE_WRITER. IDENTICAL under the pre-`GF-B1` code, so it is pre-existing, not introduced —
-distinct from (b), which covers SAME-COMMAND symlink creation. Fix = apply the `.json` test to
-the resolved target as well as the lexical path; (k) **the EXECUTION cwd is assumed, never
-known** — `_confined` resolves a RELATIVE target against `REPO_ROOT`, but the shell runs
-wherever it runs. Measured: with the payload cwd at `<repo>/crates`, `cat > docs/cascades/x` is
-ALLOWED while the write really lands at `<repo>/crates/docs/cascades/x`, outside the write root.
-**This needs NO preceding `cd`, so (e) does not cover it** — (e) is segment ordering, this is the
-INITIAL cwd. Pre-existing: the old lexical `startswith(WRITE_ROOT + sep)` test allowed it too.
-It is why (f) may NOT be described as scoped to `_is_validator_run` alone. Fix = resolve against a
-VALIDATED execution cwd, or refuse relative write targets when that cwd is not the repository
-root. Same root cause as (e); an OS-enforced boundary closes both.
-Real fix = an OS-enforced boundary (the settings sandbox `denyWrite`, per `HYLLA.md` §1's isolation
-bullet), not more shell parsing. Out of MVP scope; the parse-level gate stays a defence-in-depth layer
-and its documentation must keep saying so.
-
-## AF38 · check_nodes.py bypasses that require a HOSTILE record author (Sol build-QA, dev-ruled deferred 2026-08-25)
-
-Three executed bypasses of the cascade node validator. All reproduced by the orchestrator against
-the CLOSED, GREEN `docs/cascades/06-2026-08-24-gate-fix` directory — copied to a temp dir, one field mutated, the
-shipped checker re-run. **Deferred by dev ruling because every one requires an author to write a
-record that is wrong in a way no honest mistake produces.** The two ACCIDENT-mode findings from the
-same lens were NOT deferred: they became `SE-B5` (interior-`..` escape) and `SE-B9` (seal coverage
-shrinks to fit).
-
-**(a) `blocked_by` as a JSON object bypasses every ordering rule.** `check_nodes.py:45-47` and `:138`
-iterate the value and receive dict KEYS, which happen to be the blocker ids, so the graph resolves
-and validates. Nothing type-checks a node record before the rules read it. Reproduction:
-`GF-B2.blocked_by = {"GF-B1": true}` → `RESULT: GREEN`. Fix = validate the shape of the fields the
-rules read (`blocked_by` `list[str]`; `id`/`kind`/`structural_type`/`cascade` `str`) before the rule
-loop. **Add TYPE checking only — making an optional field required would RED live directories.**
-
-**(b) The `cascade` field is never compared to the directory.** Seal discovery and the reachability
-walk (`:190-202`, `:229-237`) are directory-global. A record claiming membership in another cascade
-still satisfies — and can satisfy — this one's rules. Reproductions, both GREEN:
-`GF-SEAL.cascade = "other-cascade"`; `GF-B1.cascade = "other-cascade"`. Fix = derive the expected
-value from the directory basename and say so in the message, so an author reading it does not have
-to guess which of the two strings is authoritative. The cascade ROOT carries `cascade` too and is
-not exempt.
-
-**(c) `twin_defect` checks that a kind IS a QA lens but never WHICH lens.** Two
-`qa-falsification` twins therefore satisfy the pair. Reproduction: both `GF-B1` build-QA twins set to
-`lens: falsification` + `kind: qa-falsification` → `RESULT: GREEN`. Fix = key on
-`kind == f"qa-{lens}"`. **Scope precisely: the build arm ALREADY rejects a non-QA kind** — a build
-twin mis-kinded `research` correctly reports `kind is 'research', not a QA lens`. Only lens IDENTITY
-is missing here. The PLAN arm is the one with no kind check at all, and that is `SE-B9`, a different
-call site; an executed probe separated them after Sol reported them as one class.
-
-**Threat model, stated so this can be re-opened honestly:** the validator's job is to catch honest
-mistakes by cooperating authors. There is one author. If cascade records ever become multi-author,
-or machine-generated from an untrusted source, (a)-(c) are re-opened as a set — (a) first, because it
-is the one that voids every other rule at once.
-
-## AF39 - check_nodes.py residuals requiring a hostile author or a racing filesystem (Sol build-QA on SE-B5, dev-ruled deferred 2026-08-25)
-
-Two further findings from the SE-B5 falsification lens, deferred under the same accident-vs-adversary
-rule that produced AF38. The two ACCIDENT-mode findings from the same verdict were NOT deferred: the
-rglob containment hole folded into `SE-B5a`, and the case-insensitive false positive into `SE-B5b`.
-
-**(a) The containment gate is TOCTOU-vulnerable.** `_resolve` decides on one `resolve()` at check
-time and then reads through a separate path. Sol executed the exact function in memory: `resolve` ->
-inside, symlink swap, `read` -> outside, returning `('ok', 2)`. Fix = resolve ONCE and perform
-`is_file`/read through that same resolved handle. Requires an attacker able to swap a symlink between
-two statements of a local validator, against a repo they already control. **The real fix is an
-OS-level boundary, not more path logic** - the same conclusion AF37 reached for the write gate.
-
-**(b) A NUL byte in a ref CRASHES the checker instead of reporting.** A ref carrying a JSON NUL
-escape raises `ValueError: lstat: embedded null character in path` out of `resolve()` at the
-context_block site. It is a CRASH, not a bypass - the checker fails loud and validates nothing
-further, so it cannot launder a bad record through. Fix = reject NUL bytes explicitly and convert
-`resolve()` OSErrors into a named validation problem. Worth doing whenever that code is next touched;
-not worth a droplet, because a node record containing a NUL byte is not something an honest author
-produces.
-
-**Re-open trigger, both:** the same as AF38 - cascade records becoming multi-author or
-machine-generated from an untrusted source. (b) additionally re-opens if any automated pipeline ever
-runs the checker unattended, where a crash is a silent skip rather than a visible failure.
-
-## AF40 - a cascade directory with ZERO `kind: plan` nodes has a vacuous seal (SE-B9 build, dev-ruled deferred 2026-08-25)
-
-SE-B9 made seal coverage derive from every `kind: plan` node's EXPECTED twin ids instead of from the
-twin records present, so deleting or re-kinding a twin no longer deletes the seal's obligation to
-block it. One shape survives: if a directory contains NO `kind: plan` node at all, the derived set is
-empty and a seal with no blockers passes.
-
-Executed by the SE-B9 builder against a throwaway copy of `docs/cascades/06-2026-08-24-gate-fix`: twins deleted,
-seal emptied, AND `cascade.json` plus `GF-P1` demoted off `kind: plan` -> `nodes=12 qa_nodes=6
-problems=0 RESULT: GREEN`.
-
-**Deferred because it is ADVERSARY mode.** Reaching it requires re-kinding the cascade ROOT, which no
-honest author does - the root is `kind: plan` by construction, and demoting it is the same
-mis-kinding move already inventoried as AF38(c). It is listed separately because the FIX is different:
-AF38(c) wants a kind check, this wants an existence rule.
-
-**Closing it needs a rule of a different shape**, either "a cascade directory must contain at least
-one `kind: plan` node" or "a seal's blocker set may not be empty". Either is a third
-symbol on top of SE-B9's two and would have pushed the droplet over the DL-143 bar, which is why the
-builder reported it rather than building it - the correct call.
-
-**Re-open trigger:** the same as AF38 - cascade records becoming multi-author or machine-generated.
-Also re-open if a cascade is ever legitimately created with no planner node, because then the empty
-derived set stops being a tell and the rule has to distinguish the two cases.
-
-
-## AF41 — `check_nodes.py` containment is TOCTOU-separated from the read
-
-**Found independently by TWO Sol falsification lenses on 2026-08-26** (`SE-B4`, `SE-B5` twins), which
-is why it is recorded rather than argued about. Both traced the same separation from real bytes.
-
-`_contained()` resolves the path (`q = p.resolve()`), and `_resolve()` then SEPARATELY runs
-`p.is_file()` and `_nlines(p)`, where `_nlines()` REOPENS the pathname with `read_text()`. **No opened
--file identity is bound to the containment decision.** Retargeting an in-repo symlink between the
-containment check and the read makes the checker read an outside file and return `('ok', nlines)`.
-The same separation exists on the `anchor_text` path. `@lru_cache` on the containment helper
-additionally preserves a stale decision across calls. **RE-DERIVE every line number — this file has
-shifted three times and every stale anchor so far was caught by `anchor_text` rather than by a reader.**
-
-**Deferred because it is ADVERSARY mode.** Exploiting it requires an actor swapping a symlink inside
-the repository during a checker run. The checker is dev tooling reading a repo its own author
-controls; there is no untrusted input on this path, and HYLLA.md's trust boundary puts repo-editing
-surfaces on the TRUSTED side by definition. An accidental symlink swap mid-run is not a failure mode
-anyone has produced.
-
-**What would close it:** bind the read to the containment decision — `os.open` the path once, `fstat`
-the descriptor, verify containment against the OPENED file rather than the name, and read from that
-descriptor. That is a different shape from the current name-based check and would exceed the DL-143
-budget of any droplet now in flight.
-
-**Re-open trigger:** the checker being run against a repository the operator does not control — CI on
-untrusted forks, a shared multi-tenant checkout, or the checker being lifted into the PRODUCT, where
-ingestion explicitly targets untrusted sources and this stops being adversary-mode at all.
-
-**Do NOT conflate with the accident-mode grammar defects found in the same round** — `/./` and `//`
-prefixes bypassing the reference regex, unchecked tail boundaries accepting `SPEC.md:5x`, and a head
-wrong-bind through `(`. Those fire on an ordinary typo with no attacker present, and they are fix
-droplets, not deferrals.
-
----
 
 ## AF42 — non-discriminating substring assertions, repo-wide sweep
 
@@ -1147,36 +985,6 @@ they ruled most important, with no measurement yet showing the join is free.
 
 **Falsifiable:** a measured range query over an interned schema matching or beating the
 non-interned one at corpus scale, after `ANALYZE`.
-
-## AF57 — the workflow-definition install path has ZERO production callers and NO owning cascade
-
-**Routed 2026-08-31 out of cascade 21 (`run-assembly`), after an independent lens refused to accept
-the out-of-scope declaration as sufficient on its own.** Its wording is the reason this row exists:
-*an out-of-scope bound with no owner is indistinguishable from forgetting.*
-
-**THE GAP, re-derived across the whole workspace including `app/src-tauri` and `xtask`:**
-`WorkflowDefinition::persist` (`crates/hylla-workflow/src/lib.rs`) has seven call sites and EVERY ONE
-is inside a `#[cfg(test)]` module, so it has zero production callers. `hylla_workflow::shipped`
-does not exist yet. `crates/hylla-cli/src/cmd/workflow.rs` still returns its typed miss. So a
-shipped workflow definition has no path into the database, and the definitions-directory path
-authority is declared nowhere.
-
-**WHY IT IS OUT OF SCOPE FOR CASCADE 21, and both legs were verified rather than asserted.** (i)
-Every candidate call site is already claimed by cascade 18 (`d25`) — its path union contains
-`crates/hylla-cli/src/cmd/mod.rs` and `crates/hylla-cli/src/cmd/workflow.rs` — so cascade 21 taking
-one would be the two-cascades-one-file defect the seal exists to catch. (ii) The obvious alternative
-site cannot compile: `crates/hylla-workflow/Cargo.toml` declares `hylla-settings` as a path
-dependency, and `hylla-settings` declares only `hylla-config`, so `hylla-settings` calling into
-`hylla_workflow` would close a dependency cycle. Declaring it out of scope beat relocating it a
-third time into a node that then could not be built.
-
-**Why deferred:** the gap is real but belongs to whichever lane owns the CLI workflow command
-surface, and neither cascade 21 nor cascade 18 currently claims it. Recorded here so that "out of
-scope" means POSTPONED WITH AN OWNER OWED rather than dropped.
-
-**Falsifiable:** `hylla_workflow::shipped::install` or `WorkflowDefinition::persist` gaining a
-production caller without this row being closed; or a cascade claiming the definitions-directory
-path authority without reconciling against cascade 18's path union.
 
 ## AF60 — the settings refusal names a field the operator cannot see
 

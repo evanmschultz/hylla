@@ -9,7 +9,7 @@ import {
 import { workWrite } from "./work-writes";
 
 /**
- * ONE PRESS OF SEND SENDS THE ANSWER, ONCE, against the LIVE devserver
+ * ONE PRESS OF SEND SENDS THE REPLY, ONCE, against the LIVE devserver
  * (HYLLA.md §9). The developer had to press Send twice on a card, and a long
  * reply looked sent when it was not.
  *
@@ -26,7 +26,7 @@ import { workWrite } from "./work-writes";
 const KANBAN_URL = "/kanban.html";
 const ORCH = "e2e-orchestrator";
 const ASKED = "Ship the board today?";
-const SENT = "Sent. Your answer is on the board.";
+const SENT = "Sent. Your reply is on the board.";
 
 interface Minted {
   nodeId: string;
@@ -89,7 +89,7 @@ async function openCard(
   await expect(opener).toBeVisible({ timeout: 30_000 });
   await opener.click();
   const detail = page.getByTestId("kanban-card-detail");
-  const box = detail.getByRole("textbox", { name: `Your answer to: ${ASKED}` });
+  const box = detail.getByRole("textbox", { name: `Your reply to: ${ASKED}` });
   await expect(box).toBeFocused();
   if (phone) {
     await mountPhoneHandling(page);
@@ -166,7 +166,12 @@ async function sentOnce(
       }),
     )
     .toBe("shown");
-  await expect(item.getByRole("textbox")).toHaveCount(0);
+  // The pinned box no longer replies to it: with no other question open, it
+  // is the card's comment box.
+  await expect(
+    detail.getByRole("textbox", { name: `Your reply to: ${ASKED}` }),
+  ).toHaveCount(0);
+  await expect(detail.getByRole("textbox", { name: "Comment" })).toBeVisible();
   await expect.poll(() => answersOnBoard(page, card)).toEqual([text]);
   // Long enough for a second send that was coming to have come.
   await page.waitForTimeout(500);
@@ -174,7 +179,7 @@ async function sentOnce(
 }
 
 test.describe("one press of Send sends, once (live devserver)", () => {
-  test("a mouse press on Send answer sends a long reply once", async ({
+  test("a mouse press on Send reply sends a long reply once", async ({
     page,
   }, testInfo) => {
     const errors = collectBrowserErrors(page);
@@ -182,10 +187,10 @@ test.describe("one press of Send sends, once (live devserver)", () => {
     const card = mint(testInfo.project.name, "mouse");
     const { detail, box } = await openCard(page, card, false);
     await box.fill(LONG);
-    const send = detail.getByRole("button", { name: "Send answer" });
+    const send = detail.getByRole("button", { name: "Send reply" });
     await send.scrollIntoViewIfNeeded();
     const r = await send.boundingBox();
-    if (r === null) throw new Error("Send answer is not laid out");
+    if (r === null) throw new Error("Send reply is not laid out");
     // A person's press: down, a moment held, up.
     await page.mouse.move(r.x + r.width / 2, r.y + r.height / 2);
     await page.mouse.down();
@@ -200,7 +205,7 @@ test.describe("one press of Send sends, once (live devserver)", () => {
 
   // The card's own Send is its only one (DL-497): the bar above the keyboard
   // carries none.
-  test("a finger's tap on Send answer, keyboard up, sends once though no click follows", async ({
+  test("a finger's tap on Send reply, keyboard up, sends once though no click follows", async ({
     page,
   }, testInfo) => {
     test.skip(
@@ -217,7 +222,7 @@ test.describe("one press of Send sends, once (live devserver)", () => {
         name: /send/i,
       }),
     ).toHaveCount(0);
-    const send = detail.getByRole("button", { name: "Send answer" });
+    const send = detail.getByRole("button", { name: "Send reply" });
     await expect(send).toBeEnabled();
     await tapNoClick(send);
     await sentOnce(page, detail, card, sends, "Yes. Ship it today.");

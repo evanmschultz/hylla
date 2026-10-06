@@ -308,6 +308,19 @@ pub enum SettingsError {
         path: String,
     },
 
+    /// An attachments-folder declaration that cannot say where a file goes:
+    /// a project or folder that is not an absolute path, or an in-repo folder
+    /// that is absolute or climbs out of the repository.
+    #[error("attachments folder {field} {value:?} refused: {reason}")]
+    InvalidAttachmentFolder {
+        /// Which part of the declaration: `project`, `folder` or `in_repo`.
+        field: &'static str,
+        /// The value as given.
+        value: String,
+        /// Why it cannot be stored.
+        reason: &'static str,
+    },
+
     /// A `trust_acquire_first_write` CAS could not claim the root for the
     /// requesting artifact (F2 refcounted reserve). `bound = Some(other)` = the
     /// root is TRUSTED but already pinned to a DIFFERENT artifact (a genuine
@@ -682,6 +695,7 @@ impl SettingsError {
             | Self::RelativeArtifactRoot { .. }
             | Self::UnknownTrustDecision { .. }
             | Self::TrustPathTooBroad { .. }
+            | Self::InvalidAttachmentFolder { .. }
             | Self::EnvValuesNotPersistable { .. }
             | Self::InvalidApiKeyEnvVar { .. }
             | Self::InvalidRouteKey { .. }

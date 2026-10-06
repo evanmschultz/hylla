@@ -1,5 +1,6 @@
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useLayoutEffect, useState } from "react";
 import type { PhoneBarItem } from "./bar";
 import type { PhoneBarState } from "./route";
 
@@ -14,9 +15,38 @@ type Props = {
  * iPhone app puts it. Each item is one tap and one plain word; nothing is
  * behind a menu first. What it holds is the context's list, never its own.
  */
+/** The bar's height on the page's root, read by what stands above the bar. */
+const HEIGHT_VAR = "--phone-tab-bar-height";
+
+/**
+ * Says the bar's height on the page's root as it changes, 0 while the bar is
+ * hidden, so a strip along the bottom edge (the folded keys sheet,
+ * `phoneInputs.css`) stands above it instead of over it.
+ */
+function useSaysItsHeight(): (el: HTMLElement | null) => void {
+  const [bar, setBar] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (bar === null) return;
+    const root = document.documentElement;
+    const say = () =>
+      root.style.setProperty(HEIGHT_VAR, `${bar.offsetHeight}px`);
+    say();
+    const watch =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(say);
+    watch?.observe(bar);
+    return () => {
+      watch?.disconnect();
+      root.style.removeProperty(HEIGHT_VAR);
+    };
+  }, [bar]);
+  return setBar;
+}
+
 export function PhoneTabBar({ items, onTap }: Props) {
+  const ref = useSaysItsHeight();
   return (
     <nav
+      ref={ref}
       aria-label="Main"
       data-testid="phone-tab-bar"
       // The keyboard covers this bar on every iPhone app; here the page

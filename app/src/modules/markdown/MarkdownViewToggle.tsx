@@ -34,7 +34,7 @@ export function MarkdownViewToggle({
   // No colour fade: the choice shows the moment it is made, including in a
   // window behind others, where the app was seen still showing the old one.
   const choice = cn(
-    "rounded px-2 py-0.5 focus-visible:outline-2 focus-visible:outline-ring",
+    "rounded-sm px-2 py-0.5 focus-visible:outline-2 focus-visible:outline-ring",
     placement === "inline" &&
       "inline-flex min-h-6 min-w-6 items-center justify-center",
     touch && "h-(--touch-target) min-w-(--touch-target)",

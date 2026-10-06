@@ -605,8 +605,10 @@ mod apple_push {
 
     fn sender_to(base: &str, vars: AppThenTerminal) -> ApnsSender {
         let base = reqwest::Url::parse(base).expect("a URL");
-        ApnsSender::new(ApnsEndpoints::trusting(base.clone(), base, CA_PEM).expect("roots"))
-            .with_vars(std::sync::Arc::new(vars))
+        desktop_sender(
+            ApnsEndpoints::trusting(base.clone(), base, CA_PEM).expect("roots"),
+            vars,
+        )
     }
 
     /// A terminal notice reaches every phone registered in the app's settings store, through

@@ -400,7 +400,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                 autoCorrect="off"
                 spellCheck={false}
                 className={cn(
-                  "pl-6.5 text-xs",
+                  "rounded-full pl-6.5 text-xs",
                   // The clear control sits inside the box's right end.
                   touch ? "h-(--touch-target) pr-(--touch-target)" : "h-7 pr-7",
                 )}
@@ -410,7 +410,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                   type="button"
                   onClick={() => setQuery("")}
                   className={cn(
-                    "absolute top-1/2 -translate-y-1/2 rounded text-muted-foreground hover:bg-accent hover:text-foreground",
+                    "absolute top-1/2 -translate-y-1/2 rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground",
                     touch
                       ? "right-0 flex size-(--touch-target) items-center justify-center"
                       : "right-1.5 p-0.5",

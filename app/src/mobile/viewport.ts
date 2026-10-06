@@ -98,6 +98,12 @@ const NOT_TYPED = new Set([
 /** Space kept between a revealed field and the keyboard's edge. */
 const REVEAL_MARGIN = 12;
 
+/**
+ * Marks what a form says about its field from above it, kept in view with
+ * the field while the keyboard is up (`revealField`).
+ */
+export const SHOWN_WITH_FIELD = "[data-shown-with-field]";
+
 /** A stretch of the screen, top to bottom, in viewport px. */
 type Span = { top: number; bottom: number };
 
@@ -292,9 +298,11 @@ export function revealField(
   if (box) keepCaretInBox(box, box.getBoundingClientRect());
   // A field in a form is typed to be sent: its Send comes up with it when
   // both fit, or the answer cannot be sent until the keyboard goes away.
-  const submit = send
-    ? field.closest("form")?.querySelector<HTMLElement>('[type="submit"]')
-    : null;
+  const form = send ? field.closest("form") : null;
+  const submit = form?.querySelector<HTMLElement>('[type="submit"]') ?? null;
+  // What the form says about the field above it, such as a file it refused,
+  // comes up with it where all of it fits: said out of sight, it is not said.
+  const said = form?.querySelector<HTMLElement>(SHOWN_WITH_FIELD) ?? null;
   for (let pane = field.parentElement; pane; pane = pane.parentElement) {
     const { overflowY } = getComputedStyle(pane);
     if (overflowY !== "auto" && overflowY !== "scroll") continue;
@@ -318,23 +326,36 @@ export function revealField(
       sendBottom === undefined
         ? from
         : { top: from.top, bottom: Math.max(from.bottom, sendBottom) };
+    const saidBox =
+      said === null || said.childElementCount === 0
+        ? null
+        : said.getBoundingClientRect();
+    const withSaid = (from: Span): Span | null =>
+      saidBox === null || saidBox.height === 0
+        ? null
+        : { top: Math.min(from.top, saidBox.top), bottom: from.bottom };
     // The most that fits, Send before the rest of the field: the answer can
     // be sent, and the line being typed shows, whatever else is scrolled off.
     // A zoomed phone leaves so little that the line and Send may fit only
     // edge to edge, and that still beats leaving Send under the keyboard.
-    const tries: [Span, Span][] = whole
-      ? [
-          [toSend(fieldBox), spaced],
-          [toSend(caret), spaced],
-          [toSend(caret), edge],
-          [fieldBox, spaced],
-          [caret, spaced],
-        ]
-      : [
-          [toSend(caret), spaced],
-          [toSend(caret), edge],
-          [caret, spaced],
-        ];
+    // What the form says above the field leads, where it fits too.
+    const first = withSaid(toSend(whole ? fieldBox : caret));
+    const tries: [Span, Span][] = [
+      ...(first === null ? [] : ([[first, spaced]] as [Span, Span][])),
+      ...((whole
+        ? [
+            [toSend(fieldBox), spaced],
+            [toSend(caret), spaced],
+            [toSend(caret), edge],
+            [fieldBox, spaced],
+            [caret, spaced],
+          ]
+        : [
+            [toSend(caret), spaced],
+            [toSend(caret), edge],
+            [caret, spaced],
+          ]) as [Span, Span][]),
+    ];
     const [target, within] = tries.find(
       ([t, room]) => t.bottom - t.top <= room.bottom - room.top,
     ) ?? [bare, edge];

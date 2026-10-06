@@ -401,7 +401,7 @@ function FormatterOverrides() {
           />
           <button
             type="button"
-            className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="rounded-sm p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
             title="Remove override"
             onClick={() => {
               const next = { ...byLang };

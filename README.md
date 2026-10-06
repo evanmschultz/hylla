@@ -689,7 +689,7 @@ and `Cargo.lock`.
 - `SPEC.md` — the normative specification.
 - `docs/MVP_DECISIONS_LOG.md` — the dated record of ratified decisions.
 - `docs/DEFERRED.md` — what is postponed, and why.
-- `docs/archive/` — superseded planning documents, kept for provenance only. Not current state.
+- Superseded plans are not kept in the tree; git history holds them.
 
 ## Licensing
 

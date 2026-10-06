@@ -482,7 +482,7 @@ function TabButton({
       <HugeiconsIcon icon={icon} size={12} strokeWidth={1.75} />
       {label}
       {count != null ? (
-        <span className="rounded-full bg-muted/60 px-1.5 text-[0.59375rem] tabular-nums text-muted-foreground">
+        <span className="rounded-sm bg-muted/60 px-1.5 text-[0.59375rem] tabular-nums text-muted-foreground">
           {count}
         </span>
       ) : null}
@@ -511,7 +511,7 @@ function ProviderPill({
       className={cn(
         "relative mx-auto flex size-8 items-center justify-center rounded-md transition-colors",
         active
-          ? "bg-accent text-foreground after:absolute after:right-0 after:top-1.5 after:bottom-1.5 after:w-[2px] after:rounded-full after:bg-primary after:content-['']"
+          ? "bg-accent text-foreground after:absolute after:right-0 after:top-1.5 after:bottom-1.5 after:w-0.5 after:bg-primary after:content-['']"
           : muted
             ? "text-muted-foreground/50 hover:bg-accent/40 hover:text-foreground"
             : "text-muted-foreground hover:bg-accent/40 hover:text-foreground",
@@ -591,7 +591,7 @@ function ModelRow({
         }}
         title={favorite ? "Unfavorite" : "Favorite"}
         className={cn(
-          "shrink-0 rounded p-0.5 transition-colors",
+          "shrink-0 rounded-sm p-0.5 transition-colors",
           favorite
             ? "text-amber-500"
             : "text-muted-foreground/40 hover:text-amber-500",
@@ -669,7 +669,7 @@ function CapBar({
           <span
             key={i}
             className={cn(
-              "h-2 w-[2px] rounded-full",
+              "h-2 w-0.5",
               i <= value ? "bg-foreground/70" : "bg-foreground/15",
             )}
           />
