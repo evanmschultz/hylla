@@ -53,12 +53,12 @@ const READONLY_EXT = [
 const DIFF_THEME = EditorView.theme({
   "&.cm-merge-b .cm-changedText, .cm-changedText": {
     background: "rgba(110, 200, 120, 0.20) !important",
-    borderRadius: "3px",
+    borderRadius: "var(--radius-xs)",
     padding: "0 1px",
   },
   ".cm-deletedChunk .cm-deletedText, &.cm-merge-b .cm-deletedText": {
     background: "rgba(220, 90, 90, 0.22) !important",
-    borderRadius: "3px",
+    borderRadius: "var(--radius-xs)",
     padding: "0 1px",
   },
   "&.cm-merge-b .cm-changedLine, .cm-changedLine, .cm-inlineChangedLine": {

@@ -208,7 +208,12 @@ export function KanbanBoardView({
               <span data-column-label="" className="text-sm font-medium">
                 {label}
               </span>
-              <Badge variant="outline" data-testid={`kanban-count-${name}`}>
+              {/* A count: round, one digit a circle (DL-551). */}
+              <Badge
+                variant="outline"
+                data-testid={`kanban-count-${name}`}
+                className="h-5 min-w-5 rounded-full px-1.5"
+              >
                 {cards.length + boardCards.length}
               </Badge>
             </div>

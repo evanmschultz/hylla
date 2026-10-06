@@ -785,7 +785,7 @@ function TerminalEditMenu({
       role="toolbar"
       aria-label="Edit"
       data-testid="terminal-edit-menu"
-      className="fixed z-50 flex gap-1 rounded-full border bg-background p-1 shadow-md"
+      className="fixed z-50 flex gap-1 rounded-lg border bg-background p-1 shadow-md"
       style={
         place
           ? { left: place.left, top: place.top }

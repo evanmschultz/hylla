@@ -339,7 +339,7 @@ export function NotificationBell({
           </span>
           <div className="ml-auto flex items-center gap-2">
             {activeCount > 0 ? (
-              <span className="rounded-full bg-accent px-1.5 py-0.5 text-[0.625rem] font-medium tabular-nums text-muted-foreground">
+              <span className="rounded-sm bg-accent px-1.5 py-0.5 text-[0.625rem] font-medium tabular-nums text-muted-foreground">
                 {activeCount} active
               </span>
             ) : null}

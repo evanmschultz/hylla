@@ -687,7 +687,7 @@ export function TerminalKeySheet({
                   data-testid="chord-preview"
                   // One line of one height, whatever it says: a taller line, or a
                   // second one, moves every key above it. The height is the text's
-                  // own line, never px: the font size setting moves text alone
+                  // own line, never px: the font size setting moves rem sizes
                   // (`globals.css`), and a px line cut the letters at its largest.
                   className="h-lh truncate text-sm"
                 >

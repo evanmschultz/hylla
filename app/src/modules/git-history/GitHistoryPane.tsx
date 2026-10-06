@@ -958,11 +958,11 @@ const CommitRow = memo(function CommitRow({
       </span>
       <span aria-hidden />
       <span
-        className="ml-2 inline-flex h-[18px] max-w-full min-w-0 items-center gap-1.5 justify-self-start self-center overflow-hidden rounded-md bg-foreground/6 pl-1 pr-1.5 text-[0.65625rem] font-medium text-foreground/85"
+        className="ml-2 inline-flex h-4.5 max-w-full min-w-0 items-center gap-1.5 justify-self-start self-center overflow-hidden rounded-md bg-foreground/6 pl-1 pr-1.5 text-[0.65625rem] font-medium text-foreground/85"
         title={commit.authorEmail || commit.author}
       >
         <span
-          className="inline-flex size-3.5 shrink-0 items-center justify-center rounded-[3px] font-mono text-[0.53125rem] font-bold uppercase tabular-nums text-background"
+          className="inline-flex size-3.5 shrink-0 items-center justify-center rounded-xs font-mono text-[0.53125rem] font-bold uppercase tabular-nums text-background"
           style={{
             backgroundColor: authorTint(commit.authorEmail || commit.author),
           }}
@@ -994,7 +994,7 @@ const CommitRow = memo(function CommitRow({
         {commit.filesChanged > 0 && totalStat > 0 ? (
           <span
             aria-hidden
-            className="size-[3px] shrink-0 rounded-full bg-muted-foreground/30"
+            className="size-0.75 shrink-0 rounded-full bg-muted-foreground/30"
           />
         ) : null}
         {totalStat > 0 ? (
@@ -1052,7 +1052,7 @@ function CommitDetail({
     <div className="flex max-h-[60vh] min-h-0 flex-col">
       <div className="shrink-0 border-b border-border/45 p-3">
         <div className="flex items-start gap-2">
-          <span className="mt-px shrink-0 rounded bg-muted/65 px-1.5 py-0.5 font-mono text-[0.65625rem] leading-none tabular-nums text-muted-foreground">
+          <span className="mt-px shrink-0 rounded-sm bg-muted/65 px-1.5 py-0.5 font-mono text-[0.65625rem] leading-none tabular-nums text-muted-foreground">
             {commit.shortSha}
           </span>
           <div className="min-w-0 flex-1 text-[0.78125rem] font-semibold leading-snug text-foreground">
