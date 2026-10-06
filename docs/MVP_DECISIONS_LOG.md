@@ -17852,3 +17852,13 @@ Broken if: a safety guard lands with no test watched failing against the earlier
 
 Broken if: a test window opens in the developer's current workspace; the pointer shows beside a
 question whose words differ from the card.
+
+## DL-538 · A CALL OUT OF THE ARTIFACT STORES A MACHINE-FREE IDENTITY, NEVER A PATH ON THIS MAC (dev-ruled 2026-10-05, card fd6c3153: "a"; extends DL-348 item 4)
+
+1. A call into the standard library or a dependency is stored as the package, its version and the
+   path inside the package (e.g. `crate:itoa@1.0.18/src/lib.rs`, `std@1.99.0/core/src/fmt/mod.rs`),
+   never an absolute path such as the toolchain or registry directory.
+2. Two machines ingesting the same code store the same bytes, and no user name is stored.
+
+Broken if: any stored call target holds an absolute path; the same tree ingested on two machines
+stores different call bytes.
