@@ -17845,7 +17845,9 @@ Broken if: a safety guard lands with no test watched failing against the earlier
 ## DL-537 · TEST WINDOWS PARK ON AEROSPACE WORKSPACE D; THE AUTO-QUESTION POINTER ONLY WHEN THE WORDS MATCH (dev-ruled 2026-10-05, cards 90ea1912 and c20b580e)
 
 1. Lane test-app windows park on the developer's AeroSpace workspace D (not a separate
-   `hylla-lanes` workspace), so they are in reach and never in the workspace he works in.
+   `hylla-lanes` workspace), so they are in reach and never in the workspace he works in. A demo
+   opened for the developer to look at (a prototype) goes on workspace 2, never on D with the
+   tests (dev-ruled 2026-10-05, card 6e500426).
 2. An auto-question's box says "The card above is the question." only when the question's words
    match the card's exactly; otherwise it shows the question's own words; once answered, the line
    is hidden.
