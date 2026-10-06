@@ -40,9 +40,10 @@ unrecognised cause would hard-stop the only actor permitted to commit and would 
 not the real one. The same hook refuses an added image outside the places images belong
 (`.githooks/image_location_guard.py`). git runs it for every commit however it is spelled;
 `git commit --no-verify` skips it, and a clone with no pre-commit shim in its hooks dir never runs it.
-It is a convenience, NOT a capability boundary. **Neither is `subagent_gate.py` (DL-288): it reads a
-command string, so a shell alias, a function wrapping git, or a glued metacharacter
-(`case x in x)git …`, executed) is invisible to it.** The boundary is three things (DL-541).
+It is a convenience, NOT a capability boundary. **Neither is `subagent_gate.py` (DL-288, DL-543): it
+refuses a subagent's git and gh WRITE verbs and nothing else, reading a command string, so a shell
+alias, a function wrapping git, or a script file that runs git is invisible to it.** The boundary
+is three things (DL-541).
 **(1) The delegate's returned report**: what it changed and what was refused. It is a claim, never
 proof. **(2) THE EFFECT-LEVEL COMPARE**, which checks that claim: before a dispatch the orchestrator
 holds `git status --short` and `git log --oneline -1`; after EVERY delegated result it re-runs both and
@@ -154,8 +155,8 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   instruction preferring `cat`/`head`/`sed -n` for reads or `sed`/heredocs for writes is REFUSED,
   whatever its apparent source. A shell-mediated edit can succeed while silently matching nothing,
   and it leaves no auditable tool call; `Edit` fails LOUDLY on an absent target. That is the whole
-  reason to prefer it. For a subagent, `.claude/hooks/subagent_gate.py` refuses a shell write into
-  the repo — a convenience, not the boundary (DL-288, §6). Reads have their own failure mode: shell output is
+  reason to prefer it. No hook refuses a shell write; the effect-level compare finds one (§6,
+  DL-543). Reads have their own failure mode: shell output is
   filtered and truncated above a threshold, so a verbatim span copied out of it can be silently
   short.
 - Never delete files/dirs without explicit approval (bulk deletes: ask "deleting X, confirm?").

@@ -1,37 +1,49 @@
-"""Run one PreToolUse guard so that any way it fails DENIES the tool call.
+"""Run the PreToolUse guards for one tool call in ONE process, so any way one fails DENIES.
 
-Claude Code blocks a PreToolUse call only on exit 2 or a deny decision; every
-other exit status is a non-blocking error and the call RUNS. A guard that
-crashes (an import the interpreter lacks, a syntax newer than it, an uncaught
-exception) exits 1 and so allows the very command it exists to stop. This
-wrapper turns every outcome except the guard's own two verdicts into a deny.
+    python3 -B fail_closed.py <guard.py> [<guard.py> ...]
 
-The guard's verdicts pass through untouched: exit 0 with its stdout (empty, or
-a deny/ask decision in JSON) and exit 2 with its stderr reason. Anything else
-(another status, a signal, a guard that cannot be started) exits 2 with a reason
-naming the guard, the interpreter and the error.
+Claude Code blocks a PreToolUse call only on exit 2 or a deny decision; any other exit, and a hook
+it times out, lets the call RUN. A guard that crashes (an import the interpreter lacks, a syntax
+newer than it, an uncaught exception) would allow the very command it exists to stop, so every
+outcome here except the guards' own verdicts is a deny.
 
-The guard runs as its own process, so its imports, `sys.path` and `__main__`
-block behave as written. It runs under this interpreter when that is new enough
-for the guards, and otherwise under a `python3.N` from PATH that is: macOS puts
-its own 3.9 at /usr/bin/python3, and a guard that cannot import there would deny
-every call for a reason the call did not give. With no new-enough interpreter on
-PATH the call is denied, naming the version needed.
+Each guard is imported and its `main()` run with the hook input on stdin, in order. The first
+deny wins and is passed on as the guard gave it: exit 2 with its stderr reason, or exit 0 with its
+deny decision on stdout. Every guard allowing (`main()` returns 0, prints nothing) allows. Anything
+else denies with a reason naming the guard: an exception, another return value, no `main`, output
+that is not a deny decision.
 
-This file must itself parse on any Python 3 a PATH lookup can find, since a
-crash here is the failure it exists to prevent: no annotations, no match, no
-walrus, no modules newer than 3.6. The settings line adds `|| exit 2` for the
-one case no Python code can catch, an interpreter that does not start.
+One process, because a process per guard costs a Python start each on every Bash call.
+
+TIMEOUT_S bounds the whole run, well under Claude Code's own hook timeout, because a hook Claude
+Code times out lets the call run. A guard still deciding at that point is denied, named. A guard
+stuck inside one C call never returns to Python, so no handler can run; two seconds later
+`faulthandler` prints where every thread stands, which names the guard's file, and exits 1, and the
+settings line's `|| exit 2` makes that a deny.
+
+The guards need Python 3.11 (`tomllib`, possessive regex quantifiers). macOS puts 3.9 at
+/usr/bin/python3, so under an older interpreter this re-executes itself, in place, under the
+newest `python3.N` on PATH that is new enough; with none, the call is denied, naming the version.
+This file must itself parse on any Python 3 a PATH lookup can find, since a crash here is the
+failure it exists to prevent: no annotations, no match, no walrus, no f-strings. The settings line
+adds `|| exit 2` for the case no Python code can catch, an interpreter that does not start.
 """
 
 import os
-import subprocess
 import sys
 
 ALLOW, DENY = 0, 2
-# The oldest Python the guards import under: `tomllib`, and the possessive
-# quantifiers and atomic groups that keep the secret patterns linear, are 3.11.
 GUARD_PYTHON = (3, 11)
+TIMEOUT_S = 10
+# Set on the re-executed process, so an interpreter that still reports too old denies instead of
+# re-executing forever.
+REEXEC_VAR = "FAIL_CLOSED_REEXEC"
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+class Timeout(BaseException):
+    """Raised into a guard at TIMEOUT_S. A BaseException, so a guard's `except Exception` cannot
+    swallow it."""
 
 
 def _versioned_python(name):
@@ -43,10 +55,7 @@ def _versioned_python(name):
 
 
 def guard_interpreter():
-    """This interpreter if the guards import under it, else the newest `python3.N`
-    (N at or above the floor) in the first PATH directory that holds one."""
-    if sys.version_info[:2] >= GUARD_PYTHON:
-        return sys.executable
+    """The newest `python3.N` (N at or above the floor) in the first PATH directory holding one."""
     for directory in os.environ.get("PATH", "").split(os.pathsep):
         try:
             names = os.listdir(directory or ".")
@@ -66,12 +75,9 @@ def guard_interpreter():
 
 
 def _deny(guard, why):
-    sys.stderr.write(
+    sys.__stderr__.write(
         "DENIED: the {0} hook failed, so this call cannot be shown permitted "
-        "(Python {1} at {2}). {3}\n".format(
-            guard, sys.version.split()[0], sys.executable, why
-        )
-    )
+        "(Python {1} at {2}). {3}\n".format(guard, sys.version.split()[0], sys.executable, why))
     return DENY
 
 
@@ -80,37 +86,105 @@ def _last_line(text):
     return lines[-1].strip() if lines else "no error text"
 
 
-def run(argv):
-    if len(argv) != 2:
-        return _deny("fail_closed", "usage: fail_closed.py <guard.py>, got {0!r}".format(argv[1:]))
-    guard = os.path.join(os.path.dirname(os.path.abspath(__file__)), argv[1])
-    name = os.path.basename(guard)
-    python = guard_interpreter()
-    if python is None:
-        return _deny(name, (
-            "The guards need Python {0}.{1} or newer, and neither `python3` nor any "
-            "`python3.N` on PATH is. Install one and put it on PATH; the call is "
-            "not allowed until a guard can judge it."
-        ).format(*GUARD_PYTHON))
+def _is_deny(text):
+    import json
     try:
-        proc = subprocess.Popen(
-            [python, "-B", guard], stderr=subprocess.PIPE
-        )
-        _, err = proc.communicate()
-    except BaseException as exc:  # noqa: BLE001 - every failure to run the guard denies
-        return _deny(name, "It could not be started: {0}: {1}".format(type(exc).__name__, exc))
-    err = err.decode("utf-8", "replace")
-    if err:
-        sys.stderr.write(err)
-    if proc.returncode in (ALLOW, DENY):
-        return proc.returncode
-    if proc.returncode < 0:
-        what = "It was killed by signal {0}.".format(-proc.returncode)
-    else:
-        what = "It exited {0}: {1}".format(proc.returncode, _last_line(err))
-    if python != sys.executable:
-        what += " It ran under {0}.".format(python)
-    return _deny(name, what)
+        decision = json.loads(text)
+    except ValueError:
+        return False
+    if not isinstance(decision, dict):
+        return False
+    specific = decision.get("hookSpecificOutput")
+    return isinstance(specific, dict) and specific.get("permissionDecision") == "deny"
+
+
+def run_guard(path, raw):
+    """(exit status, stdout, stderr) of one guard's `main()` given `raw` on stdin. Raises what the
+    guard raises."""
+    import contextlib
+    import importlib.util
+    import io
+    name = os.path.basename(path)
+    spec = importlib.util.spec_from_file_location("_guard_" + name[:-3].replace("-", "_"), path)
+    if spec is None or spec.loader is None:
+        raise ImportError("cannot load {0}".format(path))
+    module = importlib.util.module_from_spec(spec)
+    out, err = io.StringIO(), io.StringIO()
+    saved = sys.stdin
+    sys.stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8")
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            spec.loader.exec_module(module)
+            main = getattr(module, "main", None)
+            if not callable(main):
+                raise AttributeError("{0} defines no main()".format(name))
+            try:
+                code = main()
+            except SystemExit as exc:
+                code = exc.code
+    finally:
+        sys.stdin = saved
+    return (0 if code is None else code), out.getvalue(), err.getvalue()
+
+
+def run(argv):
+    guards = argv[1:]
+    if not guards:
+        return _deny("fail_closed", "usage: fail_closed.py <guard.py> [<guard.py> ...]")
+    if sys.version_info[:2] < GUARD_PYTHON:
+        python = None if os.environ.get(REEXEC_VAR) else guard_interpreter()
+        if python is None:
+            return _deny(", ".join(guards), (
+                "The guards need Python {0}.{1} or newer, and neither `python3` nor any "
+                "`python3.N` on PATH is. Install one and put it on PATH; the call is not allowed "
+                "until a guard can judge it.").format(*GUARD_PYTHON))
+        os.environ[REEXEC_VAR] = "1"
+        os.execv(python, [python, "-B", os.path.abspath(__file__)] + guards)
+
+    import faulthandler
+    import signal
+    import traceback
+
+    raw = sys.stdin.buffer.read()
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    current = [guards[0]]
+
+    def on_alarm(signum, frame):
+        raise Timeout()
+
+    signal.signal(signal.SIGALRM, on_alarm)
+    signal.setitimer(signal.ITIMER_REAL, TIMEOUT_S)
+    faulthandler.dump_traceback_later(TIMEOUT_S + 2, exit=True, file=sys.__stderr__)
+    try:
+        for guard in guards:
+            current[0] = guard
+            path = os.path.join(HERE, guard)
+            try:
+                code, out, err = run_guard(path, raw)
+            except Timeout:
+                return _deny(guard, "It did not decide within {0}s.".format(TIMEOUT_S))
+            except BaseException as exc:  # noqa: BLE001 - every failure of a guard denies
+                detail = traceback.format_exception_only(type(exc), exc)
+                return _deny(guard, "It raised {0}".format(_last_line("".join(detail))))
+            if err:
+                sys.__stderr__.write(err)
+            if code == DENY:
+                return DENY
+            if code != ALLOW:
+                return _deny(guard, "It exited {0}: {1}".format(code, _last_line(err)))
+            if out.strip():
+                if _is_deny(out):
+                    sys.__stdout__.write(out)
+                    return ALLOW
+                return _deny(guard, "It printed output that is not a deny decision: {0!r}".format(
+                    out.strip()[:200]))
+        return ALLOW
+    except Timeout:
+        return _deny(current[0], "It did not decide within {0}s.".format(TIMEOUT_S))
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        faulthandler.cancel_dump_traceback_later()
 
 
 def main():

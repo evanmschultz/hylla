@@ -13,10 +13,10 @@ import json
 import re
 import sys
 
-# The resolver every Bash hook shares: `R=rg; $R -rn x` runs rg, and the
-# subagent gate allows a command word spelled that way. The segment splitter is
-# shared for the same reason: every hook must cut a line where the shell does.
-from subagent_gate import _segment_tokens, bound_expansion, split_segments
+# The resolver every Bash hook shares: `R=rg; $R -rn x` runs rg. The segment
+# splitter is shared for the same reason: every hook must cut a line where the
+# shell does.
+from shell_words import _segment_tokens, bound_expansion, split_segments
 
 # A cluster whose FIRST letter is r consumes the rest as the replacement text.
 # `-r n` (separate argument) is a deliberate replace and is allowed through.

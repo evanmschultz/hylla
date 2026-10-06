@@ -484,8 +484,6 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
         cmd(root, "python3", &["-B", ".claude/tools/land_test.py"]),
         // The graph rebuild land and lanes wait on; its refusals keep a stale graph from passing.
         cmd(root, "python3", &["-B", ".claude/tools/lanegraph_test.py"]),
-        // targetgc.py must stay report-only; its suite locks the absence of a delete path.
-        cmd(root, "python3", &["-B", ".claude/tools/targetgc_test.py"]),
         // The device sweep deletes simulators and containers; its refusals need the same lock.
         cmd(root, "python3", &["-B", ".claude/tools/devices_test.py"]),
         // The check that fails an agent whose app or simulator takes the developer's front app.
@@ -1558,7 +1556,6 @@ mod tests {
             ".claude/tools/worktrees_test.py",
             ".claude/tools/land_test.py",
             ".claude/tools/lanegraph_test.py",
-            ".claude/tools/targetgc_test.py",
             ".claude/tools/devices_test.py",
             ".claude/tools/focus_test.py",
             ".claude/hooks/cargo_target_guard_test.py",

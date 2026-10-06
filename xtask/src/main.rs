@@ -49,12 +49,7 @@
 //!              set; `pre-push` runs them on a clean checkout of the pushed commit, adding the
 //!              Linux jobs in act for Linux-only changes; `release-check` runs every job, Linux
 //!              ones in act
-//!   install-hooks [--uninstall]
-//!              pre-push shim in the effective hooks dir, running .githooks/pre-push (and any
-//!              pre-push it displaced) so `git push` runs `ci-job pre-push` first; never sets
-//!              core.hooksPath (hooks.rs)
 //!   doctor     OK/MISSING per tool the local CI needs; non-zero on a required miss (doctor.rs)
-//!   setup      install-hooks, then doctor
 
 mod act;
 mod action_pins;
@@ -72,7 +67,6 @@ mod env_guard;
 mod exact_pins;
 mod fmt_gate;
 mod foundation;
-mod hooks;
 mod licences;
 mod owned_pins;
 mod prepush;
@@ -140,17 +134,7 @@ fn main() -> Result<()> {
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
-        Some("install-hooks") => hooks::run(
-            &workspace_root()?,
-            &std::env::args().skip(2).collect::<Vec<_>>(),
-        ),
         Some("doctor") => doctor::run(&workspace_root()?),
-        Some("setup") => {
-            let root = workspace_root()?;
-            hooks::run(&root, &[])?;
-            println!();
-            doctor::run(&root)
-        }
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
@@ -158,7 +142,7 @@ fn main() -> Result<()> {
                  |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation|owned-pins\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\
-                 |install-hooks [--uninstall]|doctor|setup>",
+                 |doctor>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);
