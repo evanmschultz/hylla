@@ -17981,7 +17981,9 @@ chosen without the developer seeing the candidates.
 4. Every lane proves its change against how it worked before, with real visuals, real actions and
    real measurements of speed that stay meaningful under machine load. It replaces stand-in tests
    in the area it touches with real integration tests (DL-435).
-5. A comment from the orchestrator that needs the developer notifies him like a question does.
+5. A new comment on a card notifies the developer like any normal app: a badge on the card and an
+   alert. The orchestrator can send a comment as an escalation, which also moves the card back to
+   the top as if it were new.
 
 Broken if: two components do the same job with different looks or behaviour; a lane builds a
 second solution without asking; a change ships with no before-and-after proof; the developer
