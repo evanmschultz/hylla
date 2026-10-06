@@ -545,6 +545,10 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
             _say(f"seed {set_name}: {name} ...")
             times[name] = _run(argv, os.path.join(src, rel), env, log)
             _say(f"seed {set_name}: {name} {times[name]:.0f}s")
+        # Every lane `cargo clean -p`s its local packages right after cloning, so in the seed they
+        # are only disk — Hylla's test binaries alone ran to tens of GiB. The stamp's steps still
+        # hold: the dependencies those steps need stay warm.
+        clean_local(src, build, set_name)
         lock_sha, rustc = _sha256(os.path.join(src, SETS[set_name]["lock"])), toolchain(src)
         with open(os.path.join(build, STAMP), "w", encoding="utf-8") as fh:
             json.dump({"lock_sha256": lock_sha, "toolchain": rustc, "profile_env": PROFILE_ENV,
