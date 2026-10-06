@@ -106,8 +106,9 @@ wdio = ["dep:tauri-plugin-wdio-webdriver"]
 [dev-dependencies]
 # WHY: decodes the rendered QR so a test proves it carries exactly the link the panel shows.
 rqrr = { version = "=0.11.0", default-features = false }
-# The resolver proof drives the real fixture rather than a hand-rolled double.
-hylla-test-support = { path = "../../crates/hylla-test-support" }
+# The resolver proof drives the real fixture rather than a hand-rolled double; `apns` is the
+# stand-in for Apple's push host the notice tests send to.
+hylla-test-support = { path = "../../crates/hylla-test-support", features = ["apns"] }
 # The app-serve proof mints the capability a developer presents, as `hylla capability mint` does.
 hylla-runtime = { path = "../../crates/hylla-runtime" }
 # DEV-only: pulls fe-api's `test-doubles` re-export so the test helper can

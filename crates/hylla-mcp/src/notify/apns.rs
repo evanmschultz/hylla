@@ -349,10 +349,40 @@ impl TokenCache {
     }
 }
 
+/// Where a sender finds the values of the three variables a sink declares
+/// (team id, key id, key path).
+///
+/// `hylla serve` runs from a terminal, so its own environment holds them and
+/// [`ProcessEnv`] is the whole answer. An app opened from Finder or the Dock
+/// holds launchd's environment instead, so it supplies its own source.
+pub trait ApnsVars: Send + Sync {
+    /// The value of each of `names`, in order. It may block, so the sender
+    /// calls it on a blocking thread.
+    ///
+    /// # Errors
+    /// A credential error naming the first variable that has no value; never
+    /// a value.
+    fn values(&self, names: [&EnvVarName; 3]) -> Result<[String; 3], NotifyError>;
+}
+
+/// This process's own environment.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProcessEnv;
+
+impl ApnsVars for ProcessEnv {
+    fn values(
+        &self,
+        [team, key_id, key_path]: [&EnvVarName; 3],
+    ) -> Result<[String; 3], NotifyError> {
+        Ok([read(team)?, read(key_id)?, read(key_path)?])
+    }
+}
+
 /// Sends Apple push through one set of endpoints, reusing one provider token.
 pub struct ApnsSender {
     endpoints: ApnsEndpoints,
     tokens: TokenCache,
+    vars: Arc<dyn ApnsVars>,
 }
 
 /// Written out, never derived, so a field added later is shown only once
@@ -362,7 +392,7 @@ impl std::fmt::Debug for ApnsSender {
         f.debug_struct("ApnsSender")
             .field("endpoints", &self.endpoints)
             .field("tokens", &self.tokens)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -370,13 +400,52 @@ static APPLE: LazyLock<Arc<ApnsSender>> =
     LazyLock::new(|| Arc::new(ApnsSender::new(ApnsEndpoints::apple())));
 
 impl ApnsSender {
-    /// A sender for `endpoints` holding no token yet.
+    /// A sender for `endpoints` holding no token yet, reading the declared
+    /// variables from this process's environment.
     #[must_use]
     pub fn new(endpoints: ApnsEndpoints) -> Self {
         Self {
             endpoints,
             tokens: TokenCache::default(),
+            vars: Arc::new(ProcessEnv),
         }
+    }
+
+    /// The same sender, reading the declared variables through `vars`.
+    #[must_use]
+    pub fn with_vars(mut self, vars: Arc<dyn ApnsVars>) -> Self {
+        self.vars = vars;
+        self
+    }
+
+    /// The values of the variables `sink` declares, read on a blocking
+    /// thread: a source may start a shell.
+    async fn credentials(&self, sink: &ApnsSink) -> Result<Credentials, NotifyError> {
+        let vars = Arc::clone(&self.vars);
+        let names = [
+            sink.team_id_env_var.value.clone(),
+            sink.key_id_env_var.value.clone(),
+            sink.key_path_env_var.value.clone(),
+        ];
+        let looked_up = tokio::task::spawn_blocking(move || {
+            let [team, key_id, key_path] = &names;
+            vars.values([team, key_id, key_path])
+        })
+        .await;
+        let [team_id, key_id, key_path] = match looked_up {
+            Ok(values) => values?,
+            Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+            Err(_) => {
+                return Err(NotifyError::Transport(
+                    "the Apple push credential lookup was cancelled".to_owned(),
+                ));
+            }
+        };
+        Ok(Credentials {
+            team_id,
+            key_id,
+            key_path,
+        })
     }
 
     /// The process's sender to Apple's hosts. One per process, so every
@@ -408,11 +477,7 @@ impl ApnsSender {
         if phones.is_empty() {
             return Err(NotifyError::NoApnsDevice);
         }
-        let credentials = Credentials {
-            team_id: read(&sink.team_id_env_var.value)?,
-            key_id: read(&sink.key_id_env_var.value)?,
-            key_path: read(&sink.key_path_env_var.value)?,
-        };
+        let credentials = self.credentials(sink).await?;
         let key_var = sink.key_path_env_var.value.as_str();
         let jwt = self.tokens.bearer(&credentials, unix_now(), |now| {
             provider_token(&credentials, key_var, now)

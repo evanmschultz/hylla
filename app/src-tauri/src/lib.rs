@@ -11,6 +11,8 @@ pub mod phone_link;
 pub mod refusal;
 pub mod settings_cmds;
 pub mod settings_groups;
+#[cfg(unix)]
+mod terminal_env;
 pub mod trust;
 #[cfg(all(feature = "wdio", target_os = "macos"))]
 mod wdio_native;

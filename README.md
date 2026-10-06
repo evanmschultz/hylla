@@ -309,6 +309,11 @@ hylla settings set notify '{"enabled":true,"kind":"apns","apns_topic":"io.hylla.
   refusal names the field and the name to use instead.
   - Named yours `HYLLA_APNS_KEY_ID` and `HYLLA_APNS_KEY_PATH`? Rename them to `APNS_KEY_ID` and
     `APNS_KEY_PATH`, and declare those names, as in the command above.
+- Export them in your shell's startup file, such as `~/.zshrc`.
+  - The desktop app, opened from Finder or the Dock, does not get your shell's variables.
+  - So when it lacks one, it asks a new terminal's shell for the three declared names, and no
+    other variable.
+  - A name missing there too fails the notice, naming the variable.
 - Each paired phone's push token is stored with its Apple host: sandbox for a development
   build, production for TestFlight. The phone sends it each time it connects. The first time,
   iOS asks you to allow notifications.

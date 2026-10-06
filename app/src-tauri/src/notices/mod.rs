@@ -17,11 +17,15 @@
 //! Board questions themselves are pushed by `hylla serve`, which writes them, so
 //! the desktop never pushes one a second time.
 
+mod apns_vars;
 #[cfg(target_os = "macos")]
 mod macos;
 
+use std::sync::{Arc, LazyLock};
+
+pub use apns_vars::AppThenTerminal;
 use hylla_config::{Cascade, Layer, NotifyConfig};
-use hylla_mcp::notify::apns::ApnsSender;
+use hylla_mcp::notify::apns::{ApnsEndpoints, ApnsSender};
 use hylla_mcp::notify::{NotifyHeading, NotifyReceipt, QuestionSummary};
 use hylla_settings::{NoticeKind, Notices, SettingsDb};
 use serde::{Deserialize, Serialize};
@@ -320,6 +324,15 @@ pub async fn warn_if_ntfy_declared(settings: SettingsDb) {
     }
 }
 
+/// The app's one sender to Apple's hosts, so every notice reuses its provider
+/// token. It reads the declared variables from this app's environment, else a
+/// new terminal's: opened from Finder or the Dock, the app has none of them.
+static APPLE: LazyLock<Arc<ApnsSender>> = LazyLock::new(|| {
+    Arc::new(
+        ApnsSender::new(ApnsEndpoints::apple()).with_vars(Arc::new(AppThenTerminal::login_shell())),
+    )
+});
+
 /// Sends one push to the phone and says what happened. The text is the
 /// request's title and body on one line; the tap opens the terminal on the
 /// phone when this root declares a phone app and `shell_pid` still finds the
@@ -330,7 +343,7 @@ pub async fn push_to_phone(
     request: &NoticeRequest,
     shell_pid: impl FnOnce(u32) -> Option<u32>,
 ) -> (PhoneRoute, Option<String>) {
-    push_to_phone_via(&ApnsSender::apple(), settings, request, shell_pid).await
+    push_to_phone_via(&APPLE, settings, request, shell_pid).await
 }
 
 /// [`push_to_phone`] with Apple push sent through `apns`, so a test can point

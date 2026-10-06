@@ -206,6 +206,17 @@ pub enum NotifyError {
     /// A declared APNs variable (team id, key id or key path) is unset.
     #[error("Apple push credential unavailable: {0}")]
     ApnsCredential(#[source] ConfigError),
+    /// A declared APNs variable has no value in any place the sender looked.
+    /// `looked_in` names those places; the value is never rendered.
+    #[error(
+        "Apple push credential unavailable: `{var}` is unset or blank in {looked_in}; \
+         export it in your shell's startup file (its value is never logged, stored, \
+         or placed in an error)"
+    )]
+    ApnsCredentialAbsent {
+        var: String,
+        looked_in: &'static str,
+    },
     /// The signing key could not be read or used. `var` names the variable
     /// holding its path; the path and the key are never rendered.
     #[error("the Apple push signing key named by `{var}` cannot be used: {reason}")]

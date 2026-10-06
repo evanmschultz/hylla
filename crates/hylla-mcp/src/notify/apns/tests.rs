@@ -647,6 +647,104 @@ async fn no_store_no_phone_an_unset_variable_or_a_bad_key_is_loud_and_sends_noth
     assert!(log.lock().expect("log").is_empty(), "nothing was sent");
 }
 
+/// A source answering from a fixed table, recording the names it was asked for.
+struct Table {
+    values: std::collections::HashMap<String, String>,
+    asked: std::sync::Mutex<Vec<String>>,
+}
+
+impl ApnsVars for Table {
+    fn values(&self, names: [&EnvVarName; 3]) -> Result<[String; 3], NotifyError> {
+        let mut asked = self.asked.lock().expect("asked");
+        asked.extend(names.iter().map(|n| n.as_str().to_owned()));
+        let one = |name: &EnvVarName| {
+            self.values.get(name.as_str()).cloned().ok_or_else(|| {
+                NotifyError::ApnsCredentialAbsent {
+                    var: name.as_str().to_owned(),
+                    looked_in: "the test's table",
+                }
+            })
+        };
+        Ok([one(names[0])?, one(names[1])?, one(names[2])?])
+    }
+}
+
+/// The desktop app reads the declared variables from somewhere other than its
+/// own environment; the sender signs with whatever its source answers, and a
+/// source's refusal stops the send before anything reaches Apple.
+#[tokio::test]
+async fn a_sender_reads_the_declared_names_through_the_source_it_was_given() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (key_path, public) = throwaway_key(dir.path());
+    // Declared, never set in this process's environment.
+    let names = Vars {
+        team: "APNS_SOURCE_TEAM".to_owned(),
+        key_id: "APNS_SOURCE_KID".to_owned(),
+        key_path: "APNS_SOURCE_KEY".to_owned(),
+    };
+    for name in [&names.team, &names.key_id, &names.key_path] {
+        assert!(
+            std::env::var_os(name).is_none(),
+            "{name} must be unset here"
+        );
+    }
+    let table = Arc::new(Table {
+        values: [
+            (names.team.clone(), TEAM.to_owned()),
+            (names.key_id.clone(), KEY_ID.to_owned()),
+            (
+                names.key_path.clone(),
+                key_path.to_str().expect("utf-8").to_owned(),
+            ),
+        ]
+        .into(),
+        asked: std::sync::Mutex::default(),
+    });
+    let (base, log) = spawn_apns(accept_all());
+    let sender =
+        ApnsSender::new(ApnsEndpoints::trusting(base.clone(), base, CA_PEM).expect("roots"))
+            .with_vars(Arc::clone(&table) as Arc<dyn ApnsVars>);
+    let devices = phones(&[("p", PRODUCTION_TOKEN, ApnsEnvironment::Production)]).await;
+    let declared = config(&names.toml("apns", ""));
+
+    ask(&sender, &declared, Some(&devices)).await.expect("sent");
+
+    assert_eq!(
+        *table.asked.lock().expect("asked"),
+        [
+            names.team.as_str(),
+            names.key_id.as_str(),
+            names.key_path.as_str()
+        ]
+    );
+    let seen = log.lock().expect("log").clone();
+    assert_eq!(seen.len(), 1);
+    let (header, claims) = verified_claims(seen[0].bearer(), &public);
+    assert_eq!(
+        (&header["kid"], &claims["iss"]),
+        (&serde_json::json!(KEY_ID), &serde_json::json!(TEAM))
+    );
+
+    // The same source without the key id refuses, naming the variable.
+    let (base, log) = spawn_apns(accept_all());
+    let mut values = table.values.clone();
+    values.remove(&names.key_id);
+    let refusing =
+        ApnsSender::new(ApnsEndpoints::trusting(base.clone(), base, CA_PEM).expect("roots"))
+            .with_vars(Arc::new(Table {
+                values,
+                asked: std::sync::Mutex::default(),
+            }));
+    let err = ask(&refusing, &declared, Some(&devices))
+        .await
+        .expect_err("no key id");
+    assert!(
+        matches!(&err, NotifyError::ApnsCredentialAbsent { var, .. } if *var == names.key_id),
+        "{err}"
+    );
+    assert!(log.lock().expect("log").is_empty(), "nothing was sent");
+}
+
 #[tokio::test]
 async fn a_hung_apple_host_fires_the_declared_timeout() {
     let dir = tempfile::tempdir().expect("tempdir");

@@ -4214,6 +4214,8 @@ name = "hylla-test-support"
 version = "0.0.1"
 dependencies = [
  "futures",
+ "h2",
+ "http",
  "hylla-model",
  "hylla-storage",
  "rusqlite",
@@ -4222,6 +4224,8 @@ dependencies = [
  "smol_str",
  "tempfile",
  "thiserror 2.0.20",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
