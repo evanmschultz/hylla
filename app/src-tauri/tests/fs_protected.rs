@@ -201,14 +201,20 @@ fn tripwired() -> (FsFixture, Arc<ProtectedSet>, Tripwires) {
         fx.root.join("Pictures/.gitignore"),
         fx.root.join(BUNDLE).join(".gitignore"),
     ];
-    for path in guarded.iter().chain([&control]) {
-        std::fs::write(path, "matches-nothing-here\n").unwrap();
-        age(path);
-    }
-    (fx, set, Tripwires { guarded, control })
+    let wires = Tripwires { guarded, control };
+    wires.arm();
+    (fx, set, wires)
 }
 
 impl Tripwires {
+    /// Writes every ignore file, or rewrites it, and sets it unread.
+    fn arm(&self) {
+        for path in self.guarded.iter().chain([&self.control]) {
+            std::fs::write(path, "matches-nothing-here\n").unwrap();
+            age(path);
+        }
+    }
+
     fn assert_untouched(&self, walk: &str) {
         assert!(
             read_since_aged(&self.control),
@@ -398,8 +404,13 @@ fn a_link_typed_in_another_case_is_named_never_followed() {
     // protected folder refuses this; one that steps inside resolves the
     // `..`s and lands on an ordinary folder.
     std::os::unix::fs::symlink(pictures.join("inner/../../code"), fx.root.join("through")).unwrap();
+    // Straight at the folder, by an absolute and a relative route: only the
+    // name the volume records for the last step shows where these land.
+    std::os::unix::fs::symlink(&pictures, fx.root.join("exact")).unwrap();
+    std::os::unix::fs::symlink(pictures.file_name().unwrap(), fx.root.join("rel")).unwrap();
+    let links = ["caselink", "through", "exact", "rel"];
 
-    let missed: Vec<&str> = ["caselink", "through"]
+    let missed: Vec<&str> = links
         .into_iter()
         .filter(|link| !set.link_reaches_protected(&fx.root.join(link), &fx.root))
         .collect();
@@ -413,7 +424,7 @@ fn a_link_typed_in_another_case_is_named_never_followed() {
         std::fs::metadata(p)
     })
     .expect("read_dir");
-    for link in ["caselink", "through"] {
+    for link in links {
         let entry = entries.iter().find(|e| e.name == link).unwrap();
         assert!(entry.protected, "{link} is not marked protected");
         assert!(!statted.contains(&fx.root.join(link)), "followed {link}");
@@ -440,6 +451,91 @@ fn listing_a_home_typed_in_another_case_does_not_stat_its_protected_child() {
         "stat reached a protected path: {statted:?}"
     );
     assert!(statted.contains(&home.join("code")), "{statted:?}");
+}
+
+/// The folder on disk is named in another case than the declaration names
+/// it. A volume that ignores case opens both spellings as one folder, so the
+/// declaration still covers it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_named_on_disk_in_another_case_than_declared_is_never_opened() {
+    let fx = FsFixture::new();
+    fx.write("code/app.rs", "needle\n");
+    fx.write("pictures/secret.txt", "needle\n");
+    let on_disk = fx.root.join("pictures");
+    assert!(
+        fx.root.join("Pictures").is_dir(),
+        "this volume tells case apart, so nothing here can be proven"
+    );
+    let set = Arc::new(
+        ProtectedSet::declared(
+            &["~/Pictures".to_string()],
+            &[],
+            std::slice::from_ref(&fx.root),
+        )
+        .expect("declared"),
+    );
+    let wires = Tripwires {
+        guarded: vec![on_disk.join(".gitignore")],
+        control: fx.root.join(".gitignore"),
+    };
+    let ws = WorkspaceEnv::from_option(None);
+    let matcher = RegexMatcherBuilder::new().build("needle").unwrap();
+    let want = [to_canon(&on_disk)];
+
+    wires.arm();
+    let res = list_files_in(&fx.root, 1000, 16, false, set.clone());
+    wires.assert_untouched("fs_list_files");
+    assert_eq!(res.files, ["code/app.rs"]);
+    assert_eq!(res.skipped_protected, want);
+
+    wires.arm();
+    let res = glob_in(&fx.root, &fx.root_str(), &ws, "**/*", 100, set.clone()).expect("glob");
+    wires.assert_untouched("fs_glob");
+    assert_eq!(res.skipped_protected, want);
+
+    wires.arm();
+    let res = search_in(
+        &fx.root,
+        &fx.root_str(),
+        &ws,
+        "txt",
+        0,
+        Some(100),
+        false,
+        MAX_SCANNED,
+        set.clone(),
+    );
+    wires.assert_untouched("fs_search");
+    assert_eq!(res.skipped_protected, want);
+
+    wires.arm();
+    let res = search_tree(
+        &fx.root,
+        &fx.root_str(),
+        &ws,
+        &matcher,
+        &None,
+        100,
+        &|| false,
+        set.clone(),
+    );
+    wires.assert_untouched("fs_grep");
+    assert_eq!(res.skipped_protected, want);
+
+    let mut statted: Vec<PathBuf> = Vec::new();
+    let entries = read_dir_with(&fx.root, false, false, &set, &mut |p| {
+        statted.push(p.to_path_buf());
+        std::fs::metadata(p)
+    })
+    .expect("read_dir");
+    let pics = entries.iter().find(|e| e.name == "pictures").unwrap();
+    assert!(pics.protected, "pictures is not marked protected");
+    assert!(
+        !statted.contains(&on_disk),
+        "stat reached a protected path: {statted:?}"
+    );
+    assert!(statted.contains(&fx.root.join("code")), "{statted:?}");
 }
 
 /// Wide enough that a walk stopping at a small limit has met only some of

@@ -135,10 +135,63 @@ fn pids_running(exe: &Path) -> Vec<u32> {
         .collect()
 }
 
-/// What macOS kept under a launch's own bundle id, outside the data dir, in
-/// the HOME that launch was given. Never this process's HOME: that is the
-/// developer's, and its Library is a folder macOS guards.
+/// One step of forgetting what macOS kept for a launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Forget {
+    /// A program and its arguments.
+    Run(Vec<String>),
+    RemoveDir(PathBuf),
+    RemoveFile(PathBuf),
+}
+
+/// Ids [`launch`] mints, and the only ones a cleanup acts on: `defaults
+/// delete` takes any domain, and a wrong one is another app's settings.
+pub fn is_launch_id(id: &str) -> bool {
+    id.strip_prefix("app.hylla.test.bg-")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// What macOS kept under a launch's own bundle id, outside the data dir.
+/// Most of it lands in the HOME that launch was given, never this process's
+/// HOME: that is the developer's, and its Library is a folder macOS guards.
+/// Preferences are the exception: cfprefsd writes them under the ACCOUNT's
+/// home whatever HOME the app had, so that one file, named by this launch's
+/// own id, is removed there.
 fn forget_bundle_state(home: &Path, id: &str) {
+    let account = hylla_app_lib::modules::fs::protected::account_home();
+    // Best effort throughout: this runs in a drop, which cannot fail, and a
+    // step finding nothing to remove is the usual case.
+    forget_bundle_state_with(home, account.as_deref(), id, &mut |step| match step {
+        Forget::Run(argv) => {
+            if let Some((program, args)) = argv.split_first() {
+                let _ = Command::new(program)
+                    .args(args)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+        Forget::RemoveDir(dir) => {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        Forget::RemoveFile(file) => {
+            let _ = std::fs::remove_file(file);
+        }
+    });
+}
+
+/// [`forget_bundle_state`] with each step handed to `run`. Nothing at all for
+/// an id [`launch`] did not mint.
+pub fn forget_bundle_state_with(
+    home: &Path,
+    account_home: Option<&Path>,
+    id: &str,
+    run: &mut dyn FnMut(Forget),
+) {
+    if !is_launch_id(id) {
+        eprintln!("{id:?} is not a launch's own bundle id; nothing of it is removed");
+        return;
+    }
     let lib = home.join("Library");
     for dir in [
         "Application Support",
@@ -147,13 +200,30 @@ fn forget_bundle_state(home: &Path, id: &str) {
         "WebKit",
         "HTTPStorages",
     ] {
-        let _ = std::fs::remove_dir_all(lib.join(dir).join(id));
+        run(Forget::RemoveDir(lib.join(dir).join(id)));
     }
-    let _ = std::fs::remove_file(lib.join("Preferences").join(format!("{id}.plist")));
-    let _ = std::fs::remove_dir_all(
+    run(Forget::RemoveFile(
+        lib.join("Preferences").join(format!("{id}.plist")),
+    ));
+    run(Forget::RemoveDir(
         lib.join("Saved Application State")
             .join(format!("{id}.savedState")),
-    );
+    ));
+    // Through cfprefsd first: removing only the file leaves its cached copy
+    // of the domain, which it may write back.
+    run(Forget::Run(vec![
+        "defaults".to_owned(),
+        "delete".to_owned(),
+        id.to_owned(),
+    ]));
+    match account_home {
+        Some(account) => run(Forget::RemoveFile(
+            account
+                .join("Library/Preferences")
+                .join(format!("{id}.plist")),
+        )),
+        None => eprintln!("no account home; {id}.plist is left in its Preferences"),
+    }
 }
 
 pub fn free_port() -> u16 {

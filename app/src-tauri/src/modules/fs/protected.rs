@@ -142,6 +142,16 @@ impl ProtectedSet {
                 ));
             }
         }
+        // A volume that ignores case keeps `~/Pictures` as `pictures` if it
+        // was made so, and a walk meets it by the name on disk. The recorded
+        // name is read from the folder's own attributes, never its contents;
+        // a folder that does not exist yet has none and keeps its declared
+        // spelling only.
+        let recorded: Vec<PathBuf> = roots
+            .iter()
+            .filter_map(|root| std::fs::canonicalize(root).ok())
+            .collect();
+        roots.extend(recorded);
         roots.sort();
         roots.dedup();
         let mut suffixes = Vec::with_capacity(bundle_suffixes.len());
