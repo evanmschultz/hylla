@@ -17966,3 +17966,23 @@ the Rust toolchain stays behind the latest stable more than a few days past its 
 
 Broken if: a fully rounded button, badge or chip appears anywhere in the app; the corner size is
 chosen without the developer seeing the candidates.
+
+## DL-546 · ONE SOLUTION PER JOB: REUSE IT, OR STOP AND ASK; PROOF IS SEEN, ACTED AND TIMED (dev-ruled 2026-10-05; extends DL-543 and the reuse rule)
+
+1. Anything that looks or works one way in one place looks and works the same everywhere: one
+   component, one piece of logic, reused. Expand and collapse is ONE control, an up/down arrow at
+   the right edge, used by card Details, each comment, the input box and every other section.
+2. A card's thread is comments. The person's input box writes a comment; it stays pinned at the
+   bottom while the thread scrolls, and folds with the same arrow control.
+3. Before building something that already has a solution, a builder reuses that solution. If a
+   better way exists, it STOPS and asks; with the developer's yes, every existing use moves to the
+   new way in one change. DRY the right way: for UX, speed and maintainability, not at any cost.
+   This holds for front end, back end and core.
+4. Every lane proves its change against how it worked before, with real visuals, real actions and
+   real measurements of speed that stay meaningful under machine load. It replaces stand-in tests
+   in the area it touches with real integration tests (DL-435).
+5. A comment from the orchestrator that needs the developer notifies him like a question does.
+
+Broken if: two components do the same job with different looks or behaviour; a lane builds a
+second solution without asking; a change ships with no before-and-after proof; the developer
+misses a comment that asked him something.
