@@ -234,7 +234,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     // The body starts at `##`: it is placed by its own top heading, so `Why`
     // sits one level under the card's title, never two, and reads smaller.
     await wd.click(
-      await wd.until("About this card", () =>
+      await wd.until("Details", () =>
         wd.find('[data-testid="kanban-card-detail"] details summary'),
       ),
     );
@@ -355,7 +355,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       wd.find('[data-testid="kanban-card-detail"]'),
     );
     await wd.click(
-      await wd.until("About this card", () =>
+      await wd.until("Details", () =>
         wd.find('[data-testid="kanban-card-detail"] details summary'),
       ),
     );

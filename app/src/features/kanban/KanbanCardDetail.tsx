@@ -327,7 +327,8 @@ function CardBody({ text }: { text: string }): ReactElement {
         <ShownAsSwitch
           shownAs={shownAs}
           onChange={setShownAs}
-          of="this card's text"
+          // Named after the disclosure it sits in, so the two read as one.
+          of="Details"
         />
       </div>
     </div>
@@ -855,7 +856,10 @@ function AnswerForm({
                 Board read failed: {state.boardError}
               </p>
             )}
-            {state.unsure && <More summary="Details">{state.message}</More>}
+            {/* Never "Details": the card's text is already behind one. */}
+            {state.unsure && (
+              <More summary="Error details">{state.message}</More>
+            )}
           </div>
           <Button
             type="button"
@@ -2365,7 +2369,7 @@ export function KanbanCardDetail({
             </Alert>
           )}
           {isBoardCard(card) && card.body.trim() !== "" && (
-            <More summary="About this card">
+            <More summary="Details">
               <CardBody key={card.id} text={card.body} />
             </More>
           )}

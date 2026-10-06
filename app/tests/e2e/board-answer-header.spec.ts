@@ -765,7 +765,7 @@ test.describe("answering a board question (live devserver)", () => {
     expect(saidAt?.y ?? 1e9, "said above the box").toBeLessThan(boxAt?.y ?? 0);
     // Nothing copied: one title, one Details.
     await expect(detail.getByText(TITLE, { exact: true })).toHaveCount(1);
-    await detail.getByText("About this card").click();
+    await detail.getByText("Details", { exact: true }).click();
     await expect(detail.getByText(BODY, { exact: true })).toHaveCount(1);
     const axe = await new AxeBuilder({ page })
       .include('[data-testid="kanban-card-detail"]')
@@ -825,7 +825,7 @@ test.describe("answering a board question (live devserver)", () => {
     await expect(question.getByText(MORE, { exact: true })).toBeVisible();
     // The card's own words still show once.
     await expect(detail.getByText(TITLE, { exact: true })).toHaveCount(1);
-    await detail.getByText("About this card").click();
+    await detail.getByText("Details", { exact: true }).click();
     await expect(detail.getByText(BODY, { exact: true })).toHaveCount(1);
     const axe = await new AxeBuilder({ page })
       .include('[data-testid="kanban-card-detail"]')

@@ -695,7 +695,7 @@ describe("the keyboard shortcut hint", () => {
 
 // DL-521 item 11: an agent often asks the card's one question in the card's
 // own words. Shown as asked, the question's outlined box around the answer
-// held a second copy of the header and of "About this card".
+// held a second copy of the header and of "Details".
 describe("a card shows its header and its details once", () => {
   const TITLE = "Phone files and keys: 11 small design choices";
   const BODY = "Eleven choices, one picture each.";
@@ -725,7 +725,8 @@ describe("a card shows its header and its details once", () => {
     expect(panel.querySelectorAll('[data-slot="card-header"]')).toHaveLength(1);
     expect(within(panel).getAllByText(TITLE)).toHaveLength(1);
     expect(within(panel).getAllByText(BODY)).toHaveLength(1);
-    expect(within(panel).getAllByText("About this card")).toHaveLength(1);
+    expect(within(panel).getAllByText("Details")).toHaveLength(1);
+    expect(within(panel).queryByText("About this card")).toBeNull();
     expect(within(panel).queryByText("Show full question")).toBeNull();
   });
 
@@ -1433,7 +1434,10 @@ describe("an answer that fails", () => {
     return c;
   }
 
-  function mount(answer: HyllaClient["kanbanCardAnswer"]) {
+  function mount(
+    answer: HyllaClient["kanbanCardAnswer"],
+    first: DetailCard = card(),
+  ) {
     const onStale = vi.fn();
     const props = {
       client: clientWith(answer),
@@ -1446,7 +1450,7 @@ describe("an answer that fails", () => {
     };
     let reads = 3;
     let misses = 1;
-    let shown: DetailCard = card();
+    let shown: DetailCard = first;
     const view = render(
       <KanbanCardDetail
         card={shown}
@@ -1553,6 +1557,35 @@ describe("an answer that fails", () => {
     expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).value).toBe(
       "late",
     );
+  });
+
+  // Two disclosures named alike leave a reader guessing which one holds what.
+  it("a board card whose answer times out shows one Details and one Error details", async () => {
+    const asked: KanbanFreeCard = {
+      ...boardCard(),
+      questions: [boardCard().questions[0]],
+    };
+    const { show } = mount(vi.fn().mockRejectedValue(timeout()), asked);
+    const box = screen.getByRole("textbox", { name: /^Your answer to:/ });
+    fireEvent.change(box, { target: { value: "Fjord" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    });
+
+    act(() => show(asked));
+
+    const panel = screen.getByTestId("kanban-card-detail");
+    const alert = within(panel).getByRole("alert");
+    expect(alert.textContent).toContain("No reply to your answer");
+    expect(within(panel).getAllByText("Details")).toHaveLength(1);
+    expect(within(panel).getAllByText("Error details")).toHaveLength(1);
+    // Each opens what its name says.
+    expect(
+      within(alert).getByText("Error details").closest("details")?.textContent,
+    ).toContain("timed out after 10000ms");
+    expect(
+      within(panel).getByText("Details").closest("details")?.textContent,
+    ).toContain("The next build needs a name.");
   });
 
   it("a timed-out answer stops checking when a board read fails with the link up", async () => {
@@ -2254,7 +2287,7 @@ describe("card text as Markdown (DL-464)", () => {
   }
 
   const SWITCHES = [
-    "Show this card's text as",
+    "Show Details as",
     "Show question by orchestrator as",
     "Show answer by developer as",
     "Show comment by planner as",
@@ -2352,7 +2385,7 @@ describe("card text as Markdown (DL-464)", () => {
   it("shows text someone typed as written, Markdown and all, once raw", async () => {
     renderPanel(vi.fn(), markdownCard());
     const body = screen.getByRole("group", {
-      name: "Show this card's text as",
+      name: "Show Details as",
     });
     fireEvent.click(within(body).getByRole("button", { name: "Raw" }));
     expect(

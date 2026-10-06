@@ -128,7 +128,7 @@ async fn real_app_copies_a_cards_text() {
     )
     .await;
 
-    // The body sits under "About this card", closed until asked for.
+    // The body sits under "Details", closed until asked for.
     let opened = app
         .until_ok(
             "the card's body in its panel",
@@ -138,8 +138,8 @@ async fn real_app_copies_a_cards_text() {
                 "const p = panel();
                  if (!p) { document.querySelector(sel).click(); done({ ok: false }); return; }
                  const about = [...p.querySelectorAll('details')]
-                   .find((d) => d.querySelector('summary')?.textContent.trim() === 'About this card');
-                 if (!about) { done({ ok: false, error: 'no About this card' }); return; }
+                   .find((d) => d.querySelector('summary')?.textContent.trim() === 'Details');
+                 if (!about) { done({ ok: false, error: 'no Details' }); return; }
                  about.open = true;
                  // Done sliding in: a screenshot mid-fade shows the board through it.
                  done({ ok: p.getAnimations({ subtree: true })
@@ -154,7 +154,7 @@ async fn real_app_copies_a_cards_text() {
             &card,
             "const p = panel();
              const about = [...p.querySelectorAll('details')]
-               .find((d) => d.querySelector('summary')?.textContent.trim() === 'About this card');
+               .find((d) => d.querySelector('summary')?.textContent.trim() === 'Details');
              const title = p.querySelector('[data-slot=\"sheet-title\"]');
              const summary = about.querySelector('summary');
              const text = about.querySelector(':scope > div');
