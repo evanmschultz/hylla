@@ -305,7 +305,10 @@ hylla settings set notify '{"enabled":true,"kind":"apns","apns_topic":"io.hylla.
 
 - Names only. The key, its id and your team id stay in your environment. They never reach
   `settings.db` or git.
-- A variable name may not start with `HYLLA_`. That prefix is Hylla's own config.
+- A variable name may not start with `HYLLA_`. That prefix is Hylla's own config, and the
+  refusal names the field and the name to use instead.
+  - Named yours `HYLLA_APNS_KEY_ID` and `HYLLA_APNS_KEY_PATH`? Rename them to `APNS_KEY_ID` and
+    `APNS_KEY_PATH`, and declare those names, as in the command above.
 - Each paired phone's push token is stored with its Apple host: sandbox for a development
   build, production for TestFlight. The phone sends it each time it connects. The first time,
   iOS asks you to allow notifications.

@@ -399,6 +399,66 @@ async fn a_sink_declared_off_sends_nothing_and_a_refusing_one_is_a_loud_failure(
     );
 }
 
+/// A terminal notice is sent to every phone registered in the app's settings
+/// store: the store is handed to Apple push, which reads the phones' tokens
+/// from it. The stand-in for Apple's host never answers, so the failure names
+/// the phone the store held; without the store it would name no phone.
+#[tokio::test]
+async fn a_phone_notice_is_sent_to_the_phones_registered_in_the_apps_settings_store() {
+    use hylla_mcp::notify::apns::{ApnsEndpoints, ApnsSender};
+    use hylla_test_support::apns_tls;
+    use hylla_test_support::fixture_server::spawn_silent_server;
+
+    const TOKEN: &str = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let key_path = dir.path().join("AuthKey_TEST.p8");
+    std::fs::write(&key_path, apns_tls::SIGNING_KEY_P8).expect("key");
+    let (team, kid, key) = (
+        "NOTICE_PUSH_TEST_TEAM",
+        "NOTICE_PUSH_TEST_KID",
+        "NOTICE_PUSH_TEST_KEY",
+    );
+    // Set before the send spawns any thread; nextest gives each test its own
+    // process, and only this test names these variables.
+    std::env::set_var(team, "TEAMID1234");
+    std::env::set_var(kid, "KEYID56789");
+    std::env::set_var(key, &key_path);
+    let db = SettingsDb::open_in_memory().await.expect("settings");
+    db.setting_set(
+        hylla_config::NOTIFY_ROW,
+        &serde_json::json!({"enabled": true, "kind": "apns", "apns_topic": "io.hylla.mobile",
+                            "apns_team_id_env_var": team, "apns_key_id_env_var": kid,
+                            "apns_key_path_env_var": key,
+                            "timeout_ms": 300, "connect_timeout_ms": 300}),
+    )
+    .await
+    .expect("notify row");
+    db.seed_question_link(DataFlavor::Dev).await.expect("link");
+    db.apns_device_set("phone-1", TOKEN, hylla_settings::ApnsEnvironment::Sandbox)
+        .await
+        .expect("register");
+    let silent = reqwest::Url::parse(&spawn_silent_server().replacen("http://", "https://", 1))
+        .expect("a URL");
+    let sender = ApnsSender::new(
+        ApnsEndpoints::trusting(silent.clone(), silent, apns_tls::CA_PEM).expect("roots"),
+    );
+
+    let (route, error) = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        push_to_phone_via(&sender, &db, &request(NoticeKind::Attention), |_| None),
+    )
+    .await
+    .expect("the sender bounded itself");
+
+    assert_eq!(route, PhoneRoute::Failed);
+    let error = error.expect("a failure says why");
+    assert!(
+        error.starts_with("Apple push failed for 1 of 1 phones: phone phone-1: ")
+            && error.contains("did not answer in time"),
+        "{error}"
+    );
+}
+
 /// Either a locked screen or enough idle time is away; neither alone is needed.
 #[test]
 fn a_locked_screen_is_away_at_once_and_so_is_enough_idle_time() {

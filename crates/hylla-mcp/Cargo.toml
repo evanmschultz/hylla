@@ -63,7 +63,8 @@ tracing = { workspace = true }
 # cfg(test), so only the lib-test target compiles it and no crate-level feature
 # is needed — a shipped binary never sees this edge.
 hylla-llm = { path = "../hylla-llm", features = ["test-doubles"] }
-hylla-test-support = { path = "../hylla-test-support" }
+# `apns`: the loopback server standing in for Apple's push service.
+hylla-test-support = { path = "../hylla-test-support", features = ["apns"] }
 # the real adapter every tool suite runs against; no production edge needs it.
 hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 # A prompt test renders the body a fresh install HAS, seeded through the
@@ -72,10 +73,6 @@ hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 hylla-workflow = { path = "../hylla-workflow" }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
-# The loopback HTTPS + HTTP/2 server standing in for Apple's push service.
-h2 = { workspace = true }
-http = { workspace = true }
-tokio-rustls = { workspace = true }
 
 [lints]
 workspace = true

@@ -622,6 +622,34 @@ pub enum ConfigError {
     /// wrong paste may be something other than a topic.
     #[error("notify.apns_topic is not a bundle id such as `io.hylla.mobile`")]
     InvalidApnsTopic,
+
+    /// A `notify.*_env_var` field declares a variable under Hylla's own
+    /// config prefix, which the cascade reads as configuration. Built only
+    /// when the name without the prefix is itself a valid name, so a pasted
+    /// value that happens to start with the prefix is never rendered.
+    #[error(
+        "`{key}` declares `{name}`, which claims the reserved `{prefix}` config prefix; \
+         rename the variable to `{unprefixed}` and declare that name",
+        prefix = layers::ENV_PREFIX
+    )]
+    NotifyEnvVarReserved {
+        /// The field, e.g. `notify.apns_key_id_env_var`.
+        key: String,
+        /// The declared variable name.
+        name: String,
+        /// The same name without the prefix.
+        unprefixed: String,
+    },
+
+    /// A `notify.*_env_var` field declares something that is not a variable
+    /// name. The value is never rendered: it may be a pasted secret.
+    #[error("`{key}` {reason}")]
+    InvalidNotifyEnvVar {
+        /// The field, e.g. `notify.apns_key_id_env_var`.
+        key: String,
+        /// The single rule that fired.
+        reason: providers::EnvVarNameRefusal,
+    },
 }
 
 /// The ONE lock every env-touching test in this crate takes — readers as well

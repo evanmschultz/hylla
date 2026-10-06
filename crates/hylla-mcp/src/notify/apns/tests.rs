@@ -3,22 +3,17 @@
 //! the real sender, the real settings store and a real signing key.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use hylla_config::{Cascade, Layer, NotifyConfig, resolve_notify_config};
 use hylla_settings::{ApnsEnvironment, SettingsDb};
+use hylla_test_support::apns_server::{self, Answer, CA_PEM, Log, SIGNING_KEY_P8, Seen};
 use hylla_test_support::fixture_server::{spawn_recording_fixture_server, spawn_silent_server};
 use ring::signature::{ECDSA_P256_SHA256_FIXED, KeyPair as _, UnparsedPublicKey};
-use tokio_rustls::rustls;
-use tokio_rustls::rustls::pki_types::pem::PemObject as _;
 
 use super::*;
 use crate::notify::{NotifyHeading, NotifyReceipt, QuestionSummary, notify_push_via};
-
-const CA_PEM: &[u8] = include_bytes!("../../../tests/fixtures/apns_tls/ca.pem");
-const SERVER_PEM: &[u8] = include_bytes!("../../../tests/fixtures/apns_tls/server.pem");
-const SERVER_KEY: &[u8] = include_bytes!("../../../tests/fixtures/apns_tls/server.key");
 
 const TOPIC: &str = "io.hylla.mobile";
 const TEAM: &str = "TEAMID1234";
@@ -30,128 +25,14 @@ const QUESTION_TITLE: &str = "Ship the private plan to Acme?";
 const SANDBOX_TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 const PRODUCTION_TOKEN: &str = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
 
-/// One request the stand-in received.
-#[derive(Debug, Clone)]
-struct Seen {
-    method: String,
-    path: String,
-    version: http::Version,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-}
-
-impl Seen {
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| v.as_str())
-    }
-
-    fn bearer(&self) -> &str {
-        self.header("authorization")
-            .and_then(|v| v.strip_prefix("bearer "))
-            .expect("a bearer provider token")
-    }
-}
-
-type Log = Arc<Mutex<Vec<Seen>>>;
-type Answer = Arc<dyn Fn(&str, usize) -> (u16, &'static str) + Send + Sync>;
-
-/// A loopback HTTPS server that speaks only HTTP/2, records every request and
-/// answers each by `answer(path, nth request on that path)`.
-async fn spawn_apns(answer: Answer) -> (Url, Log) {
-    let certs = rustls::pki_types::CertificateDer::pem_slice_iter(SERVER_PEM)
-        .collect::<Result<Vec<_>, _>>()
-        .expect("the server certificate");
-    let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(SERVER_KEY).expect("the server key");
-    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .expect("protocol versions")
-    .with_no_client_auth()
-    .with_single_cert(certs, key)
-    .expect("the server identity");
-    config.alpn_protocols = vec![b"h2".to_vec()];
-    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind loopback");
-    let port = listener.local_addr().expect("bound address").port();
-    let log: Log = Arc::default();
-    let seen = Arc::clone(&log);
-    let counts: Arc<Mutex<std::collections::HashMap<String, usize>>> = Arc::default();
-    tokio::spawn(async move {
-        while let Ok((tcp, _)) = listener.accept().await {
-            let (acceptor, seen, answer, counts) = (
-                acceptor.clone(),
-                Arc::clone(&seen),
-                Arc::clone(&answer),
-                Arc::clone(&counts),
-            );
-            tokio::spawn(async move {
-                let Ok(tls) = acceptor.accept(tcp).await else {
-                    return;
-                };
-                let Ok(mut conn) = h2::server::handshake(tls).await else {
-                    return;
-                };
-                while let Some(Ok((request, mut respond))) = conn.accept().await {
-                    let (seen, answer, counts) =
-                        (Arc::clone(&seen), Arc::clone(&answer), Arc::clone(&counts));
-                    tokio::spawn(async move {
-                        let (parts, mut body) = request.into_parts();
-                        let mut bytes = Vec::new();
-                        while let Some(Ok(chunk)) = body.data().await {
-                            let _ = body.flow_control().release_capacity(chunk.len());
-                            bytes.extend_from_slice(&chunk);
-                        }
-                        let path = parts.uri.path().to_owned();
-                        let nth = {
-                            let mut counts = counts.lock().expect("counts");
-                            let n = counts.entry(path.clone()).or_default();
-                            *n += 1;
-                            *n
-                        };
-                        seen.lock().expect("log").push(Seen {
-                            method: parts.method.to_string(),
-                            path: path.clone(),
-                            version: parts.version,
-                            headers: parts
-                                .headers
-                                .iter()
-                                .map(|(n, v)| {
-                                    (n.as_str().to_owned(), v.to_str().unwrap_or("").to_owned())
-                                })
-                                .collect(),
-                            body: bytes,
-                        });
-                        let (status, reply) = answer(&path, nth);
-                        let response = http::Response::builder()
-                            .status(status)
-                            .body(())
-                            .expect("a response");
-                        let Ok(mut stream) = respond.send_response(response, reply.is_empty())
-                        else {
-                            return;
-                        };
-                        if !reply.is_empty() {
-                            let _ = stream.send_data(reply.as_bytes().to_vec().into(), true);
-                        }
-                    });
-                }
-            });
-        }
-    });
-    (
-        Url::parse(&format!("https://127.0.0.1:{port}")).expect("a base URL"),
-        log,
-    )
+/// The shared stand-in, its base parsed for the sender.
+fn spawn_apns(answer: Answer) -> (Url, Log) {
+    let (base, log) = apns_server::spawn_apns(answer);
+    (Url::parse(&base).expect("a base URL"), log)
 }
 
 fn accept_all() -> Answer {
-    Arc::new(|_: &str, _: usize| (200, ""))
+    apns_server::accept_all()
 }
 
 /// One question notice through `sender`.
@@ -280,8 +161,8 @@ async fn each_phone_gets_the_fixed_payload_on_its_own_host_under_a_verified_toke
     let dir = tempfile::tempdir().expect("tempdir");
     let (key_path, public) = throwaway_key(dir.path());
     let vars = Vars::set("ROUTE", &key_path);
-    let (production, production_log) = spawn_apns(accept_all()).await;
-    let (sandbox, sandbox_log) = spawn_apns(accept_all()).await;
+    let (production, production_log) = spawn_apns(accept_all());
+    let (sandbox, sandbox_log) = spawn_apns(accept_all());
     let sender = ApnsSender::new(
         ApnsEndpoints::trusting(production, sandbox, CA_PEM).expect("trusted roots"),
     );
@@ -322,7 +203,7 @@ async fn each_phone_gets_the_fixed_payload_on_its_own_host_under_a_verified_toke
             (
                 request.method.as_str(),
                 request.path.clone(),
-                request.version,
+                request.version.as_str(),
                 request.header("apns-topic"),
                 request.header("apns-push-type"),
                 request.header("apns-priority"),
@@ -331,7 +212,7 @@ async fn each_phone_gets_the_fixed_payload_on_its_own_host_under_a_verified_toke
             (
                 "POST",
                 format!("/3/device/{token}"),
-                http::Version::HTTP_2,
+                "HTTP/2.0",
                 Some(TOPIC),
                 Some("alert"),
                 Some("10"),
@@ -359,7 +240,7 @@ async fn a_notice_without_a_link_carries_its_fixed_words_and_no_text() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (key_path, _) = throwaway_key(dir.path());
     let vars = Vars::set("TERMINAL", &key_path);
-    let (production, log) = spawn_apns(accept_all()).await;
+    let (production, log) = spawn_apns(accept_all());
     let sender = ApnsSender::new(
         ApnsEndpoints::trusting(production.clone(), production, CA_PEM).expect("roots"),
     );
@@ -395,8 +276,7 @@ async fn one_provider_token_serves_every_send_until_apple_calls_it_expired() {
         } else {
             (200, "")
         }
-    }))
-    .await;
+    }));
     let sender = ApnsSender::new(
         ApnsEndpoints::trusting(production.clone(), production, CA_PEM).expect("roots"),
     );
@@ -517,8 +397,7 @@ async fn apple_refusals_are_typed_and_only_a_dead_token_is_forgotten() {
         .collect();
     let (production, _log) = spawn_apns(Arc::new(move |p: &str, _: usize| {
         answers.get(p).copied().unwrap_or((500, ""))
-    }))
-    .await;
+    }));
     let sender = ApnsSender::new(
         ApnsEndpoints::trusting(production.clone(), production, CA_PEM).expect("roots"),
     );
@@ -627,7 +506,7 @@ async fn both_declared_sinks_take_every_notice_and_only_ntfy_carries_the_title()
     let (key_path, _) = throwaway_key(dir.path());
     let vars = Vars::set("BOTH", &key_path);
     let (ntfy, ntfy_log) = spawn_recording_fixture_server(200, Vec::new());
-    let (production, apns_log) = spawn_apns(accept_all()).await;
+    let (production, apns_log) = spawn_apns(accept_all());
     let sender = ApnsSender::new(
         ApnsEndpoints::trusting(production.clone(), production, CA_PEM).expect("roots"),
     );
@@ -673,7 +552,7 @@ async fn one_failing_sink_never_keeps_the_notice_from_the_other() {
     let (key_path, _) = throwaway_key(dir.path());
     let vars = Vars::set("ONEFAILS", &key_path);
     let (ntfy, ntfy_log) = spawn_recording_fixture_server(500, Vec::new());
-    let (production, apns_log) = spawn_apns(accept_all()).await;
+    let (production, apns_log) = spawn_apns(accept_all());
     let sender = ApnsSender::new(
         ApnsEndpoints::trusting(production.clone(), production, CA_PEM).expect("roots"),
     );
@@ -713,7 +592,7 @@ async fn no_store_no_phone_an_unset_variable_or_a_bad_key_is_loud_and_sends_noth
     let dir = tempfile::tempdir().expect("tempdir");
     let (key_path, _) = throwaway_key(dir.path());
     let vars = Vars::set("LOUD", &key_path);
-    let (production, log) = spawn_apns(accept_all()).await;
+    let (production, log) = spawn_apns(accept_all());
     let sender = ApnsSender::new(
         ApnsEndpoints::trusting(production.clone(), production, CA_PEM).expect("roots"),
     );
@@ -861,7 +740,7 @@ fn base64_matches_rfc_4648_vectors_in_both_directions() {
 
 #[test]
 fn a_pkcs8_key_as_openssl_writes_it_signs_a_verifiable_token() {
-    let der = pkcs8_from_pem(std::str::from_utf8(SERVER_KEY).expect("ascii")).expect("pem");
+    let der = pkcs8_from_pem(std::str::from_utf8(SIGNING_KEY_P8).expect("ascii")).expect("pem");
     let key =
         EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &der, &SystemRandom::new())
             .expect("a P-256 PKCS#8 key with its public half, as Apple's .p8");
@@ -875,6 +754,69 @@ fn a_pkcs8_key_as_openssl_writes_it_signs_a_verifiable_token() {
         )
     );
     assert_eq!(pkcs8_from_pem("-----BEGIN CERTIFICATE-----\nAAAA"), None);
+}
+
+/// Debug output reaches logs and panic messages, so no form of it may carry
+/// the team id, the key id, the key's path or a signed token.
+#[test]
+fn no_debug_form_shows_the_team_the_key_id_the_key_path_or_the_token() {
+    const KEY_PATH: &str = "/Users/someone/keys/AuthKey_SECRETPATH.p8";
+    const JWT: &str = "eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJTRUNSRVQifQ.SIGNATUREBYTES";
+    let credentials = Credentials {
+        team_id: TEAM.to_owned(),
+        key_id: KEY_ID.to_owned(),
+        key_path: KEY_PATH.to_owned(),
+    };
+    let minted = Minted {
+        credentials: credentials.clone(),
+        issued_at: 1_800_000_000,
+        jwt: JWT.to_owned(),
+    };
+    let cache = TokenCache::default();
+    cache
+        .bearer(&credentials, 1_800_000_000, |_| Ok(JWT.to_owned()))
+        .expect("held");
+    let sender = ApnsSender::new(ApnsEndpoints::apple());
+    sender
+        .tokens
+        .bearer(&credentials, 1_800_000_000, |_| Ok(JWT.to_owned()))
+        .expect("held");
+
+    let forms = [
+        format!("{credentials:?}"),
+        format!("{credentials:#?}"),
+        format!("{minted:?}"),
+        format!("{minted:#?}"),
+        format!("{cache:?}"),
+        format!("{cache:#?}"),
+        format!("{sender:?}"),
+        format!("{sender:#?}"),
+    ];
+    for form in &forms {
+        for secret in [
+            TEAM,
+            KEY_ID,
+            KEY_PATH,
+            "SECRETPATH",
+            JWT,
+            "eyJ",
+            "SIGNATUREBYTES",
+        ] {
+            assert!(!form.contains(secret), "{secret} shown in {form}");
+        }
+    }
+    assert!(
+        forms[6].contains("held_since: Some(1800000000)")
+            && forms[7].contains("api.push.apple.com"),
+        "the sender still says whether it holds a token, and where it sends: {}",
+        forms[7]
+    );
+    let _held = cache.0.lock().expect("lock");
+    assert_eq!(
+        format!("{cache:?}"),
+        "TokenCache { held_since: <in use> }",
+        "formatting while the lock is held returns rather than deadlocks"
+    );
 }
 
 #[test]

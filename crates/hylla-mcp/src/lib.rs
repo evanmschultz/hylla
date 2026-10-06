@@ -427,6 +427,9 @@ pub struct HyllaServer {
     /// Where a question to the developer is pushed. `None` = questions refuse
     /// by name, so an unwired push is never mistaken for a disabled one.
     notify: Option<hylla_config::NotifyConfig>,
+    /// Where Apple push goes: Apple's own hosts, sharing the process's one
+    /// provider token, unless a test points it at a stand-in.
+    apns: std::sync::Arc<notify::apns::ApnsSender>,
     /// The phone app a push opens, read from this root's settings. `None` =
     /// pushes carry no tap target rather than a guessed one.
     question_link: Option<hylla_settings::QuestionLink>,
@@ -692,6 +695,7 @@ impl HyllaServer {
             work: None,
             work_limits: None,
             notify: None,
+            apns: notify::apns::ApnsSender::apple(),
             question_link: None,
             card_pin: None,
             board_channel: None,
@@ -898,6 +902,18 @@ impl HyllaServer {
 
     pub(crate) fn notify(&self) -> Option<&hylla_config::NotifyConfig> {
         self.notify.as_ref()
+    }
+
+    /// Sends Apple push through `apns` instead of Apple's own hosts: a test
+    /// points it at a stand-in at the network boundary.
+    #[must_use]
+    pub fn with_apns(mut self, apns: std::sync::Arc<notify::apns::ApnsSender>) -> Self {
+        self.apns = apns;
+        self
+    }
+
+    pub(crate) fn apns(&self) -> &notify::apns::ApnsSender {
+        &self.apns
     }
 
     /// Wires the phone app a question push opens when tapped; `None`, the

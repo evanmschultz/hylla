@@ -267,7 +267,8 @@ fn describe_errors(errors: &[NotifyError]) -> String {
         .join("; ")
 }
 
-/// Pushes `question` to every declared sink.
+/// Pushes `question` to every declared sink, Apple push through `apns`
+/// ([`ApnsSender::apple`] outside tests).
 ///
 /// Disabled sends nothing and says so in the receipt. Every error is also
 /// logged at WARN, so a caller that only records the error still leaves a
@@ -276,11 +277,12 @@ fn describe_errors(errors: &[NotifyError]) -> String {
 /// # Errors
 /// See [`NotifyError`].
 pub async fn notify_question(
+    apns: &ApnsSender,
     config: &NotifyConfig,
     devices: Option<&SettingsDb>,
     question: &QuestionSummary,
 ) -> Result<NotifyReceipt, NotifyError> {
-    let result = notify_push(config, devices, NotifyHeading::Question, question).await;
+    let result = notify_push_via(apns, config, devices, NotifyHeading::Question, question).await;
     if let Err(err) = &result {
         tracing::warn!(error = %err, "question push failed; the question is still on the board");
     }
@@ -318,25 +320,12 @@ impl NotifyHeading {
     }
 }
 
-/// Pushes one notice to every declared sink under `heading`, through Apple's
-/// own push service.
+/// Pushes one notice to every declared sink under `heading`, Apple push
+/// through `apns` ([`ApnsSender::apple`] outside tests). Every declared sink
+/// is tried, so one sink failing never keeps the notice from the other.
 ///
 /// Disabled sends nothing and says so in the receipt. The caller logs a
 /// failure: only it knows what the person still sees without the push.
-///
-/// # Errors
-/// See [`NotifyError`].
-pub async fn notify_push(
-    config: &NotifyConfig,
-    devices: Option<&SettingsDb>,
-    heading: NotifyHeading,
-    push: &QuestionSummary,
-) -> Result<NotifyReceipt, NotifyError> {
-    notify_push_via(ApnsSender::apple(), config, devices, heading, push).await
-}
-
-/// [`notify_push`] with Apple push sent through `apns`. Every declared sink is
-/// tried, so one sink failing never keeps the notice from the other.
 ///
 /// # Errors
 /// The one sink's own error when it was the only one declared, else

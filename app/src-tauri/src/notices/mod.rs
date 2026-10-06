@@ -21,6 +21,7 @@
 mod macos;
 
 use hylla_config::{Cascade, Layer, NotifyConfig};
+use hylla_mcp::notify::apns::ApnsSender;
 use hylla_mcp::notify::{NotifyHeading, NotifyReceipt, QuestionSummary};
 use hylla_settings::{NoticeKind, Notices, SettingsDb};
 use serde::{Deserialize, Serialize};
@@ -329,6 +330,18 @@ pub async fn push_to_phone(
     request: &NoticeRequest,
     shell_pid: impl FnOnce(u32) -> Option<u32>,
 ) -> (PhoneRoute, Option<String>) {
+    push_to_phone_via(&ApnsSender::apple(), settings, request, shell_pid).await
+}
+
+/// [`push_to_phone`] with Apple push sent through `apns`, so a test can point
+/// it at a stand-in for Apple's host. `settings` is also where Apple push
+/// reads the phones' tokens.
+pub async fn push_to_phone_via(
+    apns: &ApnsSender,
+    settings: &SettingsDb,
+    request: &NoticeRequest,
+    shell_pid: impl FnOnce(u32) -> Option<u32>,
+) -> (PhoneRoute, Option<String>) {
     let heading = match request.kind {
         NoticeKind::Attention => NotifyHeading::Attention,
         NoticeKind::LongCommand => NotifyHeading::LongCommand,
@@ -376,7 +389,7 @@ pub async fn push_to_phone(
         Ok(push) => push,
         Err(e) => return failed(e.to_string()),
     };
-    match hylla_mcp::notify::notify_push(&config, Some(settings), heading, &push).await {
+    match hylla_mcp::notify::notify_push_via(apns, &config, Some(settings), heading, &push).await {
         Ok(NotifyReceipt::Sent { .. }) => (PhoneRoute::Sent, None),
         Ok(NotifyReceipt::Disabled) => (PhoneRoute::SinkOff, None),
         Err(e) => failed(e.to_string()),

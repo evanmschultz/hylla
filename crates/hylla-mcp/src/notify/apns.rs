@@ -12,7 +12,7 @@
 //! declaration holds, at send time. The key is read only to sign; it is never
 //! kept, logged or rendered, and neither is its path.
 
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hylla_config::{ApnsSink, EnvVarName, resolve_secret_from_env};
@@ -249,26 +249,72 @@ impl ApnsEndpoints {
     }
 }
 
-/// Who signs: the team, the key's id, and where the key lies. Values read
-/// from the declared variables; none is a secret, but the key file is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What every hidden field shows in a `Debug` form.
+const HIDDEN: &str = "<hidden>";
+
+/// Who signs: the team, the key's id, and where the key lies, read from the
+/// declared variables. `Debug` hides all three: they reach logs and panic
+/// messages, and together they point at the signing key.
+#[derive(Clone, PartialEq, Eq)]
 struct Credentials {
     team_id: String,
     key_id: String,
     key_path: String,
 }
 
-/// A provider token, and what it was minted for.
-#[derive(Debug, Clone)]
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials")
+            .field("team_id", &HIDDEN)
+            .field("key_id", &HIDDEN)
+            .field("key_path", &HIDDEN)
+            .finish()
+    }
+}
+
+/// A provider token, and what it was minted for. `Debug` shows only when: the
+/// token itself authorises pushes for the whole team until it expires.
+#[derive(Clone)]
 struct Minted {
     credentials: Credentials,
     issued_at: u64,
     jwt: String,
 }
 
+impl std::fmt::Debug for Minted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Minted")
+            .field("credentials", &self.credentials)
+            .field("issued_at", &self.issued_at)
+            .field("jwt", &HIDDEN)
+            .finish()
+    }
+}
+
 /// The one provider token in use, reused until [`TOKEN_REFRESH_SECS`] pass.
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct TokenCache(Mutex<Option<Minted>>);
+
+impl std::fmt::Debug for TokenCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // try_lock: a Debug call made while this thread holds the lock must
+        // not deadlock.
+        let held = match self.0.try_lock() {
+            Ok(guard) => format!("{:?}", guard.as_ref().map(|minted| minted.issued_at)),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => format!(
+                "{:?}",
+                poisoned
+                    .into_inner()
+                    .as_ref()
+                    .map(|minted| minted.issued_at)
+            ),
+            Err(std::sync::TryLockError::WouldBlock) => "<in use>".to_owned(),
+        };
+        f.debug_struct("TokenCache")
+            .field("held_since", &format_args!("{held}"))
+            .finish()
+    }
+}
 
 impl TokenCache {
     /// The token for `credentials` at `now` (Unix seconds): the held one while
@@ -304,13 +350,24 @@ impl TokenCache {
 }
 
 /// Sends Apple push through one set of endpoints, reusing one provider token.
-#[derive(Debug)]
 pub struct ApnsSender {
     endpoints: ApnsEndpoints,
     tokens: TokenCache,
 }
 
-static APPLE: LazyLock<ApnsSender> = LazyLock::new(|| ApnsSender::new(ApnsEndpoints::apple()));
+/// Written out, never derived, so a field added later is shown only once
+/// someone decides it is safe to.
+impl std::fmt::Debug for ApnsSender {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApnsSender")
+            .field("endpoints", &self.endpoints)
+            .field("tokens", &self.tokens)
+            .finish()
+    }
+}
+
+static APPLE: LazyLock<Arc<ApnsSender>> =
+    LazyLock::new(|| Arc::new(ApnsSender::new(ApnsEndpoints::apple())));
 
 impl ApnsSender {
     /// A sender for `endpoints` holding no token yet.
@@ -325,8 +382,8 @@ impl ApnsSender {
     /// The process's sender to Apple's hosts. One per process, so every
     /// notice reuses its provider token.
     #[must_use]
-    pub fn apple() -> &'static Self {
-        &APPLE
+    pub fn apple() -> Arc<Self> {
+        Arc::clone(&APPLE)
     }
 
     /// Sends `body` (and `link`) to every phone `devices` holds, each to its

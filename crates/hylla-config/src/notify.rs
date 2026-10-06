@@ -17,8 +17,9 @@ use url::Url;
 
 use crate::ConfigError;
 use crate::cascade::Cascade;
+use crate::layers::ENV_PREFIX;
 use crate::provenance::Resolved;
-use crate::providers::{EnvVarName, ProviderRef, parse_base_url};
+use crate::providers::{EnvVarName, EnvVarNameRefusal, ProviderRef, parse_base_url};
 
 /// The shipped definition: notification is off until an operator turns it on.
 pub const NOTIFY_DEFAULTS_TOML: &str = "\
@@ -164,8 +165,10 @@ impl NotifyConfig {
 /// `connect_timeout_ms`, or a declared kind's own required keys;
 /// [`ConfigError::UnsupportedNotifyKind`], [`ConfigError::DuplicateNotifyKind`],
 /// [`ConfigError::InvalidNotifyUrl`], [`ConfigError::InvalidApnsTopic`],
-/// [`ConfigError::InvalidCap`] for a zero or negative timeout, and the
-/// [`EnvVarName`] refusal for a bad variable name.
+/// [`ConfigError::InvalidCap`] for a zero or negative timeout,
+/// [`ConfigError::NotifyEnvVarReserved`] for a variable under Hylla's own
+/// prefix, and [`ConfigError::InvalidNotifyEnvVar`] for anything else that is
+/// not a variable name; both name the field.
 pub fn resolve_notify_config(cascade: &Cascade) -> Result<NotifyConfig, ConfigError> {
     let enabled: Resolved<bool> = cascade.resolve(NOTIFY_ENABLED_KEY)?;
     if !enabled.value {
@@ -195,7 +198,7 @@ fn resolve_ntfy(cascade: &Cascade) -> Result<NtfySink, ConfigError> {
     let url = parse_ntfy_url(&raw_url.value)?;
     let token_env_var = cascade
         .resolve_optional::<String>(NOTIFY_TOKEN_ENV_VAR_KEY)?
-        .map(env_name)
+        .map(|raw| env_name(NOTIFY_TOKEN_ENV_VAR_KEY, raw))
         .transpose()?;
     Ok(NtfySink {
         url: Resolved {
@@ -212,7 +215,7 @@ fn resolve_apns(cascade: &Cascade) -> Result<ApnsSink, ConfigError> {
         return Err(ConfigError::InvalidApnsTopic);
     }
     let name = |key: &str| -> Result<Resolved<EnvVarName>, ConfigError> {
-        env_name(cascade.resolve::<String>(key)?)
+        env_name(key, cascade.resolve::<String>(key)?)
     };
     Ok(ApnsSink {
         topic,
@@ -222,10 +225,34 @@ fn resolve_apns(cascade: &Cascade) -> Result<ApnsSink, ConfigError> {
     })
 }
 
-fn env_name(raw: Resolved<String>) -> Result<Resolved<EnvVarName>, ConfigError> {
-    EnvVarName::parse(TOKEN_DECLARED_BY, raw.value).map(|name| Resolved {
-        value: name,
-        provenance: raw.provenance,
+/// The variable name `key` declares, or a refusal naming `key`. A name under
+/// the reserved prefix is shown with its unprefixed form only when that form
+/// is itself a valid name, so a pasted value is never rendered.
+fn env_name(key: &str, raw: Resolved<String>) -> Result<Resolved<EnvVarName>, ConfigError> {
+    let declared = raw.value;
+    let reason = match EnvVarName::parse(TOKEN_DECLARED_BY, declared.clone()) {
+        Ok(name) => {
+            return Ok(Resolved {
+                value: name,
+                provenance: raw.provenance,
+            });
+        }
+        Err(ConfigError::InvalidProviderKeyEnvVar { reason, .. }) => reason,
+        Err(other) => return Err(other),
+    };
+    if reason == EnvVarNameRefusal::ReservedPrefix
+        && let Some(unprefixed) = declared.strip_prefix(ENV_PREFIX)
+        && EnvVarName::parse(TOKEN_DECLARED_BY, unprefixed.to_owned()).is_ok()
+    {
+        return Err(ConfigError::NotifyEnvVarReserved {
+            key: key.to_owned(),
+            unprefixed: unprefixed.to_owned(),
+            name: declared,
+        });
+    }
+    Err(ConfigError::InvalidNotifyEnvVar {
+        key: key.to_owned(),
+        reason,
     })
 }
 
@@ -447,19 +474,68 @@ connect_timeout_ms = 2000
         }
     }
 
+    /// Each `*_env_var` field, the name `APNS` declares in it, and the key the
+    /// refusal must name.
+    const ENV_FIELDS: [(&str, &str); 3] = [
+        ("APPLE_DEVELOPMENT_TEAM", NOTIFY_APNS_TEAM_ID_ENV_VAR_KEY),
+        ("APNS_KEY_ID", NOTIFY_APNS_KEY_ID_ENV_VAR_KEY),
+        ("APNS_KEY_PATH", NOTIFY_APNS_KEY_PATH_ENV_VAR_KEY),
+    ];
+
+    /// `APNS` with `field`'s declared name replaced by `name`. Each name is
+    /// matched with its quotes, so `APNS_KEY_ID` never hits `HYLLA_APNS_KEY_ID`.
+    fn apns_declaring(declared: &str, name: &str) -> String {
+        APNS.replace(&format!("\"{declared}\""), &format!("\"{name}\""))
+    }
+
     #[test]
-    fn a_reserved_or_pasted_apns_name_is_refused_without_echo() {
-        for bad in [
-            "HYLLA_APNS_KEY_ID",
-            "MIGTAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBHkwdwIBAQQg",
-        ] {
-            let c = over(&APNS.replace("APNS_KEY_ID", bad));
-            let err = resolve_notify_config(&c).unwrap_err();
+    fn a_reserved_name_is_refused_naming_its_field_the_name_and_the_unprefixed_one() {
+        for (declared, key) in ENV_FIELDS {
+            let reserved = format!("HYLLA_{declared}");
+            let err =
+                resolve_notify_config(&over(&apns_declaring(declared, &reserved))).unwrap_err();
             assert!(
-                matches!(err, ConfigError::InvalidProviderKeyEnvVar { .. }),
-                "{bad}: {err}"
+                matches!(
+                    &err,
+                    ConfigError::NotifyEnvVarReserved { key: k, name, unprefixed }
+                        if k == key && *name == reserved && unprefixed == declared
+                ),
+                "{key}: {err:?}"
             );
-            assert!(!format!("{err:?}").contains(bad));
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "`{key}` declares `{reserved}`, which claims the reserved `HYLLA_` config \
+                     prefix; rename the variable to `{declared}` and declare that name"
+                )
+            );
+        }
+        let ntfy = ENABLED.replace("\"NTFY_TOKEN\"", "\"HYLLA_NTFY_TOKEN\"");
+        assert!(matches!(
+            resolve_notify_config(&over(&ntfy)).unwrap_err(),
+            ConfigError::NotifyEnvVarReserved { key, unprefixed, .. }
+                if key == NOTIFY_TOKEN_ENV_VAR_KEY && unprefixed == "NTFY_TOKEN"
+        ));
+    }
+
+    #[test]
+    fn a_pasted_value_in_any_apns_name_field_is_refused_naming_the_field_never_the_value() {
+        for (declared, key) in ENV_FIELDS {
+            for pasted in [
+                "MIGTAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBHkwdwIBAQQg",
+                "HYLLA_MIGTAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBHkwdwIBAQQg",
+                "HYLLA_",
+            ] {
+                let err =
+                    resolve_notify_config(&over(&apns_declaring(declared, pasted))).unwrap_err();
+                assert!(
+                    matches!(&err, ConfigError::InvalidNotifyEnvVar { key: k, .. } if k == key),
+                    "{key} {pasted}: {err:?}"
+                );
+                let shown = format!("{err} {err:?}");
+                assert!(shown.contains(key), "{shown}");
+                assert!(!shown.contains("MIGTAgEA"), "{shown}");
+            }
         }
     }
 
@@ -541,7 +617,10 @@ connect_timeout_ms = 2000
         let pasted = "tk_AgQdq7mVBoFD37zQVN29RhuMzNIz2";
         let c = over(&ENABLED.replace("NTFY_TOKEN", pasted));
         let err = resolve_notify_config(&c).unwrap_err();
-        assert!(matches!(err, ConfigError::InvalidProviderKeyEnvVar { .. }));
+        assert!(matches!(
+            &err,
+            ConfigError::InvalidNotifyEnvVar { key, .. } if key == NOTIFY_TOKEN_ENV_VAR_KEY
+        ));
         assert!(!format!("{err:?}").contains(pasted));
     }
 

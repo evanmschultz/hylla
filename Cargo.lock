@@ -2820,8 +2820,6 @@ dependencies = [
  "camino",
  "futures",
  "gix",
- "h2",
- "http",
  "hylla-agent-skill",
  "hylla-audit",
  "hylla-blob-fs",
@@ -2857,7 +2855,6 @@ dependencies = [
  "thiserror",
  "time",
  "tokio",
- "tokio-rustls",
  "tracing",
  "url",
  "uuid",
@@ -3060,6 +3057,8 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures",
+ "h2",
+ "http",
  "hylla-model",
  "hylla-storage",
  "rusqlite",
@@ -3069,6 +3068,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "toml",
 ]
 

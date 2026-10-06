@@ -15,6 +15,9 @@
 //! from-scratch, fully-functional in-memory `Storage` — not a stub that fakes
 //! a `Storage`-shaped API.
 
+#[cfg(feature = "apns")]
+pub mod apns_server;
+pub mod apns_tls;
 pub mod contract;
 pub mod data_compare;
 pub mod dev_route;
