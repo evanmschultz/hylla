@@ -78,6 +78,9 @@ pub struct PhoneLinkTuning {
     pub typing_hold_ms: u64,
     pub typing_wait_limit_ms: u64,
     pub typing_queue_max: u64,
+    /// How long a full-screen program is kept a row taller to make it redraw
+    /// for a phone; it must read the taller size within this many milliseconds.
+    pub repaint_hold_ms: u64,
     pub outbound_frames: u64,
     pub concurrent_calls: u64,
     pub pending_handshakes: u64,
@@ -686,6 +689,14 @@ mod tests {
     /// A file stamped just before the recheck step, holding `row`, as a build
     /// that predates the step wrote it.
     async fn pre_step_file(row: &serde_json::Value) -> (tempfile::TempDir, camino::Utf8PathBuf) {
+        before_step(row, crate::migrate::PHONE_LINK_RECHECK_STEP).await
+    }
+
+    /// A file stamped just before `step`, holding `row`.
+    async fn before_step(
+        row: &serde_json::Value,
+        step: i64,
+    ) -> (tempfile::TempDir, camino::Utf8PathBuf) {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf-8 path");
@@ -694,10 +705,7 @@ mod tests {
             .await
             .expect("the old row is written");
         db.conn()
-            .execute_batch(&format!(
-                "PRAGMA user_version = {}",
-                crate::migrate::PHONE_LINK_RECHECK_STEP - 1
-            ))
+            .execute_batch(&format!("PRAGMA user_version = {}", step - 1))
             .await
             .expect("the file predates the step");
         assert!(
@@ -732,6 +740,131 @@ mod tests {
                 },
                 ..saved
             })
+        );
+    }
+
+    /// A row saved before `repaint_hold_ms` existed, opened by this build.
+    #[tokio::test]
+    async fn a_pre_step_row_without_the_repaint_hold_gains_the_shipped_value() {
+        let saved = on("100.64.0.1:4960");
+        let mut old_shape = serde_json::to_value(&saved).expect("json");
+        old_shape["tuning"]
+            .as_object_mut()
+            .expect("an object")
+            .remove("repaint_hold_ms");
+        let (_dir, path) = before_step(&old_shape, crate::migrate::PHONE_LINK_REPAINT_STEP).await;
+
+        let db = SettingsDb::open(&path).await.expect("reopen migrates");
+        let shipped = shipped_phone_link()
+            .expect("seed parses")
+            .tuning
+            .repaint_hold_ms;
+        assert_eq!(
+            (shipped > 0, db.phone_link().await.expect("reads cleanly")),
+            (
+                true,
+                Some(PhoneLink {
+                    tuning: PhoneLinkTuning {
+                        repaint_hold_ms: shipped,
+                        ..saved.tuning.clone()
+                    },
+                    ..saved
+                })
+            )
+        );
+    }
+
+    /// The replay size every release before the raise shipped.
+    const OLD_SHIPPED_REPLAY: u64 = 262_144;
+    const TWO_MIB: u64 = 2 * 1024 * 1024;
+
+    /// A file stamped just before the replay raise, holding `row` as an earlier
+    /// build saved it. Unlike [`before_step`], the row reads cleanly already:
+    /// the raise changes a value, not the shape.
+    async fn before_the_replay_raise(row: &PhoneLink) -> (tempfile::TempDir, camino::Utf8PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf-8 path");
+        let db = SettingsDb::open(&path).await.expect("open");
+        db.setting_set(PHONE_LINK_KEY, &serde_json::to_value(row).expect("json"))
+            .await
+            .expect("the old row is written");
+        db.conn()
+            .execute_batch(&format!(
+                "PRAGMA user_version = {}",
+                crate::migrate::PHONE_LINK_REPLAY_STEP - 1
+            ))
+            .await
+            .expect("the file predates the raise");
+        (dir, path)
+    }
+
+    fn with_replay(bytes: u64) -> PhoneLink {
+        let mut link = on("100.64.0.1:4960");
+        link.tuning.replay_ring_bytes = bytes;
+        link
+    }
+
+    #[test]
+    fn the_shipped_replay_is_two_mib() {
+        assert_eq!(
+            shipped_phone_link()
+                .expect("seed parses")
+                .tuning
+                .replay_ring_bytes,
+            TWO_MIB
+        );
+    }
+
+    /// A shipped default change reaches an existing install: a row still at
+    /// the old shipped size is raised, and every other field it holds is kept.
+    #[tokio::test]
+    async fn an_existing_install_at_the_old_shipped_replay_is_raised_to_the_new_one() {
+        let saved = with_replay(OLD_SHIPPED_REPLAY);
+        let (_dir, path) = before_the_replay_raise(&saved).await;
+
+        let db = SettingsDb::open(&path).await.expect("reopen migrates");
+        assert_eq!(
+            db.phone_link().await.expect("reads cleanly"),
+            Some(PhoneLink {
+                tuning: PhoneLinkTuning {
+                    replay_ring_bytes: TWO_MIB,
+                    ..saved.tuning.clone()
+                },
+                ..saved
+            })
+        );
+    }
+
+    /// A size the user chose is theirs: smaller, larger, or one byte off the
+    /// old default, the row and its stamp are left exactly as they were.
+    #[tokio::test]
+    async fn a_replay_size_the_user_chose_is_left_exactly_as_it_was() {
+        for chosen in [65_536, OLD_SHIPPED_REPLAY + 1, 1_048_576, 8 * 1_048_576] {
+            let (_dir, path) = before_the_replay_raise(&with_replay(chosen)).await;
+            let unmigrated = crate::db::Connection::open(path.as_std_path())
+                .await
+                .expect("raw open");
+            let stamped = raw_row(&unmigrated).await;
+            drop(unmigrated);
+
+            let db = SettingsDb::open(&path).await.expect("reopen migrates");
+            assert_eq!(raw_row(db.conn()).await, stamped, "{chosen}");
+        }
+    }
+
+    /// A fresh install is seeded with the new size and the raise finds
+    /// nothing to do.
+    #[tokio::test]
+    async fn a_new_install_gets_the_two_mib_replay() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_phone_link().await.expect("seed");
+        assert_eq!(
+            db.phone_link()
+                .await
+                .expect("read")
+                .map(|l| l.tuning.replay_ring_bytes),
+            Some(TWO_MIB)
         );
     }
 
@@ -800,6 +933,9 @@ mod tests {
             "hylla_attachment_save",
             "hylla_card_attach",
             "pty_cwd",
+            "hylla_attachment_trust",
+            "hylla_card_move",
+            "hylla_card_archive",
         ]
         .map(|c| before_this.remove(c));
         assert_eq!(
@@ -810,7 +946,7 @@ mod tests {
                 added,
                 sets.contains(&before_this),
             ),
-            (9, 9, true, [true; 5], true)
+            (9, 9, true, [true; 8], true)
         );
     }
 

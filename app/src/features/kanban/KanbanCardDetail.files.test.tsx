@@ -111,6 +111,8 @@ function panel(c: HyllaClient, onStale = vi.fn()) {
       onAnswered={vi.fn()}
       onClose={vi.fn()}
       onDeleted={vi.fn()}
+      onArchived={vi.fn()}
+      onMoved={vi.fn()}
       onStale={onStale}
     />,
   );

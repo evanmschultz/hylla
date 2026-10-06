@@ -8,16 +8,16 @@
 use bage::parser::Lang;
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_doc::DocLoader;
-use hylla_model::{ArtifactRef, Edge, HashHex, Node, Snapshot, Splitter};
+use hylla_model::{ArtifactRef, Edge, Node, NodeId, ReExportRule, Snapshot, Splitter};
 use hylla_storage::BlobStore;
 use thiserror::Error;
 
 use crate::builder::code::{BuildError, CodeBuilder};
-use crate::builder::doc::{DocBuildError, DocBuilder};
+use crate::builder::doc::{DocBuildError, DocBuilder, MarkdownSection};
 use crate::builder::docload::{DocLoadBuildError, DocLoadBuilder};
 use crate::builder::plain::{self, TextRouteError};
 use crate::builder::registry::NodeLookup;
-use crate::parser::{FileParser, ParseFileError};
+use crate::parser::{FileFacts, FileParser, ParseFileError, ParsedFile};
 use crate::plan::MintedKinds;
 use crate::router::Route;
 use crate::source::SourceTree;
@@ -135,12 +135,9 @@ pub struct FileBuildOutput {
     /// `1 + page_count` for `Route::Doc` (Layer0 raw bytes + one Layer1
     /// image per page).
     pub blobs_stored: u64,
-    /// Raw-byte hash of the file as the FIRST parse read it (code route only;
-    /// `None` for markdown/doc, which produce no cross-file linkage). Threaded
-    /// to `extract_linkage` so its independent re-read is cross-checked against
-    /// these bytes — a mismatch (mid-ingest editor save) is fail-loud, closing
-    /// the TOCTOU divergence window between the two reads.
-    pub file_raw_hash: Option<HashHex>,
+    /// Each declaration node's name start, where a language server is asked
+    /// about it (code route only).
+    pub name_starts: Vec<(NodeId, u64)>,
 }
 
 /// One walked file's outcome. A file that cannot be built is an error, never
@@ -209,8 +206,7 @@ where
                 nodes: out.nodes,
                 edges: out.edges,
                 blobs_stored,
-                // Doc route produces no cross-file linkage → no re-read to guard.
-                file_raw_hash: None,
+                name_starts: Vec::new(),
             }))
         }
         FileBuilder::Section | FileBuilder::Code => Ok(FileOutcome::Built(
@@ -237,8 +233,7 @@ where
                 nodes: out.nodes,
                 edges: out.edges,
                 blobs_stored: 0,
-                // No cross-file linkage is read from a text route.
-                file_raw_hash: None,
+                name_starts: Vec::new(),
             }))
         }
     }
@@ -290,7 +285,8 @@ where
                 path: walked.path.clone(),
                 source,
             })?;
-            Ok(crate::builder::doc::minted_kinds(&walked.path, &src)?)
+            let sections = markdown_sections(parser, &walked.path, &src)?;
+            Ok(crate::builder::doc::minted_kinds(&sections))
         }
         FileBuilder::Code => {
             let parse_failed = |source| BageBuildError::Parse {
@@ -351,6 +347,79 @@ pub async fn run_bage_file<R>(
 where
     R: NodeLookup,
 {
+    let parsed = parse_bage_file(parser, source, walked, |_| None)?;
+    build_bage_file(code_reader, artifact, version, walked, &parsed).await
+}
+
+/// One `Route::Bage` file read and parsed: the CPU half of
+/// [`run_bage_file`], which awaits nothing and writes nothing, so it runs on
+/// the blocking pool.
+#[derive(Debug)]
+pub(crate) enum ParsedBage {
+    /// The file's one parse and the cross-file facts read off it.
+    Code {
+        parsed: Box<ParsedFile>,
+        facts: Option<FileFacts>,
+    },
+    /// Markdown's bytes and the heading sections read off its one parse.
+    Section {
+        src: Vec<u8>,
+        sections: Vec<MarkdownSection>,
+    },
+}
+
+impl ParsedBage {
+    /// The cross-file facts of a code file.
+    pub(crate) fn into_facts(self) -> Option<FileFacts> {
+        match self {
+            Self::Code { facts, .. } => facts,
+            Self::Section { .. } => None,
+        }
+    }
+
+    /// Every kind building this file stores, read from its one parse, so
+    /// nothing is parsed again for the plan.
+    pub(crate) fn minted_kinds(&self) -> MintedKinds {
+        match self {
+            Self::Code { parsed, .. } => crate::builder::code::minted_kinds(parsed),
+            Self::Section { sections, .. } => crate::builder::doc::minted_kinds(sections),
+        }
+    }
+}
+
+/// The heading sections of the Markdown `src`, read through `parser` so the
+/// tree is counted with every other the ingest builds.
+fn markdown_sections<RE>(
+    parser: &FileParser,
+    path: &Utf8Path,
+    src: &[u8],
+) -> Result<Vec<MarkdownSection>, DocBuildError<RE>>
+where
+    RE: std::error::Error + Send + Sync + 'static,
+{
+    parser
+        .markdown_sections(src)
+        .map_err(|source| DocBuildError::Parse {
+            path: path.to_owned(),
+            source,
+        })
+}
+
+/// Reads and parses one `Route::Bage` file. A code file is parsed once, and
+/// its facts — with the re-exports `re_exports` declares — come off the same
+/// tree.
+///
+/// # Errors
+/// The read or parse failure, as [`run_bage_file`] raises it.
+pub(crate) fn parse_bage_file<'r, RE>(
+    parser: &FileParser,
+    source: &SourceTree,
+    walked: &WalkedFile,
+    re_exports: impl FnOnce(&str) -> Option<&'r ReExportRule>,
+) -> Result<ParsedBage, BageBuildError<RE>>
+where
+    RE: std::error::Error + Send + Sync + 'static,
+{
     match builder_for(walked.route) {
         FileBuilder::Section => {
             let src = source
@@ -359,16 +428,8 @@ where
                     path: walked.path.clone(),
                     source,
                 })?;
-            let out = DocBuilder::new(code_reader)
-                .build_bytes(artifact, version, &walked.path, &src)
-                .await?;
-            Ok(FileBuildOutput {
-                nodes: out.nodes,
-                edges: out.edges,
-                blobs_stored: 0,
-                // Markdown produces no cross-file linkage → no re-read to guard.
-                file_raw_hash: None,
-            })
+            let sections = markdown_sections(parser, &walked.path, &src)?;
+            Ok(ParsedBage::Section { src, sections })
         }
         FileBuilder::Code => {
             let parse_failed = |source| BageBuildError::Parse {
@@ -381,26 +442,60 @@ where
                     source,
                 })
             })?;
-            let parsed = parser
-                .parse_bytes(&walked.path, &src)
+            let (parsed, facts) = parser
+                .parse_with_facts(&walked.path, &src, re_exports)
                 .map_err(parse_failed)?;
-            // Captured BEFORE `parsed` is consumed — the linkage re-read is
-            // cross-checked against these first-read bytes (TOCTOU guard).
-            let file_raw_hash = Some(parsed.file_raw_hash.clone());
-            let out = CodeBuilder::new(code_reader)
-                .build_file(artifact, version, &parsed)
+            Ok(ParsedBage::Code {
+                parsed: Box::new(parsed),
+                facts,
+            })
+        }
+        FileBuilder::Page | FileBuilder::PlainText | FileBuilder::Jsonl | FileBuilder::Dotenv => {
+            unreachable!(
+                "parse_bage_file only handles Route::Bage; every other route goes to run_file's serial path"
+            )
+        }
+    }
+}
+
+/// Builds one parsed `Route::Bage` file — markdown via [`DocBuilder`]'s §6.9
+/// section-chain, every other bage language via [`CodeBuilder`].
+///
+/// # Errors
+/// Propagates [`BageBuildError`] from whichever builder this file dispatches
+/// to.
+pub(crate) async fn build_bage_file<R>(
+    code_reader: &R,
+    artifact: &ArtifactRef,
+    version: Snapshot,
+    walked: &WalkedFile,
+    parsed: &ParsedBage,
+) -> Result<FileBuildOutput, BageBuildError<R::Error>>
+where
+    R: NodeLookup,
+{
+    match parsed {
+        ParsedBage::Section { src, sections } => {
+            let out = DocBuilder::new(code_reader)
+                .build_sections(artifact, version, &walked.path, src, sections)
                 .await?;
             Ok(FileBuildOutput {
                 nodes: out.nodes,
                 edges: out.edges,
                 blobs_stored: 0,
-                file_raw_hash,
+                name_starts: Vec::new(),
             })
         }
-        FileBuilder::Page | FileBuilder::PlainText | FileBuilder::Jsonl | FileBuilder::Dotenv => {
-            unreachable!(
-                "run_bage_file only handles Route::Bage; every other route goes to run_file's serial path"
-            )
+        ParsedBage::Code { parsed, .. } => {
+            let out = CodeBuilder::new(code_reader)
+                .build_file(artifact, version, parsed)
+                .await?;
+            Ok(FileBuildOutput {
+                nodes: out.nodes,
+                edges: out.edges,
+                blobs_stored: 0,
+                name_starts: out.name_starts,
+            })
         }
     }
 }
@@ -552,6 +647,11 @@ mod tests {
             out.nodes
         );
         assert_eq!(out.blobs_stored, 0);
+        assert_eq!(
+            parser.parses(),
+            1,
+            "the Markdown tree is built by the ingest's parser, once"
+        );
     }
 
     #[tokio::test]

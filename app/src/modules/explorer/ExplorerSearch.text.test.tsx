@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
   cleanup,
   fireEvent,
@@ -7,11 +8,14 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { ExplorerSearch } from "./ExplorerSearch";
 
-// Only the desktop's command is answered here, in its own reply shape.
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: async (cmd: string) => {
+// Only the desktop's command is answered here, at the Tauri boundary, in its
+// own reply shape: one page of a long list, a walk that stopped at its bound,
+// and a guarded folder left out.
+beforeEach(() => {
+  mockIPC((cmd) => {
     if (cmd !== "fs_search") throw new Error(`unexpected command ${cmd}`);
     return {
       hits: [
@@ -20,15 +24,17 @@ vi.mock("@tauri-apps/api/core", () => ({
           rel: "src/main.ts",
           name: "main.ts",
           is_dir: false,
+          score: 140,
         },
       ],
+      total: 450,
       truncated: true,
+      scan_limit: 50_000,
       skipped_protected: ["/w/Library"],
     };
-  },
-}));
-
-import { ExplorerSearch } from "./ExplorerSearch";
+  });
+});
+afterEach(clearMocks);
 
 beforeAll(() => {
   // Radix's scroll area measures itself with this.
@@ -85,16 +91,16 @@ describe("what the file search says reads as body text", () => {
     expect(at("px-3")).toBeNull();
   });
 
-  it("asks for a second letter at body size", () => {
+  it("searches from the first letter and says nothing about a second", async () => {
     show();
     fireEvent.change(screen.getByPlaceholderText("Search files…"), {
-      target: { value: "a" },
+      target: { value: "m" },
     });
-    const hint = screen.getByText("Type 2 or more letters to search.");
-    expect(remOf(hint)).toBeGreaterThanOrEqual(BODY_REM);
+    await waitFor(() => screen.getByText("main.ts"));
+    expect(screen.queryByText(/or more letters/)).toBeNull();
   });
 
-  it("says what it skipped and that results are partial at body size", async () => {
+  it("says what it skipped, how many there are and where the walk stopped, short, at body size", async () => {
     show();
     fireEvent.change(screen.getByPlaceholderText("Search files…"), {
       target: { value: "ma" },
@@ -102,13 +108,39 @@ describe("what the file search says reads as body text", () => {
     const skipped = await waitFor(() =>
       screen.getByTestId("explorer-search-skipped-protected"),
     );
-    const partial = screen.getByText(/Showing partial results/);
-    expect({ skipped: remOf(skipped), partial: remOf(partial) }).toEqual({
-      skipped: expect.any(Number),
-      partial: expect.any(Number),
+    expect(skipped.textContent).toBe("1 protected folder skipped");
+    const count = screen.getByText("1 of 450");
+    const stopped = screen.getByTestId("explorer-search-stopped");
+    expect(stopped.textContent).toBe(
+      `Stopped after ${(50_000).toLocaleString()} items. Search a smaller folder.`,
+    );
+    // Nothing reads as if the list were whole, or as a cap with no number.
+    expect(screen.queryByText(/Some results only|Type more/)).toBeNull();
+    for (const said of [skipped, count, stopped]) {
+      expect(remOf(said)).toBeGreaterThanOrEqual(BODY_REM);
+    }
+  });
+
+  it("names each skipped folder on a tap, and folds them away on another", async () => {
+    show();
+    fireEvent.change(screen.getByPlaceholderText("Search files…"), {
+      target: { value: "ma" },
     });
-    expect(remOf(skipped)).toBeGreaterThanOrEqual(BODY_REM);
-    expect(remOf(partial)).toBeGreaterThanOrEqual(BODY_REM);
+    const skipped = await waitFor(() =>
+      screen.getByTestId("explorer-search-skipped-protected"),
+    );
+    expect(skipped.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText(/Library/)).toBeNull();
+    fireEvent.click(skipped);
+    expect(skipped.getAttribute("aria-expanded")).toBe("true");
+    const list = document.getElementById(
+      skipped.getAttribute("aria-controls") ?? "",
+    );
+    // The whole path, on one line, so its end can be the part kept; the
+    // marks that hold its direction are not read as characters.
+    expect(list?.textContent?.replace(/‎/g, "")).toBe("/w/Library");
+    fireEvent.click(skipped);
+    expect(screen.queryByText(/Library/)).toBeNull();
   });
 
   it("gives a hit's path at body size, muted as the rest of what it says", async () => {
@@ -116,7 +148,7 @@ describe("what the file search says reads as body text", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Search files" }), {
       target: { value: "ma" },
     });
-    const path = await waitFor(() => screen.getByText("src/main.ts"));
+    const path = await waitFor(() => screen.getByText("src"));
     expect({
       rem: remOf(path),
       muted: (path.getAttribute("class") ?? "")
@@ -141,8 +173,10 @@ describe("a search hit", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Search files" }), {
       target: { value: "ma" },
     });
-    const path = await waitFor(() => screen.getByText("src/main.ts"));
+    const path = await waitFor(() => screen.getByText("src"));
     const name = screen.getByText("main.ts");
+    // Where it is, never its name a second time.
+    expect(screen.queryByText("src/main.ts")).toBeNull();
     const pathRem = drawnRem(path) ?? 0;
     expect({
       nameAtLeastPath: (drawnRem(name) ?? 0) >= pathRem,

@@ -5,12 +5,6 @@ import { onLinkStatus } from "@/lib/remote/linkStatus";
 import { isPtyGone } from "@/lib/remote/ptyGone";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { usePreferencesStore } from "@/modules/settings/preferences";
-import {
-  terminalBaseFontSize,
-  terminalFontFamilyOf,
-  terminalFontWeightOf,
-  terminalLetterSpacingOf,
-} from "@/modules/settings/store";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { SearchAddon } from "@xterm/addon-search";
@@ -26,6 +20,7 @@ import { clockMark, commandForgotten } from "./commandClock";
 import { DormantRing } from "./dormantRing";
 import { applyTypedModifiers } from "./keyBar";
 import { launchCommandFault } from "./launchCommand";
+import { TYPING_NOT_SENT } from "./linkAwayWords";
 import {
   type CommandMark,
   createShellIntegrationState,
@@ -50,10 +45,6 @@ import {
   acquireSlot,
   applyBackgroundActive,
   applyCursorBlink,
-  applyFontFamily,
-  applyFontSize,
-  applyFontWeight,
-  applyLetterSpacing,
   applyTheme as applyPoolTheme,
   applyScrollback,
   applyWebglPreference,
@@ -144,6 +135,8 @@ type Session = {
   replayInRing: boolean;
   // The last replay was the desktop's newest part only: older output is there.
   replayCut: boolean;
+  // A mirrored replay has begun and not yet ended; its answers are muted.
+  remoteReplaying: boolean;
   // The write failure last said in the pane, until a write lands again: one
   // line per fault, never one per keystroke.
   writeFault: string | null;
@@ -240,8 +233,7 @@ function writePty(
 
 // Link words are the phone's: RemoteNotConnected and a dropped link's
 // RemoteError only ever come from its router.
-const LINK_AWAY_WORDS =
-  "Not sent: the phone can't reach your computer. Type it again once it's back.";
+const LINK_AWAY_WORDS = `The phone can't reach your computer. ${TYPING_NOT_SENT}`;
 
 function writeFailed(
   leafId: number,
@@ -772,6 +764,7 @@ function ensureSession(
     replyMute: 0,
     replayInRing: false,
     replayCut: false,
+    remoteReplaying: false,
     writeFault: null,
   };
   sessions.set(leafId, session);
@@ -832,6 +825,7 @@ function deliverPtyBytes(leafId: number, bytes: Uint8Array): void {
   // leaves whose buffer was stolen or never bound.
   const slot = getLiveSlotForLeaf(leafId);
   if (slot) slot.term.write(bytes);
+  else if (s.remoteReplaying) s.dormantRing.pushWhole(bytes);
   else s.dormantRing.push(bytes);
 }
 
@@ -970,6 +964,32 @@ function resetForReplay(leafId: number, s: Session): void {
   term?.write(QUEUE_MARK, () => term.reset());
 }
 
+/**
+ * A mirrored replay is muted as a reattach's is: it opens with the desktop
+ * terminal's modes and repeats its queries, and xterm answers both as if
+ * typed. Once per replay however many begin, since a link that drops
+ * mid-replay begins another and never ends the first.
+ */
+function muteRemoteReplay(s: Session): void {
+  if (s.remoteReplaying) return;
+  s.remoteReplaying = true;
+  s.replyMute++;
+}
+
+// Lifted once the replay parses: a grid draws it now, a ring when it binds.
+function unmuteRemoteReplay(leafId: number, s: Session): void {
+  if (!s.remoteReplaying) return;
+  s.remoteReplaying = false;
+  const term = getLiveSlotForLeaf(leafId)?.term;
+  if (!term) {
+    s.replayInRing = true;
+    return;
+  }
+  term.write(QUEUE_MARK, () => {
+    s.replyMute = Math.max(0, s.replyMute - 1);
+  });
+}
+
 function applyRemoteSize(
   leafId: number,
   s: Session,
@@ -1105,7 +1125,7 @@ function writeReplay(
       if (back) term.resize(back[0], back[1]);
     });
   } else {
-    s.dormantRing.push(bytes);
+    s.dormantRing.pushWhole(bytes);
     s.replayInRing = true;
   }
   noteReplay(leafId, got.replayed);
@@ -1209,9 +1229,11 @@ async function openPtyForSession(
       onSize: (cols, rows) => applyRemoteSize(leafId, s, cols, rows),
       onReplayBegin: (truncated) => {
         resetForReplay(leafId, s);
+        muteRemoteReplay(s);
         setReplayCut(leafId, s, truncated);
         sayScreen(leafId, s);
       },
+      onReplayEnd: () => unmuteRemoteReplay(leafId, s),
       onClose: (info, error) => endRemoteSession(leafId, s, info, error),
     });
   }
@@ -1732,26 +1754,7 @@ export function useTerminalSession({
     };
   }, [leafId, blocks]);
 
-  const fontSize = usePreferencesStore(terminalBaseFontSize);
-  useEffect(() => {
-    applyFontSize(fontSize);
-  }, [fontSize]);
-
-  const fontFamily = usePreferencesStore(terminalFontFamilyOf);
-  useEffect(() => {
-    applyFontFamily(fontFamily);
-  }, [fontFamily]);
-
-  const fontWeight = usePreferencesStore(terminalFontWeightOf);
-  useEffect(() => {
-    applyFontWeight(fontWeight);
-  }, [fontWeight]);
-
-  const letterSpacing = usePreferencesStore(terminalLetterSpacingOf);
-  useEffect(() => {
-    applyLetterSpacing(letterSpacing);
-  }, [letterSpacing]);
-
+  // The font follows the settings in the pool itself, for every slot.
   const scrollback = usePreferencesStore((p) => p.terminalScrollback);
   useEffect(() => {
     applyScrollback(scrollback);

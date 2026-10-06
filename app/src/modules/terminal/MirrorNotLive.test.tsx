@@ -171,4 +171,20 @@ describe("a terminal this phone started, which rides the link itself", () => {
     act(() => setLinkStatus("live"));
     expect([cover(), owner() !== null]).toEqual([null, true]);
   });
+
+  // Its typing is not held: a write while the link is away fails and the
+  // terminal says "not sent". The cover must say the same, never "waits".
+  it("says what its terminal says: typing is not sent, type it again", async () => {
+    setLinkStatus("live");
+    render(<LinkLiveCover />);
+    act(() => setLinkStatus("lost"));
+    await pass(NOT_LIVE_AFTER_MS + 1);
+    const lines = [...(cover() as HTMLElement).querySelectorAll("span")].map(
+      (s) => s.textContent,
+    );
+    expect(lines).toContain(
+      "Typing is not sent. Type it again once it is back.",
+    );
+    expect(lines.join(" ")).not.toContain("waits");
+  });
 });

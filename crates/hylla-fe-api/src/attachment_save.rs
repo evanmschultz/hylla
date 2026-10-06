@@ -841,6 +841,9 @@ pub async fn copy_in(
 /// `target_id` names on it, as `author`. Every file is read and checked
 /// before anything is written.
 ///
+/// Only the person's own surfaces call this, so each file is recorded as
+/// trusted once it is attached: they chose it (DL-534 item 1).
+///
 /// # Errors
 /// [`AttachmentSaveError::NotACard`] or
 /// [`AttachmentSaveError::TargetNotOnCard`] before any write; any refusal of
@@ -889,6 +892,7 @@ pub async fn card_attach(
     let mut written = Vec::with_capacity(files.len());
     for file in files {
         let node = work.attach(&target, author.clone(), file).await?;
+        crate::work_board::trust_own_file(settings, crate::work_board::file_of(&node)?).await?;
         written.push(attachment_of(&node)?);
     }
     Ok(written)
@@ -1514,5 +1518,78 @@ mod tests {
         );
         let head = work.head().await.expect("head");
         assert_eq!(head.attachments_of(&comment.id).expect("read").len(), 0);
+    }
+
+    /// DL-534 item 1: a file the person adds themselves opens with no
+    /// question, and its bytes read at once; a file an agent links, straight
+    /// to the work graph, is still asked about before any byte is read.
+    #[tokio::test]
+    async fn a_file_the_person_adds_is_trusted_and_an_agents_is_asked_about() {
+        let (_root, repo) = repo();
+        let (work, settings, uploads) = (work().await, settings().await, Uploads::default());
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("cols");
+        let person = Author::new("developer").expect("author");
+        let card = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "k".to_owned(),
+                    author: person.clone(),
+                    title: "Shots".to_owned(),
+                    column: "todo".to_owned(),
+                    body: String::new(),
+                },
+                &cols,
+            )
+            .await
+            .expect("card");
+        let save = |name: &'static str, bytes: &'static [u8]| {
+            whole(&uploads, &work, &settings, &repo, name, bytes)
+        };
+        let mine = save("mine.png", b"\x89PNG\r\n\x1a\nmine")
+            .await
+            .expect("saved");
+        let theirs = save("theirs.png", b"\x89PNG\r\n\x1a\ntheirs")
+            .await
+            .expect("saved");
+
+        let added = card_attach(
+            &work,
+            &settings,
+            &person,
+            card.id.as_str(),
+            None,
+            vec![mine.path.clone()],
+        )
+        .await
+        .expect("attach");
+        let id = added[0].attachment_id.as_str();
+        let facts = crate::work_board::attachment_trust(&work, &settings, id)
+            .await
+            .expect("facts");
+        assert_eq!(facts.state, "trusted");
+        let (_, bytes) = crate::work_board::attachment_read(&work, &settings, id)
+            .await
+            .expect("read with no question asked");
+        assert_eq!(bytes, b"\x89PNG\r\n\x1a\nmine");
+
+        let policy = work.attach_policy(AttachPolicy::new(
+            settings
+                .attachment_limits()
+                .await
+                .expect("limits")
+                .expect("declared")
+                .max_bytes,
+        ));
+        let file = AttachmentFile::probe(Path::new(&theirs.path), None, &policy).expect("probe");
+        let agent = Author::new("research-agent").expect("agent");
+        let linked = work.attach(&card.id, agent, file).await.expect("link");
+        let facts = crate::work_board::attachment_trust(&work, &settings, linked.id.as_str())
+            .await
+            .expect("facts");
+        assert_eq!(facts.state, "unknown");
+        assert!(matches!(
+            crate::work_board::attachment_read(&work, &settings, linked.id.as_str()).await,
+            Err(KanbanBoardError::AttachmentUntrusted(_))
+        ));
     }
 }

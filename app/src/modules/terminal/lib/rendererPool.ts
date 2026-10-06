@@ -1,12 +1,10 @@
 import { resolveFontFamily } from "@/lib/fonts";
+import {
+  type TerminalFont,
+  terminalFont,
+} from "@/modules/settings/fontSettings";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import {
-  terminalBaseFontSize,
-  terminalFontFamilyOf,
-  terminalFontWeightOf,
-  terminalLetterSpacingOf,
-} from "@/modules/settings/store";
 import { buildTerminalTheme } from "@/styles/terminalTheme";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { FitAddon } from "@xterm/addon-fit";
@@ -15,6 +13,7 @@ import { SerializeAddon } from "@xterm/addon-serialize";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { type FontWeight, Terminal } from "@xterm/xterm";
+import { installDomCharMeasure } from "./charMeasure";
 import { shouldCursorBlink } from "./cursorBlink";
 import { terminalShellRewrite } from "./keymap";
 import { takePhoneKey } from "./phoneTyping";
@@ -114,6 +113,37 @@ function setWindowActive(active: boolean): void {
 export function configureRendererPool(a: SlotAdapter): void {
   adapter = a;
   bindWindowActivityListeners();
+  bindTerminalFont();
+}
+
+let terminalFontBound = false;
+
+/** The terminal's font on this build, after the override rule, as xterm takes it. */
+function terminalFontNow(
+  prefs: ReturnType<typeof usePreferencesStore.getState>,
+): TerminalFont {
+  const font = terminalFont(prefs, isPhoneBuild());
+  return { ...font, family: resolveFontFamily(font.family) };
+}
+
+/**
+ * Every slot follows the settings from here, not from a mounted pane: a slot
+ * whose pane is gone, retained or parked, would otherwise keep the old font
+ * until a pane for it mounted again.
+ */
+function bindTerminalFont(): void {
+  if (terminalFontBound) return;
+  terminalFontBound = true;
+  // Only a change to the font itself: a mirrored grid's font is the fit's,
+  // and an unrelated setting must not put it back to the reader's.
+  let last = JSON.stringify(terminalFontNow(usePreferencesStore.getState()));
+  usePreferencesStore.subscribe((now) => {
+    const font = terminalFontNow(now);
+    const key = JSON.stringify(font);
+    if (key === last) return;
+    last = key;
+    applyTerminalFont(font);
+  });
 }
 
 export function forEachSlot(fn: (slot: Slot) => void): void {
@@ -181,12 +211,13 @@ function bgActive(
 
 function termOptions() {
   const prefs = usePreferencesStore.getState();
+  const font = terminalFontNow(prefs);
   return {
-    fontFamily: resolveFontFamily(terminalFontFamilyOf(prefs)),
-    fontWeight: terminalFontWeightOf(prefs) as FontWeight,
-    letterSpacing: terminalLetterSpacingOf(prefs),
+    fontFamily: font.family,
+    fontWeight: font.weight as FontWeight,
+    letterSpacing: font.letterSpacing,
     // Page zoom scales the terminal with the rest of the window.
-    fontSize: terminalBaseFontSize(prefs),
+    fontSize: font.size,
     theme: buildTerminalTheme(),
     cursorBlink: false,
     cursorStyle: "bar" as const,
@@ -222,6 +253,7 @@ function createSlot(): Slot {
   host.setAttribute("data-hylla-slot", String(slots.length));
   getRecycler().appendChild(host);
   term.open(host);
+  installDomCharMeasure(term);
 
   const slot: Slot = {
     id: slots.length,
@@ -923,35 +955,24 @@ function refitSlot(slot: Slot): void {
     ?.resizePty(slot.term.cols, slot.term.rows);
 }
 
-export function applyFontSize(size: number): void {
+/**
+ * One font change to every slot, shown or pooled: size, face, weight and
+ * spacing land together, and a slot whose cells moved is refit once.
+ */
+export function applyTerminalFont(font: TerminalFont): void {
   for (const slot of slots) {
-    if (slot.term.options.fontSize === size) continue;
-    slot.term.options.fontSize = size;
-    refitSlot(slot);
-  }
-}
-
-export function applyLetterSpacing(spacing: number): void {
-  for (const slot of slots) {
-    if (slot.term.options.letterSpacing === spacing) continue;
-    slot.term.options.letterSpacing = spacing;
-    refitSlot(slot);
-  }
-}
-
-export function applyFontFamily(family: string): void {
-  const resolved = resolveFontFamily(family);
-  for (const slot of slots) {
-    if (slot.term.options.fontFamily === resolved) continue;
-    slot.term.options.fontFamily = resolved;
-    refitSlot(slot);
-  }
-}
-
-export function applyFontWeight(weight: string): void {
-  for (const slot of slots) {
-    if (slot.term.options.fontWeight === weight) continue;
-    slot.term.options.fontWeight = weight as FontWeight;
+    const o = slot.term.options;
+    const cells =
+      o.fontSize !== font.size ||
+      o.fontFamily !== font.family ||
+      o.letterSpacing !== font.letterSpacing;
+    if (o.fontSize !== font.size) o.fontSize = font.size;
+    if (o.fontFamily !== font.family) o.fontFamily = font.family;
+    if (o.letterSpacing !== font.letterSpacing) {
+      o.letterSpacing = font.letterSpacing;
+    }
+    if (o.fontWeight !== font.weight) o.fontWeight = font.weight as FontWeight;
+    if (cells) refitSlot(slot);
   }
 }
 

@@ -566,8 +566,9 @@ async fn build_state_with(
     build_state_from(cascade, app_data_dir).await
 }
 
-/// The author of every answer typed into this shell: the desktop is the developer's own process.
-const DEVELOPER: &str = "developer";
+/// The author of every answer, move and archive typed into this shell: the desktop is the
+/// developer's own process.
+pub(crate) const DEVELOPER: &str = "developer";
 
 /// THE ONE ROUTE to this host's api, every seam included.
 ///

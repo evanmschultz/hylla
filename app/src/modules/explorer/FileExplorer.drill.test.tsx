@@ -9,6 +9,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import {
   afterEach,
@@ -19,6 +20,8 @@ import {
   it,
   vi,
 } from "vitest";
+import { goBack, nextBackOrder, pushBack } from "@/lib/back";
+import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
   FakeDisk,
   type FakeEntry,
@@ -143,6 +146,13 @@ function tap(path: string): void {
 
 const folderName = () => screen.getByTestId("explorer-folder-name").textContent;
 const back = () => screen.queryByTestId("explorer-back");
+/** The path line's way up, nearest folder first, by each control's name. */
+const ups = () =>
+  [
+    ...(screen
+      .queryByRole("navigation", { name: "Folders above" })
+      ?.querySelectorAll("button") ?? []),
+  ].map((b) => b.getAttribute("aria-label"));
 
 describe("the phone's file list moves into a folder", () => {
   it("tapping a folder leaves none of its parent's other entries in the list", async () => {
@@ -155,7 +165,11 @@ describe("the phone's file list moves into a folder", () => {
     tap("src");
     await shows(["src/app", "src/lib", "src/main.ts"]);
     expect(folderName()).toBe("src");
-    expect(back()?.textContent).toBe("Back to proj");
+    // Back is a chevron and the folder it goes to: no words around it.
+    expect(back()?.getAttribute("aria-label")).toBe("Up to proj");
+    expect(back()?.textContent).toBe("proj");
+    expect(back()?.querySelector("svg")).not.toBeNull();
+    expect(screen.queryByText(/Back to/)).toBeNull();
     // A flat list of one folder: nothing nested, nothing that claims to expand.
     for (const row of screen.getAllByRole("treeitem")) {
       expect(row.getAttribute("aria-level")).toBe("1");
@@ -177,11 +191,12 @@ describe("the phone's file list moves into a folder", () => {
     await shows(["src/app", "src/lib", "src/main.ts"]);
     tap("src/app");
     await shows(["src/app/views", "src/app/App.tsx"]);
-    expect(back()?.textContent).toBe("Back to src");
+    expect(ups()).toEqual(["Up to src", "Up to proj"]);
     tap("src/app/views");
     await shows(["src/app/views/Home.tsx"]);
     expect(folderName()).toBe("views");
-    expect(back()?.textContent).toBe("Back to app");
+    // Short: the two nearest folders, and the rest behind one control.
+    expect(ups()).toEqual(["Up to app", "Up to src", "More folders above"]);
 
     finger(back() as HTMLElement);
     await shows(["src/app/views", "src/app/App.tsx"]);
@@ -367,7 +382,7 @@ describe("the phone's file list moves into a folder", () => {
 
       await shows(["src/lib", "src/main.ts"]);
       expect(folderName()).toBe("src");
-      expect(back()?.textContent).toBe("Back to proj");
+      expect(ups()).toEqual(["Up to proj"]);
       expect(screen.queryByRole("alert")).toBeNull();
       expect(screen.queryByText(MISSING_FOLDER, { exact: false })).toBeNull();
     } finally {
@@ -476,18 +491,6 @@ describe("the phone's file list moves into a folder", () => {
     expect(header.textContent).toBe("src");
   });
 
-  it("one letter in the search box asks for another, not 'No matches'", async () => {
-    vi.stubEnv("MODE", "mobile");
-    render(<FileExplorer rootPath={ROOT} onOpenFile={() => {}} />);
-    await shows(["docs", "src", "README.md"]);
-    fireEvent.click(screen.getByRole("button", { name: "Search files" }));
-    fireEvent.change(screen.getByPlaceholderText("Search files…"), {
-      target: { value: "a" },
-    });
-    expect(screen.getByText("Type 2 or more letters to search.")).toBeTruthy();
-    expect(screen.queryByText("No matches")).toBeNull();
-  });
-
   it("says so when a folder has nothing in it, and Left goes back out", async () => {
     vi.stubEnv("MODE", "mobile");
     render(<FileExplorer rootPath={ROOT} onOpenFile={() => {}} />);
@@ -495,13 +498,256 @@ describe("the phone's file list moves into a folder", () => {
     tap("src");
     await shows(["src/app", "src/lib", "src/main.ts"]);
     tap("src/lib");
-    await waitFor(() =>
-      expect(screen.getByText("No files to show")).toBeTruthy(),
-    );
+    await waitFor(() => expect(screen.getByText("Empty folder")).toBeTruthy());
     expect(screen.queryAllByRole("treeitem")).toEqual([]);
 
     fireEvent.keyDown(screen.getByRole("tree"), { key: "ArrowLeft" });
     await shows(["src/app", "src/lib", "src/main.ts"]);
+  });
+});
+
+describe("the phone's path line goes up on purpose", () => {
+  it("a folder further up is one tap, and the reader lands beside where they were", async () => {
+    vi.stubEnv("MODE", "mobile");
+    render(<FileExplorer rootPath={ROOT} onOpenFile={() => {}} />);
+    await shows(["docs", "src", "README.md"]);
+    tap("src");
+    await shows(["src/app", "src/lib", "src/main.ts"]);
+    tap("src/app");
+    await shows(["src/app/views", "src/app/App.tsx"]);
+    tap("src/app/views");
+    await shows(["src/app/views/Home.tsx"]);
+
+    finger(screen.getByRole("button", { name: "Up to src" }));
+    await shows(["src/app", "src/lib", "src/main.ts"]);
+    expect(folderName()).toBe("src");
+    // The folder on the way down is the one marked.
+    expect(rowOf("src/app").getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("the folders past the two nearest are in a menu, nearest first", async () => {
+    vi.stubEnv("MODE", "mobile");
+    render(<FileExplorer rootPath={ROOT} onOpenFile={() => {}} />);
+    await shows(["docs", "src", "README.md"]);
+    tap("src");
+    await shows(["src/app", "src/lib", "src/main.ts"]);
+    tap("src/app");
+    await shows(["src/app/views", "src/app/App.tsx"]);
+    tap("src/app/views");
+    await shows(["src/app/views/Home.tsx"]);
+
+    const more = screen.getByRole("button", { name: "More folders above" });
+    fireEvent.keyDown(more, { key: "Enter" });
+    const item = await screen.findByRole("menuitem", { name: "proj" });
+    fireEvent.click(item);
+    await shows(["docs", "src", "README.md"]);
+    expect(folderName()).toBe("proj");
+    expect(ups()).toEqual([]);
+  });
+
+  // The left-edge swipe is back (`lib/back`): inside a folder it goes up one,
+  // and at the top the explorer holds no step, so back reaches the drawer.
+  it("back goes up one folder, and at the top is left to what holds the list", async () => {
+    vi.stubEnv("MODE", "mobile");
+    render(<FileExplorer rootPath={ROOT} onOpenFile={() => {}} />);
+    await shows(["docs", "src", "README.md"]);
+    tap("src");
+    await shows(["src/app", "src/lib", "src/main.ts"]);
+    tap("src/app");
+    await shows(["src/app/views", "src/app/App.tsx"]);
+
+    act(() => {
+      expect(goBack()).toBe(true);
+    });
+    await shows(["src/app", "src/lib", "src/main.ts"]);
+    act(() => {
+      expect(goBack()).toBe(true);
+    });
+    await shows(["docs", "src", "README.md"]);
+    // Control: at the top the list has nowhere to go, and says so by taking
+    // no step, so the drawer that holds it closes instead.
+    act(() => {
+      expect(goBack()).toBe(false);
+    });
+    expect(folderName()).toBe("proj");
+  });
+
+  it("back is drawn over by the drawer only when the list is at its top", async () => {
+    vi.stubEnv("MODE", "mobile");
+    const closed: string[] = [];
+    // The drawer registered first, as it is drawn before the list moves.
+    const release = pushBack(nextBackOrder(), () => closed.push("drawer"));
+    try {
+      render(<FileExplorer rootPath={ROOT} onOpenFile={() => {}} />);
+      await shows(["docs", "src", "README.md"]);
+      tap("src");
+      await shows(["src/app", "src/lib", "src/main.ts"]);
+      act(() => {
+        goBack();
+      });
+      await shows(["docs", "src", "README.md"]);
+      expect(closed).toEqual([]);
+      act(() => {
+        goBack();
+      });
+      expect(closed).toEqual(["drawer"]);
+    } finally {
+      release();
+    }
+  });
+
+  it("the desktop's tree takes no back step", async () => {
+    render(<FileExplorer rootPath={ROOT} onOpenFile={() => {}} />);
+    await shows(["docs", "src", "README.md"]);
+    tap("src");
+    await shows([
+      "docs",
+      "src",
+      "src/app",
+      "src/lib",
+      "src/main.ts",
+      "README.md",
+    ]);
+    expect(goBack()).toBe(false);
+  });
+});
+
+describe("the phone's file search", () => {
+  afterEach(() => {
+    DISK.searches.length = 0;
+    usePreferencesStore.setState({ explorerSearchMatch: "fuzzy" });
+  });
+
+  /** Opens search inside src and types `text`. */
+  async function searchInSrc(text: string): Promise<void> {
+    render(<FileExplorer rootPath={ROOT} onOpenFile={() => {}} />);
+    await shows(["docs", "src", "README.md"]);
+    tap("src");
+    await shows(["src/app", "src/lib", "src/main.ts"]);
+    fireEvent.click(screen.getByRole("button", { name: "Search files" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Search files" }), {
+      target: { value: text },
+    });
+  }
+
+  /** The search the list asked for last. */
+  const lastSearch = () => DISK.searches[DISK.searches.length - 1];
+
+  const hitNames = () =>
+    [...document.querySelectorAll("[data-search-hit]")].map(
+      (el) => el.getAttribute("data-search-hit") ?? "",
+    );
+
+  it("filters from the first letter, in the folder the reader is in", async () => {
+    vi.stubEnv("MODE", "mobile");
+    await searchInSrc("m");
+    await waitFor(() =>
+      expect(DISK.searches).toEqual([{ root: `${ROOT}/src`, query: "m" }]),
+    );
+    // A hit's path is from where the search began.
+    await waitFor(() => expect(hitNames()).toContain("main.ts"));
+    expect(screen.queryByText(/or more letters/)).toBeNull();
+    // Nothing from outside the folder: README.md is a level up.
+    expect(hitNames().some((p) => p.endsWith("README.md"))).toBe(false);
+  });
+
+  it("widens to the whole project only when asked", async () => {
+    vi.stubEnv("MODE", "mobile");
+    await searchInSrc("re");
+    await waitFor(() => expect(lastSearch()?.root).toBe(`${ROOT}/src`));
+    const scope = screen.getByRole("radiogroup", { name: "Search in" });
+    const here = within(scope).getByRole("radio", { name: "src" });
+    const everywhere = within(scope).getByRole("radio", { name: "Everywhere" });
+    expect(
+      [here, everywhere].map((r) => r.getAttribute("aria-checked")),
+    ).toEqual(["true", "false"]);
+    fireEvent.click(everywhere);
+    expect(everywhere.getAttribute("aria-checked")).toBe("true");
+    await waitFor(() => expect(lastSearch()?.root).toBe(ROOT));
+    await waitFor(() => expect(hitNames()).toContain("README.md"));
+    fireEvent.click(here);
+    await waitFor(() => expect(lastSearch()?.root).toBe(`${ROOT}/src`));
+  });
+
+  it("a folder found by search opens in the list", async () => {
+    vi.stubEnv("MODE", "mobile");
+    await searchInSrc("view");
+    await waitFor(() => expect(hitNames()).toContain("app/views"));
+    finger(document.querySelector('[data-search-hit="app/views"]') as Element);
+    await shows(["src/app/views/Home.tsx"]);
+    expect(folderName()).toBe("views");
+    expect(ups()).toEqual(["Up to app", "Up to src", "More folders above"]);
+  });
+
+  it("is fuzzy by default: letters in order, with gaps", async () => {
+    vi.stubEnv("MODE", "mobile");
+    await searchInSrc("mt");
+    await waitFor(() =>
+      expect(lastSearch()).toEqual({ root: `${ROOT}/src`, query: "mt" }),
+    );
+    // An m, then later a t: in main.ts, and across Home.tsx.
+    await waitFor(() =>
+      expect(hitNames()).toEqual(["app/views/Home.tsx", "main.ts"]),
+    );
+  });
+
+  it("the setting asks for the letters side by side", async () => {
+    vi.stubEnv("MODE", "mobile");
+    usePreferencesStore.setState({ explorerSearchMatch: "consecutive" });
+    await searchInSrc("mt");
+    await waitFor(() =>
+      expect(lastSearch()).toEqual({
+        root: `${ROOT}/src`,
+        query: "'mt",
+      }),
+    );
+    // "m" and "t" are never side by side in main.ts.
+    await waitFor(() => expect(screen.getByText("No matches")).toBeTruthy());
+    expect(hitNames()).toEqual([]);
+  });
+
+  /** Picks one way in the filter-and-sort menu. */
+  async function pick(name: string): Promise<void> {
+    const button = screen.getByTestId("explorer-search-filter");
+    fireEvent.keyDown(button, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitemradio", { name }));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  }
+
+  it("shows only folders, or only files, when asked", async () => {
+    vi.stubEnv("MODE", "mobile");
+    await searchInSrc("a");
+    await waitFor(() => expect(hitNames()).toContain("main.ts"));
+    await pick("Folders");
+    await waitFor(() =>
+      expect(hitNames().every((n) => !n.includes("."))).toBe(true),
+    );
+    expect(hitNames()).toContain("app");
+    // The button says the list is not the usual one.
+    expect(
+      screen.getByTestId("explorer-search-filter").getAttribute("aria-label"),
+    ).toBe("Filter and sort, changed");
+    await pick("Files");
+    await waitFor(() =>
+      expect(hitNames().every((n) => n.includes("."))).toBe(true),
+    );
+  });
+
+  it("sorts by name when asked, and by best match by default", async () => {
+    vi.stubEnv("MODE", "mobile");
+    await searchInSrc("a");
+    await waitFor(() => expect(hitNames().length).toBeGreaterThan(2));
+    const asSent = hitNames();
+    await pick("A–Z");
+    const byName = [...asSent].sort((a, b) => {
+      const name = (p: string) => p.slice(p.lastIndexOf("/") + 1);
+      return name(a).localeCompare(name(b), undefined, {
+        sensitivity: "base",
+      });
+    });
+    await waitFor(() => expect(hitNames()).toEqual(byName));
+    await pick("Best match");
+    await waitFor(() => expect(hitNames()).toEqual(asSent));
   });
 });
 

@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
+import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_ADDR, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 import { makeStandaloneRepo, type StandaloneRepo } from "./standalone-repo";

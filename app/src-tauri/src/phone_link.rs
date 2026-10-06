@@ -264,6 +264,7 @@ pub fn cascade(link: &PhoneLink, data_root: &Utf8Path) -> Result<Cascade, Vec<In
         ("TYPING_HOLD_MS", t.typing_hold_ms),
         ("TYPING_WAIT_LIMIT_MS", t.typing_wait_limit_ms),
         ("TYPING_QUEUE_MAX", t.typing_queue_max),
+        ("REPAINT_HOLD_MS", t.repaint_hold_ms),
         ("OUTBOUND_FRAMES", t.outbound_frames),
         ("CONCURRENT_CALLS", t.concurrent_calls),
         ("PENDING_HANDSHAKES", t.pending_handshakes),
@@ -482,7 +483,7 @@ mod tests {
                 after.ring_bytes,
                 after.broadcast_chunks
             ),
-            (None, 262_144, 256)
+            (None, 2_097_152, 256)
         );
     }
 

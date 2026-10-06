@@ -1,5 +1,5 @@
-import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
 import {
   installTauriShellBridge,
@@ -27,7 +27,11 @@ function desktopOnly(info: TestInfo): void {
   );
 }
 
-/** Hands an emitted event to this window's own listeners, as Tauri does. */
+/**
+ * Hands an emitted event to every window's listeners, as Tauri does: this
+ * page's own, and every other page of the same browser context, which stand
+ * in for the app's other windows.
+ */
 async function relayEvents(page: Page): Promise<void> {
   await page.addInitScript(() => {
     type Args = Record<string, unknown>;
@@ -39,6 +43,15 @@ async function relayEvents(page: Page): Promise<void> {
     };
     const listeners = new Map<string, number[]>();
     let next = 1;
+    const deliver = (event: string, payload: unknown) => {
+      for (const handler of listeners.get(event) ?? []) {
+        w.__TAURI_INTERNALS__.runCallback(handler, { event, id: 0, payload });
+      }
+    };
+    const windows = new BroadcastChannel("hylla-e2e-tauri-events");
+    windows.onmessage = (
+      m: MessageEvent<{ event: string; payload: unknown }>,
+    ) => deliver(m.data.event, m.data.payload);
     const inner = w.__TAURI_INTERNALS__.invoke;
     w.__TAURI_INTERNALS__.invoke = (cmd, args) => {
       if (cmd === "plugin:event|listen") {
@@ -51,13 +64,8 @@ async function relayEvents(page: Page): Promise<void> {
       }
       if (cmd === "plugin:event|emit") {
         const event = String(args.event);
-        for (const handler of listeners.get(event) ?? []) {
-          w.__TAURI_INTERNALS__.runCallback(handler, {
-            event,
-            id: 0,
-            payload: args.payload,
-          });
-        }
+        deliver(event, args.payload);
+        windows.postMessage({ event, payload: args.payload });
         return Promise.resolve(null);
       }
       return inner(cmd, args);
@@ -110,8 +118,12 @@ type Drawn = {
   uiFamily: string;
   terminal: number;
   terminalFamily: string;
+  terminalWeight: string;
+  /** The face the terminal's own chrome reads. */
+  terminalChromeFamily: string;
   editor: number;
   editorFamily: string;
+  editorWeight: string;
 };
 
 async function drawn(page: Page): Promise<Drawn> {
@@ -138,8 +150,16 @@ async function drawn(page: Page): Promise<Drawn> {
       uiFamily: ui.fontFamily,
       terminal: Number.parseFloat(rows.fontSize),
       terminalFamily: rows.fontFamily,
+      // xterm puts the weight on each run of text, not on its rows.
+      terminalWeight: style(
+        document.querySelector(".xterm-rows span:not(.xterm-bold)"),
+      ).fontWeight,
+      terminalChromeFamily: style(document.documentElement)
+        .getPropertyValue("--terminal-font-family")
+        .trim(),
       editor: Number.parseFloat(editor.fontSize),
       editorFamily: editor.fontFamily,
+      editorWeight: editor.fontWeight,
     };
   });
 }
@@ -245,6 +265,57 @@ test("an area's own font wins only while its override switch is on", async ({
   await set(page, "setEditorFontOverride", false);
   await expect.poll(async () => (await drawn(page)).terminal).toBe(20);
   expect((await drawn(page)).editor).toBeCloseTo((13 * 20) / 14, 1);
+});
+
+test("the settings window's own switch and controls move the main window's terminal, at once", async ({
+  page,
+  context,
+}, info) => {
+  desktopOnly(info);
+  // The developer's saved state: the upgrade left the terminal's own font on.
+  const saved: ReadonlyArray<readonly [string, unknown]> = [
+    ["fontSettingsVersion", 1],
+    ["fontSize", 12],
+    ["terminalFontOverride", true],
+    ["terminalFontSize", 12],
+    ["terminalFontFamily", "Courier New"],
+    ["terminalFontWeight", "normal"],
+    ["codeFontFamily", "Menlo"],
+  ];
+  await openApp(page, saved);
+  expect((await drawn(page)).terminal).toBe(12);
+  expect((await drawn(page)).terminalChromeFamily).toMatch(/^"Courier New",/);
+
+  // The settings window: its own page, its own store, the same events.
+  const settings = await context.newPage();
+  await installTauriShellBridge(settings, BACKEND, SHIPPED_DEFAULTS_ROUTES, {
+    store: "settings",
+    entries: [["terminalWebglEnabled", false], ...saved],
+  });
+  await relayEvents(settings);
+  await settings.goto("/settings.html?tab=general", { waitUntil: "load" });
+  const own = settings.getByRole("switch", {
+    name: "Own font for the terminal",
+  });
+  await expect(own).toHaveAttribute("aria-checked", "true");
+  await own.click();
+  await expect(own).toHaveAttribute("aria-checked", "false");
+  // Off, at the same General size: the face follows General at once.
+  await expect
+    .poll(async () => (await drawn(page)).terminalFamily)
+    .toMatch(/^"?Menlo"?,/);
+  expect((await drawn(page)).terminalChromeFamily).toMatch(/^"Menlo",/);
+
+  await settings.getByTestId("font-size").click();
+  await settings.getByRole("option", { name: "18 px" }).click();
+  await expect.poll(async () => (await drawn(page)).terminal).toBe(18);
+
+  await settings.getByRole("combobox", { name: "Code font weight" }).click();
+  await settings.getByRole("option", { name: "Light", exact: true }).click();
+  await expect.poll(async () => (await drawn(page)).terminalWeight).toBe("300");
+  expect((await drawn(page)).editorWeight).toBe("300");
+  await page.screenshot({ path: info.outputPath("main-after-settings.png") });
+  await settings.screenshot({ path: info.outputPath("settings-window.png") });
 });
 
 test("an upgrade keeps a saved terminal size by switching its override on", async ({

@@ -883,7 +883,7 @@ export interface KanbanCard {
   step_key: string;
   /** The column the card's open window records; may be undeclared. */
   column: string;
-  /** Files attached to the card itself, in id order. */
+  /** Files attached to the card itself, in the order they were added. */
   attachments?: KanbanAttachment[];
   /** Who created the card. */
   author: string;
@@ -891,11 +891,11 @@ export interface KanbanCard {
   created_seq: number;
   /** As {@link KanbanFreeCard.updated_seq}. */
   updated_seq: number;
-  /** Comments on the card, in id order. */
+  /** Comments on the card, in the order they were added. */
   comments: KanbanEntry[];
-  /** Every question on the card, answered or open, in id order. */
+  /** Every question on the card, answered or open, in the order they were added. */
   questions: KanbanQuestion[];
-  /** Outcomes recorded on the card, in id order. */
+  /** Outcomes recorded on the card, in the order they were added. */
   outcomes: KanbanEntry[];
 }
 
@@ -905,7 +905,7 @@ export interface KanbanEntry {
   id: string;
   author: string;
   body: string;
-  /** Files attached to it, in id order. */
+  /** Files attached to it, in the order they were added. */
   attachments?: KanbanAttachment[];
 }
 
@@ -914,8 +914,7 @@ export interface KanbanEntry {
  * `hylla_fe_api::KanbanAttachment`. A reference, never a copy: its bytes are
  * read by `attachment_id` alone, and only while they still hash to `sha256`.
  * Optional on every holder because a desktop that serves no attachments sends
- * no field. No desktop path: the phone gets this same record, and the desktop
- * finds the file by id.
+ * no field. The file itself is read by id alone, on the desktop and the phone.
  */
 export interface KanbanAttachment {
   attachment_id: string;
@@ -926,7 +925,15 @@ export interface KanbanAttachment {
   sha256: string;
   /** e.g. `image/png`. */
   media_type: string;
+  /** Who attached it. */
   author: string;
+  /**
+   * When it was attached, RFC 3339 in UTC; `null` for a file attached before
+   * the time was kept, absent from a desktop that sends none.
+   */
+  added_at?: string | null;
+  /** The folder on the desktop the file is in: where it was saved. */
+  folder?: string;
 }
 
 /**
@@ -1008,7 +1015,7 @@ export interface KanbanQuestion {
   /** Id of the question this one follows up, when it is a follow-up. */
   caused_by: string | null;
   answers: KanbanEntry[];
-  /** Files attached to the question, in id order. */
+  /** Files attached to the question, in the order they were added. */
   attachments?: KanbanAttachment[];
 }
 
@@ -1021,6 +1028,20 @@ export interface CardAnswerOutcome {
   step_key: string | null;
   /** `completed`, `failed`, `cancelled` or `suspended`. */
   run_status: string | null;
+}
+
+/**
+ * A board card as a move or an archive left it — mirror of
+ * `hylla_fe_api::CardChangeOutcome`.
+ */
+export interface CardChangeOutcome {
+  card_id: string;
+  /** The card's version now. */
+  version: string;
+  /** The column it is in now. */
+  column: string;
+  /** Whether it is off the board. */
+  archived: boolean;
 }
 
 /** What a card delete closed — mirror of `hylla_fe_api::CardDeleteOutcome`. */
@@ -1101,7 +1122,7 @@ export interface KanbanFreeCard {
   /** The branch its work happens on, once linked. */
   branch: string | null;
   body: string;
-  /** Files attached to the card itself, in id order. */
+  /** Files attached to the card itself, in the order they were added. */
   attachments?: KanbanAttachment[];
   /** The card version this read saw; a new one on every change to the card. */
   version: string;

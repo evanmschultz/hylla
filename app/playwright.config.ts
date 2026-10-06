@@ -1,8 +1,10 @@
 import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-
 import { defineConfig, devices } from "@playwright/test";
+import embeddingsDeclarationEnv from "./tests/e2e/fixtures/embedding-declaration.json" with {
+  type: "json",
+};
 import {
   buildAndPin,
   DEVSERVER,
@@ -17,9 +19,6 @@ import {
   resolvePortOffset,
   scratchRootFromReap,
 } from "./tests/e2e-ports";
-import embeddingsDeclarationEnv from "./tests/e2e/fixtures/embedding-declaration.json" with {
-  type: "json",
-};
 
 const isFe3bCanonicalRun = process.env.HYLLA_FE3B_CANONICAL_RUN === "1";
 
@@ -466,7 +465,7 @@ export default defineConfig({
     ].map(([width, height]) => ({
       name: `webkit-${width}x${height}`,
       testMatch:
-        /(board-answer-header|board-new-attachment|board-sort-filter|console-errors|board-long-question|phone-compose|phone-keyboard-bar|phone-keyboard-typing|phone-nav|phone-select-copy|phone-status-strip|phone-terminal-drag|phone-terminal-edit|phone-terminal-keys|phone-terminal-typing|zoom)\.spec\.ts$/,
+        /(board-answer-header|board-card-actions|board-card-in-place|board-send-once|board-card-markdown|board-new-attachment|board-sort-filter|console-errors|board-long-question|phone-compose|phone-files|phone-keyboard-bar|phone-keyboard-typing|phone-nav|phone-select-copy|phone-status-strip|phone-terminal-cover|phone-terminal-drag|phone-terminal-edit|phone-terminal-keys|phone-terminal-typing|settings-search|zoom)\.spec\.ts$/,
       use: {
         ...devices["Desktop Safari"],
         viewport: { width, height },

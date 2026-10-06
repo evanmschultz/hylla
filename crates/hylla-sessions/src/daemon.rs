@@ -1019,6 +1019,13 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
         let truncated = sink.ring.truncated();
         let offset = sink.ring.written();
         let resumed = from.and_then(|from| sink.ring.since(from)).is_some();
+        // A resumed client already holds the modes; anyone else reads the
+        // ones in force where the ring begins before the ring itself.
+        let header = if resumed {
+            Vec::new()
+        } else {
+            sink.ring.front().header()
+        };
         let replay = match from {
             Some(from) if resumed => sink.ring.since(from).unwrap_or_default(),
             _ => sink.ring.contents(),
@@ -1027,14 +1034,21 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             pid: session.pid,
             created,
             truncated,
-            replay_bytes: replay.len() as u64,
+            replay_bytes: (header.len() + replay.len()) as u64,
             cols,
             rows,
             offset,
             resumed,
         };
         proto::write_json(&mut stream, Tag::Attached, &attached)?;
-        proto::write_replay(&mut stream, replay)?;
+        // The client reads frames until the declared length, so an empty ring
+        // after a header sends no frame of its own.
+        if !header.is_empty() {
+            proto::write_frame(&mut stream, Tag::Replay, &header)?;
+        }
+        if header.is_empty() || !replay.is_empty() {
+            proto::write_replay(&mut stream, replay)?;
+        }
         // Nothing was read past this client's offset while it was away, so
         // the session may run on now that it holds it.
         session.reader.release();

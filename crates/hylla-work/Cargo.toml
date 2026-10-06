@@ -22,6 +22,7 @@ thiserror = { workspace = true }
 uuid = { workspace = true }
 camino = { workspace = true }
 sha2 = { workspace = true }
+time = { workspace = true }
 tokio = { workspace = true }
 
 # WHY: opening a named pipe blocks until a writer appears; `O_NONBLOCK` lets an

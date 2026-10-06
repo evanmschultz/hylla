@@ -75,10 +75,12 @@ export function pastedName(file: File, now: Date = new Date()): string {
   return `Pasted ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}.${pad(now.getMinutes())}.${pad(now.getSeconds())}${ext}`;
 }
 
-/** Where a file goes, said short: inside the project, from the project's name. */
-export function placeLabel(place: AttachmentPlace): string | null {
-  const { folder, project } = place;
-  if (folder === null) return null;
+/**
+ * A folder said short: from the project's name when it is inside `project`,
+ * in full otherwise.
+ */
+export function folderLabel(folder: string, project: string | null): string {
+  if (project === null) return folder;
   const name = project.slice(project.lastIndexOf("/") + 1);
   if (folder === project) return name;
   return folder.startsWith(`${project}/`)
@@ -86,11 +88,48 @@ export function placeLabel(place: AttachmentPlace): string | null {
     : folder;
 }
 
-type PlaceState =
+/** Where a file goes, said short: inside the project, from the project's name. */
+export function placeLabel(place: AttachmentPlace): string | null {
+  return place.folder === null
+    ? null
+    : folderLabel(place.folder, place.project);
+}
+
+export type PlaceState =
   | { kind: "none" }
   | { kind: "loading" }
   | { kind: "ready"; place: AttachmentPlace }
   | { kind: "failed"; message: string };
+
+/**
+ * Where a new file made while working in `dir` is saved, read from the
+ * desktop whenever `dir` changes; nothing is read while `paused`. The setter
+ * takes a place the person has just chosen.
+ */
+export function useAttachmentPlace(
+  client: HyllaClient,
+  dir: string | null,
+  paused = false,
+): [PlaceState, (next: PlaceState) => void] {
+  const [place, setPlace] = useState<PlaceState>({ kind: "none" });
+  useEffect(() => {
+    if (dir === null || paused) {
+      setPlace({ kind: "none" });
+      return;
+    }
+    let live = true;
+    setPlace({ kind: "loading" });
+    client.attachmentPlace(dir).then(
+      (p) => live && setPlace({ kind: "ready", place: p }),
+      (e: unknown) =>
+        live && setPlace({ kind: "failed", message: refusalOf(e).message }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [client, dir, paused]);
+  return [place, setPlace];
+}
 
 /**
  * Thrown by an `onSaved` that could not use a file the desktop did save, such
@@ -191,7 +230,7 @@ export function AddFiles({
   const input = useRef<HTMLInputElement>(null);
   const statusId = useId();
   const placeId = useId();
-  const [place, setPlace] = useState<PlaceState>({ kind: "none" });
+  const [place, setPlace] = useAttachmentPlace(client, dir, paused);
   const [status, setStatus] = useState("");
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [busy, setBusy] = useState(false);
@@ -207,23 +246,6 @@ export function AddFiles({
     const top = zone.current?.getBoundingClientRect().top;
     if (top !== undefined) setAbove(window.innerHeight - top + BAR_GAP_PX);
   }, [inBar, refusal]);
-
-  useEffect(() => {
-    if (dir === null || paused) {
-      setPlace({ kind: "none" });
-      return;
-    }
-    let live = true;
-    setPlace({ kind: "loading" });
-    client.attachmentPlace(dir).then(
-      (p) => live && setPlace({ kind: "ready", place: p }),
-      (e: unknown) =>
-        live && setPlace({ kind: "failed", message: refusalOf(e).message }),
-    );
-    return () => {
-      live = false;
-    };
-  }, [client, dir, paused]);
 
   // Read in the handlers below without making them change on every render.
   const latest = useRef({ client, dir, onSaved });

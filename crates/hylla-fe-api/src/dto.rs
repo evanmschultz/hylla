@@ -964,7 +964,7 @@ pub struct KanbanFreeCard {
     pub branch: Option<String>,
     /// Free text.
     pub body: String,
-    /// Files attached to the card itself, in id order.
+    /// Files attached to the card itself, in the order they were added.
     #[serde(default)]
     pub attachments: Vec<KanbanAttachment>,
     /// The card version this read saw; a new one on every change to the card.
@@ -978,11 +978,11 @@ pub struct KanbanFreeCard {
     /// move, a comment, a question, an answer or an outcome. Files attached
     /// later do not count.
     pub updated_seq: i64,
-    /// Comments on the card, in id order.
+    /// Comments on the card, in the order they were added.
     pub comments: Vec<KanbanEntry>,
-    /// Every question on the card, answered or open, in id order.
+    /// Every question on the card, answered or open, in the order they were added.
     pub questions: Vec<KanbanQuestion>,
-    /// Outcomes recorded on the card, in id order.
+    /// Outcomes recorded on the card, in the order they were added.
     pub outcomes: Vec<KanbanEntry>,
 }
 
@@ -990,9 +990,9 @@ pub struct KanbanFreeCard {
 /// copy: its bytes are read by `attachment_id` alone, and only while they still
 /// hash to `sha256`.
 ///
-/// It carries no desktop path. The same board read reaches the phone, where a
-/// path means nothing and tells whoever holds it how the desktop's folders are
-/// laid out; the desktop finds the file from the work graph by id.
+/// It names the folder the file is in, which the card shows as where it was
+/// saved, and never the file's own path: the file is read by id alone, on the
+/// desktop and on the phone alike.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanAttachment {
     /// Work-graph node id of the attachment.
@@ -1007,6 +1007,13 @@ pub struct KanbanAttachment {
     pub media_type: String,
     /// Who attached it.
     pub author: String,
+    /// When it was attached, RFC 3339 in UTC; `None` for a file attached
+    /// before the time was kept.
+    #[serde(default)]
+    pub added_at: Option<String>,
+    /// The folder on the desktop the file is in: where it was saved.
+    #[serde(default)]
+    pub folder: String,
 }
 
 /// One declared board column.
@@ -1042,7 +1049,7 @@ pub struct KanbanCard {
     pub step_key: String,
     /// The column the card's open window records.
     pub column: String,
-    /// Files attached to the card itself, in id order.
+    /// Files attached to the card itself, in the order they were added.
     #[serde(default)]
     pub attachments: Vec<KanbanAttachment>,
     /// Who created the card.
@@ -1051,11 +1058,11 @@ pub struct KanbanCard {
     pub created_seq: i64,
     /// As [`KanbanFreeCard::updated_seq`].
     pub updated_seq: i64,
-    /// Comments on the card, in id order.
+    /// Comments on the card, in the order they were added.
     pub comments: Vec<KanbanEntry>,
-    /// Every question on the card, answered or open, in id order.
+    /// Every question on the card, answered or open, in the order they were added.
     pub questions: Vec<KanbanQuestion>,
-    /// Outcomes recorded on the card, in id order.
+    /// Outcomes recorded on the card, in the order they were added.
     pub outcomes: Vec<KanbanEntry>,
 }
 
@@ -1068,7 +1075,7 @@ pub struct KanbanEntry {
     pub author: String,
     /// Its text.
     pub body: String,
-    /// Files attached to it, in id order.
+    /// Files attached to it, in the order they were added.
     #[serde(default)]
     pub attachments: Vec<KanbanAttachment>,
 }
@@ -1086,9 +1093,9 @@ pub struct KanbanQuestion {
     pub body: String,
     /// Id of the question this one follows up, when it is a follow-up.
     pub caused_by: Option<String>,
-    /// Answers, in id order; empty while the question is open.
+    /// Answers, in the order they were added; empty while the question is open.
     pub answers: Vec<KanbanEntry>,
-    /// Files attached to the question, in id order.
+    /// Files attached to the question, in the order they were added.
     #[serde(default)]
     pub attachments: Vec<KanbanAttachment>,
 }
@@ -1154,6 +1161,43 @@ pub struct KanbanCardRead {
     pub card: Option<KanbanCard>,
     /// The card, when it is tied to no run.
     pub free_card: Option<KanbanFreeCard>,
+}
+
+/// The person moves one board card to another declared column.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardMoveRequest {
+    /// Work-graph node id of the card, as [`KanbanFreeCard::id`].
+    pub card_id: String,
+    /// The card version the person was shown. A card changed since is
+    /// refused, so a move never lands on a card the person did not see.
+    pub card_version: String,
+    /// The declared column it goes to, by id.
+    pub column: String,
+}
+
+/// The person archives one board card: it leaves the board, and nothing on it
+/// is deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardArchiveRequest {
+    /// Work-graph node id of the card, as [`KanbanFreeCard::id`].
+    pub card_id: String,
+    /// The card version the person was shown. A card changed since is refused.
+    pub card_version: String,
+}
+
+/// A board card as a move or an archive left it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardChangeOutcome {
+    /// Work-graph node id of the card.
+    pub card_id: String,
+    /// The card's version now, as [`KanbanFreeCard::version`].
+    pub version: String,
+    /// The column it is in now.
+    pub column: String,
+    /// Whether it is off the board.
+    pub archived: bool,
 }
 
 /// What a delete closed.

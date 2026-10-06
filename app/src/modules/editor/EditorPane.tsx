@@ -5,6 +5,7 @@ import { lspFormatDocument, useLspExtension } from "@/modules/lsp";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { acceptCompletion, startCompletion } from "@codemirror/autocomplete";
+import { FloppyDiskIcon, RedoIcon, UndoIcon } from "@hugeicons/core-free-icons";
 import { redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
 import {
   findNext,
@@ -17,7 +18,6 @@ import {
 import { Prec } from "@codemirror/state";
 import { EditorView, keymap, type ViewUpdate } from "@codemirror/view";
 import { vim } from "@replit/codemirror-vim";
-import { convertFileSrc } from "@tauri-apps/api/core";
 import CodeMirror, { type ReactCodeMirrorRef } from "@uiw/react-codemirror";
 import {
   forwardRef,
@@ -60,6 +60,7 @@ import { useAutocompleteKey } from "./lib/useAutocompleteKey";
 import { FORCE_READ_LIMIT, useDocument } from "./lib/useDocument";
 import { useEditorThemeExt } from "./lib/useEditorThemeExt";
 import { initVimGlobals, vimHandlersExtension } from "./lib/vim";
+import { MediaView, mediaKind } from "./MediaView";
 
 initVimGlobals();
 
@@ -512,10 +513,21 @@ export const EditorPane = memo(
     );
 
     // The editor's own shortcuts are chords a phone's keyboard cannot press.
+    // The one bar above the keyboard holds them as marks, beside its key that
+    // hides the keyboard; the file's name is at the top of the screen.
     const declareKeys = useKeyboardKeys([
+      {
+        id: "save",
+        label: "Save",
+        icon: FloppyDiskIcon,
+        // A key that does nothing when pressed says so before it is pressed.
+        disabled: !dirty,
+        run: () => void performSaveRef.current(),
+      },
       {
         id: "undo",
         label: "Undo",
+        icon: UndoIcon,
         disabled: !history.undo,
         run: () => {
           const view = cmRef.current?.view;
@@ -525,19 +537,12 @@ export const EditorPane = memo(
       {
         id: "redo",
         label: "Redo",
+        icon: RedoIcon,
         disabled: !history.redo,
         run: () => {
           const view = cmRef.current?.view;
           if (view) redo(view);
         },
-      },
-      {
-        id: "save",
-        label: "Save",
-        title: "Save this file",
-        // A key that does nothing when pressed says so before it is pressed.
-        disabled: !dirty,
-        run: () => void performSaveRef.current(),
       },
     ]);
     const autoSaveContainer = focusAutoSave.containerRef;
@@ -549,6 +554,9 @@ export const EditorPane = memo(
       [autoSaveContainer, declareKeys],
     );
 
+    // A PDF is shown as pages whatever its bytes read as: one written in
+    // plain ASCII reads back as text, and its source is no use to a reader.
+    if (mediaKind(path) === "pdf") return <MediaView path={path} kind="pdf" />;
     if (doc.status === "loading") {
       return (
         <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
@@ -564,66 +572,8 @@ export const EditorPane = memo(
       );
     }
     if (doc.status === "binary" || doc.status === "toolarge") {
-      const ext = path.split(".").pop()?.toLowerCase() ?? "";
-      const isImage = [
-        "png",
-        "jpg",
-        "jpeg",
-        "gif",
-        "webp",
-        "svg",
-        "ico",
-      ].includes(ext);
-      const isVideo = ["mp4", "webm", "ogg", "mov"].includes(ext);
-      const isAudio = ["mp3", "wav", "flac", "aac", "m4a"].includes(ext);
-      const isPdf = ext === "pdf";
-
-      if (isImage || isVideo || isAudio || isPdf) {
-        const assetUrl = convertFileSrc(path);
-        return (
-          <div className="flex h-full min-h-0 flex-col items-center justify-center bg-background p-4 overflow-auto">
-            {isImage && (
-              <img
-                src={assetUrl}
-                loading="lazy"
-                decoding="async"
-                className="max-w-full max-h-full object-contain rounded-md border border-border shadow-sm"
-                style={{
-                  backgroundImage:
-                    "conic-gradient(var(--muted) 0.25turn, transparent 0.25turn 0.5turn, var(--muted) 0.5turn 0.75turn, transparent 0.75turn)",
-                  backgroundSize: "20px 20px",
-                }}
-                alt={path.split("/").pop()}
-              />
-            )}
-            {isVideo && (
-              // biome-ignore lint/a11y/useMediaCaption: local media preview opens arbitrary files with no caption track
-              <video
-                controls
-                preload="metadata"
-                className="max-w-full max-h-full"
-                src={assetUrl}
-              />
-            )}
-            {isAudio && (
-              // biome-ignore lint/a11y/useMediaCaption: local media preview opens arbitrary files with no caption track
-              <audio
-                controls
-                preload="metadata"
-                className="w-full max-w-md"
-                src={assetUrl}
-              />
-            )}
-            {isPdf && (
-              <iframe
-                src={assetUrl}
-                className="w-full h-full border-none"
-                title={path.split("/").pop()}
-              />
-            )}
-          </div>
-        );
-      }
+      const media = mediaKind(path);
+      if (media !== null) return <MediaView path={path} kind={media} />;
 
       const canForce =
         doc.status === "toolarge" && doc.size <= FORCE_READ_LIMIT;
@@ -658,9 +608,8 @@ export const EditorPane = memo(
             className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 bg-amber-500/15 px-3 py-2 text-xs"
           >
             <span className="min-w-0 flex-1">
-              Unsaved changes to this file from{" "}
-              {new Date(draft.offer.savedAt).toLocaleString()} were kept on this
-              phone.
+              Unsaved edits from{" "}
+              {new Date(draft.offer.savedAt).toLocaleString()}
             </span>
             <button
               type="button"

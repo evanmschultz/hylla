@@ -7,7 +7,8 @@
 //! read; and the bytes are served only while they still hash to what was
 //! attached.
 //!
-//! No file is handed to another app, and none is copied: the viewer in Hylla
+//! No file is handed to another app, and none is copied. A file a card links
+//! opens where every file opens, once its trust is read here; a thumbnail
 //! shows the bytes read here, on the desktop and on the phone.
 
 use std::collections::HashMap;
@@ -21,8 +22,9 @@ use hylla_fe_api::attachment_save::{
     AttachmentSaveRefusal, OpenFolderUse, SavedAttachment, UploadPart, UploadStep,
 };
 use hylla_fe_api::work_board::{
-    attachment_read, attachment_refusal, attachment_trust_set, file_trust_rows, owner_decision,
-    sentence, the_file, AttachmentRefusal, AttachmentTrust, FileTrustRow, KanbanBoardError,
+    attachment_read, attachment_refusal, attachment_trust, attachment_trust_set, file_trust_rows,
+    owner_decision, sentence, the_file, AttachmentRefusal, AttachmentTrust, FileTrustRow,
+    KanbanBoardError,
 };
 use hylla_fe_api::{KanbanAttachment, WorkError};
 use hylla_settings::{AttachmentLimits, SettingsDb};
@@ -237,6 +239,28 @@ pub async fn hylla_attachment_read(
     attachment_part_desktop(&state, &attachment_id, offset, usize::MAX)
         .await
         .map(tauri::ipc::Response::new)
+}
+
+/// Tauri-free core of [`hylla_attachment_trust`].
+pub(crate) async fn attachment_trust_impl(
+    state: &HyllaState,
+    attachment_id: &str,
+) -> Result<AttachmentTrust, AttachmentRefusal> {
+    attachment_trust(state.work(), state.settings(), attachment_id)
+        .await
+        .map_err(|e| attachment_refusal(&e))
+}
+
+/// What Hylla knows about one linked file, its path included, and whether the
+/// owner trusts it, named by its attachment id and nothing else. The file is
+/// not touched. The app reads this before it opens the file where every file
+/// opens, and asks "trust this file?" first when the answer is not yes.
+#[tauri::command]
+pub async fn hylla_attachment_trust(
+    state: State<'_, HyllaState>,
+    attachment_id: String,
+) -> Result<AttachmentTrust, AttachmentRefusal> {
+    attachment_trust_impl(&state, &attachment_id).await
 }
 
 /// Tauri-free core of [`hylla_attachment_trust_set`].

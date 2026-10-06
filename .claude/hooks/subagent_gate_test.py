@@ -2064,6 +2064,52 @@ CASES += [
      "D=cd; $D .claude/hooks && ls", BUILD, "ALLOW"),
 ]
 
+# --- AN `export` OF LITERAL ASSIGNMENTS BESIDE A BINDING. It assigns exactly the
+# names it spells, so the touch scan sees every one and it cannot void another
+# name's binding. Any other export shape still can, and still voids.
+_BP_BIN = "/Volumes/HyllaBuild/hylla-gate-lane-boardpolish/debug/hylla"
+_BP_DATA = "/Volumes/HyllaBuild/hylla-lanetest-boardpolish/data"
+_SCRATCH = "/private/tmp/claude-501/proj/sess/scratchpad"
+CASES += [
+    ("a lane binary beside an exported data dir, piped to tail",
+     f"H={_BP_BIN}; export HYLLA_DATA_DIR={_BP_DATA}; "
+     f"$H settings set providers.fixture '{{\"x\":1}}' 2>&1 | tail -3",
+     BUILD, "ALLOW"),
+    ("a bound scratch log target beside an export",
+     f"S={_SCRATCH}; export HYLLA_DATA_DIR={_BP_DATA}; "
+     f"ls > $S/x.log 2>&1", BUILD, "ALLOW"),
+    ("an export whose value is a bound name",
+     f"S={_HB}; export HYLLA_DATA_DIR=$S/data; H={_LANE_BIN}; $H --help",
+     BUILD, "ALLOW"),
+    ("an export does not hide a name nothing binds",
+     f"export HYLLA_DATA_DIR={_BP_DATA}; $H settings", BUILD,
+     "DENY-UNNAMEABLE"),
+    ("an export does not make a conditional binding certain",
+     f"true && H=git; export A=1; $H push", BUILD, "DENY-UNNAMEABLE"),
+    ("an export that rebinds the name voids it",
+     f"H={_LANE_BIN}; export H=git; $H push", BUILD, "DENY-UNNAMEABLE"),
+    ("an export that rebinds the write target voids it",
+     f"S={_SCRATCH}; export S=.; printf x > $S/HYLLA.md", BUILD,
+     "DENY-MECHANISM"),
+    ("an export whose name is an expansion voids every binding",
+     f"N=H; H={_LANE_BIN}; export $N=git; $H push", BUILD,
+     "DENY-UNNAMEABLE"),
+    ("an export with an option voids every binding",
+     f"H={_LANE_BIN}; export -n A; $H --help", BUILD, "DENY-UNNAMEABLE"),
+    ("an export of a bare name voids every binding",
+     f"H={_LANE_BIN}; export A; $H --help", BUILD, "DENY-UNNAMEABLE"),
+    ("an export does not bind a substituted value",
+     "H=$(echo git); export A=1; $H push", BUILD, "DENY-UNNAMEABLE"),
+    ("an export does not bind a glob value",
+     "H=/usr/bin/gi*; export A=1; $H push", BUILD, "DENY-UNNAMEABLE"),
+    ("a glob in command position beside an export stays unnameable",
+     "export A=1; /usr/bin/gi* push", BUILD, "DENY-UNNAMEABLE"),
+    ("a bare export of a pager name is still a program variable",
+     "export PAGER; git log", BUILD, "DENY-ENV"),
+    ("an export is not itself a binding",
+     f"export S={_SCRATCH}; ls > $S/x.log", BUILD, "DENY-MECHANISM"),
+]
+
 # A mutator's MODE, OWNER, SIZE, TIMESTAMP and `key=` words are not paths. Read
 # as targets they are joined to the repo root and refuse a write whose only
 # file is a literal scratch path, and Edit/Write cannot set a mode or a size,

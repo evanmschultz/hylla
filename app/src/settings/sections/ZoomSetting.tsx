@@ -52,7 +52,7 @@ export function ZoomSetting({ phone }: { phone: boolean }) {
   const atReset = shown === 1;
 
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-2" data-setting-title="Zoom">
       <span className="text-[0.6875rem] font-medium tracking-tight text-muted-foreground">
         Zoom
       </span>

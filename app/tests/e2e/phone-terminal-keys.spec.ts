@@ -1,6 +1,17 @@
-import AxeBuilder from "@axe-core/playwright";
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import {
+  expect,
+  type Locator,
+  type Page,
+  type TestInfo,
+  test,
+} from "@playwright/test";
+import {
+  FONT_SIZE_MAX,
+  rootFontSize,
+} from "../../src/modules/settings/fontSettings";
+import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
+import { picture } from "./picture";
 import { expectInsideScroller, expectNoOverlap, expectSteady } from "./steady";
 import { installTauriStub } from "./tauri-stub";
 
@@ -133,7 +144,6 @@ for (const zoom of [1, 1.5, 1.55]) {
       const scan = await new AxeBuilder({ page })
         .include("[data-terminal-keys-sheet]")
         .withTags(WCAG_TAGS)
-        .withRules(["target-size"])
         .analyze();
       await info.attach(`axe-terminal-keys-${info.project.name}.json`, {
         body: JSON.stringify(scan.violations, null, 2),
@@ -198,9 +208,7 @@ for (const zoom of [1, 1.5, 1.55]) {
       await sheet.getByRole("button", { name: "Control", exact: true }).click();
       const c = sheet.getByRole("button", { name: "C", exact: true });
       await c.click();
-      await expect(sheet.getByTestId("chord-preview")).toHaveText(
-        "Control + C",
-      );
+      await expect(sheet.getByTestId("chord-preview")).toHaveText("⌃ + C");
       // Picked, not sent: the combination is read first.
       expect(await sent(page)).toEqual([]);
 
@@ -323,6 +331,74 @@ for (const zoom of [1, 1.5, 1.55]) {
     });
 
     /**
+     * DL-521 item 6: a key shows the mark the keyboard prints, whole, and no
+     * two keys meet. Measured on every key in the sheet, upright and sideways.
+     */
+    for (const sideways of [false, true]) {
+      test(`${sideways ? "sideways" : "upright"}, every key's mark is whole and no two keys meet`, async ({
+        page,
+      }, info) => {
+        oneProjectPerEngine(info);
+        await mount(page, zoom, sideways);
+        await page.getByRole("button", { name: "Keys" }).click();
+        const sheet = page.getByRole("dialog", { name: "Keys" });
+        await expect(sheet).toBeVisible();
+        await expect
+          .poll(() =>
+            sheet.evaluate((el) =>
+              el.getAnimations().every((a) => a.playState === "finished"),
+            ),
+          )
+          .toBe(true);
+
+        const found = await sheet.evaluate((root) => {
+          const keys = [
+            ...root.querySelectorAll<HTMLElement>(
+              '[data-testid^="terminal-key-"]',
+            ),
+          ];
+          const cut = keys
+            .filter(
+              (k) =>
+                k.scrollWidth > k.clientWidth + 1 ||
+                k.scrollHeight > k.clientHeight + 1,
+            )
+            .map((k) => k.getAttribute("aria-label"));
+          const boxes = keys.map((k) => ({
+            name: k.getAttribute("aria-label"),
+            r: k.getBoundingClientRect(),
+          }));
+          const meet: string[] = [];
+          for (let i = 0; i < boxes.length; i++) {
+            for (let j = i + 1; j < boxes.length; j++) {
+              const a = boxes[i].r;
+              const b = boxes[j].r;
+              const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+              const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+              if (w > 0.5 && h > 0.5)
+                meet.push(`${boxes[i].name}|${boxes[j].name}`);
+            }
+          }
+          const labels = keys.map((k) => k.textContent ?? "");
+          return { count: keys.length, cut, meet, labels };
+        });
+        // Control: the instrument read the whole sheet.
+        expect(found.count).toBeGreaterThan(35);
+        expect(found.cut, "keys whose mark is cut").toEqual([]);
+        expect(found.meet, "keys that meet").toEqual([]);
+        // Marks, not words: only the letter keys and F-keys are letters.
+        expect(
+          found.labels.filter((l) => /[a-z]{2,}/i.test(l) && !/^F\d+$/.test(l)),
+        ).toEqual([]);
+        await picture(
+          page,
+          info,
+          `terminal-keys-marks-${sideways ? "sideways" : "upright"}-${zoom}`,
+        );
+      });
+    }
+
+    /**
      * The mark that says this device holds the terminal sat over the
      * terminal's top right corner, on the first line of its output. It is in
      * the strip under the terminal, beside the terminal's name, and covers no
@@ -358,3 +434,281 @@ for (const zoom of [1, 1.5, 1.55]) {
     });
   });
 }
+
+/** Each element's text, and whether it is drawn in the keys' own font. */
+function inKeysFont(page: Page, selector: string) {
+  return page.evaluate((sel) => {
+    const probe = document.createElement("span");
+    probe.className = "font-keys";
+    document.body.append(probe);
+    const keys = getComputedStyle(probe).fontFamily;
+    probe.remove();
+    return [...document.querySelectorAll<HTMLElement>(sel)].map((el) => ({
+      text: (el.textContent ?? "").replace(/[\s+]/g, ""),
+      keysFont: getComputedStyle(el).fontFamily === keys,
+    }));
+  }, selector);
+}
+
+/**
+ * The marks a keyboard prints (⇧ ⌦ ⌃ ⌥ ⌘ ⎋) are drawn in the font that has
+ * them: on their keys and in the line that reads a held combination back (the
+ * strip's Keys button while a hold is armed is `TerminalKeyBar.test.tsx`'s).
+ * The interface and code fonts have none of them, and on the phone the
+ * fallback drew ⇧ and ⌦ at about half a letter's height. ⇥ stayed that small
+ * in every font the phone has, so it is an icon (the test after this one).
+ *
+ * WHAT THIS CANNOT SEE: the size a glyph is drawn at on the phone. A Mac's
+ * engines fall back to fonts that draw these marks full size either way, so
+ * a measure of the ink here passes with or without the fix; the phone's own
+ * fallback is seen on the simulator. The keys font's first face, the system
+ * font, maps all six, read from the font's own character map.
+ */
+test("every key mark is drawn in the keys font, wherever it shows", async ({
+  page,
+}, info) => {
+  oneProjectPerEngine(info);
+  test.setTimeout(90_000);
+  await mount(page, 1);
+  await page.getByRole("button", { name: "Keys" }).click();
+  const sheet = page.getByRole("dialog", { name: "Keys" });
+  await expect(sheet).toBeVisible();
+  const marks = [
+    "Shift",
+    "Control",
+    "Option",
+    "Command",
+    "Escape",
+    "Tab",
+    "Forward Delete",
+    "Shift Tab",
+  ];
+  const onKeys = await inKeysFont(
+    page,
+    marks.map((m) => `[data-testid="${key(m)}"]`).join(","),
+  );
+  // Control: the instrument read every key it was sent to. Tab's ⇥ is an
+  // icon, not a character (`Tab's mark is the size…` below), so Tab's text
+  // is empty and Shift Tab's is Shift's mark.
+  expect(onKeys.map((k) => k.text).sort()).toEqual(
+    ["⇧", "⌃", "⌥", "⌘", "⎋", "", "⌦", "⇧"].sort(),
+  );
+  // And it tells the fonts apart: a letter key is in the code font.
+  const letter = await inKeysFont(page, `[data-testid="${key("C")}"]`);
+  expect(letter).toEqual([{ text: "C", keysFont: false }]);
+
+  // A held combination, read back under the keys.
+  await page.getByTestId(key("Shift")).click();
+  await page.getByTestId(key("Control")).click();
+  const preview = await inKeysFont(
+    page,
+    '[data-testid="chord-preview"] [data-key-marks]',
+  );
+  expect(preview.map((p) => p.text)).toEqual(["⌃⇧"]);
+  expect(
+    [...onKeys, ...preview].filter((k) => !k.keysFont),
+    "marks drawn in a font that lacks them",
+  ).toEqual([]);
+});
+
+/**
+ * The ink of each piece of each named key's mark, CSS px: a character by the
+ * extent its font draws (canvas, in the key's own computed font), an icon by
+ * its drawn paths.
+ */
+function markInk(page: Page, names: string[]) {
+  return page.evaluate((testIds) => {
+    const ctx = document.createElement("canvas").getContext("2d");
+    if (ctx === null) throw new Error("no 2d canvas");
+    return testIds.map((id) => {
+      const el = document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+      if (el === null) throw new Error(`no key ${id}`);
+      const cs = getComputedStyle(el);
+      ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+      const pieces: { mark: string; w: number; h: number }[] = [];
+      const walk = (node: Node) => {
+        if (node instanceof SVGSVGElement) {
+          const rs = [...node.querySelectorAll("path")].map((p) =>
+            p.getBoundingClientRect(),
+          );
+          const left = Math.min(...rs.map((r) => r.left));
+          const right = Math.max(...rs.map((r) => r.right));
+          const top = Math.min(...rs.map((r) => r.top));
+          const bottom = Math.max(...rs.map((r) => r.bottom));
+          pieces.push({
+            mark: `icon:${node.getAttribute("data-key-mark") ?? "?"}`,
+            w: right - left,
+            h: bottom - top,
+          });
+          return;
+        }
+        if (node.nodeType === Node.TEXT_NODE) {
+          // Whole characters, a variation selector kept with its mark.
+          for (const ch of (node.textContent ?? "").match(/.︎?/gu) ?? []) {
+            if (ch.trim() === "") continue;
+            const m = ctx.measureText(ch);
+            pieces.push({
+              mark: ch,
+              w: m.actualBoundingBoxLeft + m.actualBoundingBoxRight,
+              h: m.actualBoundingBoxAscent + m.actualBoundingBoxDescent,
+            });
+          }
+          return;
+        }
+        for (const c of node.childNodes) walk(c);
+      };
+      walk(el);
+      return { id, pieces };
+    });
+  }, names.map(key));
+}
+
+/**
+ * ⇥ drew at about half a letter's height on the phone, beside a full-size ⇧
+ * and arrows: no font the phone falls back to draws it larger. Tab and Shift
+ * Tab show it as large as the marks around them, at the usual text size and
+ * the largest.
+ *
+ * WHAT THIS CANNOT SEE: which font iOS itself falls back to. A Mac's engines
+ * may draw ⇥ full size from a font the phone lacks, so a glyph passing here
+ * is no proof for the phone; the drawn icon is the same on both.
+ */
+for (const largest of [false, true]) {
+  test(`Tab's mark is the size of Shift's and the arrows', ${largest ? "largest" : "usual"} text`, async ({
+    page,
+  }, info) => {
+    oneProjectPerEngine(info);
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.goto("/kanban.html", { waitUntil: "load" });
+    await page.addScriptTag({
+      type: "module",
+      content:
+        'import { mountTerminalKeys } from "/tests/e2e/mount/terminalKeys.tsx"; mountTerminalKeys();',
+    });
+    await expect(page.getByRole("button", { name: "Keys" })).toBeVisible({
+      timeout: 30_000,
+    });
+    await page.evaluate(() => document.fonts.ready);
+    if (largest) {
+      await page.evaluate(
+        (size) => {
+          document.documentElement.style.fontSize = size;
+        },
+        rootFontSize({ fontSize: FONT_SIZE_MAX }),
+      );
+    }
+    await page.getByRole("button", { name: "Keys" }).click();
+    await expect(page.getByRole("dialog", { name: "Keys" })).toBeVisible();
+
+    const ink = await markInk(page, [
+      "Shift",
+      "Right",
+      "Down",
+      "Tab",
+      "Shift Tab",
+    ]);
+    const piece = (id: string, i: number) => {
+      const p = ink.find((k) => k.id === key(id))?.pieces[i];
+      if (p === undefined) throw new Error(`no piece ${i} of ${id}`);
+      return p;
+    };
+    const shift = piece("Shift", 0);
+    const right = piece("Right", 0);
+    const down = piece("Down", 0);
+    // Control: the instrument read real ink from each mark it compares with.
+    for (const p of [shift, right, down]) {
+      expect(p.w * p.h, `${p.mark} has ink`).toBeGreaterThan(20);
+    }
+    const tabs = [piece("Tab", 0), piece("Shift Tab", 1)];
+    // Shift Tab's first mark is Shift's own, drawn as Shift's key draws it.
+    expect(piece("Shift Tab", 0).mark).toBe("⇧");
+    const report = tabs.map((t) => ({
+      mark: t.mark,
+      heightOfShift: +(t.h / shift.h).toFixed(2),
+      widthOfArrow: +(t.w / right.w).toFixed(2),
+    }));
+    info.annotations.push({
+      type: "ink",
+      description: JSON.stringify({ ink, report }),
+    });
+    for (const r of report) {
+      // As tall as Shift's mark, near enough to read as one set...
+      expect
+        .soft(r.heightOfShift, `${r.mark} height / ⇧ height`)
+        .toBeGreaterThanOrEqual(0.6);
+      expect
+        .soft(r.heightOfShift, `${r.mark} height / ⇧ height`)
+        .toBeLessThanOrEqual(1.25);
+      // ...and about as wide as an arrow.
+      expect
+        .soft(r.widthOfArrow, `${r.mark} width / → width`)
+        .toBeGreaterThanOrEqual(0.8);
+      expect
+        .soft(r.widthOfArrow, `${r.mark} width / → width`)
+        .toBeLessThanOrEqual(1.6);
+    }
+    await picture(
+      page,
+      info,
+      `terminal-keys-tab-mark-${largest ? "largest" : "usual"}`,
+    );
+  });
+}
+
+/**
+ * How far a line's text reaches past the line's own box, top and bottom, CSS
+ * px: the box clips (`truncate`), so a reach past it is a letter cut.
+ */
+function textReach(line: Locator) {
+  return line.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const text = range.getBoundingClientRect();
+    return {
+      said: el.textContent ?? "",
+      above: Math.max(0, box.top - text.top),
+      below: Math.max(0, text.bottom - box.bottom),
+    };
+  });
+}
+
+/**
+ * The General font size moves text and nothing else (`globals.css`), so a
+ * line held to a fixed height in px kept 14 px text's height at 24 px: the
+ * line under the keys lost the bottoms of its letters on the phone.
+ */
+test("at the largest font size, the lines under the keys show their letters whole", async ({
+  page,
+}, info) => {
+  oneProjectPerEngine(info);
+  test.setTimeout(90_000);
+  await mount(page, 1);
+  await page.evaluate(
+    (size) => {
+      document.documentElement.style.fontSize = size;
+    },
+    rootFontSize({ fontSize: FONT_SIZE_MAX }),
+  );
+  await page.getByRole("button", { name: "Keys" }).click();
+  const sheet = page.getByRole("dialog", { name: "Keys" });
+  await expect(sheet).toBeVisible();
+
+  const preview = sheet.getByTestId("chord-preview");
+  const lines: Awaited<ReturnType<typeof textReach>>[] = [];
+  lines.push(await textReach(preview));
+  await page.getByTestId(key("Command")).click();
+  await page.getByTestId(key("D")).click();
+  await expect(sheet.getByRole("alert")).toContainText("Mac keeps");
+  lines.push(await textReach(preview));
+  lines.push(await textReach(sheet.getByRole("alert")));
+
+  // Control: each reading saw text, so a zero reach is a reading, not a miss.
+  expect(lines.map((l) => l.said.length > 0)).toEqual([true, true, true]);
+  expect(
+    lines.filter((l) => l.above > 0.5 || l.below > 0.5),
+    "lines whose letters run past their box",
+  ).toEqual([]);
+  await picture(page, info, "terminal-keys-largest-font");
+});

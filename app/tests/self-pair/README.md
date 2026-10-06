@@ -12,7 +12,52 @@ terminal, the header and the modifier bar rests on unit tests.
 An agent mints its own pairing link from its own desktop dev build, with no
 human and no second machine.
 
-`self-pair.sh` in this directory is that procedure, end to end.
+`self-pair.sh` in this directory builds both apps and launches them. The
+pairing itself is one verb, which it calls:
+
+```
+python3 -B .claude/tools/lanes.py pair <job> --port <webdriver port> [--declare full-app]
+```
+
+Use it directly on a desktop from `lanes.py app <job> --wdio` and a phone
+from `lanes.py sim <job> --app <phone .app> --bundle-id <id>`. Do not widen
+permissions or run shell scripts by hand to pair.
+
+It refuses (exit 3, nothing done) unless the desktop passes every `declare`
+check below AND the simulator is `cas-sim-<job>-<pid>`, booted, minted by
+`lanes.py sim <job>`. The developer's own simulators (`iPhone 17 Pro`,
+`iPhone 17e`) are never driven. Then it prints one line per step: link on (127.0.0.1, a free port),
+link minted, typed into the phone, allowed on the desktop, a new device
+enrolled, unlocked. It never prints the link. `--shot <png>` screenshots the
+phone at the end. Tests: `.claude/tools/lanes_pair_test.py`.
+
+## Letting the phone start the whole-app list
+
+`lanes.py pair --declare full-app` does it after pairing. On a desktop
+already paired, run it yourself with the WebDriver port `app --wdio` printed:
+
+```
+python3 -B .claude/tools/lanes.py declare <job> full-app --port <webdriver port>
+```
+
+It refuses (exit 3, nothing saved) unless all of these hold:
+
+- the list ships: `crates/hylla-settings/seed/phone_link_full_app.json`
+- `hylla-lanetest-<job>` is a dir lanetest minted for `<job>`
+- one process listens on the port, and every settings.db it holds is in that
+  dir's `data`
+- the app says it is `app.hylla.test.<job>` — never `app.hylla` or
+  `app.hylla.dev`
+
+It then saves the list, keeping the link's on/off and address, checks the save
+held, and prints every command. Tests: `.claude/tools/lanes_declare_test.py`.
+
+Test cards for the lane app's board: `python3 -B .claude/tools/lanes.py board-seed <job> <batch.json> [--attach <file>]...`
+writes a `hylla_board_batch` item list through the lane's own CLI into `hylla-lanetest-<job>/data`
+only (refused, exit 3, without that dir). Its data must declare an embedding model, or `hylla
+serve` refuses to start. If the lane app wrote a newer settings.db than the lane CLI reads, it
+refuses (exit 3) and says to run `lanes.py cli <job>` first. Tests:
+`.claude/tools/lanes_board_seed_test.py`.
 
 ## Isolation — not optional
 

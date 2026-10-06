@@ -8,8 +8,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import { AxeBuilder } from "./a11y-scan";
 import { transitionsDone } from "./a11y-ipc";
 import { collectBrowserErrors } from "./console-collectors";
 import { workWrite } from "./work-writes";
@@ -153,19 +153,37 @@ test.describe("a new file (live devserver)", () => {
       name: "Open linked file layout.png",
     });
     await expect(linked).toBeVisible();
-    // Like every linked file, its bytes wait for the person's "trust this
-    // file?" (DL-420), so its picture is not drawn yet.
-    await expect(linked).toContainText("Not opened yet");
+    // A file the person added themselves is trusted (DL-534 item 1): its
+    // picture is drawn from its own bytes, with no "trust this file?" first.
+    await expect(linked.locator("img")).toHaveAttribute("src", /^blob:/);
+    await expect(linked).not.toContainText("Not opened yet");
+    // What it is, who added it, when, and where it was saved.
+    const facts = files
+      .locator("[data-file-id]")
+      .filter({
+        has: page.getByRole("button", { name: "Open linked file layout.png" }),
+      })
+      .getByTestId("attachment-facts");
+    await expect(facts).toContainText("PNG image");
+    await expect(facts).toContainText(/Added by \S+ · \S/);
+    await expect(facts).not.toContainText("time not recorded");
+    await expect(facts).toContainText("Saved in project/.hylla/attachments");
     await picture(page, info, "new-file-on-card");
+
+    // Opening it asks nothing: this page has no viewer, and says only that.
+    await linked.click();
+    const open = page.getByTestId("card-file-open");
+    await expect(open).toHaveAttribute("data-step", "nowhere");
+    await expect(page.getByTestId("file-trust-prompt")).toHaveCount(0);
+    await open.getByRole("button", { name: "Close" }).click();
 
     const axe = await new AxeBuilder({ page })
       .include('[data-testid="kanban-card-detail"]')
       .withTags(WCAG)
       .analyze();
     expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
-    // The one error a page reports here is the thumbnail's held-back read.
-    const others = errors.filter((e) => !/status of 403 \(Forbidden\)/.test(e));
-    expect(others, others.join("\n")).toEqual([]);
+    // Nothing is held back, so the page reports no error at all.
+    expect(errors, errors.join("\n")).toEqual([]);
   });
 
   test("pasted into an answer, it is sent with the answer", async ({
@@ -234,9 +252,15 @@ test.describe("a new file (live devserver)", () => {
         { timeout: 15_000 },
       )
       .toEqual([path.join(folder, names[0])]);
-    // The answer's file, read back by the board, waits on trust too (DL-420).
-    const others = errors.filter((e) => !/status of 403 \(Forbidden\)/.test(e));
-    expect(others, others.join("\n")).toEqual([]);
+    // The person sent the file, so it is trusted (DL-534 item 1): the answer
+    // draws its picture, and nothing is held back.
+    const shown = detail.getByRole("button", {
+      name: /^Open linked file Pasted /,
+    });
+    await expect(shown.locator("img")).toHaveAttribute("src", /^blob:/, {
+      timeout: 15_000,
+    });
+    expect(errors, errors.join("\n")).toEqual([]);
   });
 
   test("a name that would hide the file is refused in words, and nothing is saved", async ({

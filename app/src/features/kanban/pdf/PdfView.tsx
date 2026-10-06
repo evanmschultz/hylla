@@ -499,7 +499,9 @@ function Pages({
           <div
             role="toolbar"
             aria-label="PDF controls"
-            className="flex flex-wrap items-center justify-between gap-1 border-b py-1"
+            // Inset from the sides: the pane it sits in clips at a rounded
+            // edge, which cut the last control off a phone's row.
+            className="flex flex-wrap items-center justify-between gap-1 border-b px-2 py-1"
           >
             {toolbar}
           </div>,

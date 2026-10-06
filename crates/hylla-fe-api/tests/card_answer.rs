@@ -347,6 +347,17 @@ async fn card_answer_with_files_attaches_them_or_writes_nothing() {
     let file = attached[0].attachment.as_ref().expect("a file");
     assert_eq!(file.file_name(), "shot.png");
     assert_eq!(attached[0].author.as_str(), DEVELOPER);
+    // The person chose the file they sent, so it opens with no question
+    // (DL-534 item 1).
+    assert_eq!(
+        fixture
+            .settings()
+            .await
+            .file_trust_check(file.path(), file.sha256())
+            .await
+            .expect("trust"),
+        hylla_settings::FileTrust::Trusted
+    );
 }
 
 /// A board answer resumes nothing, so a host declaring no run bounds still takes it.

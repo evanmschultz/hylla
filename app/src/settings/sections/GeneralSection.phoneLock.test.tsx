@@ -53,3 +53,21 @@ describe("the phone lock row", () => {
     expect(screen.queryByTestId("unlock-with")).toBeNull();
   });
 });
+
+// Only the phone follows a system text size, so only the phone caps it.
+describe("the largest text size row", () => {
+  it("is on the phone's General settings, at the shipped size", () => {
+    vi.stubEnv("MODE", "mobile");
+    render(<GeneralSection />);
+    const row = screen.getByRole("combobox", { name: "Largest text size" });
+    expect(row.textContent).toBe("XXXL");
+  });
+
+  it("is not on the desktop's", () => {
+    vi.stubEnv("MODE", "development");
+    render(<GeneralSection />);
+    expect(
+      screen.queryByRole("combobox", { name: "Largest text size" }),
+    ).toBeNull();
+  });
+});

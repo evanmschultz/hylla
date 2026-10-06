@@ -550,6 +550,7 @@ mod tests {
         CallLimits, Dispatcher, Outbound, Reply, Table, COMMANDS_KEY, COMMANDS_PLACE,
         CONCURRENT_CALLS_KEY, OUTBOUND_FRAMES_KEY, PATH,
     };
+    use crate::modules::pty::test_support::{Flood, REDRAWN_AT_ITS_SIZE};
     use crate::modules::remote::auth::OriginAllowList;
     use crate::modules::remote::mock_app_handle;
     use crate::modules::remote::server::{
@@ -608,6 +609,7 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__TYPING_HOLD_MS", typing_hold_ms),
                 ("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "10000"),
                 ("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "256"),
+                ("HYLLA_REMOTE_TERMINAL__REPAINT_HOLD_MS", "50"),
             ]
             .into_iter()
             .chain(bounds.iter().copied())
@@ -2348,6 +2350,194 @@ mod tests {
             "told {told:?}\nno cols {no_cols:?}\nno rows {no_rows:?}\nstray {:?}",
             seen.stray,
         );
+    }
+
+    /// DL-488: scrolling a full-screen program from the phone sends it wheel
+    /// steps, and reading is not typing. The steps reach the program, while
+    /// the terminal keeps its owner and its size; a key typed after them
+    /// takes it as before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_phones_wheel_steps_reach_the_program_and_never_take_the_terminal() {
+        const PTY: u32 = 9301;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (spawned, desktop) = desktop_cat(PTY);
+        let server = testing::serve(
+            &declared_holding(Some(ATTACH_COMMANDS), &BOUNDS, "1"),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let size = || crate::modules::pty::live_size(PTY);
+        let owner = || super::super::share::owner_of(PTY).and_then(|o| o.owner);
+
+        let mut ip = phone(&server).await;
+        let mut seen = Viewer::default();
+        ask(&mut ip, &mut seen, attach_to(1, PTY, "iphone")).await;
+        watch_until(&mut ip, &mut seen, |g| g.saw(&replay_end())).await;
+        let screen = with_args(
+            2,
+            "pty_resize",
+            serde_json::json!({"id": PTY, "cols": 43, "rows": 28}),
+        );
+        ask(&mut ip, &mut seen, screen).await;
+        let mut scrolled = Vec::new();
+        for (id, step) in [
+            (3, &b"\x1b[<64;10;5M"[..]),
+            (4, b"\x1b[<65;10;5M"),
+            (5, b"\x1b[M`*%"),
+        ] {
+            scrolled.push(ask(&mut ip, &mut seen, typed(id, PTY, step)).await);
+        }
+        let landed = shows(&desktop, b"<65;10;5M", 1).await;
+        let after_scroll = (size(), owner());
+
+        ask(&mut ip, &mut seen, typed(6, PTY, b"k")).await;
+        let after_key = (size(), owner().map(|o| o.device));
+
+        let ok = |id| DesktopFrame::OkJson {
+            id,
+            value: serde_json::Value::Null,
+        };
+        assert_eq!(
+            (scrolled, landed, after_scroll, after_key, spawned.alive()),
+            (
+                vec![ok(3), ok(4), ok(5)],
+                true,
+                (Some((80, 24)), None),
+                (Some((43, 28)), Some("iphone".to_owned())),
+                true,
+            ),
+            "desktop {:?}\nstray {:?}",
+            String::from_utf8_lossy(&desktop.lock().unwrap()),
+            seen.stray,
+        );
+    }
+
+    /// DL-488: a phone attaching to a full-screen program that has printed
+    /// more than the replay keeps. The replay opens in the program's modes,
+    /// though the bytes that set them are long gone, and the program is made
+    /// to draw its whole screen again, since the cut replay holds only its
+    /// newest changes to it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_phone_attaching_to_a_cut_full_screen_program_gets_its_modes_and_a_repaint() {
+        const PTY: u32 = 9302;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (spawned, screen) = resize_listener(PTY, Flood::AtStart);
+        let ready = shows(&screen, b"ready-42", 1).await;
+        let server = testing::serve(
+            &declared_holding(Some(ATTACH_COMMANDS), &BOUNDS, "1"),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+
+        let mut ip = phone(&server).await;
+        let mut seen = Viewer::default();
+        ask(&mut ip, &mut seen, attach_to(1, PTY, "iphone")).await;
+        watch_until(&mut ip, &mut seen, |g| g.saw(&replay_end())).await;
+        // Ends on its own once nothing more arrives, so a missing repaint
+        // fails below rather than hanging.
+        watch_until(&mut ip, &mut seen, |g| {
+            occurrences(&g.output(), REDRAWN_AT_ITS_SIZE) > 0
+        })
+        .await;
+        let begin = seen.pieces.iter().find_map(|p| match p {
+            Piece::Json(v) if v.get("replay").is_some() => Some(v.clone()),
+            _ => None,
+        });
+        let output = seen.output();
+
+        assert_eq!(
+            (
+                ready,
+                begin,
+                output.starts_with(b"\x1b[?1049h\x1b[?1002h\x1b[?1006h"),
+                occurrences(&output, REDRAWN_AT_ITS_SIZE) > 0,
+                crate::modules::pty::live_size(PTY),
+                spawned.alive(),
+            ),
+            (
+                true,
+                Some(serde_json::json!({"replay": "begin", "truncated": true})),
+                true,
+                true,
+                Some((80, 24)),
+                true,
+            ),
+            "phone opens {:?}\nphone ends {:?}",
+            String::from_utf8_lossy(&output[..64.min(output.len())]),
+            String::from_utf8_lossy(&output[output.len().saturating_sub(200)..]),
+        );
+    }
+
+    /// DL-488 on a resync: a phone that fell behind a full-screen program is
+    /// sent a fresh replay, cut like any other, so the program draws its whole
+    /// screen again then too. The replay it attached to was whole, so nothing
+    /// was redrawn before it fell behind.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_phone_resynced_to_a_cut_full_screen_program_gets_a_repaint() {
+        const PTY: u32 = 9303;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (spawned, screen) = resize_listener(PTY, Flood::Never);
+        let ready = shows(&screen, b"ready-42", 1).await;
+        let server = testing::serve(
+            &declared_holding(Some(ATTACH_COMMANDS), &BOUNDS, "1"),
+            app.handle(),
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+
+        let mut ip = phone(&server).await;
+        let mut seen = Viewer::default();
+        ask(&mut ip, &mut seen, attach_to(1, PTY, "iphone")).await;
+        watch_until(&mut ip, &mut seen, |g| g.saw(&replay_end())).await;
+        let whole = seen.saw(&serde_json::json!({"replay": "begin", "truncated": false}));
+        spawned.outrun_viewers();
+        let cut = serde_json::json!({"replay": "begin", "truncated": true});
+        watch_until(&mut ip, &mut seen, |g| g.saw(&cut)).await;
+        let resynced = seen.saw(&cut);
+        watch_until(&mut ip, &mut seen, |g| {
+            occurrences(&g.output(), REDRAWN_AT_ITS_SIZE) > 0
+        })
+        .await;
+        let output = seen.output();
+
+        assert_eq!(
+            (
+                ready,
+                whole,
+                resynced,
+                occurrences(&output, REDRAWN_AT_ITS_SIZE) > 0,
+                crate::modules::pty::live_size(PTY),
+                spawned.alive(),
+            ),
+            (true, true, true, true, Some((80, 24)), true),
+            "phone ends {:?}\nstray {:?}",
+            String::from_utf8_lossy(&output[output.len().saturating_sub(200)..]),
+            seen.stray,
+        );
+    }
+
+    fn resize_listener(
+        id: u32,
+        flood: Flood,
+    ) -> (crate::modules::pty::test_support::Spawned, Screen) {
+        let screen: Screen = Screen::default();
+        let into = screen.clone();
+        let channel = tauri::ipc::Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Raw(bytes) = body {
+                into.lock().unwrap().extend_from_slice(&bytes);
+            }
+            Ok(())
+        });
+        let spawned = crate::modules::pty::test_support::resize_listener(id, flood, channel);
+        (spawned, screen)
     }
 
     /// A tap draws from the take's own answer, so a phone whose owner event

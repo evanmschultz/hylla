@@ -37,7 +37,7 @@ fn commands_refuse_undeclared_then_honour_the_installed_declaration() {
     assert_eq!(files.files, ["code/a.txt"]);
     assert_eq!(files.skipped_protected, [music.as_str()]);
 
-    let found = fs_search(root.clone(), "txt".into(), None, None, None).unwrap();
+    let found = fs_search(root.clone(), "txt".into(), None, None, None, None).unwrap();
     assert_eq!(found.hits.len(), 1);
     assert_eq!(found.skipped_protected, [music.as_str()]);
 

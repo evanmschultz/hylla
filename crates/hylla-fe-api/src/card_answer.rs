@@ -292,15 +292,19 @@ impl CardAnswerRunner {
         })
     }
 
-    /// Attaches every checked file to `answer`, as the developer.
+    /// Attaches every checked file to `answer`, as the developer, and records
+    /// each as trusted: the person sending the answer chose it (DL-534 item 1).
     async fn attach_all(
         &self,
         answer: &WorkNode,
         files: Vec<hylla_work::AttachmentFile>,
     ) -> Result<(), CardAnswerError> {
         for file in files {
-            self.work
+            let node = self
+                .work
                 .attach(&answer.id, self.developer.clone(), file)
+                .await?;
+            crate::work_board::trust_own_file(&self.settings, crate::work_board::file_of(&node)?)
                 .await?;
         }
         Ok(())

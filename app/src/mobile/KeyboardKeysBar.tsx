@@ -1,5 +1,8 @@
 import { Button } from "@/components/ui/button";
 import { KeyboardDownGlyph } from "@/components/ui/keyboard-down-glyph";
+import { cn } from "@/lib/utils";
+import { useTap } from "@/modules/terminal/lib/useTap";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ReactElement,
   useCallback,
@@ -13,11 +16,12 @@ import { createPortal } from "react-dom";
 import {
   declareKeyboardKeys,
   declareStandingKeys,
+  holdsBar,
+  type KeyboardBarKey,
   type KeyboardBarKeys,
   keyboardKeysChanged,
   keyboardKeysVersion,
   keysFor,
-  raisesKeyboard,
   standingKeysFor,
   subscribeKeyboardKeys,
 } from "./keyboardKeys";
@@ -25,6 +29,9 @@ import { setKeyboardBarHeight } from "./viewport";
 
 /** Set on the document root while the bar is on screen. */
 export const KEYBOARD_BAR_FLAG = "keyboardBar";
+
+/** The bar itself: a touch on it is a touch on the keyboard's own keys. */
+export const KEYBOARD_BAR = "[data-keyboard-bar]";
 
 /**
  * Declares the keys a screen puts on the bar, for every field inside the
@@ -60,18 +67,18 @@ export function useStandingKeys(): (el: HTMLElement | null) => void {
   }, []);
 }
 
-/** The field the keyboard is up for, or null. */
+/** The field the keyboard is up for, or what holds the bar in its place. */
 function useTypingField(): HTMLElement | null {
   const [field, setField] = useState<HTMLElement | null>(() => {
     const active = document.activeElement;
-    return raisesKeyboard(active) ? active : null;
+    return holdsBar(active) ? active : null;
   });
   useEffect(() => {
     let pending: ReturnType<typeof setTimeout> | null = null;
     const read = () => {
       pending = null;
       const active = document.activeElement;
-      setField(raisesKeyboard(active) ? active : null);
+      setField(holdsBar(active) ? active : null);
     };
     const onFocusIn = () => {
       if (pending !== null) clearTimeout(pending);
@@ -87,9 +94,7 @@ function useTypingField(): HTMLElement | null {
     const onChange = () => {
       const active = document.activeElement;
       setField((was) =>
-        was !== null && (!was.isConnected || !raisesKeyboard(active))
-          ? null
-          : was,
+        was !== null && (!was.isConnected || !holdsBar(active)) ? null : was,
       );
     };
     document.addEventListener("focusin", onFocusIn, true);
@@ -111,6 +116,53 @@ const keepFocus = (e: { preventDefault: () => void }) => e.preventDefault();
 // every panel; a key pressed for a field inside one must leave it open.
 const staysInside = (e: { stopPropagation: () => void }) => e.stopPropagation();
 
+/** A panel drawn in from the side, over a dimmed screen, that holds `field`. */
+function sidePanelOf(field: HTMLElement): HTMLElement | null {
+  return field.closest<HTMLElement>(
+    '[data-slot="sheet-content"][data-side="left"], [data-slot="sheet-content"][data-side="right"]',
+  );
+}
+
+/**
+ * The span the bar takes: the whole screen, or for a field in a side panel,
+ * that panel's own width, so it is the panel's last row and never runs on
+ * under the dimmed screen beside it.
+ */
+type BarSpan = { left: number; width: number; side: "left" | "right" };
+
+function useBarSpan(field: HTMLElement): BarSpan | null {
+  const [span, setSpan] = useState<BarSpan | null>(null);
+  useLayoutEffect(() => {
+    const panel = sidePanelOf(field);
+    if (panel === null) {
+      setSpan(null);
+      return;
+    }
+    // Which edge faces the dimmed screen, and so carries the panel's line.
+    const side = panel.dataset.side === "right" ? "right" : "left";
+    const read = () => {
+      const r = panel.getBoundingClientRect();
+      setSpan((was) =>
+        was !== null && was.left === r.left && was.width === r.width
+          ? was
+          : { left: r.left, width: r.width, side },
+      );
+    };
+    read();
+    // The panel's width is a share of the screen's, so it moves only when the
+    // screen does, or as the panel slides in. Not a ResizeObserver: the panel
+    // grows and shrinks with the keyboard and with this very bar, and reading
+    // it there would chase the bar's own height round the frame.
+    panel.addEventListener("animationend", read);
+    window.addEventListener("resize", read);
+    return () => {
+      panel.removeEventListener("animationend", read);
+      window.removeEventListener("resize", read);
+    };
+  }, [field]);
+  return span;
+}
+
 function Bar({
   field,
   keys,
@@ -119,6 +171,7 @@ function Bar({
   keys: Exclude<KeyboardBarKeys, "own">;
 }): ReactElement {
   const bar = useRef<HTMLDivElement>(null);
+  const span = useBarSpan(field);
   // Before paint: the screen makes room for the bar in the frame it appears.
   useLayoutEffect(() => {
     const el = bar.current;
@@ -148,6 +201,7 @@ function Bar({
       role="toolbar"
       aria-label="Keyboard keys"
       data-testid="keyboard-bar"
+      data-keyboard-bar=""
       onMouseDown={keepFocus}
       onPointerDown={staysInside}
       // On the keyboard's top edge. The screen above has already ended there
@@ -155,37 +209,76 @@ function Bar({
       style={{
         bottom:
           "max(0px, calc(var(--vv-bottom, 0px) - var(--keyboard-bar-height, 0px)))",
+        ...(span ? { left: span.left, width: span.width } : {}),
       }}
-      className="pointer-events-auto fixed inset-x-0 z-[60] flex items-center gap-1 border-t bg-background pt-1 pr-[calc(var(--safe-right,0px)+var(--spacing))] pb-[calc(var(--safe-bottom,0px)+var(--spacing))] pl-[calc(var(--safe-left,0px)+var(--spacing))] [[data-keyboard=open]_&]:pb-1"
+      data-span={span ? "panel" : "screen"}
+      className={cn(
+        "pointer-events-auto fixed z-[60] flex items-center gap-1 border-t bg-background pt-1 pb-[calc(var(--safe-bottom,0px)+var(--spacing))] [[data-keyboard=open]_&]:pb-1",
+        // A side panel already keeps off the notch; its own edge is the bar's.
+        // That edge is a faint line the panel's fill stops inside of, so the
+        // bar draws the same line there, not a fill a line's width past it.
+        span
+          ? [
+              "bg-clip-padding px-1",
+              span.side === "left" ? "border-r" : "border-l",
+            ]
+          : "inset-x-0 pr-[calc(var(--safe-right,0px)+var(--spacing))] pl-[calc(var(--safe-left,0px)+var(--spacing))]",
+      )}
     >
       <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
         {keys.map((key) => (
-          <Button
-            key={key.id}
-            variant="outline"
-            size="touch"
-            data-testid={`keyboard-bar-${key.id}`}
-            title={key.title}
-            disabled={key.disabled}
-            onMouseDown={keepFocus}
-            onClick={key.run}
-          >
-            {key.label}
-          </Button>
+          <BarKey key={key.id} barKey={key} />
         ))}
       </div>
-      <Button
-        variant="outline"
-        size="icon-touch"
-        aria-label="Hide keyboard"
-        title="Hide keyboard"
-        data-testid="keyboard-bar-hide"
-        onMouseDown={keepFocus}
-        onClick={() => field.blur()}
-      >
-        <KeyboardDownGlyph />
-      </Button>
+      <HideKey field={field} />
     </div>
+  );
+}
+
+/**
+ * A key on the bar. It acts on a finger's lift, not on the click after it:
+ * iOS WebKit can hold that click back or never send it, as it did on the
+ * terminal's keys, and a key that waited for it needed a second tap.
+ */
+function BarKey({ barKey }: { barKey: KeyboardBarKey }): ReactElement {
+  const tap = useTap(barKey.run);
+  const icon = barKey.icon;
+  return (
+    <Button
+      variant={barKey.pressed ? "default" : "outline"}
+      size={icon ? "icon-touch" : "touch"}
+      data-testid={`keyboard-bar-${barKey.id}`}
+      aria-label={icon ? barKey.label : undefined}
+      aria-pressed={barKey.pressed}
+      title={barKey.title ?? (icon ? barKey.label : undefined)}
+      disabled={barKey.disabled}
+      onMouseDown={keepFocus}
+      className="shrink-0"
+      {...tap}
+    >
+      {icon ? (
+        <HugeiconsIcon icon={icon} strokeWidth={2} aria-hidden="true" />
+      ) : (
+        barKey.label
+      )}
+    </Button>
+  );
+}
+
+function HideKey({ field }: { field: HTMLElement }): ReactElement {
+  const tap = useTap(() => field.blur());
+  return (
+    <Button
+      variant="outline"
+      size="icon-touch"
+      aria-label="Hide keyboard"
+      title="Hide keyboard"
+      data-testid="keyboard-bar-hide"
+      onMouseDown={keepFocus}
+      {...tap}
+    >
+      <KeyboardDownGlyph />
+    </Button>
   );
 }
 

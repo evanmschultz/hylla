@@ -10,6 +10,7 @@
  * app's own stylesheet lays it out.
  */
 import { WorkspaceLayout } from "@/app/WorkspaceLayout";
+import { KeyboardBar } from "@/mobile/KeyboardKeysBar";
 import { Header } from "@/modules/header";
 import { PhoneNav, terminalsPanel, usePhoneDrawer } from "@/modules/phoneNav";
 import { PhoneDrawer } from "@/modules/sidebar/PhoneDrawer";
@@ -60,7 +61,20 @@ const unused = {
   content: null,
 };
 
-function Chrome() {
+/**
+ * A screen with a field to type in, and the bar the phone's shell stands
+ * above the keyboard for it (`MobileShell`).
+ */
+function TypingScreen({ title }: { title?: string }) {
+  return (
+    <div data-testid="phone-screen" className="flex flex-col gap-2 p-3">
+      <span>{title}</span>
+      <textarea aria-label="Notes" className="rounded-md border p-2" />
+    </div>
+  );
+}
+
+function Chrome({ field }: { field: boolean }) {
   const [tabs, setTabs] = useState<Tab[]>(TABS);
   const [activeId, setActiveId] = useState(2);
   const [open, setOpen] = useState(false);
@@ -156,7 +170,13 @@ function Chrome() {
               onSelectView={() => {}}
             />
           }
-          workspace={<div data-testid="phone-screen">{active?.title}</div>}
+          workspace={
+            field ? (
+              <TypingScreen title={active?.title} />
+            ) : (
+              <div data-testid="phone-screen">{active?.title}</div>
+            )
+          }
         />
       </main>
       <PhoneNav
@@ -165,12 +185,17 @@ function Chrome() {
         openFeature={openFeature}
         drawer={drawer}
       />
+      {field && <KeyboardBar />}
     </div>
   );
 }
 
-/** Mounts the chrome over the whole page, as the phone frame sizes the app. */
-export function mountPhoneNav(): void {
+/**
+ * Mounts the chrome over the whole page, as the phone frame sizes the app.
+ *
+ * @param field a screen with a field and the bar above the keyboard
+ */
+export function mountPhoneNav({ field = false }: { field?: boolean } = {}): void {
   window.__phoneNav = [];
   const host = document.createElement("div");
   // Above the page it mounts on, and below the sheets the chrome opens, which
@@ -182,5 +207,5 @@ export function mountPhoneNav(): void {
     background: "var(--background)",
   });
   document.body.append(host);
-  createRoot(host).render(<Chrome />);
+  createRoot(host).render(<Chrome field={field} />);
 }

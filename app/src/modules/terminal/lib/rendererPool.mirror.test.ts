@@ -12,6 +12,12 @@ vi.mock("@xterm/xterm", () => ({
     cols = 80;
     rows = 24;
     buffer = { active: { type: "normal", length: 0 } };
+    _core = {
+      _charSizeService: {
+        _measureStrategy: { measure: () => ({ width: 7, height: 16 }) },
+        measure() {},
+      },
+    };
     constructor(options: Record<string, unknown>) {
       this.options = { ...options };
     }
@@ -52,14 +58,12 @@ vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class {} }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: async () => {} }));
 vi.mock("@/lib/fonts", () => ({ resolveFontFamily: (f: string) => f }));
 vi.mock("@/styles/terminalTheme", () => ({ buildTerminalTheme: () => ({}) }));
-vi.mock("@/modules/settings/store", () => ({
-  terminalBaseFontSize: () => 14,
-  terminalFontFamilyOf: () => "",
-  terminalFontWeightOf: () => "normal",
-  terminalLetterSpacingOf: () => 0,
-}));
 vi.mock("@/modules/settings/preferences", () => {
   const prefs = {
+    fontSize: 14,
+    codeFontFamily: "",
+    codeFontWeight: "normal",
+    terminalFontOverride: false,
     terminalFontFamily: "",
     terminalFontWeight: "normal",
     terminalLetterSpacing: 0,
@@ -68,7 +72,9 @@ vi.mock("@/modules/settings/preferences", () => {
     backgroundKind: "none",
     backgroundImageId: null,
   };
-  return { usePreferencesStore: { getState: () => prefs } };
+  return {
+    usePreferencesStore: { getState: () => prefs, subscribe: () => () => {} },
+  };
 });
 
 const { acquireSlot, configureRendererPool } = await import("./rendererPool");

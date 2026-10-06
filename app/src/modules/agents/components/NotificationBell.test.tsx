@@ -4,8 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 const open = vi.hoisted(() => ({
-  openQuestion: vi.fn(async () => true),
-  loadNoticeBoard: vi.fn(),
+  openQuestion: vi.fn(),
 }));
 vi.mock("@/modules/notices/open", () => open);
 
@@ -56,8 +55,9 @@ describe("a bell row", () => {
 
     fireEvent.click(await screen.findByText("Which lane?"));
 
+    // Straight to the board, which reads itself for it: no read of its own.
     expect(open.openQuestion).toHaveBeenCalledTimes(1);
-    expect(open.openQuestion).toHaveBeenCalledWith(Q, open.loadNoticeBoard);
+    expect(open.openQuestion).toHaveBeenCalledWith(Q);
     expect(onActivate).not.toHaveBeenCalled();
   });
 
@@ -76,5 +76,98 @@ describe("a bell row", () => {
 
     expect(onActivate).toHaveBeenCalledWith(4, 5);
     expect(open.openQuestion).not.toHaveBeenCalled();
+  });
+
+  it("leaves the list once it is opened, and the others stay", async () => {
+    const push = (title: string, questionId?: string) =>
+      useAgentStore.getState().pushNotification({
+        source: "terminal",
+        agent: "orchestrator",
+        kind: questionId === undefined ? "command" : "question",
+        tabId: 4,
+        leafId: 5,
+        title,
+        questionId,
+      });
+    push("cargo");
+    push("Which lane?", Q);
+    push("Ship it?", "hylla.work@main/question/q2");
+    openBell();
+
+    fireEvent.click(await screen.findByText("Which lane?"));
+    expect(useAgentStore.getState().notifications.map((n) => n.title)).toEqual([
+      "Ship it?",
+      "cargo",
+    ]);
+
+    fireEvent.click(screen.getByTitle("Agent notifications"));
+    expect(screen.queryByText("Which lane?")).toBeNull();
+    fireEvent.click(await screen.findByText("cargo"));
+    expect(useAgentStore.getState().notifications.map((n) => n.title)).toEqual([
+      "Ship it?",
+    ]);
+  });
+});
+
+describe("the bell's question notices", () => {
+  it("leave once their question is opened or answered, whoever does it", async () => {
+    const { dropAnsweredQuestions, dropOpenedQuestions } =
+      await vi.importActual<typeof import("@/modules/notices/bell")>(
+        "@/modules/notices/bell",
+      );
+    const push = (questionId: string) =>
+      useAgentStore.getState().pushNotification({
+        source: "terminal",
+        agent: "orchestrator",
+        kind: "question",
+        tabId: 0,
+        leafId: 0,
+        title: questionId,
+        questionId,
+      });
+    push("q-open");
+    push("q-answered");
+    push("q-unread");
+    push("q-not-on-board");
+    const ids = () =>
+      useAgentStore.getState().notifications.map((n) => n.questionId);
+
+    dropOpenedQuestions(["q-open"]);
+    expect(ids()).toEqual(["q-not-on-board", "q-unread", "q-answered"]);
+
+    const question = (id: string, answered: boolean) => ({
+      id,
+      author: "orchestrator",
+      title: null,
+      body: "?",
+      caused_by: null,
+      answers: answered ? [{ id: "a", author: "developer", body: "yes" }] : [],
+    });
+    dropAnsweredQuestions({
+      columns: [],
+      runs: [],
+      cards: [],
+      free_cards: [
+        {
+          id: "card",
+          title: "Card",
+          column: "waiting_on_human",
+          branch: null,
+          body: "",
+          version: "v1",
+          author: "orchestrator",
+          created_seq: 1,
+          updated_seq: 1,
+          comments: [],
+          questions: [
+            question("q-answered", true),
+            question("q-unread", false),
+          ],
+          outcomes: [],
+        },
+      ],
+    });
+    // A question the read does not show is kept: it may predate the ask.
+    expect(ids()).toEqual(["q-not-on-board", "q-unread"]);
   });
 });

@@ -31,6 +31,10 @@ type AgentStoreState = {
   ) => void;
   markAllRead: () => void;
   clearNotifications: () => void;
+  /** Takes one notice out of the bell: the person opened it. */
+  dismissNotification: (id: string) => void;
+  /** Takes out every notice about these questions. */
+  dropQuestionNotifications: (questionIds: readonly string[]) => void;
 };
 
 function withAttention(
@@ -132,6 +136,26 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
     }),
 
   clearNotifications: () => set({ notifications: [] }),
+
+  dismissNotification: (id) =>
+    set((s) => {
+      const left = s.notifications.filter((n) => n.id !== id);
+      return left.length === s.notifications.length
+        ? s
+        : { notifications: left };
+    }),
+
+  dropQuestionNotifications: (questionIds) =>
+    set((s) => {
+      if (questionIds.length === 0) return s;
+      const drop = new Set(questionIds);
+      const left = s.notifications.filter(
+        (n) => n.questionId === undefined || !drop.has(n.questionId),
+      );
+      return left.length === s.notifications.length
+        ? s
+        : { notifications: left };
+    }),
 }));
 
 /** The tab/leaf of the agent that most recently entered the waiting state, for

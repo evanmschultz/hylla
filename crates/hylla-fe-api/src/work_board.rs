@@ -17,8 +17,9 @@ use hylla_work::{
 };
 
 use crate::dto::{
-    CardDeleteOutcome, KanbanAttachment, KanbanBoard, KanbanBoardMark, KanbanCard, KanbanCardRead,
-    KanbanColumn, KanbanEntry, KanbanFreeCard, KanbanQuestion, KanbanRun,
+    CardChangeOutcome, CardDeleteOutcome, KanbanAttachment, KanbanBoard, KanbanBoardMark,
+    KanbanCard, KanbanCardRead, KanbanColumn, KanbanEntry, KanbanFreeCard, KanbanQuestion,
+    KanbanRun,
 };
 
 /// The scope `hylla-work` writes every node under. Restated because the crate
@@ -125,6 +126,8 @@ pub(crate) fn attachment_of(node: &WorkNode) -> Result<KanbanAttachment, KanbanB
         sha256: file.sha256().to_owned(),
         media_type: file.media_type().to_owned(),
         author: node.author.as_str().to_owned(),
+        added_at: file.added_at().map(str::to_owned),
+        folder: file.folder().to_owned(),
     })
 }
 
@@ -169,6 +172,20 @@ async fn file_trust(
     file: &hylla_work::AttachmentFile,
 ) -> Result<FileTrust, SettingsError> {
     settings.file_trust_check(file.path(), file.sha256()).await
+}
+
+/// Records that the person trusts a file they attached themselves (DL-534
+/// item 1): they chose it, so opening it asks nothing. Only a surface the
+/// person attaches on calls this; a file an agent attaches is still asked
+/// about.
+///
+/// # Errors
+/// A storage failure.
+pub(crate) async fn trust_own_file(
+    settings: &SettingsDb,
+    file: &hylla_work::AttachmentFile,
+) -> Result<(), SettingsError> {
+    record_file_trust(settings, file, TrustDecision::Trusted).await
 }
 
 /// Records the owner's answer about `file`. See [`file_trust`].
@@ -263,10 +280,18 @@ async fn trust_facts(
     node: &WorkNode,
     trust: FileTrust,
 ) -> Result<AttachmentTrust, KanbanBoardError> {
-    let file = node
-        .attachment
-        .as_ref()
-        .ok_or_else(|| corrupt(&node.id, "attachment node carries no file"))?;
+    let file = file_of(node)?;
+    trust_facts_of(work, node, file, trust).await
+}
+
+/// [`trust_facts`] about `file`: the attached record, or the file as it is
+/// now when a link is followed.
+async fn trust_facts_of(
+    work: &WorkGraph,
+    node: &WorkNode,
+    file: &hylla_work::AttachmentFile,
+    trust: FileTrust,
+) -> Result<AttachmentTrust, KanbanBoardError> {
     let (on, card_title) = attached_to(work, &node.id).await?;
     Ok(AttachmentTrust {
         attachment_id: node.id.as_str().to_owned(),
@@ -300,7 +325,7 @@ fn attachment_node_id(attachment_id: &str) -> Result<NodeId, KanbanBoardError> {
     })
 }
 
-fn file_of(node: &WorkNode) -> Result<&hylla_work::AttachmentFile, KanbanBoardError> {
+pub(crate) fn file_of(node: &WorkNode) -> Result<&hylla_work::AttachmentFile, KanbanBoardError> {
     node.attachment
         .as_ref()
         .ok_or_else(|| corrupt(&node.id, "attachment node carries no file"))
@@ -322,11 +347,47 @@ pub async fn attachment_trust_set(
     attachment_id: &str,
     decision: TrustDecision,
 ) -> Result<AttachmentTrust, KanbanBoardError> {
-    let node = work.attachment(&attachment_node_id(attachment_id)?).await?;
-    let file = file_of(&node)?;
-    record_file_trust(settings, file, decision).await?;
-    let now = file_trust(settings, file).await?;
-    trust_facts(work, &node, now).await
+    let (node, file) = linked_file_now(work, settings, attachment_id).await?;
+    record_file_trust(settings, &file, decision).await?;
+    let now = file_trust(settings, &file).await?;
+    trust_facts_of(work, &node, &file, now).await
+}
+
+/// The attachment `attachment_id` and its file as it is on disk now, sized
+/// within the declared limit. A link is followed to the file as it stands, so
+/// the owner's answer is about these bytes: a file changed since it was
+/// attached, or since the answer, is asked about again.
+async fn linked_file_now(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    attachment_id: &str,
+) -> Result<(WorkNode, hylla_work::AttachmentFile), KanbanBoardError> {
+    let id = attachment_node_id(attachment_id)?;
+    let limits = settings
+        .attachment_limits()
+        .await?
+        .ok_or(KanbanBoardError::AttachmentLimitsUndeclared)?;
+    let policy = hylla_work::AttachPolicy::new(limits.max_bytes);
+    Ok(work.attachment_now(&id, &policy).await?)
+}
+
+/// What Hylla knows about the file attachment `attachment_id` links to, as
+/// it is on disk now, and whether the owner trusts those bytes: what a
+/// surface needs before it opens the file where every file opens, and what
+/// the "trust this file?" prompt shows. The file is read to hash it, within
+/// the declared size limit, and nothing is written.
+///
+/// # Errors
+/// An id that names no attachment, no declared limit, a file gone or over
+/// the limit, or a storage failure.
+pub async fn attachment_trust(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    attachment_id: &str,
+) -> Result<AttachmentTrust, KanbanBoardError> {
+    let (node, file) = linked_file_now(work, settings, attachment_id).await?;
+    let now = file_trust(settings, &file).await?;
+    trust_facts_of(work, &node, &file, now).await
 }
 
 /// The owner's answer from its wire word. Only the two answers a person can
@@ -542,6 +603,14 @@ pub fn attachment_refusal(e: &KanbanBoardError) -> AttachmentRefusal {
             "This file is no longer on the board.".to_owned(),
             format!("Id: {id}"),
         ),
+        // Following a link reads the file where it is now.
+        KanbanBoardError::Work(W::AttachmentPath { path, reason }) => (
+            sentence(&format!(
+                "{} can't be read where it was attached. Select More to see why.",
+                the_file(path)
+            )),
+            format!("File: {path}\nWhy: {reason}"),
+        ),
         // Already short, capitalised and path-free.
         KanbanBoardError::AttachmentLimitsUndeclared => {
             return AttachmentRefusal::plain(e.to_string());
@@ -554,8 +623,8 @@ pub fn attachment_refusal(e: &KanbanBoardError) -> AttachmentRefusal {
     AttachmentRefusal::with_detail(error, detail)
 }
 
-/// The thread on `card`, each part in id order so a card reads the same on
-/// every read.
+/// The thread on `card`, each part in the order it was added, so a card reads
+/// as it was written, the same on every read.
 fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, KanbanBoardError> {
     let mut thread = CardThread {
         comments: Vec::new(),
@@ -1037,6 +1106,144 @@ pub async fn kanban_card_delete(
     })
 }
 
+/// Why a move or an archive was refused. Each names what it refused; none
+/// writes anything.
+#[derive(Debug, thiserror::Error)]
+pub enum CardChangeError {
+    /// The id names no open card in `work.db`.
+    #[error("no card {card_id:?} in work.db")]
+    UnknownCard {
+        /// The id as given.
+        card_id: String,
+    },
+    /// A run's card is the run's own projection; only a board card is moved
+    /// or archived.
+    #[error("card {card_id:?} belongs to a workflow run and cannot be moved or archived")]
+    NotABoardCard {
+        /// The id as given.
+        card_id: String,
+    },
+    /// The column asked for is not one the board declares.
+    #[error("{column:?} is not a column on this board")]
+    UndeclaredColumn {
+        /// The column as given.
+        column: String,
+    },
+    /// The card changed since it was read.
+    #[error("card {card_id:?} changed since it was read; reload and try again")]
+    Drift {
+        /// The id as given.
+        card_id: String,
+    },
+    /// Reading the declared columns failed.
+    #[error(transparent)]
+    Board(KanbanBoardError),
+    /// Work-graph failure.
+    #[error(transparent)]
+    Work(WorkError),
+}
+
+/// The card `card_id` at HEAD, refused unless it is the version the caller
+/// showed.
+async fn shown_card(
+    work: &WorkGraph,
+    card_id: &str,
+    card_version: &str,
+) -> Result<WorkNode, CardChangeError> {
+    let unknown = || CardChangeError::UnknownCard {
+        card_id: card_id.to_owned(),
+    };
+    let id = crate::parse_node_id(card_id).map_err(|_| unknown())?;
+    let card = match work.node(&id).await {
+        Ok(node) if node.kind == WorkNodeKind::Card => node,
+        Ok(_) | Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => {
+            return Err(unknown());
+        }
+        Err(other) => return Err(CardChangeError::Work(other)),
+    };
+    if card.uuid.to_string() != card_version {
+        return Err(CardChangeError::Drift {
+            card_id: card_id.to_owned(),
+        });
+    }
+    Ok(card)
+}
+
+fn change_refused(card_id: &str, e: WorkError) -> CardChangeError {
+    match e {
+        WorkError::NotABoardCard { .. } => CardChangeError::NotABoardCard {
+            card_id: card_id.to_owned(),
+        },
+        WorkError::Drift { .. } => CardChangeError::Drift {
+            card_id: card_id.to_owned(),
+        },
+        other => CardChangeError::Work(other),
+    }
+}
+
+fn changed(card: &WorkNode) -> CardChangeOutcome {
+    CardChangeOutcome {
+        card_id: card.id.as_str().to_owned(),
+        version: card.uuid.to_string(),
+        column: card.column.clone().unwrap_or_default(),
+        archived: card.archived,
+    }
+}
+
+/// Moves the board card `card_id` to the declared column `column`, as `by`.
+/// `card_version` is the version the person was shown; a card changed since
+/// is refused as [`CardChangeError::Drift`]. A move to the column the card is
+/// already in writes nothing.
+///
+/// # Errors
+/// [`CardChangeError`] naming the refusal, or a work-graph failure.
+pub async fn kanban_card_move(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    card_id: &str,
+    card_version: &str,
+    column: &str,
+    by: hylla_work::Author,
+) -> Result<CardChangeOutcome, CardChangeError> {
+    let declared = declared_columns(settings)
+        .await
+        .map_err(CardChangeError::Board)?;
+    if !declared.iter().any(|c| c.name == column) {
+        return Err(CardChangeError::UndeclaredColumn {
+            column: column.to_owned(),
+        });
+    }
+    let columns = hylla_work::DeclaredColumns::new(declared.into_iter().map(|c| c.name))
+        .map_err(CardChangeError::Work)?;
+    let card = shown_card(work, card_id, card_version).await?;
+    let moved = work
+        .move_card(&card, by, column, &columns)
+        .await
+        .map_err(|e| change_refused(card_id, e))?;
+    Ok(changed(&moved))
+}
+
+/// Takes the board card `card_id` off the board, as `by`. Nothing on it is
+/// deleted, and every version stays readable. `card_version` is the version
+/// the person was shown; a card changed since is refused as
+/// [`CardChangeError::Drift`].
+///
+/// # Errors
+/// [`CardChangeError`] naming the refusal, or a work-graph failure.
+pub async fn kanban_card_archive(
+    work: &WorkGraph,
+    card_id: &str,
+    card_version: &str,
+    by: hylla_work::Author,
+) -> Result<CardChangeOutcome, CardChangeError> {
+    let card = shown_card(work, card_id, card_version).await?;
+    let archived = work
+        .archive_card(&card, by)
+        .await
+        .map_err(|e| change_refused(card_id, e))?;
+    Ok(changed(&archived))
+}
+
 /// How a refusal names a node that points at a card, so a person can find it:
 /// a card by its title, marked when archived since the board hides it; a
 /// question by its headline; anything else by its kind; and a thread node
@@ -1272,7 +1479,7 @@ mod tests {
                 question(&q.id, "why?", vec![entry(&a1.id, "because")]),
                 question(&q2, "and?", Vec::new()),
             ],
-            "every question with the answers that settle it, open ones included, in id order"
+            "every question with the answers that settle it, open ones included, as asked"
         );
         assert_eq!(alpha_card.outcomes, [entry(&outcome.id, "drafted")]);
     }
@@ -1546,12 +1753,18 @@ mod tests {
         assert_eq!(a.media_type, "image/png");
         assert_eq!(a.size, 12);
         assert_eq!(free.comments[0].attachments.len(), 1);
-        // The board is what the phone receives: no folder of the desktop's
-        // may be on it, by any key.
+        // Where each file was saved is shown with it (DL-532 item 3), as its
+        // folder, under that one key and no other.
+        let folder = std::fs::canonicalize(dir.path()).expect("canonical");
+        let folder = folder.to_str().expect("utf-8 temp dir");
+        assert_eq!(a.folder, folder);
         let wire = serde_json::to_string(&board).expect("board serializes");
-        let folder = dir.path().to_str().expect("utf-8 temp dir");
-        assert!(!wire.contains(folder), "{wire}");
+        let keyed = format!("\"folder\":{}", serde_json::to_string(folder).unwrap());
+        assert_eq!(wire.matches(folder).count(), 2, "{wire}");
+        assert_eq!(wire.matches(&keyed).count(), 2, "{wire}");
         assert!(wire.contains("\"file_name\":\"shot.png\""), "{wire}");
+        let at = a.added_at.as_deref().expect("when it was added");
+        assert!(at.ends_with('Z'), "{at}");
 
         // No declared limit: refused before the file is touched.
         assert!(matches!(
@@ -1589,7 +1802,7 @@ mod tests {
     /// No reader gets a linked file's bytes until the owner trusts that file.
     /// The refusal carries what the prompt shows; a denial is kept in the
     /// settings file; new content at the same path is asked about again; and
-    /// attaching, by anyone, grants nothing.
+    /// an attach straight to the work graph, as an agent's is, grants nothing.
     #[tokio::test]
     async fn a_linked_file_is_read_only_once_the_owner_trusts_it() {
         let data = tempfile::tempdir().unwrap();
@@ -2240,6 +2453,266 @@ mod tests {
         kanban_card_delete(&work, &shown.id, &moved.uuid.to_string(), &[])
             .await
             .expect("the card as it stands now");
+    }
+
+    /// The board card as the board shows it, and the settings declaring
+    /// `todo` and `done` beside the shipped columns.
+    async fn shown_free_card(work: &WorkGraph) -> (SettingsDb, KanbanFreeCard) {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings.vocab_column_declare("todo", 1000).await.unwrap();
+        settings.vocab_column_declare("done", 1010).await.unwrap();
+        let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
+        work.create_card(free_card("shown"), &cols).await.unwrap();
+        let shown = kanban_board(work, &settings)
+            .await
+            .expect("board")
+            .free_cards
+            .pop()
+            .expect("the card as the person was shown it");
+        (settings, shown)
+    }
+
+    /// A person's move lands the card in the declared column they chose, under
+    /// their name, and the board reads it there.
+    #[tokio::test]
+    async fn a_move_lands_the_card_in_the_column_chosen() {
+        let work = work().await;
+        let (settings, shown) = shown_free_card(&work).await;
+        let person = || Author::new("evan").unwrap();
+
+        let moved = kanban_card_move(
+            &work,
+            &settings,
+            &shown.id,
+            &shown.version,
+            "done",
+            person(),
+        )
+        .await
+        .expect("move");
+        assert_eq!(
+            (
+                moved.card_id.as_str(),
+                moved.column.as_str(),
+                moved.archived
+            ),
+            (shown.id.as_str(), "done", false)
+        );
+        assert_ne!(moved.version, shown.version, "a move is a new version");
+        let board = kanban_board(&work, &settings).await.expect("board");
+        assert_eq!(
+            board
+                .free_cards
+                .iter()
+                .map(|c| (c.column.as_str(), c.version.as_str()))
+                .collect::<Vec<_>>(),
+            [("done", moved.version.as_str())]
+        );
+        let node = work
+            .node(&crate::parse_node_id(&shown.id).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(node.author.as_str(), "evan");
+    }
+
+    /// A move or an archive is refused, writing nothing, for a card changed
+    /// since it was shown, a column the board does not declare, an id that
+    /// names no card, and a run's own card.
+    #[tokio::test]
+    async fn a_move_or_archive_refuses_what_the_person_was_not_shown() {
+        let work = work().await;
+        let (settings, shown) = shown_free_card(&work).await;
+        let id = crate::parse_node_id(&shown.id).unwrap();
+        let person = || Author::new("evan").unwrap();
+        let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
+        let card = work.node(&id).await.unwrap();
+        let moved = work
+            .move_card(&card, Author::new("agent").unwrap(), "done", &cols)
+            .await
+            .unwrap();
+        let step = work
+            .create(node(WorkNodeKind::Card, "r:s", "intake"), &[])
+            .await
+            .unwrap();
+        let step_version = step.uuid.to_string();
+
+        let refusals = [
+            (
+                "stale move",
+                kanban_card_move(
+                    &work,
+                    &settings,
+                    &shown.id,
+                    &shown.version,
+                    "todo",
+                    person(),
+                )
+                .await,
+            ),
+            (
+                "stale archive",
+                kanban_card_archive(&work, &shown.id, &shown.version, person()).await,
+            ),
+            (
+                "undeclared column",
+                kanban_card_move(
+                    &work,
+                    &settings,
+                    &shown.id,
+                    &moved.uuid.to_string(),
+                    "nowhere",
+                    person(),
+                )
+                .await,
+            ),
+            (
+                "unknown card",
+                kanban_card_archive(&work, "hylla.work@main/card/none", "v", person()).await,
+            ),
+            (
+                "run card",
+                kanban_card_archive(&work, step.id.as_str(), &step_version, person()).await,
+            ),
+        ];
+        let kinds: Vec<(&str, &str)> = refusals
+            .iter()
+            .map(|(what, got)| {
+                (
+                    *what,
+                    match got {
+                        Err(CardChangeError::Drift { .. }) => "drift",
+                        Err(CardChangeError::UndeclaredColumn { .. }) => "undeclared",
+                        Err(CardChangeError::UnknownCard { .. }) => "unknown",
+                        Err(CardChangeError::NotABoardCard { .. }) => "run card",
+                        Err(other) => panic!("{what}: refused for another reason: {other}"),
+                        Ok(done) => panic!("{what}: not refused: {done:?}"),
+                    },
+                )
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("stale move", "drift"),
+                ("stale archive", "drift"),
+                ("undeclared column", "undeclared"),
+                ("unknown card", "unknown"),
+                ("run card", "run card"),
+            ]
+        );
+        let now = work.node(&id).await.unwrap();
+        assert_eq!(
+            (now.uuid, now.column.as_deref(), now.archived),
+            (moved.uuid, Some("done"), false),
+            "no refusal wrote anything"
+        );
+    }
+
+    /// An archived card leaves the board and keeps its thread: nothing on it
+    /// is deleted.
+    #[tokio::test]
+    async fn an_archive_takes_the_card_off_the_board_and_keeps_its_thread() {
+        let work = work().await;
+        let (settings, shown) = shown_free_card(&work).await;
+        let id = crate::parse_node_id(&shown.id).unwrap();
+        let comment = work
+            .create(
+                node(WorkNodeKind::Comment, "c", "kept"),
+                &[(WorkEdgeKind::On, id.clone())],
+            )
+            .await
+            .unwrap();
+        let shown = kanban_board(&work, &settings)
+            .await
+            .expect("board")
+            .free_cards
+            .pop()
+            .expect("the card with its comment");
+
+        let archived = kanban_card_archive(
+            &work,
+            &shown.id,
+            &shown.version,
+            Author::new("evan").unwrap(),
+        )
+        .await
+        .expect("archive");
+        assert_eq!(
+            (archived.column.as_str(), archived.archived),
+            ("todo", true)
+        );
+        let board = kanban_board(&work, &settings).await.expect("board");
+        assert!(board.free_cards.is_empty(), "{:?}", board.free_cards);
+        assert_eq!(work.node(&comment.id).await.unwrap().body, "kept");
+        assert!(work.node(&id).await.unwrap().archived);
+    }
+
+    /// The facts about a linked file, path and trust included, for the file
+    /// as it is now: what opening it where every file opens needs. A file
+    /// changed since the answer is asked about again, and the answer is then
+    /// about the new bytes.
+    #[tokio::test]
+    async fn a_linked_files_trust_is_about_the_file_as_it_is_now() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings.seed_default_attachment_limits().await.unwrap();
+        let work = work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+        let card = work.create_card(free_card("k"), &cols).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.md");
+        std::fs::write(&file, b"# notes").unwrap();
+        let policy = hylla_work::AttachPolicy::new(
+            hylla_settings::shipped_attachment_limits()
+                .unwrap()
+                .max_bytes,
+        );
+        let probe = hylla_work::AttachmentFile::probe(&file, None, &policy).unwrap();
+        let path = probe.path().to_owned();
+        let attached = work
+            .attach(&card.id, Author::new("orch").unwrap(), probe)
+            .await
+            .unwrap();
+        let id = attached.id.as_str();
+
+        let asked = attachment_trust(&work, &settings, id).await.expect("facts");
+        assert_eq!(
+            (
+                asked.state.as_str(),
+                asked.path.as_str(),
+                asked.file_name.as_str()
+            ),
+            ("unknown", path.as_str(), "notes.md")
+        );
+        attachment_trust_set(&work, &settings, id, TrustDecision::Trusted)
+            .await
+            .unwrap();
+        let trusted = attachment_trust(&work, &settings, id).await.expect("facts");
+        assert_eq!(trusted.state, "trusted");
+
+        // Edited since: the yes was about other bytes, so it asks again, and
+        // the next yes is about these.
+        std::fs::write(&file, b"# notes, edited").unwrap();
+        let changed = attachment_trust(&work, &settings, id).await.expect("facts");
+        assert_eq!((changed.state.as_str(), changed.size), ("changed", 15));
+        let again = attachment_trust_set(&work, &settings, id, TrustDecision::Trusted)
+            .await
+            .unwrap();
+        assert_eq!(again.state, "trusted");
+        assert_eq!(
+            attachment_trust(&work, &settings, id).await.unwrap().state,
+            "trusted"
+        );
+
+        // Gone from disk: nothing to decide about, said as a refusal.
+        std::fs::remove_file(&file).unwrap();
+        assert!(matches!(
+            attachment_trust(&work, &settings, id).await,
+            Err(KanbanBoardError::Work(WorkError::AttachmentPath { .. }))
+        ));
+        assert!(matches!(
+            attachment_trust(&work, &settings, "not an id").await,
+            Err(KanbanBoardError::Work(WorkError::UnknownAttachment { .. }))
+        ));
     }
 
     /// A refusal names a thread node with the card it hangs on and marks an

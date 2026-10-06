@@ -152,22 +152,63 @@ html[data-keyboard="open"] [data-slot="alert-dialog-content"] {
 }
 
 /*
+ * A card is shown in the board's own place, under the board page's heading
+ * and inside its padding. While the card's header is away with the keyboard
+ * up (`useCardHeader`), those give way too: on a phone they would take most
+ * of what the keyboard leaves. The heading is clipped, not removed, so it is
+ * still read out, as the card's header is.
+ */
+/*
+ * Only the rows go: the sides keep their padding and edges, so the card keeps
+ * its width and the typed answer never re-wraps as the keyboard comes and
+ * goes.
+ */
+html[data-keyboard="open"] [data-board-page]:has(> [data-card-head="hidden"]) {
+  padding-top: 0;
+  padding-bottom: 0;
+  gap: 0;
+}
+
+html[data-keyboard="open"]
+  [data-board-page]
+  > [data-card-panel][data-card-head="hidden"] {
+  border-top-width: 0;
+  border-bottom-width: 0;
+  border-radius: 0;
+}
+
+html[data-keyboard="open"]
+  [data-board-page]:has(> [data-card-head="hidden"])
+  > header {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/*
  * Upright on a zoomed phone, a title that wraps can leave the body too short
  * for the answer box and its Send (`data-card-tight`, `markTightPanel`). The
- * title keeps one line beside the close, level with it, and the column gives
- * way until the keyboard goes. This is the header brought back by a tap or a
- * scroll with the keyboard still up; while an answer is typed it is away
- * altogether (`useCardHeader`).
+ * title keeps one line, and the column gives way until the keyboard goes. This
+ * is the header opened by its arrow with the keyboard still up; while an
+ * answer is typed it is folded to its one line (`useCardHeader`).
  *
  * Ahead of the sideways rules below, at the same specificity: where both
  * apply, the header gives way entirely, as they say.
  */
-html[data-keyboard="open"] [data-card-tight] [data-slot="sheet-header"] {
-  padding-top: 1.5rem;
+html[data-keyboard="open"]
+  [data-card-tight][data-card-head="shown"]
+  [data-slot="card-header"] {
+  padding-top: 1rem;
   padding-bottom: 0.5rem;
 }
 
-html[data-keyboard="open"] [data-card-tight] [data-slot="sheet-title"] {
+html[data-keyboard="open"] [data-card-tight] [data-slot="card-title"] {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -186,6 +227,23 @@ html[data-keyboard="open"] [data-card-panel] form > :last-child > p {
 }
 
 /*
+ * Card actions stays, as Back does: moving or archiving a card is still a
+ * thing to do mid-answer. Its words go, its mark stays, so it keeps Back's
+ * row and the header is no taller. The words are still its name.
+ */
+html[data-keyboard="open"] [data-card-tight] [data-card-actions-label] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/*
  * Below a sideways iPad's strip (about 320 pt), which fits the header and the
  * box together, and above a sideways iPhone's (under 200 pt), which does not.
  *
@@ -196,10 +254,13 @@ html[data-keyboard="open"] [data-card-panel] form > :last-child > p {
  */
 @media (orientation: landscape) {
 @container card-panel (max-height: 260px) {
-  html[data-keyboard="open"] [data-card-panel] [data-slot="sheet-header"] {
+  html[data-keyboard="open"] [data-card-panel] [data-slot="card-header"] {
     position: absolute;
     width: 1px;
     height: 1px;
+    /* The folded header's one line is 44 px at least, which would outrank
+       the height above. */
+    min-height: 0;
     padding: 0;
     margin: -1px;
     overflow: hidden;
@@ -213,14 +274,11 @@ html[data-keyboard="open"] [data-card-panel] form > :last-child > p {
    * names keys a phone has none of; the box still reads it as its description.
    */
   html[data-keyboard="open"] [data-card-panel] [data-card-head-extra],
+  html[data-keyboard="open"] [data-card-panel] [data-card-actions],
+  html[data-keyboard="open"] [data-card-panel] [data-card-head-toggle],
   html[data-keyboard="open"] [data-card-panel] form > [data-slot="label"],
   html[data-keyboard="open"] [data-card-panel] form > :last-child > p {
     display: none;
-  }
-
-  /* The body starts at the panel's top, under the close's corner. */
-  html[data-keyboard="open"] [data-card-panel] [data-testid="kanban-card-body"] {
-    padding-right: 4rem;
   }
 
   /*
@@ -256,6 +314,32 @@ html[data-keyboard="open"] [data-card-panel] form > :last-child > p {
     grid-row: 1;
   }
 }
+}
+
+/*
+ * One bar above the keyboard. While Hylla's bar stands there for a field
+ * (`KeyboardBar`), the strip under the screen gives way to it: the bar holds
+ * the screen's keys, Save among them, and the strip would be a second row of
+ * them. The terminal draws its own keys and raises no bar, so its strip stays.
+ */
+html[data-keyboard-bar] [data-phone-status] {
+  display: none;
+}
+
+/*
+ * The drawer with the keyboard up, as an iPhone's own screens are: its panel
+ * tabs go, as a tab bar does, so the list runs down to the bar above the
+ * keyboard, and the home bar's margin goes with them, the keyboard covering
+ * the home bar. Both come back with the keyboard down.
+ */
+html[data-keyboard="open"]
+  [data-slot="sheet-content"][data-side="left"]
+  [data-sidebar-rail] {
+  display: none;
+}
+
+html[data-keyboard="open"] [data-slot="sheet-content"][data-side="left"] {
+  padding-bottom: 0;
 }
 
 /*

@@ -24,6 +24,7 @@ const quiet = {
   onData: () => {},
   onSize: () => {},
   onReplayBegin: () => {},
+  onReplayEnd: () => {},
   onClose: () => {},
 };
 

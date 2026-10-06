@@ -27,6 +27,7 @@ import type {
   AttachmentPlace,
   AttachmentTrust,
   CardAnswerOutcome,
+  CardChangeOutcome,
   CardDeleteOutcome,
   ConfidenceTier,
   Edge,
@@ -607,6 +608,12 @@ export interface HyllaClient {
    */
   attachmentRead(attachmentId: string, size: number): Promise<ArrayBuffer>;
   /**
+   * What Hylla knows about one linked file, its path included, and whether
+   * the person trusts it, by attachment id alone. The file is not touched.
+   * Read before the file opens where every file opens.
+   */
+  attachmentTrust(attachmentId: string): Promise<AttachmentTrust>;
+  /**
    * Records the person's answer to "trust this file?" for one linked file,
    * named by its attachment id. Resolves to the file's facts with its new
    * state. Call it only from a button a person pressed.
@@ -694,6 +701,26 @@ export interface HyllaClient {
     cardVersion: string,
     thread: string[],
   ): Promise<CardDeleteOutcome>;
+  /**
+   * Moves board card `cardId` to the declared column `column`. `cardVersion`
+   * is the card version the person was shown; a card changed since is
+   * refused. A refusal raises a {@link HyllaClientError} carrying the
+   * server's message (HTTP: its status — 400 a run's card or an undeclared
+   * column, 404 unknown card, 409 it changed since it was read).
+   */
+  kanbanCardMove(
+    cardId: string,
+    cardVersion: string,
+    column: string,
+  ): Promise<CardChangeOutcome>;
+  /**
+   * Takes board card `cardId` off the board; nothing on it is deleted.
+   * Refused as {@link kanbanCardMove} is.
+   */
+  kanbanCardArchive(
+    cardId: string,
+    cardVersion: string,
+  ): Promise<CardChangeOutcome>;
   /**
    * Starts the declared workflow `request.workflow_id`, resolving once that run stops or stops to
    * wait. A refusal raises a {@link HyllaClientError} carrying the server's message (HTTP: its
@@ -1234,6 +1261,24 @@ class HyllaTransportClient implements HyllaClient {
     return whole.buffer;
   }
 
+  async attachmentTrust(attachmentId: string): Promise<AttachmentTrust> {
+    const t = this.transport;
+    const trust =
+      t.kind === "tauri"
+        ? await tauriInvoke<unknown>("hylla_attachment_trust", { attachmentId })
+        : await httpRequest<unknown>(t.baseUrl, "/attachment_trust", {
+            query: { id: attachmentId },
+          });
+    const parsed = attachmentTrustOf(trust);
+    if (parsed === undefined) {
+      throw new HyllaClientError(
+        "decode",
+        `the file's facts came back as ${JSON.stringify(trust)}`,
+      );
+    }
+    return parsed;
+  }
+
   async attachmentTrustSet(
     attachmentId: string,
     decision: "trusted" | "denied",
@@ -1469,6 +1514,29 @@ class HyllaTransportClient implements HyllaClient {
     return t.kind === "tauri"
       ? tauriInvoke("hylla_card_delete", { request })
       : httpRequest(t.baseUrl, "/card_delete", { body: request });
+  }
+
+  async kanbanCardMove(
+    cardId: string,
+    cardVersion: string,
+    column: string,
+  ): Promise<CardChangeOutcome> {
+    const t = this.transport;
+    const request = { card_id: cardId, card_version: cardVersion, column };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_card_move", { request })
+      : httpRequest(t.baseUrl, "/card_move", { body: request });
+  }
+
+  async kanbanCardArchive(
+    cardId: string,
+    cardVersion: string,
+  ): Promise<CardChangeOutcome> {
+    const t = this.transport;
+    const request = { card_id: cardId, card_version: cardVersion };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_card_archive", { request })
+      : httpRequest(t.baseUrl, "/card_archive", { body: request });
   }
 
   async workflowRun(

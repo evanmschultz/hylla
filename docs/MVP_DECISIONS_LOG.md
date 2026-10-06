@@ -17548,3 +17548,258 @@ proven at the largest size; the cap is compiled.
 
 Broken if: an attachment lands outside the declared or chosen folder; the phone has a path the
 desktop lacks; a refused attachment is silent.
+
+## DL-521 · PHONE FILES, KEYS AND EDITOR BAR: ONE BAR, NO DUPLICATES, SEARCH SCOPED TO WHERE YOU ARE AND FILTERING FROM ONE LETTER; CARDS NEVER REPEAT THEIR HEADER OR DETAILS (dev-ruled 2026-10-04, board card ea294022)
+
+The developer, on the eleven phone files and keys choices: "Think like an Apple designer"; "Why do we
+keep duplicating shit?"
+
+1. The Keys sheet has no path line (it adds nothing and is clipped). The Files panel shows a short
+   path line starting at the level you are at; tapping a part goes up deliberately.
+2. A left-edge swipe in the Files panel goes up one folder; at the top it closes the panel.
+3. Back is a "<" chevron.
+4. Search covers the branch or folder you are in by default; the person can widen, filter and sort
+   it. Going up a level is always deliberate.
+5. Search filters from the first letter and is fuzzy by default; a setting chooses consecutive or
+   fuzzy matching (as yazi does).
+6. Key buttons never clip or overlap; key labels are the short symbols the keyboard uses (e.g. ⌥),
+   no extra words.
+7. A file name keeps at most 75% of a search hit's width.
+8. The editor has ONE bar above the keyboard: Save (disk icon), Undo and Redo (curved arrows) and
+   close-keyboard together. No second Save, and no file name or path on the bar (they are already
+   at the top).
+9. The sidebar's odd left padding is removed; header tool size stays.
+10. Every notice is painfully short and clear (e.g. "Not inserted", "Not sent").
+11. A card shows its header and its details ONCE: no nested outlined copy of the header or "About
+    this card" around the answer box; "About this card" is the card's Details.
+12. Pictures attached to a question card appear in the order of the questions, and each picture's
+    name and label match the question it illustrates.
+
+Broken if: any control, header or details block appears twice on one screen; search starts in a
+wider scope than where the person is; a key label carries words where a symbol fits; a question's
+picture does not match its number and label.
+
+## DL-522 · THE PHONE APP USES THE DESKTOP'S CLIPBOARD PLUGIN; NO TEST TOUCHES THIS MAC'S REAL CLIPBOARD; ONE-TAP NATIVE PASTE IS A PRE-RELEASE QUESTION (dev-ruled 2026-10-04, board cards 7824d994 "Your recs!" and 0d36e184)
+
+1. `tauri-plugin-clipboard-manager =2.3.2`, the crate and version the desktop already ships, is
+   approved for the phone app (DL-382), so the Keys sheet's Paste reads the clipboard natively.
+2. Clipboard tests never run against this Mac's real clipboard: paste is proven through the app's
+   own read path, plus the developer's own hands-on check on the dev build.
+3. MVP keeps iOS's own Paste confirmation for text copied in another app, explained in the user
+   docs; whether to build a native one-tap edit menu is asked before release.
+
+Broken if: a test writes or empties the Mac clipboard; the phone's Paste key fails while the desktop
+plugin works; the docs do not explain the confirmation.
+
+## DL-523 · GRAPH VIEW PROTOTYPE: BOARD DEFAULTS TO LINEAGE FLOW, CODE TO A FORCE GRAPH, BOTH SWITCHABLE, ALL MUCH BETTER STYLED; BUILT IN THE APP ON REAL CODE AND ITERATED (dev-ruled 2026-10-05, board card 103ce9ea)
+
+The developer: "09 for board 'default' switchable to something more like 01/02, code more 01/02,
+but all our graphs look BETTER PLEASE!! (08), ok for code and option for board, but again much much
+better styling!!" And: "I saw the agents working in playwright with our graphs a week or so ago and
+they looked great (code graph) then they went back to a bland gross version ... So we DO need
+prototype to actually use our code and we NEED to iterate over it and see how it looks with our
+themes".
+
+1. The board's graph defaults to a left-to-right lineage flow (picture 09), switchable to a force
+   graph; code defaults to a force graph (01/02, styled like 08). Every graph is styled much better
+   than today, in our themes.
+2. The prototype is a test page inside the app, in a lane, using the real graph code (cosmos.gl,
+   graphology) and themes, with the ruled cosmos.gl 3.4.1 bump; a second tab shows this repo's real
+   code graph at scale. It is iterated and looked at, with screenshots read each round.
+3. Hover lights the chain with a small popover; click pins it with a docked side panel; Esc unpins.
+4. The whole chain lights by default, with a 1 / 2 / all steps control and counts.
+5. Left and right arrows move a level (foundations on the left); up and down step through the nodes
+   at that level.
+6. Clicking an option previews what it touches; "Choose" records it.
+7. His words go under each item in the Markdown; each is posted to the board through the MCP; a card
+   is made only when a decision needs discussing.
+8. Names: Graph (free) and Flow (layered); a decision tree is Flow on a planning board.
+9. Both a hand-written Flow layout and a layout library (elkjs) are built in the prototype so he can
+   compare; the library comes with the full dependency report (weight and resources, repo,
+   stability, contributor activity, usage, alternatives) before any adoption (DL-382).
+10. The code tab is view-only; comment and edit boxes are decided after use.
+11. Mac only for now.
+
+Broken if: the prototype uses stand-in graph code; a graph ships unstyled or off-theme; a layout
+library is adopted without its report and his yes.
+
+## DL-524 · PHONE REPLAY RAISED TO 2 MiB NOW, FOR EXISTING INSTALLS TOO; CONTROL RETURNS TO THE DESKTOP WHEN THE PHONE DROPS (dev-ruled 2026-10-05, board card d92650c7)
+
+The developer: "I swear I answered this exact thing. I remember the 2 megs. Raise it so it works!"
+
+1. The phone's replay is 2 MiB by default, and existing installs are raised to it too (a shipped
+   default change must reach them); every ring between the terminal and the phone holds at least
+   that much, so no smaller ring silently wins.
+2. Control after a phone reopen stays as built: the desktop takes the terminal back when the
+   phone's link drops (call 1, recommendation a).
+3. This is the interim size; full history for the phone is the open design on the audit card
+   (a terminal state kept on the host and sent on attach).
+
+Broken if: a phone gets less than 2 MiB of replay while the desktop holds more; an existing install
+keeps 256 KiB.
+
+## DL-525 · CLAUDE CODE PERMISSION PROMPTS REACH THE DEVELOPER THROUGH THE BOARD CHANNEL (dev-ruled 2026-10-05, board card d09f6b2c: "A")
+
+1. Hylla's board channel declares Claude Code's permission-relay capability, so a session's
+   permission prompt becomes a board card with Approve and Deny, plus a phone alert, built from the
+   existing board components; the answer goes back to the session.
+2. `--dangerously-skip-permissions` is not adopted (DL-450).
+
+Broken if: a permission prompt pauses a session with no board card or alert; an Approve or Deny on
+the board does not reach the session; the relay is proven only with a stand-in, never a real
+Claude Code session.
+
+## DL-526 · PHONE TERMINAL HISTORY IS READABLE UNDER THE CONTROL COVER (orchestrator's call, delegated on board card 394c91fb, 2026-10-05)
+
+1. While the person drags, or while the view is scrolled up into history, the "has control" and
+   "Not live" covers drop their blur and wash; their words stay as a small bar at the top. At the
+   live bottom the cover returns.
+2. The "older lines were cut" note re-checks on resize as well as on scroll.
+
+Broken if: history under a cover is blurred while being read; the cover's words disappear; the cut
+note is stale after taking control.
+
+## DL-527 · A FILE THAT WOULD NOT COMPILE OR RUN IS FLAGGED AND INGESTED, NOT REFUSED; SUPERSEDES DL-433 ITEM 2 (dev-ruled 2026-10-04/05, board cards 7c394965 decision 5 and c84ebb97)
+
+The developer, on decision 5: "if the code wouldn't run, like python, or wouldn't compile for
+others, we flag it. Treesitter gives us that for free ... we build the node so gdd can work, but
+flag it and move on. And it comes out in the report and move on fast!" Asked to confirm against
+DL-433, he answered: "I answered this already". This confirms DL-498 item 7.
+
+1. A source file with a syntax error no longer stops the ingest (supersedes DL-433 item 2). Its nodes
+   are built so GDD can work on it, carry a visible syntax-error flag that search and agents see, and
+   the file is named in the ingest report with the error; the ingest moves on.
+2. DL-433 items 1, 3, 4 and 5 stand: a project that cannot load still refuses; type errors and lint
+   do not refuse; the report names file, line and message; which diagnostics count as syntax is a
+   declared rule per server.
+
+Broken if: a syntax error stops an ingest; a flagged file's nodes are missing or unflagged; the
+report omits the file.
+
+## DL-528 · BAGE SPEED LANE FORKS (orchestrator ruling 2026-10-05 under DL-337 item 10 and DL-498 item 2)
+
+1. A language with no import-use readiness candidate is ready on the server's own ready signal plus
+   one non-empty answer; it is never refused for lacking a candidate (DL-495 item 1).
+2. bage's single-position `position_at` and `byte_offset` are removed once Hylla uses `TextIndex`.
+3. Making a tree node's `kind` a static string is deferred until measured as a top cost after the
+   Hylla-side parse-once change.
+4. The anonymous-import marker stays `alias: "_"` in facts; no contract change now.
+
+Broken if: an ingest refuses a language only for lacking a readiness candidate; both position APIs
+remain after Hylla moves.
+
+## DL-529 · THE PHONE'S "OLDER OUTPUT IS ON THE COMPUTER" NOTE SHOWS ONLY WHEN IT IS TRUE (orchestrator ruling 2026-10-05 under DL-337 item 10, DL-524)
+
+1. The note shows only when older output was dropped from the replay AND nothing afterwards cleared
+   both the normal screen and its scroll history (a full reset, `clear`, a program's full redraw).
+   After such a clear the computer holds nothing older either, so the note would be false.
+2. Clears made while a full-screen program holds the alternate screen do not count.
+
+Broken if: the note shows after a full clear; it hides when older lines were really dropped.
+
+## DL-530 · INGEST SPEED ROUND 2: STORAGE CHANGES AND THE SKIPPED SINGLE SWEEP (orchestrator ruling 2026-10-05 under DL-337 item 10 and DL-498)
+
+1. `idx_nodes_identity` and `idx_edges_identity` are dropped: each repeated the leading columns of
+   its table's primary key. Opening a store drops them. Every identity, range and eviction query
+   uses the primary-key index (checked with EXPLAIN). This amends DL-228 FK-1's statement that the
+   eviction query reuses `idx_nodes_identity`; the four id arms stay.
+2. The per-file eviction query is `UNION ALL`, with duplicates removed in Rust. `UNION` made SQLite
+   read the whole scope once per file (860 s on a second ingest of Hylla).
+3. A fresh scope's nodes are written 500 rows per statement, with all keyword-index triggers live.
+   Dropping the triggers and rebuilding the index was tried and rejected: it lost a two-handle
+   lock race 7 times in 1,000.
+4. DL-498's single LSP sweep and single `tsc` are NOT built now. rust-analyzer is the slowest
+   server in every pass, so they save about 1 s. Reopen if rust-analyzer stops dominating.
+5. The cold 60 s target is still unmet (162 s). The next levers: several requests in flight per
+   language server (in bage), and a persistent rust-analyzer target dir per artifact.
+
+Broken if: the graph from a cold or second ingest differs from the pre-change binary's; an eviction
+arm reads the whole scope; a duplicate identity index comes back.
+
+## DL-531 · THE BOARD WORKS LIKE A NORMAL PRODUCTIVITY BOARD; ONE SEARCH CALL OVER IT; BOARD EMBEDDINGS OPTIONAL (dev-ruled 2026-10-05, in chat; supersedes DL-517 item 2)
+
+1. There is no separate "Waiting on you" section. "Waiting on you" is a column like Backlog and
+   Running, and it is the first column, furthest left.
+2. Columns can be reordered by the person, on every device. Cards can be dragged within a column
+   and between columns, like a normal productivity app.
+3. Any column can be hidden (for example Archived), so the person sees only the ones they care
+   about, and shown again.
+4. Phone: one column at a time, swiped through the way Trello does. iPad: laid out the way Trello
+   does on an iPad. Desktop: how many columns show and how they scroll follows the size of the
+   panel the board sits in, not the window.
+5. Search: the MCP and the front end both search the board. One call takes any mix of: column,
+   state, a group of either, all, keyword, vector, or keyword and vector mixed, and returns what was
+   asked for.
+6. Board embeddings are OFF by default and offered, with an explanation, during the first-run
+   tutorial. With them off, the MCP and the front end offer keyword search only.
+7. Board enrichment is embeddings only for now. Full graph enrichment (graph navigation over board
+   links) waits for the board graph planned in the prototype.
+8. DL-517 items 1, 3 and 4 stand: search, sort and filters stay at the top and visible.
+
+Broken if: a separate "Waiting on you" block returns; a column or card cannot be moved by the
+person; a hidden column cannot be shown again; the phone shows more than one column at a time; the
+desktop column count follows the window and not the panel; search ignores a filter it was given;
+vector search is offered while board embeddings are off.
+
+## DL-532 · A CARD'S TEXT STAYS `body` IN THE DATABASE AND API; THE APP LABELS IT "Details"; ATTACHMENTS SHARE ONE "+" (dev-ruled 2026-10-05, in chat)
+
+1. The stored field keeps its name `body` (the work node payload, the Rust types, the board MCP and
+   `card.body`). No migration.
+2. Everywhere the app shows it, the label is "Details" (DL-521), never "About this card".
+3. Attachments: one shared "+" component, the same on phone and desktop. On the phone it sits at the
+   far left of the keyboard bar above the system keyboard and beside Compose; on the desktop on the
+   card. Every attachment shows on its card, tied to the comment or the creation it came with, with
+   its metadata (DL-520 for where files are saved).
+
+Broken if: the label reads anything but "Details"; the "+" is a different component on phone and
+desktop; an attachment shows without the comment or creation it belongs to.
+
+## DL-533 · DEV TOOLING IS NOT PRODUCT; PYTHON IS ITS PINNED LANGUAGE; IT RETIRES PIECE BY PIECE (dev-ruled 2026-10-05, board card 82396e5c: "All your recs look right. Go")
+
+1. Dev tooling (`.claude/hooks`, `.claude/tools`) is not product. Its language is Python, pinned to
+   an exact version in CI and locally. Nothing of it is built into Hylla.
+2. `subagent_gate.py` is frozen: new bypass spellings are logged, not patched. It is deleted once a
+   probe proves workflow agents obey an agent type's `tools` list and reader/builder agent types
+   exist.
+3. `devices.py` and the reap sweep move into `cargo xtask`. Other tools port only when next
+   touched. `fail_closed.py` is deleted once Python is pinned.
+4. The commit-format and image-location guards move into `.githooks/pre-commit`; the `rg -r` and
+   lane-mint guards become settings deny rules; `board.py` is deleted after a second check finds no
+   caller.
+5. `.claude/tools` suites run in the local gate only; the hook suites run on Linux CI with Python
+   pinned.
+6. The agent-audit trio stays until dev lanes run through Hylla (GDD on a copy), when `audit.db`
+   and lagom replace it. The sandbox is not turned on now.
+
+Broken if: CI's Python is unpinned; `subagent_gate.py` gains a spelling patch; a dev tool lands in
+a product crate.
+
+## DL-534 · BOARD ANSWERS OF 2026-10-05 EVENING (dev-ruled, board cards e2e88424, 60578539, 373fff9b)
+
+1. Card attachments the person adds themselves are trusted (attachments card question 2: "yes").
+2. "Hylla's agents message only through the board" is a suggested best practice and the developer's
+   own setup, shipped as a default definition, never hardcoded (amends how DL-501 is described).
+3. Full phone history: build it in the sessions daemon with `alacritty_terminal` (audit card Q1 a).
+   The new dependency is approved (DL-382), pinned exactly.
+4. The board: the focused card takes the whole space the board had (no nested box look). The
+   search, sort and filter controls sit in a sticky collapsible menu behind a ">" / down-arrow
+   control instead of always open (amends DL-517 items 1 and 3). Design screenshots show only
+   what is being kept.
+5. Corner size (DL-425): screenshots of the options, then the developer picks (14-question card
+   item 1, rec e). Text sizes: name now, cut one area at a time with screenshots (item 2 a).
+6. Sending from the board (item 3): a message goes only to the agents @-mentioned in it, no
+   others; agents never see text the person saved but did not send; an answer closes a question
+   and a comment does not; "last keystroke wins" is enough for MVP across devices; card kinds
+   start from Tillsyn's set as sensible defaults, discussed, and users customise them per project.
+7. Agent levels (item 4): the person or the orchestrator above sets an agent's level; an agent may
+   not read one level up; sibling branches' boards are hidden from each other; the person is above
+   every level; an @ to an ended agent is refused, the text kept, with an option to forward it to
+   the orchestrator or to the next agent of that name (a separate id). Agents carry unique ids;
+   names may repeat.
+8. Outside library docs in code summaries (item 5): the recommendations stand (no condensing model
+   at MVP; measure E1–E3 first; raw docs outside the graph only if E1 fails; skip list and full-doc
+   fetch later; record types, traits, macros and constants before MVP).
+9. Security patches (item 7): a named security fix is taken at once and the phone is told.
+
+Broken if: an @-message reaches an agent it did not name; unsent text reaches any agent; the
+board's controls stay permanently open; agent ids repeat.

@@ -37,6 +37,10 @@
     /* The General font settings write these on each window's root. */
     --font-sans: var(--ui-font-family, 'Inter Variable', sans-serif);
     --font-mono: var(--code-font-family, "JetBrains Mono", SFMono-Regular, Menlo, monospace);
+    /* The keyboard's own marks (⇧ ⌦ ⌃ ⌥ ⌘ ⎋). Neither font above has them,
+     * and the fallback an engine reaches for draws some at half a letter's
+     * height; the system font is the one a Mac and an iPhone print them in. */
+    --font-keys: -apple-system, BlinkMacSystemFont, system-ui, "Apple Symbols", "Segoe UI Symbol", sans-serif;
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-border: var(--sidebar-border);
     --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -165,6 +169,12 @@
     }
   html {
     @apply font-sans;
+    }
+  /* The setting a Settings search opened: one mark, drawn the same on any row. */
+  [data-setting-found] {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+    border-radius: var(--radius-lg, 0.5rem);
     }
 }
 

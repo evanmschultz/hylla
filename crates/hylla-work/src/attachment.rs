@@ -12,6 +12,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use time::format_description::well_known::Rfc3339;
 
 use crate::WorkError;
 
@@ -382,6 +383,11 @@ pub struct AttachmentFile {
     size: u64,
     sha256: String,
     media_type: String,
+    /// When the file was attached, RFC 3339 in UTC. `work.db` keeps no clock
+    /// time of its own, so the record carries it. Absent on a record written
+    /// before it was kept, which a reader says rather than guesses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    added_at: Option<String>,
 }
 
 impl AttachmentFile {
@@ -451,7 +457,42 @@ impl AttachmentFile {
             size: bytes.len() as u64,
             sha256: sha256_hex(&bytes),
             media_type,
+            added_at: None,
         })
+    }
+
+    /// The same record, stamped as attached now.
+    ///
+    /// # Errors
+    /// [`WorkError::AttachmentPath`] when the clock reads as no date RFC 3339
+    /// can write.
+    pub(crate) fn added_now(self) -> Result<Self, WorkError> {
+        let at = time::OffsetDateTime::now_utc()
+            .format(&Rfc3339)
+            .map_err(|e| WorkError::AttachmentPath {
+                path: self.path.clone(),
+                reason: format!("the clock cannot be written as a date: {e}"),
+            })?;
+        Ok(Self {
+            added_at: Some(at),
+            ..self
+        })
+    }
+
+    /// When the file was attached, RFC 3339 in UTC; `None` on a record
+    /// written before the time was kept.
+    #[must_use]
+    pub fn added_at(&self) -> Option<&str> {
+        self.added_at.as_deref()
+    }
+
+    /// The folder the file is in on the machine that attached it.
+    #[must_use]
+    pub fn folder(&self) -> &str {
+        Path::new(&self.path)
+            .parent()
+            .and_then(|p| p.to_str())
+            .unwrap_or(&self.path)
     }
 
     /// Absolute path of the file on the machine that attached it.
@@ -574,6 +615,11 @@ impl AttachmentFile {
                 "attachment hash {:?} is not SHA-256 hex",
                 self.sha256
             ));
+        }
+        if let Some(at) = &self.added_at
+            && time::OffsetDateTime::parse(at, &Rfc3339).is_err()
+        {
+            return Err(format!("attachment time {at:?} is not RFC 3339"));
         }
         checked_media_type(&self.media_type)
             .map(drop)
@@ -1326,6 +1372,7 @@ mod tests {
                 size: 10,
                 sha256: sha256_hex(b"KEY=secret"),
                 media_type: "text/plain".to_owned(),
+                added_at: None,
             };
             let err = record.read_verified(&policy()).unwrap_err();
             assert!(
@@ -1333,6 +1380,35 @@ mod tests {
                 "{name}: {err:?}"
             );
         }
+    }
+
+    /// A record written before the time was kept still reads, with no time,
+    /// and writes back without inventing one; a time that is not RFC 3339 is
+    /// refused as a malformed record.
+    #[test]
+    fn a_record_without_a_time_reads_back_and_a_bad_time_is_refused() {
+        let hash = sha256_hex(b"x");
+        let older = serde_json::json!({
+            "path": "/tmp/shot.png",
+            "size": 1,
+            "sha256": hash,
+            "media_type": "image/png",
+        });
+        let file: AttachmentFile = serde_json::from_value(older.clone()).expect("older record");
+        assert_eq!(file.added_at(), None);
+        assert_eq!(file.validate(), Ok(()));
+        assert_eq!(serde_json::to_value(&file).expect("write"), older);
+
+        let mut stamped = older;
+        stamped["added_at"] = "2026-10-05T16:25:16Z".into();
+        let file: AttachmentFile = serde_json::from_value(stamped.clone()).expect("stamped");
+        assert_eq!(file.added_at(), Some("2026-10-05T16:25:16Z"));
+        assert_eq!(file.validate(), Ok(()));
+
+        stamped["added_at"] = "yesterday".into();
+        let file: AttachmentFile = serde_json::from_value(stamped).expect("parses as text");
+        let err = file.validate().unwrap_err();
+        assert!(err.contains("not RFC 3339"), "{err}");
     }
 
     #[test]

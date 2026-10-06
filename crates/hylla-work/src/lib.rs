@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
-pub use head::WorkHead;
+pub use head::{WorkHead, added_order};
 
 use camino::Utf8Path;
 use futures::TryStreamExt;
@@ -2353,8 +2353,9 @@ impl WorkGraph {
     }
 
     /// Records `file` as attached to `target`: a new attachment node holding
-    /// the file's path, size, hash and media type, with its `attached_to` edge,
-    /// in one guarded write. The file itself is never copied.
+    /// the file's path, size, hash, media type and the time it was attached,
+    /// with its `attached_to` edge, in one guarded write. The file itself is
+    /// never copied.
     ///
     /// # Errors
     /// [`WorkError::UnknownRef`] for a missing target,
@@ -2397,13 +2398,13 @@ impl WorkGraph {
             branch: None,
             refs: Vec::new(),
             archived: false,
-            attachment: Some(file),
+            attachment: Some(file.added_now()?),
         };
         self.insert(fresh, &key, &[(WorkEdgeKind::AttachedTo, target.clone())])
             .await
     }
 
-    /// The attachments on `target` at HEAD, in id order.
+    /// The attachments on `target` at HEAD, in the order they were attached.
     ///
     /// # Errors
     /// Malformed row or storage failure.
@@ -2417,12 +2418,10 @@ impl WorkGraph {
             })
             .try_collect()
             .await?;
-        let mut ids: Vec<NodeId> = rows
-            .into_iter()
-            .filter(|e| e.relation_kind.as_deref() == Some(WorkEdgeKind::AttachedTo.as_str()))
-            .map(|e| e.from)
-            .collect();
-        ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        let ids = head::added_order(
+            rows.iter()
+                .filter(|e| e.relation_kind.as_deref() == Some(WorkEdgeKind::AttachedTo.as_str())),
+        );
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
             out.push(self.read_node(&id).await?);
@@ -2479,6 +2478,40 @@ impl WorkGraph {
                 reason: format!("read task failed: {e}"),
             })??;
         Ok((node, bytes))
+    }
+
+    /// The attachment `id` with its file as it is on disk NOW: sized and
+    /// hashed afresh under `policy`, whatever was recorded when it was
+    /// attached. A link is followed to the file as it stands, so a decision
+    /// about it must be about these bytes, not the ones attached.
+    ///
+    /// # Errors
+    /// [`WorkError::UnknownAttachment`], or what
+    /// [`AttachmentFile::probe`] refuses for the file as it is now.
+    pub async fn attachment_now(
+        &self,
+        id: &NodeId,
+        policy: &AttachPolicy,
+    ) -> Result<(WorkNode, AttachmentFile), WorkError> {
+        let node = self.attachment(id).await?;
+        let file = node
+            .attachment
+            .clone()
+            .ok_or_else(|| WorkError::UnknownAttachment {
+                id: id.as_str().to_owned(),
+            })?;
+        let policy = self.attach_policy(policy.clone());
+        let path = std::path::PathBuf::from(file.path());
+        let media_type = file.media_type().to_owned();
+        let now = tokio::task::spawn_blocking(move || {
+            AttachmentFile::probe(&path, Some(&media_type), &policy)
+        })
+        .await
+        .map_err(|e| WorkError::AttachmentGone {
+            path: node.body.clone(),
+            reason: format!("read task failed: {e}"),
+        })??;
+        Ok((node, now))
     }
 }
 
