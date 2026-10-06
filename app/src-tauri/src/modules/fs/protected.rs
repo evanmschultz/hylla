@@ -115,9 +115,20 @@ pub fn homes() -> Vec<PathBuf> {
     home_list(dirs::home_dir(), account)
 }
 
-fn home_list(env: Option<PathBuf>, account: Option<PathBuf>) -> Vec<PathBuf> {
-    let mut homes: Vec<PathBuf> = env.into_iter().chain(account).collect();
-    homes.dedup();
+/// `env` and `account`, each also by its real path. A home named through a
+/// link is reached by its real path too, and that spelling must still match.
+/// Resolving a home reads only the home and its parents, never a folder the
+/// declaration names inside it; a home that does not resolve keeps its given
+/// spelling only.
+pub fn home_list(env: Option<PathBuf>, account: Option<PathBuf>) -> Vec<PathBuf> {
+    let given: Vec<PathBuf> = env.into_iter().chain(account).collect();
+    let real = given.iter().filter_map(|h| std::fs::canonicalize(h).ok());
+    let mut homes: Vec<PathBuf> = Vec::new();
+    for home in given.iter().cloned().chain(real) {
+        if !homes.contains(&home) {
+            homes.push(home);
+        }
+    }
     homes
 }
 

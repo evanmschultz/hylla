@@ -377,6 +377,59 @@ fn guard_matches_a_root_reached_through_a_symlink() {
     assert_eq!(res.skipped_protected.len(), 2);
 }
 
+/// HOME names the home through a link, and the declaration is expanded from
+/// it: a walk or listing from the home's real path still never opens
+/// Pictures, and a link to Pictures by its real path is still caught.
+#[cfg(unix)]
+#[test]
+fn a_home_named_through_a_link_guards_its_real_path_too() {
+    let fx = FsFixture::new();
+    fx.write("code/app.rs", "needle\n");
+    fx.write("Pictures/secret.txt", "needle\n");
+    let link_parent = tempfile::TempDir::new().unwrap();
+    let home_link = link_parent.path().join("home-link");
+    std::os::unix::fs::symlink(&fx.root, &home_link).unwrap();
+    let homes = hylla_app_lib::modules::fs::protected::home_list(Some(home_link), None);
+    let set = Arc::new(
+        ProtectedSet::declared(&["~/Pictures".to_string()], &[], &homes).expect("declared"),
+    );
+    let pictures = fx.root.join("Pictures");
+    let wires = Tripwires {
+        guarded: vec![pictures.join(".gitignore")],
+        control: fx.root.join(".gitignore"),
+    };
+    let ws = WorkspaceEnv::from_option(None);
+    let want = [to_canon(&pictures)];
+
+    wires.arm();
+    let res = list_files_in(&fx.root, 1000, 16, false, set.clone());
+    wires.assert_untouched("fs_list_files from the real path");
+    assert_eq!(res.files, ["code/app.rs"]);
+    assert_eq!(res.skipped_protected, want);
+
+    wires.arm();
+    let res = glob_in(&fx.root, &fx.root_str(), &ws, "**/*", 100, set.clone()).expect("glob");
+    wires.assert_untouched("fs_glob from the real path");
+    assert_eq!(res.skipped_protected, want);
+
+    let mut statted: Vec<PathBuf> = Vec::new();
+    let entries = read_dir_with(&fx.root, false, false, &set, &mut |p| {
+        statted.push(p.to_path_buf());
+        std::fs::metadata(p)
+    })
+    .expect("read_dir");
+    let pics = entries.iter().find(|e| e.name == "Pictures").unwrap();
+    assert!(pics.protected, "Pictures is not marked protected");
+    assert!(!statted.contains(&pictures), "stat reached {statted:?}");
+
+    let link = fx.root.join("code/real-pics");
+    std::os::unix::fs::symlink(&pictures, &link).unwrap();
+    assert!(
+        set.link_reaches_protected(&link, &fx.root.join("code")),
+        "a link to Pictures by its real path is not seen to reach it"
+    );
+}
+
 /// `path` with its last component in capitals, which a volume that ignores
 /// case opens as the same folder. Refuses a volume that does not, where the
 /// tests below would prove nothing.
