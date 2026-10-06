@@ -714,6 +714,105 @@ mod unix {
             );
         }
 
+        /// Starts `cmd` on a PTY as a pane does, with no `-c`, types `exit`,
+        /// and returns what the user's files wrote to `log`.
+        fn run_on_a_pty(cmd: CommandBuilder, log: &Path) -> String {
+            use portable_pty::{native_pty_system, PtySize};
+            use std::io::{Read, Write};
+            use std::time::{Duration, Instant};
+
+            let pair = native_pty_system()
+                .openpty(PtySize {
+                    rows: 24,
+                    cols: 120,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .unwrap();
+            let mut reader = pair.master.try_clone_reader().unwrap();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while matches!(reader.read(&mut buf), Ok(n) if n > 0) {}
+            });
+            let mut writer = pair.master.take_writer().unwrap();
+            let mut child = pair.slave.spawn_command(cmd).unwrap();
+            drop(pair.slave);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            // The last file a login shell reads is .zlogin: typed before it
+            // has run, `exit` would land in a shell still starting.
+            while !std::fs::read_to_string(log)
+                .unwrap_or_default()
+                .contains("zlogin")
+            {
+                assert!(Instant::now() < deadline, "zsh never finished starting");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            writer.write_all(b"exit\r").unwrap();
+            while child.try_wait().unwrap().is_none() {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    panic!("zsh never exited");
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            std::fs::read_to_string(log).unwrap()
+        }
+
+        /// A pane's shell reads the user's startup files as a login terminal
+        /// does: the same files, in the same order, as a login interactive
+        /// shell. Terminal.app starts `zsh` as a login shell on a tty.
+        #[test]
+        fn a_panes_zsh_reads_the_users_files_as_a_login_terminal_does() {
+            let Some(zsh) = ["/bin/zsh", "/usr/bin/zsh"]
+                .into_iter()
+                .find(|p| Path::new(p).is_file())
+            else {
+                eprintln!(
+                    "SKIP a_panes_zsh_reads_the_users_files_as_a_login_terminal_does: no zsh"
+                );
+                return;
+            };
+            let start = |hylla: bool| {
+                let home = tempfile::tempdir().unwrap();
+                let root = tempfile::tempdir().unwrap();
+                let log = home.path().join("sourced");
+                for file in ["zshenv", "zprofile", "zshrc", "zlogin"] {
+                    std::fs::write(
+                        home.path().join(format!(".{file}")),
+                        format!(
+                            "print -r -- \"{file} login=${{options[login]}} interactive=${{options[interactive]}}\" >> '{}'\n",
+                            log.display()
+                        ),
+                    )
+                    .unwrap();
+                }
+                let mut cmd = CommandBuilder::new(zsh);
+                cmd.env("HOME", home.path());
+                cmd.env_remove("ZDOTDIR");
+                cmd.env_remove(super::super::USER_ZDOTDIR_ENV);
+                cmd.cwd(home.path());
+                if hylla {
+                    apply_shell_init(&mut cmd, &Shell::Zsh, zsh, Ok(root.path()));
+                } else {
+                    cmd.arg("-l");
+                }
+                run_on_a_pty(cmd, &log)
+            };
+
+            let terminal = start(false);
+            let pane = start(true);
+            let expected = [
+                "zshenv login=on interactive=on",
+                "zprofile login=on interactive=on",
+                "zshrc login=on interactive=on",
+                "zlogin login=on interactive=on",
+            ]
+            .map(|l| format!("{l}\n"))
+            .concat();
+            assert_eq!(terminal, expected, "control: a plain login zsh");
+            assert_eq!(pane, terminal);
+        }
+
         #[test]
         fn the_injected_zshenv_carries_the_header_the_check_reads() {
             assert!(ZSHENV.starts_with(super::super::ZSHENV_HEADER));

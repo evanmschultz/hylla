@@ -158,6 +158,7 @@ vi.mock("./rendererPool", () => {
       pool.state.bound.delete(id);
     },
     discardRetainedSlot: noop,
+    ensureTerminalFace: async () => {},
     isLeafAltScreen: () => false,
     parkLeafSlot: noop,
     refreshLeafSlot: noop,
