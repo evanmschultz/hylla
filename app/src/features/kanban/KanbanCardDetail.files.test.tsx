@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 
-import type {
-  AttachmentPlace,
-  HyllaClient,
-  KanbanFreeCard,
-  SavedAttachment,
-} from "@/lib/hylla";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
+import {
+  type AttachmentPlace,
+  type HyllaClient,
+  HyllaClientError,
+  type KanbanFreeCard,
+  type SavedAttachment,
+} from "@/lib/hylla";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import {
   cleanup,
@@ -82,6 +83,11 @@ function client(): HyllaClient {
       saved(name),
     ),
     cardAttach: vi.fn(async () => []),
+    kanbanCardComment: vi.fn(async () => ({
+      node_id: "hylla.work@main/comment/c",
+      card_id: CARD,
+      attached: 1,
+    })),
     kanbanCardAnswer: vi.fn(async () => ({
       answer_id: "hylla.work@main/answer/a",
       run_id: null,
@@ -120,37 +126,114 @@ function panel(c: HyllaClient, onStale = vi.fn()) {
 }
 
 describe("a new file on a card", () => {
-  it("is saved in the working folder's project and linked to the card, and the board is read again", async () => {
+  it("goes with a comment, saved in the working folder's project, and the board is read again", async () => {
     const c = client();
-    const onStale = panel(c);
-    const section = screen.getByRole("region", { name: "Linked files (0)" });
-    const [group] = within(section).getAllByTestId("add-files");
-    await within(group).findByText("Saves to hylla/.hylla/attachments");
-    // Nothing on a card waits on a decision any more.
-    expect(within(group).queryByTestId("add-files-waits")).toBeNull();
-    pickInto(group, "layout.png");
-    await waitFor(() =>
-      expect(c.cardAttach).toHaveBeenCalledWith(CARD, null, [
-        saved("layout.png").path,
-      ]),
+    const onAnswered = vi.fn();
+    render(
+      <KanbanCardDetail
+        card={boardCard()}
+        client={c}
+        onAnswered={onAnswered}
+        onClose={vi.fn()}
+        onDeleted={vi.fn()}
+        onArchived={vi.fn()}
+        onMoved={vi.fn()}
+      />,
     );
+    // No file hangs on the card with no words: the card's "+" is its pinned
+    // box's, beside Send, and says where files go with the button.
+    expect(screen.queryByRole("region", { name: /^Linked files/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Comment instead" }));
+    const form = screen.getByTestId("kanban-comment-form");
+    const group = within(form).getByTestId("add-files");
+    const place = await within(group).findByText(
+      "Saves to hylla/.hylla/attachments",
+    );
+    expect(
+      within(group)
+        .getByRole("button", { name: "Add file" })
+        .getAttribute("aria-describedby")
+        ?.split(" "),
+    ).toContain(place.id);
+    pickInto(group, "layout.png");
+    await within(form).findByText("layout.png");
     expect(c.attachmentSave).toHaveBeenCalledWith(
       "/work/hylla/app",
       expect.any(File),
       "layout.png",
     );
-    await waitFor(() => expect(onStale).toHaveBeenCalled());
+    const send = within(form).getByRole("button", { name: "Send comment" });
+    expect(send.hasAttribute("disabled")).toBe(true);
+
+    fireEvent.change(within(form).getByRole("textbox"), {
+      target: { value: "The layout I mean" },
+    });
+    fireEvent.click(send);
+    await waitFor(() =>
+      expect(c.kanbanCardComment).toHaveBeenCalledWith(
+        CARD,
+        expect.stringMatching(/^[0-9a-f-]{36}$/),
+        "The layout I mean",
+        [saved("layout.png").path],
+      ),
+    );
+    await waitFor(() => expect(onAnswered).toHaveBeenCalled());
+    expect(screen.getByTestId("kanban-answer-status").textContent).toBe(
+      "Comment saved.",
+    );
+    // Sent: the box is empty and its files are gone from it.
+    expect(
+      (within(form).getByRole("textbox") as HTMLTextAreaElement).value,
+    ).toBe("");
+    expect(within(form).queryByText("layout.png")).toBeNull();
+    expect(c.cardAttach).not.toHaveBeenCalled();
+  });
+
+  it("keeps the text and files when the comment is refused, and sends again under the same key", async () => {
+    const c = client();
+    const refused = new HyllaClientError(
+      "http",
+      "Hylla will not attach this file.",
+      {
+        status: 409,
+        body: { error: "Hylla will not attach this file.", detail: "File: x" },
+      },
+    );
+    (c.kanbanCardComment as ReturnType<typeof vi.fn>)
+      .mockRejectedValueOnce(refused)
+      .mockResolvedValueOnce({ node_id: "n", card_id: CARD, attached: 0 });
+    panel(c);
+    fireEvent.click(screen.getByRole("button", { name: "Comment instead" }));
+    const form = screen.getByTestId("kanban-comment-form");
+    fireEvent.change(within(form).getByRole("textbox"), {
+      target: { value: "Try this" },
+    });
+    fireEvent.click(within(form).getByRole("button", { name: "Send comment" }));
+    const alert = await within(form).findByRole("alert");
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(alert.textContent).toContain("Comment not saved");
+    expect(alert.textContent).toContain("Hylla will not attach this file.");
+    expect(alert.textContent).toContain("Your text is kept.");
+    expect(
+      (within(form).getByRole("textbox") as HTMLTextAreaElement).value,
+    ).toBe("Try this");
+
+    fireEvent.click(within(form).getByRole("button", { name: "Send comment" }));
+    await waitFor(() => expect(c.kanbanCardComment).toHaveBeenCalledTimes(2));
+    const keys = (
+      c.kanbanCardComment as ReturnType<typeof vi.fn>
+    ).mock.calls.map((call) => call[1]);
+    expect(keys[0]).toBe(keys[1]);
   });
 });
 
-describe("a new file on an answer", () => {
-  it("rides with the answer, can be left out before sending, and is gone from the box once sent", async () => {
+describe("a new file on a reply", () => {
+  it("rides with the reply, can be left out before sending, and is gone from the box once sent", async () => {
     const c = client();
     panel(c);
     const form = screen.getByTestId("kanban-answer-form");
     const group = within(form).getByTestId("add-files");
     await within(group).findByText(/Saves to/);
-    expect(within(group).queryByTestId("add-files-waits")).toBeNull();
     pickInto(group, "a.png");
     await within(form).findByText("a.png");
     pickInto(group, "b.png");
@@ -163,13 +246,13 @@ describe("a new file on an answer", () => {
     fireEvent.change(within(form).getByRole("textbox"), {
       target: { value: "the second" },
     });
-    fireEvent.click(within(form).getByRole("button", { name: "Send answer" }));
+    fireEvent.click(within(form).getByRole("button", { name: "Send reply" }));
     await waitFor(() =>
       expect(c.kanbanCardAnswer).toHaveBeenCalledWith(CARD, Q, "the second", [
         saved("b.png").path,
       ]),
     );
-    // The card's own files were not touched by the answer's.
+    // The card's own files were not touched by the reply's.
     expect(c.cardAttach).not.toHaveBeenCalled();
   });
 });

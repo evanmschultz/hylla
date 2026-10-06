@@ -21,12 +21,15 @@ use hylla_fe_api::attachment_save::{
     files_inside_open_folders, inside_open_folders, AttachmentPlace, AttachmentSaveError,
     AttachmentSaveRefusal, OpenFolderUse, SavedAttachment, UploadPart, UploadStep,
 };
+use hylla_fe_api::card_write::{card_comment, card_create, card_write_refusal, CardWriteError};
 use hylla_fe_api::work_board::{
     attachment_read, attachment_refusal, attachment_trust, attachment_trust_set, file_trust_rows,
     owner_decision, sentence, the_file, AttachmentRefusal, AttachmentTrust, FileTrustRow,
     KanbanBoardError,
 };
-use hylla_fe_api::{KanbanAttachment, WorkError};
+use hylla_fe_api::{
+    CardCommentRequest, CardCreateRequest, CardWriteOutcome, KanbanAttachment, WorkError,
+};
 use hylla_settings::{AttachmentLimits, SettingsDb};
 use tauri::State;
 
@@ -535,6 +538,73 @@ pub async fn hylla_card_attach(
     card_attach_impl(&state, &registry, request).await
 }
 
+fn write_refused(e: &CardWriteError) -> AttachmentSaveRefusal {
+    if matches!(
+        e,
+        CardWriteError::Board(_) | CardWriteError::Settings(_) | CardWriteError::Work(_)
+    ) {
+        log::warn!("hylla: a card or comment was not saved: {e}");
+    }
+    card_write_refusal(e)
+}
+
+/// Tauri-free core of [`hylla_card_create`].
+pub(crate) async fn card_create_impl(
+    state: &HyllaState,
+    registry: &WorkspaceRegistry,
+    request: CardCreateRequest,
+) -> Result<CardWriteOutcome, AttachmentSaveRefusal> {
+    files_authorized(registry, &request.attachments)?;
+    card_create(
+        state.work(),
+        state.settings(),
+        state.card_answer().developer(),
+        request,
+    )
+    .await
+    .map_err(|e| write_refused(&e))
+}
+
+/// The person makes a board card, with the files they added in the
+/// composer attached to it. Every file must be inside a folder open in
+/// Hylla, and every check runs before anything is written.
+#[tauri::command]
+pub async fn hylla_card_create(
+    state: State<'_, HyllaState>,
+    registry: State<'_, WorkspaceRegistry>,
+    request: CardCreateRequest,
+) -> Result<CardWriteOutcome, AttachmentSaveRefusal> {
+    card_create_impl(&state, &registry, request).await
+}
+
+/// Tauri-free core of [`hylla_card_comment`].
+pub(crate) async fn card_comment_impl(
+    state: &HyllaState,
+    registry: &WorkspaceRegistry,
+    request: CardCommentRequest,
+) -> Result<CardWriteOutcome, AttachmentSaveRefusal> {
+    files_authorized(registry, &request.attachments)?;
+    card_comment(
+        state.work(),
+        state.settings(),
+        state.card_answer().developer(),
+        request,
+    )
+    .await
+    .map_err(|e| write_refused(&e))
+}
+
+/// The person comments on a card, with the files they added in the composer
+/// attached to the comment. Checked as [`hylla_card_create`] is.
+#[tauri::command]
+pub async fn hylla_card_comment(
+    state: State<'_, HyllaState>,
+    registry: State<'_, WorkspaceRegistry>,
+    request: CardCommentRequest,
+) -> Result<CardWriteOutcome, AttachmentSaveRefusal> {
+    card_comment_impl(&state, &registry, request).await
+}
+
 /// The attachment size limit on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1030,6 +1100,256 @@ mod tests {
         ] {
             assert!(!words.contains("desktop"), "{words}");
         }
+    }
+
+    /// A project folder open in Hylla, with a file in it and a file outside
+    /// it, and a board card with a comment on it and another card beside it.
+    struct AttachScene {
+        _root: tempfile::TempDir,
+        _outside_dir: tempfile::TempDir,
+        state: HyllaState,
+        registry: WorkspaceRegistry,
+        project: std::path::PathBuf,
+        inside: String,
+        outside: String,
+        card: hylla_fe_api::WorkNode,
+        comment: hylla_fe_api::WorkNode,
+        other: hylla_fe_api::WorkNode,
+    }
+
+    async fn attach_scene() -> AttachScene {
+        use hylla_fe_api::{DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind, WorkNodeKind};
+
+        let root = tempfile::tempdir().expect("root");
+        let (state, _storage) = crate::hylla::test_state(root.path()).await;
+        let project = root.path().join("project");
+        std::fs::create_dir_all(&project).expect("project");
+        let project = project.canonicalize().expect("real");
+        let registry = WorkspaceRegistry::default();
+        registry.authorize(&project).expect("open the project");
+        let inside = project.join("shot.png");
+        std::fs::write(&inside, b"\x89PNG\r\n\x1a\ninside").expect("inside");
+        let outside_dir = tempfile::tempdir().expect("outside");
+        let outside = outside_dir
+            .path()
+            .canonicalize()
+            .expect("real")
+            .join("secret.txt");
+        std::fs::write(&outside, b"outside").expect("outside");
+        state
+            .settings()
+            .vocab_column_declare("todo", 1000)
+            .await
+            .expect("column");
+        let author = || hylla_fe_api::Author::new("orchestrator").expect("author");
+        let columns = DeclaredColumns::new(["todo"]).expect("columns");
+        let new_card = |key: &str| NewCard {
+            key: key.to_owned(),
+            author: author(),
+            title: key.to_owned(),
+            column: "todo".to_owned(),
+            body: "b".to_owned(),
+        };
+        let card = state
+            .work()
+            .create_card(new_card("files"), &columns)
+            .await
+            .expect("card");
+        let other = state
+            .work()
+            .create_card(new_card("other"), &columns)
+            .await
+            .expect("other card");
+        let comment = state
+            .work()
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "said".to_owned(),
+                    author: author(),
+                    body: "see the shot".to_owned(),
+                },
+                &[(WorkEdgeKind::On, card.id.clone())],
+            )
+            .await
+            .expect("comment");
+        AttachScene {
+            _root: root,
+            _outside_dir: outside_dir,
+            state,
+            registry,
+            project,
+            inside: inside.display().to_string(),
+            outside: outside.display().to_string(),
+            card,
+            comment,
+            other,
+        }
+    }
+
+    /// The board card as a reader sees it.
+    async fn card_read(state: &HyllaState, id: &str) -> hylla_fe_api::KanbanFreeCard {
+        hylla_fe_api::work_board::kanban_card(state.work(), id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("a board card")
+    }
+
+    /// What the desktop's "+" calls: a file inside an open folder attaches to
+    /// the node it was added on, as the developer, with when it was added and
+    /// the folder it is in, and opens with no "trust this file?" prompt. A
+    /// file outside the open folders, one that cannot be read, or a node not
+    /// on the card refuses the whole call before anything is attached.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn card_attach_ties_the_persons_file_to_where_it_was_added() {
+        let s = attach_scene().await;
+        let request =
+            |target: Option<&hylla_fe_api::WorkNode>, paths: Vec<String>| CardAttachRequest {
+                card_id: s.card.id.as_str().to_owned(),
+                target_id: target.map(|t| t.id.as_str().to_owned()),
+                paths,
+            };
+        let nothing_attached = || async {
+            let card = card_read(&s.state, s.card.id.as_str()).await;
+            card.attachments.is_empty() && card.comments.iter().all(|c| c.attachments.is_empty())
+        };
+
+        let outside = card_attach_impl(
+            &s.state,
+            &s.registry,
+            request(None, vec![s.inside.clone(), s.outside.clone()]),
+        )
+        .await
+        .expect_err("a file outside the open folders");
+        assert_eq!(
+            outside.error,
+            "That file is outside the folders open in Hylla."
+        );
+        assert!(nothing_attached().await, "nothing was attached");
+
+        let gone = s.project.join("gone.png").display().to_string();
+        card_attach_impl(
+            &s.state,
+            &s.registry,
+            request(Some(&s.comment), vec![s.inside.clone(), gone]),
+        )
+        .await
+        .expect_err("a file that is not there");
+        assert!(
+            nothing_attached().await,
+            "the file before it was not attached either"
+        );
+
+        let elsewhere = card_attach_impl(
+            &s.state,
+            &s.registry,
+            request(Some(&s.other), vec![s.inside.clone()]),
+        )
+        .await
+        .expect_err("a node on another card");
+        assert_eq!(
+            elsewhere.error,
+            "This card changed, so the file was not attached."
+        );
+        assert!(nothing_attached().await);
+
+        let attached = card_attach_impl(
+            &s.state,
+            &s.registry,
+            request(Some(&s.comment), vec![s.inside.clone()]),
+        )
+        .await
+        .expect("attached");
+        assert_eq!(attached.len(), 1);
+        let a = &attached[0];
+        assert_eq!(
+            (a.file_name.as_str(), a.author.as_str()),
+            ("shot.png", crate::hylla::DEVELOPER)
+        );
+        assert_eq!(a.folder, s.project.display().to_string());
+        assert!(a.added_at.is_some(), "the time it was added is kept");
+
+        let card = card_read(&s.state, s.card.id.as_str()).await;
+        assert!(
+            card.attachments.is_empty(),
+            "it hangs on the comment, not the card"
+        );
+        assert_eq!(card.comments.len(), 1);
+        assert_eq!(card.comments[0].attachments, attached);
+        assert_eq!(
+            attachment_part_desktop(&s.state, &a.attachment_id, 0, usize::MAX)
+                .await
+                .expect("the person's own file opens unasked"),
+            b"\x89PNG\r\n\x1a\ninside"
+        );
+    }
+
+    /// A card or a comment the person writes carries the files added in its
+    /// composer, and a file outside the open folders refuses it whole.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_card_and_a_comment_carry_their_files() {
+        let s = attach_scene().await;
+        let refused = card_create_impl(
+            &s.state,
+            &s.registry,
+            CardCreateRequest {
+                key: "k-out".to_owned(),
+                title: "With a secret".to_owned(),
+                body: String::new(),
+                column: "todo".to_owned(),
+                attachments: vec![s.outside.clone()],
+            },
+        )
+        .await
+        .expect_err("outside");
+        assert_eq!(
+            refused.error,
+            "That file is outside the folders open in Hylla."
+        );
+        assert!(
+            hylla_fe_api::work_board::kanban_card(s.state.work(), "hylla.work@main/card/k-out")
+                .await
+                .expect("read")
+                .free_card
+                .is_none(),
+            "no card was written"
+        );
+
+        let made = card_create_impl(
+            &s.state,
+            &s.registry,
+            CardCreateRequest {
+                key: "k-in".to_owned(),
+                title: "With a shot".to_owned(),
+                body: "Details".to_owned(),
+                column: "todo".to_owned(),
+                attachments: vec![s.inside.clone()],
+            },
+        )
+        .await
+        .expect("created");
+        let card = card_read(&s.state, &made.card_id).await;
+        assert_eq!(card.author, crate::hylla::DEVELOPER);
+        assert_eq!(card.attachments.len(), 1);
+
+        let said = card_comment_impl(
+            &s.state,
+            &s.registry,
+            CardCommentRequest {
+                card_id: made.card_id.clone(),
+                key: "c-in".to_owned(),
+                text: "and this".to_owned(),
+                attachments: vec![s.inside.clone()],
+            },
+        )
+        .await
+        .expect("commented");
+        let card = card_read(&s.state, &made.card_id).await;
+        assert_eq!(card.comments.len(), 1);
+        assert_eq!(card.comments[0].id, said.node_id);
+        assert_eq!(card.comments[0].attachments.len(), 1);
+        assert_eq!(card.attachments.len(), 1, "the card keeps only its own");
     }
 
     /// A refusal that names a setting tells the phone reader to change it on

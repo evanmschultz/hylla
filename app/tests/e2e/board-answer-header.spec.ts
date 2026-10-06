@@ -10,10 +10,10 @@ import {
 import { workWrite } from "./work-writes";
 
 /**
- * Answering a board question against the LIVE devserver (HYLLA.md §9): the
- * card's header gives its room to the question while an answer is typed,
- * Delete sits away from Back and asks first, and a column shows its declared
- * words, never its id.
+ * Replying to a board question against the LIVE devserver (HYLLA.md §9): the
+ * card's header gives its room to the thread while a reply is typed in the box
+ * pinned under it, Delete sits away from Back and asks first, and a column
+ * shows its declared words, never its id.
  *
  * The keyboard is a stand-in (`fake-keyboard.ts` says what it cannot show).
  *
@@ -64,14 +64,14 @@ async function open(page: Page, card: FreeCard, phone: boolean) {
   if (phone) await mountPhoneHandling(page);
   const detail = page.getByTestId("kanban-card-detail");
   const question = detail.getByRole("listitem", { name: HEADLINE });
-  const box = question.getByRole("textbox", {
-    name: `Your answer to: ${HEADLINE}`,
+  const box = detail.getByRole("textbox", {
+    name: `Your reply to: ${HEADLINE}`,
   });
   await expect(box).toBeFocused();
   return { detail, question, box };
 }
 
-/** Where the header, the question and the answer box sit on screen. */
+/** Where the header, the question and the pinned reply box sit on screen. */
 async function layout(page: Page) {
   return page.evaluate(() => {
     const panel = document.querySelector<HTMLElement>(
@@ -80,7 +80,7 @@ async function layout(page: Page) {
     const header = panel?.querySelector('[data-slot="card-header"]');
     const body = panel?.querySelector('[data-testid="kanban-card-body"]');
     const form = panel?.querySelector('[data-testid="kanban-answer-form"]');
-    const headline = form?.closest("li")?.querySelector("h4");
+    const headline = body?.querySelector("[data-question-id] h4");
     const back = panel?.querySelector('[data-testid="kanban-card-back"]');
     if (!panel || !header || !body || !form || !headline || !back)
       throw new Error("the card panel is not laid out");
@@ -106,7 +106,14 @@ async function layout(page: Page) {
       formTop: f.top,
       formBottom: f.bottom,
       sendBottom: send?.bottom ?? f.bottom,
-      formPinned: getComputedStyle(form).position === "sticky",
+      // Pinned under the thread: outside its scroller and below it, never
+      // laid over it.
+      formUnderThread:
+        !body.contains(form) &&
+        f.top >= b.bottom - 0.5 &&
+        !["sticky", "fixed", "absolute"].includes(
+          getComputedStyle(form).position,
+        ),
       headlineTop: h.top,
       headlineBottom: h.bottom,
       headlineOnTop: hit === headline || headline.contains(hit),
@@ -124,23 +131,23 @@ async function layout(page: Page) {
 }
 
 /**
- * The question's first line wholly on screen, above the box and the keyboard.
- * The box sits under the question in the flow, so scrolled up to the top of a
- * long question it is out of sight below, which is where it belongs.
+ * The question's first line wholly on screen in the thread, and the pinned
+ * box and its Send under the thread, above the keyboard.
  */
 function questionReadable(at: Awaited<ReturnType<typeof layout>>): string {
   const where = JSON.stringify(at);
   const shownBottom = Math.min(at.bodyBottom, at.keyboardTop);
-  const formShown = at.formTop < shownBottom;
-  if (formShown && at.sendBottom > at.keyboardTop + 0.5)
-    return `the answer box runs under the keyboard: ${where}`;
+  if (!at.formUnderThread)
+    return `the reply box is not pinned under the thread: ${where}`;
+  if (at.sendBottom > at.keyboardTop + 0.5)
+    return `the reply box runs under the keyboard: ${where}`;
   if (at.headlineTop < at.bodyTop - 0.5)
     return `the question is cut off above: ${where}`;
-  if (at.headlineBottom > at.formTop + 0.5)
-    return `the question is under the answer box: ${where}`;
+  if (at.headlineBottom > shownBottom + 0.5)
+    return `the question is cut off below: ${where}`;
   if (!at.headlineOnTop) return `something covers the question: ${where}`;
   // Room to read on: about four lines between the header and the box.
-  if ((formShown ? at.formTop : shownBottom) - at.bodyTop < 96)
+  if (shownBottom - at.bodyTop < 96)
     return `under four lines of question show: ${where}`;
   return "readable";
 }
@@ -163,7 +170,7 @@ const PHONES = [
 
 test.describe("answering a board question (live devserver)", () => {
   for (const phone of PHONES) {
-    test(`phone ${phone.name}: the header gives way to the question while an answer is typed`, async ({
+    test(`phone ${phone.name}: the header gives way to the thread while a reply is typed`, async ({
       page,
     }, testInfo) => {
       test.skip(
@@ -199,7 +206,9 @@ test.describe("answering a board question (live devserver)", () => {
       expect(typing.headerPx, "the header takes one line").toBeLessThanOrEqual(
         52,
       );
-      expect(typing.formPinned, "the box is in the flow").toBe(false);
+      expect(typing.formUnderThread, "the box is pinned under the thread").toBe(
+        true,
+      );
       expect(typing.backShown).toBe(false);
       // One header, never the header and a copy of it (DL-495 item 6).
       await expect(detail.getByTestId("kanban-card-head-bar")).toHaveCount(0);
@@ -209,19 +218,19 @@ test.describe("answering a board question (live devserver)", () => {
       await expect(title).toBeVisible();
       await expect(detail).toHaveAccessibleName(card.title);
 
-      // A long question is read by scrolling it; nothing is pinned over it,
-      // and the header stays away. The box sits under the question, near the
-      // card's end, so the question is read by scrolling back up from it.
+      // A long question is read by scrolling the thread; nothing is laid
+      // over it, the header stays away, and the box stays pinned under it,
+      // in view, with what is typed.
       await question.getByText("Show full question").click();
       await box.focus();
       await expect
         .poll(async () => (await layout(page)).scrollable)
         .toBeGreaterThan(1000);
-      // WebKit brings a focused box into view a frame after the focus.
+      await wheel(page, 800);
       await expect
         .poll(async () => (await layout(page)).scrollTop)
         .toBeGreaterThan(600);
-      await wheel(page, -800);
+      await wheel(page, -400);
       await expect
         .poll(async () => {
           const at = await layout(page);
@@ -230,11 +239,13 @@ test.describe("answering a board question (live devserver)", () => {
         .toBeGreaterThan(400);
       const mid = await layout(page);
       expect(mid.head).toBe("hidden");
-      expect(mid.formPinned).toBe(false);
+      expect(mid.formUnderThread).toBe(true);
       expect(
         mid.scrollable - mid.scrollTop,
         "not at the end of the card",
       ).toBeGreaterThan(100);
+      await expect(box).toBeInViewport({ ratio: 1 });
+      await expect(box).toBeFocused();
       // Last in each step: a screenshot resizes the window, which the phone
       // handling answers as a turn by bringing the box back into view.
       await shot("3-long-scrolled");
@@ -262,9 +273,7 @@ test.describe("answering a board question (live devserver)", () => {
       ).toEqual([]);
 
       // Scrolling back up to re-read keeps the header away: the room is the
-      // question's while an answer is typed above the keyboard.
-      // Typing brought the line being typed back into sight, so the reading
-      // starts from where the box is now.
+      // thread's while a reply is typed above the keyboard.
       const atBox = (await layout(page)).scrollTop;
       await wheel(page, -60);
       await expect
@@ -314,10 +323,10 @@ test.describe("answering a board question (live devserver)", () => {
       const tight = await detail.evaluate(
         (el) => (el as HTMLElement).dataset.cardTight !== undefined,
       );
-      // The smaller phone is the tight one, so the case is never skipped.
-      expect(tight, "a 375x667 card is tight with the keyboard up").toBe(
-        phone.name === "375x667",
-      );
+      // With the reply box pinned under the thread, and grown to three
+      // lines, the whole header leaves the thread under four lines on both
+      // phones, so the case is never skipped.
+      expect(tight, "the card is tight with the keyboard up").toBe(true);
       if (tight) {
         const backBox = await detail
           .getByRole("button", { name: "Back to board" })
@@ -418,7 +427,7 @@ test.describe("answering a board question (live devserver)", () => {
     await mountPhoneHandling(page);
     const detail = page.getByTestId("kanban-card-detail");
     const box = detail.getByRole("textbox", {
-      name: `Your answer to: ${ASKED}`,
+      name: `Your reply to: ${ASKED}`,
     });
     await expect(box).toBeFocused();
     await showKeyboard(page, Math.round(336 / ZOOM));
@@ -435,16 +444,16 @@ test.describe("answering a board question (live devserver)", () => {
         const panel = document.querySelector(
           '[data-testid="kanban-card-detail"]',
         );
-        const body = panel?.querySelector('[data-testid="kanban-card-body"]');
         const form = panel?.querySelector('[data-testid="kanban-answer-form"]');
+        // The pinned box's own area, which scrolls if what it holds outgrows it.
+        const dock = form?.closest("[data-card-dock]");
         const field = form?.querySelector("textarea");
         const buttons = form?.querySelectorAll("button");
         const last = buttons?.[buttons.length - 1];
-        if (!body || !form || !field || !last)
-          throw new Error("no answer form");
+        if (!dock || !form || !field || !last) throw new Error("no reply form");
         const vv = window.visualViewport;
         const keyboardTop = vv ? vv.offsetTop + vv.height : window.innerHeight;
-        const shown = body.getBoundingClientRect();
+        const shown = dock.getBoundingClientRect();
         return {
           above: Math.max(0, shown.top - field.getBoundingClientRect().top),
           below: Math.max(
@@ -639,7 +648,7 @@ test.describe("answering a board question (live devserver)", () => {
     ).toBe(true);
     await expect(ask).toContainText("You lose the card.");
     await expect(ask).toContainText(
-      "Its questions, answers, comments and outcomes go with it.",
+      "Its questions, replies, comments and outcomes go with it.",
     );
     await expect(ask).toContainText("On it now: 1 question (1 still open).");
     await expect(ask).toContainText("This can't be undone.");
@@ -773,9 +782,14 @@ test.describe("answering a board question (live devserver)", () => {
     const question = detail.getByRole("listitem", { name: TITLE });
     const said = question.getByText("The card above is the question.");
     await expect(said).toBeVisible();
-    const box = question.getByRole("textbox", {
-      name: `Your answer to: ${TITLE}`,
+    // The pinned box says it replies to the card's question, and is heard as
+    // replying to the card's title.
+    const box = detail.getByRole("textbox", {
+      name: `Your reply to: ${TITLE}`,
     });
+    await expect(detail.getByTestId("kanban-answer-form")).toContainText(
+      "Reply to: this card's question",
+    );
     const saidAt = await said.boundingBox();
     const boxAt = await box.boundingBox();
     expect(saidAt?.y ?? 1e9, "said above the box").toBeLessThan(boxAt?.y ?? 0);

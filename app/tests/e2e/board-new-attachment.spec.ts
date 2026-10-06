@@ -9,8 +9,8 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
-import { AxeBuilder } from "./a11y-scan";
 import { transitionsDone } from "./a11y-ipc";
+import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
 import { workWrite } from "./work-writes";
 
@@ -19,7 +19,7 @@ import { workWrite } from "./work-writes";
  * TO IT (DL-473, DL-520). Against the LIVE devserver: each file the page adds
  * is written on disk by the backend, into `<git root>/.hylla/attachments/`,
  * and only its path, size and hash reach the board. The same component adds a
- * file to a card, to an answer, and to the phone terminal's Compose box.
+ * file to a comment, to a reply, and to the phone terminal's Compose box.
  *
  * Every case makes its own repository, card and question, so a retry starts
  * from nothing anyone touched. The clipboard is never read: a paste is an
@@ -106,6 +106,17 @@ async function openCard(page: Page, nodeId: string, dir: string) {
   return detail;
 }
 
+/**
+ * The pinned box as a comment: a card opens replying to its open question,
+ * and "Comment instead" turns the same box to a comment.
+ */
+async function commentBox(detail: ReturnType<Page["getByTestId"]>) {
+  await detail.getByRole("button", { name: "Comment instead" }).click();
+  const form = detail.getByTestId("kanban-comment-form");
+  await expect(form).toBeVisible();
+  return form;
+}
+
 async function picture(page: Page, info: TestInfo, name: string) {
   await transitionsDone(page);
   await page.screenshot({
@@ -114,26 +125,30 @@ async function picture(page: Page, info: TestInfo, name: string) {
 }
 
 test.describe("a new file (live devserver)", () => {
-  test("added to a card, it is saved in the repository's folder and the card links to it", async ({
+  test("added to a card with a comment, it is saved in the repository's folder and the comment links to it", async ({
     page,
   }, info) => {
     const errors = collectBrowserErrors(page);
     const { root, work } = repo(info);
     const card = mint(info, "card");
     const detail = await openCard(page, card.nodeId, work);
-    // By its words, not its count: the count changes once the file is linked.
-    const files = detail.getByRole("region", { name: /^Linked files/ });
-    await expect(files).toHaveAccessibleName("Linked files (0)");
+    // No file hangs on a card with no words: the card's "+" is its pinned
+    // box's, beside Send, and says where files go with the button.
+    await expect(
+      detail.getByRole("region", { name: /^Linked files/ }),
+    ).toHaveCount(0);
+    // The thread holds the agent's question, a comment that asks.
+    const comments = detail.getByRole("region", { name: /^Comments/ });
+    await expect(comments).toHaveAccessibleName("Comments (1)");
+    const files = await commentBox(detail);
     await expect(files.getByTestId("add-files-place")).toHaveText(
       "Saves to project/.hylla/attachments",
     );
     const add = files.getByRole("button", { name: "Add file" });
     await expect(add).toBeVisible();
-    // A finger's size wherever the panel is a phone's.
+    // As easy to hit as Send beside it.
     const box = await add.boundingBox();
-    expect(box?.height ?? 0).toBeGreaterThanOrEqual(
-      info.project.name.includes("375") ? 32 : 24,
-    );
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(32);
 
     await files.getByTestId("add-files-input").setInputFiles({
       name: "layout.png",
@@ -145,11 +160,24 @@ test.describe("a new file (live devserver)", () => {
     );
     const saved = path.join(root, ".hylla", "attachments", "layout.png");
     expect(readFileSync(saved).equals(PNG)).toBe(true);
-    // The board read again: the card links to the file it saved.
-    await expect(files).toHaveAccessibleName("Linked files (1)", {
+    await expect(
+      files.getByRole("list", { name: "Files sent with your comment" }),
+    ).toContainText("layout.png");
+    await files
+      .getByRole("textbox", { name: "Comment" })
+      .fill("This is the layout I mean.");
+    await picture(page, info, "comment-with-file-before-send");
+    await files.getByRole("button", { name: "Send comment" }).click();
+    await expect(detail.getByTestId("kanban-answer-status")).toHaveText(
+      "Comment saved.",
+    );
+    // The board read again: the comment links to the file it saved.
+    await expect(comments).toHaveAccessibleName("Comments (2)", {
       timeout: 15_000,
     });
-    const linked = detail.getByRole("button", {
+    const entry = comments.locator("[data-entry-id]");
+    await expect(entry).toContainText("This is the layout I mean.");
+    const linked = entry.getByRole("button", {
       name: "Open linked file layout.png",
     });
     await expect(linked).toBeVisible();
@@ -158,7 +186,7 @@ test.describe("a new file (live devserver)", () => {
     await expect(linked.locator("img")).toHaveAttribute("src", /^blob:/);
     await expect(linked).not.toContainText("Not opened yet");
     // What it is, who added it, when, and where it was saved.
-    const facts = files
+    const facts = entry
       .locator("[data-file-id]")
       .filter({
         has: page.getByRole("button", { name: "Open linked file layout.png" }),
@@ -168,6 +196,13 @@ test.describe("a new file (live devserver)", () => {
     await expect(facts).toContainText(/Added by \S+ · \S/);
     await expect(facts).not.toContainText("time not recorded");
     await expect(facts).toContainText("Saved in project/.hylla/attachments");
+    // Sent: the box is empty again, with no file waiting.
+    await expect(files.getByRole("textbox", { name: "Comment" })).toHaveValue(
+      "",
+    );
+    await expect(
+      files.getByRole("list", { name: "Files sent with your comment" }),
+    ).toHaveCount(0);
     await picture(page, info, "new-file-on-card");
 
     // Opening it asks nothing: this page has no viewer, and says only that.
@@ -186,7 +221,92 @@ test.describe("a new file (live devserver)", () => {
     expect(errors, errors.join("\n")).toEqual([]);
   });
 
-  test("pasted into an answer, it is sent with the answer", async ({
+  test("the person makes a card with a file, and the card is made with it", async ({
+    page,
+  }, info) => {
+    const errors = collectBrowserErrors(page);
+    const { root, work } = repo(info);
+    const title = `Made by the person ${info.project.name} ${Date.now().toString(36)}`;
+    await page.goto(`/kanban.html?dir=${encodeURIComponent(work)}`);
+    await page.getByTestId("kanban-new-card-open").click();
+    const panel = page.getByTestId("kanban-new-card");
+    await expect(panel).toBeVisible();
+    // The board gives its place to the new card, as to an open card.
+    await expect(page.getByTestId("kanban-board")).toBeHidden();
+    const form = panel.getByTestId("kanban-new-card-form");
+    await form.getByRole("textbox", { name: "Title" }).fill(title);
+    await form
+      .getByRole("textbox", { name: "Details" })
+      .fill("Made in the **app**, with a picture.");
+    await expect(form.getByTestId("add-files-place")).toHaveText(
+      "Saves to project/.hylla/attachments",
+    );
+    await form.getByTestId("add-files-input").setInputFiles({
+      name: "made.png",
+      mimeType: "image/png",
+      buffer: PNG,
+    });
+    await expect(
+      form.getByRole("list", { name: "Files the card is made with" }),
+    ).toContainText("made.png");
+    await picture(page, info, "new-card-before-create");
+    const axe = await new AxeBuilder({ page })
+      .include('[data-testid="kanban-new-card"]')
+      .withTags(WCAG)
+      .analyze();
+    expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
+
+    await form.getByRole("button", { name: "Create card" }).click();
+    await expect(page.getByTestId("kanban-notice")).toHaveText(
+      `Created “${title}”.`,
+    );
+    await expect(panel).toHaveCount(0);
+    const saved = path.join(root, ".hylla", "attachments", "made.png");
+    expect(readFileSync(saved).equals(PNG)).toBe(true);
+
+    // On the board, as the orchestrator reads it: the person's card, in the
+    // first column, with the file it was made with.
+    await expect
+      .poll(
+        () => {
+          const board = workWrite("hylla_board_get", {}) as {
+            cards: {
+              title: string;
+              body: string;
+              column: string;
+              attachments?: { path: string }[];
+            }[];
+          };
+          const made = board.cards.find((c) => c.title === title);
+          return made === undefined
+            ? null
+            : {
+                body: made.body,
+                files: made.attachments?.map((a) => a.path),
+              };
+        },
+        { timeout: 15_000 },
+      )
+      .toEqual({
+        body: "Made in the **app**, with a picture.",
+        files: [saved],
+      });
+    const opener = page
+      .locator("[data-board-card-id]")
+      .filter({ hasText: title });
+    await expect(opener).toBeVisible({ timeout: 15_000 });
+    await opener.click();
+    const detail = page.getByTestId("kanban-card-detail");
+    const files = detail.getByRole("region", { name: "Linked files (1)" });
+    const linked = files.getByRole("button", {
+      name: "Open linked file made.png",
+    });
+    await expect(linked.locator("img")).toHaveAttribute("src", /^blob:/);
+    await picture(page, info, "new-card-made");
+    expect(errors, errors.join("\n")).toEqual([]);
+  });
+
+  test("pasted into a reply, it is sent with the reply", async ({
     page,
   }, info) => {
     const errors = collectBrowserErrors(page);
@@ -195,7 +315,7 @@ test.describe("a new file (live devserver)", () => {
     const detail = await openCard(page, card.nodeId, work);
     const form = detail.getByTestId("kanban-answer-form");
     const box = form.getByRole("textbox", {
-      name: `Your answer to: ${HEADLINE}`,
+      name: `Your reply to: ${HEADLINE}`,
     });
     await box.fill("This one.");
     await expect(form.getByTestId("add-files-place")).toHaveText(
@@ -213,7 +333,7 @@ test.describe("a new file (live devserver)", () => {
       el.dispatchEvent(paste);
     }, Array.from(PNG));
     const sent = form.getByRole("list", {
-      name: "Files sent with your answer",
+      name: "Files sent with your reply",
     });
     await expect(sent.getByRole("listitem")).toHaveCount(1);
     await expect(sent).toContainText(/Pasted .*\.png/);
@@ -221,9 +341,9 @@ test.describe("a new file (live devserver)", () => {
     await expect(box).toHaveValue("This one.");
     await picture(page, info, "new-file-on-answer");
 
-    await form.getByRole("button", { name: "Send answer" }).click();
+    await form.getByRole("button", { name: "Send reply" }).click();
     await expect(detail.getByTestId("kanban-answer-status")).toHaveText(
-      "Answer saved.",
+      "Reply saved.",
     );
     // The one file in the folder is the pasted one, byte for byte.
     const folder = path.join(root, ".hylla", "attachments");
@@ -269,7 +389,7 @@ test.describe("a new file (live devserver)", () => {
     const { root, work } = repo(info);
     const card = mint(info, "refused");
     const detail = await openCard(page, card.nodeId, work);
-    const files = detail.getByRole("region", { name: /^Linked files/ });
+    const files = await commentBox(detail);
     await expect(files.getByTestId("add-files-place")).toHaveText(/Saves to/);
     await files.getByTestId("add-files-input").setInputFiles({
       name: ".hidden",
@@ -297,7 +417,7 @@ test.describe("a new file (live devserver)", () => {
       mkdirSync(path.join(closed, ".git"));
       const card = mint(info, "closed");
       const detail = await openCard(page, card.nodeId, closed);
-      const files = detail.getByRole("region", { name: /^Linked files/ });
+      const files = await commentBox(detail);
       await expect(files.getByTestId("add-files-place")).toHaveText(
         "That folder is outside the folders open in Hylla.",
       );
@@ -313,7 +433,9 @@ test.describe("a new file (live devserver)", () => {
       );
       await picture(page, info, "new-file-outside-open-folders");
       expect(readdirSync(closed)).toEqual([".git"]);
-      await expect(files).toHaveAccessibleName("Linked files (0)");
+      await expect(
+        files.getByRole("list", { name: "Files sent with your comment" }),
+      ).toHaveCount(0);
     } finally {
       rmSync(closed, { recursive: true, force: true });
     }
@@ -325,7 +447,7 @@ test.describe("a new file (live devserver)", () => {
     const plain = ownDir(info, "norepo");
     const card = mint(info, "norepo");
     const detail = await openCard(page, card.nodeId, plain);
-    const files = detail.getByRole("region", { name: /^Linked files/ });
+    const files = await commentBox(detail);
     await expect(files.getByTestId("add-files-place")).toHaveText(
       "Not in a git repository. You choose where files go.",
     );
@@ -362,9 +484,7 @@ test.describe("a new file (live devserver)", () => {
     await page.reload();
     const again = await openCard(page, card.nodeId, plain);
     await expect(
-      again
-        .getByRole("region", { name: /^Linked files/ })
-        .getByTestId("add-files-place"),
+      (await commentBox(again)).getByTestId("add-files-place"),
     ).toHaveText(`Saves to ${name}`);
   });
 });

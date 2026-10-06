@@ -1200,6 +1200,53 @@ pub struct CardChangeOutcome {
     pub archived: bool,
 }
 
+/// The person makes a board card, with any files they added in the composer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardCreateRequest {
+    /// A key the composer made for this card. The same key sent again is the
+    /// same card, so a send that got no reply is never saved twice.
+    pub key: String,
+    /// One plain line.
+    pub title: String,
+    /// The card's Details; may be blank.
+    #[serde(default)]
+    pub body: String,
+    /// The declared column it starts in, by id.
+    pub column: String,
+    /// Absolute paths of files on the desktop, each checked before the card is
+    /// written, attached to the card as it is made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+}
+
+/// The person comments on a card, with any files they added in the composer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardCommentRequest {
+    /// Work-graph node id of the card.
+    pub card_id: String,
+    /// A key the composer made for this comment, as [`CardCreateRequest::key`].
+    pub key: String,
+    /// The comment; never blank.
+    pub text: String,
+    /// Absolute paths of files on the desktop, each checked before the comment
+    /// is written, attached to the comment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+}
+
+/// What a card or a comment the person wrote became.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardWriteOutcome {
+    /// Work-graph node id of the card or the comment written.
+    pub node_id: String,
+    /// Work-graph node id of the card it is, or is on.
+    pub card_id: String,
+    /// How many files were attached with it.
+    pub attached: usize,
+}
+
 /// What a delete closed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardDeleteOutcome {

@@ -281,51 +281,6 @@ describe("AddFiles", () => {
     expect(alert.textContent).toBe("File not addedOpen a folder first.");
     expect(client.attachmentSave).not.toHaveBeenCalled();
   });
-
-  it("while it waits on a decision, says so in one line, and adds and asks nothing", async () => {
-    const client = fakeClient();
-    const onSaved = vi.fn();
-    const box = createRef<HTMLTextAreaElement>();
-    render(
-      <>
-        <textarea ref={box} aria-label="Answer" />
-        <AddFiles
-          client={client}
-          dir="/work/hylla"
-          onSaved={onSaved}
-          pasteFrom={box}
-          waitsOn="Adding files to cards waits on a decision."
-        />
-      </>,
-    );
-    const line = screen.getByTestId("add-files-waits");
-    expect(line.textContent).toBe("Adding files to cards waits on a decision.");
-    const button = screen.getByRole("button", { name: "Add file" });
-    // Still reachable by keyboard, and heard with why it does nothing.
-    expect(button.getAttribute("aria-disabled")).toBe("true");
-    expect(button.getAttribute("aria-describedby")).toContain(line.id);
-    // No folder is looked up, so none is guessed or shown.
-    expect(screen.queryByTestId("add-files-place")).toBeNull();
-    expect(screen.queryByText("Change")).toBeNull();
-    expect(screen.queryByText(/paste or drop/)).toBeNull();
-
-    fireEvent.click(button);
-    // No file chooser to open.
-    expect(screen.queryByTestId("add-files-input")).toBeNull();
-    const pasted = new Event("paste", { bubbles: true, cancelable: true });
-    Object.defineProperty(pasted, "clipboardData", {
-      value: { files: [new File(["x"], "b.png")] },
-    });
-    act(() => {
-      box.current?.dispatchEvent(pasted);
-    });
-    expect(pasted.defaultPrevented).toBe(false);
-    await act(async () => {});
-    expect(client.attachmentPlace).not.toHaveBeenCalled();
-    expect(client.attachmentSave).not.toHaveBeenCalled();
-    expect(onSaved).not.toHaveBeenCalled();
-    expect(screen.queryByRole("alert")).toBeNull();
-  });
 });
 
 describe("names and places", () => {

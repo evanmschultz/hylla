@@ -1864,6 +1864,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         attachments::hylla_attachment_save,
         attachments::hylla_attachment_copy_in,
         attachments::hylla_card_attach,
+        attachments::hylla_card_create,
+        attachments::hylla_card_comment,
         settings_cmds::hylla_card_delete,
         settings_cmds::hylla_card_move,
         settings_cmds::hylla_card_archive,

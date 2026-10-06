@@ -222,10 +222,14 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
        return h?.textContent ?? "";`,
     );
     expect(words).toBe(`${PAD} by 16px?`);
-    // Where the card puts focus once it has settled: the question's box.
-    await wd.until("focus in the answer box", async () =>
+    // Where the card puts focus once it has settled: the pinned box, replying
+    // to the question, and named by it.
+    await wd.until("focus in the reply box", async () =>
       (await wd.run<string | null>(
-        `return document.activeElement?.closest('[data-question-id]')?.getAttribute("data-question-id") ?? null;`,
+        `const box = document.activeElement;
+         if (!box?.closest('[data-card-dock]')) return null;
+         const named = (box.getAttribute("aria-labelledby") ?? "").split(" ")[1];
+         return document.getElementById(named)?.closest('[data-question-id]')?.getAttribute("data-question-id") ?? null;`,
       )) === q.questionId
         ? true
         : null,
@@ -495,7 +499,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     );
   }, 120_000);
 
-  it("sends a typed answer with one press of Send, and it is on the board once", async () => {
+  it("sends a typed reply from the pinned box with one press of Send, and it is on the board once", async () => {
     await showBoard();
     const q = mint("send", "Plain text.", "Send it with one press?");
     const TYPED = `One press sends it ${stamp}.`;
@@ -505,8 +509,50 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       30_000,
     );
     await wd.click(opener);
-    const box = await wd.until("the answer box", () =>
+    const box = await wd.until("the reply box", () =>
       wd.find('[data-testid="kanban-answer-form"] textarea'),
+    );
+    // Pinned under the thread: outside its scroller, below it, and wholly in
+    // the window at the thread's top and at its end.
+    const pinned = () =>
+      wd.run<string>(
+        `const body = document.querySelector('[data-testid="kanban-card-body"]');
+         const box = document.querySelector('[data-testid="kanban-answer-form"] textarea');
+         if (!body || !box) return "no thread or no box";
+         const out = [];
+         for (const top of [0, body.scrollHeight]) {
+           body.scrollTop = top;
+           const b = box.getBoundingClientRect();
+           const t = body.getBoundingClientRect();
+           if (body.contains(box)) out.push("box inside the thread");
+           if (b.top < t.bottom - 0.5) out.push("box over the thread at " + top);
+           if (b.top < 0 || b.bottom > innerHeight) out.push("box out of the window at " + top);
+         }
+         return out.length === 0 ? "pinned" : out.join("; ");`,
+      );
+    expect(await pinned()).toBe("pinned");
+    // Its arrow folds it away to its one line, and brings it back.
+    const arrow = await wd.until("the box's fold arrow", () =>
+      wd.find(
+        '[data-testid="kanban-card-detail"] [data-testid="composer-fold"]',
+      ),
+    );
+    await wd.click(arrow);
+    await wd.until("the box folded", async () =>
+      (await wd.run<boolean>(
+        `return document.querySelector('[data-testid="kanban-answer-form"] [data-composer-body]')?.hidden === true;`,
+      ))
+        ? true
+        : null,
+    );
+    await shot("board-7b-box-folded");
+    await wd.click(arrow);
+    await wd.until("the box back", async () =>
+      (await wd.run<boolean>(
+        `return document.querySelector('[data-testid="kanban-answer-form"] [data-composer-body]')?.hidden === false;`,
+      ))
+        ? true
+        : null,
     );
     await wd.type(box, TYPED);
     await wd.until("the typed text in the box", async () =>
@@ -517,7 +563,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         : null,
     );
     await shot("board-8-typed");
-    const send = await wd.until("Send answer", () =>
+    const send = await wd.until("Send reply", () =>
       wd.find('[data-testid="kanban-answer-form"] button[type="submit"]'),
     );
     await wd.click(send);
@@ -526,7 +572,11 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         `return document.querySelector('[data-testid="kanban-answer-sent"]')?.textContent ?? null;`,
       ),
     );
-    expect(said).toBe("Sent. Your answer is on the board.");
+    expect(said).toBe("Sent. Your reply is on the board.");
+    // The box moves on: with no question left open, it is the comment box.
+    await wd.until("the comment box", () =>
+      wd.find('[data-testid="kanban-comment-form"] textarea'),
+    );
     await shot("board-9-sent");
     // On the board as the orchestrator reads it: once, with every word.
     const board = workWrite("hylla_board_get", {}) as {

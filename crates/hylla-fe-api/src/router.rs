@@ -304,6 +304,8 @@ pub fn router(state: RouterState) -> Router {
             post(attachment_save_route).layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .route("/card_attach", post(card_attach_route))
+        .route("/card_create", post(card_create_route))
+        .route("/card_comment", post(card_comment_route))
         .route("/card_move", post(card_move_route))
         .route("/card_archive", post(card_archive_route))
         .with_state(state)
@@ -908,6 +910,74 @@ async fn card_attach_route(
         Ok(attached) => Json(attached).into_response(),
         Err(e) => save_refused(&e),
     }
+}
+
+/// `POST /card_create`: the person makes a board card with the files they
+/// added.
+async fn card_create_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<crate::dto::CardCreateRequest>,
+) -> Response {
+    if let Err(refusal) = crate::attachment_save::files_inside_open_folders(
+        |real| state.open_folders.contains(real),
+        &req.attachments,
+    ) {
+        return outside_open_folders(refusal);
+    }
+    let person = match board_person(&state) {
+        Ok(person) => person,
+        Err(e) => return e.into_response(),
+    };
+    // Each file attached is recorded as trusted in settings.db.
+    let _write = state.settings_write.lock().await;
+    match crate::card_write::card_create(&state.work, &state.settings, &person, req).await {
+        Ok(made) => Json(made).into_response(),
+        Err(e) => write_refused(&e),
+    }
+}
+
+/// `POST /card_comment`: the person comments on a card with the files they
+/// added.
+async fn card_comment_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<crate::dto::CardCommentRequest>,
+) -> Response {
+    if let Err(refusal) = crate::attachment_save::files_inside_open_folders(
+        |real| state.open_folders.contains(real),
+        &req.attachments,
+    ) {
+        return outside_open_folders(refusal);
+    }
+    let person = match board_person(&state) {
+        Ok(person) => person,
+        Err(e) => return e.into_response(),
+    };
+    let _write = state.settings_write.lock().await;
+    match crate::card_write::card_comment(&state.work, &state.settings, &person, req).await {
+        Ok(said) => Json(said).into_response(),
+        Err(e) => write_refused(&e),
+    }
+}
+
+/// A refused card or comment: a 4xx carrying the person's words, a 500 for a
+/// store fault.
+fn write_refused(e: &crate::card_write::CardWriteError) -> Response {
+    use crate::card_write::CardWriteError as E;
+    let status = match e {
+        E::Attachment(inner) => return save_refused(inner),
+        E::BlankText
+        | E::UndeclaredColumn { .. }
+        | E::Work(
+            hylla_work::WorkError::EmptyTitle
+            | hylla_work::WorkError::BadTitle { .. }
+            | hylla_work::WorkError::InvalidKey { .. }
+            | hylla_work::WorkError::PaddedName { .. },
+        ) => StatusCode::BAD_REQUEST,
+        E::NotACard { .. } => StatusCode::NOT_FOUND,
+        E::AlreadySaved { .. } => StatusCode::CONFLICT,
+        E::Board(_) | E::Settings(_) | E::Work(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (status, Json(crate::card_write::card_write_refusal(e))).into_response()
 }
 
 /// A refused save, attach or folder choice: a 4xx carrying the person's
@@ -2796,6 +2866,26 @@ mod tests {
                 ),
                 outside("file", &open.join("src/leads-out/secret.txt")),
             ),
+            (
+                post(
+                    "/card_create",
+                    serde_json::json!({
+                        "key": "k", "title": "T", "column": "todo",
+                        "attachments": [secret],
+                    }),
+                ),
+                outside("file", &secret),
+            ),
+            (
+                post(
+                    "/card_comment",
+                    serde_json::json!({
+                        "card_id": "card", "key": "c", "text": "Look.",
+                        "attachments": [open.join("src/leads-out/secret.txt")],
+                    }),
+                ),
+                outside("file", &open.join("src/leads-out/secret.txt")),
+            ),
         ];
         for (request, want) in refused {
             let uri = request.uri().to_string();
@@ -3508,6 +3598,139 @@ mod tests {
         .await
         .expect("infallible");
         assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// `/card_create` and `/card_comment` write as the host's person, with the
+    /// files they carry tied to what they made; each refusal is a 4xx in the
+    /// person's words; a host that names nobody answers 501 and writes nothing.
+    #[tokio::test]
+    async fn card_create_and_comment_routes_write_as_the_hosts_person() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        settings
+            .seed_default_attachment_limits()
+            .await
+            .expect("limits");
+        settings.vocab_column_declare("todo", 1000).await.unwrap();
+        let root = tempfile::tempdir().expect("root");
+        let open = std::fs::canonicalize(root.path()).expect("real");
+        let shot = open.join("shot.png");
+        std::fs::write(&shot, b"\x89PNG\r\n\x1a\nroute").expect("png");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let folders =
+            || crate::attachment_save::OpenFolders::new([open.clone()]).expect("open folders");
+        let nobody = router(
+            RouterState::new(api.clone(), settings.clone(), empty_work().await)
+                .await
+                .expect("state")
+                .with_open_folders(folders()),
+        );
+        // Two handles on one store: the router owns its graph, the test reads
+        // what the routes wrote through the other.
+        let store = Arc::new(SqliteStorage::open_in_memory().await.expect("work"));
+        let work = WorkGraph::from_storage(store.clone())
+            .await
+            .expect("work schema");
+        let hosted = router(
+            RouterState::new(
+                api,
+                settings,
+                WorkGraph::from_storage(store).await.expect("work schema"),
+            )
+            .await
+            .expect("state")
+            .with_open_folders(folders())
+            .with_board_person(hylla_work::Author::new("evan").expect("person")),
+        );
+        async fn call(
+            app: &Router,
+            path: &str,
+            body: serde_json::Value,
+        ) -> (StatusCode, serde_json::Value) {
+            let request = axum::http::Request::post(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("request");
+            let response = oneshot(app.clone(), request).await.expect("infallible");
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .expect("body");
+            (
+                status,
+                serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+            )
+        }
+        let new_card = serde_json::json!({
+            "key": "k-1", "title": "From the app", "body": "Details", "column": "todo",
+            "attachments": [shot],
+        });
+
+        let (status, _) = call(&nobody, "/card_create", new_card.clone()).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+
+        let (status, made) = call(&hosted, "/card_create", new_card.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        assert_eq!(made["attached"], 1);
+        let card_id = made["card_id"].as_str().expect("card id").to_owned();
+        let (status, again) = call(&hosted, "/card_create", new_card).await;
+        assert_eq!(
+            (status, again["error"].as_str()),
+            (
+                StatusCode::CONFLICT,
+                Some("This was already saved. Check the board before sending it again.")
+            )
+        );
+        let (status, blank) = call(
+            &hosted,
+            "/card_create",
+            serde_json::json!({ "key": "k-2", "title": " ", "column": "todo" }),
+        )
+        .await;
+        assert_eq!(
+            (status, blank["error"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("Give the card a title."))
+        );
+
+        let comment = |text: &str| {
+            serde_json::json!({
+                "card_id": card_id, "key": "c-1", "text": text, "attachments": [shot],
+            })
+        };
+        let (status, blank) = call(&hosted, "/card_comment", comment("")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{blank}");
+        let (status, said) = call(&hosted, "/card_comment", comment("See this.")).await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        let (status, _) = call(
+            &hosted,
+            "/card_comment",
+            serde_json::json!({ "card_id": "hylla.work@main/card/none", "key": "c-2", "text": "x" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let read = crate::work_board::kanban_card(&work, &card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("a board card");
+        assert_eq!(read.author, "evan");
+        assert_eq!(read.attachments.len(), 1);
+        assert_eq!(read.attachments[0].author, "evan");
+        assert_eq!(read.comments.len(), 1);
+        assert_eq!(
+            (
+                read.comments[0].author.as_str(),
+                read.comments[0].body.as_str()
+            ),
+            ("evan", "See this.")
+        );
+        assert_eq!(read.comments[0].attachments.len(), 1);
     }
 
     /// `/ui_layout` round-trips the one layout row, refuses an invalid layout

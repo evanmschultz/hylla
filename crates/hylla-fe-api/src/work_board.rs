@@ -864,7 +864,9 @@ pub async fn kanban_board(
 }
 
 /// The declared columns in declared order.
-async fn declared_columns(settings: &SettingsDb) -> Result<Vec<KanbanColumn>, KanbanBoardError> {
+pub(crate) async fn declared_columns(
+    settings: &SettingsDb,
+) -> Result<Vec<KanbanColumn>, KanbanBoardError> {
     Ok(settings
         .vocab_column_list(None)
         .await?

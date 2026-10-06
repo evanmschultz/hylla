@@ -34,7 +34,6 @@ import {
   keptOn,
   lostThread,
   refusalReason,
-  scrollToShow,
   threadIds,
   threadSummary,
 } from "./KanbanCardDetail";
@@ -52,7 +51,7 @@ afterEach(() => {
 
 const CARD_ID = "hylla.work@main/card/r1:draft";
 const OPEN_Q = "hylla.work@main/question/q-open";
-const BOX = "Your answer to: may I publish?";
+const BOX = "Your reply to: may I publish?";
 
 function card(): KanbanCard {
   return {
@@ -203,24 +202,34 @@ describe("KanbanCardDetail with the keyboard up", () => {
   }
 
   // With the keyboard up the card is short, and what scrolls is what goes
-  // under the status bar or off the top: the title and Back must not.
-  it("scrolls the questions under a header and Back that stay put", () => {
+  // under the status bar or off the top: the title and Back must not, and
+  // neither must the box being typed in (DL-546 item 2).
+  it("scrolls the thread between a header and a box that stay put", () => {
     renderPanel(vi.fn());
     const panel = screen.getByRole("region", { name: /draft/ });
-    const body = scrollerOf(screen.getByLabelText(BOX));
+    const body = scrollerOf(
+      within(panel).getByRole("listitem", { name: "may I publish?" }),
+    );
     const close = within(panel).getByRole("button", { name: "Back to board" });
+    const box = screen.getByLabelText(BOX);
 
     expect([
       body !== null && panel.contains(body),
       body?.contains(within(panel).getByRole("heading", { name: /draft/ })),
       body?.contains(close),
       scrollerOf(close),
-    ]).toEqual([true, false, false, null]);
+      body?.contains(box),
+      // After the thread, in the pinned area under it.
+      body !== null &&
+        Boolean(
+          body.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING,
+        ),
+    ]).toEqual([true, false, false, null, false, true]);
   });
 });
 
 describe("the header gives its room to the question", () => {
-  const Q_BOX = "Your answer to: Which name should the release use?";
+  const Q_BOX = "Your reply to: Which name should the release use?";
   const keyboard = (state: "open" | "closed") =>
     act(async () => {
       document.documentElement.dataset.keyboard = state;
@@ -454,15 +463,9 @@ describe("the header gives its room to the question", () => {
     );
     fireEvent.change(box, { target: { value: "Fjord" } });
     await act(async () => {
-      fireEvent.click(
-        within(
-          screen.getByRole("listitem", {
-            name: "Which name should the release use?",
-          }),
-        ).getByRole("button", { name: "Send answer" }),
-      );
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
-    expect(screen.getByRole("status").textContent).toBe("Answer saved.");
+    expect(screen.getByRole("status").textContent).toBe("Reply saved.");
     expect(panel.getAttribute("data-card-head")).toBe("shown");
   });
 });
@@ -472,14 +475,135 @@ describe("KanbanCardDetail", () => {
     renderPanel(vi.fn());
     const panel = screen.getByRole("region", { name: /draft/ });
 
-    expect(within(panel).getByText("looks close")).toBeTruthy();
-    expect(within(panel).getByText("which branch?")).toBeTruthy();
-    expect(within(panel).getByText("main")).toBeTruthy();
-    expect(within(panel).getByText("may I publish?")).toBeTruthy();
+    // One thread of comments: each question with its replies under it, then
+    // the other comments.
+    const thread = within(panel).getByRole("region", {
+      name: "Comments (4)",
+    });
+    const items = within(thread)
+      .getAllByRole("listitem")
+      .filter((li) => li.parentElement === screen.getByTestId("kanban-thread"));
+    expect(items.map((li) => li.textContent)).toEqual([
+      expect.stringContaining("which branch?"),
+      expect.stringContaining("may I publish?"),
+      expect.stringContaining("looks close"),
+    ]);
+    const done = within(thread).getByRole("listitem", {
+      name: "which branch?",
+    });
+    expect(
+      within(within(done).getByRole("list", { name: "Replies" })).getByText(
+        "main",
+      ),
+    ).toBeTruthy();
     expect(within(panel).getByText("drafted the page")).toBeTruthy();
-    // Only the open question takes an answer.
+    // ONE box, pinned under the thread, replying to the open question.
+    expect(within(panel).getAllByRole("textbox")).toEqual([
+      within(panel).getByLabelText(BOX),
+    ]);
+    expect(within(thread).queryByRole("textbox")).toBeNull();
+    // A reply is a comment: nothing on the card says "answer".
+    expect(panel.textContent).not.toMatch(/answer/i);
+  });
+
+  it("writes a comment instead, and replies again from a question's Reply", async () => {
+    const answer = vi.fn();
+    renderPanel(answer);
+    const panel = screen.getByRole("region", { name: /draft/ });
+    const box = screen.getByLabelText(BOX);
+    fireEvent.change(box, { target: { value: "a reply" } });
+
+    fireEvent.click(
+      within(panel).getByRole("button", { name: "Comment instead" }),
+    );
+    const comment = within(panel).getByRole("textbox", { name: "Comment" });
+    expect(document.activeElement).toBe(comment);
+    expect((comment as HTMLTextAreaElement).value).toBe("");
     expect(within(panel).getAllByRole("textbox")).toHaveLength(1);
-    expect(within(panel).getByLabelText(BOX)).toBeTruthy();
+
+    const open = within(panel).getByRole("listitem", {
+      name: "may I publish?",
+    });
+    fireEvent.click(within(open).getByRole("button", { name: "Reply" }));
+    const back = within(panel).getByLabelText(BOX) as HTMLTextAreaElement;
+    expect(document.activeElement).toBe(back);
+    // Each keeps its own text.
+    expect(back.value).toBe("a reply");
+    expect(answer).not.toHaveBeenCalled();
+  });
+
+  it("moves to a question a push names, even after the reader chose a comment", () => {
+    const props = {
+      client: clientWith(vi.fn()),
+      onAnswered: vi.fn(),
+      onClose: vi.fn(),
+      onDeleted: vi.fn(),
+      onArchived: vi.fn(),
+      onMoved: vi.fn(),
+    };
+    const view = render(<KanbanCardDetail card={boardCard()} {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: "Comment instead" }));
+    expect(screen.getByLabelText("Comment")).toBeTruthy();
+    view.rerender(
+      <KanbanCardDetail
+        card={boardCard()}
+        focusQuestionId={FOLLOW_Q}
+        {...props}
+      />,
+    );
+    expect(document.activeElement).toBe(
+      screen.getByLabelText("Your reply to: Show it in the title bar?"),
+    );
+  });
+
+  it.each([
+    [
+      "an empty comment box turns to reply to it",
+      "",
+      "Your reply to: may I publish?",
+    ],
+    ["a comment being typed stays a comment", "half a comment", "Comment"],
+  ])("a question that arrives on an open card: %s", (_case, typed, boxName) => {
+    const props = {
+      client: clientWith(vi.fn()),
+      onAnswered: vi.fn(),
+      onClose: vi.fn(),
+      onDeleted: vi.fn(),
+      onArchived: vi.fn(),
+      onMoved: vi.fn(),
+    };
+    // Read before its question was written: no question yet.
+    const early = { ...card(), questions: [] };
+    const view = render(<KanbanCardDetail card={early} {...props} />);
+    const comment = screen.getByLabelText("Comment");
+    if (typed !== "") fireEvent.change(comment, { target: { value: typed } });
+    view.rerender(<KanbanCardDetail card={card()} {...props} />);
+    expect((screen.getByLabelText(boxName) as HTMLTextAreaElement).value).toBe(
+      typed,
+    );
+    expect(screen.getAllByRole("textbox")).toHaveLength(1);
+  });
+
+  it("folds away with its arrow and comes back with the text it held", () => {
+    renderPanel(vi.fn());
+    const box = screen.getByLabelText(BOX) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "half a thought" } });
+    const arrow = screen.getByTestId("composer-fold");
+    expect(arrow.getAttribute("aria-label")).toBe("Hide comment box");
+    // A press never takes focus from the box.
+    expect(fireEvent.mouseDown(arrow)).toBe(false);
+    fireEvent.click(arrow);
+    expect(box.closest("[data-composer-body]")?.hasAttribute("hidden")).toBe(
+      true,
+    );
+    // Its line stays, with the way back.
+    expect(arrow.getAttribute("aria-label")).toBe("Show comment box");
+    expect(screen.getByText(/^Reply to:/)).toBeTruthy();
+    fireEvent.click(arrow);
+    expect(box.closest("[data-composer-body]")?.hasAttribute("hidden")).toBe(
+      false,
+    );
+    expect(box.value).toBe("half a thought");
   });
 
   it("focuses the answer box when it opens", async () => {
@@ -497,13 +621,13 @@ describe("KanbanCardDetail", () => {
       target: { value: "yes, publish" },
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
 
     expect(answer).toHaveBeenCalledWith(CARD_ID, OPEN_Q, "yes, publish");
     expect(onAnswered).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("status").textContent).toBe(
-      "Answer sent. Run completed.",
+      "Reply sent. Run completed.",
     );
     expect(screen.queryByRole("alert")).toBeNull();
   });
@@ -536,7 +660,7 @@ describe("KanbanCardDetail", () => {
 
     fireEvent.change(box, { target: { value: "late" } });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
 
     const alert = screen.getByRole("alert");
@@ -549,7 +673,7 @@ describe("KanbanCardDetail", () => {
   it("a blank answer is not sent", async () => {
     const answer = vi.fn();
     renderPanel(answer);
-    const send = screen.getByRole("button", { name: "Send answer" });
+    const send = screen.getByRole("button", { name: "Send reply" });
     expect((send as HTMLButtonElement).disabled).toBe(true);
     await act(async () => {
       fireEvent.keyDown(screen.getByLabelText(BOX), {
@@ -562,16 +686,24 @@ describe("KanbanCardDetail", () => {
 });
 
 describe("an unsent answer is kept", () => {
-  const Q_BOX = "Your answer to: Which name should the release use?";
-  const FOLLOW_BOX = "Your answer to: Show it in the title bar?";
+  const Q_BOX = "Your reply to: Which name should the release use?";
+  const FOLLOW_BOX = "Your reply to: Show it in the title bar?";
   const value = (label: string) =>
     (screen.getByLabelText(label) as HTMLTextAreaElement).value;
+
+  const replyTo = (name: string) =>
+    fireEvent.click(
+      within(screen.getByRole("listitem", { name })).getByRole("button", {
+        name: "Reply",
+      }),
+    );
 
   it("through closing the card and opening it again, each question's its own", () => {
     renderPanel(vi.fn(), boardCard());
     fireEvent.change(screen.getByLabelText(Q_BOX), {
       target: { value: "Fjord, because" },
     });
+    replyTo("Show it in the title bar?");
     fireEvent.change(screen.getByLabelText(FOLLOW_BOX), {
       target: { value: "yes" },
     });
@@ -581,16 +713,12 @@ describe("an unsent answer is kept", () => {
     expect(screen.queryByLabelText(Q_BOX)).toBeNull();
     renderPanel(vi.fn(), boardCard());
     expect(value(Q_BOX)).toBe("Fjord, because");
-    expect(value(FOLLOW_BOX)).toBe("yes");
     expect(
-      (
-        within(
-          screen.getByRole("listitem", {
-            name: "Which name should the release use?",
-          }),
-        ).getByRole("button", { name: "Send answer" }) as HTMLButtonElement
-      ).disabled,
+      (screen.getByRole("button", { name: "Send reply" }) as HTMLButtonElement)
+        .disabled,
     ).toBe(false);
+    replyTo("Show it in the title bar?");
+    expect(value(FOLLOW_BOX)).toBe("yes");
   });
 
   it("apart from every other card's", () => {
@@ -669,12 +797,17 @@ describe("the keyboard shortcut hint", () => {
     vi.unstubAllEnvs();
   });
 
-  it("shows on the desktop build and describes the box", () => {
+  it("shows on the desktop build and describes the box, replying or commenting", () => {
     renderPanel(vi.fn());
-    const hint = screen.getByText(HINT);
-    expect(screen.getByLabelText(BOX).getAttribute("aria-describedby")).toBe(
-      hint.id,
-    );
+    const described = (form: string, name: string) => {
+      const hint = within(screen.getByTestId(form)).getByText(HINT);
+      expect(screen.getByLabelText(name).getAttribute("aria-describedby")).toBe(
+        hint.id,
+      );
+    };
+    described("kanban-answer-form", BOX);
+    fireEvent.click(screen.getByRole("button", { name: "Comment instead" }));
+    described("kanban-comment-form", "Comment");
   });
 
   it("is absent on the phone build, which has no such keys, at any width", () => {
@@ -730,24 +863,23 @@ describe("a card shows its header and its details once", () => {
   it("names the answer box after the card it answers, so nothing is lost to a screen reader", () => {
     renderPanel(vi.fn(), askedInItsOwnWords());
     expect(
-      screen.getByRole("textbox", { name: `Your answer to: ${TITLE}` }),
+      screen.getByRole("textbox", { name: `Your reply to: ${TITLE}` }),
     ).toBeTruthy();
     expect(
       screen.getByRole("listitem", { name: TITLE }).dataset.questionId,
     ).toBe(FIRST_Q);
   });
 
-  it("says in its box what it asks, pointing at the card rather than copying it", async () => {
+  it("says what it asks, pointing at the card rather than copying it, in the thread and the box", async () => {
     renderPanel(vi.fn(), askedInItsOwnWords());
     const panel = screen.getByRole("region", { name: TITLE });
     await within(panel).findByText(BODY);
     const item = screen.getByRole("listitem", { name: TITLE });
-    // Read before the answer box, so the box never stands with no question.
-    const said = within(item).getByText(ASKS_THE_CARD);
-    const box = within(item).getByRole("textbox");
-    expect(
-      said.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    expect(within(item).getByText(ASKS_THE_CARD)).toBeTruthy();
+    // The pinned box says it replies to the card's question, and is heard
+    // as replying to the card's title.
+    const form = screen.getByTestId("kanban-answer-form");
+    expect(form.textContent).toContain("Reply to: this card's question");
     // Still one title and one Details on the card.
     expect(within(panel).getAllByText(TITLE)).toHaveLength(1);
     expect(within(panel).getAllByText(BODY)).toHaveLength(1);
@@ -1009,23 +1141,17 @@ describe("KanbanCardDetail on a board card", () => {
     const answer = vi.fn().mockResolvedValue(boardOutcome);
     const { onAnswered } = renderPanel(answer, boardCard());
     const box = screen.getByLabelText(
-      "Your answer to: Which name should the release use?",
+      "Your reply to: Which name should the release use?",
     );
     fireEvent.change(box, { target: { value: "Fjord" } });
     await act(async () => {
-      fireEvent.click(
-        within(
-          screen.getByRole("listitem", {
-            name: "Which name should the release use?",
-          }),
-        ).getByRole("button", { name: "Send answer" }),
-      );
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
 
     expect(answer).toHaveBeenCalledWith(BOARD_ID, FIRST_Q, "Fjord");
     expect(onAnswered).toHaveBeenCalledTimes(1);
     const status = screen.getByRole("status");
-    expect(status.textContent).toBe("Answer saved.");
+    expect(status.textContent).toBe("Reply saved.");
     expect(document.activeElement).toBe(status);
   });
 });
@@ -1109,7 +1235,7 @@ describe("deleting a card", () => {
     expect(ask.textContent).toContain(DELETE_TAKES);
     expect(ask.textContent).toContain("This can't be undone.");
     expect(ask.textContent).toContain(
-      "On it now: 3 questions (2 still open) and 1 answer.",
+      "On it now: 3 questions (2 still open) and 1 reply.",
     );
     // Cancel is the last button, nearest the thumb when they stack, and the
     // heavier one; the gap keeps a short thumb off Delete.
@@ -1192,7 +1318,7 @@ describe("deleting a card", () => {
     ];
     rerender(<KanbanCardDetail card={later} {...props} />);
     expect(ask.textContent).toContain(
-      "On it now: 3 questions (2 still open) and 1 answer.",
+      "On it now: 3 questions (2 still open) and 1 reply.",
     );
 
     await act(async () => {
@@ -1250,7 +1376,7 @@ describe("threadSummary", () => {
     await pickCardAction("Delete…");
     const ask = await screen.findByRole("alertdialog");
     expect(ask.textContent).toContain(
-      "Its questions, answers, comments and outcomes go with it.",
+      "Its questions, replies, comments and outcomes go with it.",
     );
     expect(ask.textContent).toContain("On it now: none of these.");
   });
@@ -1266,7 +1392,7 @@ describe("threadSummary", () => {
         outcomes: [entry("o")],
       }),
     ).toBe(
-      "On it now: 3 questions (2 still open), 1 answer, 2 comments and 1 outcome.",
+      "On it now: 3 questions (2 still open), 1 reply, 2 comments and 1 outcome.",
     );
   });
 });
@@ -1400,7 +1526,7 @@ describe("an answer that fails", () => {
   async function send(text: string) {
     fireEvent.change(screen.getByLabelText(BOX), { target: { value: text } });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
   }
 
@@ -1424,7 +1550,7 @@ describe("an answer that fails", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByTestId("kanban-answer-checking")).toBeNull();
     const item = screen.getByRole("listitem", { name: "may I publish?" });
-    expect(item.textContent).toContain("Answered");
+    expect(item.textContent).toContain("Closed");
     expect(item.textContent).toContain("late");
     // Landed: the kept copy goes.
     await waitFor(() => expect(kept.length).toBe(0));
@@ -1442,7 +1568,7 @@ describe("an answer that fails", () => {
     act(() => show(card()));
 
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
     expect(answer).toHaveBeenCalledTimes(2);
     expect(kept.length).toBe(0);
@@ -1458,7 +1584,7 @@ describe("an answer that fails", () => {
     expect(alert.getAttribute("data-tone")).toBe("error");
     // One read without the answer does not settle it: it can still land.
     expect(alert.textContent).toContain(
-      "No reply to your answerThe desktop did not reply, so Hylla cannot tell if your answer was saved. Your text is kept.",
+      "No response yetThe desktop did not respond, so Hylla cannot tell if your reply was saved. Your text is kept.",
     );
     expect(alert.textContent).not.toMatch(/not arrive|does not show it/i);
     expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).value).toBe(
@@ -1475,7 +1601,7 @@ describe("an answer that fails", () => {
     expect(screen.queryByTestId("kanban-answer-checking")).toBeNull();
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain(
-      "No reply to your answerThe desktop did not reply, and the board could not be read to check. Your text is kept.",
+      "No response yetThe desktop did not respond, and the board could not be read to check. Your text is kept.",
     );
     expect(alert.textContent).not.toMatch(/send it again/i);
     expect(alert.textContent).toContain("store locked");
@@ -1483,7 +1609,7 @@ describe("an answer that fails", () => {
     expect(box.value).toBe("late");
     expect(box.disabled).toBe(false);
     expect(
-      (screen.getByRole("button", { name: "Send answer" }) as HTMLButtonElement)
+      (screen.getByRole("button", { name: "Send reply" }) as HTMLButtonElement)
         .disabled,
     ).toBe(false);
   });
@@ -1525,7 +1651,7 @@ describe("an answer that fails", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(
       screen.getByRole("listitem", { name: "may I publish?" }).textContent,
-    ).toContain("Answered");
+    ).toContain("Closed");
   });
 
   it("the error box closes on request and keeps the typed text", async () => {
@@ -1606,7 +1732,7 @@ describe("an answer that fails", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(
       screen.getByRole("listitem", { name: "may I publish?" }).textContent,
-    ).toContain("Answered");
+    ).toContain("Closed");
   });
 
   it("an answer the board lacks after the link dropped never says Not sent", async () => {
@@ -1616,7 +1742,7 @@ describe("an answer that fails", () => {
     act(() => show(card()));
 
     const alert = screen.getByRole("alert");
-    expect(alert.textContent).toContain("No reply to your answer");
+    expect(alert.textContent).toContain("No response yet");
     expect(alert.textContent).not.toContain("Not sent");
     expect((screen.getByLabelText(BOX) as HTMLTextAreaElement).value).toBe(
       "late",
@@ -1655,7 +1781,7 @@ describe("an answer that fails", () => {
     expect(screen.getByRole("alert")).toBeTruthy();
 
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
 
     expect(screen.queryByRole("alert")).toBeNull();
@@ -1663,33 +1789,36 @@ describe("an answer that fails", () => {
 });
 
 describe("an answer just sent", () => {
-  it("reads Answered with the words sent, before any board read holds it", async () => {
+  it("reads Closed with the words sent, before any board read holds it", async () => {
     renderPanel(vi.fn().mockResolvedValue(boardOutcome), boardCard());
     const item = screen.getByRole("listitem", {
       name: "Which name should the release use?",
     });
     fireEvent.change(
       screen.getByLabelText(
-        "Your answer to: Which name should the release use?",
+        "Your reply to: Which name should the release use?",
       ),
       { target: { value: "Fjord" } },
     );
     await act(async () => {
-      fireEvent.click(
-        within(item).getByRole("button", { name: "Send answer" }),
-      );
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
     expect(item.getAttribute("data-question-open")).toBe("false");
-    expect(item.textContent).toContain("Answered · asked by orchestrator");
-    expect(wordsOf(within(item).getByRole("list", { name: "Answer" }))).toBe(
+    expect(item.textContent).toContain(
+      "Question · Closed · asked by orchestrator",
+    );
+    expect(wordsOf(within(item).getByRole("list", { name: "Replies" }))).toBe(
       "FjordYou",
     );
-    // The other open question is still open, with its own box.
+    // The other open question is still open, and the box moves on to it.
     expect(
       screen
         .getByRole("listitem", { name: "Show it in the title bar?" })
         .getAttribute("data-question-open"),
     ).toBe("true");
+    expect(
+      screen.getByLabelText("Your reply to: Show it in the title bar?"),
+    ).toBeTruthy();
   });
 
   it("gives way to the board's own record of it once a read holds one", async () => {
@@ -1703,15 +1832,11 @@ describe("an answer just sent", () => {
     };
     const view = render(<KanbanCardDetail card={boardCard()} {...props} />);
     const name = "Which name should the release use?";
-    fireEvent.change(screen.getByLabelText(`Your answer to: ${name}`), {
+    fireEvent.change(screen.getByLabelText(`Your reply to: ${name}`), {
       target: { value: "Fjord" },
     });
     await act(async () => {
-      fireEvent.click(
-        within(screen.getByRole("listitem", { name })).getByRole("button", {
-          name: "Send answer",
-        }),
-      );
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
     const read = boardCard();
     read.questions[0].answers = [
@@ -1721,45 +1846,17 @@ describe("an answer just sent", () => {
     expect(
       wordsOf(
         within(screen.getByRole("listitem", { name })).getByRole("list", {
-          name: "Answer",
+          name: "Replies",
         }),
       ),
     ).toBe("Fjorddeveloper");
   });
 });
 
-describe("scrollToShow", () => {
-  const view = { top: 100, bottom: 300 };
-
-  it("moves nothing for a span already in view", () => {
-    expect(scrollToShow(view, 120, 280)).toBe(0);
-    expect(scrollToShow(view, 100, 300)).toBe(0);
-  });
-
-  it("scrolls down by what a span below the view lacks", () => {
-    expect(scrollToShow(view, 260, 380)).toBe(80);
-  });
-
-  it("scrolls up for a span above the view, never past its bottom edge", () => {
-    expect(scrollToShow(view, 40, 120)).toBe(-60);
-    // Taller than the view: the bottom edge, where the newest line is, stays.
-    expect(scrollToShow(view, 0, 290)).toBe(-10);
-    expect(scrollToShow(view, 0, 400)).toBe(100);
-  });
-
-  // WebKit keeps a scroll offset whole: a part of a pixel short is out of view.
-  it("moves by whole px, towards showing more and never past the other edge", () => {
-    expect(scrollToShow(view, 260, 380.2)).toBe(81);
-    expect(scrollToShow(view, 99.4, 200)).toBe(-1);
-    expect(scrollToShow(view, 40, 299.6)).toBe(0);
-    expect(scrollToShow(view, 40, 289.4)).toBe(-10);
-  });
-});
-
 describe("answeredMessage", () => {
   it("names the run only when the answer resumed one", () => {
-    expect(answeredMessage(boardOutcome)).toBe("Answer saved.");
-    expect(answeredMessage(outcome)).toBe("Answer sent. Run completed.");
+    expect(answeredMessage(boardOutcome)).toBe("Reply saved.");
+    expect(answeredMessage(outcome)).toBe("Reply sent. Run completed.");
   });
 });
 
@@ -1819,8 +1916,8 @@ describe("questionText", () => {
  * box focused, and the first hold selects.
  */
 describe("opening a card on the phone build", () => {
-  const Q_BOX = "Your answer to: Which name should the release use?";
-  const FOLLOW_BOX = "Your answer to: Show it in the title bar?";
+  const Q_BOX = "Your reply to: Which name should the release use?";
+  const FOLLOW_BOX = "Your reply to: Show it in the title bar?";
   afterEach(() => {
     vi.unstubAllEnvs();
   });
@@ -1888,7 +1985,7 @@ describe("opening a card on the phone build", () => {
  * text used to move focus to them and put the keyboard away.
  */
 describe("touching the card's text while an answer is typed, on a phone", () => {
-  const Q_BOX = "Your answer to: Which name should the release use?";
+  const Q_BOX = "Your reply to: Which name should the release use?";
   const HEADLINE = "Which name should the release use?";
   const finger = (x: number, y: number) => ({
     touches: [{ clientX: x, clientY: y }],
@@ -1938,7 +2035,7 @@ describe("touching the card's text while an answer is typed, on a phone", () => 
     }
   });
 
-  it("a tap on the header, its arrow, the answer box or Send keeps the box", async () => {
+  it("a tap on the header, its arrow, the box, the box's own line or Send keeps the box", async () => {
     const { box, panel } = await typing("mobile");
     const header = panel.querySelector(
       '[data-slot="card-header"]',
@@ -1947,7 +2044,8 @@ describe("touching the card's text while an answer is typed, on a phone", () => 
       within(header).getByText("Release name"),
       screen.getByTestId("kanban-card-head-toggle"),
       box,
-      within(panel).getAllByRole("button", { name: "Send answer" })[0],
+      within(panel).getAllByRole("button", { name: "Send reply" })[0],
+      screen.getByText(/^Reply to:/),
     ]) {
       tap(el);
       expect(document.activeElement, el.outerHTML.slice(0, 60)).toBe(box);
@@ -1981,12 +2079,14 @@ describe("touching the card's text while an answer is typed, on a phone", () => 
     const { panel } = await typing("mobile");
     expect(
       fireEvent.mouseDown(
-        within(panel).getAllByRole("button", { name: "Send answer" })[0],
+        within(panel).getAllByRole("button", { name: "Send reply" })[0],
       ),
     ).toBe(true);
     expect(
       fireEvent.mouseDown(
-        screen.getByLabelText("Your answer to: Show it in the title bar?"),
+        screen.getByLabelText(
+          "Your reply to: Which name should the release use?",
+        ),
       ),
     ).toBe(true);
   });
@@ -2029,7 +2129,7 @@ describe("touching the card's text while an answer is typed, on a phone", () => 
     vi.useFakeTimers();
     for (const target of [
       box,
-      within(panel).getAllByRole("button", { name: "Send answer" })[0],
+      within(panel).getAllByRole("button", { name: "Send reply" })[0],
     ]) {
       fireEvent.touchStart(target, finger(100, 100));
       act(() => {
@@ -2167,7 +2267,7 @@ describe("card text as Markdown (DL-464)", () => {
   const SWITCHES = [
     "Show this card's text as",
     "Show question by orchestrator as",
-    "Show answer by developer as",
+    "Show reply by developer as",
     "Show comment by planner as",
     "Show outcome by runtime as",
   ];
@@ -2255,7 +2355,7 @@ describe("card text as Markdown (DL-464)", () => {
     c.questions[0].answers = [];
     renderPanel(vi.fn(), c);
     expect(
-      await screen.findByLabelText("Your answer to: Use Fjord?"),
+      await screen.findByLabelText("Your reply to: Use Fjord?"),
     ).toBeTruthy();
     expect(screen.queryByLabelText(/\*\*/)).toBeNull();
   });

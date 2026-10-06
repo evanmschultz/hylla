@@ -17,6 +17,9 @@ pub mod attachment_save;
 /// feature-gated because it binds the runtime that drives the run.
 #[cfg(feature = "card-answer")]
 pub mod card_answer;
+/// The person makes a card or comments on one, with the files they added.
+#[cfg(feature = "work-board")]
+pub mod card_write;
 pub mod dto;
 /// The HTTP route table over [`FeApi`], feature-gated so the default contract
 /// build links no `hylla-settings`/`hylla-workflow`.
@@ -59,14 +62,14 @@ pub use api::SettingsPromptGate;
 pub use api::{FeApi, IngestDeclared, LanguageServerSource, LiveFeApi, PromptProfileGate};
 pub use dto::{
     ArtifactSummary, ArtifactTypeChoice, CardAnswerOutcome, CardAnswerRequest, CardArchiveRequest,
-    CardChangeOutcome, CardDeleteOutcome, CardDeleteRequest, CardMoveRequest,
-    DECL_LEVEL_EXCLUDED_KINDS, EnrichmentCoverage, FeError, GraphExclusions, GraphNode, GraphView,
-    GraphViewQuery, IngestChoices, IngestRequest, IngestSummary, IngestTypeDefaultRequest,
-    KanbanAttachment, KanbanBoard, KanbanBoardMark, KanbanCard, KanbanCardRead, KanbanColumn,
-    KanbanEntry, KanbanFreeCard, KanbanQuestion, KanbanRun, NodeDetail, PromptSetChoice,
-    SearchRequest, ServerWithoutReadySignal, UnservedLanguage, VectorMode, VectorRefusal,
-    WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome, WorkflowStartRequest, parse_node_id,
-    passes_decl_level_filter,
+    CardChangeOutcome, CardCommentRequest, CardCreateRequest, CardDeleteOutcome, CardDeleteRequest,
+    CardMoveRequest, CardWriteOutcome, DECL_LEVEL_EXCLUDED_KINDS, EnrichmentCoverage, FeError,
+    GraphExclusions, GraphNode, GraphView, GraphViewQuery, IngestChoices, IngestRequest,
+    IngestSummary, IngestTypeDefaultRequest, KanbanAttachment, KanbanBoard, KanbanBoardMark,
+    KanbanCard, KanbanCardRead, KanbanColumn, KanbanEntry, KanbanFreeCard, KanbanQuestion,
+    KanbanRun, NodeDetail, PromptSetChoice, SearchRequest, ServerWithoutReadySignal,
+    UnservedLanguage, VectorMode, VectorRefusal, WorkflowEvent, WorkflowEventPage,
+    WorkflowStartOutcome, WorkflowStartRequest, parse_node_id, passes_decl_level_filter,
 };
 /// DL-163: the ONE path by which `app/src-tauri` reaches the shared
 /// content-embedding resolver.

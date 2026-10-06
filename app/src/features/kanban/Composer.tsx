@@ -1,0 +1,552 @@
+/**
+ * The one box the person writes on the board with (DL-540 item 3): an
+ * answer to a question, a comment on a card, and a new card's Details. Each
+ * has the same text box, the same Write and Preview and Markdown keys on the
+ * bar above the phone's keyboard (DL-497), the same "+" for files (DL-532),
+ * the same list of files waiting to go, and the same Send. What each one
+ * sends, and what it says about the send, is its caller's.
+ *
+ * A box starts as one line, grows with its text to `maxLines`, then scrolls
+ * inside. Plain Enter keeps its newline; Ctrl+Enter or ⌘+Enter sends.
+ *
+ * Pinned under a card's thread it folds away with the one fold arrow
+ * (DL-546), leaving its label line, so the thread gets the room.
+ */
+
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { FoldToggle } from "@/components/ui/fold-toggle";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { AddFiles } from "@/features/attachments/AddFiles";
+import {
+  type HyllaClient,
+  HyllaClientError,
+  type SavedAttachment,
+} from "@/lib/hylla";
+import { useWorkingFolder } from "@/lib/workingFolder";
+import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
+import { useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
+import type { HeadingLevel } from "@/modules/markdown/MarkdownText";
+import { applyMark, type MarkdownMark } from "@/modules/markdown/markdownMarks";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
+import { useTap } from "@/modules/terminal/lib/useTap";
+import {
+  Cancel01Icon,
+  CheckListIcon,
+  HeadingIcon,
+  LeftToRightListBulletIcon,
+  Link01Icon,
+  QuoteDownIcon,
+  SourceCodeIcon,
+  TextBoldIcon,
+  TextItalicIcon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import {
+  type Dispatch,
+  type FormEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactElement,
+  type ReactNode,
+  type Ref,
+  type SetStateAction,
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { formatSize, LinkMark } from "./Attachments";
+import { CardText } from "./CardText";
+
+/** Marks every composer, so the card treats typing in any of them alike. */
+export const COMPOSER = "[data-composer]";
+
+/**
+ * The most lines a comment or reply box grows to; past them its text scrolls
+ * inside. Any taller and the box takes the thread it sits under.
+ */
+export const COMPOSER_MAX_LINES = 6;
+
+/** The bar's Markdown keys over a composer, in the order they show. */
+const MARKDOWN_KEYS: readonly {
+  mark: MarkdownMark;
+  label: string;
+  icon: IconSvgElement;
+}[] = [
+  { mark: "bold", label: "Bold", icon: TextBoldIcon },
+  { mark: "italic", label: "Italic", icon: TextItalicIcon },
+  { mark: "heading", label: "Heading", icon: HeadingIcon },
+  { mark: "list", label: "List", icon: LeftToRightListBulletIcon },
+  { mark: "checkbox", label: "Checkbox", icon: CheckListIcon },
+  { mark: "code", label: "Code", icon: SourceCodeIcon },
+  { mark: "link", label: "Link", icon: Link01Icon },
+  { mark: "quote", label: "Quote", icon: QuoteDownIcon },
+];
+
+function setRef<T>(ref: Ref<T> | undefined, value: T | null): void {
+  if (typeof ref === "function") ref(value);
+  else if (ref != null) (ref as { current: T | null }).current = value;
+}
+
+/**
+ * Focus a text box with the caret after its text: a kept draft is carried on
+ * from where it stopped, and WebKit would put the caret before its first word.
+ */
+export function focusComposerBox(box: HTMLTextAreaElement): void {
+  box.focus();
+  const end = box.value.length;
+  box.setSelectionRange(end, end);
+}
+
+/**
+ * A key for one card or comment a composer sends, kept until it is saved:
+ * the desktop refuses the same key twice, so a send that got no reply can be
+ * sent again and is never saved twice.
+ */
+export function newKey(): string {
+  const b = new Uint8Array(16);
+  crypto.getRandomValues(b);
+  // A version 4 UUID, the shape every other card key has.
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+/** Why a send did not land, or that nobody can tell. */
+export interface SendFailure {
+  /** The desktop's words, or what went wrong on the way. */
+  message: string;
+  /** The full text behind "More". */
+  detail?: string;
+  /** No reply came, so it may have been saved. */
+  unsure: boolean;
+}
+
+export function sendFailure(err: unknown): SendFailure {
+  if (err instanceof HyllaClientError) {
+    const detail = err.body?.detail;
+    const unsure =
+      err.timeoutMs !== undefined ||
+      (isLinkFailure(err.cause) && !neverSent(err.cause));
+    return {
+      message: err.message,
+      ...(typeof detail === "string" ? { detail } : {}),
+      unsure,
+    };
+  }
+  return {
+    message: err instanceof Error ? err.message : String(err),
+    unsure: false,
+  };
+}
+
+/**
+ * A send that did not land, under the box whose text is kept. `what` names
+ * what was sent: "Comment", "Card".
+ */
+export function SendRefused({
+  what,
+  failure,
+  onDismiss,
+}: {
+  what: string;
+  failure: SendFailure;
+  onDismiss: () => void;
+}): ReactElement {
+  const more = failure.unsure ? failure.message : failure.detail;
+  return (
+    <Alert
+      variant="destructive"
+      data-tone="error"
+      className="flex items-start gap-2"
+    >
+      <div className="min-w-0 flex-1">
+        <AlertTitle>
+          {failure.unsure ? "No reply yet" : `${what} not saved`}
+        </AlertTitle>
+        <AlertDescription>
+          {failure.unsure ? (
+            <>
+              Hylla cannot tell if it was saved.
+              <br />
+              Your text is kept. Sending again never saves it twice.
+            </>
+          ) : (
+            <>
+              {failure.message}
+              <br />
+              Your text is kept.
+            </>
+          )}
+          {more !== undefined && (
+            <details className="mt-1">
+              <summary className="cursor-pointer underline-offset-2 hover:underline">
+                More
+              </summary>
+              <div className="mt-1 break-all whitespace-pre-line">{more}</div>
+            </details>
+          )}
+        </AlertDescription>
+      </div>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-touch"
+        aria-label="Dismiss this error"
+        onClick={onDismiss}
+      >
+        <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
+      </Button>
+    </Alert>
+  );
+}
+
+export interface ComposerProps {
+  client: HyllaClient;
+  /** The form's test id. */
+  testId: string;
+  /** The box's visible label, on one line. */
+  label: ReactNode;
+  /** Controls on the label's line, after it, such as "Comment instead". */
+  labelExtra?: ReactNode;
+  /**
+   * Heard after `lead` as the box's name, in place of `label`: the words of
+   * the element with this id, as a reply's box is named by its question.
+   */
+  namedBy?: { lead: string; id: string };
+  /**
+   * The fold arrow at the end of the label's line, for a box pinned under a
+   * thread: folded, only that line shows. `what` names the box in the
+   * arrow's name.
+   */
+  fold?: { folded: boolean; onToggle: () => void; what: string };
+  /** Fields above the box, such as a new card's title and column. */
+  fields?: ReactNode;
+  text: string;
+  setText: (text: string) => void;
+  files: SavedAttachment[];
+  setFiles: Dispatch<SetStateAction<SavedAttachment[]>>;
+  /** The list of files waiting to go: its name and test id. */
+  filesLabel: string;
+  filesTestId: string;
+  /** A send is on its way: the box and its files are held. */
+  sending: boolean;
+  /** Whether Send may be pressed now. */
+  sendable: boolean;
+  /** Send's words, which say a send is on its way. */
+  sendLabel: string;
+  onSend: () => void;
+  /**
+   * The box holds text that can no longer be sent: no keys, no files, and
+   * `footer` in place of Send.
+   */
+  closed?: boolean;
+  /** What the caller says about a send, under Send. */
+  notices?: ReactNode;
+  /** In place of the row with Send. */
+  footer?: ReactNode;
+  /** What the preview is of, as "Preview of {previewOf}". */
+  previewOf: string;
+  /** The heading level the box's text is shown under once sent. */
+  previewUnder: HeadingLevel;
+  maxLines: number;
+  /**
+   * The "+" in full, on its own line above Send: its words, where files are
+   * saved and the way to change that, for the composer that is the card's
+   * own way to add a file. Compact, it is the button alone beside Send, for
+   * a box under a question that needs its room.
+   */
+  filesInFull?: boolean;
+  formRef?: Ref<HTMLFormElement>;
+  boxRef?: Ref<HTMLTextAreaElement>;
+  className?: string;
+}
+
+export function Composer({
+  client,
+  testId,
+  label,
+  labelExtra,
+  namedBy,
+  fold,
+  fields,
+  text,
+  setText,
+  files,
+  setFiles,
+  filesLabel,
+  filesTestId,
+  sending,
+  sendable,
+  sendLabel,
+  onSend,
+  closed = false,
+  notices,
+  footer,
+  previewOf,
+  previewUnder,
+  maxLines,
+  filesInFull = false,
+  formRef,
+  boxRef,
+  className = "",
+}: ComposerProps): ReactElement {
+  const boxId = useId();
+  const workingFolder = useWorkingFolder((s) => s.folder);
+  const box = useRef<HTMLTextAreaElement | null>(null);
+  // A keyboard shortcut is no use where there is no keyboard to press it on.
+  const shortcutHint = !isPhoneBuild();
+  const attachBox = useCallback(
+    (el: HTMLTextAreaElement | null) => {
+      box.current = el;
+      setRef(boxRef, el);
+    },
+    [boxRef],
+  );
+  const attachForm = useCallback(
+    (el: HTMLFormElement | null) => setRef(formRef, el),
+    [formRef],
+  );
+
+  const onSubmit = (e: FormEvent): void => {
+    e.preventDefault();
+    if (sendable && !closed) onSend();
+  };
+  // On a finger's lift, not on the click after it: iOS WebKit can hold that
+  // click back or never send it, and by then the press has moved focus off
+  // the box, which takes the keyboard and the bar above it away under the
+  // finger. A mouse, a key or a screen reader still sends with the click.
+  const tap = useTap(() => {
+    if (sendable && !closed) onSend();
+  });
+  const onSendClick = (e: MouseEvent<HTMLButtonElement>): void => {
+    // The submit the click would also start is this same send.
+    e.preventDefault();
+    tap.onClick(e);
+  };
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      if (sendable && !closed) onSend();
+    }
+  };
+
+  // The bar above the phone's keyboard helps write the Markdown and shows it
+  // as the card will. It carries no Send: the form's own is the one Send.
+  const [previewing, setPreviewing] = useState(false);
+  const preview = useRef<HTMLElement | null>(null);
+  // Where focus goes once the render that shows it has landed.
+  const focusNext = useRef<"preview" | "box" | null>(null);
+  useLayoutEffect(() => {
+    const next = focusNext.current;
+    focusNext.current = null;
+    if (next === "preview") preview.current?.focus();
+    else if (next === "box" && box.current !== null)
+      focusComposerBox(box.current);
+  });
+  const switchTo = (next: "write" | "preview"): void => {
+    focusNext.current = next === "preview" ? "preview" : "box";
+    setPreviewing(next === "preview");
+  };
+  const mark = (m: MarkdownMark) => (): void => {
+    if (box.current !== null) setText(applyMark(box.current, m));
+  };
+  // Declared on the box and its preview only: a field beside them, such as a
+  // new card's title, is plain text and gets no Markdown keys.
+  const declareKeys = useKeyboardKeys(
+    closed
+      ? []
+      : [
+          {
+            id: "write",
+            label: "Write",
+            pressed: !previewing,
+            run: () => switchTo("write"),
+          },
+          {
+            id: "preview",
+            label: "Preview",
+            title: `Preview ${previewOf} as the card will show it`,
+            pressed: previewing,
+            disabled: sending,
+            run: () => switchTo("preview"),
+          },
+          ...MARKDOWN_KEYS.map(({ mark: m, label: name, icon }) => ({
+            id: m,
+            label: name,
+            icon,
+            disabled: previewing || sending,
+            run: mark(m),
+          })),
+        ],
+  );
+
+  // The one "+" (DL-532). Compact, it sits beside Send on a line the form
+  // already has, so the text keeps its room above a raised keyboard.
+  const addFiles = (
+    <AddFiles
+      client={client}
+      dir={workingFolder}
+      pasteFrom={box}
+      disabled={sending}
+      compact={!filesInFull}
+      onSaved={(saved) => setFiles((was) => [...was, saved])}
+    />
+  );
+
+  return (
+    <form
+      ref={attachForm}
+      onSubmit={onSubmit}
+      data-testid={testId}
+      data-composer=""
+      className={`flex flex-col gap-1.5 ${className}`}
+    >
+      {fields}
+      <div
+        data-composer-head=""
+        className={`flex min-w-0 items-center gap-2 ${fold === undefined ? "" : "min-h-11"}`}
+      >
+        <Label
+          htmlFor={boxId}
+          className="block min-w-0 flex-1 truncate leading-normal [&_*]:whitespace-nowrap!"
+        >
+          {label}
+        </Label>
+        {labelExtra}
+        {fold !== undefined && (
+          <FoldToggle
+            folded={fold.folded}
+            onToggle={fold.onToggle}
+            what={fold.what}
+            foldsTo="bottom"
+            aria-controls={`${boxId}-body`}
+            data-testid="composer-fold"
+            className="-mr-2 shrink-0"
+          />
+        )}
+      </div>
+      {namedBy !== undefined && (
+        <span id={`${boxId}-to`} hidden>
+          {namedBy.lead}
+        </span>
+      )}
+      <div
+        id={`${boxId}-body`}
+        data-composer-body=""
+        hidden={fold?.folded === true}
+        className="flex flex-col gap-1.5"
+      >
+        <div ref={declareKeys} data-composer-box="" className="flex flex-col">
+          <Textarea
+            id={boxId}
+            ref={attachBox}
+            aria-labelledby={
+              namedBy === undefined ? undefined : `${boxId}-to ${namedBy.id}`
+            }
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={onKeyDown}
+            disabled={sending}
+            aria-describedby={
+              shortcutHint && !closed ? `${boxId}-hint` : undefined
+            }
+            // One line until there is more to say, so what it answers stays in view.
+            maxLines={maxLines}
+            // Wider than the box's own sides: its rounded ends would otherwise
+            // run the first and last letters into the curve of the border.
+            className="min-h-0 px-4"
+            hidden={previewing}
+          />
+          {previewing && (
+            // The card's own rendering of the same text, so it shows nothing
+            // the card would not. It holds focus, and with it the bar and its
+            // way back; focus going anywhere else is the reader done with it,
+            // and the text comes back.
+            <section
+              ref={preview}
+              aria-label={`Preview of ${previewOf}`}
+              tabIndex={-1}
+              data-keeps-keyboard-bar=""
+              onBlur={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null))
+                  setPreviewing(false);
+              }}
+              className="max-h-60 overflow-y-auto rounded-md border px-4 py-3 focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              {text.trim() === "" ? (
+                <p className="text-muted-foreground">Nothing to preview yet.</p>
+              ) : (
+                <CardText text={text} shownAs="rendered" under={previewUnder} />
+              )}
+            </section>
+          )}
+        </div>
+        {!closed && files.length > 0 && (
+          <ul
+            aria-label={filesLabel}
+            data-testid={filesTestId}
+            className="flex flex-wrap gap-2"
+          >
+            {files.map((f) => (
+              <li
+                key={f.path}
+                className="flex min-h-11 max-w-full items-center gap-2 rounded-md border pl-3 text-sm"
+              >
+                <LinkMark size={16} />
+                <span className="truncate">{f.file_name}</span>
+                <span className="shrink-0 text-xs text-muted-foreground">
+                  {formatSize(f.size)}
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-touch"
+                  aria-label={`Do not send ${f.file_name}`}
+                  disabled={sending}
+                  onClick={() =>
+                    setFiles((was) => was.filter((x) => x.path !== f.path))
+                  }
+                >
+                  <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {!closed && filesInFull && addFiles}
+        {footer ?? (
+          <div
+            data-composer-send-row=""
+            className="flex flex-wrap items-center gap-x-3 gap-y-1"
+          >
+            <Button
+              type="submit"
+              disabled={!sendable}
+              {...tap}
+              onClick={onSendClick}
+            >
+              {sendLabel}
+            </Button>
+            {!filesInFull && addFiles}
+            {shortcutHint && (
+              <p
+                id={`${boxId}-hint`}
+                data-composer-hint=""
+                className="text-xs text-muted-foreground"
+              >
+                Ctrl+Enter or ⌘+Enter sends.
+              </p>
+            )}
+          </div>
+        )}
+        {/* Under Send, so Send stays right under the box it sends. */}
+        {notices}
+      </div>
+    </form>
+  );
+}

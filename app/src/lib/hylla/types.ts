@@ -1044,6 +1044,16 @@ export interface CardChangeOutcome {
   archived: boolean;
 }
 
+/** What a card or comment the person wrote became — mirror of `hylla_fe_api::CardWriteOutcome`. */
+export interface CardWriteOutcome {
+  /** The card or comment written. */
+  node_id: string;
+  /** The card it is, or is on. */
+  card_id: string;
+  /** How many files were attached with it. */
+  attached: number;
+}
+
 /** What a card delete closed — mirror of `hylla_fe_api::CardDeleteOutcome`. */
 export interface CardDeleteOutcome {
   card_id: string;

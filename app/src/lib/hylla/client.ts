@@ -29,6 +29,7 @@ import type {
   CardAnswerOutcome,
   CardChangeOutcome,
   CardDeleteOutcome,
+  CardWriteOutcome,
   ConfidenceTier,
   Edge,
   EdgeFamily,
@@ -688,6 +689,31 @@ export interface HyllaClient {
     targetId: string | null,
     paths: string[],
   ): Promise<KanbanAttachment[]>;
+  /**
+   * Makes a board card as the person, with saved files attached to it.
+   * `key` names this card: the same key sent again is refused as already
+   * saved, never a second card. Every file and field is checked before
+   * anything is written; a refusal raises a {@link HyllaClientError} whose
+   * message is the person's words and whose `body.detail` says more.
+   */
+  kanbanCardCreate(card: {
+    key: string;
+    title: string;
+    body: string;
+    column: string;
+    attachments: string[];
+  }): Promise<CardWriteOutcome>;
+  /**
+   * Writes a comment on card `cardId` as the person, with saved files
+   * attached to the comment. `key` names the comment, as in
+   * {@link kanbanCardCreate}. Refused as that is.
+   */
+  kanbanCardComment(
+    cardId: string,
+    key: string,
+    text: string,
+    attachments: string[],
+  ): Promise<CardWriteOutcome>;
   /**
    * Deletes board card `cardId` with its whole thread. `cardVersion` is the
    * card version and `thread` every thread node id the person was shown; a
@@ -1502,6 +1528,51 @@ class HyllaTransportClient implements HyllaClient {
         : httpRequest<unknown>(t.baseUrl, "/card_attach", { body: request }),
     );
     return expectList<KanbanAttachment>("the attached files", attached);
+  }
+
+  async kanbanCardCreate(card: {
+    key: string;
+    title: string;
+    body: string;
+    column: string;
+    attachments: string[];
+  }): Promise<CardWriteOutcome> {
+    const t = this.transport;
+    const { attachments, ...fields } = card;
+    // Absent rather than empty, as the backend writes it.
+    const request = {
+      ...fields,
+      ...(attachments.length > 0 ? { attachments } : {}),
+    };
+    return refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<CardWriteOutcome>("hylla_card_create", { request })
+        : httpRequest<CardWriteOutcome>(t.baseUrl, "/card_create", {
+            body: request,
+          }),
+    );
+  }
+
+  async kanbanCardComment(
+    cardId: string,
+    key: string,
+    text: string,
+    attachments: string[],
+  ): Promise<CardWriteOutcome> {
+    const t = this.transport;
+    const request = {
+      card_id: cardId,
+      key,
+      text,
+      ...(attachments.length > 0 ? { attachments } : {}),
+    };
+    return refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<CardWriteOutcome>("hylla_card_comment", { request })
+        : httpRequest<CardWriteOutcome>(t.baseUrl, "/card_comment", {
+            body: request,
+          }),
+    );
   }
 
   async kanbanCardDelete(

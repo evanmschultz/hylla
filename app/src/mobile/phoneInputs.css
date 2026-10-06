@@ -98,18 +98,18 @@ body {
 
 /*
  * The terminal's keys are pressed to see what they do in the terminal, so
- * their sheet stops short of it: below the status bar, and leaving the lines
- * a program keeps at the bottom — a prompt and its status. The keys scroll
- * inside the sheet instead, which is what a zoomed phone needs.
+ * their sheet never takes more than half the screen below the status bar,
+ * and the open group's keys scroll inside it past that, as a zoomed phone's
+ * largest text needs.
  *
- * Sideways on a zoomed phone the screen is too short to leave those lines and
- * still show a key: the sheet then keeps the height its title row, two rows of
- * keys and its Send row need, and leaves the terminal what is over.
+ * Sideways, and upright on a zoomed phone, half is too short to show a row of
+ * keys with the rows around them: the sheet then keeps the height those need,
+ * and leaves the terminal what is over, never less than a prompt's lines.
  */
 [data-slot="sheet-content"][data-side="bottom"][data-terminal-keys-sheet] {
   --keys-room: calc(var(--vv-height, 100dvh) - var(--safe-top, 0px));
   max-height: max(
-    calc(var(--keys-room) - 9rem),
+    calc(var(--keys-room) / 2),
     min(
       calc(var(--keys-room) - var(--keys-sheet-leaves)),
       var(--keys-sheet-height)
@@ -142,9 +142,9 @@ html[data-keyboard="open"] [data-slot="alert-dialog-content"] {
 
 /*
  * Sideways on a phone the keyboard leaves a strip that a card's fixed header
- * fills on its own, so the answer being typed has nowhere to show. Where the
- * panel is that short with the keyboard up, the header, and the answer box's
- * label, give way to the box and its Send. The title and the status
+ * fills on its own, so the reply being typed has nowhere to show. Where the
+ * panel is that short with the keyboard up, the header, and the pinned box's
+ * label line, give way to the box and its Send. The title and the status
  * line stay for a screen reader; everything returns with the keyboard.
  */
 [data-card-panel] {
@@ -192,11 +192,11 @@ html[data-keyboard="open"]
 }
 
 /*
- * Upright on a zoomed phone, a title that wraps can leave the body too short
- * for the answer box and its Send (`data-card-tight`, `markTightPanel`). The
+ * Upright on a zoomed phone, a title that wraps can leave the thread above
+ * the pinned box too short to read (`data-card-tight`, `markTightPanel`). The
  * title keeps one line, and the column gives way until the keyboard goes. This
- * is the header opened by its arrow with the keyboard still up; while an
- * answer is typed it is folded to its one line (`useCardHeader`).
+ * is the header opened by its arrow with the keyboard still up; while a reply
+ * is typed it is folded to its one line (`useCardHeader`).
  *
  * Ahead of the sideways rules below, at the same specificity: where both
  * apply, the header gives way entirely, as they say.
@@ -219,10 +219,22 @@ html[data-keyboard="open"] [data-card-tight] [data-card-head-extra] {
 }
 
 /*
- * With the keyboard up the answer's shortcut hint names keys the keyboard on
- * screen has none of, and its line is one the question needs.
+ * While a reply is typed above the keyboard, the room is the box's first: the
+ * thread's least height gives way, so what is typed and its Send stay above
+ * the keyboard on a short or zoomed phone. The thread comes back when focus
+ * leaves the box, as it does once a reply is sent.
  */
-html[data-keyboard="open"] [data-card-panel] form > :last-child > p {
+html[data-keyboard="open"]
+  [data-card-panel]:has([data-card-dock] :focus)
+  [data-testid="kanban-card-body"] {
+  flex-basis: 0;
+}
+
+/*
+ * With the keyboard up the box's shortcut hint names keys the keyboard on
+ * screen has none of, and its line is one the thread needs.
+ */
+html[data-keyboard="open"] [data-card-panel] [data-composer-hint] {
   display: none;
 }
 
@@ -276,40 +288,44 @@ html[data-keyboard="open"] [data-card-tight] [data-card-actions-label] {
   html[data-keyboard="open"] [data-card-panel] [data-card-head-extra],
   html[data-keyboard="open"] [data-card-panel] [data-card-actions],
   html[data-keyboard="open"] [data-card-panel] [data-card-head-toggle],
-  html[data-keyboard="open"] [data-card-panel] form > [data-slot="label"],
-  html[data-keyboard="open"] [data-card-panel] form > :last-child > p {
+  html[data-keyboard="open"] [data-card-panel] [data-composer-head],
+  html[data-keyboard="open"] [data-card-panel] [data-composer-hint] {
     display: none;
   }
 
   /*
    * Send sits beside the box, not under it: the strip has width to spare and
    * no height, and a Send below two lines of text does not fit in it. Any
-   * status or error still takes a row of its own, under both.
+   * status or error still takes a row of its own, under both. Not on a
+   * folded box: `hidden` keeps it out of sight.
    */
-  html[data-keyboard="open"] [data-card-panel] form {
+  html[data-keyboard="open"] [data-card-panel] [data-composer-body]:not([hidden]) {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     column-gap: 0.75rem;
     align-items: end;
   }
 
-  html[data-keyboard="open"] [data-card-panel] form > * {
+  html[data-keyboard="open"] [data-card-panel] [data-composer-body] > * {
     grid-column: 1 / -1;
   }
 
-  html[data-keyboard="open"] [data-card-panel] form > textarea {
+  html[data-keyboard="open"] [data-card-panel] [data-composer-box] {
     grid-column: 1;
     grid-row: 1;
+  }
+
+  html[data-keyboard="open"] [data-card-panel] [data-composer-box] textarea {
     /*
      * Inside the margin `viewport.ts` keeps at each edge when it brings a
-     * field up, less the form's own bottom padding and top border; never
-     * below two lines, the typed one and the one it follows.
+     * field up, less the dock's own padding and top border; never below two
+     * lines, the typed one and the one it follows.
      */
-    max-height: calc(100cqh - 24px - 0.5rem - 1px);
+    max-height: calc(100cqh - 24px - 1rem - 1px);
     min-height: 4rem;
   }
 
-  html[data-keyboard="open"] [data-card-panel] form > :last-child {
+  html[data-keyboard="open"] [data-card-panel] [data-composer-send-row] {
     grid-column: 2;
     grid-row: 1;
   }
@@ -422,25 +438,9 @@ html[data-keyboard="open"] [data-slot="sheet-content"][data-side="left"] {
   }
 
   /*
-   * The keys sheet has width to spare here and no height: the modifiers sit
-   * on the title's line, and what is being sent beside the buttons that send
-   * it, so two rows of keys show between them.
+   * The keys sheet has width to spare here and no height: what is being sent
+   * sits beside the buttons that send it, so a row of keys more shows.
    */
-  [data-terminal-keys-sheet] [data-keys-hold] {
-    flex: 1 1 0;
-    order: 1;
-  }
-
-  [data-terminal-keys-sheet] [data-keys-hold] > section {
-    flex-direction: row;
-    align-items: center;
-    gap: 0.5rem;
-  }
-
-  [data-terminal-keys-sheet] [data-keys-close] {
-    order: 2;
-  }
-
   [data-terminal-keys-sheet] [data-keys-foot] {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;

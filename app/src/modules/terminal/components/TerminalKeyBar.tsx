@@ -312,6 +312,20 @@ export function TerminalKeyBar({ leafId, cwd = null }: Props) {
     }
   };
 
+  // The sheet leaves the terminal free to touch, so a tap that types into it
+  // brings the keyboard up under the sheet. The keyboard rising is the
+  // reader going back to typing: the sheet goes, as the keyboard replaced it.
+  // A rise, never the keyboard simply being up: it is still sliding away
+  // as the sheet opens.
+  const keyboardUp = box?.keyboard === true;
+  const keyboardWasUpBefore = useRef(keyboardUp);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the keyboard's rise is the trigger; `open` and `setSheet` are read as they stand then.
+  useEffect(() => {
+    const rose = keyboardUp && !keyboardWasUpBefore.current;
+    keyboardWasUpBefore.current = keyboardUp;
+    if (rose && open) setSheet(false, false);
+  }, [keyboardUp]);
+
   // The sheet covers the bottom of the screen. The terminal ends above it,
   // so a key's effect on the prompt is seen while the sheet is still open.
   useLayoutEffect(() => {
@@ -457,7 +471,8 @@ export function TerminalKeyBar({ leafId, cwd = null }: Props) {
           armed.words ? `Keys. ${armed.words} held for the next key.` : "Keys"
         }
         onMouseDown={keepFocus}
-        onClick={() => setSheet(true)}
+        // It announces itself as expandable, so a second press collapses.
+        onClick={() => setSheet(!open)}
       >
         {/* The strip's one font, as Compose beside it; the marks in the font
             that has them (`font-keys`). */}

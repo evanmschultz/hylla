@@ -255,6 +255,24 @@ fn register_new_attachments<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
             answer(attachments::hylla_card_attach(state, registry, request).await)
         }
     });
+    let create_app = app.clone();
+    table.add("hylla_card_create", move |args: Args, _| {
+        let app = create_app.clone();
+        async move {
+            let request = arg("hylla_card_create", "request", &args)?;
+            let (state, registry) = (managed(&app)?, open_folders(&app)?);
+            answer(attachments::hylla_card_create(state, registry, request).await)
+        }
+    });
+    let comment_app = app.clone();
+    table.add("hylla_card_comment", move |args: Args, _| {
+        let app = comment_app.clone();
+        async move {
+            let request = arg("hylla_card_comment", "request", &args)?;
+            let (state, registry) = (managed(&app)?, open_folders(&app)?);
+            answer(attachments::hylla_card_comment(state, registry, request).await)
+        }
+    });
     let answer_app = app.clone();
     table.add("hylla_card_answer", move |args: Args, _| {
         let app = answer_app.clone();
@@ -1224,6 +1242,23 @@ mod tests {
         let d = seen_typed(attachments::hylla_card_attach(st(), open(), from(&attach)).await);
         assert!(r.is_err(), "an unknown card is refused: {r:?}");
         pairs.push(("hylla_card_attach", r, d));
+        let create = json!({"key": "k-parity", "title": " ", "column": "todo"});
+        let r = p
+            .call("hylla_card_create", json!({"request": create}))
+            .await;
+        let d = seen_typed(attachments::hylla_card_create(st(), open(), from(&create)).await);
+        assert!(
+            matches!(&r, Err(m) if m.contains("Give the card a title.")),
+            "a blank title is refused: {r:?}"
+        );
+        pairs.push(("hylla_card_create", r, d));
+        let comment = json!({"card_id": never, "key": "c-parity", "text": "hello"});
+        let r = p
+            .call("hylla_card_comment", json!({"request": comment}))
+            .await;
+        let d = seen_typed(attachments::hylla_card_comment(st(), open(), from(&comment)).await);
+        assert!(r.is_err(), "an unknown card is refused: {r:?}");
+        pairs.push(("hylla_card_comment", r, d));
 
         // Argument handling matches Tauri's own refusals.
         let r = p.call("hylla_search", json!({})).await;
