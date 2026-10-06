@@ -1,12 +1,13 @@
 /**
  * Adds NEW files: picked, pasted, dropped, or on the phone taken with the
- * camera or chosen from photos or files. The one way to add a file, on the
- * desktop and the phone, to a card, an answer or the terminal's Compose box.
+ * camera or chosen from photos or files. The one "+" for adding a file, the
+ * same on the desktop and the phone (DL-532): on a card, on an answer, and on
+ * the phone's bar above the keyboard for the terminal.
  *
  * Each file is saved on the desktop, in the project's attachments folder,
  * and only then handed to `onSaved`, which decides what it is for: a card
- * links to it, an answer carries it, Compose writes its path. The board never
- * holds a file's bytes.
+ * links to it, an answer carries it, the terminal or Compose is given its
+ * path. The board never holds a file's bytes.
  *
  * Where a file goes is shown before it is added. A project outside any git
  * repository has no folder until the person chooses one, in Hylla's own file
@@ -25,7 +26,7 @@ import {
   type SavedAttachment,
 } from "@/lib/hylla";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import { Attachment01Icon } from "@hugeicons/core-free-icons";
+import { Add01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
@@ -36,11 +37,15 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
 
 const FolderPicker = lazy(() => import("./FolderPicker"));
+
+/** Space between a bar and a refusal drawn above it. */
+const BAR_GAP_PX = 4;
 
 /** One file to add: its bytes from this device, or a path on the desktop. */
 export type NewFile =
@@ -87,12 +92,36 @@ type PlaceState =
   | { kind: "ready"; place: AttachmentPlace }
   | { kind: "failed"; message: string };
 
+/**
+ * Thrown by an `onSaved` that could not use a file the desktop did save, such
+ * as a path with no shell to type it into: the person is told it was saved
+ * and not put where they asked, never that it was not added.
+ */
+export class NotInserted extends Error {
+  /** The full text behind "More", such as where the file was saved. */
+  readonly detail: string | undefined;
+  constructor(message: string, detail?: string) {
+    super(message);
+    this.name = "NotInserted";
+    this.detail = detail;
+  }
+}
+
 interface Refusal {
+  /** The alert's heading; "File not added" unless the file was saved. */
+  title?: string;
   message: string;
   detail?: string;
 }
 
 function refusalOf(e: unknown): Refusal {
+  if (e instanceof NotInserted) {
+    return {
+      title: "Not inserted",
+      message: e.message,
+      ...(e.detail !== undefined ? { detail: e.detail } : {}),
+    };
+  }
   if (e instanceof HyllaClientError) {
     const detail = e.body?.detail;
     return {
@@ -131,18 +160,17 @@ export interface AddFilesProps {
    */
   compact?: boolean;
   /**
+   * In a bar of buttons, such as the one above the phone's keyboard: a
+   * refusal is drawn over what is above the bar rather than in the row, where
+   * it would squeeze the buttons beside it.
+   */
+  inBar?: boolean;
+  /**
    * Why adding waits, said in one line in place of where files go. Nothing
    * is looked up, picked, pasted, dropped or saved while it is set.
    */
   waitsOn?: string;
 }
-
-/**
- * PROVISIONAL, removed once the developer rules which project a card's files
- * go to: until then Hylla would have to guess the folder, so card and answer
- * files wait.
- */
-export const CARD_FILES_WAIT = "Adding files to cards waits on a decision.";
 
 export function AddFiles({
   client,
@@ -152,6 +180,7 @@ export function AddFiles({
   label = "Add file",
   disabled = false,
   compact = false,
+  inBar = false,
   waitsOn,
 }: AddFilesProps): ReactElement {
   const paused = waitsOn !== undefined;
@@ -170,6 +199,14 @@ export function AddFiles({
   const [choosing, setChoosing] = useState<string | null>(null);
   const waiting = useRef<NewFile[]>([]);
   const phone = isPhoneBuild();
+  // In a bar, a refusal spans the screen just above the bar, wherever along
+  // it the "+" sits, so none of it runs off the edge.
+  const [above, setAbove] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (!inBar || refusal === null) return;
+    const top = zone.current?.getBoundingClientRect().top;
+    if (top !== undefined) setAbove(window.innerHeight - top + BAR_GAP_PX);
+  }, [inBar, refusal]);
 
   useEffect(() => {
     if (dir === null || paused) {
@@ -315,7 +352,11 @@ export function AddFiles({
       // Compact sits beside a label; a refusal, or the line saying why
       // adding waits, takes the whole width.
       className={`m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0 ${
-        compact && (refusal !== null || paused) ? "basis-full" : ""
+        inBar
+          ? "shrink-0"
+          : compact && (refusal !== null || paused)
+            ? "basis-full"
+            : ""
       }`}
       onDragOver={(e) => {
         if (off || !e.dataTransfer.types.includes("Files")) return;
@@ -332,10 +373,12 @@ export function AddFiles({
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <Button
           type="button"
-          variant={compact ? "ghost" : "outline"}
+          // In a bar it is drawn as the keys beside it are.
+          variant={compact && !inBar ? "ghost" : "outline"}
           size={
             compact
-              ? phone
+              ? // A bar's keys are all a finger's size.
+                phone || inBar
                 ? "icon-touch"
                 : "icon-xs"
               : phone
@@ -354,7 +397,7 @@ export function AddFiles({
           }}
         >
           <HugeiconsIcon
-            icon={Attachment01Icon}
+            icon={Add01Icon}
             strokeWidth={2}
             data-icon={compact ? undefined : "inline-start"}
             aria-hidden="true"
@@ -446,8 +489,16 @@ export function AddFiles({
         {status}
       </p>
       {refusal !== null && (
-        <Alert variant="destructive" data-tone="error" role="alert">
-          <AlertTitle>File not added</AlertTitle>
+        <Alert
+          variant="destructive"
+          data-tone="error"
+          role="alert"
+          className={
+            inBar ? "fixed inset-x-4 z-50 w-auto shadow-md" : undefined
+          }
+          style={inBar ? { bottom: above ?? 0 } : undefined}
+        >
+          <AlertTitle>{refusal.title ?? "File not added"}</AlertTitle>
           <AlertDescription>
             <div>{refusal.message}</div>
             {refusal.detail !== undefined && (
@@ -459,6 +510,21 @@ export function AddFiles({
                   {refusal.detail}
                 </div>
               </details>
+            )}
+            {inBar && (
+              // Drawn over the terminal, so it goes when the person is done
+              // reading it rather than staying on the output.
+              <Button
+                type="button"
+                variant="outline"
+                // A bar's keys are a finger's size; the alert's own red is
+                // for its words, not the button's.
+                size="touch"
+                className="mt-2 text-foreground"
+                onClick={() => setRefusal(null)}
+              >
+                Dismiss
+              </Button>
             )}
           </AlertDescription>
         </Alert>

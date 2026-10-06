@@ -1,4 +1,5 @@
 import { mkdirSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { defineConfig, devices } from "@playwright/test";
@@ -206,6 +207,20 @@ process.env.HYLLA_E2E_RUN_ID = runId;
 
 const runDir = path.join(runsRoot, runId);
 
+/** Where each run's open folder is made, beside earlier runs' to sweep. */
+const openRootsParent = tmpdir();
+const OPEN_ROOT_PREFIX = "hylla-e2e-open-";
+
+/**
+ * The one folder the devserver treats as open, as the desktop treats a folder
+ * the person opened: a new attachment anywhere else is refused (DL-520), so
+ * a spec that adds files makes its projects in here. In the system's temporary
+ * folder, never this checkout, so a project made here is in no git repository
+ * unless the spec makes it one.
+ */
+const openRoot = path.join(openRootsParent, `${OPEN_ROOT_PREFIX}${runId}`);
+process.env.HYLLA_E2E_OPEN_DIR = openRoot;
+
 /**
  * Where this run's pinned binaries live. NOT in the run dir: Playwright empties
  * `outputDir` after this file loads and before any server starts, which would
@@ -220,6 +235,7 @@ if (mintedRunId) {
   // Ahead of `webServer`, which writes the settings db below into it.
   mkdirSync(runDir, { recursive: true });
   mkdirSync(pinnedBinsRoot, { recursive: true });
+  mkdirSync(openRoot, { recursive: true });
   for (const root of [runsRoot, pinnedBinsRoot]) {
     for (const stale of readdirSync(root)
       .filter((entry) => entry.startsWith("run-"))
@@ -227,6 +243,12 @@ if (mintedRunId) {
       .slice(0, -RETAINED_RUNS)) {
       rmSync(path.join(root, stale), { recursive: true, force: true });
     }
+  }
+  for (const stale of readdirSync(openRootsParent)
+    .filter((entry) => entry.startsWith(`${OPEN_ROOT_PREFIX}run-`))
+    .sort()
+    .slice(0, -RETAINED_RUNS)) {
+    rmSync(path.join(openRootsParent, stale), { recursive: true, force: true });
   }
   console.log(
     `[hylla-e2e] ports: embeddings ${EMBEDDINGS_PORT}, devserver ${DEVSERVER_PORT}, ` +
@@ -376,7 +398,8 @@ export default defineConfig({
         `${JSON.stringify(pinnedBinary(DEVSERVER))} ` +
         `--seed-fixture --seed-concepts fixtures/e2e-seed-concepts.json ` +
         `--seed-board fixtures/e2e-seed-board.json ` +
-        `--settings-db "${settingsDbPath}" --work-db "${workDbPath}"` +
+        `--settings-db "${settingsDbPath}" --work-db "${workDbPath}" ` +
+        `--open-folder "${openRoot}"` +
         (PORT_OFFSET === 0
           ? ""
           : ` --allow-origin http://localhost:${VITE_PORT}` +

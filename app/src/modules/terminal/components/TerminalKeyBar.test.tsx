@@ -632,7 +632,8 @@ describe("TerminalKeyBar", () => {
   /**
    * A standing row of fourteen keys took two rows from every terminal, and a
    * full-screen program's prompt and status lines were what it pushed out.
-   * What stands now is the way in, Compose, and the keyboard's own toggle.
+   * What stands now is the "+" for a file at the far left (DL-532), the way
+   * in, Compose, and the keyboard's own toggle.
    */
   it("keeps one button for the keys, and none of the keys, on screen", async () => {
     const leafId = await liveLeaf();
@@ -642,10 +643,11 @@ describe("TerminalKeyBar", () => {
     ).getAllByRole("button");
     expect(
       standing.map((b) => b.getAttribute("aria-label") ?? b.textContent),
-    ).toEqual(["Keys", "Compose", "Show keyboard"]);
+    ).toEqual(["Add file", "Keys", "Compose", "Show keyboard"]);
     expect(screen.queryByRole("dialog")).toBeNull();
     // All at the one touch size, by the shared button's own variants.
     expect(standing.map((b) => b.getAttribute("data-size"))).toEqual([
+      "icon-touch",
       "touch",
       "touch",
       "icon-touch",

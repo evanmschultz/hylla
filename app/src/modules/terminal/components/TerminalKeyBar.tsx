@@ -1,7 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { KeyboardDownGlyph } from "@/components/ui/keyboard-down-glyph";
 import { Textarea } from "@/components/ui/textarea";
-import { AddFiles } from "@/features/attachments/AddFiles";
+import { AddFiles, NotInserted } from "@/features/attachments/AddFiles";
 import { createHyllaClient, type SavedAttachment } from "@/lib/hylla";
 import { appliedZoom } from "@/lib/useZoom";
 import { useWorkingFolder } from "@/lib/workingFolder";
@@ -351,18 +351,19 @@ export function TerminalKeyBar({ leafId, cwd = null }: Props) {
     setDraft("");
     closeCompose();
   };
-  // The folder the shell is in, asked of the desktop as Compose opens: a
-  // mirrored terminal's tab carries none, because the link does not pass on
-  // the shell's own folder reports.
+  // The folder the shell is in, asked of the desktop as the bar appears and
+  // again as Compose opens: a mirrored terminal's tab carries none, because
+  // the link does not pass on the shell's own folder reports.
   const [shellDir, setShellDir] = useState<string | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `composing` is the trigger; the shell may have moved since the bar appeared.
   useEffect(() => {
-    if (!composing || cwd !== null) return;
+    if (cwd !== null) return;
     const id = desktopPtyForLeaf(leafId);
     if (id === null) return;
     let live = true;
     invoke<string | null>("pty_cwd", { id }).then(
       (dir) => live && setShellDir(dir),
-      // Not knowing is said where it matters: Add attachment refuses then.
+      // Not knowing is said where it matters: the "+" refuses then.
       (e: unknown) => console.warn("[hylla] the terminal's folder:", e),
     );
     return () => {
@@ -370,18 +371,28 @@ export function TerminalKeyBar({ leafId, cwd = null }: Props) {
     };
   }, [composing, cwd, leafId]);
   // A file added here is saved on the desktop; its path there is what the
-  // terminal's program is given, written where the cursor was.
-  const insertPath = (saved: SavedAttachment) => {
+  // terminal's program is given: written where Compose's cursor was while
+  // Compose is open, else typed into the terminal as one paste, never run.
+  const givePath = (saved: SavedAttachment) => {
     const field = composeRef.current;
-    const value = field?.value ?? draft;
-    const start = field?.selectionStart ?? value.length;
-    const end = field?.selectionEnd ?? start;
+    if (field === null) {
+      if (!sendPaste(leafId, formatDroppedPaths([saved.path]))) {
+        throw new NotInserted(
+          "Saved. No shell to type it into.",
+          `Saved to ${saved.path}`,
+        );
+      }
+      return;
+    }
+    const value = field.value;
+    const start = field.selectionStart ?? value.length;
+    const end = field.selectionEnd ?? start;
     const next = withPathAt(value, saved.path, start, end);
     flushSync(() => {
       setDraft(next.value);
       setComposeNote(null);
     });
-    field?.setSelectionRange(next.caret, next.caret);
+    field.setSelectionRange(next.caret, next.caret);
   };
 
   const buttons = (
@@ -391,6 +402,15 @@ export function TerminalKeyBar({ leafId, cwd = null }: Props) {
       aria-label="Terminal keys"
       className="flex shrink-0 items-center gap-1"
     >
+      {/* Far left, beside Compose: the one "+" on this bar (DL-532). */}
+      <AddFiles
+        client={client}
+        dir={cwd ?? shellDir ?? leafCwd(leafId) ?? workingFolder}
+        pasteFrom={composing ? composeRef : undefined}
+        compact
+        inBar
+        onSaved={givePath}
+      />
       <Button
         variant={armed ? "default" : "outline"}
         size="touch"
@@ -467,15 +487,6 @@ export function TerminalKeyBar({ leafId, cwd = null }: Props) {
           <p id={composeNoteId} role="status" className="px-1 text-sm">
             {composeNote}
           </p>
-          <div className="px-1">
-            <AddFiles
-              client={client}
-              dir={cwd ?? shellDir ?? leafCwd(leafId) ?? workingFolder}
-              pasteFrom={composeRef}
-              label="Add attachment"
-              onSaved={insertPath}
-            />
-          </div>
           <div className="flex justify-end gap-1">
             <Button variant="ghost" size="touch" onClick={closeCompose}>
               Cancel

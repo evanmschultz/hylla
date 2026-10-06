@@ -700,7 +700,8 @@ export default function App() {
   );
 
   useWindowTitle(activeTab, explorerRoot);
-  // A card's new attachment belongs to the project the explorer shows.
+  // A card's new attachment belongs to the project of the terminal the person
+  // works in, the folder Compose uses too; the explorer follows that terminal.
   useEffect(() => {
     useWorkingFolder.getState().set(explorerRoot);
   }, [explorerRoot]);

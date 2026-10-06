@@ -3,6 +3,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -35,9 +36,42 @@ const PNG = Buffer.from(
   "hex",
 );
 
+/**
+ * The one folder the devserver treats as open (playwright.config.ts): a new
+ * file is saved only inside it, as on the desktop only inside a folder the
+ * person opened.
+ */
+function openDir(): string {
+  const dir = process.env.HYLLA_E2E_OPEN_DIR;
+  if (dir === undefined) {
+    throw new Error(
+      "HYLLA_E2E_OPEN_DIR is unset: playwright.config.ts declares the devserver's open folder",
+    );
+  }
+  return realpathSync(dir);
+}
+
+/** A folder of this test's own inside the open one, removed after the test. */
+function ownDir(info: TestInfo, what: string): string {
+  const dir = path.join(
+    openDir(),
+    `${what}-${info.project.name}-${info.testId}-${info.retry}`,
+  );
+  mkdirSync(dir, { recursive: true });
+  made.push(dir);
+  return dir;
+}
+
+const made: string[] = [];
+test.afterEach(() => {
+  for (const dir of made.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 /** A git repository of this test's own, with a folder to work in. */
 function repo(info: TestInfo): { root: string; work: string } {
-  const root = info.outputPath("project");
+  const root = path.join(ownDir(info, "repo"), "project");
   mkdirSync(path.join(root, ".git"), { recursive: true });
   mkdirSync(path.join(root, "src"), { recursive: true });
   return { root, work: path.join(root, "src") };
@@ -230,88 +264,131 @@ test.describe("a new file (live devserver)", () => {
     await picture(page, info, "new-file-refused");
   });
 
+  test("outside the folders open in Hylla, the place is refused in words and nothing is saved", async ({
+    page,
+  }, info) => {
+    // A repository, so only the open-folder rule can refuse it.
+    const closed = mkdtempSync(path.join(tmpdir(), "hylla-e2e-closed-"));
+    try {
+      mkdirSync(path.join(closed, ".git"));
+      const card = mint(info, "closed");
+      const detail = await openCard(page, card.nodeId, closed);
+      const files = detail.getByRole("region", { name: /^Linked files/ });
+      await expect(files.getByTestId("add-files-place")).toHaveText(
+        "That folder is outside the folders open in Hylla.",
+      );
+      await files.getByTestId("add-files-input").setInputFiles({
+        name: "photo.png",
+        mimeType: "image/png",
+        buffer: PNG,
+      });
+      const alert = files.getByRole("alert");
+      await expect(alert).toHaveAttribute("data-tone", "error");
+      await expect(alert).toContainText(
+        "That folder is outside the folders open in Hylla.",
+      );
+      await picture(page, info, "new-file-outside-open-folders");
+      expect(readdirSync(closed)).toEqual([".git"]);
+      await expect(files).toHaveAccessibleName("Linked files (0)");
+    } finally {
+      rmSync(closed, { recursive: true, force: true });
+    }
+  });
+
   test("outside any repository, nothing is saved until a folder is chosen", async ({
     page,
   }, info) => {
-    const plain = mkdtempSync(path.join(tmpdir(), "hylla-e2e-norepo-"));
-    try {
-      const card = mint(info, "norepo");
-      const detail = await openCard(page, card.nodeId, plain);
-      const files = detail.getByRole("region", { name: /^Linked files/ });
-      await expect(files.getByTestId("add-files-place")).toHaveText(
-        "Not in a git repository. You choose where files go.",
-      );
-      const input = files.getByTestId("add-files-input");
-      const photo = { name: "photo.png", mimeType: "image/png", buffer: PNG };
-      await input.setInputFiles(photo);
-      const picker = page.getByTestId("attachment-folder-picker");
-      await expect(picker).toBeVisible();
-      await expect(
-        picker.getByRole("heading", { name: "Where files go" }),
-      ).toBeVisible();
-      await picture(page, info, "new-file-choose-folder");
-      // Nothing was saved while the question was open.
-      expect(readdirSync(plain, { recursive: true })).toEqual([]);
-      await picker.getByRole("button", { name: "Cancel" }).click();
-      await expect(files.getByRole("alert")).toContainText(
-        "Not added: photo.png. Hylla saves nothing until you choose a folder.",
-      );
-      expect(readdirSync(plain, { recursive: true })).toEqual([]);
+    const plain = ownDir(info, "norepo");
+    const card = mint(info, "norepo");
+    const detail = await openCard(page, card.nodeId, plain);
+    const files = detail.getByRole("region", { name: /^Linked files/ });
+    await expect(files.getByTestId("add-files-place")).toHaveText(
+      "Not in a git repository. You choose where files go.",
+    );
+    const input = files.getByTestId("add-files-input");
+    const photo = { name: "photo.png", mimeType: "image/png", buffer: PNG };
+    await input.setInputFiles(photo);
+    const picker = page.getByTestId("attachment-folder-picker");
+    await expect(picker).toBeVisible();
+    await expect(
+      picker.getByRole("heading", { name: "Where files go" }),
+    ).toBeVisible();
+    await picture(page, info, "new-file-choose-folder");
+    // Nothing was saved while the question was open.
+    expect(readdirSync(plain, { recursive: true })).toEqual([]);
+    await picker.getByRole("button", { name: "Cancel" }).click();
+    await expect(files.getByRole("alert")).toContainText(
+      "Not added: photo.png. Hylla saves nothing until you choose a folder.",
+    );
+    expect(readdirSync(plain, { recursive: true })).toEqual([]);
 
-      // Chosen: the waiting file is saved there, and the choice is kept.
-      await input.setInputFiles(photo);
-      await expect(picker).toBeVisible();
-      const name = path.basename(plain);
-      await expect(picker.getByTestId("attachment-folder-chosen")).toHaveText(
-        `Files will go to ${name}`,
-      );
-      await picker.getByRole("button", { name: "Use this folder" }).click();
-      await expect(picker).toBeHidden();
-      await expect(files.getByTestId("add-files-status")).toHaveText(
-        "Added photo.png.",
-      );
-      expect(readFileSync(path.join(plain, "photo.png")).equals(PNG)).toBe(
-        true,
-      );
-      await page.reload();
-      const again = await openCard(page, card.nodeId, plain);
-      await expect(
-        again
-          .getByRole("region", { name: /^Linked files/ })
-          .getByTestId("add-files-place"),
-      ).toHaveText(`Saves to ${name}`);
-    } finally {
-      rmSync(plain, { recursive: true, force: true });
-    }
+    // Chosen: the waiting file is saved there, and the choice is kept.
+    await input.setInputFiles(photo);
+    await expect(picker).toBeVisible();
+    const name = path.basename(plain);
+    await expect(picker.getByTestId("attachment-folder-chosen")).toHaveText(
+      `Files will go to ${name}`,
+    );
+    await picker.getByRole("button", { name: "Use this folder" }).click();
+    await expect(picker).toBeHidden();
+    await expect(files.getByTestId("add-files-status")).toHaveText(
+      "Added photo.png.",
+    );
+    expect(readFileSync(path.join(plain, "photo.png")).equals(PNG)).toBe(true);
+    await page.reload();
+    const again = await openCard(page, card.nodeId, plain);
+    await expect(
+      again
+        .getByRole("region", { name: /^Linked files/ })
+        .getByTestId("add-files-place"),
+    ).toHaveText(`Saves to ${name}`);
   });
 });
 
-test.describe("Compose: Add attachment (live devserver)", () => {
-  test("the file goes to the desktop and its path is written into Compose", async ({
-    page,
-  }, info) => {
-    test.skip(
-      /1280x800/.test(info.project.name),
-      "Compose is the phone's; it is judged at the phone and tablet sizes",
-    );
-    const errors = collectBrowserErrors(page);
-    const { root, work } = repo(info);
+test.describe("the phone terminal bar's + (live devserver)", () => {
+  /** The phone terminal's bar for a folder in `work`, with no shell behind it. */
+  async function mountBar(page: Page, work: string) {
     await page.goto("/kanban.html", { waitUntil: "load" });
     await page.addScriptTag({
       type: "module",
       content: `import { mountCompose } from "/tests/e2e/mount/compose.tsx"; mountCompose(${JSON.stringify({ cwd: work })});`,
     });
-    const compose = page.getByRole("button", { name: "Compose" });
-    await expect(compose).toBeVisible({ timeout: 30_000 });
-    await compose.click();
-    const box = page.getByRole("textbox", { name: "Compose" });
-    await box.fill("Look at ");
+    const keys = page.getByRole("toolbar", { name: "Terminal keys" });
+    await expect(keys).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId("add-files-place")).toHaveText(
       "Saves to project/.hylla/attachments",
     );
-    await expect(
-      page.getByRole("button", { name: "Add attachment" }),
-    ).toBeVisible();
+    return keys;
+  }
+
+  test("sits at the far left of the bar, and with Compose open the file's desktop path is written into Compose", async ({
+    page,
+  }, info) => {
+    test.skip(
+      /1280x800/.test(info.project.name),
+      "The bar is the phone's; it is judged at the phone and tablet sizes",
+    );
+    const errors = collectBrowserErrors(page);
+    const { root, work } = repo(info);
+    const keys = await mountBar(page, work);
+    const plus = keys.getByRole("button", { name: "Add file" });
+    await expect(keys.getByRole("button").first()).toHaveAccessibleName(
+      "Add file",
+    );
+    // Left of every other key on the bar, and a finger's size.
+    const plusBox = await plus.boundingBox();
+    const composeBox = await keys
+      .getByRole("button", { name: "Compose" })
+      .boundingBox();
+    expect(plusBox?.x ?? Number.POSITIVE_INFINITY).toBeLessThan(
+      composeBox?.x ?? 0,
+    );
+    expect(plusBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+    await keys.getByRole("button", { name: "Compose" }).click();
+    const box = page.getByRole("textbox", { name: "Compose" });
+    await box.fill("Look at ");
+    // One "+" on screen with Compose open: the bar's.
+    await expect(page.getByRole("button", { name: "Add file" })).toHaveCount(1);
     await page.getByTestId("add-files-input").setInputFiles({
       name: "screen shot.png",
       mimeType: "image/png",
@@ -330,5 +407,50 @@ test.describe("Compose: Add attachment (live devserver)", () => {
     // for the desktop's events at import; with no desktop that listen fails.
     const others = errors.filter((e) => !/transformCallback/.test(e));
     expect(others, others.join("\n")).toEqual([]);
+  });
+
+  test("with Compose closed and no shell to type into, the file is saved and the bar says it was not typed", async ({
+    page,
+  }, info) => {
+    test.skip(
+      /1280x800/.test(info.project.name),
+      "The bar is the phone's; it is judged at the phone and tablet sizes",
+    );
+    const { root, work } = repo(info);
+    const keys = await mountBar(page, work);
+    await page.getByTestId("add-files-input").setInputFiles({
+      name: "shot.png",
+      mimeType: "image/png",
+      buffer: PNG,
+    });
+    const saved = path.join(root, ".hylla", "attachments", "shot.png");
+    const alert = page.getByRole("alert");
+    await expect(alert).toHaveAttribute("data-tone", "error");
+    await expect(alert).toContainText("Not inserted");
+    await expect(alert).toContainText("Saved. No shell to type it into.");
+    // Where it was saved, behind "More".
+    await alert.getByText("More").click();
+    await expect(alert).toContainText(`Saved to ${saved}`);
+    expect(readFileSync(saved).equals(PNG)).toBe(true);
+    // Drawn above the bar, not squeezed into it: the bar's keys keep their
+    // place and the whole notice is on screen.
+    const bar = await keys.boundingBox();
+    const notice = await alert.boundingBox();
+    const viewport = page.viewportSize();
+    expect((notice?.y ?? 0) + (notice?.height ?? 0)).toBeLessThanOrEqual(
+      (bar?.y ?? 0) + 1,
+    );
+    expect(notice?.x ?? -1).toBeGreaterThanOrEqual(0);
+    expect((notice?.x ?? 0) + (notice?.width ?? 0)).toBeLessThanOrEqual(
+      viewport?.width ?? 0,
+    );
+    await picture(page, info, "bar-plus-not-inserted");
+    const axe = await new AxeBuilder({ page })
+      .include('[data-testid="add-files"]')
+      .withTags(WCAG)
+      .analyze();
+    expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
+    await alert.getByRole("button", { name: "Dismiss" }).click();
+    await expect(alert).toBeHidden();
   });
 });

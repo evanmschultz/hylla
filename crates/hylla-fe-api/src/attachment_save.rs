@@ -282,7 +282,9 @@ pub enum OpenFolderUse {
 /// host's file commands follow, so an attachment never reaches a place they
 /// cannot. `path`, or the nearest part of it that exists, is judged by its
 /// real path, so a link inside an open folder that leads out of it is
-/// outside.
+/// outside. A `..` is refused outright: below a part that does not exist yet
+/// it cannot be resolved, so the nearest part that exists says nothing about
+/// where the folder would really be.
 ///
 /// # Errors
 /// The refusal the person is shown, naming the path behind "More".
@@ -291,7 +293,12 @@ pub fn inside_open_folders(
     path: &str,
     what: OpenFolderUse,
 ) -> Result<(), AttachmentSaveRefusal> {
-    let real = Path::new(path)
+    let given = Path::new(path);
+    let plain = given.is_absolute()
+        && !given
+            .components()
+            .any(|part| matches!(part, Component::ParentDir));
+    let real = given
         .ancestors()
         .find(|a| a.exists())
         .and_then(|a| std::fs::canonicalize(a).ok());
@@ -300,7 +307,7 @@ pub fn inside_open_folders(
         OpenFolderUse::File => ("file", "File"),
     };
     match real {
-        Some(real) if Path::new(path).is_absolute() && is_open(&real) => Ok(()),
+        Some(real) if plain && is_open(&real) => Ok(()),
         _ => Err(AttachmentSaveRefusal {
             error: format!("That {word} is outside the folders open in Hylla."),
             detail: Some(format!("{label}: {path}")),
@@ -357,8 +364,7 @@ impl OpenFolders {
     /// Whether `real`, a real path, is one of these folders or inside one.
     #[must_use]
     pub fn contains(&self, real: &Path) -> bool {
-        let _ = real;
-        true
+        self.0.iter().any(|folder| real.starts_with(folder))
     }
 }
 

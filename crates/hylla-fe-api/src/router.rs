@@ -38,9 +38,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::{
-    ArtifactSummary, CardAnswerRequest, CardDeleteOutcome, CardDeleteRequest,
-    EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery, IngestRequest, IngestSummary,
-    KanbanBoard, NodeDetail, SearchRequest, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome,
+    ArtifactSummary, CardAnswerRequest, CardDeleteOutcome, CardDeleteRequest, EnrichmentCoverage,
+    FeApi, FeError, GraphView, GraphViewQuery, IngestRequest, IngestSummary, KanbanBoard,
+    NodeDetail, SearchRequest, WorkflowEvent, WorkflowEventPage, WorkflowStartOutcome,
     WorkflowStartRequest,
     card_answer::{CardAnswerError, CardAnswerRunner},
     parse_node_id,
@@ -667,17 +667,16 @@ async fn card_answer_route(
     }
 }
 
-/// `path` is inside a folder open on this host, or the 403 saying it is not.
-fn open_folder_check(
-    state: &RouterState,
-    path: &str,
-) -> Result<(), Response> {
+/// The 403 saying `path` is outside the folders open on this host; `None`
+/// when it is inside one.
+fn outside_open_folder(state: &RouterState, path: &str) -> Option<Response> {
     crate::attachment_save::inside_open_folders(
         |real| state.open_folders.contains(real),
         path,
         crate::attachment_save::OpenFolderUse::Folder,
     )
-    .map_err(outside_open_folders)
+    .err()
+    .map(outside_open_folders)
 }
 
 /// A place outside the folders open on this host: refused before anything is
@@ -692,7 +691,7 @@ async fn attachment_place_route(
     State(state): State<RouterState>,
     Query(q): Query<PlaceQuery>,
 ) -> Response {
-    if let Err(refused) = open_folder_check(&state, &q.dir) {
+    if let Some(refused) = outside_open_folder(&state, &q.dir) {
         return refused;
     }
     match crate::attachment_save::attachment_place(&state.settings, std::path::Path::new(&q.dir))
@@ -724,7 +723,7 @@ async fn attachment_place_choose_route(
     WireJson(req): WireJson<PlaceChoice>,
 ) -> Response {
     for place in std::iter::once(&req.project).chain(req.folder.as_ref()) {
-        if let Err(refused) = open_folder_check(&state, place) {
+        if let Some(refused) = outside_open_folder(&state, place) {
             return refused;
         }
     }
@@ -757,7 +756,7 @@ async fn attachment_save_route(
                 .into_response();
         }
     };
-    if let Err(refused) = open_folder_check(&state, &part.dir) {
+    if let Some(refused) = outside_open_folder(&state, &part.dir) {
         return refused;
     }
     let limit = match state.settings.attachment_limits().await {
@@ -2646,12 +2645,18 @@ mod tests {
         };
 
         let refused = vec![
-            (place(&closed.join("src")), outside("folder", &closed.join("src"))),
+            (
+                place(&closed.join("src")),
+                outside("folder", &closed.join("src")),
+            ),
             (
                 place(&open.join("src/leads-out/src")),
                 outside("folder", &open.join("src/leads-out/src")),
             ),
-            (save(&closed.join("src")), outside("folder", &closed.join("src"))),
+            (
+                save(&closed.join("src")),
+                outside("folder", &closed.join("src")),
+            ),
             (
                 post(
                     "/attachment_place_choose",
@@ -2665,6 +2670,19 @@ mod tests {
                     serde_json::json!({ "project": open, "folder": closed.join("files") }),
                 ),
                 outside("folder", &closed.join("files")),
+            ),
+            // Below a folder that does not exist yet, `..` is not resolved, so
+            // the nearest part that exists is inside; the folder made later
+            // would climb out to `closed`.
+            (
+                post(
+                    "/attachment_place_choose",
+                    serde_json::json!({
+                        "project": open,
+                        "folder": open.join("not-yet/../../closed/files"),
+                    }),
+                ),
+                outside("folder", &open.join("not-yet/../../closed/files")),
             ),
             (
                 post(

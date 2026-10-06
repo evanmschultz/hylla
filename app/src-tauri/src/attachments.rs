@@ -314,7 +314,11 @@ pub(crate) const PART_HEADER: &str = "x-hylla-part";
 
 /// A new attachment's folder is inside a folder this desktop opened.
 fn authorized(registry: &WorkspaceRegistry, dir: &str) -> Result<(), AttachmentSaveRefusal> {
-    inside_open_folders(|real| registry.is_authorized(real), dir, OpenFolderUse::Folder)
+    inside_open_folders(
+        |real| registry.is_authorized(real),
+        dir,
+        OpenFolderUse::Folder,
+    )
 }
 
 /// Every file a card or an answer is to link to is inside a folder this
