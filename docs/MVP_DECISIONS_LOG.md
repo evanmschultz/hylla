@@ -18006,3 +18006,18 @@ misses a comment that asked him something.
 
 Broken if: a gate fails on wall time alone; a lane claims a speedup without paired runs; an
 unreadable number reports PASS or 0.
+
+## DL-548 · SAME OR BETTER, NEVER A REGRESSION; INGEST UNDER A MINUTE, ENRICHMENT UNDER 20 MINUTES (dev-ruled 2026-10-05)
+
+1. Every fix and refactor leaves behaviour that was right the same or better, never worse. What
+   it was is captured before the change (graph node and edge sets, API answers, screenshots, work
+   counts), and the change is proven against it with tests and DL-547 metrics.
+2. A structural ingest of a real repository never takes longer than 60 seconds, and should be far
+   faster. An enrichment run finishes in under 20 minutes; the model API sets most of that time, so
+   Hylla's own share must carry no waste.
+3. Duplication and tangled code are fixed deliberately, in measured steps that never break working
+   behaviour, balanced against feature work; Hylla itself becomes the tool for finding them once it
+   is fast, with graphify until then.
+
+Broken if: a change makes something that worked worse; a structural ingest takes over 60 s; a
+refactor lands without a before-capture to compare against.
