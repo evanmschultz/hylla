@@ -608,7 +608,7 @@ function TemplateEditor({
             if (u.docChanged) onChangeRef.current(u.state.doc.toString());
           }),
           EditorView.theme({
-            "&": { fontSize: "0.78125rem", borderRadius: "var(--radius)" },
+            "&": { fontSize: "0.78125rem", borderRadius: "var(--radius-2xl)" },
             ".cm-content": {
               fontFamily: codeFontStack(),
               minHeight: "8rem",

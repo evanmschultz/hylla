@@ -203,10 +203,10 @@ function ModeToggle({
   onChange: (next: "shell" | "ai") => void;
 }) {
   return (
-    <div className="relative grid shrink-0 grid-cols-2 rounded-md p-0.5 text-[0.65625rem] ring-1 ring-inset ring-border/35">
+    <div className="relative grid shrink-0 grid-cols-2 rounded-sm p-0.5 text-[0.65625rem] ring-1 ring-inset ring-border/35">
       <span
         aria-hidden
-        className="pointer-events-none absolute inset-y-0.5 left-0.5 w-[calc(50%-2px)] rounded-sm bg-accent/60 transition-transform duration-200 ease-out"
+        className="pointer-events-none absolute inset-y-0.5 left-0.5 w-[calc(50%-0.125rem)] rounded-xs bg-accent/60 transition-transform duration-200 ease-out"
         style={{
           transform: mode === "ai" ? "translateX(100%)" : "translateX(0)",
         }}
@@ -243,7 +243,7 @@ function SegButton({
       type="button"
       onClick={onClick}
       className={cn(
-        "relative z-10 flex items-center justify-center gap-1 rounded-sm px-2 py-[2.5px] font-medium transition-colors",
+        "relative z-10 flex items-center justify-center gap-1 rounded-xs px-2 py-[0.15625rem] font-medium transition-colors",
         active
           ? "text-foreground/90"
           : "text-muted-foreground/70 hover:text-foreground",

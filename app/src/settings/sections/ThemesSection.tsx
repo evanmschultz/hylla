@@ -1506,15 +1506,15 @@ export function ThemesSection() {
                     style={{ background: swatchBg }}
                   >
                     <span
-                      className="h-5 w-2 rounded-sm"
+                      className="h-5 w-2 rounded-xs"
                       style={{ background: swatchAccent }}
                     />
                     <span
-                      className="h-5 w-2 rounded-sm"
+                      className="h-5 w-2 rounded-xs"
                       style={{ background: swatchFg, opacity: 0.7 }}
                     />
                     <span
-                      className="h-5 w-2 rounded-sm"
+                      className="h-5 w-2 rounded-xs"
                       style={{ background: swatchMuted }}
                     />
                   </div>

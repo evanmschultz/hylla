@@ -714,7 +714,7 @@ export function EmbeddingRoutePanel() {
             </Field>
           </div>
 
-          <details className="rounded-xl border border-border/50 px-3 py-2">
+          <details className="rounded-lg border border-border/50 px-3 py-2">
             <summary className="cursor-pointer text-xs font-medium">
               Limits and timeouts
             </summary>

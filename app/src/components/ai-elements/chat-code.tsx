@@ -241,7 +241,7 @@ function RunInTerminalButton({ command }: { command: string }) {
       size="sm"
       variant="ghost"
       onClick={onRun}
-      className="h-5 gap-1 px-1.5 text-[0.625rem] font-medium text-muted-foreground hover:text-foreground"
+      className="h-5 gap-1 rounded-md px-1.5 text-[0.625rem] font-medium text-muted-foreground hover:text-foreground"
       aria-label="Run in active terminal"
       title="Run in active terminal"
     >
@@ -278,7 +278,7 @@ function CopyButton({ text }: { text: string }) {
       size="icon"
       variant="ghost"
       onClick={onCopy}
-      className="size-5 shrink-0 text-muted-foreground hover:text-foreground"
+      className="size-5 shrink-0 rounded-md text-muted-foreground hover:text-foreground"
       aria-label="Copy code"
     >
       <HugeiconsIcon

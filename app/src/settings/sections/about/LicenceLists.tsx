@@ -117,7 +117,7 @@ function Group({
       data-testid={testId}
       open={query.trim() !== "" || undefined}
     >
-      <summary className="cursor-pointer rounded-xl px-3 py-2 text-[0.8125rem] font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/30">
+      <summary className="cursor-pointer rounded-lg px-3 py-2 text-[0.8125rem] font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/30">
         {title} <span className="text-muted-foreground">({count})</span>
       </summary>
       {shown.length === 0 ? (

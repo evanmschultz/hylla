@@ -635,7 +635,7 @@ function DropLine({ edge }: { edge: Edge }) {
     <span
       aria-hidden
       className={cn(
-        "pointer-events-none absolute inset-x-1 z-10 h-0.5 rounded-xs bg-primary",
+        "pointer-events-none absolute inset-x-1 z-10 h-0.5 bg-primary",
         edge === "top" ? "top-0 -translate-y-1/2" : "bottom-0 translate-y-1/2",
       )}
     />

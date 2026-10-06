@@ -295,7 +295,7 @@ function BranchDropdown({
         <button
           type="button"
           disabled={checkingOut}
-          className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md bg-foreground/5 px-2 py-1 text-[0.71875rem] font-medium leading-none text-foreground transition-colors hover:bg-foreground/10 disabled:cursor-default disabled:opacity-70"
+          className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-sm bg-foreground/5 px-2 py-1 text-[0.71875rem] font-medium leading-none text-foreground transition-colors hover:bg-foreground/10 disabled:cursor-default disabled:opacity-70"
         >
           <HugeiconsIcon
             icon={FolderGitTwoIcon}
@@ -1304,7 +1304,7 @@ const EntryRow = memo(function EntryRow({
           <td className="relative flex min-w-0 flex-1">
             <span
               className={cn(
-                "pointer-events-none absolute inset-y-1 left-0 w-[2px] rounded-xs transition-opacity",
+                "pointer-events-none absolute inset-y-1 left-0 w-0.5 transition-opacity",
                 statusAccent(entry.statusCode),
                 isSelected || focused
                   ? "opacity-100"

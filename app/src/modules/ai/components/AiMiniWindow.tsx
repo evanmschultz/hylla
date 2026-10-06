@@ -312,7 +312,7 @@ function Header({
           size="icon"
           variant="ghost"
           onClick={onClose}
-          className="size-5"
+          className="size-5 rounded-md"
           aria-label="Close"
           title="Close (Esc)"
         >

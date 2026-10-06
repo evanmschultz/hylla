@@ -143,7 +143,8 @@ const chrome = EditorView.theme({
     backgroundColor: "color-mix(in srgb, var(--popover) 94%, transparent)",
     color: "var(--popover-foreground)",
     border: "1px solid var(--border)",
-    borderRadius: "var(--radius)",
+    // A one-line hint is a short box; corner steps are in `globals.css`.
+    borderRadius: "var(--radius-lg)",
     boxShadow:
       "0 8px 24px color-mix(in srgb, black 18%, transparent), 0 2px 6px color-mix(in srgb, black 10%, transparent)",
     backdropFilter: "blur(12px)",
@@ -172,7 +173,7 @@ const chrome = EditorView.theme({
       fontFamily: codeFontStack(),
       fontSize: "0.6875rem",
       backgroundColor: "color-mix(in srgb, var(--muted) 70%, transparent)",
-      borderRadius: "calc(var(--radius) / 2)",
+      borderRadius: "var(--radius-sm)",
       padding: "1px 4px",
     },
     "& pre": {
@@ -180,7 +181,7 @@ const chrome = EditorView.theme({
       fontSize: "0.6875rem",
       backgroundColor: "color-mix(in srgb, var(--muted) 70%, transparent)",
       border: "1px solid color-mix(in srgb, var(--border) 60%, transparent)",
-      borderRadius: "var(--radius)",
+      borderRadius: "var(--radius-lg)",
       padding: "6px 8px",
       margin: "6px 0",
       overflowX: "auto",
@@ -206,7 +207,7 @@ const chrome = EditorView.theme({
       alignItems: "center",
       gap: "6px",
       padding: "3px 6px",
-      borderRadius: "var(--radius)",
+      borderRadius: "var(--radius-md)",
       lineHeight: "1.4",
     },
     "& > ul > li[aria-selected]": {
@@ -296,7 +297,7 @@ const chrome = EditorView.theme({
     backgroundColor: "color-mix(in srgb, var(--muted) 50%, transparent)",
     color: "var(--foreground)",
     border: "1px solid var(--border)",
-    borderRadius: "var(--radius)",
+    borderRadius: "var(--radius-md)",
     padding: "3px 8px",
     outline: "none",
     "&:focus": {
@@ -309,7 +310,7 @@ const chrome = EditorView.theme({
     backgroundColor: "color-mix(in srgb, var(--muted) 60%, transparent)",
     color: "var(--foreground)",
     border: "1px solid var(--border)",
-    borderRadius: "var(--radius)",
+    borderRadius: "var(--radius-md)",
     padding: "3px 10px",
     fontSize: "0.71875rem",
     cursor: "pointer",
@@ -335,7 +336,7 @@ const chrome = EditorView.theme({
     width: "20px",
     height: "20px",
     lineHeight: "1",
-    borderRadius: "calc(var(--radius) / 2)",
+    borderRadius: "var(--radius-md)",
     border: "none",
     background: "transparent",
     color: "var(--muted-foreground)",
@@ -361,7 +362,7 @@ const chrome = EditorView.theme({
     backgroundColor: "color-mix(in srgb, var(--muted) 50%, transparent)",
     color: "var(--foreground)",
     border: "1px solid var(--border)",
-    borderRadius: "var(--radius)",
+    borderRadius: "var(--radius-md)",
     padding: "3px 8px",
     outline: "none",
     "&:focus": {
@@ -393,7 +394,7 @@ const chrome = EditorView.theme({
     },
     "& li": {
       padding: "3px 8px",
-      borderRadius: "var(--radius)",
+      borderRadius: "var(--radius-md)",
       cursor: "pointer",
       whiteSpace: "nowrap",
       overflow: "hidden",
@@ -410,7 +411,7 @@ const chrome = EditorView.theme({
   ".cm-tooltip ::-webkit-scrollbar-thumb": {
     backgroundColor:
       "color-mix(in srgb, var(--muted-foreground) 30%, transparent)",
-    borderRadius: "calc(var(--radius) / 4)",
+    borderRadius: "var(--radius-xs)",
     backgroundClip: "padding-box",
     border: "2px solid transparent",
   },

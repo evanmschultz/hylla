@@ -9,26 +9,51 @@
 @custom-variant dark (&:is(.dark *));
 
 /*
- * THE GENERAL FONT SIZE IS THE ROOT FONT SIZE (`useApplyFonts`), so every text
- * size written in rem follows it. Tailwind also sizes spacing, widths and radii
- * in rem; they are pinned to the same px here so the setting moves text only.
- * Page zoom is what scales the whole layout.
+ * THE GENERAL FONT SIZE IS THE ROOT FONT SIZE (`useApplyFonts`), and every
+ * size here is rem, so text, spacing, widths and corners all grow with it and
+ * with zoom together (DL-550). A hard pixel is only for what a device pixel is
+ * the point of; `hardPx.test.ts` counts them.
  */
 @theme {
-    --spacing: 4px;
-    --container-3xs: 256px;
-    --container-2xs: 288px;
-    --container-xs: 320px;
-    --container-sm: 384px;
-    --container-md: 448px;
-    --container-lg: 512px;
-    --container-xl: 576px;
-    --container-2xl: 672px;
-    --container-3xl: 768px;
-    --container-4xl: 896px;
-    --container-5xl: 1024px;
-    --container-6xl: 1152px;
-    --container-7xl: 1280px;
+    --spacing: 0.25rem;
+    --container-3xs: 16rem;
+    --container-2xs: 18rem;
+    --container-xs: 20rem;
+    --container-sm: 24rem;
+    --container-md: 28rem;
+    --container-lg: 32rem;
+    --container-xl: 36rem;
+    --container-2xl: 42rem;
+    --container-3xl: 48rem;
+    --container-4xl: 56rem;
+    --container-5xl: 64rem;
+    --container-6xl: 72rem;
+    --container-7xl: 80rem;
+}
+
+/*
+ * ONE corner size, `--radius` (DL-425), and no box ever rounded into a pill
+ * (DL-545). Each step is that size, capped at a quarter of the shortest box
+ * side the step is for, so no value of `--radius` can round a short box's
+ * ends. Choose the step by the box's shorter side:
+ *   xs   from 0.25rem   grips, tracks, thumbs, bars
+ *   sm   from 0.75rem   chips and badges under 1.25rem, checkboxes, marks
+ *   md   from 1.25rem   badges, small buttons (h-5, h-6)
+ *   lg   from 1.75rem   rows, buttons and tooltips (h-7, h-8)
+ *   xl   from 2.25rem   buttons, inputs, menu items (h-9)
+ *   2xl, 3xl, 4xl      surfaces at least four corners tall: the full size
+ * `rounded-full` is for circles only. Static, so stylesheets and editor
+ * themes can name the steps too. `no-pills.test.ts` holds all of this.
+ */
+@theme static {
+    --radius-xs: min(var(--radius), calc(0.25rem / 4));
+    --radius-sm: min(var(--radius), calc(0.75rem / 4));
+    --radius-md: min(var(--radius), calc(1.25rem / 4));
+    --radius-lg: min(var(--radius), calc(1.75rem / 4));
+    --radius-xl: min(var(--radius), calc(2.25rem / 4));
+    --radius-2xl: var(--radius);
+    --radius-3xl: var(--radius);
+    --radius-4xl: var(--radius);
 }
 
 @theme inline {
@@ -72,22 +97,6 @@
     --color-card: var(--card);
     --color-foreground: var(--foreground);
     --color-background: var(--background);
-    /* ONE corner size, `--radius` (DL-425): every rounded box takes it, so
-     * setting it moves every surface. A step above it would round a short
-     * control's ends into a pill (DL-545), so the large steps all equal it.
-     * The two small steps are for marks too short for the full corner:
-     * `sm` under ~20px tall (count badges, switches, checkboxes), `xs` under
-     * ~12px (thumbs, thin tracks). Never let a corner reach half a box's
-     * height. `rounded-full` is for circles only, and a bare `rounded` is
-     * Tailwind's fixed size, not this one (`no-pills.test.ts` refuses both). */
-    --radius-xs: calc(var(--radius) / 4);
-    --radius-sm: calc(var(--radius) / 2);
-    --radius-md: var(--radius);
-    --radius-lg: var(--radius);
-    --radius-xl: var(--radius);
-    --radius-2xl: var(--radius);
-    --radius-3xl: var(--radius);
-    --radius-4xl: var(--radius);
 }
 
 :root {
@@ -117,7 +126,8 @@
     --chart-3: oklch(0.45 0.017 213.2);
     --chart-4: oklch(0.378 0.015 216);
     --chart-5: oklch(0.275 0.011 216.9);
-    --radius: 10px;
+    /* The developer picks this from screenshots of the candidates (DL-545). */
+    --radius: 0.625rem;
     --sidebar: oklch(0.987 0.002 197.1);
     --sidebar-foreground: oklch(0.148 0.004 228.8);
     --sidebar-primary: oklch(0.218 0.008 223.9);
@@ -180,9 +190,9 @@
     }
   /* The setting a Settings search opened: one mark, drawn the same on any row. */
   [data-setting-found] {
-    outline: 2px solid var(--ring);
-    outline-offset: 2px;
-    border-radius: var(--radius);
+    outline: 0.125rem solid var(--ring);
+    outline-offset: 0.125rem;
+    border-radius: var(--radius-lg);
     }
 }
 
@@ -391,7 +401,7 @@ textarea,
   width: 0.85em;
   height: 0.85em;
   margin-right: 0.35em;
-  border-radius: calc(var(--radius) / 4);
+  border-radius: var(--radius-xs);
   border: 1px solid rgba(128, 128, 128, 0.4);
   vertical-align: middle;
   position: relative;
@@ -514,7 +524,7 @@ html *::-webkit-scrollbar {
 @keyframes hylla-panel-in {
   from {
     opacity: 0;
-    transform: translateX(-40px);
+    transform: translateX(-2.5rem);
   }
   to {
     opacity: 1;
@@ -542,7 +552,7 @@ html *::-webkit-scrollbar {
 @keyframes hylla-pill-in {
   from {
     opacity: 0;
-    transform: translateY(2px) scale(0.96);
+    transform: translateY(0.125rem) scale(0.96);
   }
   to {
     opacity: 1;

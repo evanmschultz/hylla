@@ -236,7 +236,7 @@ function ShortcutRow({
                 <Button
                   variant="ghost"
                   size="icon"
-                  className="size-7 text-muted-foreground hover:text-foreground"
+                  className="size-7 rounded-lg text-muted-foreground hover:text-foreground"
                   onClick={onReset}
                   title="Reset to default"
                 >
@@ -246,7 +246,7 @@ function ShortcutRow({
               <Button
                 variant="ghost"
                 size="icon"
-                className="size-7 text-muted-foreground hover:text-destructive opacity-0 transition-opacity group-hover:opacity-100"
+                className="size-7 rounded-lg text-muted-foreground hover:text-destructive opacity-0 transition-opacity group-hover:opacity-100"
                 onClick={onClear}
                 title="Clear shortcut"
               >

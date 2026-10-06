@@ -191,7 +191,7 @@ function ComposerControls() {
           size="icon"
           variant="ghost"
           onClick={c.stop}
-          className="size-6"
+          className="size-6 rounded-md"
           aria-label="Stop"
           title="Stop"
         >
@@ -203,7 +203,7 @@ function ComposerControls() {
           size="icon"
           onClick={c.submit}
           disabled={!c.canSend}
-          className="h-5.5 w-7.5 ml-1"
+          className="h-5.5 w-7.5 ml-1 rounded-md"
           aria-label="Send"
           title="Send (Enter)"
         >
@@ -511,7 +511,7 @@ function ProviderPill({
       className={cn(
         "relative mx-auto flex size-8 items-center justify-center rounded-md transition-colors",
         active
-          ? "bg-accent text-foreground after:absolute after:right-0 after:top-1.5 after:bottom-1.5 after:w-[2px] after:rounded-xs after:bg-primary after:content-['']"
+          ? "bg-accent text-foreground after:absolute after:right-0 after:top-1.5 after:bottom-1.5 after:w-0.5 after:bg-primary after:content-['']"
           : muted
             ? "text-muted-foreground/50 hover:bg-accent/40 hover:text-foreground"
             : "text-muted-foreground hover:bg-accent/40 hover:text-foreground",
@@ -669,7 +669,7 @@ function CapBar({
           <span
             key={i}
             className={cn(
-              "h-2 w-[2px] rounded-xs",
+              "h-2 w-0.5",
               i <= value ? "bg-foreground/70" : "bg-foreground/15",
             )}
           />
