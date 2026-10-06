@@ -126,3 +126,8 @@ strip = "symbols"
 lto = "thin"
 codegen-units = 1
 panic = "abort"
+
+# measuring only, never lands: points bage at the perf/lsp-pipeline worktree
+# until those APIs ship in a tagged release.
+[patch."https://github.com/hylla-io/bage"]
+bage = { path = "/Users/evanschultz/Developer/hylla/bage/lanes/lsp-pipeline" }

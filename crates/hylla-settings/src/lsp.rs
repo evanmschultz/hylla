@@ -850,6 +850,10 @@ mod tests {
     /// JavaScript, TSX and TypeScript declare TypeScript 7's own server as their
     /// ONLY candidate: detection takes the first candidate that spawns, so any
     /// second candidate would be unreachable behind a `tsc` that spawns.
+    ///
+    /// Each turns off automatic type acquisition: left on, the server runs
+    /// `npm install` during an ingest, reaching the network and a cache nobody
+    /// declared.
     #[tokio::test]
     async fn typescript_family_declares_tsc_lsp_only() {
         let db = SettingsDb::open_in_memory().await.expect("open");
@@ -860,6 +864,9 @@ mod tests {
                 decl.candidates(),
                 [LspCandidate {
                     install_hint: Some("npm install -g typescript@7".into()),
+                    initialization_options: Some(serde_json::json!({
+                        "userPreferences": {"disableAutomaticTypeAcquisition": true}
+                    })),
                     ..LspCandidate::new("tsc", vec!["--lsp".into(), "--stdio".into()])
                 }],
                 "{language}"

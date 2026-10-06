@@ -40,7 +40,10 @@
       {
         "command": "tsc",
         "args": ["--lsp", "--stdio"],
-        "install_hint": "npm install -g typescript@7"
+        "install_hint": "npm install -g typescript@7",
+        "initialization_options": {
+          "userPreferences": { "disableAutomaticTypeAcquisition": true }
+        }
       }
     ]
   },
@@ -109,7 +112,10 @@
       {
         "command": "tsc",
         "args": ["--lsp", "--stdio"],
-        "install_hint": "npm install -g typescript@7"
+        "install_hint": "npm install -g typescript@7",
+        "initialization_options": {
+          "userPreferences": { "disableAutomaticTypeAcquisition": true }
+        }
       }
     ]
   },
@@ -119,7 +125,10 @@
       {
         "command": "tsc",
         "args": ["--lsp", "--stdio"],
-        "install_hint": "npm install -g typescript@7"
+        "install_hint": "npm install -g typescript@7",
+        "initialization_options": {
+          "userPreferences": { "disableAutomaticTypeAcquisition": true }
+        }
       }
     ]
   }

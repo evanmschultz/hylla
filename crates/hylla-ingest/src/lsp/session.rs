@@ -617,6 +617,45 @@ mod tests {
         }
     }
 
+    /// Each server runs in the workspace copy, not in the caller's directory:
+    /// a toolchain proxy picks its toolchain from there.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_server_starts_in_the_workspace_copy() {
+        let (_source_dir, _base_dir, source, base) = world();
+        let out_dir = tempfile::TempDir::new().expect("tempdir");
+        let out = out_dir.path().join("cwd");
+        let out_arg = out.to_str().expect("utf8 tempdir").to_owned();
+        let sessions = LspSessions::start(
+            &source,
+            &base,
+            &[detected(
+                "rust",
+                "sh",
+                &["-c", "pwd -P > \"$0\"; exec sleep 3600", &out_arg],
+            )],
+            &short_bounds(Duration::MAX),
+        )
+        .await
+        .expect("sh spawns");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let written = loop {
+            match std::fs::read_to_string(&out) {
+                Ok(text) if text.ends_with('\n') => break text,
+                _ if std::time::Instant::now() > deadline => panic!("server never wrote its cwd"),
+                _ => std::thread::sleep(Duration::from_millis(10)),
+            }
+        };
+        let root = sessions.root().to_owned();
+        sessions.close().await;
+        assert_eq!(written.trim_end(), root.as_str());
+        let caller = std::env::current_dir().expect("cwd");
+        assert_ne!(
+            std::path::Path::new(written.trim_end()),
+            caller,
+            "the control: the caller's directory is a different place"
+        );
+    }
+
     /// A spawn failure after other servers started closes those servers.
     #[tokio::test(flavor = "multi_thread")]
     async fn spawn_failure_closes_the_servers_already_started() {
