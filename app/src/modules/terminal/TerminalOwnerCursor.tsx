@@ -125,7 +125,7 @@ export function TerminalOwnerCursor({
       <span
         data-testid="terminal-owner-dot"
         data-held="me"
-        className="pointer-events-none absolute right-2 top-2 z-10 inline-flex items-center gap-1.5 rounded-full bg-background/80 px-1.5 py-0.5 text-[0.625rem] text-muted-foreground"
+        className="pointer-events-none absolute right-2 top-2 z-10 inline-flex items-center gap-1.5 rounded-sm bg-background/80 px-1.5 py-0.5 text-[0.625rem] text-muted-foreground"
       >
         {dot}
         <span>Yours</span>

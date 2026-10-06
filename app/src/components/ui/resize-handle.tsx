@@ -124,7 +124,7 @@ export function ResizeHandle({
       <span
         aria-hidden
         className={cn(
-          "rounded-full bg-muted-foreground/50 group-hover:bg-foreground/70 group-focus-visible:bg-foreground/70",
+          "rounded-xs bg-muted-foreground/50 group-hover:bg-foreground/70 group-focus-visible:bg-foreground/70",
           vertical ? "h-10 w-1" : "h-1 w-10",
         )}
       />

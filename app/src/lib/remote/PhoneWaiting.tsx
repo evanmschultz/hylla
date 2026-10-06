@@ -83,7 +83,7 @@ export function PhoneWaiting({
         data-tone="error"
         title={error}
         onClick={onOpen}
-        className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-1.5 py-0.5 text-[0.625rem] font-medium text-destructive hover:bg-muted/60"
+        className="inline-flex shrink-0 items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-[0.625rem] font-medium text-destructive hover:bg-muted/60"
       >
         <span
           aria-hidden="true"
@@ -99,7 +99,7 @@ export function PhoneWaiting({
       type="button"
       data-testid="phone-waiting"
       onClick={onOpen}
-      className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-1.5 py-0.5 text-[0.625rem] font-medium text-amber-700 hover:bg-muted/60 dark:text-amber-400"
+      className="inline-flex shrink-0 items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-[0.625rem] font-medium text-amber-700 hover:bg-muted/60 dark:text-amber-400"
     >
       <span
         aria-hidden="true"

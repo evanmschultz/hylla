@@ -131,7 +131,7 @@ export function AgentsSection() {
             <Label>Snippets</Label>
             <span className="text-[0.65625rem] text-muted-foreground">
               Reusable instructions you can drop into any prompt with{" "}
-              <code className="rounded bg-muted/50 px-1 font-mono">
+              <code className="rounded-sm bg-muted/50 px-1 font-mono">
                 #handle
               </code>
               .
@@ -168,7 +168,7 @@ export function AgentsSection() {
                 key={s.id}
                 className="flex items-center gap-2 rounded-lg border border-border/60 bg-card/60 px-3 py-2"
               >
-                <code className="rounded bg-muted/50 px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted-foreground">
+                <code className="rounded-sm bg-muted/50 px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted-foreground">
                   #{s.handle}
                 </code>
                 <div className="flex min-w-0 flex-1 flex-col">
@@ -266,7 +266,7 @@ function AgentCard({
           <span className="flex items-center gap-1.5 text-[0.78125rem] font-medium">
             {agent.name}
             {agent.builtIn ? (
-              <span className="rounded bg-muted/50 px-1 py-0.5 text-[0.5625rem] tracking-wide text-muted-foreground uppercase">
+              <span className="rounded-sm bg-muted/50 px-1 py-0.5 text-[0.5625rem] tracking-wide text-muted-foreground uppercase">
                 Built-in
               </span>
             ) : null}

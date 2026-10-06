@@ -286,7 +286,7 @@ export function BoardFinder({
                   data-filter-chip={chip.key}
                   aria-label={`Remove filter ${chip.words}`}
                   onClick={() => set(chip.off)}
-                  className={`${TALL} flex max-w-full items-center gap-1.5 rounded-full border border-primary/60 bg-secondary px-3 text-sm text-secondary-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring`}
+                  className={`${TALL} flex max-w-full items-center gap-1.5 rounded-lg border border-primary/60 bg-secondary px-3 text-sm text-secondary-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring`}
                 >
                   <span className="truncate">{chip.words}</span>
                   <HugeiconsIcon

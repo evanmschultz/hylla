@@ -82,7 +82,7 @@ function fileIcon(f: FileAttachment): ReactNode {
       <img
         src={f.url}
         alt=""
-        className="size-4 shrink-0 rounded object-cover"
+        className="size-4 shrink-0 rounded-xs object-cover"
       />
     );
   }

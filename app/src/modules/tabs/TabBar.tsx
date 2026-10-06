@@ -723,7 +723,7 @@ export function TabBar({
                       e.stopPropagation();
                       onClose(t.id);
                     }}
-                    className="shrink-0 rounded p-0.5 opacity-0 transition-opacity hover:bg-accent hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-60"
+                    className="shrink-0 rounded-sm p-0.5 opacity-0 transition-opacity hover:bg-accent hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-60"
                   >
                     <HugeiconsIcon
                       icon={Cancel01Icon}
@@ -1011,7 +1011,7 @@ function DropIndicator() {
     <span
       aria-hidden
       data-drop-indicator
-      className="my-0.5 w-0.5 shrink-0 self-stretch rounded-full bg-primary"
+      className="my-0.5 w-0.5 shrink-0 self-stretch rounded-xs bg-primary"
     />
   );
 }

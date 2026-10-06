@@ -325,7 +325,7 @@ function baseTheme(fontFamily: string, fontSize: number) {
       backgroundColor: "var(--popover)",
       color: "var(--popover-foreground)",
       border: "1px solid var(--border)",
-      borderRadius: "8px",
+      borderRadius: "var(--radius)",
       overflow: "hidden",
       boxShadow: "0 8px 24px rgba(0,0,0,0.25)",
     },

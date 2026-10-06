@@ -740,7 +740,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
               </div>
             ) : null}
             {scm.status?.isDetached ? (
-              <span className="rounded bg-muted/55 px-1.5 py-0.5 text-[0.625rem] font-medium uppercase tracking-wider text-muted-foreground">
+              <span className="rounded-sm bg-muted/55 px-1.5 py-0.5 text-[0.625rem] font-medium uppercase tracking-wider text-muted-foreground">
                 detached
               </span>
             ) : null}
@@ -1225,7 +1225,7 @@ function ListHeader({
         <span className="text-[0.65625rem] font-semibold uppercase tracking-[0.16em] text-muted-foreground/85">
           Changes
         </span>
-        <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 px-1 text-[0.59375rem] font-semibold tabular-nums text-muted-foreground">
+        <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-sm border border-border/60 px-1 text-[0.59375rem] font-semibold tabular-nums text-muted-foreground">
           {row.count}
         </span>
       </th>
@@ -1304,7 +1304,7 @@ const EntryRow = memo(function EntryRow({
           <td className="relative flex min-w-0 flex-1">
             <span
               className={cn(
-                "pointer-events-none absolute inset-y-1 left-0 w-[2px] rounded-full transition-opacity",
+                "pointer-events-none absolute inset-y-1 left-0 w-[2px] rounded-xs transition-opacity",
                 statusAccent(entry.statusCode),
                 isSelected || focused
                   ? "opacity-100"

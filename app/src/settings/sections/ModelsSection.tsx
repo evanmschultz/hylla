@@ -1073,7 +1073,7 @@ function LocalProviderCard({
           <FieldRow label="API key">
             {compatKey ? (
               <div className="flex flex-1 items-center gap-1.5">
-                <code className="flex-1 truncate rounded bg-muted/40 px-2 py-1 font-mono text-[0.6875rem] text-muted-foreground">
+                <code className="flex-1 truncate rounded-sm bg-muted/40 px-2 py-1 font-mono text-[0.6875rem] text-muted-foreground">
                   {`${compatKey.slice(0, 4)}${"•".repeat(8)}${compatKey.slice(-4)}`}
                 </code>
                 <Button
@@ -1308,7 +1308,7 @@ function CustomEndpointCard({
           <FieldRow label="API key">
             {endpointKey ? (
               <div className="flex flex-1 items-center gap-1.5">
-                <code className="flex-1 truncate rounded bg-muted/40 px-2 py-1 font-mono text-[0.6875rem] text-muted-foreground">
+                <code className="flex-1 truncate rounded-sm bg-muted/40 px-2 py-1 font-mono text-[0.6875rem] text-muted-foreground">
                   {`${endpointKey.slice(0, 4)}${"•".repeat(8)}${endpointKey.slice(-4)}`}
                 </code>
                 <Button

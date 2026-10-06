@@ -93,7 +93,7 @@ export function LinkDot({
         aria-expanded={open}
         title={label}
         onClick={toggle}
-        className={`inline-flex max-w-full items-center gap-1.5 rounded-full px-1.5 text-muted-foreground hover:bg-muted/60 ${
+        className={`inline-flex max-w-full items-center gap-1.5 rounded-sm px-1.5 text-muted-foreground hover:bg-muted/60 ${
           touch
             ? "min-h-(--touch-target) text-[0.8125rem]"
             : "py-0.5 text-[0.625rem]"
@@ -137,7 +137,7 @@ export function LinkDot({
                     close(true);
                     action.onClick();
                   }}
-                  className={`rounded border px-2 hover:bg-muted ${
+                  className={`rounded-sm border px-2 hover:bg-muted ${
                     touch
                       ? "min-h-(--touch-target) min-w-(--touch-target)"
                       : "py-0.5"

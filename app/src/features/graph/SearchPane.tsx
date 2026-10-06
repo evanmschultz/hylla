@@ -82,7 +82,7 @@ function HitName({
         run.matched ? (
           <mark
             key={run.at}
-            className="rounded-[2px] bg-primary/25 text-foreground"
+            className="rounded-xs bg-primary/25 text-foreground"
           >
             {run.text}
           </mark>

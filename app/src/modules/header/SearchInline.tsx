@@ -204,7 +204,7 @@ export const SearchInline = forwardRef<SearchInlineHandle, Props>(
                   clearTarget();
                   inputRef.current?.focus();
                 }}
-                className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+                className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded-sm p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
                 aria-label="Clear search"
               >
                 <HugeiconsIcon icon={Cancel01Icon} size={11} strokeWidth={2} />

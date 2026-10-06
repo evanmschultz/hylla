@@ -43,7 +43,7 @@ export function MarkdownCode({
   if (!match && !("data-block" in rest)) {
     return (
       <code
-        className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[0.6875rem] text-foreground"
+        className="rounded-sm bg-muted/70 px-1.5 py-0.5 font-mono text-[0.6875rem] text-foreground"
         {...rest}
       >
         {children}

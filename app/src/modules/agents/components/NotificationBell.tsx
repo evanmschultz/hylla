@@ -284,7 +284,7 @@ export function NotificationBell({
           {badge > 0 ? (
             <span
               className={cn(
-                "absolute flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[0.5625rem] font-semibold leading-none text-primary-foreground",
+                "absolute flex h-3.5 min-w-3.5 items-center justify-center rounded-sm bg-primary px-0.5 text-[0.5625rem] font-semibold leading-none text-primary-foreground",
                 // On the bell, not out at the corner of a finger's target.
                 touch ? "top-2 right-2" : "-top-0.5 -right-0.5",
               )}
@@ -309,7 +309,7 @@ export function NotificationBell({
           </span>
           <div className="ml-auto flex items-center gap-2">
             {activeCount > 0 ? (
-              <span className="rounded-full bg-accent px-1.5 py-0.5 text-[0.625rem] font-medium tabular-nums text-muted-foreground">
+              <span className="rounded-sm bg-accent px-1.5 py-0.5 text-[0.625rem] font-medium tabular-nums text-muted-foreground">
                 {activeCount} active
               </span>
             ) : null}

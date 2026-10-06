@@ -347,7 +347,7 @@ function Recorder({
   }, [onRecord, onCancel]);
 
   return (
-    <div className="flex items-center gap-2 rounded bg-accent/50 px-2 py-1 text-[0.6875rem] ring-1 ring-accent">
+    <div className="flex items-center gap-2 rounded-sm bg-accent/50 px-2 py-1 text-[0.6875rem] ring-1 ring-accent">
       <span className="animate-pulse font-medium">Recording...</span>
       <span className="text-muted-foreground">(Esc to cancel)</span>
     </div>

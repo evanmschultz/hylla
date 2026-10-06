@@ -87,7 +87,7 @@ const SHARED_EXTENSIONS: readonly Extension[] = Object.freeze([
       outline:
         "1px solid color-mix(in srgb, var(--foreground) 55%, transparent) !important",
       color: "var(--foreground) !important",
-      borderRadius: "2px",
+      borderRadius: "calc(var(--radius) / 4)",
     },
     "&:not(.cm-focused) .cm-fat-cursor": {
       background: "transparent !important",

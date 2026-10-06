@@ -410,7 +410,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                   type="button"
                   onClick={() => setQuery("")}
                   className={cn(
-                    "absolute top-1/2 -translate-y-1/2 rounded text-muted-foreground hover:bg-accent hover:text-foreground",
+                    "absolute top-1/2 -translate-y-1/2 rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground",
                     touch
                       ? "right-0 flex size-(--touch-target) items-center justify-center"
                       : "right-1.5 p-0.5",

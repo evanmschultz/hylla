@@ -13,7 +13,7 @@
   max-width: 40rem;
   overflow: hidden;
   border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--popover, #1b1b1d);
   color: var(--popover-foreground, #e6e6e6);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
@@ -30,7 +30,7 @@
   align-items: center;
   gap: 7px;
   padding: 6px 9px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   cursor: pointer;
 }
 
@@ -55,7 +55,7 @@
 /* Command / path completion dropdown (portaled to <body>). */
 .cm-tooltip.cm-tooltip-autocomplete {
   border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--popover, #1b1b1d);
   color: var(--popover-foreground, #e6e6e6);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
@@ -73,7 +73,7 @@
   align-items: center;
   padding: 5px 9px;
   margin: 1px 4px;
-  border-radius: 6px;
+  border-radius: var(--radius);
 }
 
 .cm-tooltip-autocomplete > ul > li[aria-selected] {
@@ -118,7 +118,7 @@
 
 .bt-match {
   background: rgba(255, 193, 84, 0.5);
-  border-radius: 2px;
+  border-radius: calc(var(--radius) / 4);
   box-shadow: 0 0 0 1px rgba(255, 193, 84, 0.7);
   pointer-events: none;
 }
@@ -175,7 +175,7 @@
   font-variant-numeric: tabular-nums;
   font-size: 0.625rem;
   padding: 0 5px;
-  border-radius: 4px;
+  border-radius: calc(var(--radius) / 2);
   color: var(--destructive, #e5706b);
 }
 
@@ -185,7 +185,7 @@
   align-items: center;
   gap: 1px;
   padding: 1px 3px;
-  border-radius: 7px;
+  border-radius: var(--radius);
   pointer-events: auto;
   border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
   background: color-mix(in srgb, var(--popover, #1b1b1d) 96%, transparent);
@@ -207,7 +207,7 @@
   justify-content: center;
   width: 22px;
   height: 18px;
-  border-radius: 5px;
+  border-radius: calc(var(--radius) / 2);
   color: inherit;
   transition:
     background var(--dur-fast) var(--ease-soft),
