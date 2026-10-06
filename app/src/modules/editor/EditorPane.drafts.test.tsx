@@ -1,0 +1,292 @@
+// @vitest-environment jsdom
+
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { createHash } from "node:crypto";
+import { toast } from "sonner";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { ThemeProvider } from "@/modules/theme";
+import { EditorPane } from "./EditorPane";
+import { readDraft, useDraftNotice, writeDraft } from "./lib/drafts";
+
+// The editor, its document, its kept drafts and the theme run for real. Only
+// the desktop answers, through Tauri's own IPC mock, in its reply shapes; the
+// phone's storage is a Map, as jsdom here has none.
+await vi.hoisted(async () => {
+  const mocks = await import("@tauri-apps/api/mocks");
+  mocks.mockWindows("main");
+  mocks.mockIPC(() => null, { shouldMockEvents: true });
+});
+
+function memoryStorage(): Storage {
+  const m = new Map<string, string>();
+  return {
+    get length() {
+      return m.size;
+    },
+    clear: () => m.clear(),
+    getItem: (k) => m.get(k) ?? null,
+    key: (i) => [...m.keys()][i] ?? null,
+    removeItem: (k) => void m.delete(k),
+    setItem: (k, v) => void m.set(k, String(v)),
+  };
+}
+
+const GONE = "/w/gone.txt";
+const MISSING = "No such file or directory (os error 2)";
+
+/** The desktop's files: a path absent here is gone. */
+let files: Record<string, string>;
+/** Every create and write the desktop was asked for, in order. */
+let asked: string[];
+let storage: Storage;
+/** What the desktop does between this test's create and its write. */
+let betweenCreateAndWrite: () => void;
+
+/** The desktop's content version: SHA-256 of the bytes, as `fs/file.rs`. */
+const version = (text: string) =>
+  createHash("sha256").update(text, "utf8").digest("hex");
+
+beforeAll(() => {
+  Range.prototype.getClientRects ??= () =>
+    ({ length: 0, item: () => null }) as unknown as DOMRectList;
+  Range.prototype.getBoundingClientRect ??= () => new DOMRect();
+  globalThis.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+});
+
+beforeEach(() => {
+  vi.stubEnv("MODE", "mobile");
+  storage = memoryStorage();
+  vi.stubGlobal("localStorage", storage);
+  files = {};
+  asked = [];
+  betweenCreateAndWrite = () => {};
+  mockWindows("main");
+  // Each answer in the shape and with the refusals of the desktop's own
+  // command: create is create-new, a write may require the file and a version.
+  mockIPC(
+    (cmd, args) => {
+      const a = (args ?? {}) as Record<string, unknown>;
+      const path = String(a.path);
+      switch (cmd) {
+        case "fs_read_file": {
+          const content = files[path];
+          if (content === undefined) throw MISSING;
+          return {
+            kind: "text",
+            content,
+            size: content.length,
+            mtime: 1,
+            version: version(content),
+          };
+        }
+        case "fs_stat": {
+          const content = files[path];
+          if (content === undefined) throw MISSING;
+          return { size: content.length, mtime: 1, kind: "file" };
+        }
+        case "fs_create_file":
+          asked.push(`create ${path}`);
+          if (files[path] !== undefined) throw `already exists: ${path}`;
+          files[path] = "";
+          betweenCreateAndWrite();
+          return null;
+        case "fs_write_file": {
+          asked.push(`write ${path} ${JSON.stringify(a.content)}`);
+          const current = files[path];
+          if (a.requireExisting === true && current === undefined)
+            throw `not found: ${path}`;
+          if (
+            typeof a.expectedVersion === "string" &&
+            version(current ?? "") !== a.expectedVersion
+          ) {
+            return {
+              status: "version-conflict",
+              currentVersion: version(current ?? ""),
+            };
+          }
+          files[path] = String(a.content);
+          return { status: "saved", mtime: 2, version: version(files[path]) };
+        }
+        default:
+          return null;
+      }
+    },
+    { shouldMockEvents: true },
+  );
+});
+
+afterEach(async () => {
+  cleanup();
+  await new Promise((r) => setTimeout(r, 0));
+  clearMocks();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const mount = () =>
+  render(
+    <ThemeProvider>
+      <EditorPane path={GONE} />
+    </ThemeProvider>,
+  );
+
+/** The kept-edits offer, once the file's read has failed. */
+const offer = () => screen.findByRole("alert", { name: /Unsaved edits/ });
+
+/** The boot notice one launch raises, if any. */
+function bootNotice(): { description: string; onDismiss: () => void } | null {
+  const warn = vi.spyOn(toast, "warning");
+  const { unmount } = renderHook(() => useDraftNotice(true, () => {}));
+  unmount();
+  const call = warn.mock.calls[0];
+  warn.mockRestore();
+  return call
+    ? (call[1] as { description: string; onDismiss: () => void })
+    : null;
+}
+
+describe("on the phone, kept edits for a file that is gone", () => {
+  it("are offered where the file was, and Discard deletes them for good", async () => {
+    writeDraft(GONE, "kept edit");
+    expect(bootNotice()?.description).toBe("gone.txt");
+
+    mount();
+    const alert = await offer();
+    expect(alert.getAttribute("data-tone")).toBe("warning");
+    const save = screen.getByRole("button", { name: "Save as new file" });
+    const discard = screen.getByRole("button", { name: "Discard" });
+    // Why it could not open stays said, beside the choice.
+    expect(screen.getByText(MISSING)).toBeTruthy();
+    expect(save).toBeTruthy();
+
+    fireEvent.click(discard);
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(readDraft(GONE)).toBeNull();
+    expect(asked).toEqual([]);
+
+    // Relaunch: no notice, no offer.
+    cleanup();
+    expect(bootNotice()).toBeNull();
+    mount();
+    await screen.findByText(MISSING);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("Save as new file writes them where the file was, then opens it", async () => {
+    writeDraft(GONE, "kept edit\n");
+    const { container } = mount();
+    await offer();
+    const dismiss = vi.spyOn(toast, "dismiss");
+    fireEvent.click(screen.getByRole("button", { name: "Save as new file" }));
+    // Answered: the boot notice naming it comes down too.
+    await waitFor(() => expect(dismiss).toHaveBeenCalledWith("editor-drafts"));
+    await waitFor(() =>
+      expect(container.querySelector(".cm-content")?.textContent).toBe(
+        "kept edit",
+      ),
+    );
+    expect(asked).toEqual([`create ${GONE}`, `write ${GONE} "kept edit\\n"`]);
+    expect(files[GONE]).toBe("kept edit\n");
+    expect(readDraft(GONE)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    cleanup();
+    expect(bootNotice()).toBeNull();
+  });
+
+  it("Save as new file never writes over a file that is there", async () => {
+    writeDraft(GONE, "kept edit\n");
+    const error = vi.spyOn(toast, "error");
+    mount();
+    await offer();
+    // The file is back, though its read failed: a write would replace it.
+    files[GONE] = "theirs\n";
+    fireEvent.click(screen.getByRole("button", { name: "Save as new file" }));
+    await waitFor(() => expect(error).toHaveBeenCalled());
+    expect(error.mock.calls[0][0]).toBe("Not saved: gone.txt is there");
+    expect(asked).toEqual([`create ${GONE}`]);
+    expect(files[GONE]).toBe("theirs\n");
+    expect(readDraft(GONE)?.content).toBe("kept edit\n");
+    // It opens what is there, and the kept edits are offered against it.
+    await screen.findByRole("button", { name: "Restore" });
+  });
+
+  it("nor over one written between its create and its write", async () => {
+    writeDraft(GONE, "kept edit\n");
+    const error = vi.spyOn(toast, "error");
+    betweenCreateAndWrite = () => {
+      files[GONE] = "theirs\n";
+    };
+    mount();
+    await offer();
+    fireEvent.click(screen.getByRole("button", { name: "Save as new file" }));
+    await waitFor(() => expect(error).toHaveBeenCalled());
+    expect(error.mock.calls[0][0]).toBe("Not saved: gone.txt is there");
+    expect(files[GONE]).toBe("theirs\n");
+    expect(readDraft(GONE)?.content).toBe("kept edit\n");
+    await screen.findByRole("button", { name: "Restore" });
+  });
+
+  it("says why when it cannot be saved there, and keeps the edits and the choice", async () => {
+    writeDraft(GONE, "kept edit\n");
+    const error = vi.spyOn(toast, "error");
+    // The folder went too: the desktop refuses the create, and nothing is there.
+    const refused = `${MISSING}: /w`;
+    mockIPC(
+      (cmd) => {
+        if (cmd === "fs_create_file") throw refused;
+        if (cmd === "fs_read_file" || cmd === "fs_stat") throw MISSING;
+        if (cmd.startsWith("fs_")) throw `unexpected ${cmd}`;
+        return null;
+      },
+      { shouldMockEvents: true },
+    );
+    mount();
+    await offer();
+    fireEvent.click(screen.getByRole("button", { name: "Save as new file" }));
+    await waitFor(() => expect(error).toHaveBeenCalled());
+    expect(error.mock.calls[0][0]).toBe("Couldn't save gone.txt");
+    expect(error.mock.calls[0][1]?.description).toBe(refused);
+    expect(readDraft(GONE)?.content).toBe("kept edit\n");
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: "Save as new file" })
+          .hasAttribute("disabled"),
+      ).toBe(false),
+    );
+    expect(screen.getByRole("button", { name: "Discard" })).toBeTruthy();
+  });
+
+  it("a closed boot notice stays closed on the next launch, and the edits stay kept", async () => {
+    writeDraft(GONE, "kept edit");
+    const first = bootNotice();
+    expect(first).not.toBeNull();
+    act(() => first?.onDismiss());
+    expect(bootNotice()).toBeNull();
+    expect(readDraft(GONE)?.content).toBe("kept edit");
+    mount();
+    await offer();
+  });
+});
