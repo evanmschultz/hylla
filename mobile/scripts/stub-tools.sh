@@ -1,8 +1,8 @@
 #!/bin/sh
 # Stands in for the tools the scripts here call, chosen by the name it is run
-# as. keychainFixture.ts links it into place as `security`, `codesign`, `xcrun`
-# or `tauri`; it is never run under its own name, so it needs no executable bit
-# here.
+# as. keychainFixture.ts links it into place as `security`, `codesign`, `xcrun`,
+# `xcodebuild` or `tauri`; it is never run under its own name, so it needs no
+# executable bit here.
 #
 # One file that tests LINK to, never a script each test writes for itself: macOS
 # charges the first exec of every newly created executable file, and serves
@@ -24,8 +24,16 @@
 #   TAURI_STAGES non-empty: also stage everything, as a concurrent actor might
 #   TAURI_IPA_ID non-empty: also export an IPA, as a device build does, whose
 #                app has this bundle id and the bundleVersion its --config set
+#   TAURI_RUNS_XCODEBUILD non-empty: also run `xcodebuild` from PATH twice, once
+#                as tauri's platform download and once as its archive step,
+#                which is the call that reaches the developer portal
+# `xcodebuild` appends each argv it is handed, one line per call, to
+# SEEN/xcodebuild.
 
 case ${0##*/} in
+  xcodebuild)
+    printf '%s\n' "$*" >>"$SEEN/xcodebuild"
+    ;;
   security)
     d=${0%/*}/..
     echo "$*" >>"$d/calls"
@@ -68,6 +76,10 @@ case ${0##*/} in
       printf '%s' "${CARGO_PROFILE_RELEASE_DEBUG-unset}" >"$SEEN/release-debug"
       printf '%s %s %s' "${APPLE_API_KEY-unset}" "${APPLE_API_ISSUER-unset}" "${APPLE_API_KEY_PATH-unset}" >"$SEEN/api-env"
       mkdir -p "src-tauri/gen/apple/build/arm64-sim/Hylla Dev.app"
+    fi
+    if [ -n "${TAURI_RUNS_XCODEBUILD:-}" ]; then
+      xcodebuild -downloadPlatform iOS || exit
+      xcodebuild -allowProvisioningUpdates -scheme hylla-mobile_iOS -sdk iphoneos archive || exit
     fi
     if [ -n "${TAURI_IPA_ID:-}" ]; then
       version=$(printf '%s\n' "$*" | sed -n 's/.*"bundleVersion":"\([^"]*\)".*/\1/p')

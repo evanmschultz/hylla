@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -22,6 +23,7 @@ const clear = join(scripts, "ios-clear-sim-output.sh");
 const signed = join(scripts, "ios-build-sim-signed.sh");
 const testflight = join(scripts, "ios-testflight.sh");
 const appleTeam = join(scripts, "apple-team.sh");
+const registerShim = join(scripts, "register-devices/xcodebuild");
 
 const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 const productOf = (conf: string) => json(join(mobile, "src-tauri", conf)).productName as string;
@@ -131,6 +133,11 @@ function copyScripts(root: string) {
   copyFileSync(signed, join(root, "mobile/scripts/ios-build-sim-signed.sh"));
   copyFileSync(testflight, join(root, "mobile/scripts/ios-testflight.sh"));
   copyFileSync(appleTeam, join(root, "mobile/scripts/apple-team.sh"));
+  // With the mode the repo gives it: PATH skips a file that cannot execute.
+  const shim = join(root, "mobile/scripts/register-devices/xcodebuild");
+  mkdirSync(dirname(shim), { recursive: true });
+  copyFileSync(registerShim, shim);
+  chmodSync(shim, statSync(registerShim).mode & 0o777);
 }
 
 /**
@@ -400,6 +407,19 @@ describe("ios-build-sim-signed.sh with the team read from the keychain", () => {
     expect(apiEnv).toBe("unset unset unset");
   });
 
+  // A simulator build has no device to register and never reaches the portal.
+  it.each([
+    [["Hylla Dev", "--register-devices"]],
+    [["--register-devices"]],
+    [["Hylla Dev", "--config", "src-tauri/tauri.dev.conf.json", "--register-devices"]],
+  ])("refuses --register-devices off the device path: %j", (argv) => {
+    const { run, args } = runDerived(...argv);
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("--register-devices");
+    expect(run.stdout).not.toContain("clearing");
+    expect(args).toBeNull();
+  });
+
   it("hands a simulator build the keychain's team, and prints it nowhere", () => {
     const { run, team, codesign, releaseDebug } = runDerived("Hylla Dev");
     expect(team).toBe(KEYCHAIN_TEAM);
@@ -469,6 +489,7 @@ describe("ios-testflight.sh", () => {
     mkdirSync(seen);
     linkStubTool(bin, "codesign");
     linkStubTool(bin, "xcrun");
+    linkStubTool(bin, "xcodebuild");
     const keyPath = join(scratch, "AuthKey_TEST.p8");
     writeFileSync(keyPath, "not a real key\n");
     const ents = join(scratch, "entitlements.plist");
@@ -483,6 +504,7 @@ describe("ios-testflight.sh", () => {
       SEEN: seen,
       FAKE_ENTITLEMENTS: ents,
       TAURI_IPA_ID: opts.ipaId ?? "io.hylla.mobile",
+      TAURI_RUNS_XCODEBUILD: "1",
     };
     delete env.CARGO_PROFILE_RELEASE_DEBUG;
     delete env.ALTOOL_EXIT;
@@ -506,6 +528,7 @@ describe("ios-testflight.sh", () => {
       tauriArgs: read("args"),
       apiEnv: read("api-env"),
       altool: read("altool"),
+      xcodebuild: read("xcodebuild"),
       out: run.stdout + run.stderr,
     };
   }
@@ -568,6 +591,39 @@ describe("ios-testflight.sh", () => {
     expect(r.run.status).toBe(2);
     expect(r.run.stderr).toContain("takes no arguments");
     expect(r.tauriArgs).toBeNull();
+  });
+
+  it("refuses any argument besides --register-devices, alone", () => {
+    for (const args of [["--register-devices", "--config", "x.json"], ["--register-devices", "--register-devices"]]) {
+      const r = runUpload({ args });
+      expect(r.run.status, args.join(" ")).toBe(2);
+      expect(r.tauriArgs).toBeNull();
+    }
+  });
+
+  // Registering a device changes the Apple team, so it happens only when asked.
+  it("never lets xcodebuild register a device by default", () => {
+    const r = runUpload();
+    expect(r.run.status).toBe(0);
+    expect(r.xcodebuild).toBe(
+      "-downloadPlatform iOS\n-allowProvisioningUpdates -scheme hylla-mobile_iOS -sdk iphoneos archive\n",
+    );
+  });
+
+  it("lets xcodebuild register the connected device with --register-devices, on portal calls only", () => {
+    const r = runUpload({ args: ["--register-devices"] });
+    expect(r.run.stderr).not.toContain("not starting");
+    expect(r.run.status).toBe(0);
+    expect(r.xcodebuild).toBe(
+      "-downloadPlatform iOS\n" +
+        "-allowProvisioningDeviceRegistration -allowProvisioningUpdates -scheme hylla-mobile_iOS -sdk iphoneos archive\n",
+    );
+    // The flag is the script's, never tauri's: tauri would reject it.
+    expect(r.tauriArgs).not.toContain("register-devices");
+    expect(r.tauriArgs).toMatch(/^ios build --export-method app-store-connect --config /);
+    expect(r.altool).not.toBeNull();
+    expect(r.out).not.toContain(TEAM);
+    expect(git(r.root, "status", "--porcelain", "--untracked-files=all")).toBe("");
   });
 
   it("does not upload a development-push build", () => {

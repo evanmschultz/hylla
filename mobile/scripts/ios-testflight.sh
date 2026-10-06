@@ -2,11 +2,17 @@
 # Build the App Store export of the iOS app and upload it to App Store Connect,
 # where TestFlight serves it.
 #
-#   ios-testflight.sh
+#   ios-testflight.sh [--register-devices]
 #
-# It takes no arguments, because a TestFlight build is the production app as
-# src-tauri/tauri.conf.json alone describes it, never one merged with a dev
+# It takes no build arguments, because a TestFlight build is the production app
+# as src-tauri/tauri.conf.json alone describes it, never one merged with a dev
 # config.
+#
+# --register-devices, and nothing else, may be given. It lets xcodebuild
+# register the connected device with the Apple team, which a team with no
+# registered device needs before Xcode can sign the archive ("Your team has no
+# devices from which to generate a provisioning profile"). It changes the
+# team's account, so it is off unless asked for.
 #
 # The build runs through ios-build-sim-signed.sh --device, so it gets the same
 # team lookup, the same refusal of an uncommitted gen/apple, the same restore
@@ -49,8 +55,11 @@ fail() {
   exit "${2:-2}"
 }
 
-if [[ $# -ne 0 ]]; then
-  fail "takes no arguments: it uploads the production app as src-tauri/tauri.conf.json describes it"
+register=()
+if [[ $# -eq 1 && $1 == --register-devices ]]; then
+  register=(--register-devices)
+elif [[ $# -ne 0 ]]; then
+  fail "takes no arguments but --register-devices: it uploads the production app as src-tauri/tauri.conf.json describes it"
 fi
 
 cd "$(dirname "$0")/.."
@@ -90,7 +99,7 @@ trap cleanup EXIT
 rm -f -- "$ipa"
 
 echo "ios-testflight: building $bundle_id, build number $build_number"
-bash scripts/ios-build-sim-signed.sh --device \
+bash scripts/ios-build-sim-signed.sh --device ${register[@]+"${register[@]}"} \
   --export-method app-store-connect \
   --config "{\"bundle\":{\"iOS\":{\"bundleVersion\":\"$build_number\"}}}"
 
