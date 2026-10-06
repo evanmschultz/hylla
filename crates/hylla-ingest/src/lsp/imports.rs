@@ -11,7 +11,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use bage::facts::Resolution;
-use bage::lsp::{Client, LspError};
+use bage::lsp::Client;
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeId, Scope, Snapshot, SnapshotWindow,
@@ -20,7 +20,7 @@ use thiserror::Error;
 
 use crate::embedding::{EmbeddingPlanError, EmbeddingUnits};
 use crate::lsp::documents::{Document, Documents};
-use crate::lsp::ready::{Probe, ReadyGates};
+use crate::lsp::ready::{PassFailure, Probe, ReadyGates};
 use crate::lsp::session::LspSessions;
 use crate::lsp::symbols::{ContainmentDepth, SymbolError};
 use crate::parser::FileFacts;
@@ -320,7 +320,7 @@ fn definitions(
     language: &str,
     plan: &Plan,
     ready: &ReadyGates,
-) -> Result<Vec<Definition>, LspError> {
+) -> Result<Vec<Definition>, PassFailure> {
     let Some(first) = plan.queries.first() else {
         return Ok(Vec::new());
     };
@@ -330,9 +330,7 @@ fn definitions(
         line: first.line,
         character: first.character,
     };
-    ready
-        .wait(language, client, root, Some(&fallback))
-        .map_err(|not_ready| *not_ready.source)?;
+    ready.wait(language, client, root, Some(&fallback))?;
     let mut found = Vec::new();
     let mut progress =
         crate::lsp::symbols::QueryProgress::new("imports", language, plan.queries.len());

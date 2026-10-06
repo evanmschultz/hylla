@@ -13,6 +13,15 @@ use crate::seed::{SeedRow, seed_set};
 use crate::util;
 use crate::{SettingsDb, SettingsError};
 
+/// Why the row under `key` cannot be read, and the commands that fix it.
+fn unreadable(key: &str, cause: &serde_json::Error) -> String {
+    format!(
+        "settings `{key}`: {cause}; declare the field with `hylla settings set {key} \
+         '{{\"<field>\": <value>}}'`, or return the row to what Hylla ships with \
+         `hylla settings reset {key}`"
+    )
+}
+
 /// The `settings` key holding [`LspSessionBounds`].
 pub const LSP_SESSION_BOUNDS_KEY: &str = "lsp.session_bounds";
 
@@ -92,9 +101,8 @@ impl SettingsDb {
         self.setting_get(LSP_SESSION_BOUNDS_KEY)
             .await?
             .map(|entry| {
-                serde_json::from_value(entry.value).map_err(|e| {
-                    SettingsError::CorruptRow(format!("settings `{LSP_SESSION_BOUNDS_KEY}`: {e}"))
-                })
+                serde_json::from_value(entry.value)
+                    .map_err(|e| SettingsError::CorruptRow(unreadable(LSP_SESSION_BOUNDS_KEY, &e)))
             })
             .transpose()
     }
@@ -185,9 +193,8 @@ impl SettingsDb {
         self.setting_get(LSP_SESSION_POOL_KEY)
             .await?
             .map(|entry| {
-                serde_json::from_value(entry.value).map_err(|e| {
-                    SettingsError::CorruptRow(format!("settings `{LSP_SESSION_POOL_KEY}`: {e}"))
-                })
+                serde_json::from_value(entry.value)
+                    .map_err(|e| SettingsError::CorruptRow(unreadable(LSP_SESSION_POOL_KEY, &e)))
             })
             .transpose()
     }

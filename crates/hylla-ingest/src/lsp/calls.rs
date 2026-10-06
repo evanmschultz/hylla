@@ -20,6 +20,7 @@ use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, ExternalCall, Node, NodeId, Scope, Snapshot,
     SnapshotWindow,
 };
+use serde::Serialize;
 use thiserror::Error;
 
 use crate::embedding::EmbeddingUnits;
@@ -32,13 +33,14 @@ use crate::lsp::symbols::{self, ContainmentDepth, Plan, SymbolError};
 pub const LSP_CALLS_PROVENANCE: &str = "lsp.call_hierarchy@0.1.0";
 
 /// What [`CallEdgeError::TimedOut`] says: which server, about which file, and
-/// which declared bound expired.
-#[derive(Debug, Error)]
+/// which declared bound expired, and the command that declares a longer one.
+#[derive(Debug, Clone, PartialEq, Eq, Error, Serialize)]
 #[error(
     "`{language}` server `{command}` did not answer {request} for {path} within the declared \
      lsp.session_bounds.{bound} = {} ms{}. This is a time limit on this system, not a defect \
      in the ingested code, and nothing was published: retry when the machine is less loaded, \
-     or declare longer bounds in the settings row `lsp.session_bounds`. Last seen: {cause}",
+     or declare a longer bound: `hylla settings set lsp.session_bounds '{{\"{bound}\": <ms>}}'`. \
+     Last seen: {cause}",
     after.as_millis(),
     per_attempt.map_or_else(String::new, |each| format!(
         ", each attempt waiting at most lsp.session_bounds.call_timeout_ms = {} ms",
@@ -57,13 +59,85 @@ pub struct ServerTimedOut {
     /// The declared session bound that expired, by its settings name.
     pub bound: &'static str,
     /// The declared value of `bound`.
+    #[serde(rename = "after_ms", serialize_with = "millis")]
     pub after: Duration,
     /// For a query deadline, the declared `call_timeout_ms`: an attempt
     /// unanswered that long is abandoned and asked again, so a server slower
     /// than it fails however long the deadline is.
+    #[serde(rename = "per_attempt_ms", serialize_with = "optional_millis")]
     pub per_attempt: Option<Duration>,
     /// bage's refusal, verbatim.
     pub cause: String,
+}
+
+/// A bound as the milliseconds it is declared in.
+fn millis<S: serde::Serializer>(after: &Duration, to: S) -> Result<S::Ok, S::Error> {
+    to.serialize_u128(after.as_millis())
+}
+
+fn optional_millis<S: serde::Serializer>(
+    after: &Option<Duration>,
+    to: S,
+) -> Result<S::Ok, S::Error> {
+    match after {
+        Some(after) => millis(after, to),
+        None => to.serialize_none(),
+    }
+}
+
+/// One readiness probe a server answered without leaving the file that asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProbeInOwnFile {
+    /// Root-relative file holding the use.
+    pub path: Utf8PathBuf,
+    /// One-based line of the use.
+    pub line: u32,
+    /// The imported name used there.
+    pub name: String,
+    /// How many locations the server gave, every one in `path`; zero when it
+    /// gave none.
+    pub locations: usize,
+}
+
+/// What a server that cannot follow any imported name out of its file says.
+pub(crate) struct OutsideTheProject<'a>(pub(crate) &'a [ProbeInOwnFile]);
+
+impl std::fmt::Display for OutsideTheProject<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "cannot show that it has loaded the project, and nothing was published.\n\
+             Every imported name these files use comes from outside the ingested tree, and the \
+             server placed each one inside the file that uses it: it cannot find the packages \
+             those names come from.\n\
+             Waiting will not change this, so the ingest stopped without waiting.\n\
+             Asked:",
+        )?;
+        for probe in self.0 {
+            let answer = match probe.locations {
+                0 => "no location".to_owned(),
+                1 => "1 location, in its own file".to_owned(),
+                n => format!("{n} locations, all in its own file"),
+            };
+            write!(
+                f,
+                "\n  {}:{} `{}`: {answer}",
+                probe.path, probe.line, probe.name
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// What [`CallEdgeError::ImportsOutsideProject`] says.
+#[derive(Debug, Clone, PartialEq, Eq, Error, Serialize)]
+#[error("`{language}` server `{command}` {}", OutsideTheProject(probes))]
+pub struct ImportsOutsideProject {
+    /// Parser language name.
+    pub language: String,
+    /// Executable as declared.
+    pub command: String,
+    /// Every use asked, in the order asked.
+    pub probes: Vec<ProbeInOwnFile>,
 }
 
 /// The call pass could not build its edges.
@@ -90,6 +164,14 @@ pub enum CallEdgeError {
     /// that calls nothing.
     #[error(transparent)]
     TimedOut(Box<ServerTimedOut>),
+    /// A server cannot be shown ready because every imported name its
+    /// language's files use is from outside the project, and it follows none
+    /// out of the file using it.
+    ///
+    /// Its own variant because no wait can cure it, unlike
+    /// [`CallEdgeError::TimedOut`], and it is raised without waiting.
+    #[error(transparent)]
+    ImportsOutsideProject(Box<ImportsOutsideProject>),
     /// A server refused or failed a readiness probe or call-hierarchy query
     /// for a reason other than time.
     #[error("`{language}` server `{command}`: {cause}")]
@@ -301,17 +383,22 @@ pub async fn build(
     })
 }
 
-/// A server failure and the root-relative file being asked about when it
-/// happened. bage's time-bound errors name a request method but not always a
-/// file, and a refusal a user can act on names both.
-struct Failed {
-    path: Utf8PathBuf,
-    source: Box<LspError>,
+/// Why one server's share of the pass failed.
+enum Failed {
+    /// A server failure and the root-relative file being asked about when it
+    /// happened. bage's time-bound errors name a request method but not
+    /// always a file, and a refusal a user can act on names both.
+    Server {
+        path: Utf8PathBuf,
+        source: Box<LspError>,
+    },
+    /// The readiness gate found every imported name outside the project.
+    OutsideTheProject(Vec<ProbeInOwnFile>),
 }
 
 /// Binds a file to whatever its request fails with.
 fn about(path: &Utf8Path) -> impl Fn(LspError) -> Failed + '_ {
-    move |source| Failed {
+    move |source| Failed::Server {
         path: path.to_owned(),
         source: Box::new(source),
     }
@@ -319,9 +406,9 @@ fn about(path: &Utf8Path) -> impl Fn(LspError) -> Failed + '_ {
 
 impl From<NotReady> for Failed {
     fn from(not_ready: NotReady) -> Self {
-        Self {
-            path: not_ready.path,
-            source: not_ready.source,
+        match not_ready {
+            NotReady::Server { path, source } => Self::Server { path, source },
+            NotReady::OutsideTheProject(probes) => Self::OutsideTheProject(probes),
         }
     }
 }
@@ -363,8 +450,18 @@ pub async fn warm_up(
 /// The typed refusal for one server's failure: an expired declared bound is
 /// told apart from every other cause, because only it is cured by time.
 fn refusal(language: &str, command: &str, failed: Failed, call_timeout: Duration) -> CallEdgeError {
-    let cause = failed.source.to_string();
-    let expired = match *failed.source {
+    let (path, source) = match failed {
+        Failed::Server { path, source } => (path, source),
+        Failed::OutsideTheProject(probes) => {
+            return CallEdgeError::ImportsOutsideProject(Box::new(ImportsOutsideProject {
+                language: language.to_owned(),
+                command: command.to_owned(),
+                probes,
+            }));
+        }
+    };
+    let cause = source.to_string();
+    let expired = match *source {
         // One declared bound covers both halves of the readiness gate, so a
         // signal that never held and a probe that never resolved refuse alike;
         // `cause` carries which half it was.
@@ -391,7 +488,7 @@ fn refusal(language: &str, command: &str, failed: Failed, call_timeout: Duration
             CallEdgeError::TimedOut(Box::new(ServerTimedOut {
                 language: language.to_owned(),
                 command: command.to_owned(),
-                path: failed.path,
+                path,
                 request,
                 bound,
                 after,

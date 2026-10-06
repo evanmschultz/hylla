@@ -5574,9 +5574,22 @@ while True:
         SqliteStorage,
         Result<IngestReport, IngestError<<PdfiumDocLoader as DocLoader>::Error>>,
     ) {
+        ingest_lib_with_server(LOADING_LIB, servers, bounds, artifact).await
+    }
+
+    /// [`ingest_with_loading_server`] over `lib` as the one file.
+    async fn ingest_lib_with_server(
+        lib: &str,
+        servers: LanguageServers,
+        bounds: crate::SessionBounds,
+        artifact: &ArtifactRef,
+    ) -> (
+        SqliteStorage,
+        Result<IngestReport, IngestError<<PdfiumDocLoader as DocLoader>::Error>>,
+    ) {
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
-        std::fs::write(root.join("lib.rs"), LOADING_LIB).expect("write fixture");
+        std::fs::write(root.join("lib.rs"), lib).expect("write fixture");
         let (_ws, workspace) = workspace_base();
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
@@ -5728,6 +5741,84 @@ while True:
             ),
             "a refused ingest published the artifact"
         );
+    }
+
+    /// A file whose only imported name comes from a package: no project file
+    /// declares `take`.
+    const PACKAGE_ONLY_LIB: &str =
+        "use std::mem::take;\n\npub fn caller(v: &mut Vec<i32>) -> Vec<i32> {\n    take(v)\n}\n";
+
+    /// A server that answers, but places every imported name from a package
+    /// inside the file using it, can never be shown to have loaded the
+    /// project. The ingest is refused WITHOUT waiting out the declared ready
+    /// deadline, by its own refusal that names each name asked and never calls
+    /// itself a time limit; nothing is published.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_that_follows_no_package_import_out_of_its_file_is_refused_at_once() {
+        let scripts = TempDir::new().expect("tempdir");
+        let artifact = ArtifactRef::new("github.com/me/packages-only", "main").unwrap();
+        let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+        bounds.ready_deadline = std::time::Duration::from_secs(60);
+        let started = std::time::Instant::now();
+        let (storage, outcome) = ingest_lib_with_server(
+            PACKAGE_ONLY_LIB,
+            loading_server_declared(&scripts, std::time::Duration::ZERO, "", |candidate| {
+                candidate
+            }),
+            bounds,
+            &artifact,
+        )
+        .await;
+        let error = outcome.expect_err("the server follows no import out of its file");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "the refusal waited {:?} of a 60 s ready deadline",
+            started.elapsed()
+        );
+        let IngestError::CallEdges(CallEdgeError::ImportsOutsideProject(refused)) = &error else {
+            panic!("expected the imports-outside-the-project refusal, got {error:?}");
+        };
+        assert_eq!(
+            (refused.language.as_str(), refused.command.as_str()),
+            ("rust", "python3")
+        );
+        assert_eq!(
+            refused.probes,
+            [crate::lsp::calls::ProbeInOwnFile {
+                path: "lib.rs".into(),
+                line: 4,
+                name: "take".into(),
+                locations: 1,
+            }]
+        );
+        let text = error.to_string();
+        assert!(text.contains("lib.rs:4 `take`"), "{text}");
+        assert!(text.contains("Waiting will not change this"), "{text}");
+        assert!(!text.contains("time limit"), "{text}");
+        assert!(
+            matches!(
+                Storage::get_artifact(&storage, &artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "a refused ingest published the artifact"
+        );
+    }
+
+    /// The same server, declaring the signal it reports its load with, is
+    /// ready on any answer once that signal holds, as `await_ready_by` judges
+    /// a signalled server: a package's own declaration can be in the file.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_signalled_server_is_ready_on_a_package_import_answered_in_its_own_file() {
+        let scripts = TempDir::new().expect("tempdir");
+        let artifact = ArtifactRef::new("github.com/me/packages-only-signalled", "main").unwrap();
+        let (_storage, outcome) = ingest_lib_with_server(
+            PACKAGE_ONLY_LIB,
+            loading_server(&scripts, std::time::Duration::ZERO, ""),
+            session_bounds(std::time::Duration::from_secs(30)),
+            &artifact,
+        )
+        .await;
+        outcome.expect("a signalled server's answer counts once its signal holds");
     }
 
     /// A loaded server that stops answering a call-hierarchy request refuses

@@ -36,7 +36,8 @@ pub enum LanguageServerSessionError {
     /// handshake could be bounded.
     #[error(
         "ingest refused: `{language}` code needs a language server session and no session \
-         bounds are declared; declare them (settings key `lsp.session_bounds`)"
+         bounds are declared; declare the shipped ones with `hylla settings reset \
+         lsp.session_bounds`"
     )]
     BoundsUndeclared {
         /// Parser language name.
@@ -69,7 +70,8 @@ pub enum LanguageServerSessionError {
     /// nothing says how long a session may outlive its ingest.
     #[error(
         "ingest refused: `{language}` code needs a language server session and no session \
-         pool policy is declared; declare it (settings key `lsp.session_pool`)"
+         pool policy is declared; declare the shipped one with `hylla settings reset \
+         lsp.session_pool`"
     )]
     PoolPolicyUndeclared {
         /// Parser language name.

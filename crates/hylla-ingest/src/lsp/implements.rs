@@ -29,7 +29,7 @@ use thiserror::Error;
 
 use crate::embedding::EmbeddingUnits;
 use crate::lsp::documents::Documents;
-use crate::lsp::ready::ReadyGates;
+use crate::lsp::ready::{PassFailure, ReadyGates};
 use crate::lsp::session::LspSessions;
 use crate::lsp::symbols::{self, LanguageSymbols, Plan, SymbolError};
 use crate::report::{ImplementsGap, ImplementsGapReason};
@@ -271,13 +271,11 @@ fn implementors(
     plan: &Plan,
     declared: &LanguageSymbols,
     ready: &ReadyGates,
-) -> Result<Answered, LspError> {
+) -> Result<Answered, PassFailure> {
     let Some(first) = plan.queries.first() else {
         return Ok(Answered::default());
     };
-    ready
-        .wait(language, client, root, Some(&first.probe()))
-        .map_err(|not_ready| *not_ready.source)?;
+    ready.wait(language, client, root, Some(&first.probe()))?;
     let mut found = Vec::new();
     let mut progress = symbols::QueryProgress::new("implements", language, plan.queries.len());
     for query in &plan.queries {
@@ -295,7 +293,7 @@ fn implementors(
                     unsupported: true,
                 });
             }
-            Err(e) => return Err(e),
+            Err(e) => return Err(e.into()),
         };
         for site in sites {
             // The site is where the implementor NAMES what it implements, not

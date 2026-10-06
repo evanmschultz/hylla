@@ -523,3 +523,144 @@ fn an_unknown_key_is_refused() {
     let stderr = refused(dir.path(), "notfy", "{}");
     assert!(stderr.contains("not a settings row"), "{stderr}");
 }
+
+/// The language-server session bounds are read, set field by field and reset
+/// through the operator door every ingest refusal names: a fresh root reads
+/// the shipped row and mints nothing; a set merges the named fields and is
+/// read back by the ingest's own reader; an unknown field or a value of the
+/// wrong kind writes nothing; reset returns one field, or the whole row, to
+/// what Hylla ships, never to no row.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_session_bounds_are_read_set_by_field_and_reset() {
+    const KEY: &str = "lsp.session_bounds";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    let shipped = hylla_settings::shipped_lsp_session_bounds().expect("shipped");
+
+    let got = json_out(data, &["get", KEY]);
+    let ready = field(&got, "lsp.session_bounds.ready_deadline_ms");
+    assert_eq!(ready["value"], json!(shipped.ready_deadline_ms));
+    assert_eq!(ready["source"], "shipped");
+    let listed = json_out(data, &["list"]);
+    for key in [KEY, "lsp.session_pool"] {
+        assert!(
+            listed["rows"]
+                .as_array()
+                .expect("rows")
+                .iter()
+                .any(|r| r["key"] == json!(key)),
+            "{key} unlisted: {listed}"
+        );
+    }
+    assert!(
+        !settings_db(data).exists(),
+        "a read verb created settings.db"
+    );
+
+    settings_set(data, KEY, r#"{"ready_deadline_ms": 300000}"#);
+    let read = || async {
+        SettingsDb::open(&settings_db(data))
+            .await
+            .expect("open settings.db")
+            .lsp_session_bounds()
+            .await
+            .expect("the ingest's reader accepts the row")
+            .expect("the row is declared")
+    };
+    let raised = hylla_settings::LspSessionBounds {
+        ready_deadline_ms: 300_000,
+        ..shipped
+    };
+    assert_eq!(read().await, raised);
+    let got = json_out(data, &["get", KEY]);
+    let ready = field(&got, "lsp.session_bounds.ready_deadline_ms");
+    assert_eq!(ready["value"], json!(300_000));
+    assert_eq!(ready["source"], format!("settings:{KEY}"));
+
+    for bad in [
+        r#"{"ready_deadline": 5}"#,
+        r#"{"ready_deadline_ms": "5s"}"#,
+        r#"{"ready_deadline_ms": -1}"#,
+        r#"{"ready_deadline_ms": null}"#,
+        "300000",
+    ] {
+        let stderr = refused(data, KEY, bad);
+        assert!(stderr.contains("nothing was written"), "{bad}: {stderr}");
+        assert_eq!(read().await, raised, "{bad}: a refusal wrote");
+    }
+    let stderr = refused(data, KEY, r#"{"ready_deadline": 5}"#);
+    assert!(stderr.contains("ready_deadline_ms"), "{stderr}");
+
+    json_out(data, &["reset", KEY, "ready_deadline_ms"]);
+    assert_eq!(read().await, shipped);
+    settings_set(data, KEY, r#"{"call_timeout_ms": 1, "exit_poll_ms": 2}"#);
+    json_out(data, &["reset", KEY]);
+    assert_eq!(read().await, shipped);
+    let out = hylla(data)
+        .args(["settings", "reset", KEY, "ready_deadline"])
+        .output()
+        .expect("run hylla settings reset");
+    assert!(!out.status.success(), "an unknown field resets nothing");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("is not a field of"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The pool row: a zero window writes nothing, and a row saved without a
+/// field the reader now requires — which refuses every ingest by name — is
+/// repaired by setting that one field.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_session_pool_is_set_by_field_and_a_row_missing_one_is_repaired() {
+    const KEY: &str = "lsp.session_pool";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    let shipped = hylla_settings::shipped_lsp_session_pool().expect("shipped");
+    settings_set(data, KEY, r#"{"query_in_flight": 3}"#);
+    let read = || async {
+        SettingsDb::open(&settings_db(data))
+            .await
+            .expect("open settings.db")
+            .lsp_session_pool()
+            .await
+    };
+    let three = hylla_settings::LspSessionPoolPolicy {
+        query_in_flight: std::num::NonZeroUsize::new(3).expect("nonzero"),
+        ..shipped
+    };
+    assert_eq!(read().await.expect("readable"), Some(three));
+    for bad in [r#"{"query_in_flight": 0}"#, r#"{"query_parallelism": 0}"#] {
+        refused(data, KEY, bad);
+        assert_eq!(
+            read().await.expect("readable"),
+            Some(three),
+            "{bad}: a refusal wrote"
+        );
+    }
+
+    let db = SettingsDb::open(&settings_db(data)).await.expect("open");
+    db.setting_set(
+        KEY,
+        &json!({"idle_timeout_ms": 5, "max_idle_sessions": 1, "query_parallelism": 2}),
+    )
+    .await
+    .expect("write the older row");
+    drop(db);
+    let err = read().await.expect_err("the older row is refused");
+    assert!(
+        err.to_string()
+            .contains("hylla settings set lsp.session_pool"),
+        "the refusal names no command: {err}"
+    );
+    settings_set(data, KEY, r#"{"query_in_flight": 4}"#);
+    assert_eq!(
+        read().await.expect("repaired"),
+        Some(hylla_settings::LspSessionPoolPolicy {
+            idle_timeout_ms: 5,
+            max_idle_sessions: 1,
+            query_parallelism: std::num::NonZeroUsize::new(2).expect("nonzero"),
+            query_in_flight: std::num::NonZeroUsize::new(4).expect("nonzero"),
+        })
+    );
+}
