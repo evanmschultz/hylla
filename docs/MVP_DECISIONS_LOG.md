@@ -17939,3 +17939,20 @@ version of `block2` enters the build.
 
 Broken if: a workflow adds an audit or QA ritual that does not try to break the change; a builder
 ships a mechanism without first showing the simple, standard way fails.
+
+## DL-544 · RUST TOOLS COME FROM RUSTUP ONLY; REPO CLEANUP PLAN APPROVED (dev-ruled 2026-10-05, card 108a2dd0)
+
+1. Every Rust tool on the developer's Mac and in every lane comes from rustup and the repo's pins,
+   never Homebrew: `~/.cargo/bin` leads `PATH`, and the rust-analyzer the editor plugin runs is the
+   pinned toolchain's own. Homebrew copies of Rust tools are removed once no Rust lane is building.
+   One shared source of tool versions, and the 72-hour bump process, follow from a research team.
+2. The pre-push container run: the minimal path. Install the pre-commit hook, stop requiring
+   pre-push, fix the docs that describe it, and make the hook shim fail loudly when its script is
+   missing.
+3. `.hylla/dogfood-fe3b-e4c0.db` is deleted after the G12 identity preflight.
+4. Research team 5's cleanup plan stands: the QUEUE and OWED_MAP files go and the MVP plan header
+   points at the board; dead docs and `docs/archive/` go; every landing goes through `land.py`;
+   product cards open for the codex/omp seeds (DL-442) and the desktop TOML config (DL-390).
+
+Broken if: `rustc`, `cargo` or `rust-analyzer` resolve to Homebrew in an agent shell or the editor;
+the Rust toolchain stays behind the latest stable more than a few days past its 72-hour window.
