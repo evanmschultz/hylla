@@ -10,13 +10,12 @@
 /**
  * One entry as `fs_read_dir` lists it (`DirEntry` in `modules/fs/tree.rs`).
  * `protected` marks a folder the desktop's declaration guards: listed, but
- * never entered by a search.
+ * never entered by a search. A link is listed as a link, never followed;
+ * `to` is what `fs_stat` finds when it is opened.
  */
-export type FakeEntry = {
-  name: string;
-  kind: "dir" | "file";
-  protected?: boolean;
-};
+export type FakeEntry =
+  | { name: string; kind: "dir" | "file"; protected?: boolean }
+  | { name: string; kind: "symlink"; to: "dir" | "file"; protected?: boolean };
 
 /** The most entries one desktop search walks (`MAX_SCANNED` in `search.rs`). */
 export const SEARCH_SCAN_LIMIT = 50_000;
@@ -76,12 +75,30 @@ export class FakeDisk {
         // A command's error reaches the webview as the rejected value.
         if (!listing) throw MISSING_FOLDER;
         return listing.map((e) => ({
-          ...e,
+          name: e.name,
+          kind: e.kind,
           size: 1,
           mtime: 0,
           gitignored: false,
           protected: e.protected ?? false,
         }));
+      }
+      case "fs_stat": {
+        const at = String(a.path);
+        const slash = at.lastIndexOf("/");
+        const entry = this.folders[this.alias(at.slice(0, slash))]?.find(
+          (e) => e.name === at.slice(slash + 1),
+        );
+        if (!entry) throw MISSING_FOLDER;
+        return {
+          size: 1,
+          mtime: 0,
+          kind: entry.kind,
+          is_dir:
+            entry.kind === "symlink"
+              ? entry.to === "dir"
+              : entry.kind === "dir",
+        };
       }
       case "fs_watch_add":
         return {
