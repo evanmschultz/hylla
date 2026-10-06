@@ -1,7 +1,7 @@
 //! The filesystem `BlobStore` adapter: content-addressed bytes under
 //! `<root>/blobs/<sha256-hex>`.
 //!
-//! SPEC §6.6.6 / `docs/archive/RUST_REWRITE_EVALUATION.md` "doc" subsystem: original
+//! SPEC §6.6.6: original
 //! doc bytes (Layer 0) and rendered page images (Layer 1) must never live in
 //! the graph itself — a graph node only ever carries a `{hash, content_type,
 //! byte_len}` triple pointing at bytes stored here. Content addressing by

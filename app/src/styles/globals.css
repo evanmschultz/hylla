@@ -239,10 +239,12 @@
   --sheet-pad-bottom: max(0px, calc(var(--spacing) * 2 - var(--safe-bottom)));
   --sheet-pad-left: max(0px, calc(var(--spacing) * 3 - var(--safe-left)));
   /* The terminal's keys sheet on a screen too short for its usual room
-   * (`phoneInputs.css`). The height that shows its title row, two rows of
-   * keys and its Send row; and the least of the terminal it leaves above
-   * itself, a prompt's line and the one over it. Rem: the text in both is. */
-  --keys-sheet-height: 14rem;
+   * (`phoneInputs.css`). The height that shows its first row, two rows of
+   * keys (the arrows and Escape), its group row and its Send row, the first
+   * and the group row each wrapped to two lines on a zoomed phone; and the
+   * least of the terminal it leaves above itself, a prompt's line and the one
+   * over it. Rem: the text in both is. */
+  --keys-sheet-height: 22rem;
   --keys-sheet-leaves: 3rem;
 }
 

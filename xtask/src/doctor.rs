@@ -189,6 +189,15 @@ fn tsc_check(root: &Path) -> Result<String, String> {
     }
 }
 
+fn python_check(root: &Path) -> Result<String, String> {
+    let pin = &crate::ci_job::PYTHON;
+    match version_of(root, "python3", &["--version"]) {
+        Some(v) if crate::ci_job::probe(root, &pin.probe) => Ok(v),
+        Some(v) => Err(format!("python3 reports `{v}`; {}", pin.hint)),
+        None => Err(pin.hint.to_owned()),
+    }
+}
+
 fn on_path(names: &[&str], hint: &str) -> Result<String, String> {
     names
         .iter()
@@ -253,6 +262,7 @@ pub fn checks(root: &Path) -> Vec<Check> {
         req("node (app/package.json engines)", node_check(root)),
         req("pnpm (app/package.json packageManager)", pnpm_check(root)),
         req("TypeScript 7 (`tsc --version`)", tsc_check(root)),
+        req("python3, the pinned dev-tooling Python", python_check(root)),
         req(
             "rust-analyzer",
             version_of(root, "rust-analyzer", &["--version"])

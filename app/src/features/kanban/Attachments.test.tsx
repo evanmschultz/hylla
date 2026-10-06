@@ -6,9 +6,11 @@ import {
   type KanbanAttachment,
   type KanbanFreeCard,
 } from "@/lib/hylla";
+import { useWorkingFolder } from "@/lib/workingFolder";
 import { MobileShell } from "@/mobile/MobileShell";
 import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import { loadAppDesign } from "@/styles/tailwindDesign";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -18,7 +20,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { StrictMode } from "react";
 import {
   afterEach,
@@ -29,7 +30,13 @@ import {
   it,
   vi,
 } from "vitest";
-import { attachmentView, formatSize, LINK_NOTE } from "./Attachments";
+import {
+  attachmentView,
+  formatSize,
+  LINK_NOTE,
+  TIME_NOT_RECORDED,
+  typeLabel,
+} from "./Attachments";
 import { attachmentCount } from "./board";
 import { KanbanBoardView } from "./KanbanBoardView";
 import { KanbanCardDetail } from "./KanbanCardDetail";
@@ -77,10 +84,23 @@ function file(id: string, name: string, media_type: string): KanbanAttachment {
   };
 }
 
-const SHOT = file("a1", "shot.png", "image/png");
+/** When SHOT was added, as the desktop sends it. */
+const SHOT_ADDED = "2026-10-05T14:25:16Z";
+
+const SHOT = {
+  ...file("a1", "shot.png", "image/png"),
+  added_at: SHOT_ADDED,
+  folder: "/Users/dev/project/.hylla/attachments",
+};
 const NOTES = file("a2", "notes.md", "text/markdown");
 const ZIP = file("a3", "bundle.zip", "application/zip");
-const ON_COMMENT = file("a4", "detail.png", "image/png");
+// Attached before the time was kept: the desktop sends `null`.
+const ON_COMMENT = {
+  ...file("a4", "detail.png", "image/png"),
+  author: "developer",
+  added_at: null,
+  folder: "/Users/dev/elsewhere",
+};
 const PAPER = file("a5", "paper.pdf", "application/pdf");
 const ALL = [SHOT, NOTES, ZIP, ON_COMMENT, PAPER];
 
@@ -163,6 +183,13 @@ function gatedDesktop(start: Record<string, AttachmentTrust["state"]> = {}) {
         }
         return args.offset === 0 ? new ArrayBuffer(a.size) : new ArrayBuffer(0);
       }
+      case "hylla_attachment_place":
+        return {
+          project: "/Users/dev/project",
+          in_repo: true,
+          folder: "/Users/dev/project/.hylla/attachments",
+          chosen: false,
+        };
       case "hylla_attachment_trust": {
         if (refuseRead !== null) throw refuseRead;
         const a = find(args.attachmentId);
@@ -244,6 +271,66 @@ describe("board attachments", () => {
     expect(attachmentView("application/pdf")).toBe("pdf");
     expect(attachmentView("application/zip")).toBe("other");
     expect(formatSize(2048)).toBe("2.0 KB");
+  });
+
+  it("says each file's type, size, who added it, when, and where it was saved", async () => {
+    expect(typeLabel("image/png")).toBe("PNG image");
+    expect(typeLabel("application/pdf")).toBe("PDF");
+    expect(typeLabel("text/markdown")).toBe("Markdown");
+    expect(typeLabel("application/zip")).toBe("application/zip");
+    gatedDesktop();
+    // Working in a folder inside the project: the place is said from the
+    // project's name, as where new files go is.
+    useWorkingFolder.getState().set("/Users/dev/project/src");
+    try {
+      panel();
+      const when = new Intl.DateTimeFormat(undefined, {
+        dateStyle: "medium",
+        timeStyle: "short",
+      }).format(new Date(SHOT_ADDED));
+      const shot = document.querySelector(
+        `[data-file-id="${SHOT.attachment_id}"]`,
+      ) as HTMLElement;
+      const facts = within(shot).getByTestId("attachment-facts");
+      await waitFor(() =>
+        expect([...facts.children].map((line) => line.textContent)).toEqual([
+          "PNG image · 2.0 KB",
+          `Added by orchestrator · ${when}`,
+          "Saved in project/.hylla/attachments",
+        ]),
+      );
+      // A file is shown with the comment it came with, never on the card's
+      // own list.
+      const comment = document.querySelector(
+        '[data-entry-id="hylla.work@main/comment/c1"]',
+      ) as HTMLElement;
+      const older = within(comment).getByTestId("attachment-facts");
+      expect([...older.children].map((line) => line.textContent)).toEqual([
+        "PNG image · 2.0 KB",
+        `Added by developer · ${TIME_NOT_RECORDED}`,
+        "Saved in /Users/dev/elsewhere",
+      ]);
+      const cardFiles = screen.getByRole("heading", {
+        name: "Linked files (4)",
+      }).parentElement as HTMLElement;
+      expect(
+        cardFiles.querySelector(`[data-file-id="${ON_COMMENT.attachment_id}"]`),
+      ).toBeNull();
+      // A desktop that sends no time or folder: said, never left blank.
+      const chip = document.querySelector(
+        `[data-file-id="${PAPER.attachment_id}"]`,
+      ) as HTMLElement;
+      expect(
+        [...within(chip).getByTestId("attachment-facts").children].map(
+          (line) => line.textContent,
+        ),
+      ).toEqual([
+        "PDF · 2.0 KB",
+        `Added by orchestrator · ${TIME_NOT_RECORDED}`,
+      ]);
+    } finally {
+      useWorkingFolder.getState().set(null);
+    }
   });
 
   it("shows trusted images as thumbnails and every other file as a chip", async () => {
@@ -329,23 +416,24 @@ describe("board attachments", () => {
     const open = await screen.findByTestId("card-file-open");
     const alert = await within(open).findByRole("alert");
     expect(alert.getAttribute("data-tone")).toBe("error");
-    const more = within(alert).getByTestId(
-      "attachment-refusal-more",
-    ) as HTMLDetailsElement;
-    // Everything outside "More" is the short sentence, with no path in it.
+    // "More" is the one fold arrow every fold on a card uses (DL-546 item 1),
+    // never a native disclosure.
+    expect(alert.querySelector("details, summary")).toBeNull();
+    const more = within(alert).getByTestId("attachment-refusal-more");
+    const arrow = within(more).getByRole("button", { name: "Show more" });
+    expect(arrow.getAttribute("aria-expanded")).toBe("false");
+    // Everything shown is the short sentence, with no path in it.
     const outside = alert.cloneNode(true) as HTMLElement;
-    outside.querySelector('[data-testid="attachment-refusal-more"]')?.remove();
+    for (const hidden of outside.querySelectorAll("[hidden]")) hidden.remove();
     const shown = outside.textContent ?? "";
     expect(shown).toContain(
       "The file shot.png can't be read where it was attached.",
     );
     expect(shown).not.toContain("/");
-    expect(more.open).toBe(false);
-    expect(more.textContent).toContain("/Users/dev/Desktop/shot.png");
-    const summary = more.querySelector("summary");
-    const chevron = within(more).getByTestId("attachment-refusal-more-chevron");
-    expect(summary?.contains(chevron)).toBe(true);
-    expect(chevron.getAttribute("aria-hidden")).toBe("true");
+    const path = within(more).getByText(/\/Users\/dev\/Desktop\/shot\.png/);
+    expect(path.closest("[hidden]")).not.toBeNull();
+    fireEvent.click(arrow);
+    expect(path.closest("[hidden]")).toBeNull();
     expect(onOpenFile).not.toHaveBeenCalled();
     // No "Back to card": closing returns to the card.
     expect(within(open).queryByText("Back to card")).toBeNull();

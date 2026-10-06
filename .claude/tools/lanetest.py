@@ -32,7 +32,13 @@ mint (no marker, wrong job in the marker, a symlink, not a direct child of the r
 name), keeps a dir some process still holds, and touches simulators only for a dir it minted —
 and even then keeps any device whose owner pid still lives.
 
+`orphans` finds the test-app state `release` can never reach: `~/Library` entries for
+`app.hylla.test.<job>` whose job has no registered lane worktree, no test dir, and no process
+holding them. It lists them; `--execute` deletes exactly those. `io.hylla.*` and every identifier
+outside the test prefix are never read.
+
     python3 -B lanetest.py release <job>
+    python3 -B lanetest.py orphans [--execute]
 """
 
 import json
@@ -259,27 +265,126 @@ def identifiers(path):
     return ids
 
 
+def _library_targets(ident):
+    """Every path macOS keeps `ident`'s own state at under LIBRARY."""
+    return [os.path.join(LIBRARY, d, ident) for d in LIBRARY_DIRS] + [
+        os.path.join(LIBRARY, "Preferences", ident + ".plist"),
+        os.path.join(LIBRARY, "Saved Application State", ident + ".savedState")]
+
+
+def _remove_library(target, report, dry_run):
+    if not os.path.lexists(target):
+        return
+    if os.path.islink(target):
+        report["kept"].append((target, "symlink: never followed"))
+        return
+    if not dry_run:
+        # Under a test confinement, a suite that forgot to point LIBRARY away fails loud here.
+        reap._confine(target)
+        if os.path.isdir(target):
+            shutil.rmtree(target)
+        else:
+            os.unlink(target)
+    report["deleted"].append(target)
+
+
 def _release_library(path, report, dry_run):
     for ident in identifiers(path):
         if not isinstance(ident, str) or not TEST_ID.fullmatch(ident):
             report["kept"].append((f"identifier {ident!r}", "not a lane test identifier"))
             continue
-        for target in [os.path.join(LIBRARY, d, ident) for d in LIBRARY_DIRS] + [
-                os.path.join(LIBRARY, "Preferences", ident + ".plist"),
-                os.path.join(LIBRARY, "Saved Application State", ident + ".savedState")]:
-            if not os.path.lexists(target):
-                continue
-            if os.path.islink(target):
-                report["kept"].append((target, "symlink: never followed"))
-                continue
-            if not dry_run:
-                # Under a test confinement, a suite that forgot to point LIBRARY away fails loud here.
-                reap._confine(target)
-                if os.path.isdir(target):
-                    shutil.rmtree(target)
-                else:
-                    os.unlink(target)
-            report["deleted"].append(target)
+        for target in _library_targets(ident):
+            _remove_library(target, report, dry_run)
+
+
+# Only the desktop test prefix: `io.hylla.*` names the developer's own apps, and the mobile test
+# identifiers share that prefix, so this never reads it.
+ORPHAN_ID = re.compile(r"^app\.hylla\.test\.([a-z0-9-]+)$")
+# Leftovers MACHINE.md leaves to the developer's own decision: reported, never deleted.
+REPORT_ONLY_JOBS = frozenset({"selfpair"})
+
+
+def library_ident(path):
+    """The bundle identifier a Library entry belongs to: its name less a .plist/.savedState."""
+    name = os.path.basename(path)
+    for suffix in (".plist", ".savedState"):
+        if name.endswith(suffix):
+            return name[:-len(suffix)]
+    return name
+
+
+def _library_entries():
+    """{identifier: [paths]} for every existing `app.hylla.test.<job>` entry under LIBRARY, at
+    exactly the paths `_library_targets` names."""
+    found = {}
+    for d in LIBRARY_DIRS + ("Preferences", "Saved Application State"):
+        base = os.path.join(LIBRARY, d)
+        try:
+            names = sorted(os.listdir(base))
+        except FileNotFoundError:
+            continue
+        for name in names:
+            path = os.path.join(base, name)
+            ident = library_ident(name)
+            m = ORPHAN_ID.fullmatch(ident)
+            if m and valid_job(m.group(1)) and path in _library_targets(ident):
+                found.setdefault(ident, []).append(path)
+    return found
+
+
+def orphans(root=None, repo=None, lsof=None, execute=False):
+    """Test-app state under LIBRARY whose job has no registered lane worktree, no test dir, and no
+    running process holding it. Deleted only with `execute`; returns {"deleted", "kept", "failed"}.
+
+    WHY: `release` clears Library state only for a job whose test dir it minted, so state from a
+    job whose dir is gone, or was never minted, can never be cleared there. Every undecidable case
+    keeps: an unreadable lane listing raises, no lsof snapshot keeps all. Ownership and the test dir
+    are asked again at the delete.
+    """
+    root = reap._root(root)
+    repo = repo or reap.REPO
+    lanes = reap._live_lanes(reap._registered_worktrees(repo))
+    report = {"deleted": [], "kept": [], "failed": []}
+    entries = _library_entries()
+    if not entries:
+        return report
+    text = (lsof or reap.lsof_snapshot)()
+    listed = bool(text) and any(line.startswith("p") for line in text.splitlines())
+    for ident, paths in sorted(entries.items()):
+        job = ORPHAN_ID.fullmatch(ident).group(1)
+        if job in REPORT_ONLY_JOBS:
+            why = "the developer's call (MACHINE.md): reported, never deleted"
+        elif reap._owned_by(job, lanes):
+            why = "a registered lane worktree owns the job"
+        elif os.path.lexists(testdir(job, root)):
+            why = "its lane test dir exists: `lanes.py release` clears it"
+        elif not listed:
+            why = "lsof unavailable or failed: in-use undecidable"
+        elif any(_holders(text, p) for p in paths):
+            why = "a running process holds it"
+        elif execute and (not reap._still_unowned(repo, job) or os.path.lexists(testdir(job, root))):
+            why = "a lane or test dir claimed the job between the listing and the delete"
+        else:
+            why = None
+        if why:
+            report["kept"].append((ident, why))
+            continue
+        for path in paths:
+            try:
+                _remove_library(path, report, dry_run=not execute)
+            except OSError as e:
+                report["failed"].append((path, str(e)))
+    return report
+
+
+def format_orphans(report, execute=False):
+    verb = "deleted" if execute else "would delete"
+    lines = [f"{verb} {p}" for p in report["deleted"]]
+    lines += [f"kept {label}: {why}" for label, why in report["kept"]]
+    lines += [f"FAILED {p}: {why}" for p, why in report["failed"]]
+    if report["deleted"] and not execute:
+        lines.append("dry run: nothing deleted; rerun with --execute to delete the paths above")
+    return "\n".join(lines)
 
 
 def spawn(job, argv, role, root=None, env=None, log=None, cwd=None):
@@ -512,6 +617,11 @@ def main(argv):
         dry = "--dry-run" in argv[2:]
         report = release(argv[1], dry_run=dry)
         print(format_release(report, dry) or f"nothing recorded for {argv[1]}")
+        return 1 if report["failed"] else 0
+    if argv[:1] == ["orphans"] and argv[1:] in ([], ["--execute"]):
+        execute = argv[1:] == ["--execute"]
+        report = orphans(execute=execute)
+        print(format_orphans(report, execute) or "no lane test app state under " + LIBRARY)
         return 1 if report["failed"] else 0
     print(__doc__, file=sys.stderr)
     return 2

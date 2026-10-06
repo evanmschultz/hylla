@@ -18056,3 +18056,17 @@ settings.db; a push carries card text.
 
 Broken if: a new hard-pixel size appears outside the allowed cases; a judging screenshot hides
 the thing being judged.
+
+## DL-551 · NO PILLS MEANS MODERATE CORNERS, NOT SQUARE ONES; ONE SIMPLE SETTING (dev-ruled 2026-10-06; clarifies DL-545)
+
+1. DL-545 removes PILLS: controls, rows, buttons and chips drawn with fully rounded ends, as in the
+   board's search, sort, filter and card rows. It does not ask for square or near-square corners.
+   Shapes that are round by nature stay round: the search input, switches (rounded track, round
+   knob), circles (dots, avatars, count badges, round icon buttons).
+2. Corners come from the one corner-size variable through the standard steps, the same everywhere.
+   No per-box capping arithmetic: one setting, easy to change.
+3. A lane that turned switches square and boxes nearly square read the rule too far; that look is
+   rejected.
+
+Broken if: a row, button or chip is a pill; a switch or other naturally round shape is drawn
+square; corners vary by box size instead of by the one setting.

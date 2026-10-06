@@ -1875,6 +1875,48 @@ with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
     check("evidence: a lease cannot mint an evidence name", isinstance(err, reap.ReapError)
           and not os.path.lexists(os.path.join(root, "hylla-evidence-z")), repr(err))
 
+# EVIDENCE REPORT: every hylla-evidence-* entry with its size and age, oldest first; deletes nothing.
+with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
+        tempfile.TemporaryDirectory() as outside:
+    ev_old = os.path.join(root, "hylla-evidence-old")
+    ev_upper = os.path.join(root, "HYLLA-EVIDENCE-up")
+    ev_file = os.path.join(root, "hylla-evidence-new.log")
+    ev_link = os.path.join(root, "hylla-evidence-link")
+    near = os.path.join(root, "hylla-evidencex")
+    other = os.path.join(root, "hylla-agent-x")
+    mk(ev_old, ev_upper, near, other, os.path.join(outside, "big"))
+    with open(ev_file, "w") as fh:
+        fh.write("evidence\n")
+    os.symlink(os.path.join(outside, "big"), ev_link)
+    age(ev_old, 48)
+    age(ev_upper, 24)
+    age(ev_file, 2)
+    rows, err = attempt(lambda: reap.evidence_report(root=root, now=NOW))
+    rows = rows or []
+    names = [os.path.basename(p) for p, _, _ in rows]
+    check("evidence report: lists every hylla-evidence-* entry, case-folded, and nothing else",
+          sorted(names) == sorted(["hylla-evidence-old", "HYLLA-EVIDENCE-up",
+                                   "hylla-evidence-new.log", "hylla-evidence-link"]),
+          f"{names} {err!r}")
+    by = {os.path.basename(p): (size, age_s) for p, size, age_s in rows}
+    check("evidence report: oldest first, ages from the newest mtime in the top two levels",
+          names[:3] == ["hylla-evidence-old", "HYLLA-EVIDENCE-up", "hylla-evidence-new.log"]
+          and abs(by["hylla-evidence-old"][1] - 48 * 3600) < 5
+          and abs(by["hylla-evidence-new.log"][1] - 2 * 3600) < 5, str(rows))
+    check("evidence report: a dir's size counts its contents; a symlink is sized as itself",
+          by.get("hylla-evidence-old", (0,))[0] >= 4096
+          and 0 < by.get("hylla-evidence-link", (0,))[0] < 4096, str(rows))
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = reap._print_evidence(rows)
+    out = buf.getvalue()
+    check("evidence report: the printout names each entry, the total and that it deletes nothing",
+          code == 0 and all(p in out for p, _, _ in rows) and "4 entries" in out
+          and "report only" in out.lower(), out)
+    check("evidence report: nothing is deleted",
+          all(os.path.lexists(p) for p in (ev_old, ev_upper, ev_file, ev_link, near, other))
+          and os.path.isdir(os.path.join(outside, "big")))
+
 
 # A LANE OF ANOTHER REPOSITORY (an owned package such as bage) builds into
 # `<name>-gate-lane-<job>`. The lane arm judges `hylla-gate-lane-*` by THIS repository's worktrees,

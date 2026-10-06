@@ -1,7 +1,5 @@
-//! [`god_nodes`] — global degree/centrality ranking (graphify parity: see
-//! `docs/archive/RUST_REWRITE_LESSONS.md`'s god_nodes / global-hotspots row — v1 only
-//! ever computed fan-in inside a single skill run; this promotes it to a
-//! standalone, whole-scope ranking).
+//! [`god_nodes`] — global degree/centrality ranking (graphify parity: a
+//! standalone, whole-scope ranking rather than fan-in inside one skill run).
 //!
 //! Degree here is simple in-degree + out-degree, tallied by draining
 //! [`hylla_storage::Storage::edges`] to completion (cursor-drained by

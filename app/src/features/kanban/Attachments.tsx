@@ -23,6 +23,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { More } from "@/components/ui/fold-more";
+import { folderLabel } from "@/features/attachments/AddFiles";
 import {
   FileNotOpened,
   FileTrustPrompt,
@@ -35,7 +37,7 @@ import {
   HyllaClientError,
   type KanbanAttachment,
 } from "@/lib/hylla";
-import { ArrowRight01Icon, Link01Icon } from "@hugeicons/core-free-icons";
+import { Link01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   createContext,
@@ -57,8 +59,13 @@ export function attachmentView(mediaType: string): AttachmentView {
   return "other";
 }
 
-/** Said once beside a card's files, so no one takes them for copies. */
-export const LINK_NOTE = "Links to files on the desktop. Nothing is copied.";
+/**
+ * Said once beside a card's files: the board holds a link to each, never the
+ * file. True of a file linked where it lay and of one saved into the
+ * project's attachments folder alike, which is where each says it is.
+ */
+export const LINK_NOTE =
+  "Links to files on the desktop. The board keeps no copy.";
 
 /** The mark on every file control: this is a link, not a copy. */
 export function LinkMark({ size = 14 }: { size?: number }): ReactElement {
@@ -184,6 +191,11 @@ interface AttachmentHost {
   answers: number;
   /** Called once an answer is saved, so a thumbnail held back reads again. */
   answered: () => void;
+  /**
+   * The project being worked in, so where a file was saved is said from its
+   * name; `null` while it is not known.
+   */
+  project?: string | null;
 }
 
 /** The file being opened and the control that asked for it. */
@@ -279,14 +291,72 @@ function Chip({ a }: { a: KanbanAttachment }): ReactElement {
       <span className="truncate underline underline-offset-2">
         {a.file_name}
       </span>
-      <span className="shrink-0 text-xs text-muted-foreground">
-        {formatSize(a.size)}
-      </span>
     </button>
   );
 }
 
-/** One node's files: image thumbnails first, then chips. */
+/** What kind of file a media type is, in a word or two. */
+export function typeLabel(mediaType: string): string {
+  const type = mediaType.toLowerCase();
+  const named: Record<string, string> = {
+    "application/pdf": "PDF",
+    "application/json": "JSON",
+    "text/markdown": "Markdown",
+    "text/plain": "Text",
+    "image/jpeg": "JPEG image",
+    "image/svg+xml": "SVG image",
+  };
+  const known = named[type];
+  if (known !== undefined) return known;
+  if (type.startsWith("image/")) {
+    return `${type.slice("image/".length).toUpperCase()} image`;
+  }
+  return mediaType;
+}
+
+/** Said where a file was attached before the time was kept. */
+export const TIME_NOT_RECORDED = "time not recorded";
+
+/** When a file was added, in the reader's own clock and words. */
+export function addedLabel(at: string | null | undefined): string {
+  if (at === undefined || at === null) return TIME_NOT_RECORDED;
+  const when = new Date(at);
+  // A time the desktop sent that no clock reads is shown as sent, not hidden.
+  if (Number.isNaN(when.getTime())) return at;
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(when);
+}
+
+/**
+ * What a file is, one fact a line: its type and size, who added it and when,
+ * and where it was saved, said from the project's name when inside it.
+ */
+function FileFacts({ a }: { a: KanbanAttachment }): ReactElement {
+  const project = useContext(AttachmentContext)?.project ?? null;
+  return (
+    <div
+      data-testid="attachment-facts"
+      className="flex min-w-0 flex-col text-xs text-muted-foreground [overflow-wrap:anywhere]"
+    >
+      <span>
+        {typeLabel(a.media_type)} · {formatSize(a.size)}
+      </span>
+      <span>
+        Added by {a.author} · {addedLabel(a.added_at)}
+      </span>
+      {a.folder !== undefined && a.folder !== "" && (
+        <span>Saved in {folderLabel(a.folder, project)}</span>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One node's files, image thumbnails first, then the rest; each with what it
+ * is, who added it, when, and where it was saved.
+ */
 export function AttachmentList({
   attachments,
 }: {
@@ -300,15 +370,25 @@ export function AttachmentList({
     (a) => attachmentView(a.media_type) !== "image",
   );
   return (
-    <ul aria-label="Attached files" className="flex flex-wrap gap-2">
+    <ul aria-label="Attached files" className="flex flex-col gap-2">
       {images.map((a) => (
-        <li key={a.attachment_id}>
+        <li
+          key={a.attachment_id}
+          data-file-id={a.attachment_id}
+          className="flex min-w-0 items-start gap-2"
+        >
           <Thumbnail a={a} />
+          <FileFacts a={a} />
         </li>
       ))}
       {others.map((a) => (
-        <li key={a.attachment_id} className="max-w-full">
+        <li
+          key={a.attachment_id}
+          data-file-id={a.attachment_id}
+          className="flex min-w-0 flex-col gap-1"
+        >
           <Chip a={a} />
+          <FileFacts a={a} />
         </li>
       ))}
     </ul>
@@ -317,8 +397,7 @@ export function AttachmentList({
 
 /**
  * The short reason, always; the full text, with the file's path, only when
- * the reader opens "More". Native `details`, so keyboard and screen readers
- * get it without extra wiring.
+ * the reader opens "More", with the card's one fold arrow.
  */
 function Refused({ refusal }: { refusal: Refusal }): ReactElement {
   return (
@@ -327,23 +406,9 @@ function Refused({ refusal }: { refusal: Refusal }): ReactElement {
       <AlertDescription>
         <div>{refusal.message}</div>
         {refusal.detail !== undefined && (
-          <details data-testid="attachment-refusal-more" className="group mt-1">
-            {/* inline-flex drops the native marker, so the chevron shows it opens. */}
-            <summary className="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-sm underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring">
-              <HugeiconsIcon
-                icon={ArrowRight01Icon}
-                size={14}
-                strokeWidth={2.25}
-                aria-hidden="true"
-                data-testid="attachment-refusal-more-chevron"
-                className="shrink-0 transition-transform group-open:rotate-90 motion-reduce:transition-none"
-              />
-              More
-            </summary>
-            <div className="mt-1 break-all whitespace-pre-line">
-              {refusal.detail}
-            </div>
-          </details>
+          <More title="More" testId="attachment-refusal-more">
+            {refusal.detail}
+          </More>
         )}
       </AlertDescription>
     </Alert>

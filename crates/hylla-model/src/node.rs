@@ -4,9 +4,8 @@
 //! `NodeCore` is the pure identity+locator shape consumed by identity-only
 //! callers (e.g. `hylla-enrich`'s dep-leveling, which only needs `id`/`kind`,
 //! not enrichment state); `Node` adds the version lineage and optional
-//! enrichment predicates on top. Splitting them mirrors the trait sketches in
-//! `docs/archive/RUST_REWRITE_EVALUATION.md` (`EnrichmentPlan::from_graph(nodes:
-//! &[NodeCore], ...)`).
+//! enrichment predicates on top, so planning code can take `&[NodeCore]`
+//! without the version lineage.
 //!
 //! [`Validate`] is the shared per-item validation contract every
 //! `hylla-storage` `apply(ChangeSet)` write item implements

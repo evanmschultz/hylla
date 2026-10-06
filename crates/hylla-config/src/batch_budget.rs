@@ -25,8 +25,7 @@ use crate::provenance::Resolved;
 /// The three bounds are independent: the token budget binds on large items, the
 /// item count on small ones, and the byte total on text whose true token count
 /// sits below the provider's own figure. Token and item values are the OpenAI
-/// embeddings per-request limits measured accept-vs-control and recorded in
-/// `docs/cascades/03-2026-08-10-emb-batch/EB-R1.json`, relayed unchanged by
+/// embeddings per-request limits measured accept-vs-control, relayed unchanged by
 /// OpenRouter, which documents neither. The byte value is four times the token
 /// value: OpenAI enforces its token cap as `sum(utf8_bytes) / 4`, reproduced exactly from a
 /// refused request in `docs/evidence/benchmarks/fd-b3-b4/README.md` (finding 4:

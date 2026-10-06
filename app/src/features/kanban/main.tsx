@@ -3,6 +3,7 @@ import "../../styles/globals.css";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Spinner } from "@/components/ui/spinner";
 import { VIEW_NAME } from "@/lib/viewNames";
+import { useWorkingFolder } from "@/lib/workingFolder";
 import { paintStoredTheme } from "@/modules/theme/fastPath";
 import * as React from "react";
 import ReactDOM from "react-dom/client";
@@ -88,6 +89,13 @@ if (!kanbanRoot) {
 }
 
 paintStoredTheme(document.documentElement);
+
+// No shell here says which folder is open, so a new attachment would have no
+// project; `?dir=` names the folder the app's explorer would show.
+const workingDir = new URLSearchParams(window.location.search).get("dir");
+if (workingDir !== null && workingDir !== "") {
+  useWorkingFolder.getState().set(workingDir);
+}
 
 // The page is a region inside the app, so the standalone route supplies the
 // one `main` landmark itself.
