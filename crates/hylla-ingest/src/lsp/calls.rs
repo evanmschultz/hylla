@@ -14,7 +14,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bage::lsp::{Client, LspError, SymbolLocation};
+use bage::lsp::{CallTarget, Client, LspError, PositionQuery, SymbolLocation};
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, ExternalCall, Node, NodeId, Scope, Snapshot,
@@ -177,6 +177,7 @@ pub async fn build(
     sessions: &mut LspSessions,
     root: &Utf8Path,
     parallelism: NonZeroUsize,
+    in_flight: NonZeroUsize,
     units: &EmbeddingUnits,
     documents: &Documents,
     ready: &Arc<ReadyGates>,
@@ -220,7 +221,7 @@ pub async fn build(
                 let Some(plan) = queries.get(language) else {
                     return Ok(Vec::new());
                 };
-                outgoing(client, &absolute, language, plan, &ready)
+                outgoing(client, &absolute, language, plan, &ready, in_flight)
             })
             .await
     };
@@ -383,12 +384,18 @@ fn refusal(language: &str, command: &str, failed: Failed) -> CallEdgeError {
 }
 
 /// Runs on the blocking pool: gate, then every query of one language.
+///
+/// Up to `in_flight` requests are outstanding on the server at once; answers
+/// are matched to their questions by request, so the edges are those a
+/// one-at-a-time pass builds. The queries go in chunks so progress is still
+/// reported while a large pass runs.
 fn outgoing(
     client: &mut Client,
     root: &Utf8Path,
     language: &str,
     plan: &Plan,
     ready: &ReadyGates,
+    in_flight: NonZeroUsize,
 ) -> Result<Vec<Callee>, Failed> {
     let Some(first) = plan.queries.first() else {
         return Ok(Vec::new());
@@ -396,23 +403,40 @@ fn outgoing(
     ready.wait(language, client, root, Some(&first.probe()))?;
     let mut callees = Vec::new();
     let mut progress = symbols::QueryProgress::new("calls", language, plan.queries.len());
-    for query in &plan.queries {
-        progress.tick();
-        let failed = about(&query.path);
-        let caller = query.document.as_ref();
-        let targets = client
-            .prepare_call_hierarchy(
-                root.join(&query.path).as_str(),
-                caller.text(),
-                query.line,
-                query.character,
-            )
-            .map_err(&failed)?;
-        for target in targets {
-            if !declares(query, root, caller, &target.location).map_err(&failed)? {
-                continue;
+    for chunk in plan
+        .queries
+        .chunks(symbols::chunk_len(plan.queries.len(), in_flight))
+    {
+        let paths: Vec<Utf8PathBuf> = chunk.iter().map(|q| root.join(&q.path)).collect();
+        let asks: Vec<PositionQuery<'_>> = chunk
+            .iter()
+            .zip(&paths)
+            .map(|(query, path)| PositionQuery {
+                path: path.as_str(),
+                content: query.document.text(),
+                line: query.line,
+                character: query.character,
+            })
+            .collect();
+        let prepared = client.prepare_call_hierarchy_many(&asks, in_flight);
+        let mut asking: Vec<&symbols::Query> = Vec::new();
+        let mut targets: Vec<CallTarget> = Vec::new();
+        for (query, answer) in chunk.iter().zip(prepared) {
+            let failed = about(&query.path);
+            for target in answer.map_err(&failed)? {
+                if declares(query, root, query.document.as_ref(), &target.location)
+                    .map_err(&failed)?
+                {
+                    asking.push(query);
+                    targets.push(target);
+                }
             }
-            for call in client.outgoing_calls(&target).map_err(&failed)? {
+        }
+        let answers = client.outgoing_calls_many(&targets, in_flight);
+        for (query, calls) in asking.into_iter().zip(answers) {
+            let failed = about(&query.path);
+            let caller = query.document.as_ref();
+            for call in calls.map_err(&failed)? {
                 // One callee per SITE: a unit that calls the same callee from
                 // two places may have been split between them, and one row per
                 // callee could only name one of the two pieces.
@@ -448,6 +472,7 @@ fn outgoing(
                 }
             }
         }
+        chunk.iter().for_each(|_| progress.tick());
     }
     Ok(callees)
 }

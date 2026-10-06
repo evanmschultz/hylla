@@ -41,6 +41,10 @@ pub struct SessionPoolPolicy {
     /// indexes in its own memory, so how many may work together is the host's
     /// trade, not the ingest's.
     pub query_parallelism: NonZeroUsize,
+    /// Most requests one server holds unanswered at once. A server answers
+    /// queries on its own worker threads, so one at a time leaves it idle
+    /// between the answer and the next question.
+    pub query_in_flight: NonZeroUsize,
 }
 
 /// What one pooled entry serves: one artifact branch read from one source
@@ -386,6 +390,7 @@ mod tests {
             idle_timeout,
             max_idle,
             query_parallelism: NonZeroUsize::MIN,
+            query_in_flight: NonZeroUsize::MIN,
         }
     }
 

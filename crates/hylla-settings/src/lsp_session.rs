@@ -132,6 +132,11 @@ pub struct LspSessionPoolPolicy {
     /// Most of one ingest's language servers queried at once; zero is corrupt,
     /// since it would query none.
     pub query_parallelism: std::num::NonZeroUsize,
+    /// Most requests one server holds unanswered at once. Absent sends one at
+    /// a time, which is what a row written before this field declared; zero is
+    /// corrupt, since it would send none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_in_flight: Option<std::num::NonZeroUsize>,
 }
 
 /// The shipped pool policy seed, parsed.
@@ -291,6 +296,37 @@ mod tests {
             .lsp_session_pool()
             .await
             .expect_err("zero parallelism refuses");
+        assert!(
+            matches!(&err, SettingsError::CorruptRow(m) if m.contains(LSP_SESSION_POOL_KEY)),
+            "{err:?}"
+        );
+    }
+
+    /// A row written before `query_in_flight` existed still reads, as one
+    /// request at a time; a declared zero is corrupt like a zero parallelism.
+    #[tokio::test]
+    async fn query_in_flight_absent_reads_as_undeclared_and_zero_is_corrupt() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let older = serde_json::json!({
+            "idle_timeout_ms": 5,
+            "max_idle_sessions": 1,
+            "query_parallelism": 2,
+        });
+        db.setting_set(LSP_SESSION_POOL_KEY, &older)
+            .await
+            .expect("write older row");
+        let read = db.lsp_session_pool().await.expect("older row reads");
+        assert_eq!(read.and_then(|p| p.query_in_flight), None);
+
+        let mut zero = older;
+        zero["query_in_flight"] = serde_json::json!(0);
+        db.setting_set(LSP_SESSION_POOL_KEY, &zero)
+            .await
+            .expect("write zero row");
+        let err = db
+            .lsp_session_pool()
+            .await
+            .expect_err("zero in-flight refuses");
         assert!(
             matches!(&err, SettingsError::CorruptRow(m) if m.contains(LSP_SESSION_POOL_KEY)),
             "{err:?}"

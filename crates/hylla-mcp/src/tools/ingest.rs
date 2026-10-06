@@ -330,11 +330,13 @@ pub fn session_pool_policy(
         idle_timeout_ms,
         max_idle_sessions,
         query_parallelism,
+        query_in_flight,
     } = *declared;
     hylla_ingest::SessionPoolPolicy {
         idle_timeout: std::time::Duration::from_millis(idle_timeout_ms),
         max_idle: max_idle_sessions as usize,
         query_parallelism,
+        query_in_flight: query_in_flight.unwrap_or(std::num::NonZeroUsize::MIN),
     }
 }
 
@@ -2218,6 +2220,7 @@ mod tests {
                 idle_timeout_ms: 1234,
                 max_idle_sessions: 3,
                 query_parallelism: std::num::NonZeroUsize::new(5).expect("nonzero"),
+                query_in_flight: std::num::NonZeroUsize::new(7),
             })
             .await
             .expect("declare");
@@ -2230,6 +2233,7 @@ mod tests {
                 idle_timeout: std::time::Duration::from_millis(1234),
                 max_idle: 3,
                 query_parallelism: std::num::NonZeroUsize::new(5).expect("nonzero"),
+                query_in_flight: std::num::NonZeroUsize::new(7).expect("nonzero"),
             })
         );
         settings

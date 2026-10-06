@@ -946,6 +946,23 @@ mod tests {
         );
     }
 
+    /// The shipped rust-analyzer row turns off its startup `cargo check`:
+    /// ingest reads no server diagnostics, and that check competes with the
+    /// queries for the whole machine.
+    #[tokio::test]
+    async fn rust_analyzer_runs_no_check_ingest_never_reads() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_lsp_servers().await.expect("seed");
+        let rust = db.lsp_declaration("rust").await.expect("rust");
+        let [primary] = rust.candidates() else {
+            panic!("one rust candidate: {rust:?}");
+        };
+        assert_eq!(
+            primary.initialization_options,
+            Some(serde_json::json!({"checkOnSave": false}))
+        );
+    }
+
     /// The shipped gopls row waits for gopls's own end-of-load message. gopls
     /// sends it as `window/showMessage` to a client that does not claim
     /// work-done progress, which is the client it gets, so no capability is

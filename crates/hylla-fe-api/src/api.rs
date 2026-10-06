@@ -798,10 +798,12 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
                 idle_timeout_ms,
                 max_idle_sessions,
                 query_parallelism,
+                query_in_flight,
             }) => servers.with_session_pool_policy(hylla_ingest::SessionPoolPolicy {
                 idle_timeout: std::time::Duration::from_millis(idle_timeout_ms),
                 max_idle: max_idle_sessions as usize,
                 query_parallelism,
+                query_in_flight: query_in_flight.unwrap_or(std::num::NonZeroUsize::MIN),
             }),
             None => servers,
         })

@@ -66,6 +66,7 @@
         "command": "rust-analyzer",
         "args": [],
         "install_hint": "rustup component add rust-analyzer",
+        "initialization_options": { "checkOnSave": false },
         "experimental_capabilities": { "serverStatusNotification": true },
         "ready_signals": [
           { "method": "experimental/serverStatus", "when": { "quiescent": true } }

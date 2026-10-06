@@ -2172,6 +2172,7 @@ where
         if let Some(lease) = lease.as_mut() {
             let root = lease.checkout_root().to_owned();
             let parallelism = lease.policy().query_parallelism;
+            let in_flight = lease.policy().query_in_flight;
             let facts: Vec<FileFacts> = per_file_facts.into_iter().flatten().collect();
             // Read once, before the passes add edges of their own: only
             // `contains` feeds it, and no pass emits one.
@@ -2195,6 +2196,7 @@ where
                 lease.sessions(),
                 &root,
                 parallelism,
+                in_flight,
                 &self.embedding_units,
                 &documents,
                 &ready,
@@ -5031,6 +5033,7 @@ mod tests {
             idle_timeout,
             max_idle: 4,
             query_parallelism: std::num::NonZeroUsize::MIN,
+            query_in_flight: std::num::NonZeroUsize::new(4).expect("nonzero"),
         }
     }
 

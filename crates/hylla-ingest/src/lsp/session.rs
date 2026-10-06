@@ -244,7 +244,12 @@ impl LspSessions {
             let argv: Vec<String> = std::iter::once(server.command.clone())
                 .chain(server.args.iter().cloned())
                 .collect();
-            match Client::new_stdio(&argv) {
+            // Started IN the workspace copy: a toolchain manager's proxy picks
+            // its toolchain from the working directory, and the copy carries
+            // the ingested commit's own pin. Started anywhere else, the server
+            // runs whatever toolchain the caller's directory names, and a
+            // server that cannot build the project answers with edges missing.
+            match Client::new_stdio_in(&argv, started.root.as_std_path()) {
                 Ok(mut client) => {
                     // `Client::configure` consumes the config and each session
                     // owns its own, so the borrow cannot reach the call. The
