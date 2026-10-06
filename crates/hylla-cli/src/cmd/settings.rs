@@ -243,6 +243,15 @@ fn classify(key: &str) -> anyhow::Result<RowKey<'_>> {
     )
 }
 
+/// A value refused for the row `key`, typed so `--json` names the row and why.
+fn invalid(key: &str, detail: impl std::fmt::Display) -> anyhow::Error {
+    hylla_config::ConfigError::InvalidSettingsRow {
+        key: key.to_owned(),
+        detail: detail.to_string(),
+    }
+    .into()
+}
+
 /// A language-server session row: one typed document every ingest reads, whose
 /// fields are set by name and are all required.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -282,8 +291,8 @@ impl SessionRow {
     }
 
     /// Stores `row` once the reader every ingest uses accepts it: an unknown
-    /// field, a missing one or a value of the wrong kind writes nothing.
-    /// Returns the row as stored.
+    /// field, a missing one, a value of the wrong kind or a zero the reader
+    /// refuses writes nothing. Returns the row as stored.
     async fn store(self, db: &SettingsDb, row: Json) -> anyhow::Result<Json> {
         let key = self.key();
         let fields = self
@@ -292,15 +301,19 @@ impl SessionRow {
             .cloned()
             .collect::<Vec<_>>()
             .join(", ");
-        let refused = || format!("`{key}` holds exactly these fields, each declared: {fields}");
+        let refused = |e: serde_json::Error| {
+            invalid(
+                key,
+                format!("{e}; `{key}` holds exactly these fields, each declared: {fields}"),
+            )
+        };
         match self {
             Self::Bounds => {
-                let typed: LspSessionBounds = serde_json::from_value(row).with_context(refused)?;
+                let typed: LspSessionBounds = serde_json::from_value(row).map_err(refused)?;
                 db.lsp_session_bounds_set(&typed).await?;
             }
             Self::Pool => {
-                let typed: LspSessionPoolPolicy =
-                    serde_json::from_value(row).with_context(refused)?;
+                let typed: LspSessionPoolPolicy = serde_json::from_value(row).map_err(refused)?;
                 db.lsp_session_pool_set(&typed).await?;
             }
         }
@@ -326,10 +339,13 @@ impl SessionRow {
             return Ok(());
         };
         let Some(value) = shipped.get(field) else {
-            bail!(
-                "`{field}` is not a field of `{key}`; its fields are {}",
-                shipped.keys().cloned().collect::<Vec<_>>().join(", ")
-            );
+            return Err(invalid(
+                key,
+                format!(
+                    "`{field}` is not a field of `{key}`; its fields are {}",
+                    shipped.keys().cloned().collect::<Vec<_>>().join(", ")
+                ),
+            ));
         };
         let patch = Json::Object([(field.to_owned(), value.clone())].into_iter().collect());
         self.set(db, &patch).await?;
@@ -382,7 +398,8 @@ pub async fn run(
         SettingsAction::Set { key, value } => {
             if let Some(row) = SessionRow::of(&key) {
                 let patch: Json = serde_json::from_str(&value)
-                    .with_context(|| format!("`{key}`: the value is not JSON"))?;
+                    .map_err(|e| invalid(&key, format!("the value is not JSON: {e}")))
+                    .with_context(|| format!("refused `{key}`; nothing was written"))?;
                 let db = common::open_settings_db(config_path).await?;
                 let stored = row
                     .set(&db, &patch)

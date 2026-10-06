@@ -6,6 +6,7 @@
 //! why the command failed. Stdout carries the JSON because that is the stream
 //! a `--json` caller already parses on success.
 
+use hylla_config::ConfigError;
 use hylla_ingest::lsp::calls::{CallEdgeError, ImportsOutsideProject, ServerTimedOut};
 use hylla_ingest::{
     EditSessionOpen, LanguageServerMissing, TypeDoesNotCover, TypeSplitMismatch, Unparseable,
@@ -59,6 +60,14 @@ pub enum FailureKind {
         /// The reader's refusal, verbatim.
         detail: String,
     },
+    /// A value given for a settings row was refused before anything was
+    /// written; carries the row and why.
+    InvalidSetting {
+        /// The row the value was for.
+        key: String,
+        /// The refusal, naming the field where there is one.
+        detail: String,
+    },
     /// No typed refusal in the chain.
     Other,
 }
@@ -89,6 +98,13 @@ fn kind_of(cause: &(dyn std::error::Error + 'static)) -> Option<FailureKind> {
         }
     } else if let Some(SettingsError::CorruptRow(detail)) = cause.downcast_ref::<SettingsError>() {
         Some(FailureKind::CorruptSettingsRow {
+            detail: detail.clone(),
+        })
+    } else if let Some(ConfigError::InvalidSettingsRow { key, detail }) =
+        cause.downcast_ref::<ConfigError>()
+    {
+        Some(FailureKind::InvalidSetting {
+            key: key.clone(),
             detail: detail.clone(),
         })
     } else {
@@ -237,6 +253,19 @@ mod tests {
             json["error"]["detail"],
             "settings `lsp.session_pool`: missing field `query_in_flight`"
         );
+    }
+
+    #[test]
+    fn a_refused_settings_value_is_typed_with_its_row_and_detail() {
+        let err = anyhow::Error::new(ConfigError::InvalidSettingsRow {
+            key: "lsp.session_bounds".into(),
+            detail: "`call_timeout_ms` is 0".into(),
+        })
+        .context("refused `lsp.session_bounds`; nothing was written");
+        let json = serde_json::to_value(Failure::from_error(&err)).expect("serialize");
+        assert_eq!(json["error"]["type"], "invalid_setting");
+        assert_eq!(json["error"]["key"], "lsp.session_bounds");
+        assert_eq!(json["error"]["detail"], "`call_timeout_ms` is 0");
     }
 
     #[test]

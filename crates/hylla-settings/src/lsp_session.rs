@@ -28,8 +28,13 @@ pub const LSP_SESSION_BOUNDS_KEY: &str = "lsp.session_bounds";
 const SEED_LSP_SESSION_BOUNDS: &str = include_str!("../seed/lsp_session_bounds.json");
 
 /// Every bound a language-server session observes, in milliseconds.
+///
+/// Every wait and deadline is above zero: a zero one makes the wait it bounds
+/// meaningless, timing out every request or believing a server asked once,
+/// so the reader refuses it by name. A pause between attempts may be zero,
+/// which retries at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "DeclaredBounds")]
 pub struct LspSessionBounds {
     /// The `initialize` handshake; a server silent past it is not ready.
     pub initialize_timeout_ms: u64,
@@ -53,6 +58,72 @@ pub struct LspSessionBounds {
     pub exit_deadline_ms: u64,
     /// Pause between exit checks within `exit_deadline_ms`.
     pub exit_poll_ms: u64,
+}
+
+/// [`LspSessionBounds`] as written, before its zero waits are refused.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeclaredBounds {
+    initialize_timeout_ms: u64,
+    call_timeout_ms: u64,
+    rename_deadline_ms: u64,
+    rename_retry_ms: u64,
+    query_deadline_ms: u64,
+    query_retry_ms: u64,
+    ready_deadline_ms: u64,
+    ready_retry_ms: u64,
+    shutdown_timeout_ms: u64,
+    exit_deadline_ms: u64,
+    exit_poll_ms: u64,
+}
+
+impl TryFrom<DeclaredBounds> for LspSessionBounds {
+    type Error = String;
+
+    fn try_from(declared: DeclaredBounds) -> Result<Self, String> {
+        let DeclaredBounds {
+            initialize_timeout_ms,
+            call_timeout_ms,
+            rename_deadline_ms,
+            rename_retry_ms,
+            query_deadline_ms,
+            query_retry_ms,
+            ready_deadline_ms,
+            ready_retry_ms,
+            shutdown_timeout_ms,
+            exit_deadline_ms,
+            exit_poll_ms,
+        } = declared;
+        for (field, value) in [
+            ("initialize_timeout_ms", initialize_timeout_ms),
+            ("call_timeout_ms", call_timeout_ms),
+            ("rename_deadline_ms", rename_deadline_ms),
+            ("query_deadline_ms", query_deadline_ms),
+            ("ready_deadline_ms", ready_deadline_ms),
+            ("shutdown_timeout_ms", shutdown_timeout_ms),
+            ("exit_deadline_ms", exit_deadline_ms),
+        ] {
+            if value == 0 {
+                return Err(format!(
+                    "`{field}` is 0, which makes the wait it bounds meaningless; \
+                     declare a number of milliseconds above 0"
+                ));
+            }
+        }
+        Ok(Self {
+            initialize_timeout_ms,
+            call_timeout_ms,
+            rename_deadline_ms,
+            rename_retry_ms,
+            query_deadline_ms,
+            query_retry_ms,
+            ready_deadline_ms,
+            ready_retry_ms,
+            shutdown_timeout_ms,
+            exit_deadline_ms,
+            exit_poll_ms,
+        })
+    }
 }
 
 /// The shipped seed, parsed; a malformed seed is a build defect surfaced as a
@@ -431,6 +502,63 @@ mod tests {
                 ..older
             })
         );
+    }
+
+    /// A zero wait or deadline makes its wait meaningless: a zero call bound
+    /// times out every request and is then blamed on the readiness deadline,
+    /// and a zero readiness deadline believes a server that was never asked
+    /// twice. Each is refused by the reader every ingest uses, naming the
+    /// field; a zero pause between attempts only retries at once and is kept.
+    #[tokio::test]
+    async fn a_zero_wait_bound_is_corrupt_and_named_and_a_zero_pause_is_kept() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let shipped =
+            serde_json::to_value(shipped_lsp_session_bounds().expect("seed parses")).expect("json");
+        for field in [
+            "initialize_timeout_ms",
+            "call_timeout_ms",
+            "rename_deadline_ms",
+            "query_deadline_ms",
+            "ready_deadline_ms",
+            "shutdown_timeout_ms",
+            "exit_deadline_ms",
+        ] {
+            let mut row = shipped.clone();
+            row[field] = serde_json::json!(0);
+            db.setting_set(LSP_SESSION_BOUNDS_KEY, &row)
+                .await
+                .expect("write zero row");
+            let err = db
+                .lsp_session_bounds()
+                .await
+                .expect_err("a zero wait refuses");
+            assert!(
+                matches!(
+                    &err,
+                    SettingsError::CorruptRow(m)
+                        if m.contains(LSP_SESSION_BOUNDS_KEY) && m.contains(field)
+                ),
+                "{field}: {err:?}"
+            );
+        }
+        for field in [
+            "rename_retry_ms",
+            "query_retry_ms",
+            "ready_retry_ms",
+            "exit_poll_ms",
+        ] {
+            let mut row = shipped.clone();
+            row[field] = serde_json::json!(0);
+            db.setting_set(LSP_SESSION_BOUNDS_KEY, &row)
+                .await
+                .expect("write zero pause");
+            let read = db
+                .lsp_session_bounds()
+                .await
+                .unwrap_or_else(|e| panic!("{field}: a zero pause is a choice: {e}"))
+                .expect("declared");
+            assert_eq!(serde_json::to_value(read).expect("json"), row, "{field}");
+        }
     }
 
     #[tokio::test]

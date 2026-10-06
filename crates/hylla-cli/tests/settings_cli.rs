@@ -608,6 +608,76 @@ async fn the_session_bounds_are_read_set_by_field_and_reset() {
     );
 }
 
+/// `--json` on a refused write or reset of a session row: the error object
+/// for a caller to branch on, typed `invalid_setting` with the row and why.
+fn refused_json(data_dir: &Path, args: &[&str]) -> Value {
+    let out = hylla(data_dir)
+        .arg("--json")
+        .arg("settings")
+        .args(args)
+        .output()
+        .expect("run hylla settings");
+    assert!(!out.status.success(), "{args:?} must refuse");
+    let json: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{args:?}: no JSON error ({e}): {:?}", out.stdout));
+    assert_eq!(json["kind"], "Error", "{args:?}: {json}");
+    json
+}
+
+/// Every refusal `settings set` and `settings reset` give a session row is a
+/// typed `--json` error naming the row, never `other`; a zero wait names its
+/// field, and nothing is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_session_row_refusal_is_typed_and_a_zero_wait_names_its_field() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    const BOUNDS: &str = "lsp.session_bounds";
+    const POOL: &str = "lsp.session_pool";
+    settings_set(data, POOL, r#"{"query_in_flight": 3}"#);
+    let before = (stored(data, BOUNDS).await, stored(data, POOL).await);
+    let cases: &[(&[&str], Option<&str>)] = &[
+        (&["set", BOUNDS, r#"{"ready_deadline": 5}"#], None),
+        (&["set", BOUNDS, r#"{"ready_deadline_ms": "5s"}"#], None),
+        (&["set", BOUNDS, r#"{"ready_deadline_ms": -1}"#], None),
+        (&["set", BOUNDS, r#"{"ready_deadline_ms": null}"#], None),
+        (&["set", BOUNDS, "300000"], None),
+        (&["set", BOUNDS, "not json"], None),
+        (
+            &["set", BOUNDS, r#"{"call_timeout_ms": 0}"#],
+            Some("call_timeout_ms"),
+        ),
+        (
+            &["set", BOUNDS, r#"{"ready_deadline_ms": 0}"#],
+            Some("ready_deadline_ms"),
+        ),
+        (&["set", POOL, r#"{"query_in_flight": 0}"#], None),
+        (&["set", POOL, r#"{"query_parallelism": 0}"#], None),
+        (&["reset", BOUNDS, "ready_deadline"], None),
+        (&["reset", POOL, "query_window"], None),
+    ];
+    for (args, names) in cases {
+        let json = refused_json(data, args);
+        let key = args[1];
+        assert_eq!(json["error"]["type"], "invalid_setting", "{args:?}: {json}");
+        assert_eq!(json["error"]["key"], key, "{args:?}: {json}");
+        let detail = json["error"]["detail"].as_str().expect("detail");
+        if let Some(field) = names {
+            assert!(detail.contains(field), "{args:?}: {detail}");
+        }
+        assert!(
+            json["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("nothing was written")),
+            "{args:?}: {json}"
+        );
+    }
+    assert_eq!(
+        (stored(data, BOUNDS).await, stored(data, POOL).await),
+        before,
+        "a refusal wrote"
+    );
+}
+
 /// The pool row: a zero window writes nothing, and a row saved without a
 /// field the reader now requires — which refuses every ingest by name — is
 /// repaired by setting that one field.

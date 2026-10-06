@@ -6453,6 +6453,81 @@ mod tests {
         assert!(!decl.candidates()[0].private_home);
     }
 
+    /// A file main's build left at its own schema, holding the session rows and
+    /// a server exactly as that build seeded them, takes every later step in
+    /// one open: the pool row gains the shipped window, request waits still at
+    /// the old shipped value are raised, the server inherits Hylla's home, and
+    /// every row reads back through the reader each ingest uses.
+    #[tokio::test]
+    async fn a_file_at_mains_schema_with_its_seeded_rows_upgrades_cleanly() {
+        assert_eq!(
+            PHONE_LINK_REPLAY_STEP, 49,
+            "main's schema version; a shipped step number never moves"
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let early = Connection::open(path.as_std_path()).await.expect("open");
+        for from in 0..PHONE_LINK_REPLAY_STEP {
+            advance(&early, from).await.expect("shipped step");
+        }
+        assert_eq!(user_version(&early).await.expect("uv"), 49);
+        // Main's seeds, verbatim: no `query_in_flight`, request waits at 30 s.
+        let mains_pool =
+            r#"{"idle_timeout_ms":600000,"max_idle_sessions":4,"query_parallelism":4}"#;
+        let mains_bounds = r#"{"initialize_timeout_ms":30000,"call_timeout_ms":30000,
+            "rename_deadline_ms":30000,"rename_retry_ms":300,"query_deadline_ms":30000,
+            "query_retry_ms":300,"ready_deadline_ms":120000,"ready_retry_ms":500,
+            "shutdown_timeout_ms":2000,"exit_deadline_ms":3000,"exit_poll_ms":50}"#;
+        for (key, value) in [
+            ("lsp.session_pool", mains_pool),
+            ("lsp.session_bounds", mains_bounds),
+        ] {
+            early
+                .execute(
+                    "INSERT INTO settings (key, value, updated_at)
+                     VALUES (?1, json(?2), '2026-10-06T00:00:00Z')",
+                    [key, value],
+                )
+                .await
+                .expect("main's row");
+        }
+        early
+            .execute(
+                "INSERT INTO lsp_servers (language, command, args, updated_at)
+                 VALUES ('typescript', 'tsc', '[\"--lsp\",\"--stdio\"]', '2026-10-06T00:00:00Z')",
+                (),
+            )
+            .await
+            .expect("main's server row");
+        drop(early);
+
+        let db = crate::SettingsDb::open(&path).await.expect("migrate");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+        let shipped_pool = crate::shipped_lsp_session_pool().expect("seed parses");
+        assert_eq!(
+            db.lsp_session_pool().await.expect("pool reads cleanly"),
+            Some(crate::LspSessionPoolPolicy {
+                idle_timeout_ms: 600_000,
+                max_idle_sessions: 4,
+                query_parallelism: std::num::NonZeroUsize::new(4).expect("nonzero"),
+                query_in_flight: shipped_pool.query_in_flight,
+            })
+        );
+        let mut raised: serde_json::Value = serde_json::from_str(mains_bounds).expect("json");
+        raised["call_timeout_ms"] = serde_json::json!(120_000);
+        raised["query_deadline_ms"] = serde_json::json!(120_000);
+        assert_eq!(
+            db.lsp_session_bounds()
+                .await
+                .expect("bounds read cleanly")
+                .map(|b| serde_json::to_value(b).expect("json")),
+            Some(raised)
+        );
+        let decl = db.lsp_declaration("typescript").await.expect("reads");
+        assert!(!decl.candidates()[0].private_home);
+    }
+
     /// A file a released build left at the lsp-status step gains `trust_requests`,
     /// and a raw insert there carries a uuid (DL-321) and a second request for
     /// the same path is refused by the key rather than duplicated.
