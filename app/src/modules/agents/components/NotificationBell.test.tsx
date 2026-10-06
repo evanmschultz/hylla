@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 const open = vi.hoisted(() => ({
@@ -76,6 +82,33 @@ describe("a bell row", () => {
 
     expect(onActivate).toHaveBeenCalledWith(4, 5);
     expect(open.openQuestion).not.toHaveBeenCalled();
+  });
+
+  it("says first that it is a question or a comment, and only the title is cut short", async () => {
+    const long =
+      "A card title long enough that the row cannot show all of it at once";
+    for (const kind of ["question", "comment"] as const)
+      useAgentStore.getState().pushNotification({
+        source: "terminal",
+        agent: "orchestrator",
+        kind,
+        tabId: 0,
+        leafId: 0,
+        title: long,
+        questionId: `hylla.work@main/${kind}/x`,
+      });
+    openBell();
+
+    for (const kind of ["Question", "Comment"]) {
+      const row = await screen.findByRole("button", {
+        name: new RegExp(`^${kind} · ${long}`),
+      });
+      const said = within(row).getByText(kind);
+      // The kind sits outside the part that is cut short, which holds the
+      // title alone.
+      expect(said.closest(".truncate")).toBeNull();
+      expect(within(row).getByText(long).classList).toContain("truncate");
+    }
   });
 
   it("leaves the list once it is opened, and the others stay", async () => {
@@ -157,6 +190,7 @@ describe("the bell's question notices", () => {
           version: "v1",
           author: "orchestrator",
           created_seq: 1,
+          topped_seq: 1,
           updated_seq: 1,
           comments: [],
           questions: [

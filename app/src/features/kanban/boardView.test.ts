@@ -29,6 +29,7 @@ function free(
     body: "",
     version: `${id}-v`,
     author: "orchestrator",
+    topped_seq: over.created_seq,
     updated_seq: over.created_seq,
     comments: [],
     questions: [],
@@ -47,6 +48,7 @@ function step(
     step_key: id,
     column: "todo",
     author: "runtime",
+    topped_seq: over.created_seq,
     updated_seq: over.created_seq,
     comments: [],
     questions: [],
@@ -114,6 +116,24 @@ describe("sorts", () => {
       "a",
       "d",
       "b",
+    ]);
+  });
+
+  it("an escalated card is on top under newest first, and where it was created under oldest first", () => {
+    const escalated = [
+      free("old", { created_seq: 10, topped_seq: 90 }),
+      free("mid", { created_seq: 20 }),
+      free("new", { created_seq: 30 }),
+    ];
+    expect(ids([...escalated].sort(compareCards("newest")))).toEqual([
+      "old",
+      "new",
+      "mid",
+    ]);
+    expect(ids([...escalated].sort(compareCards("oldest")))).toEqual([
+      "old",
+      "mid",
+      "new",
     ]);
   });
 

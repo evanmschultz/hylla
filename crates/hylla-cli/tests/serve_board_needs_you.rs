@@ -2,7 +2,9 @@
 //! declared `needs_human` asks the developer — one push, and an open question on
 //! the card he answers like any other. The rule is keyed on the declared column
 //! property, never on a column name: turning it off silences the shipped column,
-//! and a user's own column with it on asks.
+//! and a user's own column with it on asks. A comment anyone but the developer
+//! writes tells him through the same push, and an escalated one also puts its
+//! card back on top.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -55,6 +57,19 @@ impl Env {
             .map(|r| String::from_utf8(r.body.clone()).expect("utf8"))
             .collect()
     }
+
+    /// Each push's heading and tap target, in order.
+    fn headed(&self) -> Vec<(String, String)> {
+        self.log
+            .lock()
+            .expect("log")
+            .iter()
+            .map(|r| {
+                let one = |name| r.header_values(name).concat();
+                (one("title"), one("click"))
+            })
+            .collect()
+    }
 }
 
 /// One serve session running `calls` in order; returns each response.
@@ -64,9 +79,29 @@ fn serve(data_dir: &Path, calls: &[(&str, Value)]) -> Vec<Value> {
 
 /// [`serve`] with extra `HYLLA_*` declarations in its environment.
 fn serve_with(data_dir: &Path, vars: &[(&str, &str)], calls: &[(&str, Value)]) -> Vec<Value> {
+    session(data_dir, vars, &[], calls)
+}
+
+/// [`serve`] pinned to one card as one agent, as a workflow launches it.
+fn serve_pinned(data_dir: &Path, card: &str, agent: &str, calls: &[(&str, Value)]) -> Vec<Value> {
+    session(
+        data_dir,
+        &[],
+        &["--card-id", card, "--agent-id", agent],
+        calls,
+    )
+}
+
+fn session(
+    data_dir: &Path,
+    vars: &[(&str, &str)],
+    args: &[&str],
+    calls: &[(&str, Value)],
+) -> Vec<Value> {
     let mut child = settings_rows::hylla(data_dir)
         .envs(vars.iter().copied())
         .arg("serve")
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -338,5 +373,282 @@ fn a_removed_notices_row_sends_nothing_and_says_why() {
             .is_some_and(|e| e.contains(hylla_settings::NOTICES_KEY)),
         "{card}"
     );
+    assert!(env.pushed().is_empty());
+}
+
+fn comment(data_dir: &Path, key: &str, author: &str, escalate: bool) -> Value {
+    ok(
+        data_dir,
+        "hylla_card_comment",
+        json!({"card_key": key, "author": author, "body": "Line one.\n\nLine two.",
+               "escalate": escalate}),
+    )
+}
+
+/// A tap target names the node it opens percent-encoded; this reads it back.
+fn opens(click: &str) -> String {
+    click.replace("%2F", "/").replace("%40", "@")
+}
+
+/// A comment someone else writes is pushed exactly as a question is: one push
+/// naming the card, whose tap opens that comment. The developer's own comment
+/// pushes nothing.
+#[test]
+fn a_comment_by_anyone_but_the_developer_pushes_once() {
+    let env = env();
+    create(&env.data_dir, "tf", "backlog");
+    assert!(env.pushed().is_empty(), "backlog asks nobody");
+
+    let written = comment(&env.data_dir, "tf", ORCH, false);
+    assert_eq!(written["notify"], json!({"status": "sent"}), "{written}");
+    assert_eq!(env.pushed(), [TITLE], "one push carrying the card's title");
+    let (heading, click) = env.headed().remove(0);
+    assert_eq!(heading, "New comment on a card");
+    let id = written["node_id"].as_str().expect("id");
+    assert!(opens(&click).contains(id), "{click} opens {id}");
+
+    let own = comment(&env.data_dir, "tf", "developer", false);
+    assert!(own.get("notify").is_none(), "{own}");
+    assert_eq!(env.pushed().len(), 1, "his own comment tells nobody");
+
+    let listed = board_card(&env.data_dir, "tf");
+    assert_eq!(listed["comments"].as_array().map(Vec::len), Some(2));
+}
+
+/// The phone choice that silences a question silences a comment.
+#[test]
+fn phone_questions_turned_off_silence_comments_too() {
+    let env = env();
+    let shipped = hylla_settings::shipped_notices().expect("seed");
+    let off = hylla_settings::Notices {
+        phone: hylla_settings::DeviceNotices {
+            question: false,
+            ..shipped.phone
+        },
+        ..shipped
+    };
+    with_settings(&env.data_dir, async |db| {
+        db.notices_set(&off).await.expect("notices");
+    });
+    create(&env.data_dir, "quiet", "backlog");
+    let written = comment(&env.data_dir, "quiet", ORCH, false);
+    assert_eq!(written["notify"], json!({"status": "off"}), "{written}");
+    assert!(env.pushed().is_empty());
+}
+
+/// An escalation is a comment that also tops its card: the board puts it back
+/// on top, and the comment says it was one. Through the batch as through the
+/// single tool. Its creation stays where it was: `created_seq` still means
+/// created, and only `topped_seq` moves.
+#[test]
+fn an_escalated_comment_puts_its_card_back_on_top() {
+    let env = env();
+    create(&env.data_dir, "old", "backlog");
+    create(&env.data_dir, "new", "backlog");
+    let seq = |key, field: &str| {
+        board_card(&env.data_dir, key)[field]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{field} on {key}"))
+    };
+    let age = |key| seq(key, "topped_seq");
+    let (old, new) = (age("old"), age("new"));
+    assert!(old < new, "created in order");
+    let created = seq("old", "created_seq");
+    assert_eq!(created, old, "never escalated, so topped when created");
+
+    comment(&env.data_dir, "old", ORCH, false);
+    assert_eq!(age("old"), old, "a plain comment is no arrival");
+
+    let up = comment(&env.data_dir, "old", ORCH, true);
+    assert_eq!(up["notify"], json!({"status": "sent"}), "{up}");
+    let back = age("old");
+    assert!(back > new, "escalated to the top: {back} vs {new}");
+    assert_eq!(
+        seq("old", "created_seq"),
+        created,
+        "an escalation is not a creation"
+    );
+    let listed = board_card(&env.data_dir, "old");
+    let escalated: Vec<bool> = listed["comments"]
+        .as_array()
+        .expect("comments")
+        .iter()
+        .map(|c| c["escalated"] == json!(true))
+        .collect();
+    assert_eq!(escalated, [false, true], "{listed}");
+
+    let batch = ok(
+        &env.data_dir,
+        "hylla_board_batch",
+        json!({"author": ORCH, "items": [
+            {"op": "comment", "card_key": "new", "body": "Now this one.", "escalate": true}
+        ]}),
+    );
+    assert_eq!(
+        batch["items"][0]["result"]["notify"],
+        json!({"status": "sent"}),
+        "{batch}"
+    );
+    assert!(age("new") > back, "the batch escalation tops it again");
+    assert_eq!(env.pushed().len(), 3, "every comment pushed once");
+}
+
+/// The error code a refused call carries.
+fn refusal(response: &Value) -> &Value {
+    let error = response
+        .get("error")
+        .unwrap_or_else(|| panic!("must be refused: {response}"));
+    &error["data"]["hylla_error"]
+}
+
+/// The stored card, archived or not, with its thread.
+fn stored(data_dir: &Path, key: &str) -> Value {
+    ok(data_dir, "hylla_card_get", json!({"card_id": key}))
+}
+
+/// An agent's comment tells the developer as the orchestrator's does, through
+/// its own batch and through the single tool: one push each, headed as a
+/// comment, naming the card.
+#[test]
+fn an_agents_comment_pushes_once() {
+    let env = env();
+    create(&env.data_dir, "work", "backlog");
+    let responses = serve_pinned(
+        &env.data_dir,
+        "work",
+        "builder",
+        &[
+            (
+                "hylla_card_batch",
+                json!({"card_id": "work", "agent_id": "builder",
+                       "items": [{"op": "comment", "body": "Built it."}]}),
+            ),
+            (
+                "hylla_card_comment",
+                json!({"card_id": "work", "agent_id": "builder", "body": "Tested it."}),
+            ),
+        ],
+    );
+    let batch = &responses[0]["result"]["structuredContent"];
+    assert_eq!(
+        batch["items"][0]["result"]["notify"],
+        json!({"status": "sent"}),
+        "{responses:?}"
+    );
+    let single = &responses[1]["result"]["structuredContent"];
+    assert_eq!(single["notify"], json!({"status": "sent"}), "{responses:?}");
+    assert_eq!(env.pushed(), [TITLE, TITLE], "one push per comment");
+    let headings: Vec<String> = env.headed().into_iter().map(|(h, _)| h).collect();
+    assert_eq!(headings, ["New comment on a card", "New comment on a card"]);
+    let authors: Vec<Value> = stored(&env.data_dir, "work")["comments"]
+        .as_array()
+        .expect("comments")
+        .iter()
+        .map(|c| c["author"].clone())
+        .collect();
+    assert_eq!(authors, [json!("builder"), json!("builder")]);
+}
+
+/// A comment on an archived card is kept in its stored thread but tells
+/// nobody: the card is off the board, so a tap would find nothing. The result
+/// says why. An escalation there is refused with nothing written: it could
+/// not put a card nobody sees on top. A batch that archives a card first
+/// is held to the same, item by item.
+#[test]
+fn an_archived_card_takes_a_quiet_comment_and_refuses_an_escalation() {
+    let env = env();
+    create(&env.data_dir, "shelf", "backlog");
+    ok(
+        &env.data_dir,
+        "hylla_card_archive",
+        json!({"card_key": "shelf", "author": ORCH}),
+    );
+
+    let quiet = comment(&env.data_dir, "shelf", ORCH, false);
+    assert_eq!(quiet["notify"], json!({"status": "archived"}), "{quiet}");
+
+    let up = serve(
+        &env.data_dir,
+        &[(
+            "hylla_card_comment",
+            json!({"card_key": "shelf", "author": ORCH, "body": "Look now.",
+                   "escalate": true}),
+        )],
+    )
+    .remove(0);
+    assert_eq!(refusal(&up), &json!("escalate-archived"), "{up}");
+    let message = up["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("archived"), "{up}");
+
+    create(&env.data_dir, "later", "backlog");
+    let batch = ok(
+        &env.data_dir,
+        "hylla_board_batch",
+        json!({"author": ORCH, "items": [
+            {"op": "archive", "card_key": "later"},
+            {"op": "comment", "card_key": "later", "body": "For the record."}
+        ]}),
+    );
+    assert_eq!(
+        batch["items"][1]["result"]["notify"],
+        json!({"status": "archived"}),
+        "{batch}"
+    );
+    let refused = serve(
+        &env.data_dir,
+        &[(
+            "hylla_board_batch",
+            json!({"author": ORCH, "items": [
+                {"op": "comment", "card_key": "later", "body": "Plain."},
+                {"op": "comment", "card_key": "later", "body": "Up.", "escalate": true}
+            ]}),
+        )],
+    )
+    .remove(0);
+    assert_eq!(refusal(&refused), &json!("escalate-archived"), "{refused}");
+
+    assert!(env.pushed().is_empty(), "{:?}", env.pushed());
+    for (key, kept) in [("shelf", 1), ("later", 1)] {
+        let card = stored(&env.data_dir, key);
+        let comments = card["comments"].as_array().expect("comments");
+        assert_eq!(comments.len(), kept, "nothing refused was written: {card}");
+        assert!(comments.iter().all(|c| c.get("escalated").is_none()));
+    }
+}
+
+/// An escalation tells the developer, so it is never written as him: the
+/// orchestrator naming `developer` is refused with nothing written, through
+/// the single tool and the batch.
+#[test]
+fn an_escalation_is_never_written_as_the_developer() {
+    let env = env();
+    create(&env.data_dir, "mine", "backlog");
+    let before = board_card(&env.data_dir, "mine")["topped_seq"].clone();
+    let responses = serve(
+        &env.data_dir,
+        &[
+            (
+                "hylla_card_comment",
+                json!({"card_key": "mine", "author": "developer", "body": "Up.",
+                       "escalate": true}),
+            ),
+            (
+                "hylla_board_batch",
+                json!({"author": "developer", "items": [
+                    {"op": "comment", "card_key": "mine", "body": "Up.", "escalate": true}
+                ]}),
+            ),
+        ],
+    );
+    for response in &responses {
+        assert_eq!(
+            refusal(response),
+            &json!("escalate-as-developer"),
+            "{response}"
+        );
+    }
+    let card = board_card(&env.data_dir, "mine");
+    assert_eq!(card["comments"], json!([]), "nothing written: {card}");
+    assert_eq!(card["topped_seq"], before, "not topped: {card}");
     assert!(env.pushed().is_empty());
 }

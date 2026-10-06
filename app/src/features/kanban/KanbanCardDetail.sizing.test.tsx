@@ -19,6 +19,7 @@ function longCard(): KanbanFreeCard {
     version: "v-long",
     author: "orchestrator",
     created_seq: 1,
+    topped_seq: 1,
     updated_seq: 1,
     comments: [],
     questions: [

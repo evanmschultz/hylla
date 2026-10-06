@@ -63,13 +63,41 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     return { key, cardId: card.node_id, questionId: asked.node_id };
   }
 
-  /** The bell's question rows, by their words. */
+  /** The bell's question rows, by their words, which say "Question" first. */
   const bellRows = () =>
     wd.run<string[]>(
       `return [...document.querySelectorAll('[role="dialog"] button')]
          .map((b) => b.textContent ?? "")
-         .filter((t) => t.includes("board question"));`,
+         .filter((t) => t.startsWith("Question · "));`,
     );
+
+  /** Picks a sort as a person does: the control, then the option. */
+  async function pickSort(name: string): Promise<void> {
+    await wd.click(
+      await wd.until("the sort control", () =>
+        wd.find('[data-testid="kanban-sort"]'),
+      ),
+    );
+    const option = await wd.until(`the ${name} option`, () =>
+      wd
+        .run<boolean>(
+          `const o = [...document.querySelectorAll('[role="option"]')]
+             .find((o) => (o.textContent ?? "").trim() === arguments[0]);
+           o?.setAttribute("data-realapp-option", "");
+           return o !== undefined;`,
+          name,
+        )
+        .then((found) => (found ? wd.find("[data-realapp-option]") : null)),
+    );
+    await wd.click(option);
+    await wd.until(`sorted ${name}`, async () =>
+      (await wd.run<string>(
+        `return document.querySelector('[data-testid="kanban-sort"]')?.textContent ?? "";`,
+      )) === `Sort: ${name}`
+        ? true
+        : null,
+    );
+  }
 
   /** Opens the bell, reads its question rows, and closes it again. */
   async function rowsInBell(): Promise<string[]> {
@@ -324,6 +352,301 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       30_000,
     );
   }, 120_000);
+
+  /**
+   * DL-546 item 5: a comment someone else writes notifies like a question: a
+   * bubble on the card and a row in the bell that says "Comment" first. Sent
+   * as an escalation, it also puts the card back on top of its column under
+   * "Newest first", while "Oldest first" keeps it where it was created.
+   */
+  it("wears a bubble and a bell row for someone else's comment, and an escalation tops its column", async () => {
+    await showBoard();
+    const make = (what: string) => {
+      const key = `realapp-${what}-${stamp}`;
+      const card = workWrite("hylla_card_create", {
+        card_id: key,
+        author: ORCH,
+        column: "backlog",
+        // Long enough that the bell cuts it short.
+        title: `Real app ${what} ${stamp}, with a title too long for one bell row`,
+        body: "Plain text.",
+      }) as { node_id: string };
+      return { key, cardId: card.node_id };
+    };
+    const older = make("comment-older");
+    const newer = make("comment-newer");
+    /** The backlog's board cards, top to bottom, by node id. */
+    const backlog = () =>
+      wd.run<string[]>(
+        `return [...document.querySelectorAll('[data-column="backlog"] [data-board-card-id]')]
+           .map((b) => b.getAttribute("data-board-card-id"));`,
+      );
+    const above = async (a: string, b: string) => {
+      const ids = await backlog();
+      const ia = ids.indexOf(a);
+      const ib = ids.indexOf(b);
+      return ia >= 0 && ib >= 0 && ia < ib;
+    };
+    await wd.until(
+      "the newer card above the older",
+      async () => ((await above(newer.cardId, older.cardId)) ? true : null),
+      30_000,
+    );
+    const bubble = (id: string) =>
+      wd.run<boolean>(
+        `return document.querySelector('[data-board-card-id="${id}"] [data-unseen]') != null;`,
+      );
+    expect(await bubble(older.cardId)).toBe(false);
+    await shot("board-23-before-comment");
+
+    const written = workWrite("hylla_card_comment", {
+      card_key: older.key,
+      author: ORCH,
+      body: "Look at this when you can.",
+    }) as { notify?: { status: string } };
+    expect(written.notify, JSON.stringify(written)).toBeDefined();
+    await wd.until(
+      "the comment's bubble",
+      async () => ((await bubble(older.cardId)) ? true : null),
+      30_000,
+    );
+    await wd.run(
+      `document.querySelector('[data-board-card-id="${older.cardId}"]')?.scrollIntoView({ block: "center" });`,
+    );
+    await shot("board-24-comment-bubble");
+    const bell = await wd.until("the bell", () => wd.find(BELL));
+    await wd.click(bell);
+    // The row as it is drawn: its words, and whether the kind and the title
+    // each show whole or are cut short.
+    const row = await wd.until(
+      "the comment in the bell",
+      () =>
+        wd.run<{ words: string; kindCut: boolean; titleCut: boolean } | null>(
+          `const row = [...document.querySelectorAll('[role="dialog"] button')]
+             .find((b) => (b.textContent ?? "").includes(arguments[0]));
+           if (!row) return null;
+           const kind = row.querySelector(".font-medium");
+           const title = row.querySelector(".truncate");
+           return {
+             words: row.textContent ?? "",
+             kindCut: kind.scrollWidth > kind.clientWidth,
+             titleCut: title.scrollWidth > title.clientWidth,
+           };`,
+          `Real app comment-older ${stamp}`,
+        ),
+      30_000,
+    );
+    expect(row.words.startsWith("Comment · Real app comment-older")).toBe(true);
+    expect(row.kindCut, "the kind shows whole").toBe(false);
+    expect(row.titleCut, "the long title is the part cut short").toBe(true);
+    await shot("board-25-comment-in-bell");
+    // Closed at the bell itself: with the board's panel open, Escape lands in
+    // the panel rather than the popover.
+    await wd.click(bell);
+    await wd.until("the bell closed", async () =>
+      (await wd.run<boolean>(
+        `return document.querySelector('[role="dialog"]') === null`,
+      ))
+        ? true
+        : null,
+    );
+    expect(await above(newer.cardId, older.cardId)).toBe(true);
+
+    workWrite("hylla_card_comment", {
+      card_key: older.key,
+      author: ORCH,
+      body: "This one needs you now.",
+      escalate: true,
+    });
+    await wd.until(
+      "the escalated card on top",
+      async () => ((await above(older.cardId, newer.cardId)) ? true : null),
+      30_000,
+    );
+    await wd.run(
+      `document.querySelector('[data-column="backlog"]')?.scrollIntoView({ block: "start" });`,
+    );
+    await shot("board-26-escalated-on-top");
+
+    // Oldest first goes by creation, which an escalation does not move.
+    await pickSort("Oldest first");
+    await wd.until(
+      "the older card above the newer, oldest first",
+      async () => ((await above(older.cardId, newer.cardId)) ? true : null),
+      30_000,
+    );
+    const order = await backlog();
+    expect(order.indexOf(older.cardId)).toBeLessThan(
+      order.indexOf(newer.cardId),
+    );
+    await wd.run(
+      `document.querySelector('[data-board-card-id="${older.cardId}"]')?.scrollIntoView({ block: "center" });`,
+    );
+    await shot("board-27-escalated-oldest-first");
+    // The sort is kept on this device: put back the one the others expect.
+    await pickSort("Newest first");
+    await wd.until(
+      "the escalated card on top again",
+      async () => ((await above(older.cardId, newer.cardId)) ? true : null),
+      30_000,
+    );
+  }, 120_000);
+
+  /**
+   * DL-546 item 5: with the card open, a comment someone else writes shows in
+   * its thread at the next read, marked New. A reader at the end of the card
+   * is taken to it; one reading higher up gets a "New comment" button instead.
+   */
+  it("shows a comment written while the card is open, marked new, and offers a way to it", async () => {
+    await showBoard();
+    const key = `realapp-live-${stamp}`;
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: ORCH,
+      column: "backlog",
+      title: `Real app live comment ${stamp}`,
+      body: "Plain text.",
+    }) as { node_id: string };
+    // Enough thread that the card scrolls.
+    const long = Array.from(
+      { length: 24 },
+      (_, i) => `Line ${i + 1} of an earlier note.`,
+    ).join("\n\n");
+    for (const n of [1, 2])
+      workWrite("hylla_card_comment", {
+        card_key: key,
+        author: ORCH,
+        body: `Earlier note ${n}.\n\n${long}`,
+      });
+    const opener = await wd.until(
+      "the card on the board",
+      () => wd.find(`[data-board-card-id="${card.node_id}"]`),
+      30_000,
+    );
+    await wd.click(opener);
+    await wd.until("the card open", () =>
+      wd.find('[data-testid="kanban-card-detail"]'),
+    );
+    await wd.until(
+      "its thread",
+      async () =>
+        (await wd.run<number>(
+          `return document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]').length;`,
+        )) === 2
+          ? true
+          : null,
+      30_000,
+    );
+    const scrollBody = (to: "top" | "end") =>
+      wd.run(
+        `const b = document.querySelector('[data-testid="kanban-card-body"]');
+         b.scrollTop = arguments[0] === "top" ? 0 : b.scrollHeight;
+         b.dispatchEvent(new Event("scroll"));`,
+        to,
+      );
+    /** Where an entry is, against what the card's body shows. */
+    const place = (id: string) =>
+      wd.run<{ fresh: boolean; inView: boolean; focused: boolean } | null>(
+        `const el = [...document.querySelectorAll('[data-entry-id]')]
+           .find((e) => e.dataset.entryId === arguments[0]);
+         if (!el) return null;
+         const body = document.querySelector('[data-testid="kanban-card-body"]').getBoundingClientRect();
+         const r = el.getBoundingClientRect();
+         return {
+           fresh: el.hasAttribute("data-entry-new"),
+           inView: r.top >= body.top - 1 && r.top < body.bottom,
+           focused: document.activeElement === el,
+         };`,
+        id,
+      );
+    const jump = () =>
+      wd.run<boolean>(
+        `const b = [...document.querySelectorAll('[data-testid="kanban-card-detail"] button')]
+           .find((b) => (b.textContent ?? "").startsWith("New comment"));
+         b?.setAttribute("data-realapp-jump", "");
+         return b !== undefined;`,
+      );
+
+    // At the end of the card: it is brought into view.
+    await scrollBody("end");
+    const atEnd = workWrite("hylla_card_comment", {
+      card_key: key,
+      author: "realapp-builder",
+      body: "Built it. **Ready** for a look.",
+    }) as { node_id: string };
+    const shownAtEnd = await wd.until(
+      "the new comment at the end",
+      async () => {
+        const p = await place(atEnd.node_id);
+        return p?.fresh ? p : null;
+      },
+      30_000,
+    );
+    expect(shownAtEnd.inView).toBe(true);
+    expect(await jump()).toBe(false);
+    // The New mark is small text: it must still read against the card.
+    expect(
+      await axe('[data-testid="kanban-card-detail"]', {
+        runOnly: { type: "rule", values: ["color-contrast"] },
+      }),
+    ).toEqual([]);
+    await shot("board-28-live-comment-at-end");
+
+    // Higher up: nothing moves, and a button offers the way down.
+    await scrollBody("top");
+    const higher = workWrite("hylla_card_comment", {
+      card_key: key,
+      author: "realapp-builder",
+      body: "One more thing.",
+    }) as { node_id: string };
+    await wd.until(
+      "the New comment button",
+      async () => ((await jump()) ? true : null),
+      30_000,
+    );
+    const waiting = await place(higher.node_id);
+    expect(waiting?.fresh).toBe(true);
+    expect(waiting?.inView).toBe(false);
+    expect(
+      await wd.run<number>(
+        `return document.querySelector('[data-testid="kanban-card-body"]').scrollTop;`,
+      ),
+    ).toBe(0);
+    expect(
+      await axe('[data-testid="kanban-card-detail"]', {
+        runOnly: { type: "rule", values: ["color-contrast"] },
+      }),
+    ).toEqual([]);
+    await shot("board-29-new-comment-button");
+    await wd.click(
+      await wd.until("the button", () => wd.find("[data-realapp-jump]")),
+    );
+    // The button goes once pressed; then the comment is where the reader is.
+    const landed = await wd.until("the button gone", async () =>
+      (await jump()) ? null : place(higher.node_id),
+    );
+    const active = await wd.run<string>(
+      `const a = document.activeElement;
+       return a ? a.tagName + " " + (a.getAttribute("data-entry-id") ?? a.textContent?.slice(0, 40)) : "none";`,
+    );
+    expect(landed, active).toEqual({
+      fresh: true,
+      inView: true,
+      focused: true,
+    });
+    await shot("board-30-new-comment-reached");
+
+    await wd.click(
+      await wd.until("Back", () => wd.find('[data-testid="kanban-card-back"]')),
+    );
+    await wd.until("the board again", async () =>
+      (await wd.find('[data-testid="kanban-card-detail"]')) ? null : true,
+    );
+    // Back puts the card in view; the tests after this read the board's top.
+    await wd.run(
+      `document.querySelector('[data-board-page] h1')?.scrollIntoView({ block: "start" });`,
+    );
+  }, 180_000);
 
   it("shows card text as Markdown, and one piece as raw on request", async () => {
     await showBoard();
