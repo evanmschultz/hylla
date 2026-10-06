@@ -17988,3 +17988,21 @@ chosen without the developer seeing the candidates.
 Broken if: two components do the same job with different looks or behaviour; a lane builds a
 second solution without asking; a change ships with no before-and-after proof; the developer
 misses a comment that asked him something.
+
+## DL-547 · SPEED IS PROVEN BY COUNTED WORK; TIME IS SHOWN, NEVER GATED (dev-ruled 2026-10-05, card 34230b8a)
+
+1. Gates fail on work counts the code reports (language-server requests by kind, SQL statements,
+   rows written, storage calls, front-end renders per action) and on growth checks at n, 2n and
+   4n. Wall time, CPU time, instructions, frame timings and load are recorded and shown, never
+   gated. A number a machine cannot read shows SKIP, never PASS or 0.
+2. The ingest phase timer records one cost record per phase: wall, CPU, waiting for a core,
+   blocked time, instructions and cycles where readable, the language server's CPU, and load.
+3. Every lane shows before and after: old main and the lane run in turns on one fixture, 5 to 10
+   pairs, with medians and ranges. Faster means counts, CPU, instructions or the longest wait went
+   down, even when wall time rose under load.
+4. Hosted CI does not gate on instruction counts (`gungraun` is not adopted). Speed history is one
+   JSON evidence file per lane. Moving the already-pinned `libc` into `hylla-ingest` is a move,
+   not a new dependency.
+
+Broken if: a gate fails on wall time alone; a lane claims a speedup without paired runs; an
+unreadable number reports PASS or 0.
