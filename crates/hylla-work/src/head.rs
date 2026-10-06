@@ -43,6 +43,16 @@ impl WorkHead {
         })
     }
 
+    /// The stored row of `id`, undecoded.
+    pub(crate) fn row_of(&self, id: &NodeId) -> Result<&Node, WorkError> {
+        self.row(id)
+    }
+
+    /// How many rows are open here, of every kind.
+    pub(crate) fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
     /// The ids of every node of `kind`, in id order.
     #[must_use]
     pub fn ids_of(&self, kind: WorkNodeKind) -> Vec<NodeId> {

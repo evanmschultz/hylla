@@ -9,6 +9,10 @@
 //! a second, parallel path — both hold the same `Arc<dyn FeApi>`.
 
 pub mod api;
+/// One search over the board, and the setting that turns board embeddings on;
+/// feature-gated with the board it searches.
+#[cfg(feature = "work-board")]
+pub mod board_search;
 /// The developer answers a card's question and the run waiting on it resumes;
 /// feature-gated because it binds the runtime that drives the run.
 #[cfg(feature = "card-answer")]

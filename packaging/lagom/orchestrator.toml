@@ -31,6 +31,10 @@ default-presence = "drop"
 presence = "keep"
 description = "Every kanban card with its comments, questions (and answers) and outcomes. Archived cards only with include_archived."
 
+[tools.hylla_board_search]
+presence = "keep"
+description = "Searches the board in one call: by column, state, keyword, and by meaning while board embeddings are on."
+
 [tools.hylla_card_move]
 presence = "keep"
 description = "Moves a board card to a declared column."

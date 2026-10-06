@@ -602,6 +602,33 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::Sm,
         planned: false,
     },
+    // One search over the board, and the setting that turns board embeddings
+    // on. `Sm` like the board read: the board is the orchestrator's. The search
+    // is mutating because a vector or mixed search first embeds what is missing.
+    ToolSpec {
+        wire_name: "hylla_board_search",
+        summary: "Orch-only: searches the board in one call. Filters keep cards in any given columns and any given states (active, archived, waiting); omit both for every card. A query matches by keyword (any word in titles, text, comments, questions, answers, outcomes or file names, ranked by relevance), vector (nearest meaning) or mixed (both, fused by reciprocal rank); vector and mixed are offered only while board embeddings are on, and first embed any card text not yet embedded. Each card says why it matched; filtered counts what was left out; limit pages with a cursor.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_board_search_get",
+        summary: "Orch-only: reads the board search setting: whether board embeddings are on, which declared models.<id> row makes them, and mixed search's fusion constant (rrf_k).",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_board_search_set",
+        summary: "Orch-only: turns board embeddings on or off (off by default). On names a declared models.<id> embedding row; the model is resolved and the board's vector index made before the setting is written, so an unusable model writes nothing.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
     // The orchestrator's own board writes. `Sm`: an unpinned serve only, since
     // the author is a free argument rather than a pin.
     ToolSpec {
@@ -1223,6 +1250,9 @@ mod tests {
             "hylla_admin_phone_link_get",
             "hylla_admin_phone_link_set",
             "hylla_board_get",
+            "hylla_board_search",
+            "hylla_settings_board_search_get",
+            "hylla_settings_board_search_set",
             "hylla_card_create",
             "hylla_card_move",
             "hylla_card_archive",
@@ -1376,6 +1406,9 @@ mod tests {
             ("hylla_card_ask", Wc),
             ("hylla_card_outcome", Wc),
             ("hylla_board_get", Sm),
+            ("hylla_board_search", Sm),
+            ("hylla_settings_board_search_get", Sm),
+            ("hylla_settings_board_search_set", Sm),
             ("hylla_card_create", Sm),
             ("hylla_card_move", Sm),
             ("hylla_card_archive", Sm),

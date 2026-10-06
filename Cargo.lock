@@ -3076,6 +3076,7 @@ dependencies = [
  "camino",
  "futures",
  "hylla-config",
+ "hylla-llm",
  "hylla-model",
  "hylla-storage",
  "hylla-storage-sqlite",

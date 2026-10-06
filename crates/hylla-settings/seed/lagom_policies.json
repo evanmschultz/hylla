@@ -126,6 +126,12 @@
             "override": "Every kanban card with its comments, questions (and answers) and outcomes. Archived cards only with include_archived."
           }
         },
+        "hylla_board_search": {
+          "presence": "keep",
+          "description": {
+            "override": "Searches the board in one call: by column, state, keyword, and by meaning while board embeddings are on."
+          }
+        },
         "hylla_card_archive": {
           "presence": "keep",
           "description": {

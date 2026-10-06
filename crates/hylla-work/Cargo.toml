@@ -12,6 +12,7 @@ authors.workspace = true
 
 [dependencies]
 hylla-config = { path = "../hylla-config" }
+hylla-llm = { path = "../hylla-llm" }
 hylla-model = { path = "../hylla-model" }
 hylla-storage = { path = "../hylla-storage" }
 hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
@@ -32,6 +33,8 @@ libc = "=0.2.186"
 [dev-dependencies]
 async-trait = { workspace = true }
 tempfile = { workspace = true }
+# The deadline-wrapped test hatch for the in-process fixture embedder.
+hylla-llm = { path = "../hylla-llm", features = ["test-doubles"] }
 
 [lints]
 workspace = true

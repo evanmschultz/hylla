@@ -6,13 +6,21 @@
 //! this file. That is the whole separation; there is no filter to forget.
 
 mod attachment;
+mod embed;
 mod head;
+mod search;
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
+pub use embed::{BoardEmbedder, BoardEmbedderError, BoardVectors};
 pub use head::{WorkHead, added_order};
+pub use search::{
+    BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, CardHit, CardKind, CardState,
+    MatchField, MatchReason, MatchVia, SearchMode,
+};
 
 use camino::Utf8Path;
 use futures::TryStreamExt;
@@ -759,6 +767,67 @@ pub enum WorkError {
         /// Which rule refuses it.
         reason: String,
     },
+    /// A board search query held no word to search for.
+    #[error("the search text holds no word to search for")]
+    EmptyQuery,
+    /// A vector or mixed board search was asked of a host holding no board
+    /// embeddings.
+    #[error("vector and mixed board search need board embeddings, and none are wired here")]
+    VectorSearchUnavailable,
+    /// A board search cursor this search did not produce.
+    #[error("{cursor:?} is not a board search cursor")]
+    BadSearchCursor {
+        /// The cursor as given.
+        cursor: String,
+    },
+    /// The board changed since the page a cursor came from, so the next page
+    /// would not continue it.
+    #[error(
+        "the board changed since that page (write {cursor_at}, now {board_at}); search again from the first page"
+    )]
+    SearchCursorStale {
+        /// The write the cursor's page was read at.
+        cursor_at: i64,
+        /// The write the board is at now.
+        board_at: i64,
+    },
+    /// A search query longer than the embedding model's declared input cap.
+    #[error("the search text is over the embedding model's input cap of {cap} tokens{}", tokens.map(|t| format!(" ({t} tokens)")).unwrap_or_default())]
+    QueryTooLong {
+        /// The local count, when the cap was checked here.
+        tokens: Option<usize>,
+        /// The cap in force.
+        cap: usize,
+    },
+    /// The board embedding model failed; nothing it would have written was.
+    #[error("board embedding with {model} failed: {source}")]
+    Embedding {
+        /// The model's id.
+        model: String,
+        /// The failure.
+        #[source]
+        source: hylla_llm::LlmError,
+    },
+    /// A board vector handle whose store carries no vector index.
+    #[error("this work.db handle carries no vector index")]
+    VectorIndexAbsent,
+    /// The work.db vector index and the embedding model disagree on width.
+    #[error("the board vector index is {index} wide and the embedding model returns {model}")]
+    VectorWidthMismatch {
+        /// The index's width.
+        index: NonZeroU32,
+        /// The model's width.
+        model: NonZeroU32,
+    },
+    /// A vector index needs a work.db file to open a second handle on.
+    #[error("board vectors need a work.db file; this work graph has none")]
+    VectorsNeedAFile,
+    /// More rows than one exact vector scan can name.
+    #[error("the board holds {rows} rows, more than one exact vector scan can rank")]
+    BoardTooLargeForVectorScan {
+        /// Open rows in work.db.
+        rows: usize,
+    },
     /// The storage write-contention declaration is absent or invalid.
     #[error(transparent)]
     Config(#[from] ConfigError),
@@ -966,6 +1035,9 @@ pub struct WorkGraph {
     /// The folder `work.db` lives in, which is Hylla's data folder: no file in
     /// it is ever attached or read back. `None` for storage with no folder.
     hylla_data: Option<std::path::PathBuf>,
+    /// The `work.db` file, so a second handle with a vector index can open it.
+    /// `None` for storage handed in whole.
+    path: Option<camino::Utf8PathBuf>,
 }
 
 impl WorkGraph {
@@ -985,6 +1057,31 @@ impl WorkGraph {
     pub async fn open_at(path: &Utf8Path, cascade: &Cascade) -> Result<Self, WorkError> {
         let mut graph = Self::from_storage(Arc::new(open_sqlite_at(path, cascade).await?)).await?;
         graph.hylla_data = path.parent().map(|dir| dir.as_std_path().to_path_buf());
+        graph.path = Some(path.to_owned());
+        Ok(graph)
+    }
+
+    /// A second handle on this graph's `work.db` whose store carries a vector
+    /// index `dim` wide, created on first use. The index lives in the file,
+    /// so every handle on it sees what this one writes.
+    ///
+    /// # Errors
+    /// [`WorkError::VectorsNeedAFile`] for a graph opened from storage alone;
+    /// a store already holding an index of another width, as storage refuses
+    /// it; or as [`open_at`](Self::open_at).
+    pub async fn with_vectors(
+        &self,
+        cascade: &Cascade,
+        dim: NonZeroU32,
+    ) -> Result<Self, WorkError> {
+        let path = self.path.as_deref().ok_or(WorkError::VectorsNeedAFile)?;
+        let storage = open_sqlite_at(path, cascade).await?;
+        storage
+            .configure_embedding_dim(dim)
+            .map_err(StorageError::from)?;
+        let mut graph = Self::from_storage(Arc::new(storage)).await?;
+        graph.hylla_data.clone_from(&self.hylla_data);
+        graph.path = Some(path.to_owned());
         Ok(graph)
     }
 
@@ -1001,6 +1098,7 @@ impl WorkGraph {
             artifact,
             scope,
             hylla_data: None,
+            path: None,
         })
     }
 

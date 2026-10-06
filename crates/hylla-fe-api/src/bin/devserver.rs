@@ -617,6 +617,8 @@ async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
     }
     // Insert-if-absent: an attachment read refuses without a declared limit.
     settings.seed_default_attachment_limits().await?;
+    // Insert-if-absent: board embeddings ship off; a person's choice survives.
+    settings.seed_default_board_search().await?;
     Ok(())
 }
 
@@ -732,7 +734,8 @@ async fn main() -> Result<(), BoxError> {
     let state = hylla_fe_api::router::RouterState::new(api, settings.clone(), work)
         .await?
         .with_settings_write_lock(settings_write)
-        .with_board_person(Author::new(DEVELOPER)?);
+        .with_board_person(Author::new(DEVELOPER)?)
+        .with_board_cascade(cascade.clone());
     // The run bounds are NOT required here: the runner refuses an answer naming whichever is
     // undeclared, so a devserver serving only the board still starts.
     let state = match dirs {

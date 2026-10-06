@@ -553,11 +553,13 @@ const WITNESS_GROUP_MISSING: &str = "group-not-found";
 /// declared mode token, group name, variable name, query key or workflow identity — nor a phone link a
 /// synthesized `enabled: true` with no address could declare. Reaching any of these proves the
 /// parameters deserialized. The board tools' card, column and question refusals come from the
-/// same stage: a synthesized string names no declared column and no stored card or question.
+/// same stage: a synthesized string names no declared column and no stored card or question. A
+/// synthesized board search setting with embeddings on names no model, or a zero `rrf_k`.
 ///
 /// ENUMERATED, never "any error": accepting an unnamed tag is how a re-stubbed handler would pass
 /// this test. Each tag owes a nonempty `data` field naming WHAT it refused, asserted below.
-const WITNESS_DECLARATION_REFUSED: [(&str, &str); 13] = [
+const WITNESS_DECLARATION_REFUSED: [(&str, &str); 14] = [
+    ("invalid-board-search", "field"),
     ("artifact-type-not-found", "name"),
     ("invalid-covers", "name"),
     ("invalid-query-setting", "key"),
