@@ -412,9 +412,9 @@ Read `docs/constitution/process.md` §6 before committing or auditing a delegate
   acronyms; doesn't fit = split.
 - **A BRANCH IS TRASH THE MOMENT ITS WORK IS MERGED** — merge, then delete branch and worktree.
 - `commit_fmt_guard.py` and `subagent_gate.py` are conveniences, NOT boundaries (DL-288). **The
-  boundary is the delegate's ACTUAL tool calls plus the EFFECT-LEVEL COMPARE** (`git status --short`
-  and `git log --oneline -1` before and after each dispatch); an unexplained change is a stop and a
-  security finding. Audit rows are truncated, so an absence there proves nothing.
+  boundary is the delegate's returned report, checked against the EFFECT-LEVEL COMPARE**
+  (`git status --short` and `git log --oneline -1` before and after each dispatch), **plus the
+  independent check stage** (§4, DL-541). An unexplained change is a stop and a security finding.
 - The bare root's `settings.json` is untracked; its hook wiring is re-added by hand.
 
 ## 7. Code understanding — GRAPHIFY-FIRST (HARD RULE)

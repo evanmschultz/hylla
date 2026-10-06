@@ -29,9 +29,6 @@ GUARDS = [
     "rg_replace_guard.py",
     "cargo_target_guard.py",
 ]
-# A PreToolUse hook that records rather than refuses. Failing it closed would
-# block every tool call on a logging fault, so it is named here, not wrapped.
-RECORDERS = {'"$CLAUDE_PROJECT_DIR/.claude/hooks/agent_record.sh"'}
 
 
 def wrapped(guard):
@@ -134,8 +131,6 @@ def settings_wiring():
     commands = settings_commands()
     seen = set()
     for command in commands:
-        if command in RECORDERS:
-            continue
         guard = next((g for g in GUARDS if command == wrapped(g)), None)
         check(guard is not None, "PreToolUse hook is fail-closed: %s" % command,
               "every PreToolUse guard must be exactly %r" % wrapped("<guard>.py"))
