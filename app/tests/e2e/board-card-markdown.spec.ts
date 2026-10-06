@@ -1,5 +1,5 @@
-import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
+import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
 import { workWrite, workWrites } from "./work-writes";
 

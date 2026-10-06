@@ -1,4 +1,3 @@
-import AxeBuilder from "@axe-core/playwright";
 import {
   expect,
   type Locator,
@@ -6,6 +5,7 @@ import {
   type TestInfo,
   test,
 } from "@playwright/test";
+import { AxeBuilder } from "./a11y-scan";
 import {
   fakeKeyboard,
   mountPhoneHandling,

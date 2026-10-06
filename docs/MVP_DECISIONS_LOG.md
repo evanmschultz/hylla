@@ -17740,3 +17740,125 @@ Broken if: a separate "Waiting on you" block returns; a column or card cannot be
 person; a hidden column cannot be shown again; the phone shows more than one column at a time; the
 desktop column count follows the window and not the panel; search ignores a filter it was given;
 vector search is offered while board embeddings are off.
+
+## DL-532 · A CARD'S TEXT STAYS `body` IN THE DATABASE AND API; THE APP LABELS IT "Details"; ATTACHMENTS SHARE ONE "+" (dev-ruled 2026-10-05, in chat)
+
+1. The stored field keeps its name `body` (the work node payload, the Rust types, the board MCP and
+   `card.body`). No migration.
+2. Everywhere the app shows it, the label is "Details" (DL-521), never "About this card".
+3. Attachments: one shared "+" component, the same on phone and desktop. On the phone it sits at the
+   far left of the keyboard bar above the system keyboard and beside Compose; on the desktop on the
+   card. Every attachment shows on its card, tied to the comment or the creation it came with, with
+   its metadata (DL-520 for where files are saved).
+
+Broken if: the label reads anything but "Details"; the "+" is a different component on phone and
+desktop; an attachment shows without the comment or creation it belongs to.
+
+## DL-533 · DEV TOOLING IS NOT PRODUCT; PYTHON IS ITS PINNED LANGUAGE; IT RETIRES PIECE BY PIECE (dev-ruled 2026-10-05, board card 82396e5c: "All your recs look right. Go")
+
+1. Dev tooling (`.claude/hooks`, `.claude/tools`) is not product. Its language is Python, pinned to
+   an exact version in CI and locally. Nothing of it is built into Hylla.
+2. `subagent_gate.py` is frozen: new bypass spellings are logged, not patched. It is deleted once a
+   probe proves workflow agents obey an agent type's `tools` list and reader/builder agent types
+   exist.
+3. `devices.py` and the reap sweep move into `cargo xtask`. Other tools port only when next
+   touched. `fail_closed.py` is deleted once Python is pinned.
+4. The commit-format and image-location guards move into `.githooks/pre-commit`; the `rg -r` and
+   lane-mint guards become settings deny rules; `board.py` is deleted after a second check finds no
+   caller.
+5. `.claude/tools` suites run in the local gate only; the hook suites run on Linux CI with Python
+   pinned.
+6. The agent-audit trio stays until dev lanes run through Hylla (GDD on a copy), when `audit.db`
+   and lagom replace it. The sandbox is not turned on now.
+
+Broken if: CI's Python is unpinned; `subagent_gate.py` gains a spelling patch; a dev tool lands in
+a product crate.
+
+## DL-534 · BOARD ANSWERS OF 2026-10-05 EVENING (dev-ruled, board cards e2e88424, 60578539, 373fff9b)
+
+1. Card attachments the person adds themselves are trusted (attachments card question 2: "yes").
+2. "Hylla's agents message only through the board" is a suggested best practice and the developer's
+   own setup, shipped as a default definition, never hardcoded (amends how DL-501 is described).
+3. Full phone history: build it in the sessions daemon with `alacritty_terminal` (audit card Q1 a).
+   The new dependency is approved (DL-382), pinned exactly.
+4. The board: the focused card takes the whole space the board had (no nested box look). The
+   search, sort and filter controls sit in a sticky collapsible menu behind a ">" / down-arrow
+   control instead of always open (amends DL-517 items 1 and 3). Design screenshots show only
+   what is being kept.
+5. Corner size (DL-425): screenshots of the options, then the developer picks (14-question card
+   item 1, rec e). Text sizes: name now, cut one area at a time with screenshots (item 2 a).
+6. Sending from the board (item 3): a message goes only to the agents @-mentioned in it, no
+   others; agents never see text the person saved but did not send; an answer closes a question
+   and a comment does not; "last keystroke wins" is enough for MVP across devices; card kinds
+   start from Tillsyn's set as sensible defaults, discussed, and users customise them per project.
+7. Agent levels (item 4): the person or the orchestrator above sets an agent's level; an agent may
+   not read one level up; sibling branches' boards are hidden from each other; the person is above
+   every level; an @ to an ended agent is refused, the text kept, with an option to forward it to
+   the orchestrator or to the next agent of that name (a separate id). Agents carry unique ids;
+   names may repeat.
+8. Outside library docs in code summaries (item 5): the recommendations stand (no condensing model
+   at MVP; measure E1–E3 first; raw docs outside the graph only if E1 fails; skip list and full-doc
+   fetch later; record types, traits, macros and constants before MVP).
+9. Security patches (item 7): a named security fix is taken at once and the phone is told.
+
+Broken if: an @-message reaches an agent it did not name; unsent text reaches any agent; the
+board's controls stay permanently open; agent ids repeat.
+
+## DL-535 · MORE BOARD ANSWERS OF 2026-10-05 (dev-ruled, cards 1c23e4c4, 3d9ae280, 71b78f30; orchestrator ruling on DL-533 item 4 under DL-337 item 10)
+
+1. Agent ids are UUIDv7; names may repeat. A restarted or compacted agent keeps the same id, each
+   restart logged as an event on it.
+2. The two demos (security reach via the dependency graph; a new link across math papers) are
+   release-blocking MVP.
+3. An editable default rule keeps agents out of Downloads, Documents and Desktop.
+4. The 8 compiled code formatters stay for now; whether they become user-declared rows is a
+   decision to finalise before release (prerelease checklist).
+5. Doc-comment ownership rules 2–6 are adopted as recommended.
+6. The system agent is fresh per request, the person's approvals last and are listed with a Remove
+   button, and its actions are plain code, not the model.
+7. The two expired Tillsyn secret memory files are deleted (done 2026-10-05).
+8. The three unruled vision ideas belong in the prototype board, linked to the decisions they
+   touch; they are settled in the walkthrough, not here.
+9. The scroll-back redraw stopgap stays until full phone history (DL-534 item 3) lands, then is
+   deleted in that lane. Phone board columns keep a peek of the next column, as Trello does.
+10. `hylla_researcher` stays: the sealed read-only research server, off for now, turned back on
+    for subagents once the corpus holds real data, with its config moved out of `.codex/`.
+11. DL-533 item 4, deny-rule half: settings deny rules do NOT replace the `rg -r` and lane-mint
+    hooks. They cannot express a third of the refused cases and would refuse read-only searches
+    the hooks allow, so the hooks stay and no deny rules are added.
+
+Broken if: an agent id repeats; a compacted agent gets a new id; a demo is cut from MVP without a
+new ruling; deny rules for those two guards appear in settings.
+
+## DL-536 · AUTO MODE STAYS; SAFETY GUARDS ARE PROVEN RED-FIRST (dev-ruled 2026-10-05, board card dde2ef85: "A")
+
+1. Auto mode stays the default permission mode (set by /doctor, 2026-10-05).
+2. Its classifier refuses edits that weaken a safety guard, so for safety-guard code the verify
+   stage (HYLLA §4) proves a guard by running its test against the code from before the guard (or
+   before the change) — git always has it — and watching it fail. Everything else keeps the
+   ordinary break-on-purpose check.
+3. Hardening a guard is never blocked. If a hand-made break is ever truly needed, the developer
+   switches that session out of auto mode for that check.
+
+Broken if: a safety guard lands with no test watched failing against the earlier code.
+
+## DL-537 · TEST WINDOWS PARK ON AEROSPACE WORKSPACE D; THE AUTO-QUESTION POINTER ONLY WHEN THE WORDS MATCH (dev-ruled 2026-10-05, cards 90ea1912 and c20b580e)
+
+1. Lane test-app windows park on the developer's AeroSpace workspace D (not a separate
+   `hylla-lanes` workspace), so they are in reach and never in the workspace he works in.
+2. An auto-question's box says "The card above is the question." only when the question's words
+   match the card's exactly; otherwise it shows the question's own words; once answered, the line
+   is hidden.
+
+Broken if: a test window opens in the developer's current workspace; the pointer shows beside a
+question whose words differ from the card.
+
+## DL-538 · A CALL OUT OF THE ARTIFACT STORES A MACHINE-FREE IDENTITY, NEVER A PATH ON THIS MAC (dev-ruled 2026-10-05, card fd6c3153: "a"; extends DL-348 item 4)
+
+1. A call into the standard library or a dependency is stored as the package, its version and the
+   path inside the package (e.g. `crate:itoa@1.0.18/src/lib.rs`, `std@1.99.0/core/src/fmt/mod.rs`),
+   never an absolute path such as the toolchain or registry directory.
+2. Two machines ingesting the same code store the same bytes, and no user name is stored.
+
+Broken if: any stored call target holds an absolute path; the same tree ingested on two machines
+stores different call bytes.

@@ -64,10 +64,6 @@
           },
           {
             "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" commit_fmt_guard.py || exit 2"
-          },
-          {
-            "type": "command",
             "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" rg_replace_guard.py || exit 2"
           },
           {

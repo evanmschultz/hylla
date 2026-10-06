@@ -427,6 +427,29 @@ def ensure_refuses_existing():
         fail("ensure wrote its marker into a dir it did not mint")
 
 
+def home_only_in_a_dir_minted_with_one():
+    """A test dir minted before lane apps had a HOME of their own may hold saved folders in the
+    developer's home; home_env refuses it, naming the release, and adds nothing to it."""
+    root = new_root("homed")
+    path, _ = lt.ensure("fresh", root)
+    if not os.path.isdir(os.path.join(path, lt.HOME)):
+        fail("ensure minted a test dir without its lane HOME")
+    env, _ = lt.home_env("fresh", root)
+    if env.get("HOME") != os.path.join(path, lt.HOME):
+        fail(f"home_env did not hand a fresh job its own HOME: {env}")
+    old = lt.testdir("old", root)
+    os.makedirs(os.path.join(old, lt.DATA))
+    with open(os.path.join(old, lt.MARKER), "w") as fh:
+        fh.write("old\n")
+    with open(os.path.join(old, lt.DATA, "settings.db"), "w") as fh:
+        fh.write("saved spaces\n")
+    err = _raises(lambda: lt.home_env("old", root))
+    if not isinstance(err, lt.LaneTestError) or "lanes.py release old" not in str(err):
+        fail(f"home_env did not refuse a test dir minted before lane HOMEs: {err!r}")
+    if os.path.lexists(os.path.join(old, lt.HOME)):
+        fail("home_env added a HOME to a test dir minted before lane HOMEs")
+
+
 def keeper_needs_ttl():
     root = new_root("ttl")
     for ttl in (0, -1, None):
@@ -496,7 +519,8 @@ def main():
                  held_dir_kept, library_state_cleared, keeper_needs_ttl,
                  sweep_releases_only_dead_lanes, job_names_map_one_to_one, identifiers_are_exact,
                  unusable_pids_refused, truly_reused_pid_survives, library_symlinks_kept,
-                 recheck_before_rmtree, ensure_refuses_existing, unrecorded_daemon_stopped):
+                 recheck_before_rmtree, ensure_refuses_existing, unrecorded_daemon_stopped,
+                 home_only_in_a_dir_minted_with_one):
         try:
             case()
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip

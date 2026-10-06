@@ -29,6 +29,18 @@ cargo nextest run -p <crate>     # focused tests
 target dir — they write no artefacts, and the guard lets them through. Machine-specific paths live in `.hylla/MACHINE.md`
 (untracked), never here.
 
+## Python for the dev tooling (DL-533)
+
+- The hooks and tools under `.claude/` and `.githooks/` are Python. Its version is pinned.
+- **CI:** exactly `3.14.8`, installed by `actions/setup-python` in every job that runs Python. The
+  pin and its WHY are in `.github/workflows/ci.yml`'s header.
+- **Locally:** the same minor, `3.14`. `python3 --version` must print `Python 3.14.x`.
+- A different minor locally is a different interpreter from CI's. A suite green on it proves
+  nothing about CI.
+- **Not enforced locally yet:** `cargo xtask ci-job lint` only checks that `python3` is on PATH, not
+  its version.
+- Moving the pin follows §2's rule: the newest stable older than 72h, in CI and here together.
+
 ## 2.1 Pre-push gate recipe
 
 **A GATE TESTS ONLY WHAT CHANGED (DL-440).**

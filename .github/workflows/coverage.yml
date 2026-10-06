@@ -20,7 +20,8 @@
 # would judge the same commit twice. Nextest's default-filter keeps the crate
 # out of this instrumented run.
 #
-# Pins: see ci.yml's header; cargo-llvm-cov 0.9.1 (2026-09-06),
+# Pins: see ci.yml's header (Python and actions/setup-python included);
+# cargo-llvm-cov 0.9.1 (2026-09-06),
 # actions/upload-artifact v7.0.1 (2026-04-10).
 
 name: coverage
@@ -91,6 +92,12 @@ jobs:
               with:
                   tool: cargo-nextest@0.9.146,cargo-llvm-cov@0.9.1
                   fallback: none
+
+            # The same pinned Python as ci.yml's `test` job, for the same tests.
+            - name: Install Python
+              uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+              with:
+                  python-version: 3.14.8
 
             # BEFORE the entry point: the workspace suite includes tests that
             # spawn the declared language servers. Same pins as ci.yml.

@@ -29,6 +29,15 @@ os.environ[reap.SCRATCH_VAR] = SCRATCH
 os.environ.pop(reap.REQUIRE_MOUNT_VAR, None)
 os.environ.pop(reap.SESSION_ROOT_VAR, None)
 reap.init_root(SCRATCH)
+# CI's runners have no git identity; a developer's machine does, in the global config. A setup
+# commit that needs that identity passes here and fails there, and the failure surfaces as a wrong
+# verdict much later. So every git in this suite sees CI's condition: no global or system config,
+# and no identity guessed from the host name. A repository a case commits in declares its own.
+GITCONFIG = os.path.join(BOX, "gitconfig")
+with open(GITCONFIG, "w") as _fh:
+    _fh.write("[user]\n\tuseConfigOnly = true\n")
+os.environ["GIT_CONFIG_GLOBAL"] = GITCONFIG
+os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
 import lanetest  # noqa: E402
 import lanegraph  # noqa: E402
 
@@ -628,15 +637,31 @@ def foreign_reap_failures() -> list[str]:
         git("add", "-A", cwd=src)
         git("commit", "-q", "-m", "feat(x): crate", cwd=src)
         bage = root / "bage"
-        git("clone", "-q", "--bare", str(src), str(bage), cwd=root)
-        git("worktree", "add", "-q", str(bage / "main"), "main", cwd=bage)
-        git("update-ref", "refs/remotes/origin/main", "main", cwd=bage)
         lane, branch = bage / "lanes" / f"{land.PREFIX}speed", f"{land.BRANCH_PREFIX}speed"
-        git("worktree", "add", "-q", "--lock", "--reason", "lane pid=999999 job=speed",
-            "-b", branch, str(lane), "main", cwd=bage)
-        (lane / "fast.txt").write_text("fast\n")
-        git("add", "-A", cwd=lane)
-        git("commit", "-q", "-m", "perf(x): fast", cwd=lane)
+        # A clone does not carry `src`'s local identity, and the lane's commit needs one. Every step
+        # is checked: an unchecked failed commit leaves the lane dirty and its branch at main, which
+        # reads as --reap refusing a merged lane.
+        def setup(*steps) -> str | None:
+            for args, cwd in steps:
+                done = git(*args, cwd=cwd)
+                if done.returncode:
+                    return (f"control: git {' '.join(args[:2])} in the other repository failed: "
+                            f"{(done.stderr or done.stdout).strip()}")
+            return None
+
+        failed = setup(
+            (("clone", "-q", "--bare", str(src), str(bage)), root),
+            (("config", "user.email", "t@t"), bage),
+            (("config", "user.name", "t"), bage),
+            (("worktree", "add", "-q", str(bage / "main"), "main"), bage),
+            (("update-ref", "refs/remotes/origin/main", "main"), bage),
+            (("worktree", "add", "-q", "--lock", "--reason", "lane pid=999999 job=speed",
+              "-b", branch, str(lane), "main"), bage))
+        if not failed:
+            (lane / "fast.txt").write_text("fast\n")
+            failed = setup((("add", "-A"), lane), (("commit", "-q", "-m", "perf(x): fast"), lane))
+        if failed:
+            return [failed]
         target = Path(SCRATCH) / "bage-gate-lane-speed"
         decoy = Path(SCRATCH) / "hylla-gate-lane-speed"
         for t in (target, decoy):

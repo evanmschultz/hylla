@@ -946,7 +946,7 @@ def app_launch_parks_its_window():
         try:
             got, err = attempt(lambda: lanes.launch_app(
                 job, "/x/App.app", conf, "/x/data", root=root, watch_s=0,
-                launch=lambda bundle, env, logf, app=app: app.pid, park=park,
+                launch=lambda bundle, env, logf, args=(), app=app: app.pid, park=park,
                 sleep=lambda s: None, watch=lambda ids, log=log: FakeWatch(log)))
             if not refuse and (err or got[2] != "parked 1 window(s)"
                                or log != ["watch", ("park", app.pid), "stop"]):
@@ -966,8 +966,92 @@ def app_launch_parks_its_window():
             app.wait()
 
 
+HOME_VARS = ("ZDOTDIR", "HISTFILE", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME",
+             "XDG_STATE_HOME")
+
+
+def app_launch_gets_a_lane_home():
+    """A lane app given the developer's HOME rooted its explorer, search and terminals at his home
+    folder; macOS asked him for Desktop, Documents and Downloads, and its terminals ran his shell
+    startup files and history. Every launch carries the job's own HOME, ZDOTDIR, HISTFILE and XDG
+    dirs inside its test dir, opens on a folder there, and no caller can point one elsewhere."""
+    import lanetest
+    lanetest.LIBRARY = os.path.join(BOX, "Library")
+    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
+    _, root = fake_xcode_root("lanehome")
+    conf = {"identifier": "app.hylla.test.homed"}
+    real = lanes.focus.real_home()
+    app = subprocess.Popen(["/bin/sleep", "300"])
+    seen = []
+
+    def launch(bundle, env, logf, args=(), app=app):
+        seen.append((dict(env), list(args)))
+        return app.pid
+
+    def run(job, env):
+        return attempt(lambda: lanes.launch_app(
+            job, "/x/App.app", conf, "/x/data", root=root, env=env, watch_s=0, launch=launch,
+            park=lambda pid: "parked", sleep=lambda s: None, watch=lambda ids: FakeWatch([])))
+    try:
+        _, err = run("homed", {"TAURI_WEBDRIVER_PORT": "1"})
+        home = os.path.join(lanetest.testdir("homed", root), "home")
+        env, args = seen[-1] if seen else ({}, [])
+        if err or env.get("HOME") != home:
+            fail(f"the launch did not carry the job's own HOME {home}: {env.get('HOME')} {err}")
+        if env.get("ZDOTDIR") != home:
+            fail(f"ZDOTDIR is not the lane HOME whose startup files were written: {env}")
+        for var in HOME_VARS:
+            value = env.get(var) or ""
+            if not value.startswith(home + os.sep) and value != home:
+                fail(f"{var}={value!r} is not inside the lane HOME {home}")
+        if env.get("HYLLA_DATA_DIR") != "/x/data" or env.get("TAURI_WEBDRIVER_PORT") != "1":
+            fail(f"the launch lost the data dir or the caller's own variables: {env}")
+        workspace = os.path.join(home, "workspace")
+        if args != [workspace] or not os.path.isdir(workspace):
+            fail(f"the app is not launched on a folder inside its lane HOME: {args}")
+        for name in (".zshenv", ".zprofile", ".zshrc", ".zlogin"):
+            path = os.path.join(home, name)
+            text = ""
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8") as fh:
+                    text = fh.read()
+            code = [ln for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+            if not code or any(not ln.startswith("export HISTFILE=") for ln in code) \
+                    or real in text:
+                fail(f"{name} is not the minimal startup file that sources nothing: {text!r}")
+        for bad in ({"HOME": real}, {"ZDOTDIR": real}, {"HISTFILE": real + "/.zsh_history"},
+                    {"XDG_CONFIG_HOME": "/tmp"}):
+            before = len(seen)
+            _, err = run("homed", bad)
+            if not isinstance(err, lanes.focus.FocusError) or len(seen) != before:
+                fail(f"a caller's {bad} was not refused before launch: {err}")
+        rep = lanetest.release("homed", root, sim_runner=sims, lsof=unheld)
+        if os.path.lexists(home):
+            fail(f"release left the lane HOME behind: {rep}")
+
+        # A data dir from before lane HOMEs may hold spaces rooted at the developer's home, which
+        # a relaunch restores and authorizes.
+        old, old_data = lanetest.ensure("olddata", root)
+        shutil.rmtree(os.path.join(old, "home"), ignore_errors=True)
+        with open(os.path.join(old_data, "settings.db"), "w") as fh:
+            fh.write("saved spaces\n")
+        before = len(seen)
+        _, err = run("olddata", {})
+        if not isinstance(err, lanetest.LaneTestError) or len(seen) != before \
+                or "lanes.py release olddata" not in str(err):
+            fail(f"a data dir from before lane HOMEs was launched, not refused: {err!r}")
+        if os.path.lexists(os.path.join(old, "home")):
+            fail("the refused launch added a HOME to a data dir from before lane HOMEs")
+        lanetest.release("olddata", root, sim_runner=sims, lsof=unheld)
+    finally:
+        app.kill()
+        app.wait()
+
+
 def main():
-    for case in (app_launch_parks_its_window, sim_viewer_is_opt_in_reused_and_closed,
+    for case in (app_launch_gets_a_lane_home, app_launch_parks_its_window,
+                 sim_viewer_is_opt_in_reused_and_closed,
                  warm_lane_runs_its_own_code, stale_seed_refused, failed_refresh_keeps_seed,
                  clone_waits_for_swap, refuses_what_it_did_not_mint,
                  dead_refresh_leftovers_cleared, sweep_keeps_seeds, identities_never_collide,
