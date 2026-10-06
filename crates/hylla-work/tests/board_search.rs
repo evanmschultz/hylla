@@ -383,6 +383,33 @@ async fn keyword_search_reads_past_the_index_page_and_reports_every_cut() {
     assert_eq!(all.cards.len(), 45, "no limit asked, none applied");
     assert!(!all.truncated && all.next_cursor.is_none());
 
+    // The work counted is the work done: every index hit on every page, and
+    // every row of the board, read once.
+    {
+        use futures::TryStreamExt;
+        use hylla_model::{EdgeQuery, NodeQuery};
+        let nodes: Vec<hylla_model::Node> = work
+            .storage()
+            .nodes(NodeQuery::default())
+            .try_collect()
+            .await
+            .expect("nodes");
+        let edges: Vec<hylla_model::Edge> = work
+            .storage()
+            .edges(EdgeQuery::default())
+            .try_collect()
+            .await
+            .expect("edges");
+        assert_eq!(nodes.len(), 45, "control: one row per card, nothing else");
+        assert_eq!(all.report.keyword_hits_read, 45, "{:?}", all.report);
+        assert_eq!(
+            all.report.board_rows_read,
+            nodes.len() + edges.len(),
+            "{:?}",
+            all.report
+        );
+    }
+
     let mut req = BoardSearch {
         query: keyword("egret"),
         limit: NonZeroUsize::new(20),

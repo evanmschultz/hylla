@@ -53,6 +53,11 @@ impl WorkHead {
         self.rows.len()
     }
 
+    /// Every edge this view read.
+    pub(crate) fn edge_count(&self) -> usize {
+        self.from.values().map(Vec::len).sum()
+    }
+
     /// The ids of every node of `kind`, in id order.
     #[must_use]
     pub fn ids_of(&self, kind: WorkNodeKind) -> Vec<NodeId> {

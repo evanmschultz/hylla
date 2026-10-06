@@ -3078,6 +3078,8 @@ dependencies = [
  "hylla-config",
  "hylla-llm",
  "hylla-model",
+ "hylla-search",
+ "hylla-settings",
  "hylla-storage",
  "hylla-storage-sqlite",
  "libc",

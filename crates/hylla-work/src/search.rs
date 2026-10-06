@@ -29,8 +29,8 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use hylla_llm::EmbedOutcome;
 use hylla_model::{
-    BaseScale, EmbeddingFacet, MatchTier, NodeId, PositiveWeight, SearchHit, SearchQuery, Snapshot,
-    SnapshotPredicate, UnitWeight, VectorSearchMode,
+    ArtifactRef, BaseScale, EmbeddingFacet, MatchTier, NodeId, PositiveWeight, SearchHit,
+    SearchQuery, Snapshot, SnapshotPredicate, UnitWeight, VectorSearchMode,
 };
 use hylla_search::Normalized;
 use hylla_storage::{EmbeddingOutcome, EmbeddingWrite};
@@ -262,6 +262,13 @@ pub struct BoardSearchReport {
     pub not_embedded: Vec<NodeId>,
     /// Vector hits on nodes written after the pinned write, left out.
     pub newer_than_view: usize,
+    /// Node and edge rows read to see the board at the pinned write: the
+    /// search's own cost, counted so a change to it can be compared.
+    #[serde(default)]
+    pub board_rows_read: usize,
+    /// Keyword index hits read, across every page drained.
+    #[serde(default)]
+    pub keyword_hits_read: usize,
 }
 
 /// One page of a board search.
@@ -301,6 +308,36 @@ fn parse_cursor(raw: &str) -> Result<(i64, usize), WorkError> {
         at.parse().map_err(|_| bad())?,
         offset.parse().map_err(|_| bad())?,
     ))
+}
+
+/// Fails on a hit from outside `artifact`: every leg reads this board's scope
+/// alone, so such a hit means a store ignored the scope, and it is never
+/// passed on.
+fn refuse_foreign(artifact: &ArtifactRef, id: &NodeId) -> Result<(), WorkError> {
+    let own = format!("{artifact}/");
+    if id.as_str().starts_with(&own) {
+        Ok(())
+    } else {
+        Err(WorkError::SearchOutOfScope { id: id.clone() })
+    }
+}
+
+/// One vector scan's hits, refused when any is foreign or when they fill all
+/// `k` slots. Scope is checked first: a scan that ignored the scope also
+/// overfills, and the leak is the fault to name.
+fn checked_scan(
+    artifact: &ArtifactRef,
+    hits: Vec<SearchHit>,
+    k: NonZeroU32,
+    rows: usize,
+) -> Result<Vec<SearchHit>, WorkError> {
+    for hit in &hits {
+        refuse_foreign(artifact, &hit.id)?;
+    }
+    if hits.len() >= k.get() as usize {
+        return Err(WorkError::BoardTooLargeForVectorScan { rows });
+    }
+    Ok(hits)
 }
 
 /// The words of `text` as the match check compares them: maximal runs of
@@ -577,7 +614,10 @@ impl WorkGraph {
             Some((_, offset)) => offset,
             None => 0,
         };
-        let mut report = BoardSearchReport::default();
+        let mut report = BoardSearchReport {
+            board_rows_read: head.row_count() + head.edge_count(),
+            ..BoardSearchReport::default()
+        };
         let board = Board::read(&head, req, &mut report)?;
 
         let ranked: Option<Ranked> = match (&req.query, vectors) {
@@ -678,6 +718,7 @@ impl WorkGraph {
                 },
             )
             .await?;
+            report.keyword_hits_read += page.items.len();
             for found in page.items {
                 let Some(piece) = board.pieces.get(&found.id) else {
                     self.refuse_foreign(&found.id)?;
@@ -726,12 +767,7 @@ impl WorkGraph {
     /// branch: every leg reads this board's scope alone, so such a hit means
     /// a store ignored the scope, and it is never passed on.
     fn refuse_foreign(&self, id: &NodeId) -> Result<(), WorkError> {
-        let own = format!("{}/", self.artifact);
-        if id.as_str().starts_with(&own) {
-            Ok(())
-        } else {
-            Err(WorkError::SearchOutOfScope { id: id.clone() })
-        }
+        refuse_foreign(&self.artifact, id)
     }
 
     /// Vector ranking: embeds what is missing, then scores every vector in
@@ -766,14 +802,16 @@ impl WorkGraph {
             .ok()
             .and_then(NonZeroU32::new)
             .ok_or(WorkError::BoardTooLargeForVectorScan { rows })?;
-        let scan = || {
-            hylla_search::vector_search(
+        let scan = || async {
+            let hits = hylla_search::vector_search(
                 store,
                 &query,
                 k,
                 Some(&self.scope),
                 VectorSearchMode::Exact,
             )
+            .await?;
+            checked_scan(&self.artifact, hits, k, rows)
         };
         let mut hits = scan().await?;
 
@@ -812,15 +850,11 @@ impl WorkGraph {
             hylla_search::vector::apply_embedding_outcomes(store, &self.scope, writes).await?;
             hits = scan().await?;
         }
-        if hits.len() >= k.get() as usize {
-            return Err(WorkError::BoardTooLargeForVectorScan { rows });
-        }
 
         let mut ranked = Ranked::default();
         let mut embedded: HashSet<NodeId> = HashSet::new();
         for found in hits {
             let Some(piece) = board.pieces.get(&found.id) else {
-                self.refuse_foreign(&found.id)?;
                 if head.row_of(&found.id).is_err() {
                     report.newer_than_view += 1;
                 }
@@ -967,6 +1001,55 @@ mod tests {
                 .to_vec()
         );
         assert!(words(" -- !! ").is_empty());
+    }
+
+    fn scanned(artifact: &ArtifactRef, n: usize) -> Vec<SearchHit> {
+        (0..n)
+            .map(|i| SearchHit {
+                id: hylla_model::NodeIdBuilder::new(artifact)
+                    .segment(format!("card/c{i}"))
+                    .build(),
+                kind: "work.Card".into(),
+                name: format!("c{i}").into(),
+                language: None,
+                score: 0.5,
+                veracity: None,
+                matched_facet: Some(EmbeddingFacet::Content),
+                approximate: Some(false),
+                match_tier: MatchTier::Blended,
+                explored: None,
+            })
+            .collect()
+    }
+
+    /// A scan that ignored the scope comes back both foreign and full. The
+    /// leak is what it reports, never "board too large".
+    #[test]
+    fn a_leaked_vector_scan_is_refused_as_out_of_scope_before_its_size() {
+        let own = ArtifactRef::new("hylla.work", "main").expect("artifact");
+        let other = ArtifactRef::new("hylla.work", "feature").expect("artifact");
+        let k = NonZeroU32::new(3).expect("non-zero");
+        let rows = 2;
+
+        // Full and foreign: out of scope, naming the foreign row.
+        let mut leaked = scanned(&own, 1);
+        leaked.extend(scanned(&other, 3));
+        let err = checked_scan(&own, leaked, k, rows).expect_err("leak");
+        assert!(
+            matches!(&err, WorkError::SearchOutOfScope { id } if id.as_str().starts_with("hylla.work@feature/")),
+            "{err:?}"
+        );
+        // Controls: full and own is too large; within k and own passes.
+        assert!(matches!(
+            checked_scan(&own, scanned(&own, 3), k, rows),
+            Err(WorkError::BoardTooLargeForVectorScan { rows: 2 })
+        ));
+        assert_eq!(
+            checked_scan(&own, scanned(&own, 2), k, rows)
+                .expect("fits")
+                .len(),
+            2
+        );
     }
 
     #[test]

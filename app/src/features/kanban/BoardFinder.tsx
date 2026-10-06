@@ -52,8 +52,25 @@ const AUTHOR = "author:";
 /** A control's height: one touch target, the size every board button has. */
 const TALL = "h-(--touch-target)";
 
-/** The same for a select, whose own height is keyed to its `data-size`. */
-const TALL_SELECT = "data-[size=default]:h-(--touch-target)";
+/**
+ * A control in a narrow panel: its words wrap instead of running past the
+ * panel's edge, it is never wider than the row, and it stays at least one
+ * touch target tall. A word longer than the row breaks rather than hides.
+ */
+const WRAPS =
+  "h-auto min-h-(--touch-target) max-w-full whitespace-normal text-left [overflow-wrap:anywhere]";
+
+/**
+ * A row this narrow gives its words the room an icon and side padding would
+ * take, so each word fits a line whole. The words still say what the icon
+ * did. Keyed to the finder's own width, since a panel of any size holds it.
+ */
+const NARROW_ICON = "@max-[10rem]:hidden";
+const NARROW_PAD = "@max-[10rem]:px-1.5";
+
+/** The same for a select, whose own height and one-line value are keyed to
+ * its `data-size` and its value slot. */
+const TALL_SELECT = `${WRAPS} ${NARROW_PAD} @max-[10rem]:gap-0.5 @max-[10rem]:pr-1 data-[size=default]:h-auto data-[size=default]:min-h-(--touch-target) *:data-[slot=select-value]:line-clamp-none`;
 
 /** The words each search mode is offered by. */
 export const MODE_LABEL: Readonly<Record<BoardSearchMode, string>> = {
@@ -157,7 +174,7 @@ export function BoardFinder({
     <section
       aria-label="Find cards"
       data-testid="kanban-finder"
-      className="flex flex-col gap-2"
+      className="@container flex flex-col gap-2"
     >
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-0 max-w-md flex-[1_1_14rem]">
@@ -173,13 +190,16 @@ export function BoardFinder({
               }
             }}
             aria-label="Search cards"
-            placeholder="Search cards"
+            // One short word, so it fits the narrowest panel; the box's name
+            // says the rest.
+            placeholder="Search"
             autoCapitalize="off"
             autoCorrect="off"
             spellCheck={false}
             data-testid="kanban-search"
-            // The browser's own clear mark would sit beside ours.
-            className={`${TALL} pr-(--touch-target) [&::-webkit-search-cancel-button]:hidden`}
+            // The browser's own clear mark would sit beside ours. Room is
+            // kept for ours only while it shows.
+            className={`${TALL} ${filter.text === "" ? "" : "pr-(--touch-target)"} [&::-webkit-search-cancel-button]:hidden`}
           />
           {filter.text !== "" && (
             <button
@@ -205,8 +225,12 @@ export function BoardFinder({
               aria-labelledby={modeId}
               className={TALL_SELECT}
             >
-              <HugeiconsIcon icon={Search01Icon} aria-hidden="true" />
-              <span className="truncate">
+              <HugeiconsIcon
+                icon={Search01Icon}
+                aria-hidden="true"
+                className={NARROW_ICON}
+              />
+              <span className="min-w-0">
                 <span id={modeId}>Search by:</span> <SelectValue />
               </span>
             </SelectTrigger>
@@ -234,8 +258,12 @@ export function BoardFinder({
             aria-labelledby={sortId}
             className={TALL_SELECT}
           >
-            <HugeiconsIcon icon={Sorting05Icon} aria-hidden="true" />
-            <span className="truncate">
+            <HugeiconsIcon
+              icon={Sorting05Icon}
+              aria-hidden="true"
+              className={NARROW_ICON}
+            />
+            <span className="min-w-0">
               <span id={sortId}>Sort:</span> <SelectValue />
             </span>
           </SelectTrigger>
@@ -255,7 +283,8 @@ export function BoardFinder({
           data-testid="kanban-filters-toggle"
           onClick={() => setOpen((v) => !v)}
           // Pressed while open: filled and bordered, never by shade alone.
-          className="aria-expanded:border-primary aria-expanded:bg-accent aria-expanded:text-accent-foreground"
+          // In a narrow panel the count drops under the word.
+          className={`${WRAPS} flex-wrap aria-expanded:border-primary aria-expanded:bg-accent aria-expanded:text-accent-foreground`}
         >
           <HugeiconsIcon icon={FilterHorizontalIcon} aria-hidden="true" />
           Filters
@@ -326,6 +355,7 @@ export function BoardFinder({
           pressed={filter.waiting}
           onPressedChange={(waiting) => set({ waiting })}
           data-testid="kanban-filter-waiting"
+          className={`${WRAPS} ${NARROW_PAD}`}
         >
           Waiting on you
         </TickToggle>
@@ -333,6 +363,7 @@ export function BoardFinder({
           pressed={filter.files}
           onPressedChange={(files) => set({ files })}
           data-testid="kanban-filter-files"
+          className={`${WRAPS} ${NARROW_PAD}`}
         >
           Has files
         </TickToggle>
@@ -352,9 +383,9 @@ export function BoardFinder({
                   data-filter-chip={chip.key}
                   aria-label={`Remove filter ${chip.words}`}
                   onClick={() => set(chip.off)}
-                  className={`${TALL} flex max-w-full items-center gap-1.5 rounded-md border border-primary/60 bg-secondary px-3 text-sm text-secondary-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring`}
+                  className={`${WRAPS} flex items-center gap-1.5 rounded-md border border-primary/60 bg-secondary px-3 ${NARROW_PAD} @max-[10rem]:gap-1 @max-[10rem]:pr-1 text-sm text-secondary-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring`}
                 >
-                  <span className="truncate">{chip.words}</span>
+                  <span className="min-w-0">{chip.words}</span>
                   <HugeiconsIcon
                     icon={Cancel01Icon}
                     size={14}
@@ -387,6 +418,7 @@ export function BoardFinder({
             variant="ghost"
             size="touch"
             data-testid="kanban-filters-clear"
+            className={WRAPS}
             onClick={() => onFilter({ ...NO_FILTER })}
           >
             Clear filters
@@ -398,7 +430,9 @@ export function BoardFinder({
           role="alert"
           data-tone="error"
           data-testid="kanban-search-error"
-          className="text-sm font-medium text-destructive"
+          // A setting's name is one long word; it breaks rather than runs
+          // past a narrow panel.
+          className="text-sm font-medium text-destructive [overflow-wrap:anywhere]"
         >
           The search failed: {searchError}
         </p>
