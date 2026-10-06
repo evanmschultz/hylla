@@ -8,7 +8,7 @@ exclude = ["app/src-tauri", "mobile/src-tauri"]
 version = "0.0.1"
 edition = "2024"
 # WHY equal to rust-toolchain.toml: the only compiler we build and test with is the declared floor.
-rust-version = "1.98.1"
+rust-version = "1.99.0"
 license = "Apache-2.0"
 repository = "https://github.com/evanmschultz/hylla"
 authors = ["Evan Schultz <evan@hylla.io>"]
@@ -23,7 +23,7 @@ authors = ["Evan Schultz <evan@hylla.io>"]
 # version or the shell stops resolving.
 tokio = { version = "=1.53.1", features = ["rt-multi-thread", "macros", "sync", "fs", "time"] }
 futures = "=0.3.34"
-async-trait = "=0.1.89"
+async-trait = "=0.1.92"
 # serde / data
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.151", features = ["preserve_order"] }

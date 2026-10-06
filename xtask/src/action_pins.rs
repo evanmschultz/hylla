@@ -827,7 +827,7 @@ pub fn pinned_channel(root: &Path) -> Result<String> {
             .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
     {
         bail!(
-            "rust-toolchain.toml: channel `{channel}` floats; pin an exact release such as 1.98.1"
+            "rust-toolchain.toml: channel `{channel}` floats; pin an exact release such as 1.99.0"
         );
     }
     Ok(channel.to_owned())
@@ -1093,7 +1093,7 @@ mod tests {
     }
 
     fn of(body: &str) -> Vec<String> {
-        problems(CI_WORKFLOW, &wf(body), "1.98.1")
+        problems(CI_WORKFLOW, &wf(body), "1.99.0")
     }
 
     #[test]
@@ -1162,11 +1162,11 @@ mod tests {
                 "            - uses: dtolnay/rust-toolchain@{SHA} # master\n              with:\n{t}"
             )
         };
-        assert!(of(&step("                  toolchain: 1.98.1\n")).is_empty());
+        assert!(of(&step("                  toolchain: 1.99.0\n")).is_empty());
         assert!(
             of(&step("                  toolchain: stable\n"))
                 .iter()
-                .any(|p| p.contains("pins `1.98.1`"))
+                .any(|p| p.contains("pins `1.99.0`"))
         );
         assert!(
             of(&step("                  components: clippy\n"))
@@ -1244,7 +1244,7 @@ mod tests {
         red(
             &format!(
                 "            - uses: dtolnay/rust-toolchain@{SHA} # master\n              \
-                 toolchain: 1.98.1\n"
+                 toolchain: 1.99.0\n"
             ),
             "`toolchain:` is declared outside `with:`",
         );
@@ -1262,7 +1262,7 @@ mod tests {
                 "            - uses: DTolnay/Rust-Toolchain@{SHA} # master\n              \
                  with:\n                  toolchain: stable\n"
             ),
-            "pins `1.98.1`",
+            "pins `1.99.0`",
         );
         red(
             &format!(
@@ -1295,13 +1295,13 @@ mod tests {
             "name: x\npermissions: read-all\njobs:\n    a:\n        permissions: {contents: write}\n",
             "name: x\npermissions: read-all\njobs: {a: {steps: []}}\n",
         ] {
-            let p = problems(CI_WORKFLOW, src, "1.98.1");
+            let p = problems(CI_WORKFLOW, src, "1.99.0");
             assert!(p.iter().any(|m| m.contains("flow-style")), "{src}\n{p:?}");
         }
         // `{}` names nothing, so nothing hides in it; a matrix holds no rule subject.
         let src = "name: x\npermissions: {}\njobs:\n    a:\n        strategy:\n            matrix:\n                os: [ubuntu-latest, macos-latest]\n        steps:\n";
         assert!(
-            problems(".github/workflows/release.yml", src, "1.98.1").is_empty(),
+            problems(".github/workflows/release.yml", src, "1.99.0").is_empty(),
             "{src}"
         );
     }
@@ -1340,7 +1340,7 @@ mod tests {
         red(&checkout("true"), "leaves the token in .git/config");
         let tc = format!(
             "            - uses: dtolnay/rust-toolchain@{SHA} # master\n              \
-             with:\n                  toolchain: 1.98.1 # WHY: rust-toolchain.toml\n"
+             with:\n                  toolchain: 1.99.0 # WHY: rust-toolchain.toml\n"
         );
         assert!(of(&tc).is_empty(), "{:?}", of(&tc));
         assert!(tool_problems("cargo-nextest@0.9.145 # WHY: the gate runs it").is_empty());
@@ -1355,10 +1355,10 @@ mod tests {
                 "name: x\npermissions: read-all\njobs:\n    a:\n        {q}permissions{q}:\n            \
                  contents: write\n        steps:\n"
             );
-            let p = problems(CI_WORKFLOW, &src, "1.98.1");
+            let p = problems(CI_WORKFLOW, &src, "1.99.0");
             assert!(p.iter().any(|m| m.contains("widens")), "{src}\n{p:?}");
             let top = format!("name: x\n{q}permissions{q}: read-all\njobs:\n");
-            assert!(problems(CI_WORKFLOW, &top, "1.98.1").is_empty(), "{top}");
+            assert!(problems(CI_WORKFLOW, &top, "1.99.0").is_empty(), "{top}");
         }
     }
 
@@ -1451,13 +1451,13 @@ mod tests {
     #[test]
     fn a_check_only_workflow_must_hold_a_read_only_token() {
         let src = "name: x\npermissions:\n    contents: write\njobs:\n";
-        assert!(!problems(CI_WORKFLOW, src, "1.98.1").is_empty());
-        assert!(problems(".github/workflows/release.yml", src, "1.98.1").is_empty());
+        assert!(!problems(CI_WORKFLOW, src, "1.99.0").is_empty());
+        assert!(problems(".github/workflows/release.yml", src, "1.99.0").is_empty());
         assert!(
             problems(
                 ".github/workflows/release.yml",
                 "name: x\njobs:\n",
-                "1.98.1"
+                "1.99.0"
             )
             .iter()
             .any(|p| p.contains("no top-level `permissions:`"))
@@ -1474,7 +1474,7 @@ mod tests {
             )
         };
         let red = |file: &str, src: &str| {
-            let p = problems(file, src, "1.98.1");
+            let p = problems(file, src, "1.99.0");
             assert!(p.iter().any(|m| m.contains("widens")), "{src}\n{p:?}");
         };
         red(
@@ -1484,7 +1484,7 @@ mod tests {
         red(CI_WORKFLOW, &under_read_all("write-all"));
         for narrower in ["\n            contents: read", "{}"] {
             let src = under_read_all(narrower);
-            assert!(problems(CI_WORKFLOW, &src, "1.98.1").is_empty(), "{src}");
+            assert!(problems(CI_WORKFLOW, &src, "1.99.0").is_empty(), "{src}");
         }
         // release.yml writes a release, so a job repeating that grant widens nothing; reaching
         // for a scope the workflow never held still does.
@@ -1493,7 +1493,7 @@ mod tests {
             problems(
                 release,
                 "name: x\npermissions:\n    contents: write\njobs:\n    a:\n        permissions:\n            contents: write\n        steps:\n",
-                "1.98.1"
+                "1.99.0"
             )
             .is_empty()
         );
@@ -1508,14 +1508,14 @@ mod tests {
         let p = problems(
             CI_WORKFLOW,
             "name: x\npermissions: read-all\njobs:\n    a:\n        permissions:\n            contents: maybe\n",
-            "1.98.1",
+            "1.99.0",
         );
         assert!(p.iter().any(|m| m.contains("neither read")), "{p:?}");
         assert!(
             problems(
                 CI_WORKFLOW,
                 "name: x\npermissions: read-all # no job writes\njobs:\n    a:\n        permissions:\n            contents: read # reads the tree\n        steps:\n",
-                "1.98.1"
+                "1.99.0"
             )
             .is_empty()
         );
@@ -1562,7 +1562,7 @@ mod tests {
                     "            - uses: {q}dtolnay/rust-toolchain@{SHA}{q} # master\n              \
                      with:\n                  toolchain: stable\n"
                 ),
-                "pins `1.98.1`",
+                "pins `1.99.0`",
             );
             red(
                 &format!(
@@ -1585,8 +1585,8 @@ mod tests {
                      with:\n                  toolchain: {t}\n"
                 )
             };
-            assert!(of(&tc(format!("{q}1.98.1{q}"))).is_empty(), "{q}");
-            red(&tc(format!("{q}stable{q}")), "pins `1.98.1`");
+            assert!(of(&tc(format!("{q}1.99.0{q}"))).is_empty(), "{q}");
+            red(&tc(format!("{q}stable{q}")), "pins `1.99.0`");
             assert!(
                 of(&install(
                     "",
@@ -1610,12 +1610,12 @@ mod tests {
 
             // permissions: the shorthand, and a scope's key and value.
             let src = format!("name: x\npermissions: {q}read-all{q}\njobs:\n");
-            assert!(problems(CI_WORKFLOW, &src, "1.98.1").is_empty(), "{src}");
+            assert!(problems(CI_WORKFLOW, &src, "1.99.0").is_empty(), "{src}");
             let src = format!(
                 "name: x\npermissions: {q}read-all{q}\njobs:\n    a:\n        permissions:\n            \
                  {q}contents{q}: {q}write{q}\n        steps:\n"
             );
-            let p = problems(CI_WORKFLOW, &src, "1.98.1");
+            let p = problems(CI_WORKFLOW, &src, "1.99.0");
             assert!(
                 p.iter().any(|m| m.contains("widens `contents`")),
                 "{src}\n{p:?}"
@@ -1642,7 +1642,7 @@ mod tests {
                 "{list}"
             );
         }
-        for pinned in ["rust@1.98.1+rustfmt", "rust@1.98.1 + rustfmt"] {
+        for pinned in ["rust@1.99.0+rustfmt", "rust@1.99.0 + rustfmt"] {
             assert!(tool_problems(pinned).is_empty(), "{pinned}");
         }
         assert!(!tool_problems("rust+rustfmt").is_empty());
@@ -1716,16 +1716,16 @@ mod tests {
     fn a_check_only_workflow_may_hold_any_write_free_token() {
         for top in ["read-all", "{}"] {
             let src = format!("name: x\npermissions: {top}\njobs:\n");
-            assert!(problems(CI_WORKFLOW, &src, "1.98.1").is_empty(), "{src}");
+            assert!(problems(CI_WORKFLOW, &src, "1.99.0").is_empty(), "{src}");
         }
         let mapping = "name: x\npermissions:\n    contents: read\n    id-token: none\njobs:\n";
         assert!(
-            problems(CI_WORKFLOW, mapping, "1.98.1").is_empty(),
+            problems(CI_WORKFLOW, mapping, "1.99.0").is_empty(),
             "{mapping}"
         );
         for top in ["write-all", "\n    contents: write"] {
             let src = format!("name: x\npermissions: {top}\njobs:\n");
-            let p = problems(CI_WORKFLOW, &src, "1.98.1");
+            let p = problems(CI_WORKFLOW, &src, "1.99.0");
             assert!(
                 p.iter().any(|m| m.contains("no write scope")),
                 "{src}\n{p:?}"
@@ -1747,7 +1747,7 @@ mod tests {
     #[test]
     fn a_flow_collection_is_refused_wherever_it_stands() {
         let red = |file: &str, src: &str| {
-            let p = problems(file, src, "1.98.1");
+            let p = problems(file, src, "1.99.0");
             assert!(p.iter().any(|m| m.contains("flow-style")), "{src}\n{p:?}");
         };
         let job = |j: &str| format!("name: x\npermissions: read-all\njobs:\n    {j}\n");
@@ -1768,7 +1768,7 @@ mod tests {
             "name: x\npermissions: {}\njobs:\n    a:\n        strategy:\n            matrix:\n                os: [ubuntu-latest, macos-latest]\n        steps:\n",
             "name: x\npermissions: read-all\non:\n    push:\n        branches: [main]\njobs:\n    a:\n        steps: []\n",
         ] {
-            assert!(problems(CI_WORKFLOW, ok, "1.98.1").is_empty(), "{ok}");
+            assert!(problems(CI_WORKFLOW, ok, "1.99.0").is_empty(), "{ok}");
         }
         // A `://` in a plain scalar is no mapping indicator, so this hides nothing either.
         assert_eq!(flow_problem("    url: [https://example.com]"), None);
@@ -1826,7 +1826,7 @@ mod tests {
         );
         let tc = format!(
             "            - uses: dtolnay/rust-toolchain@{SHA} # master\n              \
-             with:\n                  toolchain: 1.98.1\t# WHY: the pinned channel\n"
+             with:\n                  toolchain: 1.99.0\t# WHY: the pinned channel\n"
         );
         assert!(of(&tc).is_empty(), "{:?}", of(&tc));
         assert_eq!(uses_problem(&format!("foo/bar@{SHA}\t# v1.2.3")), None);
@@ -1873,7 +1873,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("rust-toolchain.toml"),
-            "[toolchain]\nchannel = \"1.98.1\"\n",
+            "[toolchain]\nchannel = \"1.99.0\"\n",
         )
         .unwrap();
         std::fs::create_dir_all(dir.path().join(".github/workflows")).unwrap();
@@ -1900,7 +1900,7 @@ mod tests {
     /// or inside one living anywhere else, was invisible.
     #[test]
     fn a_local_action_is_accepted_only_by_being_read() {
-        let scan_of = |extra: &[(&str, String)]| scan(repo(extra).path(), "1.98.1").unwrap().1;
+        let scan_of = |extra: &[(&str, String)]| scan(repo(extra).path(), "1.99.0").unwrap().1;
         for at in [".github/actions/outer/inner", "tools/setup"] {
             let manifest = format!("{at}/action.yml");
             let p = scan_of(&[
@@ -1968,7 +1968,7 @@ mod tests {
                 ),
             ])
             .path(),
-            "1.98.1",
+            "1.99.0",
         )
         .unwrap()
         .1;
@@ -1994,7 +1994,7 @@ mod tests {
                 ),
             ])
             .path(),
-            "1.98.1",
+            "1.99.0",
         )
         .unwrap()
         .1;
@@ -2018,7 +2018,7 @@ mod tests {
                 ),
             ])
             .path(),
-            "1.98.1",
+            "1.99.0",
         )
         .unwrap()
         .1;
@@ -2125,7 +2125,7 @@ mod tests {
             ("? uses\n: foo/bar@v4\n", "explicit `?`"),
             ("steps:\n    - *step\n", "YAML alias `*step`"),
         ] {
-            let p = problems(".github/actions/x/action.yml", src, "1.98.1");
+            let p = problems(".github/actions/x/action.yml", src, "1.99.0");
             assert!(p.iter().any(|m| m.contains(needle)), "{src}\n{p:?}");
         }
         // Every form this tree uses that carries `*`, `&` or `!` stays accepted.
@@ -2139,7 +2139,7 @@ mod tests {
             "run: |\n    echo *glob &\n    ! true\n",
             "x: 1 # *not an alias, a comment\n",
         ] {
-            let p = problems(".github/actions/x/action.yml", ok, "1.98.1");
+            let p = problems(".github/actions/x/action.yml", ok, "1.99.0");
             assert!(p.is_empty(), "{ok}\n{p:?}");
         }
     }
@@ -2161,7 +2161,7 @@ mod tests {
             format!("        container: node@sha256:{}\n", "a".repeat(63)),
             "        container:\n            image:\n".to_owned(),
         ] {
-            let p = problems(CI_WORKFLOW, &job(&body), "1.98.1");
+            let p = problems(CI_WORKFLOW, &job(&body), "1.99.0");
             assert!(
                 p.iter().any(|m| m.contains("not pinned by digest")),
                 "{body}\n{p:?}"
@@ -2178,7 +2178,7 @@ mod tests {
                 "b".repeat(64)
             ),
         ] {
-            let p = problems(CI_WORKFLOW, &job(&body), "1.98.1");
+            let p = problems(CI_WORKFLOW, &job(&body), "1.99.0");
             assert!(p.is_empty(), "{body}\n{p:?}");
         }
     }
@@ -2216,7 +2216,7 @@ mod tests {
                     (".github/workflows/evil.yml", evil.clone()),
                 ])
                 .path(),
-                "1.98.1",
+                "1.99.0",
             )
             .unwrap()
             .1
@@ -2248,9 +2248,9 @@ mod tests {
         };
         write("stable");
         assert!(pinned_channel(dir.path()).is_err());
-        write("1.98");
+        write("1.99");
         assert!(pinned_channel(dir.path()).is_err());
-        write("1.98.1");
-        assert_eq!(pinned_channel(dir.path()).unwrap(), "1.98.1");
+        write("1.99.0");
+        assert_eq!(pinned_channel(dir.path()).unwrap(), "1.99.0");
     }
 }
