@@ -24,44 +24,14 @@ use std::sync::OnceLock;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
-use objc2::{
-    define_class, msg_send, sel, DefinedClass, Encode, Encoding, MainThreadMarker, MainThreadOnly,
-};
+use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_foundation::{NSArray, NSObject, NSString};
 use serde::Deserialize;
 use tauri::{AppHandle, Listener, Manager};
 
+use crate::file_drop::macos::{class, Point, Rect, Size};
+
 pub const EVENT: &str = "wdio-native-input";
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-struct Point {
-    x: f64,
-    y: f64,
-}
-unsafe impl Encode for Point {
-    const ENCODING: Encoding = Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-struct Size {
-    width: f64,
-    height: f64,
-}
-unsafe impl Encode for Size {
-    const ENCODING: Encoding = Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-struct Rect {
-    origin: Point,
-    size: Size,
-}
-unsafe impl Encode for Rect {
-    const ENCODING: Encoding = Encoding::Struct("CGRect", &[Point::ENCODING, Size::ENCODING]);
-}
 
 /// AppKit's values, from `NSEvent.h`.
 const KEY_DOWN: usize = 10;
@@ -100,9 +70,9 @@ enum Input {
     },
     /// Files dropped at a point given in the page's CSS pixels. The web view
     /// is handed the drag as AppKit hands it a person's: entered, updated,
-    /// then performed, with the paths on a private pasteboard in the type
-    /// Finder writes. Only AppKit's drag session is replaced; what the web
-    /// view and the page do with the drop is untouched.
+    /// then performed, with one file URL per item on a private pasteboard, as
+    /// Finder writes them. Only AppKit's drag session is replaced; what the web
+    /// view, the app's drop catcher and the page do with the drop is untouched.
     DropFiles {
         paths: Vec<String>,
         x: f64,
@@ -119,6 +89,21 @@ enum Input {
     /// after the page has drawn what a held drag shows, as a person's does.
     HoverFiles {
         paths: Vec<String>,
+        x: f64,
+        y: f64,
+        device_pixel_ratio: f64,
+    },
+    /// The PNG at `png` dropped as picture bytes with no file, as a picture
+    /// dragged out of a web page arrives.
+    DropPicture {
+        png: String,
+        x: f64,
+        y: f64,
+        device_pixel_ratio: f64,
+    },
+    /// A promised file dropped, as Photos or Safari drags one: the promise's
+    /// types and no file URL, with nothing behind it to receive.
+    DropPromise {
         x: f64,
         y: f64,
         device_pixel_ratio: f64,
@@ -393,10 +378,32 @@ unsafe fn find_view(view: *mut AnyObject, kind: &AnyClass) -> *mut AnyObject {
 
 /// What a drag carries on its pasteboard.
 enum Payload<'a> {
-    /// File paths, in the type Finder writes.
+    /// File paths, one file URL per item, as Finder writes them.
     Paths(&'a [String]),
     /// Plain text, with no file path.
     Text(&'a str),
+    /// Pasteboard items made by the caller.
+    Items(Vec<Retained<AnyObject>>),
+}
+
+/// A promised file as Photos or Safari puts it on a drag: the promise's types
+/// and no file URL. Nothing stands behind it, so it can never be received.
+///
+/// # Safety
+/// Main thread only.
+unsafe fn promise_item() -> Retained<AnyObject> {
+    let item: Retained<AnyObject> = msg_send![class(c"NSPasteboardItem"), new];
+    let _: Bool = msg_send![
+        &*item,
+        setString: &*NSString::from_str("public.png"),
+        forType: &*NSString::from_str("com.apple.pasteboard.promised-file-content-type")
+    ];
+    let _: Bool = msg_send![
+        &*item,
+        setString: &*NSString::from_str(""),
+        forType: &*NSString::from_str("com.apple.NSFilePromiseItemMetaData")
+    ];
+    item
 }
 
 /// The class of every view under `view`, indented by depth, so a missing view
@@ -491,25 +498,27 @@ unsafe fn drop_on_webview(
     // A uniquely named pasteboard, never the general one the developer uses.
     let pasteboard: Retained<AnyObject> =
         msg_send![class(c"NSPasteboard"), pasteboardWithUniqueName];
-    let kind = NSString::from_str(match payload {
-        Payload::Paths(_) => "NSFilenamesPboardType",
-        Payload::Text(_) => "public.utf8-plain-text",
-    });
-    let kinds = NSArray::from_slice(&[&*kind]);
-    let _: isize =
-        msg_send![&*pasteboard, declareTypes: &*kinds, owner: std::ptr::null_mut::<AnyObject>()];
-    let written: Bool = match payload {
-        Payload::Paths(paths) => {
-            let names: Vec<Retained<NSString>> =
-                paths.iter().map(|p| NSString::from_str(p)).collect();
-            let names = NSArray::from_retained_slice(&names);
-            msg_send![&*pasteboard, setPropertyList: &*names, forType: &*kind]
-        }
+    let _: isize = msg_send![&*pasteboard, clearContents];
+    let objects: Vec<Retained<AnyObject>> = match payload {
+        Payload::Paths(paths) => paths
+            .iter()
+            .map(|p| -> Retained<AnyObject> {
+                msg_send![class(c"NSURL"), fileURLWithPath: &*NSString::from_str(p)]
+            })
+            .collect(),
         Payload::Text(text) => {
-            let text = NSString::from_str(text);
-            msg_send![&*pasteboard, setString: &*text, forType: &*kind]
+            let item: Retained<AnyObject> = msg_send![class(c"NSPasteboardItem"), new];
+            let _: Bool = msg_send![
+                &*item,
+                setString: &*NSString::from_str(text),
+                forType: &*NSString::from_str("public.utf8-plain-text")
+            ];
+            vec![item]
         }
+        Payload::Items(items) => items,
     };
+    let objects = NSArray::from_retained_slice(&objects);
+    let written: Bool = msg_send![&*pasteboard, writeObjects: &*objects];
     if !written.as_bool() {
         let _: () = msg_send![&*pasteboard, releaseGlobally];
         return serde_json::json!({ "error": "the drag pasteboard refused the payload" });
@@ -650,10 +659,6 @@ pub fn install(app: &AppHandle) {
             log::error!("wdio native input: main thread unreachable: {e}");
         }
     });
-}
-
-fn class(name: &std::ffi::CStr) -> &'static AnyClass {
-    AnyClass::get(name).unwrap_or_else(|| panic!("AppKit class {name:?} missing"))
 }
 
 /// A Cmd chord's key event addressed to window `number`.
@@ -901,6 +906,46 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                     *y,
                     *device_pixel_ratio,
                     false,
+                );
+            }
+            Input::DropPicture {
+                png,
+                x,
+                y,
+                device_pixel_ratio,
+            } => {
+                let Some(mtm) = MainThreadMarker::new() else {
+                    return serde_json::json!({ "error": "not on the main thread" });
+                };
+                let Some(item) = picture_item(png) else {
+                    return serde_json::json!({ "error": format!("no picture at {png}") });
+                };
+                return drop_on_webview(
+                    mtm,
+                    window,
+                    Payload::Items(vec![item]),
+                    *x,
+                    *y,
+                    *device_pixel_ratio,
+                    true,
+                );
+            }
+            Input::DropPromise {
+                x,
+                y,
+                device_pixel_ratio,
+            } => {
+                let Some(mtm) = MainThreadMarker::new() else {
+                    return serde_json::json!({ "error": "not on the main thread" });
+                };
+                return drop_on_webview(
+                    mtm,
+                    window,
+                    Payload::Items(vec![promise_item()]),
+                    *x,
+                    *y,
+                    *device_pixel_ratio,
+                    true,
                 );
             }
             Input::DropText {
