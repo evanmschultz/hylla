@@ -107,6 +107,9 @@ pub struct FileStat {
     pub size: u64,
     pub mtime: u64,
     pub kind: StatKind,
+    /// Whether the path is a folder once any link is followed: the one way
+    /// to learn what a link a listing named leads to.
+    pub is_dir: bool,
 }
 
 fn mtime_millis(meta: &fs::Metadata) -> u64 {
@@ -480,6 +483,7 @@ pub async fn fs_stat(path: String, workspace: Option<WorkspaceEnv>) -> Result<Fi
         size: meta.len(),
         mtime: mtime_millis(&meta),
         kind,
+        is_dir: meta.is_dir(),
     })
 }
 

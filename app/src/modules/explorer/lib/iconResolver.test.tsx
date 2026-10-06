@@ -138,6 +138,7 @@ describe("an explorer row follows the theme", () => {
         depth={0}
         actions={{
           toggle: noop,
+          openLink: noop,
           beginRename: noop,
           commitRename: noop,
           cancelRename: noop,

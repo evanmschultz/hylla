@@ -29,6 +29,7 @@ function entry(
     path,
     name: path.slice(path.lastIndexOf("/") + 1),
     isDir: options.isDir ?? false,
+    isLink: false,
     isExpanded: options.isExpanded ?? false,
     depth,
     gitignored: false,
@@ -421,6 +422,7 @@ describe("Explorer virtual tree semantics", () => {
           depth={0}
           actions={{
             toggle: vi.fn(),
+            openLink: vi.fn(),
             beginRename: vi.fn(),
             commitRename: vi.fn(),
             cancelRename: vi.fn(),
