@@ -2,6 +2,7 @@ import type { Tab } from "@/modules/tabs";
 import type { SearchAddon } from "@xterm/addon-search";
 import { useEffect, useMemo, useRef } from "react";
 import { ClipboardAlert } from "./components/ClipboardAlert";
+import { TerminalFontAlert } from "./components/TerminalFontAlert";
 import { ActiveTerminalKeyBar } from "./components/TerminalKeyBar";
 import { selectLiveTerminals } from "./lib/liveTerminals";
 import { leafIds } from "./lib/panes";
@@ -110,7 +111,10 @@ export function TerminalStack({
             </div>
           );
         })}
-        <ClipboardAlert />
+        <div className="absolute inset-x-2 bottom-2 z-20 flex flex-col gap-2">
+          <TerminalFontAlert />
+          <ClipboardAlert />
+        </div>
       </div>
       <ActiveTerminalKeyBar
         tabs={terminals}

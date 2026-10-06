@@ -13,6 +13,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { detectMonoFontFamily, resolveFontFamily } from "@/lib/fonts";
 import { cn } from "@/lib/utils";
 import { UnlockWithSetting } from "@/mobile/UnlockWithSetting";
 import { FONT_SIZES } from "@/modules/settings/fontSettings";
@@ -47,6 +48,7 @@ import {
   TERMINAL_SCROLLBACK_PRESETS,
   terminalOwnFontSize,
 } from "@/modules/settings/store";
+import { terminalFontProblem } from "@/modules/terminal/lib/terminalFace";
 import { useTheme } from "@/modules/theme";
 import {
   ComputerIcon,
@@ -56,7 +58,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { invoke } from "@tauri-apps/api/core";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { SectionHeader } from "../components/SectionHeader";
 import { SettingRow } from "../components/SettingRow";
 import { AttachmentLimitSetting } from "./AttachmentLimitSetting";
@@ -115,6 +117,7 @@ export function GeneralSection() {
   const terminalComposeAutocorrect = usePreferencesStore(
     (s) => s.terminalComposeAutocorrect,
   );
+  const fontProblem = useTerminalFontProblem(phone);
 
   useEffect(() => {
     if (phone) return;
@@ -186,7 +189,9 @@ export function GeneralSection() {
 
       <ZoomSetting phone={phone} />
 
-      <FontSettings />
+      <FontSettings
+        codeProblem={fontProblem?.field === "code" ? fontProblem.reason : null}
+      />
 
       {phone && (
         <div className="flex flex-col gap-2">
@@ -398,6 +403,9 @@ export function GeneralSection() {
               testId="terminal-font-family"
               value={terminalFontFamily}
               onCommit={(v) => void setTerminalFontFamily(v)}
+              problem={
+                fontProblem?.field === "terminal" ? fontProblem.reason : null
+              }
             />
             <SettingRow
               title="Terminal font weight"
@@ -561,7 +569,7 @@ function Label({ children }: { children: React.ReactNode }) {
  * The General fonts: one size and two faces that every area draws with,
  * unless that area's own override switch is on.
  */
-function FontSettings() {
+function FontSettings({ codeProblem }: { codeProblem: string | null }) {
   const fontSize = usePreferencesStore((s) => s.fontSize);
   const uiFontFamily = usePreferencesStore((s) => s.uiFontFamily);
   const codeFontFamily = usePreferencesStore((s) => s.codeFontFamily);
@@ -598,6 +606,7 @@ function FontSettings() {
         testId="code-font-family"
         value={codeFontFamily}
         onCommit={(v) => void setCodeFontFamily(v)}
+        problem={codeProblem}
       />
       <SettingRow
         title="Code font weight"
@@ -712,6 +721,38 @@ function SizeSelect({
   );
 }
 
+type TerminalFontProblem = { field: "terminal" | "code"; reason: string };
+
+/**
+ * Why the terminal cannot draw the font it is set to, and which field sets
+ * that font: its own while the switch is on and the box is filled, else the
+ * Code font. Asked of the host the terminal asks, so the two always agree.
+ */
+function useTerminalFontProblem(phone: boolean): TerminalFontProblem | null {
+  const override = usePreferencesStore((s) => s.terminalFontOverride);
+  const own = usePreferencesStore((s) => s.terminalFontFamily);
+  const code = usePreferencesStore((s) => s.codeFontFamily);
+  const field = override && own.trim() ? "terminal" : "code";
+  const family = field === "terminal" ? own.trim() : code;
+  const [found, setFound] = useState<{ family: string; reason: string }>();
+  useEffect(() => {
+    // The phone mirrors a desktop's terminal and looks up no fonts of its own.
+    if (phone) return;
+    let alive = true;
+    void detectMonoFontFamily()
+      .then(() => terminalFontProblem(resolveFontFamily(family)))
+      .then((reason) => {
+        if (alive) setFound(reason ? { family, reason } : undefined);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [family, phone]);
+  return found && found.family === family && !phone
+    ? { field, reason: found.reason }
+    : null;
+}
+
 function FontFamilyInput({
   title,
   description,
@@ -719,6 +760,7 @@ function FontFamilyInput({
   testId,
   value,
   onCommit,
+  problem,
 }: {
   title: string;
   description: string;
@@ -726,8 +768,11 @@ function FontFamilyInput({
   testId: string;
   value: string;
   onCommit: (v: string) => void;
+  /** Why the terminal cannot draw this font, said beside the box. */
+  problem?: string | null;
 }) {
   const [draft, setDraft] = useState(value);
+  const problemId = useId();
 
   useEffect(() => {
     setDraft(value);
@@ -742,20 +787,40 @@ function FontFamilyInput({
   };
 
   return (
-    <SettingRow title={title} description={description}>
-      <input
-        type="text"
-        aria-label={title}
-        data-testid={testId}
-        value={draft}
-        placeholder={placeholder}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={commit}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") e.currentTarget.blur();
-        }}
-        className="h-8 w-48 rounded-md border border-border bg-background px-2.5 text-[0.75rem] outline-none focus:border-foreground/40 focus-visible:ring-2 focus-visible:ring-ring"
-      />
-    </SettingRow>
+    <>
+      <SettingRow title={title} description={description}>
+        <input
+          type="text"
+          aria-label={title}
+          aria-invalid={problem ? true : undefined}
+          aria-describedby={problem ? problemId : undefined}
+          data-testid={testId}
+          value={draft}
+          placeholder={placeholder}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.currentTarget.blur();
+          }}
+          className="h-8 w-48 rounded-md border border-border bg-background px-2.5 text-[0.75rem] outline-none focus:border-foreground/40 focus-visible:ring-2 focus-visible:ring-ring aria-invalid:border-destructive"
+        />
+      </SettingRow>
+      {problem ? (
+        <Alert
+          id={problemId}
+          variant="destructive"
+          data-tone="error"
+          data-testid={`${testId}-problem`}
+        >
+          <AlertTitle className="text-[0.78125rem]">
+            The terminal can't use this font
+          </AlertTitle>
+          <AlertDescription className="text-[0.71875rem]">
+            {problem.charAt(0).toUpperCase() + problem.slice(1)}. The terminal
+            uses a fallback font until this is fixed.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+    </>
   );
 }

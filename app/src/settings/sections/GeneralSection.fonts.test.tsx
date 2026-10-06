@@ -18,6 +18,13 @@ const ipc = vi.hoisted(() => ({
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string, args: Record<string, unknown>) => {
     ipc.calls.push({ cmd, args });
+    // The font lookup as `fonts.rs` answers: one installed font, by name.
+    if (cmd === "installed_font_family") {
+      if (args.name === "IosevkaTerm Nerd Font Mono") {
+        return { family: args.name, system: false };
+      }
+      throw { kind: "not_installed", family: args.name };
+    }
     return [];
   }),
 }));
@@ -92,6 +99,68 @@ describe("the note that the font update turned the terminal's own font on", () =
     });
     expect(screen.queryByRole("status", { name: /font update/i })).toBeNull();
     expect(noticeWrites()).toEqual([]);
+  });
+});
+
+describe("a font the terminal cannot draw", () => {
+  const lookups = () =>
+    ipc.calls.filter((c) => c.cmd === "installed_font_family");
+
+  it("is said beside the terminal's own font box, which names it", async () => {
+    usePreferencesStore.setState({
+      terminalFontOverride: true,
+      terminalFontFamily: "No Such Font",
+      codeFontFamily: "",
+    });
+    await act(async () => {
+      render(<GeneralSection />);
+    });
+    const note = await screen.findByTestId("terminal-font-family-problem");
+    expect(note.getAttribute("role")).toBe("alert");
+    expect(note.textContent).toMatch(/can't use this font/);
+    expect(note.textContent).toMatch(
+      /No installed font is named "No Such Font"/,
+    );
+    expect(note.textContent).toMatch(/fallback font/);
+    const box = screen.getByRole("textbox", { name: "Terminal font" });
+    expect(box.getAttribute("aria-describedby")).toBe(note.id);
+    expect(box.getAttribute("aria-invalid")).toBe("true");
+    expect(screen.queryByTestId("code-font-family-problem")).toBeNull();
+  });
+
+  it("is said beside the Code font while the terminal follows it", async () => {
+    usePreferencesStore.setState({
+      terminalFontOverride: false,
+      terminalFontFamily: "",
+      codeFontFamily: "No Such Font",
+    });
+    await act(async () => {
+      render(<GeneralSection />);
+    });
+    const note = await screen.findByTestId("code-font-family-problem");
+    expect(note.textContent).toMatch(
+      /No installed font is named "No Such Font"/,
+    );
+    const box = screen.getByRole("textbox", { name: "Code font" });
+    expect(box.getAttribute("aria-describedby")).toBe(note.id);
+  });
+
+  it("an installed font is said nowhere", async () => {
+    usePreferencesStore.setState({
+      terminalFontOverride: true,
+      terminalFontFamily: "IosevkaTerm Nerd Font Mono",
+    });
+    await act(async () => {
+      render(<GeneralSection />);
+    });
+    await vi.waitFor(() =>
+      expect(lookups().map((c) => c.args.name)).toContain(
+        "IosevkaTerm Nerd Font Mono",
+      ),
+    );
+    await act(async () => {});
+    expect(screen.queryByTestId("terminal-font-family-problem")).toBeNull();
+    expect(screen.queryByTestId("code-font-family-problem")).toBeNull();
   });
 });
 

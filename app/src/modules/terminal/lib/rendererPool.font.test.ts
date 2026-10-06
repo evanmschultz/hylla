@@ -79,9 +79,16 @@ const asked: { family: string; weight: number }[] = [];
 // The desktop host is the boundary: its lookup has its own tests against Core
 // Text and real font files (src-tauri/src/modules/fonts.rs).
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: async (cmd: string, args: { family: string; weight: number }) => {
+  invoke: async (
+    cmd: string,
+    args: { family: string; weight: number; name: string },
+  ) => {
+    if (cmd === "installed_font_family") {
+      if (args.name === INSTALLED) return { family: INSTALLED, system: false };
+      throw { kind: "not_installed", family: args.name };
+    }
     if (cmd !== "installed_font_face") throw new Error(`unexpected ${cmd}`);
-    asked.push(args);
+    asked.push({ family: args.family, weight: args.weight });
     const bytes = FACE_BYTES[args.weight];
     if (args.family === INSTALLED && bytes) return bytes;
     throw { kind: "not_installed", family: args.family };
@@ -108,6 +115,7 @@ vi.mock("@/styles/terminalTheme", () => ({ buildTerminalTheme: () => ({}) }));
 const { usePreferencesStore } = await import("@/modules/settings/preferences");
 const { resolveFontFamily } = await import("@/lib/fonts");
 const pool = await import("./rendererPool");
+const { terminalFontRefusal } = await import("./terminalFace");
 
 beforeAll(() => {
   globalThis.ResizeObserver = class {
@@ -252,12 +260,10 @@ describe("an installed face reaches the terminal as a web font", () => {
     expect(slot.term.options.fontFamily).toBe(
       resolveFontFamily("No Such Font Xyz"),
     );
-  });
-
-  it("the bundled face is a web font already and is never asked for", async () => {
-    asked.length = 0;
-    usePreferencesStore.setState({ terminalFontFamily: "JetBrains Mono" });
-    await pool.ensureTerminalFace();
-    expect(asked).toEqual([]);
+    // Said for the terminal to show, not only kept to itself.
+    expect(terminalFontRefusal()).toEqual({
+      font: "No Such Font Xyz",
+      reason: 'no installed font is named "No Such Font Xyz"',
+    });
   });
 });

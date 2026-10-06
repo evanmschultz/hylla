@@ -1721,6 +1721,7 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         pty::pty_has_foreground_job,
         pty::pty_shell_name,
         pty::pty_list_shells,
+        fonts::installed_font_family,
         fonts::installed_font_face,
         fs::tree::list_subdirs,
         fs::tree::fs_read_dir,
