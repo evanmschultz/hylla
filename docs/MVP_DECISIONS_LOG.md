@@ -17803,3 +17803,29 @@ a product crate.
 
 Broken if: an @-message reaches an agent it did not name; unsent text reaches any agent; the
 board's controls stay permanently open; agent ids repeat.
+
+## DL-535 · MORE BOARD ANSWERS OF 2026-10-05 (dev-ruled, cards 1c23e4c4, 3d9ae280, 71b78f30; orchestrator ruling on DL-533 item 4 under DL-337 item 10)
+
+1. Agent ids are UUIDv7; names may repeat. A restarted or compacted agent keeps the same id, each
+   restart logged as an event on it.
+2. The two demos (security reach via the dependency graph; a new link across math papers) are
+   release-blocking MVP.
+3. An editable default rule keeps agents out of Downloads, Documents and Desktop.
+4. The 8 compiled code formatters stay for now; whether they become user-declared rows is a
+   decision to finalise before release (prerelease checklist).
+5. Doc-comment ownership rules 2–6 are adopted as recommended.
+6. The system agent is fresh per request, the person's approvals last and are listed with a Remove
+   button, and its actions are plain code, not the model.
+7. The two expired Tillsyn secret memory files are deleted (done 2026-10-05).
+8. The three unruled vision ideas belong in the prototype board, linked to the decisions they
+   touch; they are settled in the walkthrough, not here.
+9. The scroll-back redraw stopgap stays until full phone history (DL-534 item 3) lands, then is
+   deleted in that lane. Phone board columns keep a peek of the next column, as Trello does.
+10. `hylla_researcher` stays: the sealed read-only research server, off for now, turned back on
+    for subagents once the corpus holds real data, with its config moved out of `.codex/`.
+11. DL-533 item 4, deny-rule half: settings deny rules do NOT replace the `rg -r` and lane-mint
+    hooks. They cannot express a third of the refused cases and would refuse read-only searches
+    the hooks allow, so the hooks stay and no deny rules are added.
+
+Broken if: an agent id repeats; a compacted agent gets a new id; a demo is cut from MVP without a
+new ruling; deny rules for those two guards appear in settings.
