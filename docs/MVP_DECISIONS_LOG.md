@@ -17841,3 +17841,14 @@ new ruling; deny rules for those two guards appear in settings.
    switches that session out of auto mode for that check.
 
 Broken if: a safety guard lands with no test watched failing against the earlier code.
+
+## DL-537 · TEST WINDOWS PARK ON AEROSPACE WORKSPACE D; THE AUTO-QUESTION POINTER ONLY WHEN THE WORDS MATCH (dev-ruled 2026-10-05, cards 90ea1912 and c20b580e)
+
+1. Lane test-app windows park on the developer's AeroSpace workspace D (not a separate
+   `hylla-lanes` workspace), so they are in reach and never in the workspace he works in.
+2. An auto-question's box says "The card above is the question." only when the question's words
+   match the card's exactly; otherwise it shows the question's own words; once answered, the line
+   is hidden.
+
+Broken if: a test window opens in the developer's current workspace; the pointer shows beside a
+question whose words differ from the card.
