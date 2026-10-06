@@ -424,6 +424,10 @@ try:
     # A symlink into the developer's home reached through a variable or argument, never HOME.
     into = os.path.join(BOX, "link-into")
     os.symlink(REAL, into)
+    # The folder holding the developer's home, spelled through the data volume: an existing folder.
+    holder = "/System/Volumes/Data" + os.path.realpath(os.path.dirname(REAL))
+    check("precondition: the data-volume spelling of the test home's folder exists",
+          os.path.isdir(holder), holder)
     for name, env, args, log in [
             ("HOME and its dirs are the developer's home in upper case",
              home(**{v: os.path.join(upper, os.path.relpath(p, LANE)) if p != LANE else upper
@@ -464,7 +468,34 @@ try:
              home(PATH="/usr/bin:" + real_cargo), (), None),
             ("a variable spelled with ~", home(HYLLA_DATA_DIR="~/data"), (), None),
             ("a launch folder in the developer's home", home(), [REAL], None),
-            ("a log in the developer's home", home(), (), os.path.join(REAL, "app.log"))]:
+            ("a log in the developer's home", home(), (), os.path.join(REAL, "app.log")),
+            # /usr/share/firmlinks maps /Users and /Volumes onto the data volume, and realpath
+            # does not follow a firmlink, so the data-volume spelling names the same folder.
+            ("a variable naming the home through the data volume",
+             home(X="/System/Volumes/Data" + REAL), (), None),
+            ("a launch folder in the home through the data volume, in upper case", home(),
+             ["/SYSTEM/Volumes/Data" + os.path.join(REAL, "Desktop")], None),
+            ("HOME and its dirs hold the developer's home through the data volume",
+             home(**{v: os.path.join(holder, os.path.relpath(p, LANE)) if p != LANE else holder
+                     for v, p in home().items() if v in focus.HOME_VARS}), (), None),
+            # `open_env` hands the app the account's real name as USER and LOGNAME.
+            ("a variable spelling the account as $USER",
+             home(HYLLA_DATA_DIR=os.path.dirname(REAL) + "/$USER/data"), (), None),
+            ("a launch folder spelling the account as ${LOGNAME}", home(),
+             [os.path.dirname(REAL) + "/${LOGNAME}"], None),
+            ("an option value spelling the account as ${USER}",
+             home(X="--root=" + os.path.dirname(REAL) + "/${USER}/Desktop"), (), None),
+            ("a variable carrying $HOME", home(X="--root=$HOME/Desktop"), (), None),
+            ("a file URL with host localhost", home(X="file://localhost" + REAL), (), None),
+            ("a launch folder as a file URL with host LOCALHOST", home(),
+             ["FILE://LOCALHOST" + os.path.join(REAL, "Desktop")], None),
+            ("a percent-encoded file URL", home(X="file://" + REAL.replace("dev", "d%65v")), (),
+             None),
+            ("a file URL with every slash percent-encoded", home(),
+             ["file://" + REAL.replace("/", "%2F")], None),
+            ("a launch folder relative to /", home(), [os.path.relpath(REAL, "/")], None),
+            ("a launch folder relative to /, even inside the lane", home(),
+             [os.path.relpath(ws, "/")], None)]:
         if name.startswith("HOME is a symlink"):
             os.symlink(REAL, os.path.join(BOX, "link-home"))
         fl = FakeLaunch([], [5150])

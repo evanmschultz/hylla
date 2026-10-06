@@ -43,8 +43,10 @@ its file explorer, search and terminals at his home folder, its walks opened Des
 Downloads, and macOS asked him for access to them; its terminals ran his own shell startup files
 and history. `launch` refuses before anything runs unless HOME, ZDOTDIR, HISTFILE and the XDG dirs
 are declared, none is or lies inside the account's real home, and no path in any variable or launch
-argument does: in any letter case, through any symlink, and wherever in the value it sits, such as
-after `--root=`. The real home is the account's, from the password database, never $HOME, which
+argument does: in any letter case, through any symlink or the data volume's firmlink, as a file URL
+encoded or not, and wherever in the value it sits, such as after `--root=`. A path carrying `~` or
+`$`, and a relative launch argument, are refused outright: what they name is decided later, by
+whatever expands or resolves them. The real home is the account's, from the password database, never $HOME, which
 anything can set.
 
 WHY `open` RUNS WITH A SCRUBBED ENV: open(1) says an opened app inherits the environment of the
@@ -64,6 +66,7 @@ import sys
 import threading
 import time
 import unicodedata
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lanetest  # noqa: E402
@@ -124,30 +127,75 @@ def _fold(path):
     return unicodedata.normalize("NFD", path).casefold()
 
 
+# /usr/share/firmlinks maps /Users, /Volumes and others onto the data volume, and realpath does not
+# follow a firmlink, so `/System/Volumes/Data/Users/x` is `/Users/x` under another spelling.
+_DATA_VOLUME = "/System/Volumes/Data"
+
+
+def _off_data_volume(path):
+    """`path` without a leading data-volume prefix, in any letter case, or None."""
+    n = len(_DATA_VOLUME)
+    if _fold(path[:n]) == _fold(_DATA_VOLUME) and path[n:n + 1] in ("", os.sep):
+        return path[n:] or os.sep
+    return None
+
+
+def _spellings(path):
+    """`path`, plus the same path off the data volume when it is on it."""
+    return [p for p in (path, _off_data_volume(path)) if p]
+
+
 def _in_home(path, real):
     """Whether absolute `path` is a folded `real` or inside it. Judged on the text first, so a path
     inside the home is refused without a single lookup inside it; only a path outside is resolved,
     which catches a symlink that leads in."""
-    if any(_within(_fold(os.path.normpath(path)), r) for r in real):
+    texts = _spellings(os.path.normpath(path))
+    if any(_within(_fold(t), r) for t in texts for r in real):
         return True
-    return any(_within(_fold(os.path.realpath(path)), r) for r in real)
+    resolved = [s for t in texts for s in _spellings(os.path.realpath(t))]
+    return any(_within(_fold(t), r) for t in resolved for r in real)
 
 
 # What separates the paths one value may carry: `:` lists, `K=V` and `--opt=V`, `,` and `;` lists,
 # quotes, a URL's scheme. Whitespace is split separately, because a path may hold a space.
 _PATH_SEPS = re.compile(r"[:=,;\"'<>|()]+")
+# A file URL's host and path. The host is dropped whatever it is: `localhost` and empty both mean
+# this machine, and any other host only refuses more.
+_FILE_URL = re.compile(r"file://([^/\s\"'<>|]*)(/[^\s\"'<>|]*)?", re.I)
+
+
+def _decodings(value):
+    """`value` and each percent-decoding of it until nothing changes: whatever reads a URL decodes
+    it, and an encoded `%2F` is a slash to it. Each decoding is shorter, so this ends."""
+    out = [value]
+    while (nxt := urllib.parse.unquote(out[-1])) != out[-1]:
+        out.append(nxt)
+    return out
 
 
 def _parts(value):
     """Each word of `value` that could name a path, wherever it sits: after `=`, `:` or a space,
-    or glued to a short option as in `-R/x`. An absolute path is returned from its first `/`."""
-    for piece in _PATH_SEPS.split(value):
-        for word in [piece] + piece.split():
-            if word.startswith("~"):
-                yield word
-            elif "/" in word:
-                # `//x` is `/x` to the kernel, but normpath keeps a leading `//`.
-                yield os.sep + word[word.index("/"):].lstrip("/")
+    glued to a short option as in `-R/x`, or as a file URL's path. A word with `/` is returned
+    from its first `/`, and whole as a path from `/`, which is the working folder of an app
+    `open` launches. A word carrying `~` or `$` is returned as it is: whatever expands it decides
+    where it points."""
+    for form in _decodings(value):
+        for host, path in _FILE_URL.findall(form):
+            yield os.sep + (host + (path or "")).lstrip("/")
+            if path:
+                yield os.sep + path.lstrip("/")
+        for piece in _PATH_SEPS.split(form):
+            for word in [piece] + piece.split():
+                if word.startswith("~") or "$" in word:
+                    yield word
+                elif "/" in word:
+                    # `//x` is `/x` to the kernel, but normpath keeps a leading `//`.
+                    yield os.sep + word[word.index("/"):].lstrip("/")
+                    yield os.sep + word.lstrip("/")
+
+
+# A launch argument that opens with a URL scheme is a URL, not a relative folder.
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
 
 
 def check_app_env(env, args=(), real=None):
@@ -167,14 +215,22 @@ def check_app_env(env, args=(), real=None):
             if part.startswith("~"):
                 raise FocusError(f"{name} names {part!r}: `~` is the developer's home to whatever "
                                  "expands it; refusing to launch")
+            if "$" in part:
+                raise FocusError(f"{name} names {part!r}: whatever expands `$` there decides the "
+                                 "folder, and the app is handed the developer's own USER and "
+                                 "LOGNAME; refusing to launch")
             if _in_home(part, real):
                 raise FocusError(f"{name} names {part}, the developer's home or inside it "
                                  f"({shown}); refusing to launch")
+    for a in args:
+        if not (a.startswith("-") or os.path.isabs(a) or _SCHEME.match(a)):
+            raise FocusError(f"launch argument {a!r} is a relative path, which the app resolves "
+                             "against a working folder nobody declared; refusing to launch")
     home = env["HOME"]
     if not os.path.isabs(home) or not os.path.isdir(home):
         raise FocusError(f"HOME {home!r} is not an existing absolute folder; refusing to launch")
     home = os.path.realpath(home)
-    if any(_within(r, _fold(home)) for r in real):
+    if any(_within(r, _fold(h)) for r in real for h in _spellings(home)):
         raise FocusError(f"HOME {home} holds the developer's home ({shown}); refusing to launch")
     for var in HOME_VARS[1:]:
         if not os.path.isabs(env[var]) or not _within(os.path.realpath(env[var]), home):
