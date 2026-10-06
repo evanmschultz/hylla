@@ -17845,7 +17845,9 @@ Broken if: a safety guard lands with no test watched failing against the earlier
 ## DL-537 · TEST WINDOWS PARK ON AEROSPACE WORKSPACE D; THE AUTO-QUESTION POINTER ONLY WHEN THE WORDS MATCH (dev-ruled 2026-10-05, cards 90ea1912 and c20b580e)
 
 1. Lane test-app windows park on the developer's AeroSpace workspace D (not a separate
-   `hylla-lanes` workspace), so they are in reach and never in the workspace he works in.
+   `hylla-lanes` workspace), so they are in reach and never in the workspace he works in. A demo
+   opened for the developer to look at (a prototype) goes on workspace 2, never on D with the
+   tests (dev-ruled 2026-10-05, card 6e500426).
 2. An auto-question's box says "The card above is the question." only when the question's words
    match the card's exactly; otherwise it shows the question's own words; once answered, the line
    is hidden.
@@ -17862,3 +17864,53 @@ question whose words differ from the card.
 
 Broken if: any stored call target holds an absolute path; the same tree ingested on two machines
 stores different call bytes.
+
+## DL-539 · THE BOARD RECORD CARRIES THE FOLDER A CARD FILE IS SAVED IN (orchestrator ruling 2026-10-05 under DL-337 item 10, for DL-532 item 3)
+
+1. A card attachment on the board carries `added_at` (RFC 3339, UTC; absent on older records,
+   shown as "time not recorded") and `folder`, the folder it is saved in, exactly once, so the
+   card can say where the file lives.
+2. This replaces an unrecorded code rule that kept every desktop folder off the board the phone
+   receives. The phone already receives full desktop paths through the trust read and Compose
+   (DL-520), so it gains no new power.
+
+Broken if: a file's folder appears under more than one key; a record without `added_at` fails to
+read.
+
+## DL-540 · KEEP NOTHING STALE: GIT IS THE ARCHIVE; THE PERSON CAN CREATE CARDS AND COMMENT (dev-ruled 2026-10-05, cards 5fbb475e and e02fbd4e; supersedes DL-203's keep-in-docs/archive practice)
+
+1. Nothing finished, stale or superseded is kept in the tree or in untracked folders "in case": not
+   plans that are done, not point-in-time snapshots, not old evidence, not `docs/archive/`. Git
+   history is where to find them again. Evidence lives only while a live card, an open lane or
+   the prototype links to it, and is deleted when that ends.
+2. Agent run records and audit summaries are deleted once their session ends.
+3. The person can create a card (title, Details, column, "+ attach") and write a comment on any
+   card ("+ attach", @-mentions reach only the agents named, DL-534), on desktop and phone, through
+   the same composer component as the answer box.
+
+Broken if: a superseded plan or snapshot stays in the tree; evidence outlives its card and lane;
+a near-copy composer appears for cards or comments.
+
+## DL-541 · THE AGENT-RECORD HOOKS GO; DEV WORK FOLLOWS /WORKFLOWS BEST PRACTICE (dev-ruled 2026-10-05, card 314343f0; amends DL-130 and DL-533 item 6)
+
+1. The repo's agent-record and agent-audit hooks (`agent_record.sh`, `agent_record.py`,
+   `agent_record_reconcile.py`, `agent_audit.py`, their tests and settings wiring) are removed:
+   they spend tokens on every tool call and duplicate what Claude Code already keeps (its own
+   subagent transcripts). Hylla will record agents itself (audit.db, lagom) when it runs them.
+2. Until Hylla runs our lanes, dev work uses Claude Code's `/workflows` as its own best practice
+   says; repo machinery that re-implements what Claude Code already does is retired, after a
+   research and debate team names each case.
+3. The proof of what a delegate did is its returned report checked against the effect-level
+   compare (git status and log before and after) and the independent check stage (HYLLA §4, §6).
+
+Broken if: a hook writes per-tool-call agent records again; new repo machinery duplicates a
+Claude Code feature without a written reason.
+
+## DL-542 · `block2 =0.6.2` APPROVED AS A DIRECT DEPENDENCY FOR PROMISED-FILE DROPS (dev-ruled 2026-10-05, card 32d38bf8; DL-382)
+
+1. `app/src-tauri` may depend on `block2 =0.6.2` (MIT), already in the build through wry, so a
+   file promised by Photos, Safari or Preview is received during the drop and saved like any other.
+2. The "save the file first" message is a stopgap and is removed when this lands.
+
+Broken if: a promised-file drop still shows the stopgap message after the lane lands; a second
+version of `block2` enters the build.
