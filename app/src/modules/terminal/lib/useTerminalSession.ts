@@ -51,6 +51,7 @@ import {
   configureRendererPool,
   discardRetainedSlot,
   disposeLeafSlot,
+  ensureTerminalFace,
   focusSlot,
   focusSlotOnShow,
   getLiveSlotForLeaf,
@@ -762,6 +763,8 @@ function ensureSession(
 
   session.ready = (async () => {
     await ensureMonoFontsLoaded();
+    // After detection, which decides what a blank face names.
+    await ensureTerminalFace();
     await document.fonts.ready;
   })();
 

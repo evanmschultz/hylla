@@ -15,7 +15,7 @@ pub mod trust;
 #[cfg(all(feature = "wdio", target_os = "macos"))]
 mod wdio_native;
 
-use modules::{agent, fs, git, history, lsp, pty, remote, shell, theme, workspace};
+use modules::{agent, fonts, fs, git, history, lsp, pty, remote, shell, theme, workspace};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -1721,6 +1721,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         pty::pty_has_foreground_job,
         pty::pty_shell_name,
         pty::pty_list_shells,
+        fonts::installed_font_family,
+        fonts::installed_font_face,
         fs::tree::list_subdirs,
         fs::tree::fs_read_dir,
         fs::file::fs_read_file,
