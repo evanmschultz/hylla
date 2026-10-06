@@ -1,7 +1,8 @@
 """Background launch, and the check that a lane's app or simulator never takes the front.
 
     python3 -B focus.py check [--bundle ID]... [--pid P]... [--seconds N]
-    python3 -B focus.py open-binary <executable> --bundle-id ID [--name N] [--log F] [--env K=V]...
+    python3 -B focus.py open-binary <executable> --bundle-id ID --job J [--name N] [--log F]
+                                    [--env K=V]...
 
 The developer keeps working while agents run apps. A lane window may be VISIBLE; it must never take
 the keyboard or jump in front of what he is using.
@@ -36,17 +37,35 @@ activates nothing.
 
 WHY NO ENV VALUE THAT LOOKS SECRET: `open --env` puts the value in argv, which every process can
 read.
+
+WHY A TEST APP NEVER GETS THE DEVELOPER'S HOME (`check_app_env`): with his HOME, a lane app rooted
+its file explorer, search and terminals at his home folder, its walks opened Desktop, Documents and
+Downloads, and macOS asked him for access to them; its terminals ran his own shell startup files
+and history. `launch` refuses before anything runs unless HOME, ZDOTDIR, HISTFILE and the XDG dirs
+are declared, none is or lies inside the account's real home, and no path in any variable or launch
+argument does. The real home is the account's, from the password database, never $HOME, which
+anything can set.
+
+WHY `open` RUNS WITH A SCRUBBED ENV: open(1) says an opened app inherits the environment of the
+shell that ran `open`; the Tauri suites' launcher says it gets launchd's instead. Running `open`
+under only the variables below plus the declared ones gives the app the same environment either way,
+and never this shell's, which may carry a session's tokens.
 """
 
 import argparse
 import os
 import plistlib
+import pwd
 import re
 import shutil
 import subprocess
 import sys
 import threading
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lanetest  # noqa: E402
+import reap  # noqa: E402
 
 # Simulator.app before Xcode 27; Device Hub from Xcode 27 on.
 SIM_VIEWERS = ("com.apple.iphonesimulator", "com.apple.dt.Devices")
@@ -67,12 +86,84 @@ class FocusError(RuntimeError):
     pass
 
 
-def _run(argv, runner=None):
-    """(code, stdout, stderr). `runner` replaces subprocess in tests."""
+def _run(argv, runner=None, env=None):
+    """(code, stdout, stderr). `runner` replaces subprocess in tests; `env`, when given, is the
+    whole environment of the command, and a runner is handed it too."""
     if runner is not None:
-        return runner(argv)
-    p = subprocess.run(argv, capture_output=True, text=True)
+        return runner(argv) if env is None else runner(argv, env)
+    p = subprocess.run(argv, capture_output=True, text=True, env=env)
     return p.returncode, p.stdout, p.stderr
+
+
+# ------------------------------------------------------------------ the test app's home
+
+# Must each be declared for a test app, and lie inside its HOME.
+HOME_VARS = ("HOME", "ZDOTDIR", "HISTFILE", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME",
+             "XDG_STATE_HOME")
+# The only variables `open` runs with besides the declared ones. PATH is the system's: a PATH from
+# a shell carries folders inside the real home.
+OPEN_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
+OPEN_KEEP = ("TMPDIR", "LANG", "LC_ALL")
+
+
+def real_home():
+    """The account's home from the password database; $HOME is never asked."""
+    return os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def _within(path, base):
+    return path == base or path.startswith(base.rstrip(os.sep) + os.sep)
+
+
+def _in_home(path, real):
+    """Whether absolute `path` is `real` or inside it. Judged on the text first, so a path inside
+    the home is refused without a single lookup inside it; only a path outside is resolved, which
+    catches a symlink that leads in."""
+    if any(_within(os.path.normpath(path), r) for r in real):
+        return True
+    return any(_within(os.path.realpath(path), r) for r in real)
+
+
+def check_app_env(env, args=(), real=None):
+    """Raise unless `env` gives a test app a HOME of its own, away from the real one (module
+    docstring). `args` are the app's launch arguments and any file it writes to."""
+    real_path = real or real_home()
+    # The text and the resolved form: either may be what a variable spells.
+    real = {os.path.normpath(real_path), os.path.realpath(real_path)}
+    shown = os.path.realpath(real_path)
+    env = env or {}
+    missing = [v for v in HOME_VARS if not env.get(v)]
+    if missing:
+        raise FocusError(f"a test app must be given {', '.join(missing)}: without them it gets the "
+                         f"developer's own ({shown}); refusing to launch")
+    for name, value in list(env.items()) + [("launch argument", a) for a in args]:
+        for part in str(value).split(os.pathsep):
+            if part.startswith("~"):
+                raise FocusError(f"{name} names {part!r}: `~` is the developer's home to whatever "
+                                 "expands it; refusing to launch")
+            if os.path.isabs(part) and _in_home(part, real):
+                raise FocusError(f"{name} names {part}, the developer's home or inside it "
+                                 f"({shown}); refusing to launch")
+    home = env["HOME"]
+    if not os.path.isabs(home) or not os.path.isdir(home):
+        raise FocusError(f"HOME {home!r} is not an existing absolute folder; refusing to launch")
+    home = os.path.realpath(home)
+    if any(_within(r, home) for r in real):
+        raise FocusError(f"HOME {home} holds the developer's home ({shown}); refusing to launch")
+    for var in HOME_VARS[1:]:
+        if not os.path.isabs(env[var]) or not _within(os.path.realpath(env[var]), home):
+            raise FocusError(f"{var} {env[var]!r} is not inside the test app's HOME {home}; "
+                             "refusing to launch")
+
+
+def open_env(env):
+    """The whole environment `open` runs with: the system PATH, the account's names, a few
+    locale and temp variables, then `env` (module docstring)."""
+    user = pwd.getpwuid(os.getuid())
+    base = {"PATH": OPEN_PATH, "USER": user.pw_name, "LOGNAME": user.pw_name,
+            "SHELL": user.pw_shell}
+    base.update({k: os.environ[k] for k in OPEN_KEEP if k in os.environ})
+    return {**base, **(env or {})}
 
 
 def front(runner=None):
@@ -219,13 +310,14 @@ def env_args(env):
     return out
 
 
-def open_argv(app, env=None, log=None, new=True):
+def open_argv(app, env=None, log=None, new=True, args=()):
     """The one background launch: never activates. `new` starts an instance of our own; without it
-    `open` hands the request to a running instance, which is how a shared viewer is reused."""
+    `open` hands the request to a running instance, which is how a shared viewer is reused. `args`
+    reach the app's own argv, so they go last."""
     argv = ["open", "-g"] + (["-n"] if new else []) + ["-a", app]
     if log:
         argv += ["--stdout", log, "--stderr", log]
-    return argv + env_args(env)
+    return argv + env_args(env) + (["--args", *args] if args else [])
 
 
 def app_pids(bundle_id, runner=None):
@@ -260,14 +352,16 @@ def bundle_id(app):
 
 
 def launch(app, env=None, log=None, runner=None, sleep=time.sleep, wait_s=LAUNCH_WAIT_S,
-           clock=time.monotonic):
-    """`open -g` the bundle and return the pid of the one new app. Refuses when an app with the
-    same bundle id already runs: which pid is ours would be a guess."""
+           clock=time.monotonic, args=(), real=None):
+    """`open -g` the bundle and return the pid of the one new app. Refuses, before anything runs,
+    a test app without a home of its own (`check_app_env`), and an app whose bundle id already
+    runs: which pid is ours would be a guess. `args` are the app's launch arguments."""
+    check_app_env(open_env(env), list(args) + ([log] if log else []), real)
     ident = bundle_id(app)
     running = app_pids(ident, runner)
     if running:
         raise FocusError(f"{ident} already runs as pid {running}; release it first")
-    code, out, err = _run(open_argv(app, env, log), runner)
+    code, out, err = _run(open_argv(app, env, log, args=args), runner, open_env(env))
     if code:
         raise FocusError(f"open -g {app}: {(err or out).strip()}")
     deadline = clock() + wait_s
@@ -405,6 +499,17 @@ def _kv(pairs):
     return env
 
 
+def lane_env(job, extra=None, root=None):
+    """(env, launch args) for job's lane test app: `extra` plus the job's lane HOME
+    (`lanetest.home_env`), launched on the folder made for it. A caller's own HOME, ZDOTDIR,
+    HISTFILE or XDG dir is refused, never merged: the lane's is the one the guard was built for."""
+    clash = sorted(set(extra or {}) & set(HOME_VARS))
+    if clash:
+        raise FocusError(f"--env {', '.join(clash)}: the lane sets these to its own HOME; refusing")
+    home, workspace = lanetest.home_env(job, root)
+    return {**(extra or {}), **home}, [workspace]
+
+
 def main(argv):
     ap = argparse.ArgumentParser(prog="focus.py", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -416,6 +521,8 @@ def main(argv):
     o = sub.add_parser("open-binary")
     o.add_argument("exe")
     o.add_argument("--bundle-id", required=True)
+    o.add_argument("--job", required=True,
+                   help="the lane test job: the app runs with that job's own HOME")
     o.add_argument("--name")
     o.add_argument("--log")
     o.add_argument("--env", action="append")
@@ -428,10 +535,11 @@ def main(argv):
         v = watch_for(args.seconds, bundles, args.pid)
         print(describe(v))
         return 1 if failed(v) else 0
+    env, launch_args = lane_env(args.job, _kv(args.env))
     app = wrap_binary(args.exe, args.bundle_id, args.name)
     w = Watch([args.bundle_id]).start()
     try:
-        pid = launch(app, _kv(args.env), args.log)
+        pid = launch(app, env, args.log, args=launch_args)
         # Before the watch ends, so a caller that sees the failure can still stop the app.
         print(f"pid {pid}", flush=True)
         w.pids.add(pid)
@@ -446,6 +554,6 @@ def main(argv):
 if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1:]))
-    except FocusError as e:
+    except (FocusError, lanetest.LaneTestError, reap.ReapError) as e:
         print(f"focus: {e}", file=sys.stderr)
         sys.exit(1)

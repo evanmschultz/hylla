@@ -306,6 +306,21 @@ check("open: refuses a malformed variable name", isinstance(err, focus.FocusErro
 
 BOX = tempfile.mkdtemp(prefix="focus-test-")
 try:
+    # A stand-in for the developer's home, and a lane HOME beside it: no case reads either real one.
+    REAL = os.path.join(BOX, "Users", "dev")
+    os.makedirs(os.path.join(REAL, ".cargo", "bin"))
+    LANE = os.path.join(BOX, "hylla-lanetest-a", "home")
+    os.makedirs(os.path.join(LANE, "workspace"))
+
+    def home(**over):
+        env = {"HOME": LANE, "ZDOTDIR": LANE, "HISTFILE": os.path.join(LANE, ".zsh_history"),
+               "XDG_CONFIG_HOME": os.path.join(LANE, ".config"),
+               "XDG_CACHE_HOME": os.path.join(LANE, ".cache"),
+               "XDG_DATA_HOME": os.path.join(LANE, ".local", "share"),
+               "XDG_STATE_HOME": os.path.join(LANE, ".local", "state"), "HYLLA_DATA_DIR": "/d"}
+        env.update(over)
+        return {k: v for k, v in env.items() if v is not None}
+
     app = os.path.join(BOX, "Hylla Test a.app")
     os.makedirs(os.path.join(app, "Contents", "MacOS"))
     exe = os.path.join(app, "Contents", "MacOS", "Hylla Test a")
@@ -320,11 +335,12 @@ try:
 
         def __init__(self, before, after):
             self.before, self.after, self.opened, self.calls = before, after, False, []
+            self.open_env = None
 
-        def __call__(self, argv):
+        def __call__(self, argv, env=None):
             self.calls.append(list(argv))
             if argv[0] == "open":
-                self.opened = True
+                self.opened, self.open_env = True, env
                 return (0, "", "")
             if argv[:2] == ["lsappinfo", "find"]:
                 if argv[2] != "bundleid=app.t.a":
@@ -337,8 +353,8 @@ try:
             return (1, "", f"unexpected {argv}")
 
     fl = FakeLaunch([], [5150])
-    pid, err = attempt(lambda: focus.launch(app, {"HYLLA_DATA_DIR": "/d"}, None, runner=fl,
-                                            sleep=lambda s: None))
+    pid, err = attempt(lambda: focus.launch(app, home(), None, runner=fl, sleep=lambda s: None,
+                                            real=REAL))
     check("launch: returns the pid of the one app LaunchServices tracks under the bundle id",
           pid == 5150, f"{pid} {err}")
     check("launch: never matches by executable path (the session daemon shares it)",
@@ -349,37 +365,112 @@ try:
     class FakeLaunchNull(FakeLaunch):
         """The same, answering `info` in the NULL-field record macOS 27.0.1 prints."""
 
-        def __call__(self, argv):
+        def __call__(self, argv, env=None):
             if argv[:2] == ["lsappinfo", "info"]:
                 self.calls.append(list(argv))
                 return (0, null_pid_info(int(argv[-1].split("-0x")[1].rstrip(":"), 16)), "")
-            return super().__call__(argv)
+            return super().__call__(argv, env)
 
     got, err = attempt(lambda: focus.app_pids("app.t.a", runner=FakeLaunchNull([4000, 61195], [])))
     check("app_pids: reads every pid from the macOS 27 NULL-field record", got == [4000, 61195],
           f"{got} {err}")
     fl = FakeLaunchNull([], [5150])
-    pid, err = attempt(lambda: focus.launch(app, runner=fl, sleep=lambda s: None))
+    pid, err = attempt(lambda: focus.launch(app, home(), runner=fl, sleep=lambda s: None,
+                                            real=REAL))
     check("launch: finds the app when lsappinfo prints the macOS 27 record", pid == 5150,
           f"{pid} {err}")
 
     fl = FakeLaunch([4000], [4000, 5150])
-    _, err = attempt(lambda: focus.launch(app, runner=fl, sleep=lambda s: None))
+    _, err = attempt(lambda: focus.launch(app, home(), runner=fl, sleep=lambda s: None, real=REAL))
     check("launch: refuses when the bundle id already runs (which pid is ours would be a guess)",
           isinstance(err, focus.FocusError) and not any(c[0] == "open" for c in fl.calls),
           f"{err} {fl.calls}")
 
     fl = FakeLaunch([], [])
     ticks = iter(range(0, 1000, 10))
-    _, err = attempt(lambda: focus.launch(app, runner=fl, sleep=lambda s: None, wait_s=30,
-                                          clock=ticks.__next__))
+    _, err = attempt(lambda: focus.launch(app, home(), runner=fl, sleep=lambda s: None, wait_s=30,
+                                          clock=ticks.__next__, real=REAL))
     check("launch: an app that never starts fails loud", isinstance(err, focus.FocusError),
           str(err))
 
     fl = FakeLaunch([], [1, 2])
-    _, err = attempt(lambda: focus.launch(app, runner=fl, sleep=lambda s: None))
+    _, err = attempt(lambda: focus.launch(app, home(), runner=fl, sleep=lambda s: None, real=REAL))
     check("launch: two processes after one launch fail loud", isinstance(err, focus.FocusError),
           str(err))
+
+    # ------------------------------------------------------------ never the developer's home
+
+    os.environ["FOCUS_TEST_LEAK"] = "a session token would ride along"
+    ws = os.path.join(LANE, "workspace")
+    fl = FakeLaunch([], [5150])
+    pid, err = attempt(lambda: focus.launch(app, home(), None, runner=fl, sleep=lambda s: None,
+                                            args=[ws], real=REAL))
+    opened = [c for c in fl.calls if c[0] == "open"]
+    argv = opened[0] if opened else []
+    check("home: the lane HOME, ZDOTDIR, HISTFILE and XDG dirs travel as --env",
+          pid == 5150 and all(f"{k}={v}" in argv for k, v in home().items()), f"{err} {argv}")
+    check("home: the app is launched on its folder, as the last argv",
+          argv[-2:] == ["--args", ws], str(argv))
+    env = fl.open_env or {}
+    check("home: `open` itself runs with the lane HOME, not this shell's",
+          env.get("HOME") == LANE and env.get("ZDOTDIR") == LANE, str(env))
+    check("home: `open` runs with the system PATH and none of this shell's other variables",
+          env.get("PATH") == focus.OPEN_PATH and "FOCUS_TEST_LEAK" not in env, str(env))
+    os.environ.pop("FOCUS_TEST_LEAK")
+
+    real_cargo = os.path.join(REAL, ".cargo", "bin")
+    for name, env, args, log in [
+            ("no HOME at all (the app would get launchd's, the developer's)",
+             {"HYLLA_DATA_DIR": "/d"}, (), None),
+            ("HOME missing while the rest is set", home(HOME=None), (), None),
+            ("ZDOTDIR missing (zsh would read the developer's startup files)",
+             home(ZDOTDIR=None), (), None),
+            ("HISTFILE missing", home(HISTFILE=None), (), None),
+            ("HOME is the developer's home", home(HOME=REAL), (), None),
+            ("HOME is inside the developer's home", home(HOME=os.path.join(REAL, ".cargo")), (),
+             None),
+            ("HOME holds the developer's home", home(HOME=os.path.dirname(REAL)), (), None),
+            ("HOME is a symlink to the developer's home",
+             home(HOME=os.path.join(BOX, "link-home")), (), None),
+            ("ZDOTDIR outside the lane HOME", home(ZDOTDIR=BOX), (), None),
+            ("HISTFILE in the developer's home",
+             home(HISTFILE=os.path.join(REAL, ".zsh_history")), (), None),
+            ("an XDG dir outside the lane HOME", home(XDG_CONFIG_HOME="/tmp"), (), None),
+            ("PATH reaching into the developer's home",
+             home(PATH="/usr/bin:" + real_cargo), (), None),
+            ("a variable spelled with ~", home(HYLLA_DATA_DIR="~/data"), (), None),
+            ("a launch folder in the developer's home", home(), [REAL], None),
+            ("a log in the developer's home", home(), (), os.path.join(REAL, "app.log"))]:
+        if name.startswith("HOME is a symlink"):
+            os.symlink(REAL, os.path.join(BOX, "link-home"))
+        fl = FakeLaunch([], [5150])
+        _, err = attempt(lambda: focus.launch(app, env, log, runner=fl, sleep=lambda s: None,
+                                              args=args, real=REAL))
+        check(f"home REFUSES: {name}, before anything runs",
+              isinstance(err, focus.FocusError) and not fl.calls, f"{err} {fl.calls}")
+
+    fl = FakeLaunch([], [5150])
+    _, err = attempt(lambda: focus.launch(app, home(HOME=focus.real_home()), runner=fl,
+                                          sleep=lambda s: None))
+    check("home REFUSES: this account's real home, read from the password database",
+          isinstance(err, focus.FocusError) and not fl.calls, f"{err} {fl.calls}")
+
+    _, err = attempt(lambda: focus.lane_env("a", {"HOME": LANE}))
+    check("lane_env: a caller's own HOME is refused, never merged over the lane's",
+          isinstance(err, focus.FocusError), str(err))
+    saved, err = sys.stderr, None
+    sys.stderr = open(os.devnull, "w")
+    try:
+        focus.main(["open-binary", "/x/hylla-app", "--bundle-id", "app.hylla.test.a"])
+    except SystemExit as e:  # argparse's refusal
+        err = e
+    except Exception as e:  # noqa: BLE001 - the check below names it
+        err = e
+    finally:
+        sys.stderr.close()
+        sys.stderr = saved
+    check("open-binary: refuses to run without --job, whose HOME it launches with",
+          isinstance(err, SystemExit) and err.code == 2, repr(err))
 
     fl = FakeLaunch([], [5150])
     got, err = attempt(lambda: focus.open_shared(app, runner=fl, sleep=lambda s: None))

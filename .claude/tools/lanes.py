@@ -20,6 +20,11 @@
                                                        put test cards on the lane test app's board
     python3 -B lanes.py release <job>                  what land.py runs: processes, sims, data
 
+A LANE APP NEVER GETS THE DEVELOPER'S HOME. `app` launches it with HOME, ZDOTDIR, HISTFILE and the
+XDG dirs inside `hylla-lanetest-<job>/home`, whose shell startup files source nothing of his, and
+opens it on `home/workspace`; `focus.launch` refuses any launch that would reach his home, and
+`release` deletes it with the test dir (`lanetest.home_env`, `focus.check_app_env`).
+
 APPS AND SIMULATORS LAUNCH IN THE BACKGROUND, NEVER IN FRONT (`focus.py`). `app` and `sim` watch the
 front app through the launch and exit 1 if theirs took it; `focus-check` runs the same watch around
 any later step, and fails when the lane's app is ALREADY in front as it begins. Under AeroSpace,
@@ -910,17 +915,18 @@ def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH
     """Launch the lane app in the BACKGROUND, park its window off the developer's AeroSpace
     workspace (`focus.park`), and prove it did not take the front.
 
-    Returns (pid, verdict, parked). The app gets launchd's environment plus HYLLA_DATA_DIR and
-    `env`, never this shell's, which may carry a session's tokens. It is recorded before the watch,
-    so a launch that took focus, or a window that could not be parked, is still stopped by
-    `release`.
+    Returns (pid, verdict, parked). The app gets HYLLA_DATA_DIR, `env`, and the job's own HOME,
+    ZDOTDIR, HISTFILE and XDG dirs, and opens on a folder inside that HOME (`focus.lane_env`); never
+    the developer's home, and never this shell's environment, which may carry a session's tokens.
+    It is recorded before the watch, so a launch that took focus, or a window that could not be
+    parked, is still stopped by `release`.
     """
     root = reap._root(root)
     path, _ = lanetest.ensure(job, root)
+    app_env, args = focus.lane_env(job, {"HYLLA_DATA_DIR": data, **(env or {})}, root)
     w = watch([conf["identifier"]]).start()
     try:
-        pid = launch(bundle, {"HYLLA_DATA_DIR": data, **(env or {})},
-                     os.path.join(path, "app.log"))
+        pid = launch(bundle, app_env, os.path.join(path, "app.log"), args=args)
         lanetest.record(job, pid, "app", root)
         w.pids.add(pid)
         parked = park(pid)

@@ -2,7 +2,15 @@
 
     <root>/hylla-lanetest-<job>/          minted here, marker `.hylla-lanetest` naming <job>
         data/                             the lane binary's HYLLA_DATA_DIR
+        home/                             the lane app's HOME, ZDOTDIR and XDG dirs (`home_env`)
+            workspace/                    the folder the app is launched on
         pids.json                         every process launched for the lane: pid + identity
+
+WHY A HOME OF ITS OWN: a lane app given the developer's HOME roots its file explorer, search and
+terminals at his home folder. Its walks opened Desktop, Documents and Downloads, which made macOS
+ask him for access to them, and its terminals ran his own login shell, startup files and history.
+Under this HOME every one of those lands in throwaway folders; the shell startup files here source
+nothing of his. `release` deletes it with the rest of the dir.
 
 WHY PID + IDENTITY, NEVER A NAME MATCH: `pkill -f` kills other sessions. A pid alone is reused by the
 OS, so each record also carries the process start time and executable `ps` reported at launch, and a
@@ -30,6 +38,7 @@ and even then keeps any device whose owner pid still lives.
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -53,6 +62,17 @@ TEST_ID = re.compile(r"^(app\.hylla\.test|io\.hylla\.mobile\.test)\.[a-z0-9-]+$"
 SIM_RUNNER = None
 PIDS = "pids.json"
 DATA = "data"
+HOME = "home"
+WORKSPACE = "workspace"
+# Relative to the lane HOME. Every variable that names where a shell or tool keeps its own state.
+HOME_DIRS = {"ZDOTDIR": "", "XDG_CONFIG_HOME": ".config", "XDG_CACHE_HOME": ".cache",
+             "XDG_DATA_HOME": os.path.join(".local", "share"),
+             "XDG_STATE_HOME": os.path.join(".local", "state")}
+HISTFILE = ".zsh_history"
+# What zsh reads from ZDOTDIR. The app's own shell integration sources these as the user's files.
+ZSH_FILES = (".zshenv", ".zprofile", ".zshrc", ".zlogin")
+ZSH_BODY = ("# A lane test app's shell. It sources none of the developer's startup files.\n"
+            "export HISTFILE={histfile}\n")
 # SIGTERM, then this long before SIGKILL: a Tauri app flushes its stores on TERM.
 TERM_GRACE_S = 10.0
 
@@ -103,6 +123,40 @@ def ensure(job, root=None):
     data = os.path.join(path, DATA)
     os.makedirs(data, exist_ok=True)
     return path, data
+
+
+def home_env(job, root=None):
+    """The job's lane HOME, made when absent. Returns (env, launch dir).
+
+    `env` holds HOME, ZDOTDIR, HISTFILE and the XDG dirs, every one inside the job's test dir; the
+    launch dir is the folder the app opens on. The shell startup files are written every time, so
+    one a test or a shell edited never carries into the next launch.
+    """
+    root = reap._root(root)
+    path, _ = ensure(job, root)
+    home = os.path.join(path, HOME)
+    for d in (home, os.path.join(home, WORKSPACE)):
+        if os.path.islink(d):
+            raise LaneTestError(f"{d} is a symlink; a lane HOME is never followed elsewhere")
+        os.makedirs(d, exist_ok=True)
+    env = {"HOME": home}
+    for var, rel in HOME_DIRS.items():
+        env[var] = os.path.join(home, rel) if rel else home
+        if os.path.islink(env[var]):
+            raise LaneTestError(f"{env[var]} is a symlink; a lane HOME is never followed elsewhere")
+        os.makedirs(env[var], exist_ok=True)
+    env["HISTFILE"] = os.path.join(home, HISTFILE)
+    body = ZSH_BODY.format(histfile=shlex.quote(env["HISTFILE"]))
+    # A symlink here would send the shell's writes wherever it points.
+    for name in ZSH_FILES + (HISTFILE,):
+        target = os.path.join(home, name)
+        if os.path.islink(target):
+            os.unlink(target)
+        if name == HISTFILE:
+            continue
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write(body)
+    return env, os.path.join(home, WORKSPACE)
 
 
 def refusal(path, job, root):
