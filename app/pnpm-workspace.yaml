@@ -17,6 +17,28 @@ overrides:
   # WHY: GHSA-p98j-92pf-mc4p is fixed in 3.4.16; @cosmos.gl/graph resolved
   # 3.4.14. 3.4.16 is past minimumReleaseAge and inside its ^3 range.
   "dompurify@^3": 3.4.16
+  # WHY: GHSA-jqcg-44mw-7w3h is fixed in 2.0.8; express (via
+  # @modelcontextprotocol/sdk <- shadcn, dev) resolved 2.0.7. The pin keeps a
+  # re-resolve from landing back on 2.0.7. 2.0.8 is the newest, past
+  # minimumReleaseAge and inside express's ^2.0.7.
+  "proxy-addr@^2": 2.0.8
+  # WHY: GHSA-68fv-2mgg-jv7q is fixed in 1.2.2; @tailwindcss/node, css-tree,
+  # postcss and magicast resolved 1.2.1. The pin keeps a re-resolve from
+  # landing back on 1.2.1. 1.2.2 is the newest, past minimumReleaseAge and
+  # inside every parent's ^1.2.1.
+  "source-map-js@^1": 1.2.2
+  # WHY: GHSA-r4xh-jqrq-34v2 is fixed in 1.9.0; knip (dev) resolved 1.8.0. The
+  # pin keeps a re-resolve from landing back on 1.8.0. 1.9.0 is the newest,
+  # past minimumReleaseAge and inside knip's ^1.6.1.
+  "smol-toml@^1": 1.9.0
+  # WHY: GHSA-238p-pmpm-9mq7 is fixed only from 0.18.2. mermaid@11.17.2 (via
+  # streamdown, shipped) declares katex ^0.16.47, so no in-range version is
+  # fixed and only an override reaches one. 0.18.10 is OUTSIDE mermaid's range;
+  # it is the newest 0.18.x past minimumReleaseAge that is not deprecated
+  # (0.18.11 is, for breaking changes). The app never loads katex: Streamdown
+  # draws math and diagrams only through plugins the app does not install, so
+  # MarkdownText.math-mermaid.test.tsx is what breaks if that changes.
+  "katex@^0.16": 0.18.10
   react-grab: 0.1.48
   react-doctor: 0.8.1
   deslop-js: 0.8.1
