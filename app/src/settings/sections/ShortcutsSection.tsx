@@ -108,7 +108,7 @@ export function ShortcutsSection() {
           placeholder="Search shortcuts..."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          className="h-9 pl-9 text-[0.78125rem]"
+          className="h-9 rounded-full pl-9 text-[0.78125rem]"
         />
       </div>
 
@@ -236,7 +236,7 @@ function ShortcutRow({
                 <Button
                   variant="ghost"
                   size="icon"
-                  className="size-7 rounded-lg text-muted-foreground hover:text-foreground"
+                  className="size-7 text-muted-foreground hover:text-foreground"
                   onClick={onReset}
                   title="Reset to default"
                 >
@@ -246,7 +246,7 @@ function ShortcutRow({
               <Button
                 variant="ghost"
                 size="icon"
-                className="size-7 rounded-lg text-muted-foreground hover:text-destructive opacity-0 transition-opacity group-hover:opacity-100"
+                className="size-7 text-muted-foreground hover:text-destructive opacity-0 transition-opacity group-hover:opacity-100"
                 onClick={onClear}
                 title="Clear shortcut"
               >

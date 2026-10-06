@@ -744,7 +744,7 @@ export function TabBar({
                     onCloseAutoFocus={(e) => e.preventDefault()}
                   >
                     <ContextMenuItem
-                      className="gap-2 rounded-lg px-2.5 py-1.5 text-[0.8125rem]"
+                      className="gap-2 rounded-sm px-2.5 py-1.5 text-[0.8125rem]"
                       onSelect={() => setEditingId(t.id)}
                     >
                       <HugeiconsIcon
@@ -756,7 +756,7 @@ export function TabBar({
                     </ContextMenuItem>
                     {onSetLaunch && launchable(t) && (
                       <ContextMenuItem
-                        className="gap-2 rounded-lg px-2.5 py-1.5 text-[0.8125rem]"
+                        className="gap-2 rounded-sm px-2.5 py-1.5 text-[0.8125rem]"
                         onSelect={() => setLaunchTabId(t.id)}
                       >
                         <HugeiconsIcon
@@ -771,7 +771,7 @@ export function TabBar({
                       <>
                         <ContextMenuSeparator />
                         <ContextMenuItem
-                          className="gap-2 rounded-lg px-2.5 py-1.5 text-[0.8125rem]"
+                          className="gap-2 rounded-sm px-2.5 py-1.5 text-[0.8125rem]"
                           onSelect={() => onClose(t.id)}
                         >
                           <HugeiconsIcon

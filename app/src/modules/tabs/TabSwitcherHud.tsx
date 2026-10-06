@@ -40,7 +40,7 @@ export function TabSwitcherHud({
             <div
               key={t.id}
               className={cn(
-                "flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs",
+                "flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs",
                 t.id === selectedId
                   ? "bg-accent text-foreground"
                   : "text-muted-foreground",

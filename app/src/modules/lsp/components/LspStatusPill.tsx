@@ -26,7 +26,7 @@ type Props = {
 };
 
 const PILL_BASE =
-  "hylla-pill-in ml-1.5 flex shrink-0 cursor-pointer [&_button]:cursor-pointer items-center gap-1 rounded-lg border border-border/50 bg-accent/50 px-2 font-medium text-muted-foreground transition-colors duration-200 hover:bg-accent hover:text-foreground";
+  "hylla-pill-in ml-1.5 flex shrink-0 cursor-pointer [&_button]:cursor-pointer items-center gap-1 rounded-md border border-border/50 bg-accent/50 px-2 font-medium text-muted-foreground transition-colors duration-200 hover:bg-accent hover:text-foreground";
 
 /**
  * On the phone the pill sits in the status menu under a finger, so it and
@@ -145,7 +145,7 @@ function DismissButton({ preset }: { preset: LspPreset }) {
       className={
         isPhoneBuild()
           ? "flex size-(--touch-target) items-center justify-center rounded-full hover:bg-foreground/10"
-          : "rounded-xs p-0.5 hover:bg-foreground/10"
+          : "rounded-sm p-0.5 hover:bg-foreground/10"
       }
       onClick={() => void setLspActivation(preset.id, "dismissed")}
       title="Dismiss (you can re-enable from Settings)"

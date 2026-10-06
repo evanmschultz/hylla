@@ -106,7 +106,7 @@ export function ProviderKeyCard({
             variant="ghost"
             onClick={onRemove}
             title="Remove provider"
-            className="size-7 rounded-lg text-muted-foreground hover:text-destructive"
+            className="size-7 text-muted-foreground hover:text-destructive"
           >
             <HugeiconsIcon icon={Cancel01Icon} size={12} strokeWidth={1.75} />
           </Button>
@@ -187,7 +187,7 @@ export function ProviderKeyCard({
             variant="ghost"
             onClick={() => setEditing(true)}
             title="Replace"
-            className="size-7 rounded-lg"
+            className="size-7"
           >
             <HugeiconsIcon icon={Edit02Icon} size={12} strokeWidth={1.75} />
           </Button>
@@ -197,7 +197,7 @@ export function ProviderKeyCard({
               variant="ghost"
               onClick={() => void onClear()}
               title="Remove"
-              className="size-7 rounded-lg text-muted-foreground hover:text-destructive"
+              className="size-7 text-muted-foreground hover:text-destructive"
             >
               <HugeiconsIcon icon={Cancel01Icon} size={12} strokeWidth={1.75} />
             </Button>

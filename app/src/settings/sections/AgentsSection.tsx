@@ -184,7 +184,7 @@ export function AgentsSection() {
                 <Button
                   size="icon"
                   variant="ghost"
-                  className="size-7 rounded-lg"
+                  className="size-7"
                   onClick={() => setEditingSnippet(s)}
                   title="Edit"
                 >
@@ -197,7 +197,7 @@ export function AgentsSection() {
                 <Button
                   size="icon"
                   variant="ghost"
-                  className="size-7 rounded-lg text-muted-foreground hover:text-destructive"
+                  className="size-7 text-muted-foreground hover:text-destructive"
                   onClick={() => removeSnippet(s.id)}
                   title="Delete"
                 >
@@ -281,7 +281,7 @@ function AgentCard({
           size="sm"
           variant={active ? "default" : "outline"}
           onClick={onActivate}
-          className="h-6 gap-1 rounded-md px-2 text-[0.65625rem]"
+          className="h-6 gap-1 px-2 text-[0.65625rem]"
         >
           {active ? (
             <>
@@ -301,7 +301,7 @@ function AgentCard({
             <Button
               size="icon"
               variant="ghost"
-              className="size-6 rounded-md"
+              className="size-6"
               onClick={onEdit}
               title="Edit"
             >
@@ -312,7 +312,7 @@ function AgentCard({
             <Button
               size="icon"
               variant="ghost"
-              className="size-6 rounded-md text-muted-foreground hover:text-destructive"
+              className="size-6 text-muted-foreground hover:text-destructive"
               onClick={onDelete}
               title="Delete"
             >

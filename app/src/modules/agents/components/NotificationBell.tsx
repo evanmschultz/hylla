@@ -314,7 +314,7 @@ export function NotificationBell({
           {badge > 0 ? (
             <span
               className={cn(
-                "absolute flex h-3.5 min-w-3.5 items-center justify-center rounded-sm bg-primary px-0.5 text-[0.5625rem] font-semibold leading-none text-primary-foreground",
+                "absolute flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[0.5625rem] font-semibold leading-none text-primary-foreground",
                 // On the bell, not out at the corner of a finger's target.
                 touch ? "top-2 right-2" : "-top-0.5 -right-0.5",
               )}

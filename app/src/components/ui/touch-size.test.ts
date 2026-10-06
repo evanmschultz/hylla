@@ -148,7 +148,7 @@ describe("touch-size controls", () => {
     expect(button).toMatch(
       /touch:\s*"h-\(--touch-target\) min-w-\(--touch-target\)/,
     );
-    expect(button).toMatch(/"icon-touch":\s*"size-\(--touch-target\)[\s"]/);
+    expect(button).toMatch(/"icon-touch":\s*"size-\(--touch-target\)"/);
     const globals = readFileSync(path.join(SRC, "styles/globals.css"), "utf8");
     expect(globals.match(/--touch-target:/g)).toHaveLength(1);
   });

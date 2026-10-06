@@ -32,28 +32,21 @@
 }
 
 /*
- * ONE corner size, `--radius` (DL-425), and no box ever rounded into a pill
- * (DL-545). Each step is that size, capped at a quarter of the shortest box
- * side the step is for, so no value of `--radius` can round a short box's
- * ends. Choose the step by the box's shorter side:
- *   xs   from 0.25rem   grips, tracks, thumbs, bars
- *   sm   from 0.75rem   chips and badges under 1.25rem, checkboxes, marks
- *   md   from 1.25rem   badges, small buttons (h-5, h-6)
- *   lg   from 1.75rem   rows, buttons and tooltips (h-7, h-8)
- *   xl   from 2.25rem   buttons, inputs, menu items (h-9)
- *   2xl, 3xl, 4xl      surfaces at least four corners tall: the full size
- * `rounded-full` is for circles only. Static, so stylesheets and editor
- * themes can name the steps too. `no-pills.test.ts` holds all of this.
+ * ONE corner size, `--radius` (DL-425, DL-551): every step is a fixed share
+ * of it, the shadcn scale, so changing `--radius` changes every corner.
+ * `rounded-full` is only for what is round by nature (DL-551): switches,
+ * circles and the search input; `no-pills.test.ts` holds that list. Static,
+ * so stylesheets and editor themes can name the steps too.
  */
 @theme static {
-    --radius-xs: min(var(--radius), calc(0.25rem / 4));
-    --radius-sm: min(var(--radius), calc(0.75rem / 4));
-    --radius-md: min(var(--radius), calc(1.25rem / 4));
-    --radius-lg: min(var(--radius), calc(1.75rem / 4));
-    --radius-xl: min(var(--radius), calc(2.25rem / 4));
-    --radius-2xl: var(--radius);
-    --radius-3xl: var(--radius);
-    --radius-4xl: var(--radius);
+    --radius-xs: calc(var(--radius) * 0.2);
+    --radius-sm: calc(var(--radius) * 0.6);
+    --radius-md: calc(var(--radius) * 0.8);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-2xl: calc(var(--radius) * 1.8);
+    --radius-3xl: calc(var(--radius) * 2.2);
+    --radius-4xl: calc(var(--radius) * 2.6);
 }
 
 @theme inline {

@@ -208,7 +208,7 @@ function AddCustomServerDialog({
         <Button
           variant="outline"
           size="sm"
-          className="h-6 rounded-md px-2 text-[0.6875rem]"
+          className="h-6 px-2 text-[0.6875rem]"
         >
           Add custom server
         </Button>

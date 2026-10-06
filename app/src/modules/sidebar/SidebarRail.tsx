@@ -161,7 +161,7 @@ export function SidebarRail({
               />
               {iconsOnly ? null : <span>{item.label}</span>}
               {showBadge ? (
-                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-sm border border-border/60 bg-card px-1 text-[0.5625rem] font-semibold leading-none tabular-nums text-muted-foreground/95">
+                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 bg-card px-1 text-[0.5625rem] font-semibold leading-none tabular-nums text-muted-foreground/95">
                   {badge > 99 ? "99+" : badge}
                 </span>
               ) : null}

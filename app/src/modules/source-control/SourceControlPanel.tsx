@@ -295,7 +295,7 @@ function BranchDropdown({
         <button
           type="button"
           disabled={checkingOut}
-          className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-sm bg-foreground/5 px-2 py-1 text-[0.71875rem] font-medium leading-none text-foreground transition-colors hover:bg-foreground/10 disabled:cursor-default disabled:opacity-70"
+          className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md bg-foreground/5 px-2 py-1 text-[0.71875rem] font-medium leading-none text-foreground transition-colors hover:bg-foreground/10 disabled:cursor-default disabled:opacity-70"
         >
           <HugeiconsIcon
             icon={FolderGitTwoIcon}
@@ -1225,7 +1225,7 @@ function ListHeader({
         <span className="text-[0.65625rem] font-semibold uppercase tracking-[0.16em] text-muted-foreground/85">
           Changes
         </span>
-        <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-sm border border-border/60 px-1 text-[0.59375rem] font-semibold tabular-nums text-muted-foreground">
+        <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 px-1 text-[0.59375rem] font-semibold tabular-nums text-muted-foreground">
           {row.count}
         </span>
       </th>

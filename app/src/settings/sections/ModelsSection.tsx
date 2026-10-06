@@ -659,7 +659,7 @@ function DefaultModelPicker({
         <Button
           variant="outline"
           disabled={!hasAny}
-          className="h-8 flex-1 justify-between gap-2 rounded-lg px-2.5 text-[0.71875rem]"
+          className="h-8 flex-1 justify-between gap-2 px-2.5 text-[0.71875rem]"
         >
           <span className="flex items-center gap-2 truncate">
             <ProviderIcon provider={m.provider} size={13} />
@@ -812,7 +812,7 @@ function AutocompleteRow({
               <Button
                 variant="outline"
                 disabled={!enabled}
-                className="h-8 flex-1 justify-between gap-2 rounded-lg px-2.5 text-[0.71875rem]"
+                className="h-8 flex-1 justify-between gap-2 px-2.5 text-[0.71875rem]"
               >
                 <span className="flex items-center gap-2 truncate">
                   <ProviderIcon provider={currentModel.provider} size={12} />
@@ -995,7 +995,7 @@ function LocalProviderCard({
           variant="ghost"
           onClick={onRemove}
           title="Remove provider"
-          className="size-7 rounded-lg text-muted-foreground hover:text-destructive"
+          className="size-7 text-muted-foreground hover:text-destructive"
         >
           <HugeiconsIcon icon={Cancel01Icon} size={12} strokeWidth={1.75} />
         </Button>
@@ -1081,7 +1081,7 @@ function LocalProviderCard({
                   variant="ghost"
                   onClick={() => void onClearKey()}
                   title="Remove key"
-                  className="size-7 rounded-lg text-muted-foreground hover:text-destructive"
+                  className="size-7 text-muted-foreground hover:text-destructive"
                 >
                   <HugeiconsIcon
                     icon={Cancel01Icon}
@@ -1223,7 +1223,7 @@ function CustomEndpointCard({
             onRemove();
           }}
           title="Remove endpoint"
-          className="ml-auto size-7 rounded-lg text-muted-foreground hover:text-destructive"
+          className="ml-auto size-7 text-muted-foreground hover:text-destructive"
         >
           <HugeiconsIcon icon={Cancel01Icon} size={12} strokeWidth={1.75} />
         </Button>
@@ -1316,7 +1316,7 @@ function CustomEndpointCard({
                   variant="ghost"
                   onClick={() => void onClearKey()}
                   title="Remove key"
-                  className="size-7 rounded-lg text-muted-foreground hover:text-destructive"
+                  className="size-7 text-muted-foreground hover:text-destructive"
                 >
                   <HugeiconsIcon
                     icon={Cancel01Icon}
@@ -1424,7 +1424,7 @@ function VoiceBlock() {
           <DropdownMenuTrigger asChild>
             <Button
               variant="outline"
-              className="h-8 flex-1 justify-between gap-2 rounded-lg px-2.5 text-[0.71875rem]"
+              className="h-8 flex-1 justify-between gap-2 px-2.5 text-[0.71875rem]"
             >
               <span>{STT_PROVIDER_LABELS[sttProvider]}</span>
               <HugeiconsIcon

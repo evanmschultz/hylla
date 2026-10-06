@@ -13,7 +13,7 @@
   max-width: 40rem;
   overflow: hidden;
   border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
-  border-radius: var(--radius-2xl);
+  border-radius: var(--radius-lg);
   background: var(--popover, #1b1b1d);
   color: var(--popover-foreground, #e6e6e6);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
@@ -30,7 +30,7 @@
   align-items: center;
   gap: 0.4375rem;
   padding: 0.375rem 0.5625rem;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-sm);
   cursor: pointer;
 }
 
@@ -55,7 +55,7 @@
 /* Command / path completion dropdown (portaled to <body>). */
 .cm-tooltip.cm-tooltip-autocomplete {
   border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
-  border-radius: var(--radius-2xl);
+  border-radius: var(--radius-lg);
   background: var(--popover, #1b1b1d);
   color: var(--popover-foreground, #e6e6e6);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
@@ -73,7 +73,7 @@
   align-items: center;
   padding: 0.3125rem 0.5625rem;
   margin: 0.0625rem 0.25rem;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-sm);
 }
 
 .cm-tooltip-autocomplete > ul > li[aria-selected] {

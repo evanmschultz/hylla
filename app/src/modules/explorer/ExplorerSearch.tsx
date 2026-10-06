@@ -400,7 +400,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
                 autoCorrect="off"
                 spellCheck={false}
                 className={cn(
-                  "pl-6.5 text-xs",
+                  "rounded-full pl-6.5 text-xs",
                   // The clear control sits inside the box's right end.
                   touch ? "h-(--touch-target) pr-(--touch-target)" : "h-7 pr-7",
                 )}

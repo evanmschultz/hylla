@@ -191,7 +191,7 @@ function ComposerControls() {
           size="icon"
           variant="ghost"
           onClick={c.stop}
-          className="size-6 rounded-md"
+          className="size-6"
           aria-label="Stop"
           title="Stop"
         >
@@ -203,7 +203,7 @@ function ComposerControls() {
           size="icon"
           onClick={c.submit}
           disabled={!c.canSend}
-          className="h-5.5 w-7.5 ml-1 rounded-md"
+          className="h-5.5 w-7.5 ml-1"
           aria-label="Send"
           title="Send (Enter)"
         >
