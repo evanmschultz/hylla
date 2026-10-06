@@ -30,16 +30,19 @@ stale branch is not a resource, it is a question nobody can answer. Minting a fr
 worktree costs two commands; leaving trash costs every future reader. *Broken if: a branch surviving
 its work's completion; a `git branch` listing an entry no live lane claims.*
 
-**`.claude/hooks/commit_fmt_guard.py` DENIES `git commit` on a rustfmt-dirty tree, or when a changed
-file under a directory declaring a biome config is biome-format-dirty** (the same check
-`frontend-static` runs), so the miss lands next to its cause instead of surfacing at the pre-push
-gate attributed to whichever commit is under review. **It denies ONLY on parsed rustfmt and biome format
-diffs**; every other failure — no manifest, missing component, no biome binary, a file biome cannot
-parse, broken toolchain — ALLOWS and prints the real error, because denying on an
+**`.githooks/pre-commit` REFUSES a commit on a rustfmt-dirty tree, or when a changed file under a
+directory declaring a biome config is biome-format-dirty** (`.githooks/commit_fmt_guard.py`, the
+same check `frontend-static` runs), so the miss lands next to its cause instead of surfacing at the
+pre-push gate attributed to whichever commit is under review. **It refuses ONLY on parsed rustfmt and
+biome format diffs**; every other failure — no manifest, missing component, no biome binary, a file
+biome cannot parse, broken toolchain — ALLOWS and prints the real error, because refusing on an
 unrecognised cause would hard-stop the only actor permitted to commit and would name a cause that is
-not the real one. It is a convenience, NOT a capability boundary. **Neither is `subagent_gate.py`
-(DL-288): both read a command string, so a shell alias, a function wrapping git, or a glued
-metacharacter (`case x in x)git …`, executed) is invisible to them.** The boundary is two things, both
+not the real one. The same hook refuses an added image outside the places images belong
+(`.githooks/image_location_guard.py`). git runs it for every commit however it is spelled;
+`git commit --no-verify` skips it, and a clone with no pre-commit shim in its hooks dir never runs it.
+It is a convenience, NOT a capability boundary. **Neither is `subagent_gate.py` (DL-288): it reads a
+command string, so a shell alias, a function wrapping git, or a glued metacharacter
+(`case x in x)git …`, executed) is invisible to it.** The boundary is two things, both
 the orchestrator's. **(1) the delegate's ACTUAL tool calls, read from the `calls[]` rows** — NOT
 the digest's `git_mut` flag, which tokenizes on whitespace and missed both executed bypasses
 (DL-288). **⚠ THOSE ROWS ARE NOT VERBATIM.** `render_toon` builds each row's final cell through `brief_input`, which keeps at most THREE
