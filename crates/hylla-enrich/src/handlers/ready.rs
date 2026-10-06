@@ -2,7 +2,7 @@
 //!
 //! Builds a [`crate::plan::EnrichmentPlan`] from a scope's current nodes and
 //! its dependency edges — structural containment (`from = parent, to = child`,
-//! matching `docs/archive/RUST_REWRITE_EVALUATION.md` "EDGES AT INGEST") PLUS the
+//! edges built at ingest) PLUS the
 //! language-server dependency verbs (`from = user, to = used`) — derives
 //! the current
 //! [`crate::ready::EnrichState`] from each node's stamped eligibility +

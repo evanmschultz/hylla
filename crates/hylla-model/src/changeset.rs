@@ -1,8 +1,7 @@
 //! `ChangeSet` — the sole atomic write batch storage adapters accept.
 //!
 //! The Go MVP exposed five separate write methods with no cross-method
-//! atomicity guarantee (`docs/archive/RUST_REWRITE_EVALUATION.md` "storage-model" CHANGE
-//! item). This rebuild collapses every mutation into one
+//! atomicity guarantee. This rebuild collapses every mutation into one
 //! `apply(ChangeSet) -> ApplyReport` primitive: a batch either lands in full
 //! or not at all. `evict_file_paths` carries incremental-re-ingest eviction
 //! (nodes/edges sourced from a file that changed or was deleted) so a

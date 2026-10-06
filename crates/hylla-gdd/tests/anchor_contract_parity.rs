@@ -1,4 +1,4 @@
-//! G4 — anchor-contract parity lock (docs/archive/GDD_GAP_INVENTORY.md row G4).
+//! Anchor-contract parity lock.
 //!
 //! Cross-crate lock: every Hylla-produced locator hash (`hylla-ingest`
 //! whole-file + block hashes, `hylla-gdd`'s bage-facing `Region`/`FileAnchor`

@@ -52,17 +52,13 @@
           }
         ]
       }
-    ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/wave_hygiene.py\""
-          }
-        ]
-      }
     ]
+  },
+  "statusLine": {
+    "type": "command",
+    "command": "python3 -B \"${CLAUDE_PROJECT_DIR:-/Users/evanschultz/Developer/hylla/hylla/main}/.claude/tools/statusline.py\"",
+    "padding": 0,
+    "refreshInterval": 30
   },
   "enableAllProjectMcpServers": true,
   "enabledMcpjsonServers": [

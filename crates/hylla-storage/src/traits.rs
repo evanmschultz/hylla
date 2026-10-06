@@ -2,8 +2,7 @@
 //! (`hylla-storage-sqlite`) implements. It stays a trait, not a concrete type,
 //! so the SPEC-planned storage seam remains a real dependency-inversion port.
 //!
-//! Per `docs/archive/RUST_REWRITE_EVALUATION.md` storage-model CHANGE item, this
-//! collapses the Go MVP's five uncoordinated write methods into one atomic
+//! This collapses the Go MVP's five uncoordinated write methods into one atomic
 //! [`Storage::apply`], and replaces its silent `first:100`-shaped reads with
 //! cursor-drained streams (`nodes`/`edges`) as the default plus an explicit,
 //! `NonZeroU32`-limited, `truncated`-reporting paged form

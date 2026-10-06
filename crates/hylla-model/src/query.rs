@@ -2,7 +2,7 @@
 //! path (`nodes`/`nodes_page`/`edges`/`edges_page`).
 //!
 //! Both queries carry a typed [`SnapshotPredicate`] because real time-travel is
-//! a locked ruling for this rebuild (`docs/archive/RUST_REWRITE_LESSONS.md` §6): a read with
+//! a locked ruling for this rebuild: a read with
 //! `snapshot = None` sees HEAD (the currently-open window), and a read with a
 //! `Some(pred)` selects rows against one of the temporal comparators
 //! (`=`/`<=`/`>=`/`<`/`>`) rather than always returning latest state as the Go
