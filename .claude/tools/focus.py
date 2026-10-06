@@ -36,7 +36,8 @@ released. A lane window moved to its own AeroSpace workspace is never a candidat
 activates nothing.
 
 WHY NO ENV VALUE THAT LOOKS SECRET: `open --env` puts the value in argv, which every process can
-read.
+read. A secret goes through `launch(inherit=...)` instead: the environment of `open`, which the
+opened app inherits, and never argv.
 
 WHY A TEST APP NEVER GETS THE DEVELOPER'S HOME (`check_app_env`): with his HOME, a lane app rooted
 its file explorer, search and terminals at his home folder, its walks opened Desktop, Documents and
@@ -387,7 +388,8 @@ def env_args(env):
             raise FocusError(f"env name {key!r} is not a variable name; refusing")
         if SECRETISH.search(key):
             raise FocusError(f"{key}: `open --env` puts the value in argv, readable by every "
-                             "process; refusing a variable that looks like a secret")
+                             "process; refusing a variable that looks like a secret (`lanes.py "
+                             f"app --env-from {key}` passes it outside argv)")
         out += ["--env", f"{key}={value}"]
     return out
 
@@ -433,17 +435,39 @@ def bundle_id(app):
     return ident
 
 
+def check_inherited(env, inherit, args=(), real=None):
+    """`check_app_env` over `env` plus `inherit`, whose values are never shown: a refusal that
+    only an inherited value causes names the variable alone."""
+    check_app_env(open_env(env), args, real)
+    for name in inherit or {}:
+        if name in (env or {}) or name in HOME_VARS or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*",
+                                                                         name):
+            raise FocusError(f"inherited variable {name} is not a variable name, or the app is "
+                             "already given it; refusing to launch")
+        try:
+            check_app_env(open_env({**(env or {}), name: inherit[name]}), args, real)
+        except FocusError:
+            raise FocusError(f"inherited variable {name} holds a value the home guard refuses "
+                             "(not shown); refusing to launch") from None
+
+
 def launch(app, env=None, log=None, runner=None, sleep=time.sleep, wait_s=LAUNCH_WAIT_S,
-           clock=time.monotonic, args=(), real=None):
+           clock=time.monotonic, args=(), real=None, inherit=None):
     """`open -g` the bundle and return the pid of the one new app. Refuses, before anything runs,
     a test app without a home of its own (`check_app_env`), and an app whose bundle id already
-    runs: which pid is ours would be a guess. `args` are the app's launch arguments."""
-    check_app_env(open_env(env), list(args) + ([log] if log else []), real)
+    runs: which pid is ours would be a guess. `args` are the app's launch arguments.
+
+    `inherit` reaches the app through the environment of `open` alone, never its argv: open(1)
+    says an opened app inherits that environment, and an app `open -g -n` launched was measured
+    seeing a variable given only there. It is how a value that must not be in argv, such as an
+    API key, reaches a test app."""
+    check_inherited(env, inherit, list(args) + ([log] if log else []), real)
     ident = bundle_id(app)
     running = app_pids(ident, runner)
     if running:
         raise FocusError(f"{ident} already runs as pid {running}; release it first")
-    code, out, err = _run(open_argv(app, env, log, args=args), runner, open_env(env))
+    code, out, err = _run(open_argv(app, env, log, args=args), runner,
+                          open_env({**(env or {}), **(inherit or {})}))
     if code:
         raise FocusError(f"open -g {app}: {(err or out).strip()}")
     deadline = clock() + wait_s
