@@ -219,11 +219,19 @@ def test_checkout_name_decides_the_target():
 PROBE = ('#!/bin/sh\n'
          '{ printf "cwd=%s\\n" "$(pwd -P)"; printf "argv=%s\\n" "$*"; printf "exe=%s\\n" "$0";\n'
          '  /usr/bin/env; } > "$LSP_PROBE_OUT"\n')
-# rustup and its `rust-analyzer` proxy in one file, as rustup installs them: asked `which`, it
-# records where it was asked and answers with $LSP_RUSTUP_WHICH; run as the proxy, it is PROBE.
+# rustup and its `rust-analyzer` proxy in one file, as rustup installs them. Asked `which`, it
+# records where it was asked and exits $LSP_RUSTUP_WHICH (default 0), printing on success where
+# the toolchain's own server is, as rustup does. Run as the proxy, it records that and fails: the
+# proxy is never the server to start.
 RUSTUP = ('#!/bin/sh\n'
-          'case "$0" in */rustup) pwd -P > "$LSP_ASKED"; exit "$LSP_RUSTUP_WHICH";; esac\n'
-          + PROBE.split("\n", 1)[1])
+          'case "$0" in */rustup)\n'
+          '  pwd -P > "${LSP_ASKED:-/dev/null}"\n'
+          '  if [ "${LSP_RUSTUP_WHICH:-0}" = 0 ]; then\n'
+          '    printf "%s\\n" "$HOME/toolchain/bin/rust-analyzer"; fi\n'
+          '  exit "${LSP_RUSTUP_WHICH:-0}";;\n'
+          'esac\n'
+          'printf "proxy=%s\\n" "$0" > "$LSP_PROBE_OUT"\n'
+          'exit 99\n')
 # A server with what rust-analyzer leaves behind: a child in its own process group, as its build
 # scripts' cargo is, and one leading a group of its own. It exits 7 when its stdin closes.
 FAMILY = ('#!/bin/sh\n'
@@ -264,17 +272,14 @@ GRACEFUL = ('#!/bin/sh\n'
 KILLED = '#!/bin/sh\nkill -KILL $$\n'
 # The one message a server writes; anything else on the wrapper's stdout breaks the client's framing.
 FRAME = b'Content-Length: 2\r\n\r\n{}'
-# rustup as it answers `which` for an installed component: the resolved path on stdout. Run as the
-# proxy, it is a server that writes FRAME.
-RUSTUP_ANSWERS = ('#!/bin/sh\n'
-                  'case "$0" in */rustup) printf "%s\\n" "$HOME/toolchain/bin/rust-analyzer"; '
-                  'exit 0;; esac\n'
-                  'printf "Content-Length: 2\\r\\n\\r\\n{}"\n'
-                  + PROBE.split("\n", 1)[1])
+# A server that writes FRAME and nothing else.
+FRAMES = '#!/bin/sh\nprintf "Content-Length: 2\\r\\n\\r\\n{}"\n'
 # rustup that never answers `which`, as one waiting on a download: it records its pid and waits.
 RUSTUP_HANGS = ('#!/bin/sh\n'
                 'case "$0" in */rustup) echo $$ > "$LSP_ASKED"; exec /bin/sleep 600;; esac\n'
                 + PROBE.split("\n", 1)[1])
+# Every way of naming Homebrew, which is never where this checkout's server comes from.
+BREW = ("brew", "/opt/homebrew", "/usr/local/cellar", "linuxbrew")
 
 
 def git(*a, cwd):
@@ -337,17 +342,21 @@ def _tree(path):
 
 
 def _home(server=PROBE):
-    """A HOME whose rustup bin holds `server` as `rust-analyzer`, or holds nothing."""
-    home = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="home-"))
+    """A HOME whose rustup toolchain carries `server` as its rust-analyzer, or that holds nothing."""
     if server:
-        _executable(os.path.join(home, ".cargo", "bin", "rust-analyzer"), server)
-    return home
+        return _rustup_home(RUSTUP, server)
+    return os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="home-"))
 
 
-def _rustup_home(rustup):
+def _toolchain_server(home):
+    """Where RUSTUP says the toolchain's server is, under `home`."""
+    return os.path.join(home, "toolchain", "bin", "rust-analyzer")
+
+
+def _rustup_home(rustup, server=None):
     """A HOME as rustup installs one: `rustup`, and `rust-analyzer` a link to it. `rustup` is the
     text of a stand-in, or None for a link to this host's real rustup, which finds no toolchain
-    under this HOME."""
+    under this HOME. `server`, when given, is the toolchain's own server."""
     home = _home(None)
     path = os.path.join(home, ".cargo", "bin", "rustup")
     if rustup:
@@ -356,6 +365,8 @@ def _rustup_home(rustup):
         os.makedirs(os.path.dirname(path))
         os.symlink(os.path.realpath(os.path.join(lanes.CARGO_BIN, "rustup")), path)
     os.symlink("rustup", os.path.join(os.path.dirname(path), "rust-analyzer"))
+    if server:
+        _executable(_toolchain_server(home), server)
     return home
 
 
@@ -411,7 +422,7 @@ def test_every_checkout_shape_starts_rust_analyzer_pinned_and_writes_nothing():
             fail(f"{name}: rust-analyzer was not started: exit {p.returncode}, {p.stderr!r}")
             continue
         for key, value in (("CARGO_TARGET_DIR", want), (lanes.JOBS_VAR, jobs),
-                           ("cwd", where[name]), ("argv", "")):
+                           ("cwd", where[name]), ("argv", ""), ("exe", _toolchain_server(home))):
             if seen.get(key) != value:
                 fail(f"{name}: the server saw {key}={seen.get(key)!r}, want {value!r}")
         for key in reap.CARGO_DIR_ENV:
@@ -468,7 +479,7 @@ def test_every_refusal_exits_1_names_the_fix_and_starts_nothing():
              lanes.JOBS_VAR),
             ("jobs not a number", where["wt-alpha"], "rust", root, home,
              {lanes.JOBS_VAR: "many"}, lanes.JOBS_VAR),
-            ("rust-analyzer not installed", where["wt-alpha"], "rust", root, _home(None), {},
+            ("no rustup", where["wt-alpha"], "rust", root, _home(None), {},
              "rustup component add rust-analyzer"),
             # This host's shape: rustup's proxy is always there, the component is not.
             ("only rustup's proxy, real rustup", where["wt-alpha"], "rust", root,
@@ -505,28 +516,41 @@ def test_wrong_arguments_exit_2_with_usage_and_start_nothing():
                  f"{sorted(changed)}")
 
 
-def test_a_rustup_proxy_is_used_only_when_its_toolchain_has_the_server():
+def test_only_the_server_rustup_names_for_the_checkout_is_started():
     root, where = scratch(), checkouts()
     elsewhere = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="standalone-"))
-    theirs = _executable(os.path.join(elsewhere, "rust-analyzer"))
-    # A standalone install: a real server in one dir with a rustup that is not what it links to.
-    beside = _home()
+    # A standalone install on PATH, as Homebrew or a download puts one.
+    _executable(os.path.join(elsewhere, "rust-analyzer"))
+    # A standalone server in rustup's own bin, where rustup's proxy would otherwise be.
+    beside = _home(None)
     _executable(os.path.join(beside, ".cargo", "bin", "rustup"), RUSTUP)
+    _executable(os.path.join(beside, ".cargo", "bin", "rust-analyzer"))
     # (label, what `rustup which` exits with or None for the real rustup, HOME, whether the
-    # proxy in HOME is the server to start, where rustup must have been asked or None for never)
+    # toolchain's server is the one to start or else nothing is, where rustup must have been asked
+    # or None for never)
     for label, which, home, ours, asked_in in (
-            ("the toolchain has it", "0", _rustup_home(RUSTUP), True, where["wt-alpha"]),
-            ("the toolchain lacks it", "1", _rustup_home(RUSTUP), False, where["wt-alpha"]),
+            ("the toolchain has it", "0", _rustup_home(RUSTUP, PROBE), True, where["wt-alpha"]),
+            ("the toolchain lacks it", "1", _rustup_home(RUSTUP, PROBE), False,
+             where["wt-alpha"]),
             ("the toolchain lacks it, real rustup", None, _rustup_home(None), False, None),
-            ("no proxy, a rustup beside it", "1", beside, True, None)):
+            ("no rustup at all", "0", _home(None), False, None),
+            ("a standalone server in rustup's bin, the toolchain lacks it", "1", beside, False,
+             where["wt-alpha"]),
+            ("rustup names a server that is not there", "0", _rustup_home(RUSTUP), False,
+             where["wt-alpha"])):
         asked = os.path.join(tempfile.mkdtemp(dir=BOX, prefix="asked-"), "cwd")
         p, seen, _ = _session(where["wt-alpha"], ["rust"], root, home,
                               {"PATH": elsewhere + os.pathsep + "/usr/bin:/bin",
                                "LSP_RUSTUP_WHICH": which, "LSP_ASKED": asked})
-        want = os.path.join(home, ".cargo", "bin", "rust-analyzer") if ours else theirs
-        if p.returncode or seen is None or seen.get("exe") != want:
-            fail(f"{label}: started {seen and seen.get('exe')!r}, want {want!r}: exit "
-                 f"{p.returncode}, {p.stderr!r}")
+        if ours:
+            want = _toolchain_server(home)
+            if p.returncode or seen is None or seen.get("exe") != want:
+                fail(f"{label}: started {seen and seen.get('exe')!r}, want {want!r}: exit "
+                     f"{p.returncode}, {p.stderr!r}")
+        elif p.returncode != 1 or seen is not None or (
+                "run `rustup component add rust-analyzer` in the checkout" not in p.stderr):
+            fail(f"{label}: started {seen and (seen.get('exe') or seen.get('proxy'))!r}, exit "
+                 f"{p.returncode}, want a refusal naming the rustup fix: {p.stderr!r}")
         # Asked anywhere else, rustup answers for another toolchain than the checkout pins.
         cwd = None
         if os.path.exists(asked):
@@ -534,6 +558,89 @@ def test_a_rustup_proxy_is_used_only_when_its_toolchain_has_the_server():
                 cwd = fh.read().strip()
         if which is not None and cwd != asked_in:
             fail(f"{label}: rustup was asked in {cwd!r}, want {asked_in!r}")
+
+
+def _toolchain_file(listed):
+    """A checkout whose rust-toolchain.toml lists `listed` as its components, is the text
+    `listed`, or does not exist."""
+    checkout = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="toolchain-"))
+    if listed is not None:
+        if not isinstance(listed, str):
+            listed = ('[toolchain]\nchannel = "1.99.0"\n'
+                      f'components = [{", ".join(json.dumps(c) for c in listed)}]\n')
+        with open(os.path.join(checkout, "rust-toolchain.toml"), "w", encoding="utf-8") as fh:
+            fh.write(listed)
+    return checkout
+
+
+def test_a_rust_refusal_says_the_toolchain_lists_the_server_only_when_it_does():
+    # (label, the checkout's components or None for no file, whether the refusal may say it)
+    for label, listed, says in (
+            ("listed", ["rustfmt", "rust-analyzer"], True),
+            ("not listed", ["rustfmt", "clippy"], False),
+            ("only a longer name", ["rust-analyzer-preview"], False),
+            ("only in a comment", '[toolchain]\n# components = ["rust-analyzer"]\n'
+                                  'components = ["rustfmt"] # not "rust-analyzer"\n', False),
+            ("across lines, single quotes", "[toolchain]\ncomponents = [\n  'rustfmt',\n"
+                                            "  'rust-analyzer', # the server\n]\n", True),
+            ("no rust-toolchain.toml", None, False)):
+        checkout = _toolchain_file(listed)
+        for shape, home, which in (("no rustup", _home(None), "0"),
+                                   ("the toolchain lacks it", _rustup_home(RUSTUP), "1")):
+            env = {"PATH": os.path.join(home, ".cargo", "bin"), "HOME": home,
+                   "LSP_RUSTUP_WHICH": which}
+            try:
+                got = lsp.rust_argv(checkout, env, which_s=5)
+            except lsp.LspError as e:
+                said = "rust-toolchain.toml lists it" in str(e)
+                if said != says or "rustup component add rust-analyzer" not in str(e):
+                    fail(f"{label}, {shape}: says the toolchain lists it {said}, want {says}: {e}")
+            else:
+                fail(f"{label}, {shape}: accepted {got!r}")
+
+
+def test_the_wrapper_loads_under_the_oldest_python3_a_session_may_run():
+    # The plugin runs bare `python3`, and macOS's own is 3.9.
+    old = "/usr/bin/python3"
+    if not os.path.isfile(old):
+        print(f"SKIP the wrapper under {old}: not on this host")
+        return
+    p = subprocess.run([old, "-B", "-c", f"import sys; sys.path.insert(0, {TOOLS!r}); import lsp"],
+                       capture_output=True, text=True, timeout=60)
+    if p.returncode:
+        fail(f"lsp.py does not load under {old}: {p.stderr[-300:]!r}")
+
+
+def test_no_rust_refusal_names_homebrew():
+    root, where = scratch(), checkouts()
+    for label, checkout, home, which in (
+            ("no rustup", where["wt-alpha"], _home(None), "0"),
+            ("the toolchain lacks it", where["wt-alpha"], _rustup_home(RUSTUP, PROBE), "1"),
+            ("the toolchain lacks it, real rustup", where["wt-alpha"], _rustup_home(None), None),
+            ("rustup names a server that is not there", where["wt-alpha"], _rustup_home(RUSTUP),
+             "0"),
+            ("a toolchain file that lists it", _toolchain_file(["rust-analyzer"]), _home(None),
+             "0")):
+        env = {"PATH": os.path.join(home, ".cargo", "bin"), "HOME": home}
+        if which is not None:
+            env["LSP_RUSTUP_WHICH"] = which
+        said = None
+        try:
+            lsp.rust_argv(checkout, env, which_s=5)
+        except lsp.LspError as e:
+            said = str(e)
+        if said is None or "rustup component add rust-analyzer" not in said:
+            fail(f"{label}: not refused with the rustup fix: {said!r}")
+        elif any(b in said.lower() for b in BREW):
+            fail(f"{label}: the refusal names Homebrew: {said!r}")
+    # The wrapper's own stderr too, and its source, where any other refusal text would live.
+    p, seen, _ = _session(where["wt-alpha"], ["rust"], root, _home(None))
+    if seen is not None or any(b in p.stderr.lower() for b in BREW):
+        fail(f"the wrapper's refusal names Homebrew or started a server: {p.stderr!r}")
+    with open(os.path.join(TOOLS, "lsp.py"), encoding="utf-8") as fh:
+        source = fh.read().lower()
+    if any(b in source for b in BREW):
+        fail("lsp.py names Homebrew: no refusal may send anyone there")
 
 
 def _alive(pid):
@@ -682,7 +789,7 @@ def test_only_the_server_writes_to_the_wrappers_stdout():
     out = os.path.join(tempfile.mkdtemp(dir=BOX, prefix="probe-"), "seen")
     argv = [sys.executable, "-B", os.path.join(where["wt-alpha"], ".claude", "tools", "lsp.py"),
             "rust"]
-    p = subprocess.run(argv, cwd=BOX, env=_session_env(root, _rustup_home(RUSTUP_ANSWERS), out),
+    p = subprocess.run(argv, cwd=BOX, env=_session_env(root, _rustup_home(RUSTUP, FRAMES), out),
                        stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
     if p.returncode or p.stdout != FRAME:
         fail(f"rustup answered `which` on stdout: the wrapper's stdout is {p.stdout!r}, want "

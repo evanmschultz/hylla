@@ -14,9 +14,12 @@ for lane `wt-<job>`, and in `<scratch root>/hylla-ra-<checkout>-<path hash>` for
 - WHY `hylla-ra-`: the sweep deletes a `hylla-` dir once it is idle. The path hash keeps two
   checkouts with one basename apart.
 - WHY NEVER A GATE DIR: every checkout would queue on one lock and overwrite one another's output.
-- WHY RUSTUP FIRST ON PATH: rust-toolchain.toml pins the compiler and lists rust-analyzer, and it
-  binds only through rustup's proxies, so any other cargo on PATH would check with a toolchain the
-  checkout does not pin. The job bound is the lanes' own, so N sessions cannot fill the cores.
+- WHY ONLY THE SERVER `rustup which rust-analyzer` NAMES IN THE CHECKOUT: it is the pinned
+  toolchain's own, so it can never drift from the compiler. Without it the wrapper refuses; no
+  other rust-analyzer on PATH is ever started.
+- WHY RUSTUP FIRST ON PATH: rust-toolchain.toml pins the compiler, and it binds only through
+  rustup's proxies, so any other cargo on PATH would check with a toolchain the checkout does not
+  pin. The job bound is the lanes' own, so N sessions cannot fill the cores.
 
 typescript: the checkout's own pinned TypeScript, `app/node_modules/.bin/tsc --lsp --stdio`.
 - WHY NOT typescript-language-server: TypeScript 7 ships no tsserver.js for it to load.
@@ -116,41 +119,64 @@ def rust_env(checkout, env=None):
     return out
 
 
-def _rustup_beside(exe):
-    """The rustup `exe` is a proxy of, or None."""
-    rustup = os.path.join(os.path.dirname(exe), "rustup")
-    return rustup if os.path.exists(rustup) and os.path.samefile(exe, rustup) else None
+def _toolchain_lists_server(checkout):
+    """Whether `checkout`'s rust-toolchain.toml names rust-analyzer among its components.
+
+    WHY A MISSING FILE COUNTS AS NOT LISTING IT: this only decides whether a refusal may say the
+    file lists it, and a claim the file does not back sends the reader to the wrong fix.
+    WHY NOT tomllib: the plugin runs whatever `python3` the session has, and macOS's is 3.9.
+    Component names hold no `#`, so dropping each line's comment cannot cut one short.
+    """
+    path = os.path.join(checkout, "rust-toolchain.toml")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = "\n".join(line.split("#", 1)[0] for line in fh)
+    except FileNotFoundError:
+        return False
+    except (OSError, UnicodeDecodeError) as e:
+        raise LspError(f"rust-analyzer cannot start, and {path} cannot be read to say why: "
+                       f"{e}") from e
+    listed = re.search(r"^\s*components\s*=\s*\[([^\]]*)\]", text, re.M)
+    names = re.findall(r"\"([^\"]*)\"|'([^']*)'", listed.group(1)) if listed else []
+    return any("rust-analyzer" in pair for pair in names)
 
 
 def rust_argv(checkout, env, which_s=WHICH_S):
-    """The first rust-analyzer on PATH that can run for `checkout`.
+    """The rust-analyzer `rustup which` names for `checkout`, and no other.
 
-    WHY A RUSTUP PROXY IS ASKED FIRST: rustup installs one whether or not the checkout's toolchain
-    carries the component, and without it the proxy fails naming no fix.
+    WHY ONLY RUSTUP'S ANSWER: the checkout pins its toolchain, and any other server on PATH parses
+    with a different compiler's view of the code. A missing component is refused, never replaced.
+    WHY THE TOOLCHAIN'S OWN BINARY, NOT THE PROXY: rustup installs the proxy whether or not the
+    toolchain carries the component.
     WHY ITS OUTPUT IS CAPTURED: rustup answers on stdout, which is the server's channel.
     WHY THE ANSWER IS BOUNDED: a rustup waiting on a toolchain download would leave the session
     with a server that never starts and says nothing.
     """
-    for folder in env.get("PATH", "").split(os.pathsep):
-        exe = shutil.which("rust-analyzer", path=folder)
-        if not exe:
-            continue
-        rustup = _rustup_beside(exe)
-        if rustup is None:
-            return [exe]
-        # In the checkout, so its rust-toolchain.toml decides the toolchain asked about.
-        try:
-            asked = subprocess.run([rustup, "which", "rust-analyzer"], cwd=checkout, env=env,
-                                   stdin=subprocess.DEVNULL, capture_output=True,
-                                   timeout=which_s)
-        except subprocess.TimeoutExpired:
-            raise LspError(f"`rustup which rust-analyzer` gave no answer in {which_s:g} s: run "
-                           f"it in {checkout} to see what it waits on") from None
-        if asked.returncode == 0:
-            return [exe]
-    raise LspError("rust-analyzer is not installed for this checkout's toolchain: "
-                   "rust-toolchain.toml lists it, so run `rustup component add rust-analyzer` "
-                   "in the checkout")
+    def fix():
+        run = "run `rustup component add rust-analyzer` in the checkout"
+        return f"rust-toolchain.toml lists it, so {run}" if _toolchain_lists_server(checkout) \
+            else run
+
+    rustup = shutil.which("rustup", path=env.get("PATH", ""))
+    if rustup is None:
+        raise LspError(f"rustup is not on PATH, and rust-analyzer comes only from this checkout's "
+                       f"rustup toolchain: install rustup, then {fix()}")
+    # In the checkout, so its rust-toolchain.toml decides the toolchain asked about.
+    try:
+        asked = subprocess.run([rustup, "which", "rust-analyzer"], cwd=checkout, env=env,
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               timeout=which_s)
+    except subprocess.TimeoutExpired:
+        raise LspError(f"`rustup which rust-analyzer` gave no answer in {which_s:g} s: run "
+                       f"it in {checkout} to see what it waits on") from None
+    if asked.returncode != 0:
+        raise LspError(f"rust-analyzer is not installed for this checkout's toolchain: {fix()}")
+    exe = asked.stdout.strip()
+    if "\n" in exe or not os.path.isabs(exe) or not os.path.isfile(exe) \
+            or not os.access(exe, os.X_OK):
+        raise LspError(f"`rustup which rust-analyzer` named {exe!r}, which is no server that "
+                       f"can run: {fix()}")
+    return [exe]
 
 
 def typescript_argv(checkout):
