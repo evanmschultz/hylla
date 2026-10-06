@@ -31,9 +31,17 @@ pub struct Reaped {
     child: Option<Child>,
     /// The launch wrapper and the bundle id macOS keeps the app's state under.
     wrapper: Option<(PathBuf, String)>,
+    /// The HOME the app was given, and the one this launch made, if it made one.
+    home: PathBuf,
+    made_home: Option<PathBuf>,
 }
 
 impl Reaped {
+    /// The HOME the app was given.
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
     pub fn alive(&mut self) -> bool {
         match (&mut self.child, self.pid) {
             (Some(child), _) => matches!(child.try_wait(), Ok(None)),
@@ -89,7 +97,10 @@ impl Drop for Reaped {
                 signal("-TERM", pid);
             }
             let _ = std::fs::remove_dir_all(wrapper);
-            forget_bundle_state(id);
+            forget_bundle_state(&self.home, id);
+        }
+        if let Some(home) = &self.made_home {
+            let _ = std::fs::remove_dir_all(home);
         }
     }
 }
@@ -109,11 +120,10 @@ fn pids_running(exe: &Path) -> Vec<u32> {
         .collect()
 }
 
-/// What macOS kept under a launch's own bundle id, outside the data dir.
-fn forget_bundle_state(id: &str) {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return;
-    };
+/// What macOS kept under a launch's own bundle id, outside the data dir, in
+/// the HOME that launch was given. Never this process's HOME: that is the
+/// developer's, and its Library is a folder macOS guards.
+fn forget_bundle_state(home: &Path, id: &str) {
     let lib = home.join("Library");
     for dir in [
         "Application Support",
@@ -136,8 +146,80 @@ pub fn free_port() -> u16 {
     sock.local_addr().expect("local addr").port()
 }
 
+/// Every variable that names a place in a home, pointed inside `home`, which
+/// is made with the folders they name. ZDOTDIR holds no startup files, so a
+/// terminal the app opens sources none of the developer's.
+pub fn home_env(home: &Path) -> Vec<(&'static str, String)> {
+    let at = |rel: &str| {
+        let path = if rel.is_empty() {
+            home.to_path_buf()
+        } else {
+            home.join(rel)
+        };
+        path.to_str().expect("a utf-8 launch home").to_owned()
+    };
+    let vars = vec![
+        ("HOME", at("")),
+        ("ZDOTDIR", at("")),
+        ("HISTFILE", at(".zsh_history")),
+        ("XDG_CONFIG_HOME", at(".config")),
+        ("XDG_DATA_HOME", at(".local/share")),
+        ("XDG_STATE_HOME", at(".local/state")),
+        ("XDG_CACHE_HOME", at(".cache")),
+    ];
+    for (key, dir) in &vars {
+        if *key != "HISTFILE" {
+            std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("create {dir}: {e}"));
+        }
+    }
+    vars
+}
+
+/// What [`own_home`] gives a launch.
+struct OwnHome {
+    vars: Vec<(&'static str, String)>,
+    /// The HOME the app gets: the caller's, or `made`.
+    home: PathBuf,
+    /// The home this launch made, removed with it.
+    made: Option<PathBuf>,
+    /// The folder the app opens on, inside `home`.
+    workspace: PathBuf,
+}
+
+/// A home of the launch's own, so the app reaches nothing of the developer's:
+/// not his agent configs, shell startup files or history, nor the folders
+/// macOS guards. Made beside `bin` (on the build volume) under the launch's
+/// `tag`, unless the caller's `env` names a HOME, which is then used; a
+/// variable the caller sets wins over the home's.
+fn own_home(bin: &Path, tag: &str, env: &[(&str, String)]) -> OwnHome {
+    let (home, made) = match env.iter().find(|(k, _)| *k == "HOME") {
+        Some((_, given)) => (PathBuf::from(given), None),
+        None => {
+            let made = beside(bin).join(format!("{tag}.home"));
+            if made.symlink_metadata().is_ok() {
+                std::fs::remove_dir_all(&made)
+                    .unwrap_or_else(|e| panic!("remove the leftover {}: {e}", made.display()));
+            }
+            (made.clone(), Some(made))
+        }
+    };
+    let vars = home_env(&home)
+        .into_iter()
+        .filter(|(key, _)| !env.iter().any(|(k, _)| k == key))
+        .collect();
+    let workspace = home.join("workspace");
+    std::fs::create_dir_all(&workspace).expect("create the launch folder");
+    OwnHome {
+        vars,
+        home,
+        made,
+        workspace,
+    }
+}
+
 /// Starts `bin` as the app, in the background, with `env` on top of what it
-/// inherits; stdout and stderr go to `log`, or nowhere.
+/// inherits and a home of its own ([`own_home`]); stdout and stderr go to
+/// `log`, or nowhere.
 #[cfg(target_os = "macos")]
 pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped {
     // One bundle id per launch: nextest runs tests in parallel, and the pid is
@@ -151,11 +233,12 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
         "{id} already runs as {running:?}; refusing"
     );
     let wrapper = wrap(bin, &id);
+    let own = own_home(bin, &id, env);
     let out = log.map_or_else(|| PathBuf::from("/dev/null"), Path::to_path_buf);
     let mut open = Command::new("open");
     open.args(["-g", "-n", "-a"]).arg(&wrapper);
     open.arg("--stdout").arg(&out).arg("--stderr").arg(&out);
-    for (key, value) in env {
+    for (key, value) in env.iter().chain(&own.vars) {
         open.arg("--env").arg(format!("{key}={value}"));
     }
     for key in FORWARDED {
@@ -166,11 +249,15 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
             open.arg("--env").arg(format!("{key}={value}"));
         }
     }
+    // The app reads its first folder argument as the one it opens on.
+    open.arg("--args").arg(&own.workspace);
     let status = open.status().expect("run open");
     let mut app = Reaped {
         pid: None,
         child: None,
         wrapper: Some((wrapper, id.clone())),
+        home: own.home,
+        made_home: own.made,
     };
     assert!(status.success(), "open -g {}: {status}", bin.display());
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -203,13 +290,13 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
         ),
         None => Stdio::null(),
     };
+    let own = own_home(bin, &format!("bg-{}", free_port()), env);
     let mut command = Command::new(bin);
     // What `open` never forwards on macOS, so both paths start the app alike.
-    for key in ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "RUST_LOG"] {
-        command.env_remove(key);
-    }
+    command.env_remove("RUST_LOG");
     let child = command
-        .envs(env.iter().map(|(k, v)| (*k, v.as_str())))
+        .envs(env.iter().chain(&own.vars).map(|(k, v)| (*k, v.as_str())))
+        .arg(&own.workspace)
         .stdin(Stdio::null())
         .stdout(sink())
         .stderr(sink())
@@ -219,6 +306,8 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
         pid: Some(child.id()),
         child: Some(child),
         wrapper: None,
+        home: own.home,
+        made_home: own.made,
     }
 }
 
@@ -226,6 +315,12 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
 /// beside the binary, and beside its bundle when it already sits in one, so the
 /// hard link stays on the binary's volume and no bundle nests another.
 pub fn wrap(bin: &Path, id: &str) -> PathBuf {
+    let canon = std::fs::canonicalize(bin).unwrap_or_else(|e| panic!("{}: {e}", bin.display()));
+    wrap_in(&canon, &beside(bin), id)
+}
+
+/// The folder beside `bin`, or beside the bundle it sits in.
+fn beside(bin: &Path) -> PathBuf {
     let bin = std::fs::canonicalize(bin).unwrap_or_else(|e| panic!("{}: {e}", bin.display()));
     let mut dir = bin.parent().expect("a binary has a parent").to_path_buf();
     while let Some(app) = dir
@@ -234,7 +329,7 @@ pub fn wrap(bin: &Path, id: &str) -> PathBuf {
     {
         dir = app.parent().expect("a bundle has a parent").to_path_buf();
     }
-    wrap_in(&bin, &dir, id)
+    dir
 }
 
 /// [`wrap`] into `dir`. A leftover wrapper of the same id is removed first:

@@ -3,8 +3,10 @@
 
 mod common;
 
+use std::fs::{File, FileTimes};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::FsFixture;
 use grep_regex::RegexMatcherBuilder;
@@ -12,7 +14,7 @@ use hylla_app_lib::modules::fs::grep::{glob_in, search_tree};
 use hylla_app_lib::modules::fs::protected::ProtectedSet;
 use hylla_app_lib::modules::fs::search::{list_files_in, search_in};
 use hylla_app_lib::modules::fs::to_canon;
-use hylla_app_lib::modules::fs::tree::{read_dir_with, EntryKind};
+use hylla_app_lib::modules::fs::tree::{list_subdirs_in, read_dir_with, EntryKind};
 use hylla_app_lib::modules::workspace::WorkspaceEnv;
 
 const BUNDLE: &str = "code/Photos Library.photoslibrary";
@@ -26,7 +28,7 @@ fn home_like() -> (FsFixture, Arc<ProtectedSet>) {
     let set = ProtectedSet::declared(
         &["~/Pictures".to_string()],
         &[".photoslibrary".to_string()],
-        Some(&fx.root),
+        std::slice::from_ref(&fx.root),
     )
     .expect("declared");
     (fx, Arc::new(set))
@@ -164,6 +166,195 @@ fn walk_rooted_at_protected_folder_is_explicit_consent() {
     let res = list_files_in(&pics, 1000, 16, false, set);
     assert_eq!(res.files, ["inner/deep.txt", "secret.txt"]);
     assert!(res.skipped_protected.is_empty());
+}
+
+/// An access time any later read of the file replaces.
+fn long_ago() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_000_000_000)
+}
+
+fn age(path: &Path) {
+    File::open(path)
+        .and_then(|f| f.set_times(FileTimes::new().set_accessed(long_ago())))
+        .unwrap_or_else(|e| panic!("age {}: {e}", path.display()));
+}
+
+fn read_since_aged(path: &Path) -> bool {
+    std::fs::metadata(path).unwrap().accessed().unwrap() != long_ago()
+}
+
+/// Ignore files whose access time shows what a walk opened. A walker reads a
+/// folder's `.gitignore` as it takes on that folder's rules, so one read
+/// inside a protected folder means the walk went into it. The one at the
+/// root is read by every walk: if it stays unread, this filesystem keeps no
+/// read times and the tripwires below could not fire.
+struct Tripwires {
+    guarded: Vec<PathBuf>,
+    control: PathBuf,
+}
+
+fn tripwired() -> (FsFixture, Arc<ProtectedSet>, Tripwires) {
+    let (fx, set) = home_like();
+    let control = fx.root.join(".gitignore");
+    let guarded = vec![
+        fx.root.join("Pictures/.gitignore"),
+        fx.root.join(BUNDLE).join(".gitignore"),
+    ];
+    for path in guarded.iter().chain([&control]) {
+        std::fs::write(path, "matches-nothing-here\n").unwrap();
+        age(path);
+    }
+    (fx, set, Tripwires { guarded, control })
+}
+
+impl Tripwires {
+    fn assert_untouched(&self, walk: &str) {
+        assert!(
+            read_since_aged(&self.control),
+            "{walk}: the root's .gitignore shows no read, so no tripwire here can fire"
+        );
+        for path in &self.guarded {
+            assert!(
+                !read_since_aged(path),
+                "{walk} opened {} inside a protected folder",
+                path.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn fuzzy_search_never_opens_a_protected_folder() {
+    let (fx, set, wires) = tripwired();
+    let ws = WorkspaceEnv::from_option(None);
+    search_in(
+        &fx.root,
+        &fx.root_str(),
+        &ws,
+        "txt",
+        0,
+        Some(100),
+        false,
+        set,
+    );
+    wires.assert_untouched("fs_search");
+}
+
+#[test]
+fn list_files_never_opens_a_protected_folder() {
+    let (fx, set, wires) = tripwired();
+    list_files_in(&fx.root, 1000, 16, false, set);
+    wires.assert_untouched("fs_list_files");
+}
+
+#[test]
+fn glob_never_opens_a_protected_folder() {
+    let (fx, set, wires) = tripwired();
+    let ws = WorkspaceEnv::from_option(None);
+    glob_in(&fx.root, &fx.root_str(), &ws, "**/*", 100, set).expect("glob");
+    wires.assert_untouched("fs_glob");
+}
+
+#[test]
+fn grep_never_opens_a_protected_folder() {
+    let (fx, set, wires) = tripwired();
+    let ws = WorkspaceEnv::from_option(None);
+    let matcher = RegexMatcherBuilder::new().build("needle").unwrap();
+    search_tree(
+        &fx.root,
+        &fx.root_str(),
+        &ws,
+        &matcher,
+        &None,
+        100,
+        &|| false,
+        set,
+    );
+    wires.assert_untouched("fs_grep");
+}
+
+#[test]
+fn git_decorations_never_open_a_protected_folder() {
+    let (fx, set, wires) = tripwired();
+    fx.mkdir(".git");
+    let entries =
+        read_dir_with(&fx.root, false, true, &set, &mut |p| std::fs::metadata(p)).unwrap();
+    wires.assert_untouched("fs_read_dir with git decorations");
+    let pics = entries.iter().find(|e| e.name == "Pictures").unwrap();
+    assert!(pics.protected);
+    assert!(!pics.gitignored, "git ignores nothing here");
+}
+
+/// Links that lead into a protected folder by every route a link can take:
+/// absolute, relative with `..`, and through a second link.
+#[cfg(unix)]
+fn linked(fx: &FsFixture) {
+    use std::os::unix::fs::symlink;
+    symlink(fx.root.join("Pictures"), fx.root.join("docs")).unwrap();
+    symlink("../Pictures/inner", fx.root.join("code/pics")).unwrap();
+    symlink("hop2", fx.root.join("hop1")).unwrap();
+    symlink("Pictures/inner", fx.root.join("hop2")).unwrap();
+    symlink("code", fx.root.join("src")).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_into_a_protected_folder_is_named_never_followed() {
+    let (fx, set) = home_like();
+    linked(&fx);
+    for dir in [fx.root.clone(), fx.root.join("code")] {
+        let mut statted: Vec<PathBuf> = Vec::new();
+        let entries = read_dir_with(&dir, false, false, &set, &mut |p| {
+            statted.push(p.to_path_buf());
+            std::fs::metadata(p)
+        })
+        .expect("read_dir");
+        for link in ["docs", "hop1", "hop2", "pics"] {
+            let path = dir.join(link);
+            assert!(!statted.contains(&path), "followed {}", path.display());
+            if let Some(entry) = entries.iter().find(|e| e.name == link) {
+                assert!(entry.protected, "{link} is not marked protected");
+                assert!(matches!(entry.kind, EntryKind::Symlink), "{link}");
+            }
+        }
+    }
+    // The control: a link to an ordinary folder is still followed.
+    let mut statted: Vec<PathBuf> = Vec::new();
+    read_dir_with(&fx.root, false, false, &set, &mut |p| {
+        statted.push(p.to_path_buf());
+        std::fs::metadata(p)
+    })
+    .unwrap();
+    assert!(statted.contains(&fx.root.join("src")), "{statted:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_inside_an_opened_protected_folder_is_followed() {
+    let (fx, set) = home_like();
+    std::os::unix::fs::symlink("inner", fx.root.join("Pictures/alias")).unwrap();
+    let mut statted: Vec<PathBuf> = Vec::new();
+    let entries = read_dir_with(&fx.root.join("Pictures"), false, false, &set, &mut |p| {
+        statted.push(p.to_path_buf());
+        std::fs::metadata(p)
+    })
+    .unwrap();
+    assert!(
+        statted.contains(&fx.root.join("Pictures/alias")),
+        "{statted:?}"
+    );
+    assert!(entries.iter().all(|e| !e.protected));
+}
+
+#[cfg(unix)]
+#[test]
+fn subfolder_list_never_follows_a_link_into_a_protected_folder() {
+    let (fx, set) = home_like();
+    linked(&fx);
+    std::os::unix::fs::symlink(fx.root.join("code"), fx.root.join("Saved.photoslibrary")).unwrap();
+    let names = list_subdirs_in(&fx.root, false, &set).expect("list");
+    // A protected folder is named from its directory entry, never opened.
+    assert_eq!(names, ["code", "Pictures", "src"]);
 }
 
 #[cfg(unix)]

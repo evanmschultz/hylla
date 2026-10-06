@@ -6,7 +6,7 @@
 //! The set is a DECLARATION: seeded per OS beneath the desktop settings file
 //! and the environment, both of which override it.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use hylla_config::{Cascade, Layer};
@@ -48,33 +48,102 @@ pub struct ProtectedSet {
     bundle_suffixes: Vec<String>,
 }
 
+/// Symlink hops followed before a chain is refused, as the kernel's ELOOP.
+const MAX_LINK_HOPS: usize = 40;
+
+/// Every folder a `~/` entry names: `$HOME`, and the account database's home
+/// when that differs. A process given another HOME (a lane's test app) can
+/// still reach the account's own folders by a typed path, so both are guarded.
+pub fn homes() -> Vec<PathBuf> {
+    let account = account_home();
+    if cfg!(unix) && account.is_none() {
+        log::warn!("protected folders: the account database gave no home; only $HOME is guarded");
+    }
+    home_list(dirs::home_dir(), account)
+}
+
+fn home_list(env: Option<PathBuf>, account: Option<PathBuf>) -> Vec<PathBuf> {
+    let mut homes: Vec<PathBuf> = env.into_iter().chain(account).collect();
+    homes.dedup();
+    homes
+}
+
+/// The home the account database records for this user, which no
+/// environment variable changes.
+#[cfg(unix)]
+pub fn account_home() -> Option<PathBuf> {
+    use std::ffi::{CStr, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut buf: Vec<libc::c_char> = vec![0; 4096];
+    loop {
+        // SAFETY: an all-zero passwd is a valid out-parameter (null pointers,
+        // zero ids); getpwuid_r fills it with pointers into `buf`.
+        let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: every pointer is to a live local of the stated length, and
+        // the reentrant form shares no static buffer with other threads.
+        let rc = unsafe {
+            libc::getpwuid_r(
+                libc::getuid(),
+                &mut pwd,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut found,
+            )
+        };
+        if rc == libc::ERANGE && buf.len() < 1 << 20 {
+            buf.resize(buf.len() * 2, 0);
+            continue;
+        }
+        if rc != 0 || found.is_null() || pwd.pw_dir.is_null() {
+            return None;
+        }
+        // SAFETY: on success pw_dir is a NUL-terminated string inside `buf`,
+        // which outlives this borrow.
+        let dir = unsafe { CStr::from_ptr(pwd.pw_dir) };
+        let home = PathBuf::from(OsStr::from_bytes(dir.to_bytes()));
+        return home.is_absolute().then_some(home);
+    }
+}
+
+#[cfg(not(unix))]
+pub fn account_home() -> Option<PathBuf> {
+    None
+}
+
 impl ProtectedSet {
-    /// `paths` accept `~/…` (expanded against `home`) or absolute paths; a
-    /// relative entry has no anchor and is refused.
+    /// `paths` accept `~/…` (expanded against each of `homes`) or absolute
+    /// paths; a relative entry has no anchor and is refused.
     pub fn declared(
         paths: &[String],
         bundle_suffixes: &[String],
-        home: Option<&Path>,
+        homes: &[PathBuf],
     ) -> Result<Self, String> {
         let mut roots = Vec::with_capacity(paths.len());
         for raw in paths {
-            let root = if raw == "~" || raw.starts_with("~/") {
-                let home = home.ok_or_else(|| {
-                    format!("{PATHS_KEY} entry {raw:?} needs a home directory and none resolved")
-                })?;
-                match raw.strip_prefix("~/") {
-                    Some(rest) => home.join(rest),
-                    None => home.to_path_buf(),
+            if raw == "~" || raw.starts_with("~/") {
+                if homes.is_empty() {
+                    return Err(format!(
+                        "{PATHS_KEY} entry {raw:?} needs a home directory and none resolved"
+                    ));
+                }
+                for home in homes {
+                    roots.push(match raw.strip_prefix("~/") {
+                        Some(rest) => home.join(rest),
+                        None => home.clone(),
+                    });
                 }
             } else if Path::new(raw).is_absolute() {
-                PathBuf::from(raw)
+                roots.push(PathBuf::from(raw));
             } else {
                 return Err(format!(
                     "{PATHS_KEY} entry {raw:?} is neither absolute nor ~/-relative"
                 ));
-            };
-            roots.push(root);
+            }
         }
+        roots.sort();
+        roots.dedup();
         let mut suffixes = Vec::with_capacity(bundle_suffixes.len());
         for raw in bundle_suffixes {
             if !raw.starts_with('.') || raw.len() < 2 {
@@ -94,17 +163,17 @@ impl ProtectedSet {
     pub fn from_desktop(
         desktop: &DesktopSettings,
         env: Layer,
-        home: Option<&Path>,
+        homes: &[PathBuf],
     ) -> Result<Self, String> {
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(SEED).map_err(|e| chain(&e))?);
         desktop.push_with_env(&mut cascade, env);
-        Self::from_cascade(&cascade, home)
+        Self::from_cascade(&cascade, homes)
     }
 
     /// Both keys are required: an absent declaration is refused, never read
     /// as "nothing protected".
-    pub fn from_cascade(cascade: &Cascade, home: Option<&Path>) -> Result<Self, String> {
+    pub fn from_cascade(cascade: &Cascade, homes: &[PathBuf]) -> Result<Self, String> {
         let paths: Vec<String> = cascade
             .resolve(PATHS_KEY)
             .map_err(|e| format!("protected folders undeclared: {}", chain(&e)))?
@@ -113,20 +182,98 @@ impl ProtectedSet {
             .resolve(BUNDLES_KEY)
             .map_err(|e| format!("protected bundles undeclared: {}", chain(&e)))?
             .value;
-        Self::declared(&paths, &bundles, home)
+        Self::declared(&paths, &bundles, homes)
     }
 
     /// `path` itself is guarded. Its descendants are "inside" it, which is a
     /// different question: [`Self::walk_skips`] answers that for walks.
     pub fn is_protected(&self, path: &Path) -> bool {
-        if self.roots.iter().any(|r| r == path) {
-            return true;
-        }
+        self.roots.iter().any(|r| r == path) || self.is_bundle(path)
+    }
+
+    fn is_bundle(&self, path: &Path) -> bool {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             return false;
         };
         let lower = name.to_ascii_lowercase();
         self.bundle_suffixes.iter().any(|s| lower.ends_with(s))
+    }
+
+    /// The declared location `path` is, or lies inside.
+    fn covering(&self, path: &Path) -> Option<PathBuf> {
+        if let Some(root) = self.roots.iter().find(|r| path.starts_with(r)) {
+            return Some(root.clone());
+        }
+        let mut prefix = PathBuf::new();
+        for part in path.components() {
+            prefix.push(part);
+            if self.is_bundle(&prefix) {
+                return Some(prefix);
+            }
+        }
+        None
+    }
+
+    /// Whether following the symlink at `link` would reach a declared
+    /// location that `opened`, the folder being listed, is not itself inside
+    /// (opening one is consent for what it holds). Each hop is read with
+    /// readlink and judged on its path BEFORE anything there is looked up,
+    /// so the answer never comes from touching what it guards. A chain too
+    /// long, or a link that cannot be read, counts as reaching one.
+    pub fn link_reaches_protected(&self, link: &Path, opened: &Path) -> bool {
+        // The listed folder was already read, so resolving it touches nothing
+        // new; a `..` hop must leave from where the kernel would, not from
+        // the spelling it was reached by.
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let opened = real(opened);
+        let guarded = |p: &Path| self.covering(p).is_some_and(|c| !opened.starts_with(&c));
+        let (Some(parent), Some(name)) = (link.parent(), link.file_name()) else {
+            return false;
+        };
+        let mut resolved = real(parent);
+        // One component each, last to resolve first.
+        let mut pending: Vec<PathBuf> = vec![PathBuf::from(name)];
+        let mut hops = 0;
+        while let Some(part) = pending.pop() {
+            match part.components().next() {
+                Some(Component::Prefix(_)) => resolved = part,
+                Some(Component::RootDir) => {
+                    let prefix: PathBuf = resolved
+                        .components()
+                        .take_while(|c| matches!(c, Component::Prefix(_)))
+                        .collect();
+                    resolved = prefix.join(part);
+                }
+                Some(Component::ParentDir) => {
+                    resolved.pop();
+                }
+                Some(Component::Normal(step)) => {
+                    let next = resolved.join(step);
+                    if guarded(&next) {
+                        return true;
+                    }
+                    match std::fs::symlink_metadata(&next) {
+                        Ok(meta) if meta.file_type().is_symlink() => {
+                            hops += 1;
+                            if hops > MAX_LINK_HOPS {
+                                return true;
+                            }
+                            let Ok(target) = std::fs::read_link(&next) else {
+                                return true;
+                            };
+                            let parts: Vec<PathBuf> = target
+                                .components()
+                                .map(|c| PathBuf::from(c.as_os_str()))
+                                .collect();
+                            pending.extend(parts.into_iter().rev());
+                        }
+                        _ => resolved = next,
+                    }
+                }
+                Some(Component::CurDir) | None => {}
+            }
+        }
+        false
     }
 
     /// A walk rooted at `walk_root` must not enter `entry`. The root itself
@@ -230,9 +377,8 @@ mod tests {
 
     #[test]
     fn tilde_entries_expand_against_home() {
-        let set =
-            ProtectedSet::declared(&strings(&["~/Pictures", "/Volumes/x"]), &[], Some(&home()))
-                .unwrap();
+        let set = ProtectedSet::declared(&strings(&["~/Pictures", "/Volumes/x"]), &[], &[home()])
+            .unwrap();
         assert!(set.is_protected(&home().join("Pictures")));
         assert!(set.is_protected(Path::new("/Volumes/x")));
         assert!(!set.is_protected(&home().join("code")));
@@ -240,30 +386,64 @@ mod tests {
 
     #[test]
     fn relative_entry_is_refused() {
-        let err = ProtectedSet::declared(&strings(&["Pictures"]), &[], Some(&home())).unwrap_err();
+        let err = ProtectedSet::declared(&strings(&["Pictures"]), &[], &[home()]).unwrap_err();
         assert!(err.contains("Pictures"), "{err}");
     }
 
     #[test]
     fn tilde_without_home_is_refused() {
-        assert!(ProtectedSet::declared(&strings(&["~/Music"]), &[], None).is_err());
+        assert!(ProtectedSet::declared(&strings(&["~/Music"]), &[], &[]).is_err());
+    }
+
+    #[test]
+    fn tilde_entries_guard_every_home() {
+        let lane = PathBuf::from("/Volumes/scratch/lane-home");
+        let set =
+            ProtectedSet::declared(&strings(&["~/Desktop"]), &[], &[lane.clone(), home()]).unwrap();
+        assert!(set.is_protected(&lane.join("Desktop")));
+        assert!(set.is_protected(&home().join("Desktop")));
+    }
+
+    #[test]
+    fn the_account_home_is_guarded_beside_a_different_home() {
+        let lane = PathBuf::from("/Volumes/scratch/lane-home");
+        assert_eq!(
+            home_list(Some(lane.clone()), Some(home())),
+            [lane.clone(), home()]
+        );
+        assert_eq!(home_list(Some(home()), Some(home())), [home()]);
+        assert_eq!(home_list(None, Some(home())), [home()]);
+    }
+
+    /// Read from the account database, never from `$HOME`: so a process
+    /// started with a lane's HOME still names the account's own.
+    #[cfg(unix)]
+    #[test]
+    fn the_account_home_comes_from_the_account_database() {
+        let account = account_home().expect("the account database names a home");
+        assert!(account.is_absolute(), "{}", account.display());
+        let homes = homes();
+        assert!(homes.contains(&account), "{homes:?}");
+        if let Some(env) = dirs::home_dir() {
+            assert!(homes.contains(&env), "{homes:?}");
+        }
     }
 
     #[test]
     fn undotted_bundle_suffix_is_refused() {
-        assert!(ProtectedSet::declared(&[], &strings(&["photoslibrary"]), None).is_err());
+        assert!(ProtectedSet::declared(&[], &strings(&["photoslibrary"]), &[]).is_err());
     }
 
     #[test]
     fn bundle_suffix_matches_anywhere_case_insensitively() {
-        let set = ProtectedSet::declared(&[], &strings(&[".photoslibrary"]), None).unwrap();
+        let set = ProtectedSet::declared(&[], &strings(&[".photoslibrary"]), &[]).unwrap();
         assert!(set.is_protected(Path::new("/a/b/Photos Library.PhotosLibrary")));
         assert!(!set.is_protected(Path::new("/a/b/photoslibrary.txt.bak")));
     }
 
     #[test]
     fn walk_root_itself_is_never_skipped() {
-        let set = ProtectedSet::declared(&strings(&["~/Pictures"]), &[], Some(&home())).unwrap();
+        let set = ProtectedSet::declared(&strings(&["~/Pictures"]), &[], &[home()]).unwrap();
         let pics = home().join("Pictures");
         assert!(!set.walk_skips(&pics, &pics));
         assert!(set.walk_skips(&home(), &pics));
@@ -272,7 +452,7 @@ mod tests {
     #[test]
     fn missing_declaration_fails_loud() {
         let cascade = Cascade::new();
-        let err = ProtectedSet::from_cascade(&cascade, Some(&home())).unwrap_err();
+        let err = ProtectedSet::from_cascade(&cascade, &[home()]).unwrap_err();
         assert!(err.contains(PATHS_KEY), "{err}");
     }
 
@@ -280,7 +460,7 @@ mod tests {
     fn seed_resolves_and_file_or_env_overrides_it() {
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(SEED).unwrap());
-        let seeded = ProtectedSet::from_cascade(&cascade, Some(&home())).unwrap();
+        let seeded = ProtectedSet::from_cascade(&cascade, &[home()]).unwrap();
         #[cfg(target_os = "macos")]
         {
             for d in [
@@ -306,7 +486,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let overridden = ProtectedSet::from_cascade(&cascade, Some(&home())).unwrap();
+        let overridden = ProtectedSet::from_cascade(&cascade, &[home()]).unwrap();
         assert!(overridden.is_protected(&home().join("Only")));
         assert!(!overridden.is_protected(&home().join("Pictures")));
     }

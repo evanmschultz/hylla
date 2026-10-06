@@ -214,6 +214,42 @@ fn a_leftover_wrapper_of_the_same_id_leaves_the_binary_whole() {
     );
 }
 
+/// Every variable through which a program finds a home names the launch's
+/// own, so the app reaches nothing of the developer's through any of them.
+#[test]
+fn every_home_variable_names_the_launch_home() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path().join("launch.home");
+    let vars = background::home_env(&home);
+    let names: Vec<&str> = vars.iter().map(|(k, _)| *k).collect();
+    for want in [
+        "HOME",
+        "ZDOTDIR",
+        "HISTFILE",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+    ] {
+        assert!(names.contains(&want), "{want} is not set: {names:?}");
+    }
+    for (key, value) in &vars {
+        assert!(
+            Path::new(value).starts_with(&home),
+            "{key}={value} is outside {}",
+            home.display()
+        );
+        if *key != "HISTFILE" {
+            assert!(Path::new(value).is_dir(), "{key}={value} was not made");
+        }
+    }
+    let startup = [".zshenv", ".zprofile", ".zshrc", ".zlogin"];
+    assert!(
+        startup.iter().all(|f| !home.join(f).exists()),
+        "ZDOTDIR holds a startup file"
+    );
+}
+
 #[test]
 fn a_directory_the_suite_did_not_make_is_never_replaced() {
     let dir = tempfile::tempdir().expect("tempdir");

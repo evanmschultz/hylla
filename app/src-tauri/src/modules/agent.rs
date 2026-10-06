@@ -239,7 +239,14 @@ fn existing_config(contents: Option<&str>, path: &std::path::Path) -> Result<Val
 }
 
 fn settings_path(spec: &AgentSpec) -> Result<std::path::PathBuf, String> {
-    Ok(dirs::home_dir()
+    settings_path_in(dirs::home_dir().as_deref(), spec)
+}
+
+fn settings_path_in(
+    home: Option<&std::path::Path>,
+    spec: &AgentSpec,
+) -> Result<std::path::PathBuf, String> {
+    Ok(home
         .ok_or_else(|| "could not resolve home dir".to_string())?
         .join(spec.dir)
         .join(spec.file))
@@ -298,13 +305,21 @@ fn migrate_hooks_at(path: &std::path::Path, spec: &AgentSpec) -> Result<bool, St
     }
 }
 
-/// Every agent whose config still carries an older build's hooks, rewritten.
-/// Returns one message per agent that could not be carried forward.
-pub fn migrate_legacy_hooks() -> Vec<String> {
+/// Every agent config under `home` that still carries an older build's
+/// hooks, rewritten. Returns one message per agent that could not be carried
+/// forward.
+///
+/// A lane's test build (`identifier`) reads and writes none of them: it runs
+/// on an agent's behalf, and the configs are the developer's own.
+pub fn migrate_legacy_hooks(identifier: &str, home: Option<&std::path::Path>) -> Vec<String> {
+    if crate::notices::is_test_build(identifier) {
+        log::info!("agent notifications: a test build leaves the agents' configs as they are");
+        return Vec::new();
+    }
     AGENTS
         .iter()
         .filter_map(|spec| {
-            settings_path(spec)
+            settings_path_in(home, spec)
                 .and_then(|p| migrate_hooks_at(&p, spec))
                 .err()
                 .map(|e| format!("{} hooks: {e}", spec.agent))
@@ -644,6 +659,56 @@ mod tests {
             "the link was replaced by a regular file"
         );
         assert!(!carries_legacy(&std::fs::read_to_string(&real).unwrap()));
+    }
+
+    /// A home holding an older build's Claude and Codex hooks.
+    fn forked_home() -> (tempfile::TempDir, Vec<std::path::PathBuf>) {
+        let home = tempfile::TempDir::new().unwrap();
+        let files = ["claude", "codex"]
+            .into_iter()
+            .map(|agent| {
+                let path = settings_path_in(Some(home.path()), spec(agent)).unwrap();
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, forked_install(agent).to_string()).unwrap();
+                path
+            })
+            .collect();
+        (home, files)
+    }
+
+    /// A lane's test build runs for an agent, and the agent configs under its
+    /// HOME are the developer's own: it reads and writes none of them.
+    #[test]
+    fn a_test_build_leaves_the_agent_configs_alone() {
+        let (home, files) = forked_home();
+        let before: Vec<String> = files
+            .iter()
+            .map(|f| std::fs::read_to_string(f).unwrap())
+            .collect();
+        let failures = migrate_legacy_hooks("app.hylla.test.somejob", Some(home.path()));
+        assert!(failures.is_empty(), "{failures:?}");
+        for (file, was) in files.iter().zip(&before) {
+            assert_eq!(
+                &std::fs::read_to_string(file).unwrap(),
+                was,
+                "{}",
+                file.display()
+            );
+        }
+    }
+
+    /// The control: the installed app carries the hooks forward as before.
+    #[test]
+    fn the_installed_app_carries_the_hooks_forward() {
+        for identifier in ["app.hylla", "app.hylla.dev"] {
+            let (home, files) = forked_home();
+            let failures = migrate_legacy_hooks(identifier, Some(home.path()));
+            assert!(failures.is_empty(), "{identifier}: {failures:?}");
+            for file in &files {
+                let text = std::fs::read_to_string(file).unwrap();
+                assert!(!carries_legacy(&text), "{identifier}: {text}");
+            }
+        }
     }
 
     #[test]

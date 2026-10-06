@@ -315,35 +315,49 @@ pub fn glob_in(
         .parents(true)
         .follow_links(false)
         .filter_entry(move |dent| dent.depth() == 0 || filter.admits(dent.path()))
-        .build();
+        // Parallel because that walker asks the guard at the parent's listing;
+        // the sequential one opens a folder, and reads its ignore files, first.
+        .build_parallel();
 
-    let mut hits: Vec<GlobHit> = Vec::new();
-    let mut truncated = false;
-    for dent in walker.flatten() {
-        if hits.len() >= cap {
-            truncated = true;
-            break;
-        }
-        if !dent.file_type().map(|t| t.is_file()).unwrap_or(false) {
-            continue;
-        }
-        let path = dent.path();
-        let rel = match path.strip_prefix(root_path) {
-            Ok(r) => to_canon(r),
-            Err(_) => continue,
-        };
-        if !set.is_match(&rel) {
-            continue;
-        }
-        hits.push(GlobHit {
-            path: display_path(path, root_path, root_display, workspace),
-            rel,
-        });
-    }
+    let hits: Mutex<Vec<GlobHit>> = Mutex::new(Vec::new());
+    let truncated = AtomicBool::new(false);
+    let (found, stopped, set) = (&hits, &truncated, &set);
+    walker.run(|| {
+        Box::new(move |dent| {
+            let Ok(dent) = dent else {
+                return WalkState::Continue;
+            };
+            if !dent.file_type().is_some_and(|t| t.is_file()) {
+                return WalkState::Continue;
+            }
+            let path = dent.path();
+            let rel = match path.strip_prefix(root_path) {
+                Ok(r) => to_canon(r),
+                Err(_) => return WalkState::Continue,
+            };
+            if !set.is_match(&rel) {
+                return WalkState::Continue;
+            }
+            let mut hits = found.lock().unwrap_or_else(|p| p.into_inner());
+            if hits.len() >= cap {
+                stopped.store(true, Ordering::Relaxed);
+                return WalkState::Quit;
+            }
+            hits.push(GlobHit {
+                path: display_path(path, root_path, root_display, workspace),
+                rel,
+            });
+            WalkState::Continue
+        })
+    });
 
+    // The walk meets files in no fixed order; a reader of the list should not
+    // see it change between two identical calls.
+    let mut hits = hits.into_inner().unwrap_or_else(|p| p.into_inner());
+    hits.sort_by(|a, b| a.rel.cmp(&b.rel));
     Ok(GlobResponse {
         hits,
-        truncated,
+        truncated: truncated.into_inner(),
         skipped_protected: guard.skipped(),
     })
 }
