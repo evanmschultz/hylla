@@ -726,7 +726,7 @@ mod tests {
             },
             "drift passed: {drift:?}\n{extra:?}"
         );
-        let pins = action_pins::scan(d.path(), "1.98.1").unwrap().1;
+        let pins = action_pins::scan(d.path(), "1.99.0").unwrap().1;
         assert!(
             pins.iter()
                 .any(|m| m.starts_with(EVIL) && m.contains("no `ci-job` entry point")),
@@ -802,7 +802,7 @@ mod tests {
             (EVIL, &call("ring.yml")),
             (".github/workflows/ring.yml", &call("evil.yml")),
         ]);
-        let pins = action_pins::scan(d.path(), "1.98.1").unwrap().1;
+        let pins = action_pins::scan(d.path(), "1.99.0").unwrap().1;
         for f in [EVIL, ".github/workflows/ring.yml"] {
             assert!(
                 pins.iter()

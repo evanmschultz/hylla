@@ -26,7 +26,10 @@ fn commands_refuse_undeclared_then_honour_the_installed_declaration() {
     );
     assert!(fs_read_dir(root.clone(), false, None, None).is_err());
 
-    install(ProtectedSet::declared(&["~/Music".to_string()], &[], Some(&home)).expect("declared"));
+    install(
+        ProtectedSet::declared(&["~/Music".to_string()], &[], std::slice::from_ref(&home))
+            .expect("declared"),
+    );
     let music = to_canon(home.join("Music"));
 
     let listed = fs_read_dir(root.clone(), false, Some(true), None).unwrap();

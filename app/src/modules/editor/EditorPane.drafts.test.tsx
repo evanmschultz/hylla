@@ -177,12 +177,15 @@ describe("on the phone, kept edits for a file that is gone", () => {
     expect(alert.getAttribute("data-tone")).toBe("warning");
     const save = screen.getByRole("button", { name: "Save as new file" });
     const discard = screen.getByRole("button", { name: "Discard" });
-    // Why it could not open stays said, beside the choice.
-    expect(screen.getByText(MISSING)).toBeTruthy();
+    // Why it could not open stays said, beside the choice, as an error.
+    const why = screen.getByText(MISSING).closest('[role="alert"]');
+    expect(why?.getAttribute("data-tone")).toBe("error");
     expect(save).toBeTruthy();
 
     fireEvent.click(discard);
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByRole("alert", { name: /Unsaved edits/ })).toBeNull(),
+    );
     expect(readDraft(GONE)).toBeNull();
     expect(asked).toEqual([]);
 
@@ -191,7 +194,7 @@ describe("on the phone, kept edits for a file that is gone", () => {
     expect(bootNotice()).toBeNull();
     mount();
     await screen.findByText(MISSING);
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("alert", { name: /Unsaved edits/ })).toBeNull();
   });
 
   it("Save as new file writes them where the file was, then opens it", async () => {
