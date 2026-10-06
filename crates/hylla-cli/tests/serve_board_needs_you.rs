@@ -2,7 +2,9 @@
 //! declared `needs_human` asks the developer — one push, and an open question on
 //! the card he answers like any other. The rule is keyed on the declared column
 //! property, never on a column name: turning it off silences the shipped column,
-//! and a user's own column with it on asks.
+//! and a user's own column with it on asks. A comment anyone but the developer
+//! writes tells him through the same push, and an escalated one also puts its
+//! card back on top.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -53,6 +55,19 @@ impl Env {
             .expect("log")
             .iter()
             .map(|r| String::from_utf8(r.body.clone()).expect("utf8"))
+            .collect()
+    }
+
+    /// Each push's heading and tap target, in order.
+    fn headed(&self) -> Vec<(String, String)> {
+        self.log
+            .lock()
+            .expect("log")
+            .iter()
+            .map(|r| {
+                let one = |name| r.header_values(name).concat();
+                (one("title"), one("click"))
+            })
             .collect()
     }
 }
@@ -339,4 +354,112 @@ fn a_removed_notices_row_sends_nothing_and_says_why() {
         "{card}"
     );
     assert!(env.pushed().is_empty());
+}
+
+fn comment(data_dir: &Path, key: &str, author: &str, escalate: bool) -> Value {
+    ok(
+        data_dir,
+        "hylla_card_comment",
+        json!({"card_key": key, "author": author, "body": "Line one.\n\nLine two.",
+               "escalate": escalate}),
+    )
+}
+
+/// A tap target names the node it opens percent-encoded; this reads it back.
+fn opens(click: &str) -> String {
+    click.replace("%2F", "/").replace("%40", "@")
+}
+
+/// A comment someone else writes is pushed exactly as a question is: one push
+/// naming the card, whose tap opens that comment. The developer's own comment
+/// pushes nothing.
+#[test]
+fn a_comment_by_anyone_but_the_developer_pushes_once() {
+    let env = env();
+    create(&env.data_dir, "tf", "backlog");
+    assert!(env.pushed().is_empty(), "backlog asks nobody");
+
+    let written = comment(&env.data_dir, "tf", ORCH, false);
+    assert_eq!(written["notify"], json!({"status": "sent"}), "{written}");
+    assert_eq!(env.pushed(), [TITLE], "one push carrying the card's title");
+    let (heading, click) = env.headed().remove(0);
+    assert_eq!(heading, "New comment on a card");
+    let id = written["node_id"].as_str().expect("id");
+    assert!(opens(&click).contains(id), "{click} opens {id}");
+
+    let own = comment(&env.data_dir, "tf", "developer", false);
+    assert!(own.get("notify").is_none(), "{own}");
+    assert_eq!(env.pushed().len(), 1, "his own comment tells nobody");
+
+    let listed = board_card(&env.data_dir, "tf");
+    assert_eq!(listed["comments"].as_array().map(Vec::len), Some(2));
+}
+
+/// The phone choice that silences a question silences a comment.
+#[test]
+fn phone_questions_turned_off_silence_comments_too() {
+    let env = env();
+    let shipped = hylla_settings::shipped_notices().expect("seed");
+    let off = hylla_settings::Notices {
+        phone: hylla_settings::DeviceNotices {
+            question: false,
+            ..shipped.phone
+        },
+        ..shipped
+    };
+    with_settings(&env.data_dir, async |db| {
+        db.notices_set(&off).await.expect("notices");
+    });
+    create(&env.data_dir, "quiet", "backlog");
+    let written = comment(&env.data_dir, "quiet", ORCH, false);
+    assert_eq!(written["notify"], json!({"status": "off"}), "{written}");
+    assert!(env.pushed().is_empty());
+}
+
+/// An escalation is a comment that also makes its card new again: the board
+/// puts it back on top, and the comment says it was one. Through the batch
+/// as through the single tool.
+#[test]
+fn an_escalated_comment_puts_its_card_back_on_top() {
+    let env = env();
+    create(&env.data_dir, "old", "backlog");
+    create(&env.data_dir, "new", "backlog");
+    let age = |key| {
+        board_card(&env.data_dir, key)["created_seq"]
+            .as_i64()
+            .expect("seq")
+    };
+    let (old, new) = (age("old"), age("new"));
+    assert!(old < new, "created in order");
+
+    comment(&env.data_dir, "old", ORCH, false);
+    assert_eq!(age("old"), old, "a plain comment is no arrival");
+
+    let up = comment(&env.data_dir, "old", ORCH, true);
+    assert_eq!(up["notify"], json!({"status": "sent"}), "{up}");
+    let back = age("old");
+    assert!(back > new, "escalated to the top: {back} vs {new}");
+    let listed = board_card(&env.data_dir, "old");
+    let escalated: Vec<bool> = listed["comments"]
+        .as_array()
+        .expect("comments")
+        .iter()
+        .map(|c| c["escalated"] == json!(true))
+        .collect();
+    assert_eq!(escalated, [false, true], "{listed}");
+
+    let batch = ok(
+        &env.data_dir,
+        "hylla_board_batch",
+        json!({"author": ORCH, "items": [
+            {"op": "comment", "card_key": "new", "body": "Now this one.", "escalate": true}
+        ]}),
+    );
+    assert_eq!(
+        batch["items"][0]["result"]["notify"],
+        json!({"status": "sent"}),
+        "{batch}"
+    );
+    assert!(age("new") > back, "the batch escalation tops it again");
+    assert_eq!(env.pushed().len(), 3, "every comment pushed once");
 }

@@ -180,6 +180,8 @@ pub async fn notify_question(
 pub enum NotifyHeading {
     /// A board question waits.
     Question,
+    /// Someone else commented on a board card.
+    Comment,
     /// A terminal waits for the person.
     Attention,
     /// A long command ended.
@@ -190,6 +192,7 @@ impl NotifyHeading {
     fn text(self) -> &'static str {
         match self {
             Self::Question => NTFY_TITLE,
+            Self::Comment => "New comment on a card",
             Self::Attention => "A terminal needs you",
             Self::LongCommand => "A command finished",
         }

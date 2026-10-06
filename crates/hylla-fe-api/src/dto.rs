@@ -971,7 +971,8 @@ pub struct KanbanFreeCard {
     pub version: String,
     /// Who created the card.
     pub author: String,
-    /// The `work.db` write that created the card, counted from the first. It
+    /// The `work.db` write that created the card, or the later one that
+    /// escalated it, which makes it new again; counted from the first. It
     /// orders cards by age and is not a clock time: `work.db` records none.
     pub created_seq: i64,
     /// The latest `work.db` write to the card or to its thread: an edit, a

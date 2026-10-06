@@ -105,6 +105,24 @@ struct CardThread {
     outcomes: Vec<KanbanEntry>,
     /// The latest write that opened any of them; `None` for an empty thread.
     latest: Option<Snapshot>,
+    /// The latest comment sent as an escalation; `None` when none was.
+    escalated: Option<Snapshot>,
+}
+
+impl CardThread {
+    /// Where the card sits by age: when it was made, or when it was last
+    /// escalated, which makes it new again.
+    fn arrived(&self, created: Snapshot) -> i64 {
+        write_number(self.escalated.map_or(created, |at| at.max(created)))
+    }
+
+    /// The comment `node`, read at `at`, counted toward the card's age when it
+    /// is an escalation.
+    fn comment(&mut self, node: &WorkNode, at: Snapshot) {
+        if node.escalated {
+            self.escalated = self.escalated.max(Some(at));
+        }
+    }
 }
 
 /// The `work.db` write a snapshot belongs to. The work graph writes only
@@ -615,13 +633,17 @@ fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, KanbanBoard
         questions: Vec::new(),
         outcomes: Vec::new(),
         latest: None,
+        escalated: None,
     };
     for from in head.sources_into(card, WorkEdgeKind::On) {
         let read = head.version(&from)?;
         thread.latest = thread.latest.max(Some(read.window.version_start));
         let node = read.node;
         match node.kind {
-            WorkNodeKind::Comment => thread.comments.push(entry(head, node)?),
+            WorkNodeKind::Comment => {
+                thread.comment(&node, read.window.version_start);
+                thread.comments.push(entry(head, node)?);
+            }
             WorkNodeKind::Outcome => thread.outcomes.push(entry(head, node)?),
             WorkNodeKind::Question => {
                 let mut answers = Vec::new();
@@ -742,7 +764,7 @@ fn board_entry(
         .ok_or_else(|| corrupt(&id, "card at HEAD has no first version"))?;
     // HEAD's author is whoever last moved or edited the card; its first version's wrote it.
     let author = origin.node.author.as_str().to_owned();
-    let created_seq = write_number(origin.window.version_start);
+    let created_at = origin.window.version_start;
     let updated_seq =
         |thread: &CardThread| write_number(thread.latest.map_or(card_at, |t| t.max(card_at)));
     let step_of = head
@@ -770,7 +792,7 @@ fn board_entry(
                 body: card.body,
                 version: card.uuid.to_string(),
                 author,
-                created_seq,
+                created_seq: thread.arrived(created_at),
                 updated_seq: updated_seq(&thread),
                 comments: thread.comments,
                 questions: thread.questions,
@@ -803,7 +825,7 @@ fn board_entry(
         step_key,
         column,
         author,
-        created_seq,
+        created_seq: thread.arrived(created_at),
         updated_seq: updated_seq(&thread),
         comments: thread.comments,
         questions: thread.questions,
@@ -1685,6 +1707,67 @@ mod tests {
             "an answer is a change"
         );
         assert_eq!(answered.created_seq, o.created_seq);
+    }
+
+    /// An escalated comment makes its card new again, so "newest first" puts
+    /// it back on top; a plain comment does not. The node-by-node read the
+    /// batched one is held equal to agrees.
+    #[tokio::test]
+    async fn an_escalation_makes_its_card_new_again() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let work = work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+        let card = |key: &str| hylla_work::NewCard {
+            key: key.into(),
+            author: Author::new("orch").unwrap(),
+            title: key.into(),
+            column: "todo".into(),
+            body: String::new(),
+        };
+        let older = work.create_card(card("older"), &cols).await.unwrap();
+        let newer = work.create_card(card("newer"), &cols).await.unwrap();
+        let seqs = |board: &KanbanBoard| {
+            let of = |id: &NodeId| {
+                board
+                    .free_cards
+                    .iter()
+                    .find(|c| c.id == id.as_str())
+                    .map(|c| c.created_seq)
+                    .expect("card on the board")
+            };
+            (of(&older.id), of(&newer.id))
+        };
+        let (o, n) = seqs(&kanban_board(&work, &settings).await.expect("board"));
+        assert!(o < n, "created in order");
+
+        work.create(
+            node(WorkNodeKind::Comment, "plain", "fyi"),
+            &[(WorkEdgeKind::On, older.id.clone())],
+        )
+        .await
+        .unwrap();
+        let board = kanban_board(&work, &settings).await.expect("board");
+        assert_eq!(seqs(&board), (o, n), "a plain comment is not an arrival");
+
+        let escalated = work
+            .escalate(
+                node(WorkNodeKind::Comment, "up", "need you"),
+                older.id.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(escalated.escalated, "{escalated:?}");
+        let board = kanban_board(&work, &settings).await.expect("board");
+        let (o2, n2) = seqs(&board);
+        assert_eq!(n2, n, "the other card keeps its age");
+        assert!(o2 > n, "the escalated card is now the newest: {o2} vs {n}");
+        assert_eq!(
+            super::legacy::kanban_board(&work, &settings)
+                .await
+                .expect("legacy board"),
+            board,
+            "both reads agree"
+        );
     }
 
     /// A card's own attachments and its comment's ride the board read with

@@ -17,6 +17,10 @@
 //! answered, listed and announced exactly as any question to him is. Which
 //! columns do that is the declaration's, never a name here.
 //!
+//! A comment anyone but the developer writes is pushed to him the same way. The
+//! orchestrator may send one as an escalation, which also makes its card new
+//! again, so the board puts it back on top.
+//!
 //! A batch checks every item against the board as the earlier items will leave
 //! it before writing any, then writes in order under one audit row per item.
 //!
@@ -276,6 +280,11 @@ pub(crate) enum CardToolError {
     /// An orchestrator-only tool was called on a card-pinned (agent) serve.
     #[error("`{tool}` is orchestrator-only; this serve is pinned to card `{pinned}`")]
     OrchOnly { tool: &'static str, pinned: String },
+    /// A card-pinned agent asked to escalate; only the orchestrator does.
+    #[error(
+        "`{tool}` refused: only the orchestrator sends an escalation; this serve is pinned to card `{pinned}`"
+    )]
+    EscalateOrchOnly { tool: &'static str, pinned: String },
     /// The work graph rejected the read or write.
     #[error("`{tool}` failed: {source}")]
     Work {
@@ -440,6 +449,7 @@ impl CardToolError {
             Self::CardKeyAmbiguous { .. } => "card-key-ambiguous",
             Self::OrchOnly { tool, .. } if is_board_state_write(tool) => BOARD_WRITE_FORBIDDEN,
             Self::OrchOnly { .. } => "settings-admin-forbidden",
+            Self::EscalateOrchOnly { .. } => "escalate-forbidden",
             Self::Work { .. } => "work-graph-failed",
             Self::QuestionNotFound { .. } => "question-not-found",
             Self::SettingsNotConfigured { .. } => "settings-not-configured",
@@ -581,6 +591,44 @@ pub struct CardNoteParams {
     pub author: Option<String>,
     /// The text, in Markdown.
     pub body: String,
+}
+
+/// `hylla_card_comment` input: a note that may also be an escalation.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CardCommentParams {
+    /// A card-pinned agent's card, set by its policy; it must be the card this
+    /// serve is pinned to. The orchestrator leaves it out.
+    pub card_id: Option<String>,
+    /// A card-pinned agent's author, set by its policy; it must be the agent
+    /// this serve is pinned to. The orchestrator leaves it out.
+    pub agent_id: Option<String>,
+    /// The card to write on, as `card_id` in `hylla_board_get`. The
+    /// orchestrator must name one. A card-pinned agent may leave it out, and
+    /// can name only its own card.
+    pub card_key: Option<String>,
+    /// Who writes. The orchestrator must give it. A card-pinned agent writes
+    /// as its pinned agent and can name no one else.
+    pub author: Option<String>,
+    /// The text, in Markdown.
+    pub body: String,
+    /// Orchestrator only: `true` sends the comment as an escalation, which
+    /// also puts the card back on top of its column as if it were new.
+    #[serde(default)]
+    pub escalate: bool,
+}
+
+impl CardCommentParams {
+    fn into_note(self) -> (CardNoteParams, bool) {
+        let note = CardNoteParams {
+            card_id: self.card_id,
+            agent_id: self.agent_id,
+            card_key: self.card_key,
+            author: self.author,
+            body: self.body,
+        };
+        (note, self.escalate)
+    }
 }
 
 /// `hylla_board_get` input. Every filter is optional; together they keep only
@@ -899,7 +947,8 @@ pub struct CardWriteOutput {
     pub card_id: String,
     /// Who wrote it.
     pub author: String,
-    /// The push for a question to the developer; absent for other writes.
+    /// The push for a question to the developer, or for a comment someone
+    /// other than him wrote; absent for other writes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notify: Option<NotifyOutcome>,
     /// Present when a created card landed in a column declared to need the
@@ -983,6 +1032,10 @@ pub enum BoardBatchItem {
         card_key: String,
         /// Free text.
         body: String,
+        /// `true` sends it as an escalation, which also puts the card back on
+        /// top of its column as if it were new.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        escalate: bool,
     },
     /// As hylla_card_outcome.
     Outcome {
@@ -1144,36 +1197,60 @@ pub enum NotifyStatus {
     Sent,
     /// The declaration turns pushes off; nothing was sent.
     Disabled,
-    /// The developer turned phone notices for questions off; nothing was sent.
+    /// The developer turned phone notices for board questions and comments
+    /// off; nothing was sent.
     Off,
     /// The push failed; `error` says why.
     Failed,
 }
 
-/// Pushes a written question's one-line title to the declared sink, with a tap
-/// target opening that question when this root declares a phone app.
-async fn push_question(
+/// What one board push says and opens: a question to the developer, or a
+/// comment someone else wrote.
+struct BoardPush<'a> {
+    heading: crate::notify::NotifyHeading,
+    /// The one line under the heading.
+    title: &'a str,
+    /// The node a tap opens on the phone's board.
+    opens: &'a NodeId,
+}
+
+impl<'a> BoardPush<'a> {
+    fn question(question: &'a WorkNode) -> Self {
+        Self {
+            heading: crate::notify::NotifyHeading::Question,
+            title: question.title.as_deref().unwrap_or_default(),
+            opens: &question.id,
+        }
+    }
+}
+
+/// Pushes one board notice to the declared sink, with a tap target opening
+/// the node it names when this root declares a phone app.
+async fn push_board(
     config: &hylla_config::NotifyConfig,
     link: Option<&hylla_settings::QuestionLink>,
-    question: &WorkNode,
+    push: BoardPush<'_>,
 ) -> NotifyOutcome {
     let failed = |e: crate::notify::NotifyError| NotifyOutcome {
         status: NotifyStatus::Failed,
         error: Some(e.to_string()),
     };
     let url = match link
-        .map(|link| crate::notify::question_url(link, question.id.as_str()))
+        .map(|link| crate::notify::question_url(link, push.opens.as_str()))
         .transpose()
     {
         Ok(url) => url,
         Err(e) => return failed(e),
     };
-    let title = question.title.as_deref().unwrap_or_default();
-    let summary = match crate::notify::QuestionSummary::new(title, url) {
+    let summary = match crate::notify::QuestionSummary::new(push.title, url) {
         Ok(s) => s,
         Err(e) => return failed(e),
     };
-    match crate::notify::notify_question(config, &summary).await {
+    let sent = crate::notify::notify_push(config, push.heading, &summary).await;
+    if let Err(err) = &sent {
+        tracing::warn!(error = %err, "board push failed; the write is still on the board");
+    }
+    match sent {
         Ok(crate::notify::NotifyReceipt::Sent { .. }) => NotifyOutcome {
             status: NotifyStatus::Sent,
             error: None,
@@ -1195,6 +1272,9 @@ pub struct WorkEntryDto {
     pub author: String,
     /// Free text.
     pub body: String,
+    /// A comment sent as an escalation.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub escalated: bool,
     /// Files attached to it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AttachmentDto>,
@@ -1260,7 +1340,8 @@ pub struct CardDto {
     pub archived: bool,
     /// The card version this read saw; a new one on every change to the card.
     pub version: String,
-    /// The `work.db` write that created the card, counted from the first. It
+    /// The `work.db` write that created the card, or the later one that
+    /// escalated it, which makes it new again; counted from the first. It
     /// orders cards by age and is not a clock time.
     pub created_seq: i64,
     /// The latest `work.db` write to the card or its thread: an edit, a move,
@@ -1359,6 +1440,7 @@ async fn entry(work: &WorkGraph, node: WorkNode) -> Result<WorkEntryDto, WorkErr
         attachments: attachments_on(work, &node.id).await?,
         node_id: node.id.to_string(),
         author: node.author.as_str().to_owned(),
+        escalated: node.escalated,
         body: node.body,
     })
 }
@@ -1483,12 +1565,19 @@ async fn card_view(
     let mut questions = Vec::new();
     let mut outcomes = Vec::new();
     let mut latest = work.node_version(&card.id).await?.window.version_start;
+    // An escalation makes the card new again.
+    let mut arrived = created;
     for id in sources_into(work, &card.id, WorkEdgeKind::On).await? {
         let read = work.node_version(&id).await?;
         latest = latest.max(read.window.version_start);
         let node = read.node;
         match node.kind {
-            WorkNodeKind::Comment => comments.push(entry(work, node).await?),
+            WorkNodeKind::Comment => {
+                if node.escalated {
+                    arrived = arrived.max(read.window.version_start);
+                }
+                comments.push(entry(work, node).await?);
+            }
             WorkNodeKind::Outcome => outcomes.push(entry(work, node).await?),
             WorkNodeKind::Question => {
                 let mut answers = Vec::new();
@@ -1548,7 +1637,7 @@ async fn card_view(
         parent_card_id,
         archived: card.archived,
         version: card.uuid.to_string(),
-        created_seq: write_number(created),
+        created_seq: write_number(arrived),
         updated_seq: write_number(latest),
         counts,
         work_refs: targets_from(work, &card.id, WorkEdgeKind::RefersTo).await?,
@@ -1669,18 +1758,47 @@ impl HyllaServer {
         card_view(work, &key, card, created).await.map_err(work_err)
     }
 
-    /// A comment or outcome on the card the caller reaches. An agent writes as
-    /// its pinned self; the orchestrator, which carries no pin, names the
-    /// writer.
+    /// A comment or outcome on the card the caller reaches, never an
+    /// escalation.
     pub(crate) async fn run_card_note(
         &self,
         tool: &'static str,
         kind: WorkNodeKind,
         params: CardNoteParams,
     ) -> Result<CardWriteOutput, CardToolError> {
+        self.run_note(tool, kind, params, false).await
+    }
+
+    /// A comment on the card the caller reaches, sent as an escalation when it
+    /// asks to be.
+    pub(crate) async fn run_card_comment(
+        &self,
+        params: CardCommentParams,
+    ) -> Result<CardWriteOutput, CardToolError> {
+        let (note, escalate) = params.into_note();
+        self.run_note("hylla_card_comment", WorkNodeKind::Comment, note, escalate)
+            .await
+    }
+
+    /// A comment or outcome on the card the caller reaches. An agent writes as
+    /// its pinned self; the orchestrator, which carries no pin, names the
+    /// writer, and alone may send a comment as an escalation.
+    async fn run_note(
+        &self,
+        tool: &'static str,
+        kind: WorkNodeKind,
+        params: CardNoteParams,
+        escalate: bool,
+    ) -> Result<CardWriteOutput, CardToolError> {
         let work = self.work_for(tool)?;
         let caller = self.board_caller(tool)?;
         if let BoardCaller::Agent(pin) = caller {
+            if escalate {
+                return Err(CardToolError::EscalateOrchOnly {
+                    tool,
+                    pinned: pin.card_id().to_owned(),
+                });
+            }
             pin.admit(tool, params.card_id.as_deref(), params.agent_id.as_deref())?;
             pin.admit(tool, None, params.author.as_deref())?;
         }
@@ -1711,12 +1829,14 @@ impl HyllaServer {
         let note = NoteStep {
             tool,
             kind,
+            card_name: card.title.unwrap_or_else(|| card_key.clone()),
             card_key,
             card: card.id,
             author,
             body: params.body,
+            escalate,
         };
-        Self::write_note(work, note).await
+        self.write_note(work, note).await
     }
 
     /// A question on the pinned card as the pinned agent.
@@ -1740,12 +1860,14 @@ impl HyllaServer {
         let note = NoteStep {
             tool,
             kind,
+            card_name: card.title.unwrap_or_else(|| params.card_id.clone()),
             card_key: params.card_id,
             card: card.id,
             author,
             body: params.body,
+            escalate: false,
         };
-        Self::write_note(work, note).await
+        self.write_note(work, note).await
     }
 
     pub(crate) async fn run_board_get(
@@ -2153,6 +2275,7 @@ impl HyllaServer {
         author: &str,
         card_key: String,
         body: String,
+        escalate: bool,
     ) -> Result<NoteStep, CardToolError> {
         let card_key = self.reached(tool, Some(&card_key))?.to_owned();
         let author =
@@ -2164,14 +2287,20 @@ impl HyllaServer {
                 WorkError::EmptyBody { field: "body" },
             ));
         }
-        Ok(NoteStep {
+        let note = NoteStep {
             tool,
             kind,
+            card_name: card.title.unwrap_or_else(|| card_key.clone()),
             card_key,
             card: card.id,
             author,
             body,
-        })
+            escalate,
+        };
+        if note.notifies() {
+            self.notify_for(tool)?;
+        }
+        Ok(note)
     }
 
     /// Checks one attach, probing every file before anything is written.
@@ -2280,7 +2409,11 @@ impl HyllaServer {
                 .plan_ask(work, plan, author, card_key, title, body, refs, work_refs)
                 .await
                 .map(BoardStep::Ask),
-            BoardBatchItem::Comment { card_key, body } => self
+            BoardBatchItem::Comment {
+                card_key,
+                body,
+                escalate,
+            } => self
                 .plan_note(
                     work,
                     plan,
@@ -2289,6 +2422,7 @@ impl HyllaServer {
                     author,
                     card_key,
                     body,
+                    escalate,
                 )
                 .await
                 .map(BoardStep::Note),
@@ -2301,6 +2435,7 @@ impl HyllaServer {
                     author,
                     card_key,
                     body,
+                    false,
                 )
                 .await
                 .map(BoardStep::Note),
@@ -2339,7 +2474,8 @@ impl HyllaServer {
                 .apply_ask(work, step)
                 .await
                 .map(BatchItemResult::Written),
-            BoardStep::Note(note) => Self::write_note(work, note)
+            BoardStep::Note(note) => self
+                .write_note(work, note)
                 .await
                 .map(BatchItemResult::Written),
             BoardStep::Attach(step) => Self::apply_attach(work, step)
@@ -2503,7 +2639,9 @@ impl HyllaServer {
             .map_err(refuse)?;
         // Attached before the push, so the question a tap opens already shows them.
         attach_files(work, TOOL, &asked.id, &author, step.files).await?;
-        let pushed = self.push_question_if_wanted(notify, &asked).await;
+        let pushed = self
+            .push_if_wanted(notify, BoardPush::question(&asked))
+            .await;
         Ok(CardWriteOutput {
             node_id: asked.id.to_string(),
             key,
@@ -2551,7 +2689,9 @@ impl HyllaServer {
             .ask_about_card(card, author, limits)
             .await
             .map_err(not_raised)?;
-        let pushed = self.push_question_if_wanted(notify, &asked).await;
+        let pushed = self
+            .push_if_wanted(notify, BoardPush::question(&asked))
+            .await;
         Ok(NeedsYouOutput {
             question_id: asked.id.to_string(),
             raised: true,
@@ -2697,9 +2837,19 @@ impl HyllaServer {
                 kind,
                 card_key: params.card_id.clone(),
                 card: card.id.clone(),
+                card_name: card.title.clone().unwrap_or_else(|| params.card_id.clone()),
                 author,
                 body: body.to_owned(),
+                escalate: false,
             };
+            if note.notifies() {
+                self.notify_for(tool)
+                    .map_err(|source| CardToolError::BatchItem {
+                        batch: CARD_BATCH,
+                        index,
+                        source: Box::new(source),
+                    })?;
+            }
             steps.push((tool, args, Planned::Note(note)));
         }
         let mut plan = BoardPlan::default();
@@ -2788,7 +2938,8 @@ impl HyllaServer {
     ) -> Result<BatchItemResult, CardToolError> {
         match step {
             Planned::Board(step) => self.apply_step(work, plan, step).await,
-            Planned::Note(note) => Self::write_note(work, note)
+            Planned::Note(note) => self
+                .write_note(work, note)
                 .await
                 .map(BatchItemResult::Written),
         }
@@ -2811,31 +2962,54 @@ impl HyllaServer {
         Ok(Some(ItemAudit { audit, run_id }))
     }
 
-    /// One comment, question or outcome on a card.
+    /// One comment, question or outcome on a card. A comment someone other
+    /// than the developer wrote is pushed to him as a question is.
     async fn write_note(
+        &self,
         work: &WorkGraph,
         note: NoteStep,
     ) -> Result<CardWriteOutput, CardToolError> {
+        // Resolved before the write, so no comment lands that could not say
+        // whether it reached him.
+        let notify = if note.notifies() {
+            Some(self.notify_for(note.tool)?)
+        } else {
+            None
+        };
         let key = uuid::Uuid::new_v4().to_string();
-        let node = work
-            .create(
-                NewWorkNode {
-                    kind: note.kind,
-                    key: key.clone(),
-                    author: note.author,
-                    body: note.body,
-                },
-                &[(WorkEdgeKind::On, note.card)],
-            )
-            .await
-            .map_err(|source| CardToolError::work(note.tool, source))?;
+        let new = NewWorkNode {
+            kind: note.kind,
+            key: key.clone(),
+            author: note.author,
+            body: note.body,
+        };
+        let written = if note.escalate {
+            work.escalate(new, note.card).await
+        } else {
+            work.create(new, &[(WorkEdgeKind::On, note.card)]).await
+        };
+        let node = written.map_err(|source| CardToolError::work(note.tool, source))?;
+        let pushed = match notify {
+            Some(notify) => Some(
+                self.push_if_wanted(
+                    notify,
+                    BoardPush {
+                        heading: crate::notify::NotifyHeading::Comment,
+                        title: &note.card_name,
+                        opens: &node.id,
+                    },
+                )
+                .await,
+            ),
+            None => None,
+        };
         Ok(CardWriteOutput {
             node_id: node.id.to_string(),
             key,
             kind: note.kind.as_str().to_owned(),
             card_id: note.card_key,
             author: node.author.as_str().to_owned(),
-            notify: None,
+            notify: pushed,
             needs_you: None,
         })
     }
@@ -2901,14 +3075,15 @@ impl HyllaServer {
             .ok_or(CardToolError::NotifyNotConfigured { tool })
     }
 
-    /// Pushes `question` unless the developer's declared notices turn phone
-    /// questions off. Read per push, so a change in the app applies to the
-    /// next question. A serve holding no `settings.db` has no such choice and
-    /// pushes as its sink declares.
-    async fn push_question_if_wanted(
+    /// Pushes `push` unless the developer's declared notices turn phone
+    /// questions off; a comment rides the same choice, as it rides the same
+    /// alert. Read per push, so a change in the app applies to the next one. A
+    /// serve holding no `settings.db` has no such choice and pushes as its
+    /// sink declares.
+    async fn push_if_wanted(
         &self,
         notify: &hylla_config::NotifyConfig,
-        question: &WorkNode,
+        push: BoardPush<'_>,
     ) -> NotifyOutcome {
         if let Some(settings) = self.settings.as_ref() {
             match settings.notices().await {
@@ -2936,7 +3111,7 @@ impl HyllaServer {
                 }
             }
         }
-        push_question(notify, self.question_link(), question).await
+        push_board(notify, self.question_link(), push).await
     }
 
     pub(crate) async fn run_question_ask(
@@ -3042,7 +3217,9 @@ impl HyllaServer {
                     )
                     .await
                     .map_err(refuse)?;
-                let pushed = self.push_question_if_wanted(notify, &asked).await;
+                let pushed = self
+                    .push_if_wanted(notify, BoardPush::question(&asked))
+                    .await;
                 (asked, Some(pushed))
             }
         };
@@ -3253,8 +3430,20 @@ struct NoteStep {
     kind: WorkNodeKind,
     card_key: String,
     card: NodeId,
+    /// What a push about this note names the card by: its title, or a run
+    /// card's key.
+    card_name: String,
     author: Author,
     body: String,
+    /// A comment sent as an escalation.
+    escalate: bool,
+}
+
+impl NoteStep {
+    /// A comment tells the developer, unless he wrote it.
+    fn notifies(&self) -> bool {
+        self.kind == WorkNodeKind::Comment && !self.author.is_developer()
+    }
 }
 
 /// A checked batch item of either batch.
@@ -3392,13 +3581,13 @@ impl HyllaServer {
     /// Comments on the card the caller reaches.
     #[tool(
         name = "hylla_card_comment",
-        description = "Adds a comment to a kanban card. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author. The body is Markdown, shown rendered."
+        description = "Adds a comment to a kanban card and notifies the developer as a question does, unless he wrote it. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author, and with escalate true sends it as an escalation, which also puts the card back on top of its column as if it were new. The body is Markdown, shown rendered."
     )]
     async fn hylla_card_comment_tool(
         &self,
-        Parameters(params): Parameters<CardNoteParams>,
+        Parameters(params): Parameters<CardCommentParams>,
     ) -> Result<Json<CardWriteOutput>, rmcp::ErrorData> {
-        self.run_card_note("hylla_card_comment", WorkNodeKind::Comment, params)
+        self.run_card_comment(params)
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -3557,7 +3746,7 @@ impl HyllaServer {
     /// Many board writes in one call, checked whole before any lands.
     #[tool(
         name = "hylla_board_batch",
-        description = "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask, comment, outcome, attach), each with its single tool's arguments and checks. Every item is checked before any is written, so one bad item writes nothing. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered."
+        description = "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask, comment, outcome, attach), each with its single tool's arguments and checks; a comment notifies the developer as a question does, and escalate true also puts its card back on top of its column. Every item is checked before any is written, so one bad item writes nothing. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered."
     )]
     async fn hylla_board_batch_tool(
         &self,
@@ -3635,7 +3824,8 @@ mod tests {
             .await
             .expect("storage");
         let mut server =
-            HyllaServer::new(ScopeBinding::unrestricted(), std::sync::Arc::new(storage));
+            HyllaServer::new(ScopeBinding::unrestricted(), std::sync::Arc::new(storage))
+                .with_notify(hylla_config::NotifyConfig::Disabled);
         if let Some(work) = work {
             server = server.with_work(work);
         }
@@ -3666,7 +3856,10 @@ mod tests {
     #[test]
     fn the_note_schema_offers_card_key_and_author_and_requires_only_the_body() {
         let tools = HyllaServer::combined_tool_router().list_all();
-        for name in ["hylla_card_comment", "hylla_card_outcome"] {
+        for (name, extra) in [
+            ("hylla_card_comment", Some("escalate")),
+            ("hylla_card_outcome", None),
+        ] {
             let tool = tools
                 .iter()
                 .find(|t| t.name.as_ref() == name)
@@ -3679,11 +3872,10 @@ mod tests {
                 .map(String::as_str)
                 .collect();
             declared.sort_unstable();
-            assert_eq!(
-                declared,
-                ["agent_id", "author", "body", "card_id", "card_key"],
-                "{name}: {schema}"
-            );
+            let mut expected = vec!["agent_id", "author", "body", "card_id", "card_key"];
+            expected.extend(extra);
+            expected.sort_unstable();
+            assert_eq!(declared, expected, "{name}: {schema}");
             assert_eq!(
                 schema["required"],
                 serde_json::json!(["body"]),
@@ -3788,6 +3980,7 @@ mod tests {
                 BoardBatchItem::Comment {
                     card_key: CARD.into(),
                     body: "b".into(),
+                    escalate: false,
                 },
             ),
             (
@@ -4066,6 +4259,7 @@ mod tests {
             BoardBatchItem::Comment {
                 card_key: CARD.into(),
                 body: "b".into(),
+                escalate: false,
             },
             BoardBatchItem::Outcome {
                 card_key: CARD.into(),
@@ -4302,6 +4496,76 @@ mod tests {
             "{err:?}"
         );
         assert!(err.to_string().contains("forger"), "{err}");
+    }
+
+    /// Only the orchestrator escalates: a pinned agent asking to is refused
+    /// with nothing written.
+    #[tokio::test]
+    async fn an_agent_cannot_escalate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let server = server(Some(work_graph(&dir).await), Some(pin())).await;
+        let err = server
+            .run_card_comment(CardCommentParams {
+                card_id: Some(CARD.into()),
+                agent_id: Some(AGENT.into()),
+                body: "look now".into(),
+                escalate: true,
+                ..CardCommentParams::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, CardToolError::EscalateOrchOnly { .. }),
+            "{err:?}"
+        );
+        assert_eq!(err.code(), "escalate-forbidden");
+        let card = server
+            .run_card_get(CardGetParams {
+                card_id: CARD.into(),
+            })
+            .await
+            .expect("read");
+        assert!(card.comments.is_empty(), "nothing written: {card:?}");
+    }
+
+    /// A comment that would tell the developer needs a notify declaration,
+    /// checked before anything is written, as a question does. His own
+    /// comment tells nobody, so it needs none and carries no push.
+    #[tokio::test]
+    async fn a_comment_that_notifies_needs_a_sink_and_his_own_does_not() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .expect("storage");
+        let orch = HyllaServer::new(ScopeBinding::unrestricted(), std::sync::Arc::new(storage))
+            .with_work(work_graph(&dir).await);
+        let comment = |author: &str| CardCommentParams {
+            card_key: Some(CARD.into()),
+            author: Some(author.into()),
+            body: "b".into(),
+            ..CardCommentParams::default()
+        };
+        let err = orch
+            .run_card_comment(comment("orchestrator"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, CardToolError::NotifyNotConfigured { .. }),
+            "{err:?}"
+        );
+        let own = orch
+            .run_card_comment(comment(hylla_work::DEVELOPER))
+            .await
+            .expect("his own comment lands");
+        assert!(own.notify.is_none(), "{own:?}");
+        let card = orch
+            .run_card_get(CardGetParams {
+                card_id: CARD.into(),
+            })
+            .await
+            .expect("read");
+        assert_eq!(card.comments.len(), 1, "only his own landed: {card:?}");
+        assert_eq!(card.comments[0].author, hylla_work::DEVELOPER);
     }
 
     #[tokio::test]

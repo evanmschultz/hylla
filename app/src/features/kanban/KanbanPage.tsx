@@ -66,6 +66,7 @@ import {
 } from "./KanbanCardDetail";
 import { keepScroll } from "./keepScroll";
 import {
+  countCommentsOnce,
   forgetClosed,
   markSeen,
   openOn,
@@ -296,15 +297,24 @@ export default function KanbanPage({
     back?.focus({ preventScroll: true });
   }, [shownId]);
 
-  // What this reader has seen, so a card asking something new wears a
-  // bubble. Opening a card sees its questions and takes their notices out of
-  // the bell; a re-read while it is open sees any it gained.
+  // What this reader has seen, so a card asking something new, or holding a
+  // comment someone else wrote, wears a bubble. Opening a card sees its
+  // questions and comments and takes their notices out of the bell; a re-read
+  // while it is open sees any it gained.
   const seen = useSeenQuestions();
   useEffect(() => {
     if (openCard === null) return;
     markSeen(openOn(openCard));
-    dropOpenedQuestions(openCard.questions.map((q) => q.id));
+    dropOpenedQuestions([
+      ...openCard.questions.map((q) => q.id),
+      ...openCard.comments.map((c) => c.id),
+    ]);
   }, [openCard]);
+  // Before paint, so the comments already on the board when this device
+  // first reads it never flash a bubble.
+  useLayoutEffect(() => {
+    if (board !== null) countCommentsOnce(board);
+  }, [board]);
   // Each read: what is answered leaves the bell, and what is no longer open
   // is forgotten, so the seen list never outgrows the board.
   useEffect(() => {
@@ -369,8 +379,11 @@ export default function KanbanPage({
       refresh();
     }
     if (board === null) return;
-    const holder = [...board.cards, ...board.free_cards].find((c) =>
-      c.questions.some((q) => q.id === linked.id),
+    // A comment's push opens the card it is on, as a question's does.
+    const holder = [...board.cards, ...board.free_cards].find(
+      (c) =>
+        c.questions.some((q) => q.id === linked.id) ||
+        c.comments.some((e) => e.id === linked.id),
     );
     if (holder === undefined) {
       if (board === boardAtTap.current.board) return;

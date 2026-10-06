@@ -325,6 +325,109 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     );
   }, 120_000);
 
+  /**
+   * DL-546 item 5: a comment someone else writes notifies like a question: a
+   * bubble on the card and a row in the bell. Sent as an escalation, it also
+   * puts the card back on top of its column, as if it were new.
+   */
+  it("wears a bubble and a bell row for someone else's comment, and an escalation tops its column", async () => {
+    await showBoard();
+    const make = (what: string) => {
+      const key = `realapp-${what}-${stamp}`;
+      const card = workWrite("hylla_card_create", {
+        card_id: key,
+        author: ORCH,
+        column: "backlog",
+        title: `Real app ${what} ${stamp}`,
+        body: "Plain text.",
+      }) as { node_id: string };
+      return { key, cardId: card.node_id };
+    };
+    const older = make("comment-older");
+    const newer = make("comment-newer");
+    /** The backlog's board cards, top to bottom, by node id. */
+    const backlog = () =>
+      wd.run<string[]>(
+        `return [...document.querySelectorAll('[data-column="backlog"] [data-board-card-id]')]
+           .map((b) => b.getAttribute("data-board-card-id"));`,
+      );
+    const above = async (a: string, b: string) => {
+      const ids = await backlog();
+      const ia = ids.indexOf(a);
+      const ib = ids.indexOf(b);
+      return ia >= 0 && ib >= 0 && ia < ib;
+    };
+    await wd.until(
+      "the newer card above the older",
+      async () => ((await above(newer.cardId, older.cardId)) ? true : null),
+      30_000,
+    );
+    const bubble = (id: string) =>
+      wd.run<boolean>(
+        `return document.querySelector('[data-board-card-id="${id}"] [data-unseen]') != null;`,
+      );
+    expect(await bubble(older.cardId)).toBe(false);
+    await shot("board-23-before-comment");
+
+    const written = workWrite("hylla_card_comment", {
+      card_key: older.key,
+      author: ORCH,
+      body: "Look at this when you can.",
+    }) as { notify?: { status: string } };
+    expect(written.notify, JSON.stringify(written)).toBeDefined();
+    await wd.until(
+      "the comment's bubble",
+      async () => ((await bubble(older.cardId)) ? true : null),
+      30_000,
+    );
+    await wd.run(
+      `document.querySelector('[data-board-card-id="${older.cardId}"]')?.scrollIntoView({ block: "center" });`,
+    );
+    await shot("board-24-comment-bubble");
+    const bell = await wd.until("the bell", () => wd.find(BELL));
+    await wd.click(bell);
+    const row = await wd.until(
+      "the comment in the bell",
+      () =>
+        wd.run<string | null>(
+          `return [...document.querySelectorAll('[role="dialog"] button')]
+             .map((b) => b.textContent ?? "")
+             .find((t) => t.includes(arguments[0]) && t.includes("new comment")) ?? null;`,
+          `Real app comment-older ${stamp}`,
+        ),
+      30_000,
+    );
+    expect(row).toContain("new comment");
+    await shot("board-25-comment-in-bell");
+    // Closed at the bell itself: with the board's panel open, Escape lands in
+    // the panel rather than the popover.
+    await wd.click(bell);
+    await wd.until("the bell closed", async () =>
+      (await wd.run<boolean>(
+        `return document.querySelector('[role="dialog"]') === null`,
+      ))
+        ? true
+        : null,
+    );
+    expect(await above(newer.cardId, older.cardId)).toBe(true);
+
+    workWrite("hylla_card_comment", {
+      card_key: older.key,
+      author: ORCH,
+      body: "This one needs you now.",
+      escalate: true,
+    });
+    await wd.until(
+      "the escalated card on top",
+      async () => ((await above(older.cardId, newer.cardId)) ? true : null),
+      30_000,
+    );
+    await wd.run(
+      `document.querySelector('[data-column="backlog"]')?.scrollIntoView({ block: "start" });`,
+    );
+    await shot("board-26-escalated-on-top");
+  }, 120_000);
+
   it("shows card text as Markdown, and one piece as raw on request", async () => {
     await showBoard();
     const q = mint(

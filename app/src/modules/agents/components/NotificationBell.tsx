@@ -80,6 +80,7 @@ const NOTIF_LABEL: Record<AgentNotification["kind"], string> = {
   error: "failed",
   command: "finished",
   question: "· board question",
+  comment: "· new comment",
 };
 
 const HOOK_AGENTS = ["claude", "codex", "gemini"] as const;

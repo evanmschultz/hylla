@@ -16,8 +16,9 @@ import { sendNotice } from "./send";
 import {
   commandNotice,
   formatDuration,
-  newQuestions,
+  newItems,
   openQuestions,
+  othersComments,
   PRIVATE_TITLE,
   privateNotice,
   programName,
@@ -183,18 +184,62 @@ describe("which questions are news", () => {
   const open = [question("q1", "orchestrator", false)];
 
   it("the first good read is only a baseline", () => {
-    expect(newQuestions(open, null, false)).toEqual([]);
+    expect(newItems(open, null, false)).toEqual([]);
   });
 
   it("after that, only questions not seen before", () => {
     const later = [...open, question("q2", "orchestrator", false)];
-    expect(
-      newQuestions(later, new Set(["q1"]), false).map((q) => q.id),
-    ).toEqual(["q2"]);
+    expect(newItems(later, new Set(["q1"]), false).map((q) => q.id)).toEqual([
+      "q2",
+    ]);
   });
 
   it("a question asked while the first read was failing is still news", () => {
-    expect(newQuestions(open, null, true).map((q) => q.id)).toEqual(["q1"]);
+    expect(newItems(open, null, true).map((q) => q.id)).toEqual(["q1"]);
+  });
+});
+
+describe("others' comments", () => {
+  it("are every comment the developer did not write, named by its card", () => {
+    const entry = (id: string, author: string) => ({ id, author, body: "b" });
+    const board: KanbanBoard = {
+      columns: [],
+      runs: [],
+      cards: [
+        {
+          id: "c1",
+          run_id: "r",
+          step_key: "build",
+          column: "x",
+          author: "runtime",
+          created_seq: 1,
+          updated_seq: 1,
+          comments: [entry("m1", "agent")],
+          questions: [],
+          outcomes: [],
+        },
+      ],
+      free_cards: [
+        {
+          id: "c2",
+          title: "TestFlight",
+          column: "x",
+          branch: null,
+          body: "",
+          version: "v",
+          author: "orchestrator",
+          created_seq: 2,
+          updated_seq: 2,
+          comments: [entry("m2", "developer"), entry("m3", "orchestrator")],
+          questions: [],
+          outcomes: [],
+        },
+      ],
+    };
+    expect(othersComments(board)).toEqual([
+      { id: "m1", author: "agent", card: "build" },
+      { id: "m3", author: "orchestrator", card: "TestFlight" },
+    ]);
   });
 });
 

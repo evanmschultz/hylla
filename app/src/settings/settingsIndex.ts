@@ -203,8 +203,8 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   },
   {
     tab: "general",
-    title: "A board question",
-    description: "A question on the board waits for you.",
+    title: "A board question or comment",
+    description: "A question waits for you, or someone comments on a card.",
     keywords: ["notices", "notifications"],
     only: "desktop",
   },

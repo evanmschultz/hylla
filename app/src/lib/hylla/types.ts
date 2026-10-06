@@ -1092,8 +1092,9 @@ export interface KanbanFreeCard {
   /** Who created the card. */
   author: string;
   /**
-   * The `work.db` write that created the card, counted from the first. It
-   * orders cards by age and is not a clock time: `work.db` records none.
+   * The `work.db` write that created the card, or the later one that
+   * escalated it, which makes it new again; counted from the first. It orders
+   * cards by age and is not a clock time: `work.db` records none.
    */
   created_seq: number;
   /**

@@ -65,13 +65,17 @@ async fn card_thread(
         questions: Vec::new(),
         outcomes: Vec::new(),
         latest: None,
+        escalated: None,
     };
     for from in incoming(work, scope, card, WorkEdgeKind::On).await? {
         let read = work.node_version(&from).await?;
         thread.latest = thread.latest.max(Some(read.window.version_start));
         let node = read.node;
         match node.kind {
-            WorkNodeKind::Comment => thread.comments.push(entry(work, node).await?),
+            WorkNodeKind::Comment => {
+                thread.comment(&node, read.window.version_start);
+                thread.comments.push(entry(work, node).await?);
+            }
             WorkNodeKind::Outcome => thread.outcomes.push(entry(work, node).await?),
             WorkNodeKind::Question => {
                 let mut answers = Vec::new();
@@ -180,7 +184,7 @@ async fn read_board_entry(
         .get(&id)
         .ok_or_else(|| corrupt(&id, "card at HEAD has no first version"))?;
     let author = origin.node.author.as_str().to_owned();
-    let created_seq = write_number(origin.window.version_start);
+    let created_at = origin.window.version_start;
     let updated_seq =
         |thread: &CardThread| write_number(thread.latest.map_or(card_at, |t| t.max(card_at)));
     let step_of = work
@@ -206,7 +210,7 @@ async fn read_board_entry(
                 body: card.body,
                 version: card.uuid.to_string(),
                 author,
-                created_seq,
+                created_seq: thread.arrived(created_at),
                 updated_seq: updated_seq(&thread),
                 comments: thread.comments,
                 questions: thread.questions,
@@ -239,7 +243,7 @@ async fn read_board_entry(
         step_key,
         column,
         author,
-        created_seq,
+        created_seq: thread.arrived(created_at),
         updated_seq: updated_seq(&thread),
         comments: thread.comments,
         questions: thread.questions,

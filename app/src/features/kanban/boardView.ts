@@ -3,8 +3,9 @@
  * filter over what the board read carries. Pure, so the order and the counts
  * are tested without a screen.
  *
- * Age is the `work.db` write that made a card (`created_seq`). Card ids are
- * random, so the read's own id order says nothing about age.
+ * Age is the `work.db` write that made a card, or that last escalated it
+ * (`created_seq`). Card ids are random, so the read's own id order says
+ * nothing about age.
  */
 
 import type {
