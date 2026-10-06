@@ -86,11 +86,14 @@ class Desktop {
   silent = false;
   /** Every command the phone put on the link, silent or not. */
   readonly asked: string[] = [];
+  /** Every JSON call's arguments, in the order sent. */
+  readonly args: [string, unknown][] = [];
 
   constructor() {
     this.link.onSend = (frame) => {
       const call = decodePhoneFrame(frame);
       this.asked.push(call.cmd);
+      if (call.kind === "CALL") this.args.push([call.cmd, call.args]);
       if (this.silent) return;
       const reply: DesktopFrame =
         call.cmd === "remote_sessions"
@@ -164,6 +167,13 @@ function detail(): string {
  */
 let dialMs = 0;
 
+/**
+ * What the phone shell answers for its Apple push token. By default a shell
+ * with no native push side, which the phone stays quiet about.
+ */
+let pushToken: () => Promise<unknown> = () =>
+  Promise.reject({ kind: "unsupported", message: "not an iPhone" });
+
 function setVisibility(state: DocumentVisibilityState): void {
   Object.defineProperty(document, "visibilityState", {
     configurable: true,
@@ -191,7 +201,10 @@ function tapDot(): void {
 beforeEach(() => {
   desktop = new Desktop();
   dialMs = 0;
+  pushToken = () =>
+    Promise.reject({ kind: "unsupported", message: "not an iPhone" });
   mockIPC(async (cmd, args) => {
+    if (cmd === "push_device_token") return pushToken();
     if (cmd === "link_open" && dialMs > 0) await sleep(dialMs);
     const answered = desktop.link.handle(cmd, args);
     if (answered === undefined) throw `unexpected IPC command: ${cmd}`;
@@ -205,6 +218,47 @@ afterEach(async () => {
   await sleep(20);
   clearMocks();
   delete (document as { visibilityState?: unknown }).visibilityState;
+});
+
+describe("Apple push registration", () => {
+  it("every link the phone opens carries this phone's token to the desktop, as the shell gave it", async () => {
+    const registration = {
+      token: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+      environment: "production",
+    };
+    pushToken = async () => registration;
+    boot();
+    await live();
+    await waitFor(() =>
+      expect(desktop.args).toContainEqual([
+        "phone_push_register",
+        registration,
+      ]),
+    );
+
+    act(() =>
+      desktop.link.end({ kind: "error", message: "desktop went away" }),
+    );
+    await waitFor(() => expect(desktop.dials).toBe(2));
+    await live();
+
+    await waitFor(() =>
+      expect(
+        desktop.args.filter(([cmd]) => cmd === "phone_push_register"),
+      ).toEqual([
+        ["phone_push_register", registration],
+        ["phone_push_register", registration],
+      ]),
+    );
+  });
+
+  it("a shell with no push side sends the desktop nothing and leaves the link up", async () => {
+    boot();
+    await live();
+    await sleep(20);
+    expect(desktop.asked).not.toContain("phone_push_register");
+    expect(screen.queryByRole("alert")).toBe(null);
+  });
 });
 
 describe("the phone reconnects by itself", () => {

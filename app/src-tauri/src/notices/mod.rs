@@ -307,6 +307,18 @@ async fn notify_config(settings: &SettingsDb) -> Result<NotifyConfig, String> {
     hylla_config::resolve_notify_config(&cascade).map_err(|e| e.to_string())
 }
 
+/// Logs once, at launch, that the declared ntfy sink is deprecated, so nobody
+/// sets it up anew. A sink that does not resolve is left to the first notice,
+/// which reports it where the person sees it.
+pub async fn warn_if_ntfy_declared(settings: SettingsDb) {
+    if notify_config(&settings)
+        .await
+        .is_ok_and(|config| config.declares_ntfy())
+    {
+        log::warn!("notices: {}", hylla_config::NTFY_DEPRECATED_WARNING);
+    }
+}
+
 /// Sends one push to the phone and says what happened. The text is the
 /// request's title and body on one line; the tap opens the terminal on the
 /// phone when this root declares a phone app and `shell_pid` still finds the
@@ -364,7 +376,7 @@ pub async fn push_to_phone(
         Ok(push) => push,
         Err(e) => return failed(e.to_string()),
     };
-    match hylla_mcp::notify::notify_push(&config, heading, &push).await {
+    match hylla_mcp::notify::notify_push(&config, Some(settings), heading, &push).await {
         Ok(NotifyReceipt::Sent { .. }) => (PhoneRoute::Sent, None),
         Ok(NotifyReceipt::Disabled) => (PhoneRoute::SinkOff, None),
         Err(e) => failed(e.to_string()),

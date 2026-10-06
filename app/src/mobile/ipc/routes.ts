@@ -45,6 +45,8 @@ const LOCAL_COMMANDS = new Set([
   "phone_lock_state",
   // The link iOS opened THIS app with; the desktop never saw it.
   "question_link_take",
+  // THIS phone's Apple push token; the desktop is only told it.
+  "push_device_token",
 ]);
 // `emit` and `emit_to` reach phone-side listeners; `listen` rides the desktop.
 const LOCAL_PREFIXES = [

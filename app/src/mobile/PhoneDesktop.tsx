@@ -29,6 +29,7 @@ import {
   faultTitle,
 } from "./lastFault";
 import { loadLinkDeclaration } from "./phoneStore";
+import { registerPush } from "./push";
 import {
   answersWithin,
   type LinkDeclaration,
@@ -347,6 +348,7 @@ export function PhoneDesktop({
       const link = dialled;
       installRpcLink(link);
       client.current = link;
+      void registerPush(link);
       link.onClose((reason) => down(reason.message, reason.close));
       if (!mountedRef.current) {
         const DesktopApp = await appLoader.current();

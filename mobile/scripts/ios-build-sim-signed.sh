@@ -62,6 +62,14 @@ shift
 
 cd "$(dirname "$0")/.."
 
+# tauri hands an App Store Connect API key found in the environment to
+# xcodebuild, and with one set a simulator build fails its signature check:
+# "code has no resources but signature indicates they must be present". Every
+# build here signs through this Mac's Xcode account instead, so the key is
+# dropped for this run only; the caller keeps it, and ios-testflight.sh uses it
+# for the upload alone.
+unset APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH
+
 APPLE_DEVELOPMENT_TEAM=$(bash scripts/apple-team.sh) || {
   echo "ios-build-sim-signed: not starting: a signed build needs the Apple team id, and apple-team.sh said why above" >&2
   exit 2

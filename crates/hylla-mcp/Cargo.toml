@@ -44,6 +44,8 @@ gix = { workspace = true, features = ["revision", "status", "sha1", "tree-editor
 rmcp = { workspace = true }
 # The question-notify POST; the workspace pin hylla-llm already builds.
 reqwest = { workspace = true }
+# Signs the Apple push provider token (ES256).
+ring = { workspace = true }
 url = { workspace = true }
 schemars = { workspace = true }
 uuid = { workspace = true }
@@ -70,6 +72,10 @@ hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 hylla-workflow = { path = "../hylla-workflow" }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
+# The loopback HTTPS + HTTP/2 server standing in for Apple's push service.
+h2 = { workspace = true }
+http = { workspace = true }
+tokio-rustls = { workspace = true }
 
 [lints]
 workspace = true

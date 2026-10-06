@@ -412,6 +412,9 @@ async fn build_server(
     // rather than surfacing on the first question.
     let notify =
         hylla_config::resolve_notify_config(&cascade).context("resolve the notify declaration")?;
+    if notify.declares_ntfy() {
+        tracing::warn!("{}", hylla_config::NTFY_DEPRECATED_WARNING);
+    }
     // Seeded from this root's flavor when `settings` was opened, so the link
     // opens the phone app paired with this root, never the binary's build.
     let question_link = settings

@@ -1150,10 +1150,12 @@ pub enum NotifyStatus {
     Failed,
 }
 
-/// Pushes a written question's one-line title to the declared sink, with a tap
-/// target opening that question when this root declares a phone app.
+/// Pushes a written question to every declared sink: its one-line title where
+/// the sink may carry it, and a tap target opening that question when this
+/// root declares a phone app. `devices` holds the phones' Apple push tokens.
 async fn push_question(
     config: &hylla_config::NotifyConfig,
+    devices: Option<&hylla_settings::SettingsDb>,
     link: Option<&hylla_settings::QuestionLink>,
     question: &WorkNode,
 ) -> NotifyOutcome {
@@ -1173,7 +1175,7 @@ async fn push_question(
         Ok(s) => s,
         Err(e) => return failed(e),
     };
-    match crate::notify::notify_question(config, &summary).await {
+    match crate::notify::notify_question(config, devices, &summary).await {
         Ok(crate::notify::NotifyReceipt::Sent { .. }) => NotifyOutcome {
             status: NotifyStatus::Sent,
             error: None,
@@ -2936,7 +2938,13 @@ impl HyllaServer {
                 }
             }
         }
-        push_question(notify, self.question_link(), question).await
+        push_question(
+            notify,
+            self.settings.as_ref(),
+            self.question_link(),
+            question,
+        )
+        .await
     }
 
     pub(crate) async fn run_question_ask(

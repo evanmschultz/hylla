@@ -51,6 +51,12 @@ Only the variable NAME is saved. The key stays in `OPENROUTER_API_KEY`.
 
 ## 4. Save the phone push
 
+**ntfy is deprecated.** Apple push (`apns`) replaces it. Keep ntfy on beside Apple push until
+Apple push is proven on your phone; then it is switched off and removed. Declare both with
+`"kind":"ntfy,apns"` — see "Phone alerts for questions" in the README for the `apns` keys.
+
+The ntfy setup, while it lasts:
+
 Push goes to **your own ntfy server on your Mac, reached over Tailscale** — never the public
 `ntfy.sh` (DL-391).
 
@@ -100,7 +106,8 @@ claude --dangerously-load-development-channels server:hylla_board
 ```
 
 - Confirm the flag once when Claude starts.
-- `OPENROUTER_API_KEY` (and `NTFY_TOKEN`, if used) must be set in that shell.
+- `OPENROUTER_API_KEY` (and `NTFY_TOKEN`, deprecated, if used) must be set in that shell.
+- For Apple push, the three variables `notify.apns_*_env_var` name must be set there too.
 - Without the flag, answers still land on the board. Claude is just not woken.
 - **After any restart, tell Claude to read the board** (`hylla_board_get`).
   - A short read: `include_threads: false`, or `columns`, `card_ids`, `changed_since`.

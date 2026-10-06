@@ -73,9 +73,11 @@ pub use models::{
     AlgoModelSetting, FallbackPolicy, ModelEntry, ReasoningEffort, resolve_algo_model,
 };
 pub use notify::{
-    NOTIFY_CONNECT_TIMEOUT_MS_KEY, NOTIFY_DEFAULTS_TOML, NOTIFY_ENABLED_KEY, NOTIFY_KIND_KEY,
-    NOTIFY_TIMEOUT_MS_KEY, NOTIFY_TOKEN_ENV_VAR_KEY, NOTIFY_URL_KEY, NotifyConfig, NotifyKind,
-    NotifySink, resolve_notify_config,
+    ApnsSink, NOTIFY_APNS_KEY_ID_ENV_VAR_KEY, NOTIFY_APNS_KEY_PATH_ENV_VAR_KEY,
+    NOTIFY_APNS_TEAM_ID_ENV_VAR_KEY, NOTIFY_APNS_TOPIC_KEY, NOTIFY_CONNECT_TIMEOUT_MS_KEY,
+    NOTIFY_DEFAULTS_TOML, NOTIFY_ENABLED_KEY, NOTIFY_KIND_KEY, NOTIFY_TIMEOUT_MS_KEY,
+    NOTIFY_TOKEN_ENV_VAR_KEY, NOTIFY_URL_KEY, NTFY_DEPRECATED_WARNING, NotifyConfig, NotifyKind,
+    NotifySink, NtfySink, resolve_notify_config,
 };
 pub use pdf_gate::{PDF_GATE_DEFAULTS_TOML, PdfGateCaps, resolve_pdf_gate_caps};
 pub use prompts::{
@@ -609,8 +611,17 @@ pub enum ConfigError {
     InvalidNotifyUrl { reason: &'static str },
 
     /// `notify.kind` names a sink Hylla cannot speak.
-    #[error("notify.kind `{value}` is not a supported sink (supported: ntfy)")]
+    #[error("notify.kind `{value}` is not a supported sink (supported: apns; ntfy, deprecated)")]
     UnsupportedNotifyKind { value: String },
+
+    /// `notify.kind` lists one sink twice.
+    #[error("notify.kind lists `{value}` twice; name each sink once")]
+    DuplicateNotifyKind { value: String },
+
+    /// `notify.apns_topic` is not a bundle id. The value is not rendered: a
+    /// wrong paste may be something other than a topic.
+    #[error("notify.apns_topic is not a bundle id such as `io.hylla.mobile`")]
+    InvalidApnsTopic,
 }
 
 /// The ONE lock every env-touching test in this crate takes — readers as well
