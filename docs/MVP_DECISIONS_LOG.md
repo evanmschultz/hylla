@@ -18042,3 +18042,17 @@ refactor lands without a before-capture to compare against.
 
 Broken if: ntfy is switched off before the gates pass; a key or its value reaches git or
 settings.db; a push carries card text.
+
+## DL-550 · SIZES ARE RELATIVE (REM/EM), NOT HARD PIXELS; JUDGING SHOTS SHOW THE THING CLEARLY (dev-ruled 2026-10-06, card 373fff9b; extends DL-545)
+
+1. Front-end sizes, spacing, type, corners and gaps use relative units (rem, or em where a size
+   should follow its own text), so everything scales with the person's text size and zoom. Hard
+   pixels only where a physical pixel is the point (a hairline border, a device-pixel canvas).
+   The corner-size variable is in rem.
+2. Existing hard-pixel sizes move to relative units, and a check stops new ones, counted so the
+   number only goes down (DL-548: same or better, proven with screenshots).
+3. Screenshots for the developer to judge are clean and close: nothing drawn over what is being
+   judged, a plain text label above each one, and the detail large enough to see.
+
+Broken if: a new hard-pixel size appears outside the allowed cases; a judging screenshot hides
+the thing being judged.
