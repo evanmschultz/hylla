@@ -484,6 +484,35 @@ for (const scheme of ["light", "dark"] as const) {
 }
 
 /**
+ * Chromium has no `-apple-system-body`, so there is no iOS Text Size here to
+ * follow and the phone's text must hold its design size. A probe that took its
+ * size from the root it feeds shrank every rem to the engine's 6px floor, and
+ * every scan above still passed on the 375px screen.
+ */
+test("phone text holds its design size where iOS Text Size does not exist", async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "mobile-375x667",
+    "phone screens are judged inside this one project",
+  );
+  const locked = SCREENS.find((s) => s.name === "locked");
+  if (!locked) throw new Error("no locked screen");
+  await openPhone(page, locked);
+  // Long enough for a resize-driven shrink to run several rounds.
+  for (let frame = 0; frame < 30; frame += 1) {
+    await page.evaluate(
+      () => new Promise<void>((done) => requestAnimationFrame(() => done())),
+    );
+  }
+  const sizes = await page.evaluate(() => ({
+    root: getComputedStyle(document.documentElement).fontSize,
+    heading: getComputedStyle(document.querySelector("h1") as Element).fontSize,
+  }));
+  expect(sizes).toEqual({ root: "16px", heading: "20px" });
+});
+
+/**
  * KEYBOARD: a phone with a hardware keyboard, or Switch Control, walks the
  * pair screen by Tab. Every stop must show where it is.
  */

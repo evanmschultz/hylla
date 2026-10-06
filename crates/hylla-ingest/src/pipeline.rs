@@ -20,7 +20,7 @@
 //! (never completion order), so the emitted `ChangeSet` and [`IngestReport`]
 //! are byte-identical to a serial run regardless of how tasks interleave.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 #[cfg(test)]
@@ -58,20 +58,22 @@ use crate::lsp::calls::{self as lsp_calls, CallEdgeError};
 use crate::lsp::detect::{
     self as lsp_detect, DetectedServer, LanguageServerMissing, LanguageServers,
 };
+use crate::lsp::documents::Documents;
 use crate::lsp::implements::{self as lsp_implements, ImplementsEdgeError};
 use crate::lsp::imports::{self as lsp_imports, ImportEdgeError};
 use crate::lsp::pool::{LspSessionPool, SessionKey, SessionLease, warn_close_failures};
 use crate::lsp::re_exports::{self as lsp_re_exports, ReExportError};
+use crate::lsp::ready::ReadyGates;
 use crate::lsp::session::LanguageServerSessionError;
-use crate::lsp::symbols::{ContainmentDepth, first_import_uses};
+use crate::lsp::symbols::ContainmentDepth;
 use crate::parser::{FileFacts, FileParser};
-use crate::plan::{PlanGate, PlanRefusal, plan_kinds};
+use crate::plan::{MintedKinds, PlanGate, PlanRefusal, plan_of};
 use crate::report::{
     ContentSplitReport, EmbeddingReceiptSeed, EmbeddingRuleProvenance, EmbeddingRunReportError,
     IngestReport, ServerWithoutReadySignal, UnservedLanguage,
 };
 use crate::runner::{
-    self, BageBuildError, FileBuildOutput, FileOutcome, RunFileError, run_bage_file,
+    self, BageBuildError, FileBuildOutput, FileOutcome, RunFileError, build_bage_file,
 };
 use crate::skiplist::{SkipList, SkipListReport};
 use crate::source::SourceTree;
@@ -131,6 +133,34 @@ fn bind_operation_identity(
     }
     hylla_storage::IngestDigest::new(encoded)
         .expect("SHA-256 lower-hex output is a canonical ingest digest")
+}
+
+/// The artifact holds GDD working rows — an open edit session — so the ingest
+/// refused with nothing written. Ingest REFUSES rather than sweeping them: the
+/// product goal is that agents edit through GDD tools instead of their
+/// built-in file tools, and that holds only while a session survives an
+/// ordinary re-ingest. Deleting the rows to make room for candidate work is
+/// silent data loss.
+///
+/// No live-vs-stranded discrimination is attempted: nothing in the band
+/// records process presence, so "stranded" is unprovable here and the refusal
+/// covers both. Recovering a genuinely abandoned band is an explicit user act
+/// (GDD abandon), never an ingest side effect.
+///
+/// One type, serialized as-is, so every ingest surface hands a caller the same
+/// fields to branch on. The message carries ONE next action; the fields carry
+/// the detail.
+#[derive(Debug, Clone, PartialEq, Eq, Error, serde::Serialize)]
+#[error(
+    "ingest stopped: {artifact} has unsaved edits. Save them (gdd commit) or drop them (gdd abandon), then ingest again."
+)]
+pub struct EditSessionOpen {
+    /// The artifact whose edit session blocked the ingest.
+    pub artifact: ArtifactRef,
+    /// Committed band the session's working rows scale within.
+    pub band: i64,
+    /// Working rows the session holds (nodes + edges).
+    pub row_count: u64,
 }
 
 /// Errors from one [`IngestPipeline::ingest`] call. Generic over the
@@ -472,29 +502,10 @@ where
         /// Every tracked path whose checkout differs, in path order.
         paths: Vec<Utf8PathBuf>,
     },
-    /// The artifact holds GDD working rows — an open edit session. Ingest
-    /// REFUSES rather than sweeping them: the product goal is that agents edit
-    /// through GDD tools instead of their built-in file tools, and that holds
-    /// only while a session survives an ordinary re-ingest. Deleting the rows
-    /// to make room for candidate work is silent data loss.
-    ///
-    /// No live-vs-stranded discrimination is attempted: nothing in the band
-    /// records process presence, so "stranded" is unprovable here and the
-    /// refusal covers both. Recovering a genuinely abandoned band is an
-    /// explicit user act (GDD abandon), never an ingest side effect.
-    ///
-    /// The message carries ONE next action; the fields carry the detail.
-    #[error(
-        "ingest stopped: {artifact} has unsaved edits. Save them (gdd commit) or drop them (gdd abandon), then ingest again."
-    )]
-    EditSessionOpen {
-        /// The artifact whose edit session blocked the ingest.
-        artifact: ArtifactRef,
-        /// Committed band the session's working rows scale within.
-        band: i64,
-        /// Working rows the session holds (nodes + edges).
-        row_count: u64,
-    },
+    /// The artifact holds GDD working rows — an open edit session. See
+    /// [`EditSessionOpen`].
+    #[error(transparent)]
+    EditSessionOpen(EditSessionOpen),
     /// Reading the GDD working-band state to decide the refusal above failed.
     /// Fail-loud: an unknown band state can never be read as "no session", or
     /// the refusal degrades into the sweep it replaces.
@@ -1216,12 +1227,22 @@ where
     {
         let mut lease = None;
         let mut left_out = LeftOut::default();
+        let timings = Timings::default();
         let outcome = self
-            .ingest_in_sessions(repo, artifact, version, options, &mut lease, &mut left_out)
+            .ingest_in_sessions(
+                repo,
+                artifact.clone(),
+                version,
+                options,
+                &mut lease,
+                &mut left_out,
+                &timings,
+            )
             .await;
         if let Some(lease) = lease {
             warn_close_failures(lease.release().await);
         }
+        timings.log(&artifact, outcome.is_ok());
         outcome.map(|mut report| {
             report.ignore_patterns = self.call_ignore.patterns().to_vec();
             report.files_ignored_by_call = left_out.ignored_by_call;
@@ -1234,6 +1255,7 @@ where
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn ingest_in_sessions(
         &self,
         repo: &Utf8Path,
@@ -1242,6 +1264,7 @@ where
         options: IngestRunOptions<'_>,
         lease: &mut Option<SessionLease>,
         left_out: &mut LeftOut,
+        timings: &Timings,
     ) -> Result<IngestReport, IngestError<L::Error>>
     where
         S: 'static,
@@ -1463,11 +1486,11 @@ where
             .await
             .map_err(IngestError::ReadWorkingBand)?
         {
-            return Err(IngestError::EditSessionOpen {
+            return Err(IngestError::EditSessionOpen(EditSessionOpen {
                 artifact: artifact.clone(),
                 band: state.band,
                 row_count: state.row_count,
-            });
+            }));
         }
         #[cfg(test)]
         self.run_test_injection(TestInjectAt::AfterWorkingBandCheck)
@@ -1490,7 +1513,7 @@ where
         }
 
         // Every refusal about what the walk found leaves the store untouched.
-        let phase = PhaseClock::start(&artifact, "walk");
+        let phase = PhaseClock::start(timings, &artifact, "walk");
         let walk = walker::walk_source_routed(
             &source,
             &self.skip_list,
@@ -1577,79 +1600,7 @@ where
                     .chain(surfaces.kinds.iter().map(|(p, k)| (p, (*k).to_owned()))),
             )?;
         }
-        // Ahead of the server probe too: the plan is a parse, and an ingest it
-        // refuses should buy no process spawn.
-        if let Some(gate) = &self.plan_gate {
-            let plan = plan_kinds(
-                &self.parser,
-                &walked,
-                &|path| source.read(path),
-                &self.embedding_units,
-                &self.language_containers,
-            )
-            .map_err(IngestError::from_bage)?;
-            gate.check(&plan).map_err(IngestError::PlanRefused)?;
-        }
-        let detected = lsp_detect::detect(
-            walked.iter().filter_map(|file| match file.route {
-                Route::Bage(lang) => Some(lang.name()),
-                Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
-            }),
-            &self.language_servers,
-        )?;
-        lsp_detect::unserved_layout(
-            walked.iter().filter_map(|file| match file.route {
-                Route::Bage(lang) => Some((lang.name(), file.path.as_path())),
-                Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
-            }),
-            &detected,
-            &self.language_servers,
-            source.is_committed_tree(),
-            |path| source.has_file(path),
-        )?;
         phase.finish(walked.len());
-        if let Some(first) = detected.first() {
-            let phase = PhaseClock::start(&artifact, "lsp.start");
-            let bounds = self.language_servers.session_bounds().ok_or_else(|| {
-                LanguageServerSessionError::BoundsUndeclared {
-                    language: first.language.clone(),
-                }
-            })?;
-            let workspace_root = self.language_servers.workspace_root().ok_or_else(|| {
-                LanguageServerSessionError::WorkspaceRootUndeclared {
-                    language: first.language.clone(),
-                }
-            })?;
-            let policy = self.language_servers.session_pool_policy().ok_or_else(|| {
-                LanguageServerSessionError::PoolPolicyUndeclared {
-                    language: first.language.clone(),
-                }
-            })?;
-            let source_root = std::fs::canonicalize(repo)
-                .map_err(|e| e.to_string())
-                .and_then(|p| Utf8PathBuf::from_path_buf(p).map_err(|p| format!("non-UTF-8 {p:?}")))
-                .map_err(|cause| LanguageServerSessionError::Root {
-                    root: repo.to_owned(),
-                    cause,
-                })?;
-            let key = SessionKey {
-                artifact: artifact.clone(),
-                source_root,
-            };
-            *lease = Some(
-                self.session_pool
-                    .acquire(
-                        key,
-                        &source,
-                        workspace_root,
-                        &detected,
-                        bounds.clone(),
-                        policy,
-                    )
-                    .await?,
-            );
-            phase.finish(detected.len());
-        }
 
         // Ingest never sweeps working rows (SPEC INV-077): the check above has no
         // lock, so an edit can still land before the candidate applies, and a
@@ -1705,7 +1656,178 @@ where
         // AFTER every worker finishes.
         let mut per_file_facts: Vec<Option<FileFacts>> = (0..walked.len()).map(|_| None).collect();
 
-        let phase = PhaseClock::start(&artifact, "parse");
+        // Each file's minted kinds, keyed by walk index: what the plan gate
+        // reads, taken from the one parse rather than a parse of its own.
+        let mut minted: Vec<Option<MintedKinds>> = (0..walked.len()).map(|_| None).collect();
+        // Every declaration's name start, where the server passes ask about it.
+        let mut name_starts: HashMap<NodeId, u64> = HashMap::new();
+
+        let phase = PhaseClock::start(timings, &artifact, "parse");
+        // `Route::Bage` (code/markdown) fans out: `workers` tasks pull from a
+        // shared index-tagged queue, each parsing on the blocking pool — so at
+        // most `workers` parses run at once — then building. Workers PRODUCE
+        // nodes/edges only and never write; the single `apply` below is the
+        // sole writer.
+        let bage: Vec<(usize, WalkedFile)> = walked
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| matches!(f.route, Route::Bage(_)))
+            .map(|(idx, f)| (idx, f.clone()))
+            .collect();
+
+        if !bage.is_empty() {
+            let workers = concurrency.max(1).min(bage.len());
+            let queue = Arc::new(std::sync::Mutex::new(bage.into_iter()));
+            let units = Arc::new(self.embedding_units.clone());
+            let mut set: JoinSet<Vec<BageWorkerItem>> = JoinSet::new();
+            for _ in 0..workers {
+                let queue = Arc::clone(&queue);
+                let reader = Arc::clone(&reader);
+                let parser = Arc::clone(&self.parser);
+                let units = Arc::clone(&units);
+                let artifact = artifact.clone();
+                let cancel = cancel.clone();
+                let source = Arc::clone(&source);
+                set.spawn(async move {
+                    let mut out = Vec::new();
+                    loop {
+                        if cancel.is_cancelled() {
+                            break;
+                        }
+                        // Lock held only to pop the next unit — never across
+                        // the `.await` below (std `Mutex`, no async guard).
+                        let next = queue.lock().expect("ingest work queue poisoned").next();
+                        let Some((idx, file)) = next else { break };
+                        let parsed = {
+                            let (parser, source, units, file) = (
+                                Arc::clone(&parser),
+                                Arc::clone(&source),
+                                Arc::clone(&units),
+                                file.clone(),
+                            );
+                            tokio::task::spawn_blocking(move || {
+                                runner::parse_bage_file(&parser, &source, &file, |language| {
+                                    units.re_export_rule(language)
+                                })
+                            })
+                            .await
+                            .expect("ingest parse worker panicked")
+                        };
+                        let res = match parsed {
+                            Ok(parsed) => {
+                                build_bage_file(reader.as_ref(), &artifact, version, &file, &parsed)
+                                    .await
+                                    .map(|built| {
+                                        let kinds = parsed.minted_kinds();
+                                        (built, kinds, parsed.into_facts())
+                                    })
+                            }
+                            Err(e) => Err(e),
+                        };
+                        out.push((idx, file.path, res));
+                    }
+                    out
+                });
+            }
+
+            while let Some(joined) = set.join_next().await {
+                // A worker panic is a real bug (parse/build invariant break),
+                // not an ingest input error — surface it loudly rather than
+                // masking it as a skipped file. Dropping `set` on this return
+                // aborts any still-running siblings.
+                let batch = joined.expect("ingest build worker panicked");
+                for (idx, path, res) in batch {
+                    let (mut out, kinds, facts) = res.map_err(IngestError::from_bage)?;
+                    name_starts.extend(std::mem::take(&mut out.name_starts));
+                    minted[idx] = Some(kinds);
+                    per_file[idx] = Some(FileWork::Built { path, out });
+                    per_file_facts[idx] = facts;
+                }
+            }
+        }
+        if cancel.is_cancelled() {
+            return Err(IngestError::CancelledAfterReconcile { reconcile });
+        }
+        phase.finish(walked.len());
+
+        // On what the parse found, and before the first write or server spawn:
+        // the page builder below stores blobs.
+        if let Some(gate) = &self.plan_gate {
+            let phase = PhaseClock::start(timings, &artifact, "gate");
+            let read = |path: &Utf8Path| source.read(path);
+            let plan = plan_of(
+                walked.iter().zip(minted).map(|(file, kinds)| match kinds {
+                    Some(kinds) => Ok((file, kinds)),
+                    None => runner::minted_kinds(&self.parser, &read, file).map(|k| (file, k)),
+                }),
+                &self.embedding_units,
+                &self.language_containers,
+            )
+            .map_err(IngestError::from_bage)?;
+            gate.check(&plan).map_err(IngestError::PlanRefused)?;
+            phase.finish(walked.len());
+        }
+
+        let detected = lsp_detect::detect(
+            walked.iter().filter_map(|file| match file.route {
+                Route::Bage(lang) => Some(lang.name()),
+                Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
+            }),
+            &self.language_servers,
+        )?;
+        lsp_detect::unserved_layout(
+            walked.iter().filter_map(|file| match file.route {
+                Route::Bage(lang) => Some((lang.name(), file.path.as_path())),
+                Route::Doc | Route::PlainText | Route::Jsonl | Route::EnvTemplate => None,
+            }),
+            &detected,
+            &self.language_servers,
+            source.is_committed_tree(),
+            |path| source.has_file(path),
+        )?;
+        // Every declaration a server session needs is checked before the first
+        // write and the first spawn, so an ingest that cannot start its servers
+        // refuses having changed nothing.
+        let session_plan = match detected.first() {
+            None => None,
+            Some(first) => {
+                let bounds = self.language_servers.session_bounds().ok_or_else(|| {
+                    LanguageServerSessionError::BoundsUndeclared {
+                        language: first.language.clone(),
+                    }
+                })?;
+                let workspace_root = self.language_servers.workspace_root().ok_or_else(|| {
+                    LanguageServerSessionError::WorkspaceRootUndeclared {
+                        language: first.language.clone(),
+                    }
+                })?;
+                let policy = self.language_servers.session_pool_policy().ok_or_else(|| {
+                    LanguageServerSessionError::PoolPolicyUndeclared {
+                        language: first.language.clone(),
+                    }
+                })?;
+                let source_root = std::fs::canonicalize(repo)
+                    .map_err(|e| e.to_string())
+                    .and_then(|p| {
+                        Utf8PathBuf::from_path_buf(p).map_err(|p| format!("non-UTF-8 {p:?}"))
+                    })
+                    .map_err(|cause| LanguageServerSessionError::Root {
+                        root: repo.to_owned(),
+                        cause,
+                    })?;
+                Some((
+                    SessionKey {
+                        artifact: artifact.clone(),
+                        source_root,
+                    },
+                    workspace_root.to_owned(),
+                    bounds.clone(),
+                    policy,
+                ))
+            }
+        };
+
+        let phase = PhaseClock::start(timings, &artifact, "documents");
         // Pages and plain text chunk at the same declared size, from the same
         // cap-checked source, as the content split below; pages under the
         // type's splitter, plain text under its own route's rule.
@@ -1739,107 +1861,27 @@ where
             per_file[idx] = Some(FileWork::from_outcome(&file.path, outcome));
         }
 
-        // `Route::Bage` (code/markdown) fans out over a bounded worker pool.
-        // Workers pull from a shared index-tagged queue, PRODUCE nodes/edges
-        // only, and never write — the single `apply` below is the sole writer.
-        let bage: Vec<(usize, WalkedFile)> = walked
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| matches!(f.route, Route::Bage(_)))
-            .map(|(idx, f)| (idx, f.clone()))
-            .collect();
-
-        if !bage.is_empty() {
-            let workers = concurrency.max(1).min(bage.len());
-            let queue = Arc::new(std::sync::Mutex::new(bage.into_iter()));
-            let units = Arc::new(self.embedding_units.clone());
-            let mut set: JoinSet<Vec<BageWorkerItem>> = JoinSet::new();
-            for _ in 0..workers {
-                let queue = Arc::clone(&queue);
-                let reader = Arc::clone(&reader);
-                let parser = Arc::clone(&self.parser);
-                let units = Arc::clone(&units);
-                let artifact = artifact.clone();
-                let cancel = cancel.clone();
-                let source = Arc::clone(&source);
-                set.spawn(async move {
-                    let mut out = Vec::new();
-                    loop {
-                        if cancel.is_cancelled() {
-                            break;
-                        }
-                        // Lock held only to pop the next unit — never across
-                        // the `.await` below (std `Mutex`, no async guard).
-                        let next = queue.lock().expect("ingest work queue poisoned").next();
-                        let Some((idx, file)) = next else { break };
-                        let res = run_bage_file(
-                            &parser,
-                            reader.as_ref(),
-                            &artifact,
-                            version,
-                            &source,
-                            &file,
-                        )
-                        .await;
-                        // Cross-file FACTS (§8c imports/exports + §8d scopes)
-                        // extracted in the SAME parallel worker (a second parse
-                        // over the same bytes — the runner's `Send`-safe output
-                        // does not carry facts). Only for a successful build; a
-                        // parse failure here is fail-loud (never a silent empty
-                        // linkage). The first parse's raw hash is threaded so the
-                        // re-read is cross-checked (mid-ingest edit = fail-loud,
-                        // not a content/edge split-brain).
-                        let facts = match &res {
-                            Ok(out) => source
-                                .read(&file.path)
-                                .map_err(|source| crate::parser::ParseFileError::Read {
-                                    path: file.path.clone(),
-                                    source,
-                                })
-                                .and_then(|src| {
-                                    parser.extract_linkage_declared(
-                                        &file.path,
-                                        &src,
-                                        out.file_raw_hash.as_ref(),
-                                        |language| units.re_export_rule(language),
-                                    )
-                                }),
-                            Err(_) => Ok(None),
-                        };
-                        out.push((idx, file.path, res, facts));
-                    }
-                    out
-                });
-            }
-
-            while let Some(joined) = set.join_next().await {
-                // A worker panic is a real bug (parse/build invariant break),
-                // not an ingest input error — surface it loudly rather than
-                // masking it as a skipped file. Dropping `set` on this return
-                // aborts any still-running siblings.
-                let batch = joined.expect("ingest build worker panicked");
-                for (idx, path, res, facts) in batch {
-                    let out = res.map_err(IngestError::from_bage)?;
-                    let facts = facts.map_err(|source| {
-                        IngestError::Build(RunFileError::Parse {
-                            path: path.clone(),
-                            source,
-                        })
-                    })?;
-                    per_file[idx] = Some(FileWork::Built { path, out });
-                    per_file_facts[idx] = facts;
-                }
-            }
-        }
-
         // Cooperative cancellation may have left some slots unbuilt; do not
         // apply a partial batch.
         if cancel.is_cancelled() {
             return Err(IngestError::CancelledAfterReconcile { reconcile });
         }
-
         phase.finish(walked.len());
-        let phase = PhaseClock::start(&artifact, "assemble");
+
+        // Spawned only now that the plan has passed, so a refused ingest buys
+        // no process; the servers load their projects while the graph is
+        // assembled below.
+        if let Some((key, workspace_root, bounds, policy)) = session_plan {
+            let phase = PhaseClock::start(timings, &artifact, "lsp.start");
+            *lease = Some(
+                self.session_pool
+                    .acquire(key, &source, &workspace_root, &detected, bounds, policy)
+                    .await?,
+            );
+            phase.finish(detected.len());
+        }
+
+        let phase = PhaseClock::start(timings, &artifact, "assemble");
         // Fold per-file results in walk order — identical accumulation order
         // to the original serial for-loop.
         let scope = Scope::Artifact(artifact.clone());
@@ -1984,6 +2026,38 @@ where
                     "content over the declared split size; split into enumerated pieces"
                 );
             }
+            // A split unit's name belongs to the piece whose bytes hold it: that
+            // piece is the one a server is asked about, and the others name
+            // nothing.
+            let named: Vec<(u64, &[NodeId])> = split
+                .units
+                .iter()
+                .filter_map(|unit| Some((*name_starts.get(&unit.original)?, &unit.pieces[..])))
+                .collect();
+            if !named.is_empty() {
+                let pieces: HashSet<&NodeId> =
+                    named.iter().flat_map(|(_, pieces)| pieces.iter()).collect();
+                let spans: HashMap<&NodeId, (u64, u64)> = nodes
+                    .iter()
+                    .filter(|node| pieces.contains(&node.core.id))
+                    .filter_map(|node| {
+                        let locator = node.core.locator.as_ref()?;
+                        Some((&node.core.id, (locator.start_byte, locator.end_byte)))
+                    })
+                    .collect();
+                let moved: Vec<(NodeId, u64)> = named
+                    .iter()
+                    .filter_map(|(at, pieces)| {
+                        let holder = pieces.iter().find(|piece| {
+                            spans
+                                .get(piece)
+                                .is_some_and(|(start, end)| (*start..*end).contains(at))
+                        })?;
+                        Some((holder.clone(), *at))
+                    })
+                    .collect();
+                name_starts.extend(moved);
+            }
             // The user declared a size and the system acted on it, so the
             // report says so: a unit that silently became eleven nodes is the
             // class NO SILENT CAPS exists for (SPEC §1.1.22).
@@ -2042,7 +2116,7 @@ where
         // Provider-independent preparation completes before the request digest.
         // A matching durable checkpoint can therefore be authenticated without
         // contacting a nondeterministic or costly provider again.
-        let phase = PhaseClock::start(&artifact, "embedding.plan");
+        let phase = PhaseClock::start(timings, &artifact, "embedding.plan");
         let prepared = match self.content_embedding.as_ref() {
             None => None,
             Some(runtime) => {
@@ -2098,18 +2172,33 @@ where
         if let Some(lease) = lease.as_mut() {
             let root = lease.checkout_root().to_owned();
             let parallelism = lease.policy().query_parallelism;
-            let import_uses = first_import_uses(per_file_facts.iter().flatten());
+            let facts: Vec<FileFacts> = per_file_facts.into_iter().flatten().collect();
             // Read once, before the passes add edges of their own: only
             // `contains` feeds it, and no pass emits one.
             let depth = ContainmentDepth::of(&cs.edges);
-            let phase = PhaseClock::start(&artifact, "lsp.calls");
+            // Every pass reads its files from here, each read and indexed once.
+            let documents = Documents::new(Arc::clone(&source));
+            let served: HashSet<String> = lease.sessions().languages().map(str::to_owned).collect();
+            let ready = Arc::new(
+                ReadyGates::plan(&served, &facts, &cs.nodes, &name_starts, &documents)
+                    .map_err(CallEdgeError::from)?,
+            );
+            // The servers' warm-up, timed apart from the queries: each waits
+            // here until it has loaded its project, and every pass below
+            // passes the same gate at once.
+            let phase = PhaseClock::start(timings, &artifact, "lsp.warmup");
+            lsp_calls::warm_up(lease.sessions(), &root, parallelism, &ready).await?;
+            phase.finish(served.len());
+
+            let phase = PhaseClock::start(timings, &artifact, "lsp.calls");
             let calls = lsp_calls::build(
                 lease.sessions(),
                 &root,
                 parallelism,
                 &self.embedding_units,
-                &source,
-                &import_uses,
+                &documents,
+                &ready,
+                &name_starts,
                 &artifact,
                 version,
                 &cs.nodes,
@@ -2136,14 +2225,14 @@ where
             );
             cs.edges.extend(calls.edges);
 
-            let facts: Vec<FileFacts> = per_file_facts.iter().flatten().cloned().collect();
-            let phase = PhaseClock::start(&artifact, "lsp.imports");
+            let phase = PhaseClock::start(timings, &artifact, "lsp.imports");
             let imports = lsp_imports::build(
                 lease.sessions(),
                 &root,
                 parallelism,
                 &self.embedding_units,
-                &source,
+                &documents,
+                &ready,
                 &facts,
                 &artifact,
                 version,
@@ -2161,14 +2250,15 @@ where
             }
             cs.edges.extend(imports.edges);
 
-            let phase = PhaseClock::start(&artifact, "lsp.implements");
+            let phase = PhaseClock::start(timings, &artifact, "lsp.implements");
             let implements = lsp_implements::build(
                 lease.sessions(),
                 &root,
                 parallelism,
                 &self.embedding_units,
-                &source,
-                &import_uses,
+                &documents,
+                &ready,
+                &name_starts,
                 &artifact,
                 version,
                 &cs.nodes,
@@ -2204,15 +2294,16 @@ where
             implements_gaps = implements.gaps();
             cs.edges.extend(implements.edges);
 
-            let phase = PhaseClock::start(&artifact, "lsp.re_exports");
+            let phase = PhaseClock::start(timings, &artifact, "lsp.re_exports");
             let re_exports = lsp_re_exports::build(
                 lease.sessions(),
                 &root,
                 parallelism,
                 &self.embedding_units,
-                &source,
+                &documents,
+                &ready,
+                &name_starts,
                 &facts,
-                &import_uses,
                 &artifact,
                 version,
                 &cs.nodes,
@@ -2239,14 +2330,15 @@ where
             re_export_gaps = re_exports.gaps;
             cs.edges.extend(re_exports.edges);
 
-            let phase = PhaseClock::start(&artifact, "lsp.declared_bodies");
+            let phase = PhaseClock::start(timings, &artifact, "lsp.declared_bodies");
             let bodies = lsp_bodies::build(
                 lease.sessions(),
                 &root,
                 parallelism,
                 &self.embedding_units,
-                &source,
-                &import_uses,
+                &documents,
+                &ready,
+                &name_starts,
                 &artifact,
                 version,
                 &cs.nodes,
@@ -2375,7 +2467,7 @@ where
             (Some(runtime), Some(prepared)) => {
                 let inputs: Vec<&str> =
                     prepared.inputs().iter().map(|input| input.text()).collect();
-                let phase = PhaseClock::start(&artifact, "embed");
+                let phase = PhaseClock::start(timings, &artifact, "embed");
                 let outcomes = hylla_llm::guard_embed(
                     runtime.embedder().as_ref(),
                     &inputs,
@@ -2422,7 +2514,7 @@ where
                 let carried = carried_vectors;
                 if !carried.is_empty() {
                     let texts: Vec<&str> = carried.iter().map(|c| c.text()).collect();
-                    let phase = PhaseClock::start(&artifact, "embed.carried");
+                    let phase = PhaseClock::start(timings, &artifact, "embed.carried");
                     let outcomes = hylla_llm::guard_embed(
                         runtime.embedder().as_ref(),
                         &texts,
@@ -2508,7 +2600,7 @@ where
         #[cfg(test)]
         self.run_test_injection(TestInjectAt::BeforeCandidateApply)
             .await;
-        let phase = PhaseClock::start(&artifact, "apply");
+        let phase = PhaseClock::start(timings, &artifact, "apply");
         let outcome = self
             .storage
             .apply_ingest_candidate(IngestCandidateApply {
@@ -2532,11 +2624,11 @@ where
                     artifact,
                     rows,
                     band,
-                } => IngestError::EditSessionOpen {
+                } => IngestError::EditSessionOpen(EditSessionOpen {
                     artifact,
                     band,
                     row_count: rows,
-                },
+                }),
                 other => IngestError::CheckpointApply(other),
             })?;
         phase.finish(applying);
@@ -2638,17 +2730,19 @@ where
 /// Logs one ingest phase at its start and its end. A large ingest spends
 /// minutes to hours in single phases, and with no signal a long phase reads
 /// exactly like a hang, so a stall report could never name where the time went.
-struct PhaseClock {
+struct PhaseClock<'t> {
+    timings: &'t Timings,
     artifact: String,
     phase: &'static str,
     started: std::time::Instant,
 }
 
-impl PhaseClock {
-    fn start(artifact: &ArtifactRef, phase: &'static str) -> Self {
+impl<'t> PhaseClock<'t> {
+    fn start(timings: &'t Timings, artifact: &ArtifactRef, phase: &'static str) -> Self {
         let artifact = artifact.to_string();
         tracing::info!(artifact = %artifact, phase, "ingest phase started");
         Self {
+            timings,
             artifact,
             phase,
             started: std::time::Instant::now(),
@@ -2658,14 +2752,88 @@ impl PhaseClock {
     /// `items` is the phase's own output count, so a finished phase can be
     /// told from one that finished having done nothing.
     fn finish(self, items: usize) {
+        let elapsed_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.timings.record(self.phase, elapsed_ms);
         tracing::info!(
             artifact = %self.artifact,
             phase = self.phase,
             items,
-            elapsed_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            elapsed_ms,
             "ingest phase finished"
         );
     }
+}
+
+/// Every phase one ingest finished, and how long each took.
+///
+/// Language-server time is reported apart from the structural work: a cold
+/// server's start and warm-up is the server loading its own project, not
+/// Hylla building the graph, and a total that hid it in one number would make
+/// neither honest (DL-498 item 1).
+#[derive(Default)]
+struct Timings(std::sync::Mutex<Vec<(&'static str, u64)>>);
+
+impl Timings {
+    fn record(&self, phase: &'static str, elapsed_ms: u64) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((phase, elapsed_ms));
+    }
+
+    /// The phases summed into what they spent time on.
+    fn summary(&self) -> TimingSummary {
+        let phases = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut summary = TimingSummary::default();
+        for &(phase, ms) in &phases {
+            let bucket = match phase {
+                "lsp.start" => &mut summary.lsp_start_ms,
+                "lsp.warmup" => &mut summary.lsp_warmup_ms,
+                p if p.starts_with("lsp.") => &mut summary.lsp_queries_ms,
+                p if p.starts_with("embed") && p != "embedding.plan" => &mut summary.embedding_ms,
+                _ => &mut summary.structural_ms,
+            };
+            *bucket += ms;
+        }
+        summary.phases = phases;
+        summary
+    }
+
+    fn log(&self, artifact: &ArtifactRef, succeeded: bool) {
+        let summary = self.summary();
+        tracing::info!(
+            artifact = %artifact,
+            succeeded,
+            structural_ms = summary.structural_ms,
+            lsp_start_ms = summary.lsp_start_ms,
+            lsp_warmup_ms = summary.lsp_warmup_ms,
+            lsp_queries_ms = summary.lsp_queries_ms,
+            embedding_ms = summary.embedding_ms,
+            phases = ?summary.phases,
+            "ingest timings"
+        );
+    }
+}
+
+/// [`Timings`] summed by what the time went to.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct TimingSummary {
+    /// Walk, parse, gate, assembly and apply: Hylla's own work.
+    structural_ms: u64,
+    /// Starting each server and completing its handshake.
+    lsp_start_ms: u64,
+    /// Waiting for each server to load its project.
+    lsp_warmup_ms: u64,
+    /// Every server pass's questions, once the servers were ready.
+    lsp_queries_ms: u64,
+    /// Embedding provider calls.
+    embedding_ms: u64,
+    /// Every phase, in the order it finished.
+    phases: Vec<(&'static str, u64)>,
 }
 
 /// What the walk kept out of the build, for the report.
@@ -2722,18 +2890,17 @@ impl FileWork {
     }
 }
 
-/// The `Send`-safe result a bage build worker sends back across the task
-/// boundary (concrete `StorageError`, no `DocLoader` type param).
-type BageResult = Result<FileBuildOutput, BageBuildError<StorageError>>;
+/// What one bage file's parse and build yield: its graph content, the kinds
+/// the plan gate checks, and the cross-file facts the server passes read.
+type BageBuilt = (FileBuildOutput, MintedKinds, Option<FileFacts>);
 
-/// One bage worker's per-file result: walk index, walked path, the build
-/// result, and the cross-file linkage extraction result (both `Send`-safe,
-/// reassembled in walk order on the single-writer edge).
+/// One bage worker's per-file result: walk index, walked path and the
+/// `Send`-safe outcome (concrete `StorageError`, no `DocLoader` type param),
+/// reassembled in walk order on the single-writer edge.
 type BageWorkerItem = (
     usize,
     Utf8PathBuf,
-    BageResult,
-    Result<Option<FileFacts>, crate::parser::ParseFileError>,
+    Result<BageBuilt, BageBuildError<StorageError>>,
 );
 
 /// Reads one freshly assembled locator without depending on process CWD.
@@ -2843,7 +3010,7 @@ mod tests {
         BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, TokenCounter,
     };
     use hylla_model::{ReleaseStamp, VersionScheme};
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
 
@@ -2867,14 +3034,14 @@ mod tests {
         }
     }
 
-    async fn store() -> LibsqlStorage {
-        let s = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn store() -> SqliteStorage {
+        let s = SqliteStorage::open_in_memory().await.expect("open");
         s.ensure_schema().await.expect("ensure_schema");
         s
     }
 
-    async fn vector_store(dimension: NonZeroU32) -> LibsqlStorage {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn vector_store(dimension: NonZeroU32) -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(dimension)
             .expect("configure embedding dimension before schema");
@@ -3009,9 +3176,9 @@ mod tests {
     }
 
     fn pipeline(
-        storage: LibsqlStorage,
+        storage: SqliteStorage,
         blobs: FsBlobStore,
-    ) -> IngestPipeline<LibsqlStorage, PdfiumDocLoader, FsBlobStore> {
+    ) -> IngestPipeline<SqliteStorage, PdfiumDocLoader, FsBlobStore> {
         IngestPipeline::new(storage, None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
     }
@@ -3019,16 +3186,16 @@ mod tests {
     /// Pipeline carrying the shared fixture embedding declaration, for the tests
     /// whose subject is downstream of the eligible-content declaration gate.
     fn embedding_pipeline(
-        storage: LibsqlStorage,
+        storage: SqliteStorage,
         blobs: FsBlobStore,
-    ) -> IngestPipeline<LibsqlStorage, PdfiumDocLoader, FsBlobStore> {
+    ) -> IngestPipeline<SqliteStorage, PdfiumDocLoader, FsBlobStore> {
         pipeline(storage, blobs)
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
     }
 
     /// Store matching the shared fixture declaration's width.
-    async fn embedding_store() -> LibsqlStorage {
+    async fn embedding_store() -> SqliteStorage {
         vector_store(crate::testing::dimension()).await
     }
 
@@ -3324,7 +3491,7 @@ mod tests {
         assert!(matches!(err, IngestError::Cancelled), "got {err:?}");
 
         // Nothing was written: the artifact was never recorded. Go through the
-        // `Storage` trait (not `LibsqlStorage`'s inherent method) so the error
+        // `Storage` trait (not `SqliteStorage`'s inherent method) so the error
         // is the port's `StorageError`.
         let read = Storage::get_artifact(p.storage.as_ref(), &artifact).await;
         assert!(
@@ -3574,7 +3741,7 @@ mod tests {
 
     /// Everything a second ingest could have touched, read back from the store.
     async fn published_state(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         artifact: &ArtifactRef,
     ) -> (
         Snapshot,
@@ -3731,7 +3898,7 @@ mod tests {
 
         // An open edit session: a real located HEAD node advanced once
         // (committed(1) -> working(1,1)) with no promote/abandon.
-        let head_nodes: Vec<Node> = LibsqlStorage::nodes(
+        let head_nodes: Vec<Node> = SqliteStorage::nodes(
             &storage,
             hylla_model::NodeQuery {
                 scope: Some(scope.clone()),
@@ -3768,11 +3935,11 @@ mod tests {
             .await
             .expect_err("an open edit session must REFUSE the re-ingest");
         match &err {
-            IngestError::EditSessionOpen {
+            IngestError::EditSessionOpen(EditSessionOpen {
                 artifact: refused,
                 band,
                 row_count,
-            } => {
+            }) => {
                 assert_eq!(refused, &artifact);
                 assert_eq!(*band, 1);
                 // A first edit opens the working row AND closes the committed
@@ -3823,7 +3990,7 @@ mod tests {
             .await
             .expect("first ingest");
 
-        let target = LibsqlStorage::nodes(
+        let target = SqliteStorage::nodes(
             &storage,
             hylla_model::NodeQuery {
                 scope: Some(scope.clone()),
@@ -3862,11 +4029,11 @@ mod tests {
             .expect_err("an edit landing mid-ingest must refuse the ingest");
         assert!(p.test_injection_fired(), "the edit was injected");
         match &err {
-            IngestError::EditSessionOpen {
+            IngestError::EditSessionOpen(EditSessionOpen {
                 artifact: refused,
                 band,
                 row_count,
-            } => {
+            }) => {
                 assert_eq!(refused, &artifact);
                 assert_eq!(*band, 1);
                 assert_eq!(*row_count, 2, "the open edit plus its closed original");
@@ -4190,13 +4357,13 @@ mod tests {
     }
 
     async fn node_rows(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         scope: &Scope,
         snapshot: Option<hylla_model::SnapshotPredicate>,
     ) -> Vec<Node> {
         use futures::StreamExt;
 
-        LibsqlStorage::nodes(
+        SqliteStorage::nodes(
             storage,
             hylla_model::NodeQuery {
                 scope: Some(scope.clone()),
@@ -4213,7 +4380,7 @@ mod tests {
     /// `version_end IS NULL`, so a closed historical row escapes it entirely and
     /// a nothing-was-published assertion built on it proves only that nothing
     /// stayed open at HEAD.
-    async fn all_committed_rows(storage: &LibsqlStorage, scope: &Scope) -> Vec<Node> {
+    async fn all_committed_rows(storage: &SqliteStorage, scope: &Scope) -> Vec<Node> {
         node_rows(
             storage,
             scope,
@@ -4226,7 +4393,7 @@ mod tests {
 
     /// Rows STAMPED in the working band, not merely open at that snapshot: a
     /// committed row stays open across it and would mask the residue sweep.
-    async fn stranded_working_rows(storage: &LibsqlStorage, scope: &Scope, at: Snapshot) -> usize {
+    async fn stranded_working_rows(storage: &SqliteStorage, scope: &Scope, at: Snapshot) -> usize {
         node_rows(storage, scope, Some(hylla_model::SnapshotPredicate::at(at)))
             .await
             .iter()
@@ -4332,7 +4499,7 @@ mod tests {
 
     /// Every open node of the artifact paired with its label, so a failure
     /// names the node that lost it.
-    async fn open_labels(storage: &LibsqlStorage, artifact: &ArtifactRef) -> Vec<(String, bool)> {
+    async fn open_labels(storage: &SqliteStorage, artifact: &ArtifactRef) -> Vec<(String, bool)> {
         node_rows(storage, &Scope::Artifact(artifact.clone()), None)
             .await
             .iter()
@@ -4578,7 +4745,7 @@ mod tests {
         let committed_before = all_committed_rows(&storage, &scope).await.len();
 
         // An open edit session over the committed band.
-        let target = LibsqlStorage::nodes(
+        let target = SqliteStorage::nodes(
             &storage,
             hylla_model::NodeQuery {
                 scope: Some(scope.clone()),
@@ -5331,7 +5498,7 @@ while True:
     }
 
     /// The `calls` edges of `artifact` as (caller name, callee name).
-    async fn call_edges(storage: &LibsqlStorage, artifact: &ArtifactRef) -> Vec<(String, String)> {
+    async fn call_edges(storage: &SqliteStorage, artifact: &ArtifactRef) -> Vec<(String, String)> {
         let scope = Scope::Artifact(artifact.clone());
         let mut names = BTreeMap::new();
         let mut rows = storage.nodes(NodeQuery {
@@ -5400,7 +5567,7 @@ while True:
         bounds: crate::SessionBounds,
         artifact: &ArtifactRef,
     ) -> (
-        LibsqlStorage,
+        SqliteStorage,
         Result<IngestReport, IngestError<<PdfiumDocLoader as DocLoader>::Error>>,
     ) {
         let dir = TempDir::new().expect("tempdir");
@@ -6314,6 +6481,95 @@ while True:
         }
     }
 
+    /// The TypeScript server names a dynamically imported module by its file
+    /// path, inside the workspace the server was opened at. That workspace is
+    /// per run and per machine, so the call recorded on the caller must name the
+    /// module relative to the artifact root: two ingests of the same bytes
+    /// under two different workspace bases store the same calls (DL-348 item 4).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn external_calls_name_in_tree_callees_relative_to_the_artifact_root() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        std::fs::create_dir_all(root.join("src")).expect("src dir");
+        for (path, text) in [
+            (
+                "tsconfig.json",
+                "{\n  \"compilerOptions\": { \"strict\": true, \"target\": \"es2022\", \"module\": \"esnext\", \"moduleResolution\": \"bundler\", \"resolveJsonModule\": true },\n  \"include\": [\"src\"]\n}\n",
+            ),
+            ("src/data.json", "{ \"answer\": 42 }\n"),
+            (
+                "src/load.ts",
+                "export function load(): Promise<unknown> {\n  return import(\"./data.json\").then((m) => m.default);\n}\n",
+            ),
+        ] {
+            std::fs::write(root.join(path), text).expect("write fixture");
+        }
+        let artifact = ArtifactRef::new("github.com/me/external-calls", "main").unwrap();
+        let mut runs = Vec::new();
+        for _ in 0..2 {
+            let (_ws, workspace) = workspace_base();
+            let storage = vector_store(crate::testing::dimension()).await;
+            let (blobs, _bd) = blob_store();
+            let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+            bounds.ready_deadline = std::time::Duration::from_secs(120);
+            let tsc = LanguageServers::new([(
+                "typescript".to_owned(),
+                vec![crate::lsp::detect::ServerCandidate::new(
+                    "tsc",
+                    vec!["--lsp".to_owned(), "--stdio".to_owned()],
+                )],
+            )])
+            .with_language_requirements(shipped_requirements());
+            IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+                .with_language_servers(crate::testing::serverless_languages())
+                .with_content_embedding(crate::testing::content_embedding_runtime())
+                .with_embedding_units(crate::testing::shipped_embedding_units())
+                .with_language_servers(
+                    tsc.in_workspace_root(workspace.clone())
+                        .with_session_bounds(bounds)
+                        .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+                )
+                .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+                .await
+                .expect("ingest with the TypeScript server");
+            let mut calls: BTreeMap<String, String> = BTreeMap::new();
+            let mut rows = storage.nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            });
+            while let Some(node) = rows.next().await {
+                let node = node.expect("node row");
+                if !node.core.external_calls.is_empty() {
+                    calls.insert(
+                        node.core.id.to_string(),
+                        serde_json::to_string(&node.core.external_calls).expect("serialize"),
+                    );
+                }
+            }
+            runs.push((workspace, calls));
+        }
+        assert!(
+            runs[0]
+                .1
+                .values()
+                .any(|stored| stored.contains("src/data.json")),
+            "the dynamic import is recorded as a call, or this proves nothing: {:?}",
+            runs[0].1
+        );
+        assert_eq!(
+            runs[0].1, runs[1].1,
+            "two workspace bases, one tree: the stored calls must be identical"
+        );
+        for (workspace, calls) in &runs {
+            for (id, stored) in calls {
+                assert!(
+                    !stored.contains(workspace.as_str()) && !stored.contains(root.as_str()),
+                    "{id} stores a machine path: {stored}"
+                );
+            }
+        }
+    }
+
     /// A real Go ingest under gopls names Go in the report as never asked for
     /// `implements`, because its shipped rules class no declaration
     /// implementable. Zero `implements` edges alone cannot tell that from a
@@ -6547,7 +6803,7 @@ while True:
 
     /// Everything a refused ingest could have written, read back: no node, no
     /// artifact row, no checkpoint.
-    async fn assert_untouched(storage: &LibsqlStorage, artifact: &ArtifactRef) {
+    async fn assert_untouched(storage: &SqliteStorage, artifact: &ArtifactRef) {
         let nodes: Vec<_> = storage
             .nodes(NodeQuery {
                 scope: Some(Scope::Artifact(artifact.clone())),
@@ -6582,7 +6838,7 @@ while True:
         dir
     }
 
-    async fn node_paths(storage: &LibsqlStorage, artifact: &ArtifactRef) -> BTreeSet<String> {
+    async fn node_paths(storage: &SqliteStorage, artifact: &ArtifactRef) -> BTreeSet<String> {
         storage
             .nodes(NodeQuery {
                 scope: Some(Scope::Artifact(artifact.clone())),
@@ -6822,6 +7078,504 @@ while True:
             self.0.fetch_add(1, Ordering::Relaxed);
             Ok(())
         }
+    }
+
+    /// A server's start and warm-up are reported apart from Hylla's own
+    /// structural work and from the queries that follow them, so no total
+    /// hides where the time went.
+    #[test]
+    fn warm_up_is_timed_apart_from_structural_work_and_queries() {
+        let timings = Timings::default();
+        for (phase, ms) in [
+            ("walk", 1),
+            ("parse", 2),
+            ("gate", 3),
+            ("lsp.start", 10),
+            ("assemble", 4),
+            ("embedding.plan", 5),
+            ("lsp.warmup", 20),
+            ("lsp.calls", 100),
+            ("lsp.imports", 200),
+            ("embed", 1000),
+            ("apply", 6),
+        ] {
+            timings.record(phase, ms);
+        }
+        let s = timings.summary();
+        assert_eq!(
+            (
+                s.structural_ms,
+                s.lsp_start_ms,
+                s.lsp_warmup_ms,
+                s.lsp_queries_ms,
+                s.embedding_ms
+            ),
+            (21, 10, 20, 300, 1000)
+        );
+        assert_eq!(s.phases.len(), 11);
+    }
+
+    /// A parsed file is parsed ONCE per ingest: its nodes, its cross-file facts
+    /// and the kinds the plan gate checks all come off that one tree. Markdown
+    /// included: a tree built anywhere but the ingest's parser goes uncounted.
+    #[tokio::test]
+    async fn every_code_file_is_parsed_once_for_build_facts_and_gate() {
+        let repo = fixture_repo();
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let gate = Arc::new(CountingGate(AtomicUsize::new(0)));
+        let pl = embedding_pipeline(storage, blobs).with_plan_gate(gate.clone());
+        pl.ingest(
+            &utf8_root(&repo),
+            ArtifactRef::new("github.com/me/parse-once", "main").unwrap(),
+            Snapshot::committed(1).unwrap(),
+        )
+        .await
+        .expect("ingest");
+        assert_eq!(gate.0.load(Ordering::Relaxed), 1, "the gate ran");
+        assert_eq!(
+            pl.parser.parses(),
+            10,
+            "eight Rust files, one JSON file and one Markdown file, each parsed once"
+        );
+    }
+
+    /// Every open node and edge of `artifact`, keyed and serialized with its
+    /// version window left out, so two ingests of the same bytes compare equal
+    /// exactly when they leave the same graph open.
+    async fn open_graph(
+        storage: &SqliteStorage,
+        artifact: &ArtifactRef,
+    ) -> (BTreeMap<String, String>, BTreeSet<String>) {
+        let scope = Scope::Artifact(artifact.clone());
+        let unversioned = hylla_model::SnapshotWindow::open(Snapshot::new(0));
+        let mut nodes = BTreeMap::new();
+        let mut rows = storage.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        while let Some(node) = rows.next().await {
+            let mut node = node.expect("node row");
+            node.version = unversioned;
+            let key = node.core.id.to_string();
+            let row = serde_json::to_string(&node).expect("serialize node");
+            assert!(nodes.insert(key, row).is_none(), "one open row per node");
+        }
+        let mut edges = BTreeSet::new();
+        let mut rows = storage.edges(hylla_model::EdgeQuery {
+            scope: Some(scope),
+            ..Default::default()
+        });
+        while let Some(edge) = rows.next().await {
+            let mut edge = edge.expect("edge row");
+            edge.version = unversioned;
+            edges.insert(serde_json::to_string(&edge).expect("serialize edge"));
+        }
+        (nodes, edges)
+    }
+
+    /// The checked-in foundation fixture (Rust, TypeScript, JavaScript,
+    /// Python, Go) copied to a fresh directory, so an ingest never reads the
+    /// repository it is part of.
+    fn foundation_fixture() -> TempDir {
+        fn copy(from: &std::path::Path, to: &std::path::Path) {
+            std::fs::create_dir_all(to).expect("mkdir");
+            for entry in std::fs::read_dir(from).expect("read fixture dir") {
+                let entry = entry.expect("fixture entry");
+                let target = to.join(entry.file_name());
+                if entry.file_type().expect("file type").is_dir() {
+                    copy(&entry.path(), &target);
+                } else {
+                    std::fs::copy(entry.path(), target).expect("copy fixture file");
+                }
+            }
+        }
+        let dir = TempDir::new().expect("tempdir");
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/foundation");
+        copy(&fixture, dir.path());
+        dir
+    }
+
+    /// A second ingest of an unchanged tree leaves the open graph exactly as
+    /// the first left it: every node, slot anchors included, and every edge.
+    /// An anchor the second ingest drops is a rename the third cannot see.
+    #[tokio::test]
+    async fn an_unchanged_reingest_leaves_the_open_graph_identical() {
+        let repo = foundation_fixture();
+        let root = utf8_root(&repo);
+        let artifact = ArtifactRef::new("github.com/me/unchanged-reingest", "main").unwrap();
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        // Hylla reads no `go.mod`; the call leaves it out, as a user would.
+        let pl = embedding_pipeline(storage.clone(), blobs)
+            .with_call_ignore(CallIgnore::new(&["go.mod"]).expect("pattern"));
+        pl.ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("first ingest");
+        let first = open_graph(&storage, &artifact).await;
+        assert!(
+            first
+                .0
+                .values()
+                .any(|row| row.contains(hylla_model::node::SLOT_ANCHOR_KIND)),
+            "the fixture mints slot anchors, or this proves nothing"
+        );
+        pl.ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+            .await
+            .expect("second ingest");
+        let second = open_graph(&storage, &artifact).await;
+        let dropped: Vec<&String> = first
+            .0
+            .keys()
+            .filter(|id| !second.0.contains_key(*id))
+            .collect();
+        assert!(dropped.is_empty(), "the second ingest closed {dropped:?}");
+        assert_eq!(first.0, second.0, "open nodes");
+        assert_eq!(first.1, second.1, "open edges");
+    }
+
+    /// The slot registry survives an unchanged re-ingest: a declaration renamed
+    /// on the third ingest keeps its first id and gains the alias edge, as it
+    /// does when renamed on the second.
+    #[tokio::test]
+    async fn a_rename_after_an_unchanged_reingest_keeps_its_id() {
+        let artifact = ArtifactRef::new("github.com/me/rename-after-reingest", "main").unwrap();
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let pl = embedding_pipeline(storage.clone(), blobs);
+        let repo = repo_with(&[("lib.rs", "pub fn foo() -> i32 {\n    1\n}\n")]);
+        let root = utf8_root(&repo);
+        for version in [1, 2] {
+            pl.ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(version).unwrap(),
+            )
+            .await
+            .expect("ingest foo");
+        }
+        let function = |graph: &BTreeMap<String, String>| -> Vec<String> {
+            graph
+                .iter()
+                .filter(|(_, row)| row.contains("code.function_item"))
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        let before = function(&open_graph(&storage, &artifact).await.0);
+        std::fs::write(
+            repo.path().join("lib.rs"),
+            "pub fn bar() -> i32 {\n    1\n}\n",
+        )
+        .expect("rename");
+        pl.ingest(&root, artifact.clone(), Snapshot::committed(3).unwrap())
+            .await
+            .expect("ingest bar");
+        let (nodes, edges) = open_graph(&storage, &artifact).await;
+        assert_eq!(
+            function(&nodes),
+            before,
+            "the renamed function keeps its id"
+        );
+        assert_eq!(
+            edges.iter().filter(|e| e.contains("renamed-to")).count(),
+            1,
+            "{edges:#?}"
+        );
+    }
+
+    /// Ingests `lib.rs` once per step, in order, and returns the open function
+    /// slugs and the open `renamed-to` edges as `(from slug, to slug)`.
+    async fn rename_history(
+        name: &str,
+        steps: &[&str],
+    ) -> (BTreeSet<String>, BTreeSet<(String, String)>) {
+        let artifact = ArtifactRef::new(format!("github.com/me/{name}"), "main").unwrap();
+        let storage = embedding_store().await;
+        let (blobs, _bd) = blob_store();
+        let pl = embedding_pipeline(storage.clone(), blobs);
+        let repo = repo_with(&[("lib.rs", steps[0])]);
+        let root = utf8_root(&repo);
+        for (n, text) in steps.iter().enumerate() {
+            std::fs::write(repo.path().join("lib.rs"), text).expect("write lib.rs");
+            pl.ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(n as i64 + 1).unwrap(),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("ingest {}: {e}", n + 1));
+        }
+        let slug = |id: &NodeId| -> String {
+            let id = id.as_str();
+            id.rsplit_once("lib.rs/")
+                .map_or(id, |(_, slug)| slug)
+                .to_string()
+        };
+        let scope = Scope::Artifact(artifact);
+        let functions: BTreeSet<String> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            })
+            .filter_map(|node| async move {
+                let node = node.expect("node row");
+                (node.core.kind == "code.function_item").then_some(node.core.id)
+            })
+            .map(|id| slug(&id))
+            .collect()
+            .await;
+        let renames: BTreeSet<(String, String)> = storage
+            .edges(hylla_model::EdgeQuery {
+                scope: Some(scope),
+                ..Default::default()
+            })
+            .filter_map(|edge| async move {
+                let edge = edge.expect("edge row");
+                (edge.relation_kind.as_deref() == Some("renamed-to")).then_some(edge)
+            })
+            .map(|edge| (slug(&edge.from), slug(&edge.to)))
+            .collect()
+            .await;
+        (functions, renames)
+    }
+
+    const ALPHA: &str = "pub fn alpha() -> i32 {\n    1\n}\n";
+    const BETA: &str = "pub fn beta() -> i32 {\n    2\n}\n";
+    const BETA2: &str = "pub fn beta2() -> i32 {\n    2\n}\n";
+    const ZED: &str = "pub fn zed() -> i32 {\n    3\n}\n";
+
+    fn slugs(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    fn renamed(from: &str, to: &str) -> BTreeSet<(String, String)> {
+        BTreeSet::from([(from.to_string(), to.to_string())])
+    }
+
+    /// A deleted declaration's slot does not outlive it: a function added two
+    /// ingests later is new, not the deleted one renamed.
+    #[tokio::test]
+    async fn a_function_added_after_a_delete_is_not_the_deleted_one() {
+        let (functions, renames) = rename_history(
+            "added-after-delete",
+            &[&format!("{ALPHA}\n{BETA}"), BETA, &format!("{BETA}\n{ZED}")],
+        )
+        .await;
+        assert_eq!(functions, slugs(&["beta", "zed"]));
+        assert!(renames.is_empty(), "{renames:?}");
+    }
+
+    /// A rename on one ingest keeps the id of the sibling renamed, not the
+    /// id of an unchanged sibling ahead of it.
+    #[tokio::test]
+    async fn a_rename_of_a_later_sibling_keeps_its_id() {
+        let (functions, renames) = rename_history(
+            "rename-later-sibling",
+            &[&format!("{ALPHA}\n{BETA}"), &format!("{ALPHA}\n{BETA2}")],
+        )
+        .await;
+        assert_eq!(functions, slugs(&["alpha", "beta"]));
+        assert_eq!(renames, renamed("beta", "beta2"));
+    }
+
+    /// A rename on the ingest after a sibling's deletion keeps its id.
+    #[tokio::test]
+    async fn a_rename_after_a_sibling_is_deleted_keeps_its_id() {
+        let (functions, renames) = rename_history(
+            "rename-after-delete",
+            &[&format!("{ALPHA}\n{BETA}"), BETA, BETA2],
+        )
+        .await;
+        assert_eq!(functions, slugs(&["beta"]));
+        assert_eq!(renames, renamed("beta", "beta2"));
+    }
+
+    /// A rename in the same ingest as a sibling's deletion keeps the renamed
+    /// declaration's id, never the deleted sibling's.
+    #[tokio::test]
+    async fn a_rename_beside_a_deletion_keeps_its_own_id() {
+        let (functions, renames) = rename_history(
+            "rename-beside-delete",
+            &[&format!("{ALPHA}\n{BETA}"), BETA2],
+        )
+        .await;
+        assert_eq!(functions, slugs(&["beta"]));
+        assert_eq!(renames, renamed("beta", "beta2"));
+    }
+
+    /// A renamed declaration's slot stays its own after an unchanged
+    /// re-ingest: a function added later is new, not the renamed one renamed
+    /// again.
+    #[tokio::test]
+    async fn a_function_added_after_a_rename_is_not_the_renamed_one() {
+        let renamed_pair = format!("{ALPHA}\n{BETA2}");
+        let (functions, renames) = rename_history(
+            "added-after-rename",
+            &[
+                &format!("{ALPHA}\n{BETA}"),
+                &renamed_pair,
+                &renamed_pair,
+                &format!("{renamed_pair}\n{ZED}"),
+            ],
+        )
+        .await;
+        assert_eq!(functions, slugs(&["alpha", "beta", "zed"]));
+        assert!(
+            renames.iter().all(|(_, to)| to == "beta2"),
+            "only beta was ever renamed: {renames:?}"
+        );
+    }
+
+    const ALPHA2: &str = "pub fn alpha2() -> i32 {\n    1\n}\n";
+    const ALPHA3: &str = "pub fn alpha3() -> i32 {\n    1\n}\n";
+    const ALPHA4: &str = "pub fn alpha4() -> i32 {\n    1\n}\n";
+
+    /// Alias edges from `from` to each of `to`. A re-ingest keeps an alias
+    /// open, so every name a declaration has carried stays one.
+    fn aliases(from: &str, to: &[&str]) -> BTreeSet<(String, String)> {
+        to.iter()
+            .map(|to| (from.to_string(), (*to).to_string()))
+            .collect()
+    }
+
+    /// A declaration keeps its first id however many times it is renamed, and
+    /// every alias edge runs from that id to a name it carried.
+    #[tokio::test]
+    async fn three_renames_in_a_row_keep_the_first_id() {
+        let (functions, renames) =
+            rename_history("three-renames", &[ALPHA, ALPHA2, ALPHA3, ALPHA4]).await;
+        assert_eq!(functions, slugs(&["alpha"]));
+        assert_eq!(renames, aliases("alpha", &["alpha2", "alpha3", "alpha4"]));
+    }
+
+    /// An unchanged ingest between two renames keeps the first id too: the
+    /// slot it carries forward still names the id it owns.
+    #[tokio::test]
+    async fn a_second_rename_after_an_unchanged_reingest_keeps_the_first_id() {
+        let (functions, renames) =
+            rename_history("rename-pause-rename", &[ALPHA, ALPHA2, ALPHA2, ALPHA3]).await;
+        assert_eq!(functions, slugs(&["alpha"]));
+        assert_eq!(renames, aliases("alpha", &["alpha2", "alpha3"]));
+    }
+
+    /// Renamed back to its original name, a declaration keeps the first id and
+    /// gains no alias to itself.
+    #[tokio::test]
+    async fn a_rename_back_to_the_original_name_keeps_the_first_id() {
+        let (functions, renames) = rename_history("rename-back", &[ALPHA, ALPHA2, ALPHA]).await;
+        assert_eq!(functions, slugs(&["alpha"]));
+        assert_eq!(renames, renamed("alpha", "alpha2"));
+    }
+
+    /// Renamed back and then renamed again, a declaration still keeps the
+    /// first id: the slot it wrote under its original name owns that id.
+    #[tokio::test]
+    async fn a_rename_after_a_rename_back_keeps_the_first_id() {
+        let (functions, renames) =
+            rename_history("rename-back-again", &[ALPHA, ALPHA2, ALPHA, ALPHA3]).await;
+        assert_eq!(functions, slugs(&["alpha"]));
+        assert_eq!(renames, aliases("alpha", &["alpha2", "alpha3"]));
+    }
+
+    /// A renamed declaration that is then deleted takes its slot with it: a
+    /// function added afterwards is new, neither the deleted one nor renamed.
+    #[tokio::test]
+    async fn a_function_added_after_a_renamed_one_is_deleted_is_new() {
+        let (functions, renames) = rename_history(
+            "rename-delete-add",
+            &[
+                &format!("{ALPHA}\n{BETA}"),
+                &format!("{ALPHA2}\n{BETA}"),
+                BETA,
+                &format!("{BETA}\n{ZED}"),
+            ],
+        )
+        .await;
+        assert_eq!(functions, slugs(&["beta", "zed"]));
+        assert!(renames.is_empty(), "{renames:?}");
+    }
+
+    /// A deleted renamed declaration's record of the id it owned goes with it:
+    /// the sibling whose slot moves into its place, renamed later, keeps its
+    /// own id rather than the deleted one's.
+    #[tokio::test]
+    async fn a_slot_freed_by_a_deleted_rename_does_not_hand_on_its_id() {
+        let (functions, renames) = rename_history(
+            "freed-renamed-slot",
+            &[
+                &format!("{ALPHA}\n{BETA}"),
+                &format!("{ALPHA2}\n{BETA}"),
+                BETA,
+                BETA2,
+            ],
+        )
+        .await;
+        assert_eq!(functions, slugs(&["beta"]));
+        assert_eq!(renames, renamed("beta", "beta2"));
+    }
+
+    /// A new declaration that takes a renamed one's original name is stepped
+    /// to `alpha-2` by the clash, and its slot must own `alpha-2`, not the
+    /// plain name: renamed later, it keeps `alpha-2`, and the first
+    /// declaration keeps `alpha` through its own next rename.
+    #[tokio::test]
+    async fn a_block_stepped_to_a_dash_n_slug_by_a_clash_owns_that_slug() {
+        const NEW_ALPHA: &str = "pub fn alpha() -> i32 {\n    7\n}\n";
+        const ALPHA9: &str = "pub fn alpha9() -> i32 {\n    7\n}\n";
+        let (functions, renames) = rename_history(
+            "clash-stepped-slot",
+            &[
+                ALPHA,
+                ALPHA2,
+                &format!("{ALPHA2}\n{NEW_ALPHA}"),
+                &format!("{ALPHA2}\n{ALPHA9}"),
+                &format!("{ALPHA3}\n{ALPHA9}"),
+            ],
+        )
+        .await;
+        assert_eq!(functions, slugs(&["alpha", "alpha-2"]));
+        let mut expected = aliases("alpha", &["alpha2", "alpha3"]);
+        expected.extend(aliases("alpha-2", &["alpha9"]));
+        assert_eq!(renames, expected);
+    }
+
+    /// Parses run on the blocking pool, never more at once than the declared
+    /// concurrency. Each parse is held long enough that an unbounded pool would
+    /// run them all together, and the peak must reach the bound, so the count
+    /// is seen to watch real overlap.
+    #[tokio::test]
+    async fn parses_in_flight_never_exceed_the_declared_concurrency() {
+        const BOUND: usize = 2;
+        let repo = fixture_repo();
+        let cancel = CancelToken::new();
+        let (blobs, _bd) = blob_store();
+        let mut pl = embedding_pipeline(embedding_store().await, blobs);
+        pl.parser = Arc::new(FileParser::holding(std::time::Duration::from_millis(40)));
+        let report = pl
+            .ingest_inner(
+                &utf8_root(&repo),
+                ArtifactRef::new("github.com/me/parse-bound", "main").unwrap(),
+                Snapshot::committed(1).unwrap(),
+                IngestRunOptions {
+                    cancel: &cancel,
+                    concurrency: BOUND,
+                    allow_dirty: false,
+                    publication_mapping: None,
+                    operation_identity: None,
+                },
+            )
+            .await
+            .expect("ingest");
+        assert!(
+            report.files_ingested > 2 * BOUND as u64,
+            "more files than the bound"
+        );
+        assert_eq!(
+            pl.parser.peak_parses_in_flight(),
+            BOUND,
+            "parses overlap up to the bound and never past it"
+        );
     }
 
     /// No declaration can make an unparseable file parse, so that refusal comes
@@ -7230,7 +7984,7 @@ while True:
     }
 
     /// Every row the artifact holds after an ingest.
-    async fn artifact_nodes(storage: &LibsqlStorage, artifact: &ArtifactRef) -> Vec<Node> {
+    async fn artifact_nodes(storage: &SqliteStorage, artifact: &ArtifactRef) -> Vec<Node> {
         let mut nodes = Vec::new();
         let mut rows = storage.nodes(NodeQuery {
             scope: Some(Scope::Artifact(artifact.clone())),

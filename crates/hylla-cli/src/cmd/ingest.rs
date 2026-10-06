@@ -42,7 +42,7 @@ use hylla_ingest::{
 };
 use hylla_model::{ArtifactRef, NodeQuery, ReleaseStamp, Scope, Snapshot, Version};
 use hylla_storage::{SnapshotVersion, Storage, StorageError};
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use serde::Serialize;
 
 use crate::cmd::common;
@@ -550,6 +550,7 @@ pub async fn run(
             IngestError::UnsupportedLanguage(refusal) => anyhow::Error::new(refusal),
             IngestError::TypeDoesNotCover(refusal) => anyhow::Error::new(refusal),
             IngestError::TypeSplitMismatch(refusal) => anyhow::Error::new(refusal),
+            IngestError::EditSessionOpen(refusal) => anyhow::Error::new(refusal),
             IngestError::PlanRefused(refusal) => {
                 match refusal.downcast::<hylla_prompt::ProfileResolveError>() {
                     Ok(refused) => anyhow::Error::new(*refused),
@@ -699,7 +700,7 @@ impl std::error::Error for DoiBindError {}
 /// `(doi, scope, node)` is a no-op), so a re-ingest of the same paper never
 /// fails on a benign repeat.
 async fn bind_doi_to_single_root(
-    storage: &LibsqlStorage,
+    storage: &SqliteStorage,
     artifact: &ArtifactRef,
     doi: &str,
 ) -> anyhow::Result<()> {
@@ -745,7 +746,7 @@ async fn bind_doi_to_single_root(
 /// snapshot. The result is strictly forward of `latest_version`, so the
 /// pipeline's own forward-only guard always admits it.
 pub(crate) async fn next_committed_snapshot(
-    storage: &LibsqlStorage,
+    storage: &SqliteStorage,
     artifact: &ArtifactRef,
 ) -> anyhow::Result<Snapshot> {
     let next_band = match Storage::get_artifact(storage, artifact).await {
@@ -924,7 +925,7 @@ mod tests {
 
     /// Real, no-Docker fast-tier smoke test: ingests a tiny real fixture
     /// repo (one Rust source file, real bage parsing — no mocks) into an
-    /// in-memory libsql-backed store and asserts real, non-zero counts
+    /// in-memory SQLite-backed store and asserts real, non-zero counts
     /// (SPEC §1.1.22 — the whole point of `IngestReport` existing is to
     /// never report a placeholder zero on a successful ingest).
     #[tokio::test]
@@ -1035,7 +1036,7 @@ mod tests {
     /// Reopens the corpus `config_path`'s own cascade resolves, so an arm reads
     /// back what the run under test really persisted rather than what it
     /// reported.
-    async fn reopen_corpus(config_path: &camino::Utf8Path) -> LibsqlStorage {
+    async fn reopen_corpus(config_path: &camino::Utf8Path) -> SqliteStorage {
         let (dirs, cascade, embedding_dim) =
             common::resolve_dirs_and_embedding_dim(Some(config_path))
                 .await
@@ -1380,7 +1381,7 @@ mod tests {
     }
 
     /// Writes a `hylla.toml` pointing `storage.db_path` at a real on-disk
-    /// libsql file — used so successive `run` calls (and a post-run read-back
+    /// SQLite file — used so successive `run` calls (and a post-run read-back
     /// handle) all share ONE database, which `:memory:` cannot provide —
     /// then appends `extra` verbatim (`""` for the arms that reject before any
     /// content is reached and so declare no embedding route).
@@ -1415,7 +1416,7 @@ mod tests {
     }
 
     /// Default snapshot = ingest-count (NOT the killed unix-timestamp): two
-    /// successive ingests of the same repo into ONE real on-disk libsql db
+    /// successive ingests of the same repo into ONE real on-disk SQLite db
     /// advance the artifact's recorded snapshot by exactly one committed band
     /// (1 → 2), monotonic per (artifact, branch).
     #[tokio::test]
@@ -1648,7 +1649,7 @@ mod tests {
     /// record→read-back→resolve composition locked by
     /// `auto_git_rows_resolve_by_ordinal_and_git_hash_identically` /
     /// `mixed_scheme_rows_ambiguous_none_resolve_per_scheme` (synthetic
-    /// [`CommitProvenance`] into REAL libsql + the REAL `hylla_mcp` resolver). The
+    /// [`CommitProvenance`] into REAL SQLite + the REAL `hylla_mcp` resolver). The
     /// `head_provenance` WIRING through `run` is NOT exercised end-to-end here: a
     /// real git fixture needs a `gix` dev-dep (not on `hylla-cli`, and agents
     /// never add deps) or a `git` subprocess (forbidden in tests). That first-
@@ -1862,7 +1863,7 @@ mod tests {
 
     /// Composition lock (acceptance 4 intent): two AUTO-GIT ingests at CONSECUTIVE
     /// first-parent ordinals (1, 2) record two `GitOrdinal` rows into REAL
-    /// embedded libsql; the REAL `hylla_mcp` resolver then resolves an ordinal
+    /// embedded SQLite; the REAL `hylla_mcp` resolver then resolves an ordinal
     /// version-range `[1, 2]` to the SAME [`SnapshotBounds`] as the equivalent
     /// git-hash range over the two commit hashes — byte-equal, matching the two
     /// committed snapshots. Provenance is synthetic (ordinals 1,2 + hashes) so no
@@ -1876,7 +1877,7 @@ mod tests {
         };
         use hylla_model::VersionScheme;
 
-        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
         storage.ensure_schema().await.unwrap();
         let artifact = ArtifactRef::new("github.com/hylla-io/auto-git", "main").unwrap();
 
@@ -1926,7 +1927,7 @@ mod tests {
 
     /// Composition lock (acceptance 5 intent): the SAME artifact ingested auto-git
     /// once (`GitOrdinal`) AND with `--release-version 1.2.3` once
-    /// (`SemverBitpack`) yields TWO rows of TWO schemes in REAL libsql. A
+    /// (`SemverBitpack`) yields TWO rows of TWO schemes in REAL SQLite. A
     /// `scheme: None` range query over the REAL resolver is
     /// [`ResolveError::AmbiguousScheme`] (incomparable axes, both listed in
     /// snapshot-ascending first-seen order); each EXPLICIT scheme resolves ONLY
@@ -1936,7 +1937,7 @@ mod tests {
         use hylla_mcp::tools::resolve::{ReleaseBound, ResolveError, resolve_version_range};
         use hylla_model::VersionScheme;
 
-        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
         storage.ensure_schema().await.unwrap();
         let artifact = ArtifactRef::new("github.com/hylla-io/mixed", "main").unwrap();
         let v123 = Version::from_semver(1, 2, 3).unwrap();
@@ -2011,7 +2012,7 @@ mod tests {
         assert_eq!(sem.upper, Some(Snapshot::committed(2).unwrap()));
     }
 
-    // --- `--doi` single-root binding (DL-42), tested against REAL libsql ---
+    // --- `--doi` single-root binding (DL-42), tested against REAL SQLite ---
 
     fn doi_artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/hylla-io/doi-bind", "main").unwrap()
@@ -2019,10 +2020,10 @@ mod tests {
 
     /// Seeds `n` `doc.Doc` roots into a fresh in-memory store under
     /// [`doi_artifact`], each at committed band 1.
-    async fn seed_doc_roots(n: usize) -> LibsqlStorage {
+    async fn seed_doc_roots(n: usize) -> SqliteStorage {
         use hylla_model::{Node, NodeCore, NodeIdBuilder, SnapshotWindow};
 
-        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
         Storage::ensure_schema(&storage).await.unwrap();
         let scope = Scope::Artifact(doi_artifact());
         let nodes = (0..n)

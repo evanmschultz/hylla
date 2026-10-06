@@ -1,5 +1,5 @@
 # hylla-settings — settings.db (settings, harness tuples, prompt templates, workflow defs).
-# Direct libsql (corpus Storage trait NOT reused — single-impl, per YAGNI).
+# Direct SQLite (corpus Storage trait NOT reused — single-impl, per YAGNI).
 # Deps kept slim: Q4 sidecar-friendly.
 [package]
 name = "hylla-settings"
@@ -9,6 +9,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+
+[package.metadata.cargo-shear]
+ignored-paths = ["tests/fixtures/unit_rules/rust/store.rs"]
+reasons = { "tests/fixtures/unit_rules/rust/store.rs" = "source read as data by tests/unit_rules_bage.rs, never compiled" }
 
 [dependencies]
 hylla-config = { path = "../hylla-config" }
@@ -20,7 +24,9 @@ hylla-llm = { path = "../hylla-llm" }
 # The lagom ceilings routes name live here as rows, parsed and checked by lagom's own document
 # reader at every write, so the store refuses exactly what a spawn would.
 lagom-core = { workspace = true }
-libsql = { workspace = true }
+# One connection, one operation at a time: the seam every Hylla database opens through.
+hylla-sqlite = { path = "../hylla-sqlite" }
+rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -33,4 +39,6 @@ focaccia = "=2.0.0"
 [dev-dependencies]
 # The unit-rule oracle parses real samples with the grammar ingest uses.
 bage = { workspace = true }
+# WHY the feature: this crate's unit tests arrange and inspect a store with raw statements.
+hylla-sqlite = { path = "../hylla-sqlite", features = ["raw"] }
 tempfile = { workspace = true }

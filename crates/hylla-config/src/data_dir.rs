@@ -1,8 +1,8 @@
 //! Data-directory resolution — the SOLE authority for where Hylla's on-disk
 //! state lives (INV-010).
 //!
-//! Kills the legacy cwd-relative `.hylla/db.sqlite3` default and Tauri's
-//! zero-persistence in-memory open: every db/blob path in the workspace
+//! One resolver means no surface can fall back to a cwd-relative db or an
+//! in-memory open that never persists: every db/blob path in the workspace
 //! resolves HERE, through the same fail-loud, provenance-tracked
 //! [`crate::Cascade`] that owns env/config reads.
 //!
@@ -46,7 +46,7 @@ pub const DATA_DIR_VAR: &str = "HYLLA_DATA_DIR";
 /// The cascade key holding a most-specific corpus-db path override.
 const DB_PATH_KEY: &str = "storage.db_path";
 
-/// The `:memory:` in-process sentinel — an ephemeral libsql db, never a
+/// The `:memory:` in-process sentinel — an ephemeral SQLite db, never a
 /// filesystem path; passed through unchanged.
 const MEMORY_SENTINEL: &str = ":memory:";
 
@@ -268,6 +268,19 @@ impl DataDirs {
     pub fn gdd_wal(&self) -> ResolvedPath {
         ResolvedPath {
             path: self.root.path.join("gdd-wal"),
+            provenance: PathProvenance::UnderRoot,
+        }
+    }
+
+    /// Where the desktop terminal keeps the init files it injects into every
+    /// shell it starts (`shell-integration/` beneath [`DataDirs::root`]).
+    ///
+    /// Under the root, never the home directory: two apps on two roots (an
+    /// installed one and a lane's test build) each run their own build's
+    /// files, and neither overwrites the other's.
+    pub fn shell_integration(&self) -> ResolvedPath {
+        ResolvedPath {
+            path: self.root.path.join("shell-integration"),
             provenance: PathProvenance::UnderRoot,
         }
     }
@@ -829,6 +842,31 @@ mod tests {
                 PathProvenance::UnderRoot
             )
         );
+    }
+
+    /// A test app runs on a fixture root under a fixture or the real HOME; its
+    /// shells must run its own init files, never another app's, so the files
+    /// live under the root and never under the home directory.
+    #[test]
+    fn shell_integration_is_under_the_data_root_never_the_home_dir() {
+        let fixture = "/fixture/lane/data";
+        let cascade = cascade_from(&[
+            (DATA_DIR_VAR, fixture),
+            ("HYLLA_STORAGE__DB_PATH", "/elsewhere/corpus.sqlite3"),
+        ]);
+        let dir = resolve_data_dirs(&cascade, None)
+            .expect("ok")
+            .shell_integration();
+        assert_eq!(
+            (dir.path.as_str(), dir.provenance),
+            (
+                "/fixture/lane/data/shell-integration",
+                PathProvenance::UnderRoot
+            )
+        );
+        if let Some(home) = dirs::home_dir() {
+            assert!(!dir.path.as_std_path().starts_with(&home), "{}", dir.path);
+        }
     }
 
     /// The step-cache root lands under the resolved root and is NOT moved by a

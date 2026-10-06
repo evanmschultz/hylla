@@ -1,10 +1,12 @@
-use ignore::WalkBuilder;
+use ignore::{WalkBuilder, WalkState};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use serde::Serialize;
 
+use std::cmp::Ordering;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex};
 
 use super::protected::{ProtectedSet, WalkGuard};
 use super::to_canon;
@@ -19,18 +21,32 @@ pub struct SearchHit {
     /// File name only.
     pub name: String,
     pub is_dir: bool,
+    /// The matcher's score for this hit, higher better, so a reader of the
+    /// list can tell a tie from a ranking.
+    pub score: u32,
 }
 
 #[derive(Serialize)]
 pub struct SearchResult {
+    /// The page asked for, of every match ranked best first.
     pub hits: Vec<SearchHit>,
-    /// True if the scan stopped early (entry budget or hit cap reached).
+    /// How many matches there are in all, across every page.
+    pub total: usize,
+    /// True if the walk stopped at `scan_limit` entries, so matches past it
+    /// were never seen.
     pub truncated: bool,
+    /// The most entries one walk visits.
+    pub scan_limit: usize,
     /// Declared privacy-guarded folders the walk did not enter.
     pub skipped_protected: Vec<String>,
 }
 
-// Shared by every walk here: heavy-dir pruning plus the protected guard.
+// Shared by every walk here: heavy-dir pruning plus the protected guard. The
+// walks use the parallel walker because it asks this at the parent's listing;
+// the sequential one opens a folder, and reads its ignore files, before
+// asking, so a "skipped" protected folder would still be entered. They run it
+// on ONE thread, so a walk that stops at its limit has met the same entries
+// on every call.
 fn admit(dent: &ignore::DirEntry, guard: &WalkGuard) -> bool {
     if dent.depth() == 0 {
         return true;
@@ -46,7 +62,7 @@ fn admit(dent: &ignore::DirEntry, guard: &WalkGuard) -> bool {
 /// Hard cap on entries the walker is allowed to visit before bailing. Protects
 /// against pathological roots like $HOME where there's no .gitignore and the
 /// tree is effectively unbounded.
-const MAX_SCANNED: usize = 50_000;
+pub const MAX_SCANNED: usize = 50_000;
 
 /// Directory names pruned unconditionally — they're rarely useful in a
 /// file-explorer search and they dominate scan time when present.
@@ -63,11 +79,15 @@ const PRUNE_DIRS: &[&str] = &[
     "__pycache__",
 ];
 
+/// One page of the ranked matches: `limit` of them from `offset`, or every
+/// one from `offset` when no `limit` is given. A page size, never a cap: the
+/// next page is the next `offset`.
 #[tauri::command]
 pub fn fs_search(
     root: String,
     query: String,
     limit: Option<usize>,
+    offset: Option<usize>,
     workspace: Option<WorkspaceEnv>,
     show_hidden: Option<bool>,
 ) -> Result<SearchResult, String> {
@@ -75,11 +95,12 @@ pub fn fs_search(
     if q.is_empty() {
         return Ok(SearchResult {
             hits: Vec::new(),
+            total: 0,
             truncated: false,
+            scan_limit: MAX_SCANNED,
             skipped_protected: Vec::new(),
         });
     }
-    let cap = limit.unwrap_or(200).min(1000);
     let show_hidden = show_hidden.unwrap_or(false);
     let workspace = WorkspaceEnv::from_option(workspace);
     let root_path = resolve_path(&root, &workspace);
@@ -92,25 +113,31 @@ pub fn fs_search(
         &root,
         &workspace,
         q,
-        cap,
+        offset.unwrap_or(0),
+        limit,
         show_hidden,
+        MAX_SCANNED,
         protected,
     ))
 }
 
-/// [`fs_search`] over a resolved, existing root.
+/// [`fs_search`] over a resolved, existing root, visiting at most
+/// `scan_limit` entries.
+#[allow(clippy::too_many_arguments)]
 pub fn search_in(
     root_path: &Path,
     root_display: &str,
     workspace: &WorkspaceEnv,
     q: &str,
-    cap: usize,
+    offset: usize,
+    limit: Option<usize>,
     show_hidden: bool,
+    scan_limit: usize,
     protected: Arc<ProtectedSet>,
 ) -> SearchResult {
-    let mut cands: Vec<SearchHit> = Vec::new();
-    let mut scanned: usize = 0;
-    let mut truncated = false;
+    let cands: Mutex<Vec<SearchHit>> = Mutex::new(Vec::new());
+    let scanned = AtomicUsize::new(0);
+    let truncated = AtomicBool::new(false);
 
     let guard = WalkGuard::new(protected, root_path);
     let filter = guard.clone();
@@ -122,66 +149,126 @@ pub fn search_in(
         .ignore(true)
         .parents(true)
         .follow_links(false)
+        .threads(1)
         .filter_entry(move |dent| admit(dent, &filter))
-        .build();
+        .build_parallel();
 
-    for dent in walker.flatten() {
-        scanned += 1;
-        if scanned > MAX_SCANNED {
-            truncated = true;
-            break;
-        }
-        let path = dent.path();
-        if path == root_path {
-            continue;
-        }
-        let rel = match path.strip_prefix(root_path) {
-            Ok(r) => to_canon(r),
-            Err(_) => continue,
-        };
-        let name = path
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let is_dir = dent.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        cands.push(SearchHit {
-            path: display_path(path, root_path, root_display, workspace),
-            rel,
-            name,
-            is_dir,
-        });
-    }
+    let (found, seen, stopped) = (&cands, &scanned, &truncated);
+    walker.run(|| {
+        Box::new(move |dent| {
+            let Ok(dent) = dent else {
+                return WalkState::Continue;
+            };
+            if seen.fetch_add(1, AtomicOrdering::Relaxed) >= scan_limit {
+                stopped.store(true, AtomicOrdering::Relaxed);
+                return WalkState::Quit;
+            }
+            let path = dent.path();
+            if path == root_path {
+                return WalkState::Continue;
+            }
+            let Ok(rel) = path.strip_prefix(root_path).map(to_canon) else {
+                return WalkState::Continue;
+            };
+            let name = path
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let is_dir = dent.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            let hit = SearchHit {
+                path: display_path(path, root_path, root_display, workspace),
+                rel,
+                name,
+                is_dir,
+                score: 0,
+            };
+            found.lock().unwrap_or_else(|p| p.into_inner()).push(hit);
+            WalkState::Continue
+        })
+    });
 
-    let hits = rank_fuzzy(cands, q, cap);
+    let cands = cands.into_inner().unwrap_or_else(|p| p.into_inner());
+    let truncated = truncated.into_inner();
+    let ranked = rank_fuzzy(cands, q);
+    let total = ranked.len();
+    let hits = ranked
+        .into_iter()
+        .skip(offset)
+        .take(limit.unwrap_or(usize::MAX))
+        .collect();
     SearchResult {
         hits,
+        total,
         truncated,
+        scan_limit,
         skipped_protected: guard.skipped(),
     }
 }
 
-/// Fuzzy-rank candidates against the query (path-aware, smart-case), keeping
-/// the top `cap`. Ties break toward shorter relative paths.
-fn rank_fuzzy(cands: Vec<SearchHit>, query: &str, cap: usize) -> Vec<SearchHit> {
+/// Every candidate that matches the query (path-aware, smart-case), best
+/// first, each carrying its score. Ties break toward the shorter relative
+/// path, then by name in natural order, then by path, so the order never
+/// depends on the order the walk met the files in.
+fn rank_fuzzy(cands: Vec<SearchHit>, query: &str) -> Vec<SearchHit> {
     let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
     let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
     let mut buf = Vec::new();
 
-    let mut scored = Vec::with_capacity(cands.len());
-    for (i, c) in cands.iter().enumerate() {
-        if let Some(s) = pattern.score(Utf32Str::new(&c.rel, &mut buf), &mut matcher) {
-            scored.push((s, i));
-        }
-    }
+    let mut scored: Vec<SearchHit> = cands
+        .into_iter()
+        .filter_map(|mut c| {
+            let s = pattern.score(Utf32Str::new(&c.rel, &mut buf), &mut matcher)?;
+            c.score = s;
+            Some(c)
+        })
+        .collect();
     scored.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| cands[a.1].rel.len().cmp(&cands[b.1].rel.len()))
+        b.score
+            .cmp(&a.score)
+            .then_with(|| a.rel.len().cmp(&b.rel.len()))
+            .then_with(|| natural_cmp(&a.name, &b.name))
+            .then_with(|| a.rel.cmp(&b.rel))
     });
     scored
-        .into_iter()
-        .take(cap)
-        .map(|(_, i)| cands[i].clone())
-        .collect()
+}
+
+/// Names as a reader orders them: case aside, and runs of digits by their
+/// value, so `file2` comes before `file10`. Names alike in that order fall
+/// back to their bytes, so the order is total.
+fn natural_cmp(a: &str, b: &str) -> Ordering {
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return a.cmp(b),
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(p), Some(q)) if p.is_ascii_digit() && q.is_ascii_digit() => {
+                let m = digit_run(&mut x);
+                let n = digit_run(&mut y);
+                let (m, n) = (m.trim_start_matches('0'), n.trim_start_matches('0'));
+                let by_value = m.len().cmp(&n.len()).then_with(|| m.cmp(n));
+                if by_value != Ordering::Equal {
+                    return by_value;
+                }
+            }
+            (Some(p), Some(q)) => {
+                let by_letter = p.to_lowercase().cmp(q.to_lowercase());
+                if by_letter != Ordering::Equal {
+                    return by_letter;
+                }
+                x.next();
+                y.next();
+            }
+        }
+    }
+}
+
+fn digit_run(it: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
+    let mut run = String::new();
+    while let Some(c) = it.next_if(char::is_ascii_digit) {
+        run.push(c);
+    }
+    run
 }
 
 #[derive(Serialize)]
@@ -241,42 +328,51 @@ pub fn list_files_in(
         .parents(true)
         .follow_links(false)
         .max_depth(Some(depth))
+        .threads(1)
         .filter_entry(move |dent| admit(dent, &filter))
-        .build();
+        .build_parallel();
 
-    let mut files: Vec<String> = Vec::with_capacity(cap.min(256));
-    let mut scanned: usize = 0;
-    let mut truncated = false;
+    let files: Mutex<Vec<String>> = Mutex::new(Vec::with_capacity(cap.min(256)));
+    let scanned = AtomicUsize::new(0);
+    let truncated = AtomicBool::new(false);
 
-    for dent in walker.flatten() {
-        scanned += 1;
-        if scanned > MAX_SCANNED {
-            truncated = true;
-            break;
-        }
-        let is_file = dent.file_type().map(|t| t.is_file()).unwrap_or(false);
-        if !is_file {
-            continue;
-        }
-        let path = dent.path();
-        let rel = match path.strip_prefix(root_path) {
-            Ok(r) => to_canon(r),
-            Err(_) => continue,
-        };
-        if rel.is_empty() {
-            continue;
-        }
-        files.push(rel);
-        if files.len() >= cap {
-            truncated = true;
-            break;
-        }
-    }
+    let (found, seen, stopped) = (&files, &scanned, &truncated);
+    walker.run(|| {
+        Box::new(move |dent| {
+            let Ok(dent) = dent else {
+                return WalkState::Continue;
+            };
+            if seen.fetch_add(1, AtomicOrdering::Relaxed) >= MAX_SCANNED {
+                stopped.store(true, AtomicOrdering::Relaxed);
+                return WalkState::Quit;
+            }
+            if !dent.file_type().is_some_and(|t| t.is_file()) {
+                return WalkState::Continue;
+            }
+            let rel = match dent.path().strip_prefix(root_path) {
+                Ok(r) => to_canon(r),
+                Err(_) => return WalkState::Continue,
+            };
+            if rel.is_empty() {
+                return WalkState::Continue;
+            }
+            let mut files = found.lock().unwrap_or_else(|p| p.into_inner());
+            if files.len() < cap {
+                files.push(rel);
+            }
+            if files.len() >= cap {
+                stopped.store(true, AtomicOrdering::Relaxed);
+                return WalkState::Quit;
+            }
+            WalkState::Continue
+        })
+    });
 
+    let mut files = files.into_inner().unwrap_or_else(|p| p.into_inner());
     files.sort_by_key(|a| a.to_lowercase());
     ListFilesResult {
         files,
-        truncated,
+        truncated: truncated.into_inner(),
         skipped_protected: guard.skipped(),
     }
 }
@@ -312,7 +408,12 @@ mod tests {
             rel: rel.to_string(),
             name: rel.rsplit('/').next().unwrap_or(rel).to_string(),
             is_dir: false,
+            score: 0,
         }
+    }
+
+    fn rels(out: &[SearchHit]) -> Vec<&str> {
+        out.iter().map(|h| h.rel.as_str()).collect()
     }
 
     #[test]
@@ -322,15 +423,72 @@ mod tests {
             hit("config.rs"),
             hit("src/main.rs"),
         ];
-        let out = rank_fuzzy(cands, "config", 10);
+        let out = rank_fuzzy(cands, "config");
         assert_eq!(out[0].rel, "config.rs");
         assert!(!out.iter().any(|h| h.rel == "src/main.rs"));
     }
 
     #[test]
+    fn rank_fuzzy_sends_each_hit_its_score_best_first() {
+        let out = rank_fuzzy(
+            vec![hit("src/deeply/nested/config.rs"), hit("config.rs")],
+            "config",
+        );
+        assert!(out.iter().all(|h| h.score > 0), "every hit carries a score");
+        assert!(
+            out.windows(2).all(|w| w[0].score >= w[1].score),
+            "scores never rise down the list: {:?}",
+            out.iter().map(|h| h.score).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn rank_fuzzy_lists_tied_hits_in_natural_name_order() {
+        // Fed in walk-like disorder; every one scores alike against "f".
+        let cands = vec![
+            hit("file130.txt"),
+            hit("file10.txt"),
+            hit("file124.txt"),
+            hit("file9x.txt"),
+            hit("File119.txt"),
+            hit("file2.txt"),
+            hit("file118.txt"),
+        ];
+        let out = rank_fuzzy(cands, "f");
+        let first = out[0].score;
+        assert!(
+            out.iter().all(|h| h.score == first),
+            "the fixture must tie on score: {:?}",
+            out.iter().map(|h| (&h.rel, h.score)).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            rels(&out),
+            [
+                "file2.txt",
+                "file9x.txt",
+                "file10.txt",
+                "file118.txt",
+                "File119.txt",
+                "file124.txt",
+                "file130.txt",
+            ]
+        );
+    }
+
+    #[test]
+    fn natural_cmp_reads_digits_by_value_and_ignores_case() {
+        assert_eq!(natural_cmp("file2", "file10"), Ordering::Less);
+        assert_eq!(natural_cmp("file9x.txt", "file10.txt"), Ordering::Less);
+        assert_eq!(natural_cmp("File119", "file124"), Ordering::Less);
+        assert_eq!(natural_cmp("file118", "File119"), Ordering::Less);
+        assert_eq!(natural_cmp("a", "a"), Ordering::Equal);
+        assert_ne!(natural_cmp("A", "a"), Ordering::Equal);
+    }
+
+    #[test]
     fn rank_fuzzy_matches_subsequence() {
         let cands = vec![hit("CommandPalette.tsx"), hit("readme.md")];
-        let out = rank_fuzzy(cands, "cmdp", 10);
+        let out = rank_fuzzy(cands, "cmdp");
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].rel, "CommandPalette.tsx");
     }

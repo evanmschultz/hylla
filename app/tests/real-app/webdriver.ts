@@ -1,0 +1,184 @@
+/**
+ * A W3C WebDriver session on the REAL desktop app: the driver served from
+ * inside a binary built with the `wdio` feature (`README.md` in this folder).
+ * Plain HTTP, so this tier needs nothing the app's own tests do not.
+ */
+
+/** The W3C name of an element reference in a reply. */
+const ELEMENT = "element-6066-11e4-a52e-4f735466cecf";
+
+/** Every request is bounded: a driver that stops answering fails the test. */
+const REQUEST_MS = 30_000;
+
+export class WebDriver {
+  private constructor(
+    private readonly base: string,
+    private readonly id: string,
+  ) {}
+
+  /** Opens a session on the app serving WebDriver at `base`. */
+  static async open(base: string): Promise<WebDriver> {
+    const reply = await call(base, "POST", "/session", {
+      capabilities: { alwaysMatch: {}, firstMatch: [{}] },
+    });
+    const id = (reply as { sessionId?: string }).sessionId;
+    if (typeof id !== "string") {
+      throw new Error(`no session id from ${base}: ${JSON.stringify(reply)}`);
+    }
+    return new WebDriver(base, id);
+  }
+
+  async close(): Promise<void> {
+    await call(this.base, "DELETE", `/session/${this.id}`);
+  }
+
+  /** Runs `script` in the page and returns what it returns. */
+  async run<T>(script: string, ...args: unknown[]): Promise<T> {
+    return (await call(this.base, "POST", `/session/${this.id}/execute/sync`, {
+      script,
+      args,
+    })) as T;
+  }
+
+  /** Runs `script`, which ends by calling its last argument with the answer. */
+  async runAsync<T>(script: string, ...args: unknown[]): Promise<T> {
+    return (await call(this.base, "POST", `/session/${this.id}/execute/async`, {
+      script,
+      args,
+    })) as T;
+  }
+
+  /**
+   * Calls a desktop command through the page's own IPC bridge, as the app
+   * does: `{ok}` with its answer, or `{err}` with what it rejected with.
+   */
+  async invoke(
+    cmd: string,
+    args: Record<string, unknown> = {},
+  ): Promise<{ ok: unknown } | { err: unknown }> {
+    return this.runAsync(
+      `const done = arguments[arguments.length - 1];
+       window.__TAURI_INTERNALS__.invoke(arguments[0], arguments[1])
+         .then((ok) => done({ ok: ok === undefined ? null : ok }))
+         .catch((err) => done({ err: err === undefined ? null : err }));`,
+      cmd,
+      args,
+    );
+  }
+
+  /** The first element matching a CSS selector, or null. */
+  async find(css: string): Promise<string | null> {
+    const res = await raw(this.base, "POST", `/session/${this.id}/element`, {
+      using: "css selector",
+      value: css,
+    });
+    if (res.status === 404) return null;
+    const value = res.value as Record<string, string>;
+    return value[ELEMENT] ?? null;
+  }
+
+  /** A click as WebDriver makes one: at the element's centre. */
+  async click(element: string): Promise<void> {
+    await call(
+      this.base,
+      "POST",
+      `/session/${this.id}/element/${element}/click`,
+      {},
+    );
+  }
+
+  /** One key pressed and let go, as the keyboard sends it: `` is Escape. */
+  async press(key: string): Promise<void> {
+    await call(this.base, "POST", `/session/${this.id}/actions`, {
+      actions: [
+        {
+          type: "key",
+          id: "keyboard",
+          actions: [
+            { type: "keyDown", value: key },
+            { type: "keyUp", value: key },
+          ],
+        },
+      ],
+    });
+  }
+
+  /** Types `text` into an element, as WebDriver's Element Send Keys does. */
+  async type(element: string, text: string): Promise<void> {
+    await call(
+      this.base,
+      "POST",
+      `/session/${this.id}/element/${element}/value`,
+      { text },
+    );
+  }
+
+  /** The window as it is drawn, PNG bytes. */
+  async screenshot(): Promise<Buffer> {
+    const b64 = (await call(
+      this.base,
+      "GET",
+      `/session/${this.id}/screenshot`,
+    )) as string;
+    return Buffer.from(b64, "base64");
+  }
+
+  /** Polls `check` until it returns a value that is not null, or throws. */
+  async until<T>(
+    what: string,
+    check: () => Promise<T | null>,
+    ms = 30_000,
+  ): Promise<T> {
+    const deadline = Date.now() + ms;
+    let last: unknown = null;
+    for (;;) {
+      try {
+        const got = await check();
+        if (got !== null) return got;
+      } catch (e) {
+        last = e;
+      }
+      if (Date.now() > deadline) {
+        throw new Error(
+          `${what}: not within ${ms} ms${last ? ` (last error: ${String(last)})` : ""}`,
+        );
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+}
+
+async function raw(
+  base: string,
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<{ status: number; value: unknown }> {
+  const res = await fetch(`${base}${path}`, {
+    method,
+    headers: { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(REQUEST_MS),
+  });
+  const text = await res.text();
+  let parsed: { value?: unknown } = {};
+  try {
+    parsed = text ? JSON.parse(text) : {};
+  } catch {
+    throw new Error(`${method} ${path}: not JSON (${res.status}): ${text}`);
+  }
+  return { status: res.status, value: parsed.value };
+}
+
+async function call(
+  base: string,
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<unknown> {
+  const { status, value } = await raw(base, method, path, body);
+  if (status >= 400) {
+    throw new Error(`${method} ${path} → ${status}: ${JSON.stringify(value)}`);
+  }
+  return value;
+}

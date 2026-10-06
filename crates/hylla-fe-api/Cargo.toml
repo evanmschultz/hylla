@@ -11,11 +11,11 @@ authors.workspace = true
 [dependencies]
 hylla-model = { path = "../hylla-model" }
 hylla-storage = { path = "../hylla-storage" }
-# Contract-crate purity: the libsql adapter is NOT a mandatory prod dep of the
+# Contract-crate purity: the storage adapter is NOT a mandatory prod dep of the
 # FeApi surface. Only the `devserver` bin binds a concrete adapter; gate it
 # behind the `devserver` feature (+ [[bin]] required-features). Tests use the
 # adapter via dev-dependencies, independent of this optional prod dep.
-hylla-storage-libsql = { path = "../hylla-storage-libsql", optional = true }
+hylla-storage-sqlite = { path = "../hylla-storage-sqlite", optional = true }
 # `router` feature only (D2): trust/settings HTTP shims.
 hylla-settings = { path = "../hylla-settings", optional = true }
 # `work-board` feature only: the ingest profile gate's settings.db implementation.
@@ -28,7 +28,7 @@ hylla-prompt = { path = "../hylla-prompt", optional = true }
 # the desktop refuses.
 hylla-workflow = { path = "../hylla-workflow", optional = true }
 # `work-board` feature only: the kanban board is a projection of work.db, and
-# hylla-work binds the libsql adapter, so the contract build stays free of it.
+# hylla-work binds the storage adapter, so the contract build stays free of it.
 hylla-work = { path = "../hylla-work", optional = true }
 # `run-control` feature only: starting a declared workflow and resuming the one a card's question
 # holds are both drives of the runtime, over the host's own audit.db.
@@ -66,13 +66,13 @@ run-control = [
     "dep:hylla-runtime",
     "dep:hylla-audit",
     "dep:hylla-workflow",
-    "dep:hylla-storage-libsql",
+    "dep:hylla-storage-sqlite",
 ]
 # The developer's answer to a card's question, resuming the run waiting on it.
 card-answer = ["run-control"]
-# Enables the axum `devserver` bin (binds a concrete `LibsqlStorage` core).
+# Enables the axum `devserver` bin (binds a concrete `SqliteStorage` core).
 # Kept off the default set so `cargo check -p hylla-fe-api` links no adapter.
-devserver = ["router", "dep:hylla-storage-libsql"]
+devserver = ["router", "dep:hylla-storage-sqlite"]
 # Re-exports `hylla_ingest::testing` so a consumer's OWN test build can mint
 # an in-process embedding runtime without taking a private `hylla-ingest`
 # dependency. Consumers enable it as a DEV-dependency feature; a shipped
@@ -100,7 +100,7 @@ hylla-test-support = { path = "../hylla-test-support" }
 hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
 # Real adapter for the crate's #[cfg(test)] suite (api.rs), independent of the
 # optional prod dep gated by the `devserver` feature.
-hylla-storage-libsql = { path = "../hylla-storage-libsql" }
+hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 tempfile = { workspace = true }
 # The card-answer suite declares the gated workflow it suspends.
 hylla-workflow = { path = "../hylla-workflow" }

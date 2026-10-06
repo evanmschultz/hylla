@@ -1,11 +1,12 @@
-import AxeBuilder from "@axe-core/playwright";
+import Axe from "@axe-core/playwright";
 import {
   expect,
   type Locator,
   type Page,
   type TestInfo,
 } from "@playwright/test";
-import type { NodeResult, Result } from "axe-core";
+import type { AxeResults, NodeResult, Result } from "axe-core";
+import { transitionsDone } from "./a11y-ipc";
 
 /**
  * The one axe instrument every accessibility spec uses. Shared so that the
@@ -17,6 +18,26 @@ import type { NodeResult, Result } from "axe-core";
  * turns these gates red with no change of ours, so the version is a deliberate
  * input to the verdict rather than whatever resolved today.
  */
+
+/**
+ * THE axe builder every spec uses, and the only way into axe from a spec
+ * (`tests/axe-chains.test.ts` holds that). It judges the page AT REST, as a
+ * person reads it: a window fading in is drawn part-transparent over what is
+ * behind it, so a scan inside the fade reports contrast the text never has.
+ */
+export class AxeBuilder extends Axe {
+  readonly #page: Page;
+
+  constructor(params: ConstructorParameters<typeof Axe>[0]) {
+    super(params);
+    this.#page = params.page;
+  }
+
+  override async analyze(): Promise<AxeResults> {
+    await transitionsDone(this.#page);
+    return super.analyze();
+  }
+}
 
 export const WCAG_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] as const;
 

@@ -105,6 +105,7 @@ mod tests {
                 file_norm_hash: HashHex::parse("ef46db3751d8e999").unwrap(),
             },
             content: None,
+            name_start: None,
         }
     }
 

@@ -1,5 +1,6 @@
 //! PTY commands over RPC. A PTY the phone opens is marked as the phone's, and
-//! only such a PTY takes its input, size and close from here. A desktop PTY is
+//! only such a PTY takes its input, size and close from here, and gives its
+//! output back to that phone on a new link. A desktop PTY is
 //! reached by attaching: its output arrives sanitized, its input goes through
 //! the reply filter and the typing floor, and its size is the screen of
 //! whichever side took it last. An attached phone always says what fits its
@@ -85,6 +86,29 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>, limits
         serde_json::to_value(desktop::desktop_sessions())
             .map(Reply::Json)
             .map_err(|e| e.to_string())
+    });
+
+    // A phone's own terminal is bound to channels on one link; when that link
+    // drops they die with it, and this binds the terminal to the new link's.
+    let held = app.clone();
+    table.add("remote_pty_reattach", move |args, out| {
+        let app = held.clone();
+        async move {
+            const CMD: &str = "remote_pty_reattach";
+            let args = json(CMD, args)?;
+            let id = arg(CMD, &args, "id")?;
+            let on_data = channel_arg(CMD, &args, "onData", &out)?;
+            let on_exit = channel_arg(CMD, &args, "onExit", &out)?;
+            let phone = out.phone;
+            blocking(move || {
+                let state = managed::<PtyState, _>(&app)?;
+                let got = desktop::remote_reattach(&state, id, phone, on_data, on_exit)?;
+                serde_json::to_value(got)
+                    .map(Reply::Json)
+                    .map_err(|e| e.to_string())
+            })
+            .await
+        }
     });
 
     let held = limits.clone();
@@ -203,7 +227,9 @@ async fn open<R: Runtime>(app: AppHandle<R>, args: Args, out: &Outbound) -> Resu
         workspace: arg(CMD, &args, "workspace")?,
         blocks: arg(CMD, &args, "blocks")?,
         shell: arg(CMD, &args, "shell")?,
-        replay_ring_bytes: None,
+        // Required, as the desktop's own `pty_open` requires it: what this
+        // phone gets back when it reattaches after its link drops.
+        replay_ring_bytes: Some(arg(CMD, &args, "replayRingBytes")?),
         on_data: channel_arg(CMD, &args, "onData", out)?,
         on_exit: channel_arg(CMD, &args, "onExit", out)?,
     };
@@ -330,6 +356,7 @@ async fn stream(
     let size_of = |(cols, rows): (u16, u16)| value!({"size": {"cols": cols, "rows": rows}});
     send_json(&on_data, &size_of(size))?;
     let mut live = send_replay(&on_data, limits, &replay)?;
+    limits.repaint_after(&session, &replay).await;
     drop(replay);
     loop {
         let delivery = tokio::select! {
@@ -349,7 +376,10 @@ async fn stream(
                     on_data.send(Response::new(clean))?;
                 }
             }
-            Some(Delivery::Resync(replay)) => live = send_replay(&on_data, limits, &replay)?,
+            Some(Delivery::Resync(replay)) => {
+                live = send_replay(&on_data, limits, &replay)?;
+                limits.repaint_after(&session, &replay).await;
+            }
             None => return Ok(()),
         }
     }

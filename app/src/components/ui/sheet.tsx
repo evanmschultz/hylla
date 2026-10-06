@@ -46,12 +46,34 @@ function SheetOverlay({
   );
 }
 
+type PointerDownOutside = Parameters<
+  NonNullable<
+    React.ComponentProps<typeof SheetPrimitive.Content>["onPointerDownOutside"]
+  >
+>[0];
+
+/**
+ * Whether a press "outside" landed on the sheet itself. A menu opened from a
+ * sheet turns the page's pointer events off while it is open, so a finger's
+ * tap on the sheet to put the menu away reaches the sheet as a press on the
+ * page. Radix weighs a touch only at its click, after the menu has gone, so
+ * it reads that tap as one outside, and the sheet would close with the menu.
+ */
+function pressedOn(sheet: HTMLElement | null, event: PointerDownOutside) {
+  if (!sheet) return false;
+  const { clientX: x, clientY: y } = event.detail.originalEvent;
+  const box = sheet.getBoundingClientRect();
+  return x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+}
+
 function SheetContent({
   className,
   children,
   side = "right",
   showCloseButton = true,
   overlayClassName,
+  ref,
+  onPointerDownOutside,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
   side?: "top" | "right" | "bottom" | "left";
@@ -60,6 +82,15 @@ function SheetContent({
   overlayClassName?: string;
 }) {
   const phone = isPhoneBuild();
+  const sheet = React.useRef<HTMLDivElement | null>(null);
+  const setSheet = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      sheet.current = node;
+      if (typeof ref === "function") ref(node);
+      else if (ref) ref.current = node;
+    },
+    [ref],
+  );
   return (
     <SheetPortal>
       <SheetOverlay className={overlayClassName} />
@@ -78,6 +109,11 @@ function SheetContent({
           className,
         )}
         {...props}
+        ref={setSheet}
+        onPointerDownOutside={(event) => {
+          onPointerDownOutside?.(event);
+          if (pressedOn(sheet.current, event)) event.preventDefault();
+        }}
       >
         {children}
         {side === "bottom" ? (

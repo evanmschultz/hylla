@@ -5,7 +5,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
-import { loadNoticeBoard, openQuestion } from "@/modules/notices/open";
+import { openQuestion } from "@/modules/notices/open";
 import {
   CheckmarkCircle02Icon,
   Loading03Icon,
@@ -14,7 +14,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { invoke } from "@tauri-apps/api/core";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { AgentIcon } from "../lib/agentIcon";
 import { displayAgent } from "../lib/format";
 import type { AgentNotification, AgentStatus } from "../lib/types";
@@ -23,6 +23,8 @@ import { useAgentStore } from "../store/agentStore";
 type Props = {
   onActivate: (tabId: number, leafId: number) => void;
   onActivateLocal: () => void;
+  /** A finger, not a pointer, taps it: the bell takes 44 pt. */
+  touch?: boolean;
 };
 
 function relativeTime(ts: number): string {
@@ -177,7 +179,11 @@ function NotificationRow({
   );
 }
 
-export function NotificationBell({ onActivate, onActivateLocal }: Props) {
+export function NotificationBell({
+  onActivate,
+  onActivateLocal,
+  touch = false,
+}: Props) {
   const [open, setOpen] = useState(false);
   const [hooks, setHooks] = useState<Record<string, boolean>>({});
   const [installing, setInstalling] = useState<string | null>(null);
@@ -186,6 +192,7 @@ export function NotificationBell({ onActivate, onActivateLocal }: Props) {
   const notifications = useAgentStore((s) => s.notifications);
   const markAllRead = useAgentStore((s) => s.markAllRead);
   const clearNotifications = useAgentStore((s) => s.clearNotifications);
+  const dismissNotification = useAgentStore((s) => s.dismissNotification);
 
   const active = useMemo(() => Object.values(sessions), [sessions]);
   const activeCount = active.length + (localAgent ? 1 : 0);
@@ -227,21 +234,31 @@ export function NotificationBell({ onActivate, onActivateLocal }: Props) {
     }
   };
 
+  // A row that took the person somewhere put focus there: a terminal, or a
+  // question's answer box. The popover closing a moment later must not take
+  // focus back to the bell.
+  const wentSomewhere = useRef(false);
+
   const activate = (tabId: number, leafId: number) => {
+    wentSomewhere.current = true;
     onActivate(tabId, leafId);
     setOpen(false);
   };
 
   const activateLocal = () => {
+    wentSomewhere.current = true;
     onActivateLocal();
     setOpen(false);
   };
 
+  // An opened notice has done its job, so it leaves the list.
   const activateNotification = (n: AgentNotification) => {
+    wentSomewhere.current = true;
+    dismissNotification(n.id);
     if (n.source === "local") activateLocal();
     else if (n.questionId !== undefined) {
       setOpen(false);
-      void openQuestion(n.questionId, loadNoticeBoard);
+      openQuestion(n.questionId);
     } else activate(n.tabId, n.leafId);
   };
 
@@ -252,8 +269,11 @@ export function NotificationBell({ onActivate, onActivateLocal }: Props) {
       <PopoverTrigger asChild>
         <Button
           variant="ghost"
-          size="icon"
-          className="relative size-7 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          size={touch ? "icon-touch" : "icon"}
+          className={cn(
+            "relative shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground",
+            !touch && "size-7",
+          )}
           title="Agent notifications"
         >
           <HugeiconsIcon
@@ -262,7 +282,13 @@ export function NotificationBell({ onActivate, onActivateLocal }: Props) {
             strokeWidth={1.75}
           />
           {badge > 0 ? (
-            <span className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[0.5625rem] font-semibold leading-none text-primary-foreground">
+            <span
+              className={cn(
+                "absolute flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[0.5625rem] font-semibold leading-none text-primary-foreground",
+                // On the bell, not out at the corner of a finger's target.
+                touch ? "top-2 right-2" : "-top-0.5 -right-0.5",
+              )}
+            >
               {badge > 9 ? "9+" : badge}
             </span>
           ) : null}
@@ -272,6 +298,10 @@ export function NotificationBell({ onActivate, onActivateLocal }: Props) {
         align="end"
         sideOffset={8}
         className="w-80 overflow-hidden p-0 gap-0.5"
+        onCloseAutoFocus={(e) => {
+          if (wentSomewhere.current) e.preventDefault();
+          wentSomewhere.current = false;
+        }}
       >
         <div className="flex h-10 items-center gap-2 px-3 pt-0.5">
           <span className="flex gap-1 text-[0.8125rem] text-foreground">

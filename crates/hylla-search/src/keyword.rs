@@ -30,7 +30,7 @@ use crate::{SearchError, imports, rank};
 ///    not the punctuated qualifier a caller wrote it with. `query.kind` is
 ///    passed straight through on `inner_query`, so the storage adapter
 ///    applies it as its own strict `WHERE`-clause filter (see
-///    `hylla_storage_libsql::search`) rather than this layer reimplementing
+///    `hylla_storage_sqlite::search`) rather than this layer reimplementing
 ///    it as a boost.
 /// 3. **Reranking** — [`rank::rerank`] reorders the returned page's items by
 ///    the original (unnarrowed) query text, applying the exact-match /
@@ -155,7 +155,7 @@ mod tests {
         ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotPredicate,
         SnapshotWindow,
     };
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -184,8 +184,8 @@ mod tests {
         }
     }
 
-    async fn store() -> LibsqlStorage {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn store() -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .ensure_search_schema()
@@ -482,7 +482,7 @@ mod tests {
         assert_eq!(page.items.len(), 1);
         // The field is present on every hit (compiles, always readable) even
         // though this adapter has no language data to populate it with yet —
-        // see `hylla-storage-libsql/src/search.rs`'s documented limitation.
+        // see `hylla-storage-sqlite/src/search.rs`'s documented limitation.
         assert_eq!(page.items[0].language, None);
     }
 
@@ -649,7 +649,7 @@ mod tests {
         assert!(acts.is_empty(), "plain search must not reinforce");
     }
 
-    /// Wt4 end-to-end over real libsql: a retracted node (`veracity 0.0`,
+    /// Wt4 end-to-end over real SQLite: a retracted node (`veracity 0.0`,
     /// written via `apply` so it is time-travelled) ranks BELOW an
     /// equal-relevance clean node once the blend gates it.
     #[tokio::test]
@@ -694,7 +694,7 @@ mod tests {
         assert_eq!(page.items[1].id, retracted.core.id);
     }
 
-    /// Over real libsql WITH recorded usage: the exploration bonus must not
+    /// Over real SQLite WITH recorded usage: the exploration bonus must not
     /// resurrect a retracted node. A retraction makes a node never-served, and
     /// never-served draws the largest finite UCB bid, so an ungated additive
     /// term would rank withdrawn content ABOVE a served live hit.
@@ -758,7 +758,7 @@ mod tests {
     /// Seeds a corpus of `count` distinct nodes sharing one query term, with
     /// deliberately varied body lengths and term repetition so the adapter's
     /// bm25 spreads them across a wide relevance range rather than tying.
-    async fn seed_spread(storage: &LibsqlStorage, scope: &Scope, term: &str, count: usize) {
+    async fn seed_spread(storage: &SqliteStorage, scope: &Scope, term: &str, count: usize) {
         let artifact = artifact();
         let filler = [
             "resolve",
@@ -1008,7 +1008,7 @@ mod tests {
         );
     }
 
-    /// DL-372 item 2 over real libsql: an exact name match wins on TIER.
+    /// DL-372 item 2 over real SQLite: an exact name match wins on TIER.
     ///
     /// The proof that no number did it is that the exact hit's own blended
     /// score is STRICTLY LOWER than the decoy it beats. A `+100` bonus could

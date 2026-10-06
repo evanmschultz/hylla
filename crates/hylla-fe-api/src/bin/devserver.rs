@@ -1,5 +1,5 @@
 //! The axum dev server: serves [`hylla_fe_api::router`]'s route table as JSON
-//! over a REAL libsql [`LibsqlStorage`] core, so Playwright never talks to a
+//! over a REAL [`SqliteStorage`] core, so Playwright never talks to a
 //! binding-less server backed by fixture data alone — that shape yields a
 //! silent false PASS.
 //!
@@ -68,7 +68,7 @@ use hylla_model::ArtifactRef;
 use hylla_runtime::work_projection::WorkProjection;
 use hylla_settings::{OpenLockBudget, SettingsDb};
 use hylla_storage::Storage;
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use hylla_workflow::EventEmitter;
 
 /// Built-in default for [`resolve_addr`] — the pinned FE devserver bind
@@ -103,7 +103,8 @@ fn shipped_defaults_toml() -> String {
 /// The cascade key naming the data dir, declared as `HYLLA_DATA_DIR`.
 const DATA_DIR_KEY: &str = "data_dir";
 
-/// The author of every answer this server takes: its caller is the developer's own browser.
+/// The author of every answer, move and archive this server takes: its caller is the developer's
+/// own browser.
 const DEVELOPER: &str = "developer";
 
 /// The data dir this server's runs live under, only when the cascade DECLARES one.
@@ -167,7 +168,7 @@ async fn open_work(dirs: Option<&DataDirs>, cascade: &Cascade) -> Result<WorkGra
         }
         (None, Some(dirs)) => WorkGraph::open(dirs, cascade).await?,
         (None, None) => {
-            WorkGraph::from_storage(Arc::new(LibsqlStorage::open_in_memory().await?)).await?
+            WorkGraph::from_storage(Arc::new(SqliteStorage::open_in_memory().await?)).await?
         }
     })
 }
@@ -368,7 +369,7 @@ use hylla_config::EMBED_CONTENT_ALGO;
 ///
 /// The width resolves from the SAME cascade BEFORE any `create_dir_all` or db
 /// open, and is configured on BOTH branches BEFORE `ensure_schema` renders the
-/// `F32_BLOB(n)` DDL (dim is a parameter, never a hardcoded constant) — so a
+/// vector column's DDL (dim is a parameter, never a hardcoded constant) — so a
 /// missing/invalid width fails loud before THIS CALL creates or opens the
 /// corpus parent directory or file (state from an earlier run is untouched),
 /// and an existing corpus reopened at the wrong width fails loud before
@@ -381,13 +382,13 @@ use hylla_config::EMBED_CONTENT_ALGO;
 async fn open_corpus_storage(
     cascade: &Cascade,
     db_path: Option<&Utf8PathBuf>,
-) -> Result<(LibsqlStorage, Resolved<NonZeroU32>), BoxError> {
+) -> Result<(SqliteStorage, Resolved<NonZeroU32>), BoxError> {
     let embedding_dim = models::resolve_optional_embedding_dim(cascade, EMBED_CONTENT_ALGO)?
         .ok_or(ContentRuntimeError::CorpusWidthUnresolved)?;
     // Resolved before any path exists, so an incoherent declaration leaves no
     // state behind; the CLI and desktop app may hold the same file.
     let declared = hylla_config::resolve_storage_write_contention(cascade)?;
-    let write_contention = hylla_storage_libsql::WriteContention::from_millis(
+    let write_contention = hylla_storage_sqlite::WriteContention::from_millis(
         declared.busy_timeout_ms.value,
         declared.max_attempts.value,
         declared.base_backoff_ms.value,
@@ -404,15 +405,15 @@ async fn open_corpus_storage(
                 std::fs::create_dir_all(parent)?;
             }
             tracing::info!(%path, "opening persistent corpus");
-            LibsqlStorage::open_local(path.as_std_path()).await?
+            SqliteStorage::open_local(path.as_std_path()).await?
         }
-        None => LibsqlStorage::open_in_memory().await?,
+        None => SqliteStorage::open_in_memory().await?,
     };
-    storage.configure_write_contention(write_contention)?;
+    storage.configure_write_contention(write_contention).await?;
     storage.configure_embedding_dim(embedding_dim.value)?;
     // Fully-qualified so this resolves to `Storage::ensure_schema` (the
     // aggregate migration chaining base + FTS5 search + vector DDL), not
-    // `LibsqlStorage`'s own inherent `ensure_schema` (base tables only) —
+    // `SqliteStorage`'s own inherent `ensure_schema` (base tables only) —
     // Rust would otherwise silently prefer the inherent method by name
     // resolution, leaving `/search` unusable against a fresh store. Its DDL
     // is `IF NOT EXISTS`-idempotent, so re-running it against a restarted
@@ -730,7 +731,8 @@ async fn main() -> Result<(), BoxError> {
 
     let state = hylla_fe_api::router::RouterState::new(api, settings.clone(), work)
         .await?
-        .with_settings_write_lock(settings_write);
+        .with_settings_write_lock(settings_write)
+        .with_board_person(Author::new(DEVELOPER)?);
     // The run bounds are NOT required here: the runner refuses an answer naming whichever is
     // undeclared, so a devserver serving only the board still starts.
     let state = match dirs {
@@ -882,7 +884,7 @@ mod tests {
     async fn the_devserver_wires_every_ingest_seam_onto_its_api() {
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         let storage: Arc<dyn Storage> =
-            Arc::new(LibsqlStorage::open_in_memory().await.expect("open"));
+            Arc::new(SqliteStorage::open_in_memory().await.expect("open"));
 
         let bare = LiveFeApi::new(Arc::clone(&storage));
         assert!(
@@ -920,7 +922,7 @@ mod tests {
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         let emitter = EventEmitter::new(settings.clone(), 16);
         let work = WorkGraph::from_storage(Arc::new(
-            LibsqlStorage::open_in_memory().await.expect("open"),
+            SqliteStorage::open_in_memory().await.expect("open"),
         ))
         .await
         .expect("work schema");
@@ -1083,7 +1085,7 @@ mod tests {
     async fn retracted_corpus(term: &str) -> Arc<dyn Storage> {
         use hylla_model::{ChangeSet, Node, NodeCore, NodeIdBuilder, Snapshot, SnapshotWindow};
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         Storage::ensure_schema(&storage)
             .await
             .expect("ensure_schema");
@@ -1208,7 +1210,7 @@ mod tests {
         assert_eq!(
             storage.write_contention(),
             Some(
-                hylla_storage_libsql::WriteContention::from_millis(
+                hylla_storage_sqlite::WriteContention::from_millis(
                     definition.busy_timeout_ms.value,
                     definition.max_attempts.value,
                     definition.base_backoff_ms.value,
@@ -1235,7 +1237,7 @@ mod tests {
             .expect("in-memory open");
         assert_eq!(
             storage.write_contention(),
-            Some(hylla_storage_libsql::WriteContention::from_millis(1234, 3, 7, 70).unwrap())
+            Some(hylla_storage_sqlite::WriteContention::from_millis(1234, 3, 7, 70).unwrap())
         );
     }
 
@@ -1296,7 +1298,7 @@ mod tests {
         let db_path = Utf8PathBuf::from_path_buf(dir.path().join("nested").join("db.sqlite3"))
             .expect("utf8 tempdir");
 
-        // `LibsqlStorage` is not `Debug`, so match rather than `expect_err`.
+        // `SqliteStorage` is not `Debug`, so match rather than `expect_err`.
         let err = match open_corpus_storage(&explicit_cascade(""), Some(&db_path)).await {
             Err(err) => err,
             Ok(_) => panic!("a missing embedding declaration must be refused"),
@@ -1324,7 +1326,7 @@ mod tests {
             .expect("utf8 tempdir");
         let cascade = explicit_cascade("[models.embed_content]\nmodel = \"openai/e\"\n");
 
-        // `LibsqlStorage` is not `Debug`, so match rather than `expect_err`.
+        // `SqliteStorage` is not `Debug`, so match rather than `expect_err`.
         let err = match open_corpus_storage(&cascade, Some(&db_path)).await {
             Err(err) => err,
             Ok(_) => panic!("a configured model without a width must be refused"),

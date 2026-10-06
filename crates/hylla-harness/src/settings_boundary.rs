@@ -7,7 +7,7 @@
 //!   Rust type, its `#[serde(deny_unknown_fields)]` shape, and structural validation
 //!   ([`HarnessProfile::validate`](crate::profile::HarnessProfile::validate)).
 //! - **`hylla-settings` owns the table**: the `settings.db` relational schema — relational
-//!   libsql, NOT a KV blob — that persists one row per harness tuple, plus
+//!   SQLite, NOT a KV blob — that persists one row per harness tuple, plus
 //!   CRUD/query access to it. `hylla-settings` never imports this crate's types; `hylla-harness`
 //!   never imports `hylla-settings`' schema/row types.
 //! - **Neither crate reads `std::env`.** `hylla-config` is the sole env authority (workspace

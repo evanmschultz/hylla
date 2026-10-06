@@ -20,10 +20,20 @@ doesn't fit the roadmap.
   Hylla is a local fix with global blast radius — storage `apply()`/versioning, GDD region
   anchors, MCP tool contract, enrichment gates, slug registry. Review alone does not catch
   these. A test does.
-- **No behavioral mocks.** Storage paths test against real embedded libsql; parsing against real
+- **No behavioral mocks.** Storage paths test against real embedded SQLite; parsing against real
   bage; fixtures are real data. Fakes only as real-data providers or observation-only spies.
 - **Docstrings are mandatory and dense.** Every public item gets rustdoc (TSDoc in `app/`):
   telegraphic, why > what, zero filler. Missing or padded docstrings both fail review.
+- **DEPENDENCIES ARE THE MAINTAINER'S. A contributor never adds, updates, downgrades or removes
+  one.**
+  - Want a change? Open a **Dependency request** issue and wait for a yes there.
+  - Do not edit `Cargo.toml`, `Cargo.lock`, `package.json`, `pnpm-lock.yaml`,
+    `pnpm-workspace.yaml`, `rust-toolchain.toml`, `deny.toml` or `osv-scanner.toml` in a pull
+    request. One that does fails the `dependency-guard` check until the maintainer adds the
+    `dependency-approved` label.
+  - Every one of those files has the maintainer as its code owner, and `main` takes no merge
+    without that owner's review. A new push drops the review, so the lines are read again.
+  - If your change needs a lockfile to move, say so in the issue; the maintainer makes that commit.
 - **Dependencies:** latest stable only; no new heavy dependency (>5 MB compiled Rust-side,
   >50 KB gzip in the client bundle) without written justification. Pins live in `Cargo.toml`
   and `Cargo.lock`; why a pin departs from latest stable — observed failure, rejected
@@ -72,22 +82,13 @@ doesn't fit the roadmap.
 Every hosted CI job is a `cargo xtask ci-job <job>` entry point, and the workflow calls that same
 command, so a local green is the CI result without spending runner minutes. Run it before you push.
 
-- `cargo xtask setup` — once per clone: `install-hooks`, then `doctor`.
-- `cargo xtask install-hooks` — writes a small `pre-push` shim into the clone's hooks dir (the one
-  `git rev-parse --git-path hooks` names, or your `core.hooksPath` if you set one; it says which).
-  The shim runs the tracked `.githooks/pre-push`, so the check always matches the commit being
-  pushed. It never changes `core.hooksPath`, so hooks you or your tools already installed keep
-  running. An existing `pre-push` that is not the shim is renamed `pre-push.local` and runs first;
-  both must pass. Re-running changes nothing. `cargo xtask install-hooks --uninstall` removes the
-  shim and puts your original `pre-push` back. If an older install set `core.hooksPath` to
-  `.githooks`, it refuses and prints the command that unsets it.
 - `cargo xtask doctor` — prints `OK` or `MISSING` for each tool the local CI needs, each miss with
   its install command, and a closing `DOCTOR_RESULT:` line. It exits non-zero only when a
   REQUIRED item is missing: rustc from rustup (a Homebrew `rustc` first on PATH breaks the coverage
   step), the `rust-toolchain.toml` components, cargo-nextest, Node and pnpm as `app/package.json`
-  declares them, TypeScript 7, rust-analyzer, gopls, basedpyright, and the pre-push shim.
+  declares them, TypeScript 7, rust-analyzer, gopls and basedpyright.
   OPTIONAL items are cargo-llvm-cov (nightly coverage), and Docker plus act (only Linux-only
-  changes need them, and the hook stops and says so when they are missing).
+  changes need them, and `ci-job pre-push` stops and says so when they are missing).
 - `cargo xtask ci-job list` — the jobs: `lint`, `frontend-static`, `test`, `tauri-suites`, and
   `coverage` (nightly, by name only).
 - `cargo xtask ci-job all` — every per-push job. Prints PASS/FAIL per job, ends with a
@@ -96,8 +97,9 @@ command, so a local green is the CI result without spending runner minutes. Run 
   changes against `<rev>` (default: the upstream merge-base, or `origin/main`), on your working
   tree. `tauri-suites` is skipped only when every changed path is on the short list of paths known
   not to affect it (`TAURI_UNAFFECTED` in `xtask/src/ci_job.rs`); anything else runs it.
-- The pre-push hook runs `cargo xtask ci-job pre-push`. It checks out exactly the commit being
-  pushed, installs the frontend dependencies there, and runs `ci-job changed` from that checkout.
+- `cargo xtask ci-job pre-push` reads git's pre-push ref list on stdin; no git hook runs it. It
+  checks out exactly the commit being pushed, installs the frontend dependencies there, and runs
+  `ci-job changed` from that checkout.
   Untracked, ignored and uncommitted files never reach it, so they cannot make a push look green.
   - The checkout is ONE reused git worktree, `hylla-prepush/checkout` under the cascade scratch
     root (otherwise the system temp dir). Each push moves it with `git checkout --force` and
@@ -108,19 +110,19 @@ command, so a local green is the CI result without spending runner minutes. Run 
   - A push leases `hylla-prepush/` while it runs. `python3 -B .claude/tools/reap.py sweep`
     deletes it once it is idle, and the next push rebuilds it.
 - Linux-only changes also run the Linux jobs (`lint`, `test`, `frontend-static`) in
-  [act](https://nektos.github.io/act/) from the hook: any change under `.github/`, any path with a
+  [act](https://nektos.github.io/act/) from `ci-job pre-push`: any change under `.github/`, any path with a
   `linux` directory component, and any file containing `target_os = "linux"`. The exact act
   arguments are `act_args` in `xtask/src/act.rs`: the host's own container architecture
   (`XTASK_ACT_ARCH` overrides it), and a container that mirrors a hosted runner — non-root user
   `runner` with sudo (`catthehacker/ubuntu:runner-latest`) under a real init (`--init`). If act or
-  a running Docker daemon is missing, the hook
-  STOPS and says so — it never skips. The hook uses a standalone `act` on PATH, else the GitHub CLI
+  a running Docker daemon is missing, it
+  STOPS and says so — it never skips. It uses a standalone `act` on PATH, else the GitHub CLI
   extension `gh act` with the same arguments. Install either: `brew install act` (other hosts: the
   act installation page) or `gh extension install nektos/gh-act`.
 - act runs share one Linux build cache (the `hylla-lin-target` Docker volume), so they run one
   at a time on a host, under a lock file in the declared scratch root (`CASCADE_SCRATCH_ROOT`,
   checked by `.claude/tools/reap.py root`). With no declared root, the act jobs fail and say so.
-  - Only the pre-push hook's reused checkout keeps its build of our crates there, and only while
+  - Only `ci-job pre-push`'s reused checkout keeps its build of our crates there, and only while
     a push holds it: cargo then rebuilds only what the push changed.
   - A job from any other checkout, your working tree included, removes our crates' builds first,
     every job. Cargo cannot see an edit made while a job runs, so an old build could pass it.
@@ -140,8 +142,8 @@ command, so a local green is the CI result without spending runner minutes. Run 
   (the macOS and Windows default) keeps only one of them.
 - `tauri-suites` needs macOS. On another OS it prints a SKIP that names why, and hosted CI still
   runs it.
-- `git push --no-verify` skips the hook. CI still runs every job, so a skipped check still fails
-  the pull request, just later.
+- Hosted CI runs every job on every push, so a check skipped locally still fails the pull request,
+  just later.
 - If you changed an MCP tool signature or a `#[tauri::command]`, call it out in the PR body so
   callers update in lockstep.
 

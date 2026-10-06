@@ -31,7 +31,7 @@ pub const DIMENSION: u32 = 8;
 /// than proximity.
 const COMPONENT: f32 = 0.125;
 
-/// Declared width in the form the libsql vector index is configured with. A
+/// Declared width in the form the SQLite vector index is configured with. A
 /// store built at any other width rejects on the runtime/storage dimension
 /// match before an embed is ever attempted, so a migrated site needs this
 /// alongside the runtime.
@@ -278,7 +278,7 @@ mod tests {
     use hylla_doc::PdfiumDocLoader;
     use hylla_model::{ArtifactRef, Scope, Snapshot};
     use hylla_storage::Storage;
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use tempfile::TempDir;
 
     use super::*;
@@ -313,8 +313,8 @@ mod tests {
 
     /// One real ingest through the shared runtime, yielding the store, the
     /// scope it wrote under, and the ingest's own reported prepared count.
-    async fn ingest_with_shared_runtime() -> (LibsqlStorage, ArtifactRef, u64) {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open libsql");
+    async fn ingest_with_shared_runtime() -> (SqliteStorage, ArtifactRef, u64) {
+        let storage = SqliteStorage::open_in_memory().await.expect("open SQLite");
         storage
             .configure_embedding_dim(dimension())
             .expect("configure embedding dimension before schema");

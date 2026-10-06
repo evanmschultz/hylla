@@ -1,4 +1,6 @@
 import { readFileSync, readdirSync } from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 
 import { expect, test } from "@playwright/test";
@@ -322,6 +324,86 @@ test.describe("console + pageerror collector control", () => {
     await expect
       .poll(() => sourced)
       .toContain(`<console>: ${CHILD_FRAME_MARKER}`);
+  });
+
+  test("a cross-origin load refused during the page's own reload is excused, not counted", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "webkit-1280x800",
+      "the refusal under test is WebKit's; one project",
+    );
+    const excused: string[] = [];
+    const errors = collectBrowserErrors(page, { excused });
+
+    await page.goto("/");
+    await expect(page.locator("#root")).toBeAttached();
+    const before = errors.length;
+
+    // A fetch to the real devserver started in `pagehide`, the old document's
+    // teardown: WebKit refuses it and reports it word for word as the gate
+    // saw for the app's own polls. Holding a request in flight with
+    // `page.route` and reloading was measured NOT to reach this report — the
+    // aborted load is a silent `cancelled`.
+    const target = `http://${process.env.HYLLA_FE_API_ADDR}/kanban_board`;
+    await page.evaluate((url) => {
+      window.addEventListener("pagehide", () => {
+        void fetch(url).catch(() => {});
+      });
+    }, target);
+    await page.reload();
+    await expect(page.locator("#root")).toBeAttached();
+
+    const refused = `${target.slice("http:/".length)} due to access control checks.`;
+    // Seen and excused, so the exclusion cannot pass by the error never firing.
+    await expect.poll(() => excused).toEqual([refused]);
+    expect(errors.slice(before)).not.toContain(refused);
+  });
+
+  test("a cross-origin refusal outside any navigation is still counted", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "webkit-1280x800",
+      "the refusal under test is WebKit's; one project",
+    );
+    // A server that answers without `Access-Control-Allow-Origin`, so the
+    // browser refuses a real response rather than an aborted one.
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("no cors");
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    try {
+      const { port } = server.address() as AddressInfo;
+      const excused: string[] = [];
+      const errors = collectBrowserErrors(page, { excused });
+
+      await page.goto("/");
+      await expect(page.locator("#root")).toBeAttached();
+
+      const target = `http://127.0.0.1:${port}/refuse`;
+      const outcome = await page.evaluate(
+        (url) =>
+          fetch(url).then(
+            () => "loaded",
+            () => "refused",
+          ),
+        target,
+      );
+      expect(outcome).toBe("refused");
+
+      // The very text the reload control excuses, here counted: element
+      // equality, so only the exact WebKit report satisfies it.
+      await expect
+        .poll(() => errors)
+        .toContain(`/127.0.0.1:${port}/refuse due to access control checks.`);
+      expect(excused).toEqual([]);
+    } finally {
+      server.close();
+    }
   });
 
   /**

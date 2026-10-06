@@ -1,7 +1,8 @@
-//! Parse-or-refuse and the declared artifact type (DL-383 item 3, SPEC
-//! INV-218), put to all three ingest hosts: the CLI binary, `hylla_ingest` over
-//! the real `hylla serve` stdio binary, and the FE contract crate's
-//! `ingest_start`, over one on-disk corpus and one settings.db.
+//! Parse-or-refuse, the declared artifact type (DL-383 item 3, SPEC INV-218)
+//! and the open-edit-session refusal (DL-234), put to all three ingest hosts:
+//! the CLI binary, `hylla_ingest` over the real `hylla serve` stdio binary, and
+//! the FE contract crate's `ingest_start`, over one on-disk corpus and one
+//! settings.db.
 //!
 //! Every refusal is checked twice: each host's answer carries the pipeline's
 //! own message, and the corpus, the settings.db pin and the blob dir are READ
@@ -250,38 +251,20 @@ async fn fe(w: &World, call: &Call<'_>) -> Result<hylla_fe_api::IngestSummary, F
 /// One count over the corpus file, keyed on a real column (never `count(*)`).
 /// A corpus whose `table` was never created holds no row of it: a refusal ahead
 /// of the corpus open is the strongest form of writing nothing.
-async fn count(w: &World, table: &str, sql: &str, artifact: &str) -> i64 {
-    let conn = libsql::Builder::new_local(w.corpus.as_std_path())
-        .build()
-        .await
-        .expect("open corpus file")
-        .connect()
-        .expect("connect");
-    let mut exists = conn
-        .query(
+fn count(w: &World, table: &str, sql: &str, artifact: &str) -> i64 {
+    let conn = rusqlite::Connection::open(w.corpus.as_std_path()).expect("open corpus file");
+    let present: i64 = conn
+        .query_row(
             "SELECT count(name) FROM sqlite_master WHERE type = 'table' AND name = ?1",
             [table],
+            |row| row.get(0),
         )
-        .await
         .expect("sqlite_master");
-    let present: i64 = exists
-        .next()
-        .await
-        .expect("row")
-        .expect("one row")
-        .get(0)
-        .expect("count");
-    drop(exists);
     if present == 0 {
         return 0;
     }
-    let mut rows = conn.query(sql, [artifact]).await.expect("query");
-    rows.next()
-        .await
-        .expect("row")
-        .expect("one row")
-        .get(0)
-        .expect("count")
+    conn.query_row(sql, [artifact], |row| row.get(0))
+        .expect("query")
 }
 
 /// Everything an ingest of `artifact` could have written, read back.
@@ -305,7 +288,7 @@ async fn assert_nothing_written(w: &World, artifact: &str, host: &str) {
         ),
     ] {
         assert_eq!(
-            count(w, table, sql, artifact).await,
+            count(w, table, sql, artifact),
             0,
             "{host}: a refused ingest wrote {table} rows"
         );
@@ -329,27 +312,18 @@ async fn assert_nothing_written(w: &World, artifact: &str, host: &str) {
 }
 
 /// Every open node's file of `artifact`, read from the corpus file.
-async fn node_files(w: &World, artifact: &str) -> Vec<String> {
-    let conn = libsql::Builder::new_local(w.corpus.as_std_path())
-        .build()
-        .await
+fn node_files(w: &World, artifact: &str) -> Vec<String> {
+    let mut out: Vec<String> = rusqlite::Connection::open(w.corpus.as_std_path())
         .expect("open corpus file")
-        .connect()
-        .expect("connect");
-    let mut rows = conn
-        .query(
+        .prepare(
             "SELECT DISTINCT file_path FROM nodes \
              WHERE artifact_id = ?1 AND version_end IS NULL AND file_path IS NOT NULL",
-            [artifact],
         )
-        .await
-        .expect("query");
-    let mut out = Vec::new();
-    while let Some(row) = rows.next().await.expect("row") {
-        if let Ok(path) = row.get::<String>(0) {
-            out.push(path);
-        }
-    }
+        .expect("prepare")
+        .query_map([artifact], |row| row.get(0))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("row");
     out.sort();
     out
 }
@@ -506,9 +480,7 @@ async fn files_left_out_before_routing_are_named_on_every_host() {
             "nodes",
             "SELECT count(node_id) FROM nodes WHERE artifact_id = ?1 AND file_path = 'Cargo.lock'",
             "github.com/hylla-io/left-out-cli",
-        )
-        .await
-            > 0,
+        ) > 0,
         "Cargo.lock reported as read but has no node"
     );
 
@@ -683,7 +655,7 @@ async fn the_same_repo_without_non_mvp_files_ingests() {
     };
     let (ok, stdout, stderr) = cli(&w, &call);
     assert!(ok, "pure MVP-language code refused: {stdout} {stderr}");
-    let files = node_files(&w, "github.com/hylla-io/cfamily-ignored").await;
+    let files = node_files(&w, "github.com/hylla-io/cfamily-ignored");
     assert!(
         files.iter().any(|f| f.ends_with(".rs")) && files.iter().any(|f| f == "README.md"),
         "the Rust and Markdown files must be in the graph: {files:?}"
@@ -708,14 +680,9 @@ async fn an_empty_language_declaration_refuses_code_on_every_host() {
         w.repo.as_std_path(),
         "pub fn f() -> u32 {\n    1\n}\n",
     );
-    libsql::Builder::new_local(w.data_dir.join("settings.db").as_std_path())
-        .build()
-        .await
+    rusqlite::Connection::open(w.data_dir.join("settings.db").as_std_path())
         .expect("open settings.db")
-        .connect()
-        .expect("connect")
         .execute("DELETE FROM unit_language_rules", ())
-        .await
         .expect("the user removed every language");
     let refused = |host: &str, text: &str| {
         for part in [
@@ -793,7 +760,7 @@ async fn a_per_call_ignore_makes_the_same_call_pass_on_every_host() {
         "github.com/hylla-io/ignore-fe",
     ] {
         assert_eq!(
-            node_files(&w, artifact).await,
+            node_files(&w, artifact),
             ["README.md", "data.json"],
             "{artifact}: the graph must hold the kept files and nothing of the ignored one"
         );
@@ -1076,7 +1043,7 @@ async fn a_split_size_the_type_does_not_declare_refuses_on_every_host() {
     let (ok, _, stderr) = cli(&w, &Call::code("github.com/hylla-io/split-cli"));
     assert!(ok, "the type's own size publishes: {stderr}");
     assert_eq!(
-        node_files(&w, "github.com/hylla-io/split-cli").await,
+        node_files(&w, "github.com/hylla-io/split-cli"),
         ["README.md"]
     );
 }
@@ -1107,18 +1074,13 @@ async fn a_type_with_no_declared_split_refuses_on_every_host() {
     db.prompt_group_types_set(&default, &served)
         .await
         .expect("default serves notes");
-    libsql::Builder::new_local(w.data_dir.join("settings.db").as_std_path())
-        .build()
-        .await
+    rusqlite::Connection::open(w.data_dir.join("settings.db").as_std_path())
         .expect("open settings.db")
-        .connect()
-        .expect("connect")
         .execute(
             "UPDATE artifact_types SET splitter = NULL, split_max_chars = NULL
              WHERE name = 'notes'",
             (),
         )
-        .await
         .expect("a row an earlier release left");
     let call = |artifact| Call {
         artifact_type: "notes",
@@ -1185,4 +1147,136 @@ async fn a_broken_jsonl_line_is_the_callers_refusal_on_every_host() {
         "a broken .jsonl line is the caller's to fix: FE reported a storage fault = {fe_is_storage} ({error:?}); MCP code = {mcp_code} (want -32602): {response}"
     );
     refused("mcp", &mcp_refusal(&response));
+}
+
+/// Opens a GDD edit session on `artifact` the way the edit leg does — one
+/// located node advanced into the working band — and returns that node's id.
+async fn open_edit_session(w: &World, artifact: &str) -> hylla_model::NodeId {
+    let located: String = rusqlite::Connection::open(w.corpus.as_std_path())
+        .expect("open corpus file")
+        .query_row(
+            "SELECT node_id FROM nodes WHERE artifact_id = ?1 \
+             AND version_end IS NULL AND file_path IS NOT NULL ORDER BY node_id LIMIT 1",
+            [artifact],
+            |row| row.get(0),
+        )
+        .expect("a located node to edit");
+    let (storage, _, _) = hylla_cli::cmd::common::open_corpus_with_cascade(Some(&w.config))
+        .await
+        .expect("open the corpus");
+    let scope = hylla_model::Scope::Artifact(ArtifactRef::new(artifact, "main").expect("ref"));
+    let id: hylla_model::NodeId =
+        serde_json::from_value(Value::String(located)).expect("a stored node id");
+    let original = storage
+        .get_node(&scope, &id)
+        .await
+        .expect("read the located node");
+    let mut edited = original.clone();
+    edited.core.content = Some("EDITED".into());
+    storage
+        .advance_working(hylla_storage::WorkingAdvance {
+            node: edited,
+            expected_snapshot: original.version.version_start,
+            expected_region_hash: original.core.locator.expect("located").region_hash,
+        })
+        .await
+        .expect("open an edit session");
+    original.core.id
+}
+
+/// The edit the session holds is still the open row.
+fn assert_edit_survives(w: &World, host: &str, id: &hylla_model::NodeId) {
+    let content: Option<String> = rusqlite::Connection::open(w.corpus.as_std_path())
+        .expect("open corpus file")
+        .query_row(
+            "SELECT content FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+            [id.as_str()],
+            |row| row.get(0),
+        )
+        .expect("the edited row is open");
+    assert_eq!(
+        content.as_deref(),
+        Some("EDITED"),
+        "{host}: a refused ingest touched the edit session"
+    );
+}
+
+/// An open GDD edit session refuses a re-ingest on every host with ONE typed
+/// object, the pipeline's own: the same fields from the CLI's `--json` error,
+/// the MCP error data and the FE wire body, and the edit stays open (DL-234).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_edit_session_refuses_with_one_typed_object_on_every_host() {
+    let w = world(&[("README.md", "# Notes\n\nIntro.\n\n## Detail\n\nMore.\n")]).await;
+    let oracle = |artifact: &str| {
+        serde_json::to_value(hylla_ingest::EditSessionOpen {
+            artifact: ArtifactRef::new(artifact, "main").expect("ref"),
+            band: 1,
+            // The open edit plus the committed original it closed.
+            row_count: 2,
+        })
+        .expect("the refusal serializes")
+    };
+    let without_type = |mut object: Value| {
+        object
+            .as_object_mut()
+            .expect("an object")
+            .remove("type")
+            .expect("tagged with its type");
+        object
+    };
+
+    let cli_artifact = "github.com/hylla-io/session-cli";
+    let (ok, _, stderr) = cli(&w, &Call::code(cli_artifact));
+    assert!(ok, "first cli ingest: {stderr}");
+    let edited = open_edit_session(&w, cli_artifact).await;
+    let (ok, stdout, stderr) = cli(&w, &Call::code(cli_artifact));
+    assert!(!ok, "the CLI ingested over an open edit session: {stdout}");
+    assert!(stderr.contains("has unsaved edits"), "cli: {stderr}");
+    let json: Value = serde_json::from_str(&stdout).expect("--json failure object");
+    assert_eq!(json["error"]["type"], "edit_session_open", "{json}");
+    assert_eq!(without_type(json["error"].clone()), oracle(cli_artifact));
+    assert_edit_survives(&w, "cli", &edited);
+
+    let mcp_artifact = "github.com/hylla-io/session-mcp";
+    let first = mcp(&w, &Call::code(mcp_artifact));
+    assert!(first.get("result").is_some(), "first mcp ingest: {first}");
+    let edited = open_edit_session(&w, mcp_artifact).await;
+    let mut again = mcp_arguments(&w, &Call::code(mcp_artifact));
+    again["version"] = json!("0.0.2");
+    let response = mcp_raw(&w, again);
+    assert!(
+        mcp_refusal(&response).contains("has unsaved edits"),
+        "mcp: {response}"
+    );
+    let data = response["error"]["data"].clone();
+    assert_eq!(data["type"], "edit_session_open", "{response}");
+    assert_eq!(without_type(data), oracle(mcp_artifact));
+    assert_edit_survives(&w, "mcp", &edited);
+
+    let fe_artifact = "github.com/hylla-io/session-fe";
+    fe(&w, &Call::code(fe_artifact))
+        .await
+        .expect("first fe ingest");
+    let edited = open_edit_session(&w, fe_artifact).await;
+    let error = fe_api(&w)
+        .await
+        .ingest_start(IngestRequest {
+            repo: w.repo.clone(),
+            artifact: ArtifactRef::new(fe_artifact, "main").expect("ref"),
+            version: "0.0.2".into(),
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
+        })
+        .await
+        .expect_err("the FE ingested over an open edit session");
+    let body = error.wire_body();
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|m| m.contains("has unsaved edits")),
+        "fe: {body}"
+    );
+    assert_eq!(body["edit_session_open"], oracle(fe_artifact), "fe: {body}");
+    assert_edit_survives(&w, "fe", &edited);
 }

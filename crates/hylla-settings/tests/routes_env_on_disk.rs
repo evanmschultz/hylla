@@ -171,18 +171,10 @@ fn overflow_element(sentinel: &str) -> String {
 /// the probe cannot create the very sidecars it would be measuring. The mode is
 /// per-connection for every mode but WAL, which alone persists in the file
 /// header — so this reads the header, never the writing connection's mode.
-async fn journal_mode(path: &Utf8PathBuf) -> String {
-    let db = libsql::Builder::new_local(path.as_std_path())
-        .build()
-        .await
-        .expect("probe build");
-    let conn = db.connect().expect("probe connect");
-    let mut rows = conn.query("PRAGMA journal_mode", ()).await.expect("pragma");
-    rows.next()
-        .await
-        .expect("pragma row")
-        .expect("pragma some")
-        .get(0)
+fn journal_mode(path: &Utf8PathBuf) -> String {
+    rusqlite::Connection::open(path.as_std_path())
+        .expect("probe open")
+        .query_row("PRAGMA journal_mode", (), |row| row.get(0))
         .expect("pragma text")
 }
 
@@ -308,7 +300,7 @@ async fn refused_route_env_name_reaches_no_byte_while_an_accepted_name_does() {
     // the header only — a writer-side switch to memory/off/truncate/persist is
     // per-connection and invisible here. Re-audit ARTIFACTS before changing it.
     assert_eq!(
-        journal_mode(&path).await,
+        journal_mode(&path),
         "delete",
         "shipped journal mode changed; re-audit ARTIFACTS: {accepted_rendered}"
     );

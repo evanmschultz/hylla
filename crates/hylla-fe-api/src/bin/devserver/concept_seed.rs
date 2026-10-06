@@ -211,7 +211,7 @@ pub(crate) async fn seed_concepts(
 mod tests {
     use hylla_model::{ChangeSet, HashHex, Locator, Node, NodeCore, NodeIdBuilder, SnapshotWindow};
     use hylla_search::analytics::get_concept_group;
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
 
     use super::*;
 
@@ -258,8 +258,8 @@ mod tests {
         }
     }
 
-    async fn store_with(nodes: Vec<Node>) -> LibsqlStorage {
-        let storage = LibsqlStorage::open_in_memory().await.expect("store");
+    async fn store_with(nodes: Vec<Node>) -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("store");
         storage
             .configure_embedding_dim(8.try_into().expect("dim"))
             .expect("dim");

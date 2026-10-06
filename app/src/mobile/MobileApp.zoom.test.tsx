@@ -6,6 +6,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls: { cmd: string; args: unknown }[] = [];
 
+// jsdom has no ResizeObserver; WKWebView does, and the phone watches its
+// iOS text size with one.
+vi.hoisted(() => {
+  (globalThis as Record<string, unknown>).ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+});
+
 vi.mock("@tauri-apps/api/event", () => ({
   emit: async () => {},
   listen: async () => () => {},

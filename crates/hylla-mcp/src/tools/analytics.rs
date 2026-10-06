@@ -454,7 +454,7 @@ mod tests {
         NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
     };
     use hylla_storage::WorkingAdvance;
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use hylla_test_support::fixtures::make_located_node;
     use pretty_assertions::assert_eq;
 
@@ -580,7 +580,7 @@ mod tests {
         scope: Scope,
         binding: ScopeBinding,
     ) -> HyllaServer {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -601,7 +601,7 @@ mod tests {
         changesets: Vec<(Scope, Vec<Node>, Vec<Edge>)>,
         binding: ScopeBinding,
     ) -> HyllaServer {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         for (scope, nodes, edges) in changesets {
             storage
@@ -856,7 +856,7 @@ mod tests {
     async fn hylla_god_nodes_working_row_never_surfaces() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         // Committed located node + a leaf it links to, so it ranks by degree.
         let mut hub = make_located_node(
@@ -965,7 +965,7 @@ mod tests {
     async fn hylla_graph_stats_working_row_never_surfaces() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let seed = make_located_node(
             &artifact,
@@ -1083,7 +1083,7 @@ mod tests {
     async fn hylla_shortest_path_working_row_never_surfaces() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         // Committed a -> b (b located so it can take a working advance).
         let a = node(&artifact, "a.rs", "code.Function", "a");
@@ -1195,7 +1195,7 @@ mod tests {
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         };
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -1410,7 +1410,7 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let concept_artifact = corpus_concept_namespace();
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let concept = Node {
             core: NodeCore {

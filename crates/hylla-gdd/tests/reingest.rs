@@ -1,7 +1,7 @@
-//! Fast-tier (in-process libsql, no Docker) integration coverage for U5.2:
+//! Fast-tier (in-process SQLite, no Docker) integration coverage for U5.2:
 //! structural-only re-ingest from a real bage `EditResult`, and rename as a
 //! versioned bulk transition — both driven end-to-end through
-//! `LibsqlStorage::apply` so the assertions are against what actually landed
+//! `SqliteStorage::apply` so the assertions are against what actually landed
 //! in storage, not just the pure `ChangeSet` builders.
 
 use bage::hashing::{XxHasher, norm_hash, raw_hash};
@@ -17,7 +17,7 @@ use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Enrichment, EnrichmentStatus, HashHex, Locator,
     Node, NodeCore, NodeId, NodeIdBuilder, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
 };
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 
 const GO_SRC: &str = "package main\n\nfunc a() {}\n\nfunc b() {}\n";
 
@@ -42,8 +42,8 @@ fn locator_for(path: &str, src: &str, needle: &str) -> Locator {
     }
 }
 
-async fn store() -> LibsqlStorage {
-    let storage = LibsqlStorage::open_in_memory().await.expect("open");
+async fn store() -> SqliteStorage {
+    let storage = SqliteStorage::open_in_memory().await.expect("open");
     storage.ensure_schema().await.expect("ensure_schema");
     storage
 }
@@ -319,7 +319,7 @@ fn bage_edit(locator: &Locator, new_text: &str) -> bage::region::EditResult {
     session.commit(&plan).unwrap().remove(0)
 }
 
-/// G3 acceptance (end-to-end, real bage + in-process libsql): a multi-decl
+/// G3 acceptance (end-to-end, real bage + in-process SQLite): a multi-decl
 /// file with graph nodes for `func a` and `func b`. Editing `a` (grows it)
 /// must, in the SAME re-ingest, (1) refresh sibling `b`'s denormalized
 /// `file_raw_hash` to the LIVE file's bytes and (2) shift b's byte offsets, so
@@ -468,7 +468,7 @@ fn qa_node(
 }
 
 /// G3-R2 residual acceptance (independent QA repro, REAL bage Session edit +
-/// in-process libsql — no hand-built `EditResult`): `struct S; impl S {..}`,
+/// in-process SQLite — no hand-built `EditResult`): `struct S; impl S {..}`,
 /// a whole-file edit DELETES `struct S`. At HEAD the struct node's window is
 /// CLOSED at next_version (name-only matching used to refresh it onto the
 /// impl's span), the impl node is refreshed from live post-edit bytes, and no
@@ -790,7 +790,7 @@ async fn qa_cross_scope_deletion_must_not_refresh_onto_the_other_scopes_decl() {
 }
 
 /// G3-R1/G5-2 acceptance (end-to-end, REAL nested decls: bage Coordinator +
-/// in-process libsql): a Rust `impl` block (outer) containing a method
+/// in-process SQLite): a Rust `impl` block (outer) containing a method
 /// (inner). Editing the INNER method must recompute the ENCLOSING outer
 /// node's `region_hash` from the live post-edit bytes — so a SECOND
 /// `apply_edit` on the OUTER node resolves `Exact` and lands, where the old

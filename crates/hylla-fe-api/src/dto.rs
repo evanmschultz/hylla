@@ -163,6 +163,12 @@ pub enum FeError {
     /// Caller's to fix, the type or the size; zero nodes published.
     #[error(transparent)]
     TypeSplitMismatch(hylla_ingest::TypeSplitMismatch),
+    /// The artifact holds an open GDD edit session, so the ingest refused with
+    /// nothing written. The request is sound and the server healthy; the
+    /// conflict is with the artifact's own state, which the user ends by
+    /// saving or dropping the edits.
+    #[error(transparent)]
+    EditSessionOpen(hylla_ingest::EditSessionOpen),
     /// Files a text route reached are not what the route says: not UTF-8, a
     /// `.jsonl` line that is not one JSON value, or a character longer than
     /// the declared size. Caller's to fix, the file or the ignore list; zero
@@ -958,16 +964,25 @@ pub struct KanbanFreeCard {
     pub branch: Option<String>,
     /// Free text.
     pub body: String,
-    /// Files attached to the card itself, in id order.
+    /// Files attached to the card itself, in the order they were added.
     #[serde(default)]
     pub attachments: Vec<KanbanAttachment>,
     /// The card version this read saw; a new one on every change to the card.
     pub version: String,
-    /// Comments on the card, in id order.
+    /// Who created the card.
+    pub author: String,
+    /// The `work.db` write that created the card, counted from the first. It
+    /// orders cards by age and is not a clock time: `work.db` records none.
+    pub created_seq: i64,
+    /// The latest `work.db` write to the card or to its thread: an edit, a
+    /// move, a comment, a question, an answer or an outcome. Files attached
+    /// later do not count.
+    pub updated_seq: i64,
+    /// Comments on the card, in the order they were added.
     pub comments: Vec<KanbanEntry>,
-    /// Every question on the card, answered or open, in id order.
+    /// Every question on the card, answered or open, in the order they were added.
     pub questions: Vec<KanbanQuestion>,
-    /// Outcomes recorded on the card, in id order.
+    /// Outcomes recorded on the card, in the order they were added.
     pub outcomes: Vec<KanbanEntry>,
 }
 
@@ -1027,14 +1042,20 @@ pub struct KanbanCard {
     pub step_key: String,
     /// The column the card's open window records.
     pub column: String,
-    /// Files attached to the card itself, in id order.
+    /// Files attached to the card itself, in the order they were added.
     #[serde(default)]
     pub attachments: Vec<KanbanAttachment>,
-    /// Comments on the card, in id order.
+    /// Who created the card.
+    pub author: String,
+    /// As [`KanbanFreeCard::created_seq`].
+    pub created_seq: i64,
+    /// As [`KanbanFreeCard::updated_seq`].
+    pub updated_seq: i64,
+    /// Comments on the card, in the order they were added.
     pub comments: Vec<KanbanEntry>,
-    /// Every question on the card, answered or open, in id order.
+    /// Every question on the card, answered or open, in the order they were added.
     pub questions: Vec<KanbanQuestion>,
-    /// Outcomes recorded on the card, in id order.
+    /// Outcomes recorded on the card, in the order they were added.
     pub outcomes: Vec<KanbanEntry>,
 }
 
@@ -1047,7 +1068,7 @@ pub struct KanbanEntry {
     pub author: String,
     /// Its text.
     pub body: String,
-    /// Files attached to it, in id order.
+    /// Files attached to it, in the order they were added.
     #[serde(default)]
     pub attachments: Vec<KanbanAttachment>,
 }
@@ -1065,9 +1086,9 @@ pub struct KanbanQuestion {
     pub body: String,
     /// Id of the question this one follows up, when it is a follow-up.
     pub caused_by: Option<String>,
-    /// Answers, in id order; empty while the question is open.
+    /// Answers, in the order they were added; empty while the question is open.
     pub answers: Vec<KanbanEntry>,
-    /// Files attached to the question, in id order.
+    /// Files attached to the question, in the order they were added.
     #[serde(default)]
     pub attachments: Vec<KanbanAttachment>,
 }
@@ -1110,6 +1131,62 @@ pub struct CardDeleteRequest {
     /// comments and outcomes. A thread that has changed since is refused, so
     /// nothing is deleted unseen.
     pub thread: Vec<String>,
+}
+
+/// What a board reader polls instead of the board. Two marks that differ mean
+/// the board may read differently; two that match mean it reads the same.
+/// Opaque: a reader compares it and never takes it apart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanBoardMark {
+    /// The latest `work.db` write and the declared columns, as one token.
+    pub mark: String,
+}
+
+/// One card as the board shows it. At most one half is set; both are empty
+/// when the card is not on the board.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanCardRead {
+    /// The card, when it is a run's step.
+    pub card: Option<KanbanCard>,
+    /// The card, when it is tied to no run.
+    pub free_card: Option<KanbanFreeCard>,
+}
+
+/// The person moves one board card to another declared column.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardMoveRequest {
+    /// Work-graph node id of the card, as [`KanbanFreeCard::id`].
+    pub card_id: String,
+    /// The card version the person was shown. A card changed since is
+    /// refused, so a move never lands on a card the person did not see.
+    pub card_version: String,
+    /// The declared column it goes to, by id.
+    pub column: String,
+}
+
+/// The person archives one board card: it leaves the board, and nothing on it
+/// is deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardArchiveRequest {
+    /// Work-graph node id of the card, as [`KanbanFreeCard::id`].
+    pub card_id: String,
+    /// The card version the person was shown. A card changed since is refused.
+    pub card_version: String,
+}
+
+/// A board card as a move or an archive left it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardChangeOutcome {
+    /// Work-graph node id of the card.
+    pub card_id: String,
+    /// The card's version now, as [`KanbanFreeCard::version`].
+    pub version: String,
+    /// The column it is in now.
+    pub column: String,
+    /// Whether it is off the board.
+    pub archived: bool,
 }
 
 /// What a delete closed.

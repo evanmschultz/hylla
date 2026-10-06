@@ -153,7 +153,7 @@ fn scripted_agent_drains_a_two_level_chain_into_the_corpus() {
     let scope = Scope::Artifact(ArtifactRef::new(ARTIFACT, "main").expect("valid artifact ref"));
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
     let kinds: Vec<String> = runtime.block_on(async {
-        let storage = hylla_storage_libsql::LibsqlStorage::open_local(&db_path)
+        let storage = hylla_storage_sqlite::SqliteStorage::open_local(&db_path)
             .await
             .expect("reopen the corpus");
         let mut kinds = Vec::new();

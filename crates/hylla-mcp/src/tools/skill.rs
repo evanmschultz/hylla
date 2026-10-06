@@ -1093,7 +1093,7 @@ mod tests {
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, HashHex, Locator, Node, NodeCore,
         NodeIdBuilder, Snapshot, SnapshotWindow,
     };
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -1185,7 +1185,7 @@ mod tests {
 
     #[tokio::test]
     async fn hylla_skill_list_returns_every_builtin_skill() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
 
@@ -1198,7 +1198,7 @@ mod tests {
 
     /// The load-bearing acceptance behavior: `hylla_skill_run` returns a
     /// real, bounded `GraphGroup` (with truncation reported) walked over a
-    /// real libsql-backed store.
+    /// real SQLite-backed store.
     #[tokio::test]
     async fn hylla_skill_run_returns_a_bounded_graph_group() {
         let artifact = artifact();
@@ -1211,7 +1211,7 @@ mod tests {
             imports_edge(&artifact, &b, &c),
         ];
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -1253,7 +1253,7 @@ mod tests {
 
     #[tokio::test]
     async fn hylla_skill_run_rejects_an_unknown_skill_name() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
         let artifact = artifact();
@@ -1279,7 +1279,7 @@ mod tests {
     /// artifact+branch) so a fixture can span multiple committed bands and
     /// branches — a single changeset cannot mint band N then band N+1.
     async fn server_with_bands(bands: Vec<(Scope, Vec<Node>, Vec<Edge>)>) -> HyllaServer {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         for (scope, nodes, edges) in bands {
             storage
@@ -1426,9 +1426,9 @@ mod tests {
     /// exclusion — that is the arm a deleted band guard reddens.
     async fn band_fixture(
         artifact: &ArtifactRef,
-    ) -> (LibsqlStorage, Node, Node, Node, Node, Node, Snapshot) {
+    ) -> (SqliteStorage, Node, Node, Node, Node, Node, Snapshot) {
         let scope = Scope::Artifact(artifact.clone());
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
 
         let a = node_at(artifact, "a.rs", 1);
@@ -1697,7 +1697,7 @@ mod tests {
 
     /// Every open node id in `scope` at HEAD — the RAW row set a read-only view
     /// must leave untouched.
-    async fn open_node_ids(storage: &LibsqlStorage, scope: &Scope) -> Vec<String> {
+    async fn open_node_ids(storage: &SqliteStorage, scope: &Scope) -> Vec<String> {
         let mut ids: Vec<String> = storage
             .nodes(NodeQuery {
                 scope: Some(scope.clone()),
@@ -1868,7 +1868,7 @@ mod tests {
 
         // The inner store must ACTUALLY back a vector index, or `None` through
         // the view is the adapter's own answer and the assertion below decides
-        // nothing. `LibsqlStorage::vector` activates on a configured width.
+        // nothing. `SqliteStorage::vector` activates on a configured width.
         storage
             .configure_embedding_dim(std::num::NonZeroU32::new(8).unwrap())
             .expect("configure the fixture's vector width");
@@ -2034,7 +2034,7 @@ mod tests {
     /// upsert and a mapping write land NO node row: the node id set cannot see
     /// either, so a view forwarding those two doors would pass that guard.
     async fn artifact_and_mapping_rows(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         r: &ArtifactRef,
     ) -> (Vec<String>, Vec<SnapshotVersion>) {
         let mut artifacts: Vec<String> = storage
@@ -3206,7 +3206,7 @@ mod tests {
     /// Whether the storage node read at `at` yields `id` — the reference answer
     /// [`hylla_skill::GraphSource::node_exists_at`] must equal.
     async fn storage_has_node(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         scope: &Scope,
         id: &NodeId,
         at: Option<hylla_model::SnapshotPredicate>,
@@ -3227,7 +3227,7 @@ mod tests {
     /// The storage edge read at `at` — the reference answer
     /// [`hylla_skill::GraphSource::outgoing_edges`] must equal.
     async fn storage_edges_from(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         scope: &Scope,
         id: &NodeId,
         at: Option<hylla_model::SnapshotPredicate>,
@@ -3319,7 +3319,7 @@ mod tests {
     /// this reaches (and is rejected by) the authority funnel.
     #[tokio::test]
     async fn hylla_skill_run_partial_authority_is_authority_missing_pre_storage() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
 
@@ -3354,7 +3354,7 @@ mod tests {
         let a = located_node_at(&artifact, "a.rs", 1);
         let b = located_node_at(&artifact, "b.rs", 1);
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         // Band 1: a, b + edge a->b.
         storage
@@ -3512,7 +3512,7 @@ mod tests {
     /// through `SkillListEntry`; a pure-pull skill lists none (back-compat).
     #[tokio::test]
     async fn hylla_skill_list_surfaces_the_check_pack() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
 
@@ -3536,7 +3536,7 @@ mod tests {
         assert!(trace.checks.is_empty(), "a pure-pull skill lists no checks");
     }
 
-    /// Load-bearing acceptance: `audit-resource-pairing` over a REAL libsql
+    /// Load-bearing acceptance: `audit-resource-pairing` over a REAL SQLite
     /// S2b-shaped corpus (a `code.ResourceAcquisition` in a function scope with
     /// no release sibling) returns findings carrying reasons + source_location
     /// ALONGSIDE group + suggested_next — `SkillRunOutput` has no verdict field.
@@ -3553,7 +3553,7 @@ mod tests {
             3,
         );
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -3613,7 +3613,7 @@ mod tests {
             3,
         );
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -3687,7 +3687,7 @@ mod tests {
             )
         };
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -3800,7 +3800,7 @@ mod tests {
             )
         };
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         // Forward-only: the legacy raw band lands before the committed band.
         storage
@@ -4185,7 +4185,7 @@ mod tests {
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         });
 
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -4309,9 +4309,9 @@ version = "1.0.0"
         .expect("write lib.rs");
         let root = Utf8PathBuf::from_path_buf(repo.path().to_path_buf()).expect("utf8 root");
 
-        // ONE shared in-memory libsql DB (clone shares the backing store) so the
+        // ONE shared in-memory SQLite DB (clone shares the backing store) so the
         // ingest's atomic apply is visible to the skill server.
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         // Width BEFORE schema: the vector DDL renders its column from the
         // configured width, so configuring after leaves an unbuilt index.
         storage
@@ -4490,7 +4490,7 @@ version = "1.0.0"
     #[tokio::test]
     async fn tier2_registry_unknown_check_is_typed_unknown_check() {
         use hylla_skill::CheckRegistry;
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let reg = Tier2CheckRegistry(
             &storage,
@@ -4514,7 +4514,7 @@ version = "1.0.0"
     #[tokio::test]
     async fn tier2_registry_without_declared_units_refuses_pairing_checks() {
         use hylla_skill::CheckRegistry;
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let reg = Tier2CheckRegistry(
             &storage,

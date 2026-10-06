@@ -33,6 +33,13 @@ type WriteResult =
 
 type WriteDisposition = "saved" | "conflict" | "stale" | "failed";
 
+/** What `createFile` did: wrote it, found a file there, or did not write. */
+export type CreateResult = "saved" | "exists" | "failed" | "stale";
+
+/** The content version of an empty file: the SHA-256 of no bytes. */
+const EMPTY_VERSION =
+  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
 /// Mirrors FORCE_MAX_READ_BYTES in src-tauri fs/file.rs.
 export const FORCE_READ_LIMIT = 50 * 1024 * 1024;
 
@@ -294,6 +301,71 @@ export function useDocument({ path, onDirtyChange }: Options) {
     setDoc({ status: "loading" });
     loadFromDisk(authority, true);
   }, [isCurrent, loadFromDisk, snapshotAuthority]);
+
+  /**
+   * Writes `content` as a new file where this document failed to load, then
+   * loads it. A file that is there, however unreadable, is never written
+   * over: the file is created only if absent, and filled only while it is
+   * still the empty file just created.
+   */
+  const createFile = useCallback(
+    async (content: string): Promise<CreateResult> => {
+      const authority = snapshotAuthority();
+      if (
+        !authority ||
+        !isCurrent(authority) ||
+        loadedGenerationRef.current === authority.generation
+      ) {
+        return "stale";
+      }
+      const { path: target, workspace: where } = authority;
+      const reloadWith = (result: CreateResult): CreateResult => {
+        if (!isCurrent(authority)) return "stale";
+        setDoc({ status: "loading" });
+        loadFromDisk(authority, forceRef.current);
+        return result;
+      };
+      const fail = (error: unknown): CreateResult => {
+        if (!isCurrent(authority)) return "stale";
+        toast.error(`Couldn't save ${fileName(target)}`, {
+          id: saveErrorToastId(target),
+          description: String(error),
+        });
+        return "failed";
+      };
+      try {
+        await invoke("fs_create_file", { path: target, workspace: where });
+      } catch (createError) {
+        // Only a stat that answers proves the refusal was a file being there;
+        // any other refusal is said as it came.
+        const there = await invoke("fs_stat", {
+          path: target,
+          workspace: where,
+        }).then(
+          () => true,
+          () => false,
+        );
+        return there ? reloadWith("exists") : fail(createError);
+      }
+      let written: WriteResult;
+      try {
+        written = await invoke<WriteResult>("fs_write_file", {
+          path: target,
+          content,
+          workspace: where,
+          source: "editor",
+          requireExisting: true,
+          expectedVersion: EMPTY_VERSION,
+        });
+      } catch (error) {
+        return fail(error);
+      }
+      if (written.status === "version-conflict") return reloadWith("exists");
+      toast.dismiss(saveErrorToastId(target));
+      return reloadWith("saved");
+    },
+    [isCurrent, loadFromDisk, snapshotAuthority],
+  );
 
   const reload = useCallback((): boolean => {
     const authority = snapshotAuthority();
@@ -615,5 +687,6 @@ export function useDocument({ path, onDirtyChange }: Options) {
     reload,
     adoptDiskText,
     openAnyway,
+    createFile,
   };
 }

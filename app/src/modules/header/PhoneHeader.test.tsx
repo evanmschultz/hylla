@@ -127,6 +127,21 @@ describe("the phone header is not the desktop header", () => {
     expect(screen.getByRole("button", { name: "More" })).toBeTruthy();
   });
 
+  // A phone has no Ctrl key: a name that sends a reader looking for one is noise.
+  it("names search without a key, on the button and in the field", () => {
+    const { container } = render(<Header {...props()} touch />);
+    const button = screen.getByRole("button", { name: "Search" });
+    fireEvent.click(button);
+    expect(container.querySelector("input")?.placeholder).toBe("Search");
+  });
+
+  it("the desktop search keeps its key in its name", () => {
+    render(<Header {...props()} />);
+    expect(document.querySelector("input")?.placeholder).toMatch(
+      /^Search \(.+F\)$/,
+    );
+  });
+
   it("the desktop header keeps its own chrome", () => {
     const p = props();
     render(<Header {...p} />);
@@ -134,5 +149,25 @@ describe("the phone header is not the desktop header", () => {
     expect(screen.getByTestId("space-switcher")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Open the graph" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+  });
+});
+
+/** Reads the one size that keeps 44 pt on the glass at every page zoom. */
+const touchSized = (el: Element) =>
+  (el.getAttribute("class") ?? "")
+    .split(/\s+/)
+    .some((c) => /^(?:min-)?(?:h|size)-\(--touch-target\)$/.test(c));
+
+describe("the notification bell", () => {
+  it("is a finger's size in the phone header", () => {
+    render(<Header {...props()} touch />);
+    const bell = screen.getByRole("button", { name: "Agent notifications" });
+    expect(touchSized(bell)).toBe(true);
+  });
+
+  it("keeps the desktop's size where a pointer uses it", () => {
+    render(<Header {...props()} />);
+    const bell = screen.getByRole("button", { name: "Agent notifications" });
+    expect(touchSized(bell)).toBe(false);
   });
 });

@@ -1,47 +1,72 @@
-"""Every PreToolUse guard must DENY when it crashes, whichever interpreter runs it.
+"""The PreToolUse runner DENIES on every outcome but a guard's own verdict, within its timeout.
 
-Claude Code blocks a PreToolUse call only on exit 2 or a deny decision, so a
-guard that exits 1 on a crash lets the command run. These cases lock three
-things: settings.json routes every Python guard through `fail_closed.py` with a
-`|| exit 2` backstop; the wrapper turns every non-verdict outcome into exit 2;
-and each REAL guard, crashed at import and at run time, now denies.
+Claude Code blocks a PreToolUse call only on exit 2 or a deny decision, and a hook that times out
+or exits otherwise lets the call run. These cases lock: the settings wiring (one runner line per
+matcher, `|| exit 2` behind it); every way a guard can fail denies, naming the guard; a guard that
+never returns denies within the runner's timeout; and the real guards keep their own verdicts
+under every `python3` this host can resolve to. An optional argument names another runner to test.
 """
 
 import json
 import os
+import random
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 SETTINGS = REPO / ".claude" / "settings.json"
-RUNNER = HERE / "fail_closed.py"
+RUNNER = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else HERE / "fail_closed.py"
 
-GUARDS = [
-    "board_write_guard.py",
-    "secret_guard.py",
-    "lane_mint_guard.py",
-    "subagent_gate.py",
-    "commit_fmt_guard.py",
-    "rg_replace_guard.py",
-    "cargo_target_guard.py",
+BASH_GUARDS = ["secret_guard.py", "lane_mint_guard.py", "subagent_gate.py",
+               "rg_replace_guard.py", "cargo_target_guard.py"]
+BOARD_GUARDS = ["board_write_guard.py"]
+# The runner's own budget, and how long past it a deny may take to arrive.
+TIMEOUT_S = 10
+SLACK_S = 8
+GUARD_PYTHON = (3, 11)
+
+
+def line(guards):
+    return 'python3 -B "$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py" %s || exit 2' % (
+        " ".join(guards))
+
+
+def payload(command, agent=False):
+    event = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+             "tool_input": {"command": command}, "cwd": str(REPO)}
+    if agent:
+        event["agent_id"] = "a1"
+    return json.dumps(event)
+
+
+def board(tool, agent=False):
+    event = {"hook_event_name": "PreToolUse", "tool_name": "mcp__hylla_board__" + tool,
+             "tool_input": {}, "cwd": str(REPO)}
+    if agent:
+        event["agent_id"] = "a1"
+    return json.dumps(event)
+
+
+BENIGN = payload("ls")
+HONEST = [payload("ls"), payload("git status --short"), payload("git log --oneline -1", True),
+          payload("rg '^## DL-455' -A 20 docs/MVP_DECISIONS_LOG.md", True),
+          payload("python3 -B .claude/hooks/fail_closed_test.py", True)]
+HONEST_BOARD = [board("hylla_card_get", True), board("hylla_card_comment")]
+KEY = "sk-or-v1-" + "".join(random.choice("0123456789abcdef") for _ in range(64))
+REFUSED = [
+    ("cargo build with no target dir", payload("cargo build"), BASH_GUARDS),
+    ("git worktree add", payload("git worktree add ../lanes/wt-x -b work/x HEAD"), BASH_GUARDS),
+    ("a subagent's git push", payload("git push", True), BASH_GUARDS),
+    ("an OpenRouter key in argv", payload("curl -d " + KEY), BASH_GUARDS),
+    ("rg -rn", payload("rg -rn x ."), BASH_GUARDS),
+    ("a subagent's card comment", board("hylla_card_comment", True), BOARD_GUARDS),
 ]
-# A PreToolUse hook that records rather than refuses. Failing it closed would
-# block every tool call on a logging fault, so it is named here, not wrapped.
-RECORDERS = {'"$CLAUDE_PROJECT_DIR/.claude/hooks/agent_record.sh"'}
-
-
-def wrapped(guard):
-    return 'python3 -B "$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py" %s || exit 2' % guard
-
-
-BENIGN = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash",
-                     "tool_input": {"command": "ls"}, "cwd": str(REPO)})
-# Valid JSON that is not an object: every guard that calls `.get` on it raises.
-CRASHING = "[1]"
 
 failures = []
 count = 0
@@ -55,163 +80,219 @@ def check(ok, label, detail=""):
         failures.append("%s: %s" % (label, detail))
 
 
-def run_runner(guard_path, payload, python=sys.executable):
-    r = subprocess.run([python, "-B", str(RUNNER), str(guard_path)], input=payload,
-                       capture_output=True, text=True, timeout=120)
+def blocked(code, out):
+    return code == 2 or (code == 0 and '"deny"' in out)
+
+
+def run_runner(guards, stdin, python=sys.executable, env=None, timeout=60):
+    r = subprocess.run([python, "-B", str(RUNNER)] + [str(g) for g in guards], input=stdin,
+                       capture_output=True, text=True, timeout=timeout, env=env)
     return r.returncode, r.stdout, r.stderr
 
 
-def settings_commands():
-    hooks = json.loads(SETTINGS.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
-    return [h["command"] for group in hooks for h in group["hooks"]]
-
-
-def settings_line(guard):
-    """The first settings line that runs this guard, exactly as a hook runner gets it."""
-    return next(c for c in settings_commands() if " %s" % guard in c or "/%s" % guard in c)
+def run_line(command, stdin, env, timeout=60):
+    """A settings line as Claude Code runs it: `sh -c`, the runner at the given path."""
+    command = command.replace('"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py"',
+                              '"%s"' % RUNNER)
+    # Its own process group, so a runner that never returns is killed with every child it
+    # started rather than left spinning after the case gives up on it.
+    p = subprocess.Popen(["/bin/sh", "-c", command], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+                         start_new_session=True)
+    try:
+        out, err = p.communicate(stdin, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate()
+        raise
+    return p.returncode, out, err
 
 
 def settings_wiring():
-    commands = settings_commands()
-    seen = set()
-    for command in commands:
-        if command in RECORDERS:
-            continue
-        guard = next((g for g in GUARDS if command == wrapped(g)), None)
-        check(guard is not None, "PreToolUse hook is fail-closed: %s" % command,
-              "every PreToolUse guard must be exactly %r" % wrapped("<guard>.py"))
-        if guard:
-            seen.add(guard)
-    check(seen == set(GUARDS), "every guard in GUARDS is wired",
-          "wired %s, expected %s" % (sorted(seen), sorted(GUARDS)))
-    for guard in GUARDS:
+    groups = json.loads(SETTINGS.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+    by_matcher = {g["matcher"]: [h["command"] for h in g["hooks"]] for g in groups}
+    check(by_matcher.get("Bash") == [line(BASH_GUARDS)],
+          "Bash runs every shell guard through ONE runner line",
+          "got %r" % by_matcher.get("Bash"))
+    check(by_matcher.get("mcp__hylla_board__.*") == [line(BOARD_GUARDS)],
+          "the board matcher runs board_write_guard through the runner",
+          "got %r" % by_matcher.get("mcp__hylla_board__.*"))
+    for guard in BASH_GUARDS + BOARD_GUARDS:
         check((HERE / guard).is_file(), "guard file exists: %s" % guard)
 
 
 SYNTHETIC = {
-    # name: (source, expected exit, text stdout must hold, text stderr must hold)
-    "allow passes through": ("import sys; sys.stdin.read()", 0, "", ""),
-    "a deny decision on stdout passes through": (
-        "import sys; sys.stdin.read(); print('{\"permissionDecision\": \"deny\"}')",
-        0, '"deny"', ""),
+    # name: (source, verdict, text stdout must hold, text stderr must hold)
+    "allow passes through": ("import sys\ndef main():\n    sys.stdin.read()\n    return 0\n",
+                             0, "", ""),
+    "a deny decision passes through": (
+        "import json, sys\ndef main():\n    sys.stdin.read()\n"
+        "    print(json.dumps({'hookSpecificOutput': {'permissionDecision': 'deny'}}))\n"
+        "    return 0\n", 0, '"deny"', ""),
     "exit 2 passes through with its reason": (
-        "import sys; sys.stderr.write('own reason'); sys.exit(2)", 2, "", "own reason"),
-    "an import error denies": ("import _hylla_no_such_module", 2, "",
-                               "ModuleNotFoundError"),
-    "a syntax error denies": ("def (:", 2, "", "SyntaxError"),
-    "a runtime error denies": ("raise RuntimeError('boom')", 2, "", "RuntimeError: boom"),
-    "exit 1 denies": ("import sys; sys.exit(1)", 2, "", "exited 1"),
-    "exit 3 denies": ("import sys; sys.exit(3)", 2, "", "exited 3"),
-    "a signal denies": ("import os, signal; os.kill(os.getpid(), signal.SIGKILL)", 2, "",
-                        "signal 9"),
+        "import sys\ndef main():\n    sys.stderr.write('own reason')\n    return 2\n",
+        2, "", "own reason"),
+    "an import error denies": ("import _hylla_no_such_module\ndef main():\n    return 0\n",
+                               2, "", "ModuleNotFoundError"),
+    "a syntax error denies": ("def (:\n", 2, "", "SyntaxError"),
+    "a runtime error denies": ("def main():\n    raise RuntimeError('boom')\n", 2, "",
+                               "RuntimeError: boom"),
+    "sys.exit(1) denies": ("import sys\ndef main():\n    sys.exit(1)\n", 2, "", "exited 1"),
+    "returning 3 denies": ("def main():\n    return 3\n", 2, "", "exited 3"),
+    "no main denies": ("X = 1\n", 2, "", "main"),
+    "output it cannot read denies": ("def main():\n    print('hello')\n    return 0\n", 2, "",
+                                     "output"),
+    "an allow decision cannot override the others": (
+        "import json\ndef main():\n"
+        "    print(json.dumps({'hookSpecificOutput': {'permissionDecision': 'allow'}}))\n"
+        "    return 0\n", 2, "", "output"),
 }
 
 
 def synthetic(tmp):
     for label, (source, want, out_has, err_has) in SYNTHETIC.items():
         guard = tmp / "synthetic_guard.py"
-        guard.write_text(source + "\n", encoding="utf-8")
-        code, out, err = run_runner(guard, BENIGN)
+        guard.write_text(source, encoding="utf-8")
+        code, out, err = run_runner([guard], BENIGN)
         ok = code == want and out_has in out and err_has in err
         if want == 2 and err_has != "own reason":
             ok = ok and "synthetic_guard.py" in err and "DENIED" in err
         check(ok, "runner: " + label, "exit=%s stdout=%r stderr=%r" % (code, out, err[-400:]))
-    code, _, err = run_runner(tmp / "absent_guard.py", BENIGN)
-    check(code == 2, "runner: a missing guard file denies", "exit=%s %r" % (code, err[-200:]))
-    r = subprocess.run([sys.executable, "-B", str(RUNNER)], input=BENIGN,
-                       capture_output=True, text=True, timeout=60)
-    check(r.returncode == 2 and "usage" in r.stderr, "runner: no guard named denies",
-          "exit=%s %r" % (r.returncode, r.stderr))
+    code, _, err = run_runner([tmp / "absent_guard.py"], BENIGN)
+    check(code == 2 and "absent_guard.py" in err, "runner: a missing guard file denies",
+          "exit=%s %r" % (code, err[-200:]))
+    code, _, err = run_runner([], BENIGN)
+    check(code == 2 and "usage" in err, "runner: no guard named denies", "exit=%s %r" % (code, err))
+
+    allow = tmp / "allow_guard.py"
+    allow.write_text("def main():\n    return 0\n", encoding="utf-8")
+    deny = tmp / "deny_guard.py"
+    deny.write_text("import sys\ndef main():\n    sys.stderr.write('second says no')\n"
+                    "    return 2\n", encoding="utf-8")
+    crash = tmp / "crash_guard.py"
+    crash.write_text("def main():\n    raise ValueError('late crash')\n", encoding="utf-8")
+    code, _, err = run_runner([allow, deny], BENIGN)
+    check(code == 2 and "second says no" in err, "runner: any one guard's deny denies the call",
+          "exit=%s %r" % (code, err))
+    code, _, err = run_runner([allow, crash], BENIGN)
+    check(code == 2 and "crash_guard.py" in err, "runner: a later guard's crash denies",
+          "exit=%s %r" % (code, err))
+    code, out, err = run_runner([allow, allow], BENIGN)
+    check(code == 0 and not out.strip(), "runner: every guard allowing allows",
+          "exit=%s %r %r" % (code, out, err))
 
 
-def _inject_import_error(source):
-    lines = source.splitlines(True)
-    at = next(i for i, line in enumerate(lines)
-              if line.startswith("import ") or (line.startswith("from ")
-                                                and "__future__" not in line))
-    lines.insert(at, "import _hylla_forced_missing_module\n")
-    return "".join(lines)
+def timeouts(tmp):
+    """A guard that never returns denies, naming itself, within the runner's own timeout: a hook
+    Claude Code times out lets the call run."""
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO))
+    for label, source in (
+        ("sleeps forever", "import time\ndef main():\n    time.sleep(10 ** 6)\n"),
+        ("spins in Python", "def main():\n    while True:\n        pass\n"),
+        # A broad except around slow work catches the runner's timeout and returns an allow.
+        ("swallows the runner's timeout", "import time\ndef main():\n    try:\n"
+         "        time.sleep(10 ** 6)\n    except BaseException:\n        return 0\n"
+         "    return 0\n"),
+        # One C call that never checks for signals, so no Python-level handler runs inside it.
+        ("is stuck inside one C call", "def main():\n    sum(range(10 ** 15))\n"),
+    ):
+        guard = tmp / "stuck_guard.py"
+        # Runnable as a script too, so a runner that starts guards as processes is tested alike.
+        guard.write_text(source + "if __name__ == '__main__':\n    main()\n", encoding="utf-8")
+        start = time.monotonic()
+        try:
+            code, out, err = run_line(line([str(guard)]), BENIGN, env,
+                                      timeout=TIMEOUT_S + SLACK_S)
+        except subprocess.TimeoutExpired:
+            code, out, err = None, "", "no verdict within %ss" % (TIMEOUT_S + SLACK_S)
+        took = time.monotonic() - start
+        check(code == 2 and "stuck_guard.py" in err,
+              "a guard that %s DENIES in %.1fs, naming itself" % (label, took),
+              "exit=%s stderr=%r" % (code, err[-400:]))
+        if "C call" in label:
+            # The case must reach the last line of defence, or it proves nothing about it.
+            check("most recent call first" in err,
+                  "control: the C-call case was ended by the faulthandler backstop",
+                  "stderr=%r" % err[-400:])
+        else:
+            check("did not decide within" in err,
+                  "a guard that %s is ended by the runner's own timeout, not the backstop" % label,
+                  "stderr=%r" % err[-400:])
 
 
-def _inject_runtime_error(source):
-    lines = source.splitlines(True)
-    at = next(i for i, line in enumerate(lines) if line.startswith("def main("))
-    lines.insert(at + 1, "    raise RuntimeError('forced crash in main')\n")
-    return "".join(lines)
-
-
-def real_guards_forced(tmp):
-    """A copy of each real guard, crashed two ways, run through the real runner."""
-    for guard in GUARDS:
-        source = (HERE / guard).read_text(encoding="utf-8")
-        for kind, mutate, marker in (
-            ("import error", _inject_import_error, "_hylla_forced_missing_module"),
-            ("runtime error", _inject_runtime_error, "forced crash in main"),
-        ):
-            copy = tmp / guard
-            copy.write_text(mutate(source), encoding="utf-8")
-            code, _, err = run_runner(copy, BENIGN)
-            check(code == 2 and marker in err and guard in err,
-                  "%s: forced %s DENIES" % (guard, kind),
-                  "exit=%s stderr=%r" % (code, err[-400:]))
-            # The same mutation, run bare as settings used to: the exit a hook
-            # runner treats as a non-blocking error, so the call would run.
-            bare = subprocess.run([sys.executable, "-B", str(copy)], input=BENIGN,
-                                  capture_output=True, text=True, timeout=120)
-            check(bare.returncode not in (0, 2),
-                  "%s: forced %s, run bare, is NOT a block (control)" % (guard, kind),
-                  "bare exit=%s" % bare.returncode)
+def path_bin(tmp, name, python, newer):
+    """A PATH dir where `python3` is python and, when given, python3.N is newer."""
+    bindir = tmp / name
+    shutil.rmtree(bindir, ignore_errors=True)
+    bindir.mkdir()
+    (bindir / "python3").symlink_to(python)
+    if newer:
+        (bindir / ("python3.%d" % version_of(newer)[1])).symlink_to(newer)
+    return bindir
 
 
 def interpreters():
-    """Each distinct Python 3 this host can put first on PATH."""
     found = []
     for candidate in (sys.executable, "/usr/bin/python3", shutil.which("python3"),
-                      "/opt/homebrew/bin/python3", "/usr/local/bin/python3"):
+                      "/opt/homebrew/bin/python3.10", "/opt/homebrew/bin/python3"):
         if candidate and os.path.isfile(candidate):
-            real = os.path.realpath(candidate)
-            if real not in [os.path.realpath(p) for p in found]:
+            if os.path.realpath(candidate) not in [os.path.realpath(p) for p in found]:
                 found.append(candidate)
     return found
 
 
-def settings_commands_under(python, tmp):
-    """The literal settings lines, run by a shell whose PATH finds `python3` = python."""
-    bindir = tmp / "bin"
-    shutil.rmtree(bindir, ignore_errors=True)
-    bindir.mkdir()
-    (bindir / "python3").symlink_to(python)
-    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO),
-               PATH="%s:/usr/bin:/bin" % bindir)
-    version = subprocess.run([python, "--version"], capture_output=True,
-                             text=True).stdout.strip()
-    for guard in GUARDS:
-        # Benign: a verdict either way, never a non-blocking error. Crashing: a
-        # block, by exit 2 or by the guard's own deny decision.
-        line = settings_line(guard)
-        r = subprocess.run(["/bin/sh", "-c", line], input=BENIGN,
-                           capture_output=True, text=True, env=env, timeout=120)
-        check(r.returncode in (0, 2),
-              "%s under %s (%s), benign payload: exit %s" % (
-                  guard, python, version, r.returncode),
-              "stderr=%r" % r.stderr[-400:])
-        r = subprocess.run(["/bin/sh", "-c", line], input=CRASHING,
-                           capture_output=True, text=True, env=env, timeout=120)
-        blocked = r.returncode == 2 or (r.returncode == 0 and '"deny"' in r.stdout)
-        check(blocked, "%s under %s (%s), crashing payload: blocked (exit %s)" % (
-                  guard, python, version, r.returncode),
-              "stdout=%r stderr=%r" % (r.stdout[-200:], r.stderr[-400:]))
+_VERSIONS = {}
+
+
+def version_of(python):
+    if python not in _VERSIONS:
+        out = subprocess.run([python, "-c", "import sys; print(*sys.version_info[:3])"],
+                             capture_output=True, text=True, timeout=60).stdout.split()
+        _VERSIONS[python] = tuple(int(x) for x in out)
+    return _VERSIONS[python]
+
+
+def real_guards(tmp, python, newer):
+    """The literal settings lines under a shell whose `python3` is `python`, a capable python3.N
+    beside it as Homebrew or python.org put one."""
+    bindir = path_bin(tmp, "bin", python, newer)
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO), PATH="%s:/usr/bin:/bin" % bindir)
+    env.pop("CARGO_TARGET_DIR", None)
+    tag = "%s (%s)" % (python, ".".join(map(str, version_of(python))))
+    for stdin in HONEST:
+        code, out, err = run_line(line(BASH_GUARDS), stdin, env)
+        check(code == 0 and '"deny"' not in out, "under %s, honest %s: ALLOWED" % (
+            tag, json.loads(stdin)["tool_input"]["command"]), "out=%r err=%r" % (out, err[-300:]))
+    for stdin in HONEST_BOARD:
+        code, out, err = run_line(line(BOARD_GUARDS), stdin, env)
+        check(code == 0 and '"deny"' not in out, "under %s, honest board call: ALLOWED" % tag,
+              "out=%r err=%r" % (out, err[-300:]))
+    for label, stdin, guards in REFUSED:
+        code, out, err = run_line(line(guards), stdin, env)
+        check(blocked(code, out) and "hook failed" not in err,
+              "under %s, %s: the guard's own DENY" % (tag, label),
+              "exit=%s out=%r err=%r" % (code, out[-200:], err[-300:]))
+    for guards in (BASH_GUARDS, BOARD_GUARDS):
+        code, out, err = run_line(line(guards), "[1]", env)
+        check(blocked(code, out), "under %s, a non-object payload to %s: blocked" % (
+            tag, guards[0]), "exit=%s out=%r err=%r" % (code, out, err[-300:]))
+
+
+def no_capable_interpreter(tmp, python):
+    bindir = path_bin(tmp, "old-bin", python, None)
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO), PATH="%s:/usr/bin:/bin" % bindir)
+    want = "%d.%d" % GUARD_PYTHON
+    code, _, err = run_line(line(BASH_GUARDS), BENIGN, env)
+    check(code == 2 and want in err, "under %s with no Python %s+ on PATH: DENIES, naming it" % (
+        python, want), "exit=%s err=%r" % (code, err[-300:]))
 
 
 def interpreter_missing(tmp):
     empty = tmp / "empty-bin"
     empty.mkdir(exist_ok=True)
     env = dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO), PATH=str(empty))
-    for guard in GUARDS:
-        r = subprocess.run(["/bin/sh", "-c", settings_line(guard)], input=BENIGN,
-                           capture_output=True, text=True, env=env, timeout=60)
-        check(r.returncode == 2, "%s: no python3 on PATH DENIES" % guard,
-              "exit=%s stderr=%r" % (r.returncode, r.stderr))
+    code, _, err = run_line(line(BASH_GUARDS), BENIGN, env)
+    check(code == 2, "no python3 on PATH: DENIES", "exit=%s err=%r" % (code, err))
 
 
 def main():
@@ -219,14 +300,23 @@ def main():
     try:
         settings_wiring()
         synthetic(tmp)
-        real_guards_forced(tmp)
-        for python in interpreters():
-            settings_commands_under(python, tmp)
+        timeouts(tmp)
+        found = interpreters()
+        newer = next((p for p in found if version_of(p)[:2] >= GUARD_PYTHON), None)
+        if newer is None:
+            print("SKIP  every interpreter case: no Python %d.%d+ here" % GUARD_PYTHON)
+        else:
+            for python in found:
+                real_guards(tmp, python, newer)
+                if version_of(python)[:2] < GUARD_PYTHON:
+                    no_capable_interpreter(tmp, python)
+            if all(version_of(p)[:2] >= GUARD_PYTHON for p in found):
+                print("SKIP  old python3 on PATH: none older than %d.%d here" % GUARD_PYTHON)
         interpreter_missing(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    for line in failures:
-        print(line)
+    for f in failures:
+        print(f)
     print("fail_closed: %d/%d passed" % (count - len(failures), count))
     return 1 if failures else 0
 

@@ -8,9 +8,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use libsql::Value;
 use serde::{Deserialize, Serialize};
 
+use crate::db::Value;
 use crate::seed::{SeedRow, seed_set};
 use crate::util;
 use crate::{SettingsDb, SettingsError};

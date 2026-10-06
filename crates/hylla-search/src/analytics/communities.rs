@@ -150,7 +150,7 @@ mod tests {
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder,
         Snapshot, SnapshotWindow,
     };
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -221,7 +221,7 @@ mod tests {
     }
 
     struct Planted {
-        storage: LibsqlStorage,
+        storage: SqliteStorage,
         a: [Node; 3],
         b: [Node; 3],
         lone: Node,
@@ -231,7 +231,7 @@ mod tests {
     /// single `references` row, plus a node with no edge. Every label here has
     /// a shipped weight.
     async fn planted(extra: impl FnOnce(&[Node; 3], &[Node; 3]) -> Vec<Edge>) -> Planted {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let a = [node("a1"), node("a2"), node("a3")];
         let b = [node("b1"), node("b2"), node("b3")];
@@ -469,7 +469,7 @@ mod tests {
     /// Only zero-weight rows: nothing to partition, refused with the counts.
     #[tokio::test]
     async fn a_graph_with_no_positive_weight_is_refused_naming_its_size() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let (x, y, z) = (node("x"), node("y"), node("z"));
         storage
@@ -611,7 +611,7 @@ mod tests {
     /// cliques under their group, and every level ascends by smallest member.
     #[tokio::test]
     async fn a_nested_graph_yields_internal_communities_in_canonical_order() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let n: Vec<Node> = (0..30).map(|i| node(&format!("n{i:02}"))).collect();
         let mut edges = Vec::new();

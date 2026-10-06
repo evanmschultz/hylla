@@ -22,10 +22,10 @@ use std::future::Future;
 
 use camino::Utf8PathBuf;
 use hylla_config::EnvVarName;
-use libsql::{Row, Value};
 use serde_json::Value as Json;
 use time::OffsetDateTime;
 
+use crate::db::{Query, Row, Transaction, Value};
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
 use crate::seed::{
@@ -230,7 +230,7 @@ impl SettingsDb {
             )
             .await
             .seal()?;
-        match rows.next().await.seal()? {
+        match rows.next() {
             Some(row) => Ok(Some(row_to_profile(&row)?)),
             None => Ok(None),
         }
@@ -244,16 +244,13 @@ impl SettingsDb {
     /// `Backend` failure it cannot branch on.
     ///
     /// The guard rides INSIDE the `DELETE` ([`PROFILE_DELETE_SQL`]) rather than
-    /// running as a preceding `SELECT`: `settings.db` is ONE `Arc`-shared
-    /// [`libsql::Connection`] with a single open-transaction slot, so a
-    /// `BEGIN IMMEDIATE` here would deadlock any CONCURRENT call on the same
-    /// connection (the constraint `trust_acquire_first_write` documents), and an
-    /// unguarded check-then-delete would let a rival writer add a route in the
-    /// window and strand it. One statement is atomic, so THIS call cannot remove
-    /// a referent a live reference names; what holds that against every writer on
-    /// a connection `hylla-settings` opened is the foreign key
-    /// `migrate::enable_foreign_keys` arms — the pragma is per-connection, so a
-    /// connection opened anywhere else is outside its reach.
+    /// running as a preceding `SELECT`: an unguarded check-then-delete would let
+    /// a rival writer add a route in the window and strand it. One statement is
+    /// atomic, so THIS call cannot remove a referent a live reference names;
+    /// what holds that against every writer on a connection `hylla-settings`
+    /// opened is the foreign key `migrate::enable_foreign_keys` arms — the
+    /// pragma is per-connection, so a connection opened anywhere else is outside
+    /// its reach.
     ///
     /// The DELETE and the classifying read are still two statements, so a rival
     /// can retire the last route between them and leave a present, unreferenced,
@@ -293,14 +290,11 @@ impl SettingsDb {
     ///
     /// The read is a single statement ([`PROFILE_DELETE_CLASSIFY_SQL`]) covering
     /// both the profile row and the referencing keys, so the presence half and
-    /// the route half are decided against one snapshot, which holds against
-    /// writers on other connections and only those. This `Arc`-shared
-    /// connection is the exception: SQLite defines no isolation for a
-    /// same-connection write landing mid-`SELECT`.
+    /// the route half are decided against one snapshot.
     ///
-    /// What [`delete_with_race_retry`] absorbs is wider than that statement's
-    /// gap: the DELETE-to-`SELECT` window, open to writers on ANY connection,
-    /// plus the same-connection write landing mid-`SELECT`.
+    /// What [`delete_with_race_retry`] absorbs is the DELETE-to-`SELECT`
+    /// window, open to writers on ANY connection and to this handle's other
+    /// callers, whose statements take their turns between these two.
     async fn harness_delete_attempt<OnRetry, RetryFuture>(
         &self,
         name: &str,
@@ -323,14 +317,14 @@ impl SettingsDb {
         if affected > 0 {
             return Ok(DeleteOutcome::Removed);
         }
-        let mut rows = self
+        let rows = self
             .conn()
             .query(PROFILE_DELETE_CLASSIFY_SQL, [Value::Text(name.to_string())])
             .await
             .seal()?;
         let mut present = false;
         let mut agent_types = Vec::new();
-        while let Some(row) = rows.next().await.seal()? {
+        for row in rows {
             if row.get::<i64>(0).seal()? == 0 {
                 present = true;
             } else {
@@ -373,34 +367,36 @@ impl SettingsDb {
     pub async fn seed_default_harness_profiles(&self) -> Result<ShippedSeedReport, SettingsError> {
         let shipped = shipped_profiles()?;
         let now = util::now_rfc3339()?;
-        let tx = begin_migration_tx(self.conn()).await?;
-        let mut report = ShippedSeedReport::default();
-        for seed in shipped {
-            let profile = &seed.profile;
-            reject_env_values(profile)?;
-            reject_non_name_key_var(profile)?;
-            reject_non_name_env_names(profile)?;
-            let shipped_hash = canonical_hash(&declared_json(profile))?;
-            let current = current_profile_hash(&tx, &profile.name).await?;
-            let verdict = conffile_verdict(
-                &tx,
-                PROFILE_SEED_SET,
-                &profile.name,
-                &shipped_hash,
-                &seed.previously_shipped,
-                current.as_deref(),
-                &now,
-            )
-            .await?;
-            if matches!(verdict, Conffile::Insert | Conffile::Replace) {
-                tx.execute(PROFILE_UPSERT_SQL, profile_params(profile, &now)?)
-                    .await
-                    .seal()?;
-            }
-            report.note(profile.name.clone(), verdict);
-        }
-        commit_migration_tx(tx).await?;
-        Ok(report)
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_migration_tx(conn)?;
+                let mut report = ShippedSeedReport::default();
+                for seed in shipped {
+                    let profile = &seed.profile;
+                    reject_env_values(profile)?;
+                    reject_non_name_key_var(profile)?;
+                    reject_non_name_env_names(profile)?;
+                    let shipped_hash = canonical_hash(&declared_json(profile))?;
+                    let current = current_profile_hash(&tx, &profile.name)?;
+                    let verdict = conffile_verdict(
+                        &tx,
+                        PROFILE_SEED_SET,
+                        &profile.name,
+                        &shipped_hash,
+                        &seed.previously_shipped,
+                        current.as_deref(),
+                        &now,
+                    )?;
+                    if matches!(verdict, Conffile::Insert | Conffile::Replace) {
+                        tx.run(PROFILE_UPSERT_SQL, profile_params(profile, &now)?)
+                            .seal()?;
+                    }
+                    report.note(profile.name.clone(), verdict);
+                }
+                commit_migration_tx(tx)?;
+                Ok(report)
+            })
+            .await
     }
 
     /// Every shipped profile whose stored row is not this release's declaration. A profile the
@@ -453,13 +449,15 @@ impl SettingsDb {
         reject_non_name_env_names(&profile)?;
         let hash = canonical_hash(&declared_json(&profile))?;
         let now = util::now_rfc3339()?;
-        let tx = begin_migration_tx(self.conn()).await?;
-        tx.execute(PROFILE_UPSERT_SQL, profile_params(&profile, &now)?)
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_migration_tx(conn)?;
+                tx.run(PROFILE_UPSERT_SQL, profile_params(&profile, &now)?)
+                    .seal()?;
+                record_shipped(&tx, PROFILE_SEED_SET, &profile.name, &hash, &now)?;
+                commit_migration_tx(tx)
+            })
             .await
-            .seal()?;
-        record_shipped(&tx, PROFILE_SEED_SET, name, &hash, &now).await?;
-        commit_migration_tx(tx).await?;
-        Ok(())
     }
 }
 
@@ -579,18 +577,14 @@ fn declared_json(p: &HarnessProfile) -> Json {
 }
 
 /// The conffile hash of the stored row named `name`, if one exists.
-async fn current_profile_hash(
-    tx: &libsql::Transaction,
-    name: &str,
-) -> Result<Option<String>, SettingsError> {
+fn current_profile_hash(tx: &Transaction, name: &str) -> Result<Option<String>, SettingsError> {
     let mut rows = tx
         .query(
             &format!("SELECT {PROFILE_COLUMNS} FROM harness_profiles WHERE name = ?1"),
             [Value::Text(name.to_string())],
         )
-        .await
         .seal()?;
-    let Some(row) = rows.next().await.seal()? else {
+    let Some(row) = rows.next() else {
         return Ok(None);
     };
     let stored = row_to_profile(&row)?;
@@ -910,7 +904,7 @@ fn profile_params(profile: &HarnessProfile, now: &str) -> Result<Vec<Value>, Set
     ])
 }
 
-/// Maps an optional string to a nullable libsql [`Value`].
+/// Maps an optional string to a nullable [`Value`].
 fn opt_text(v: Option<String>) -> Value {
     match v {
         Some(s) => Value::Text(s),
@@ -1095,12 +1089,12 @@ mod tests {
     #[tokio::test]
     async fn read_path_yields_empty_env_after_v10_drop() {
         let db = SettingsDb::open_in_memory().await.expect("open");
-        let mut cols = db
+        let cols = db
             .conn()
             .query("PRAGMA table_info(harness_profiles)", ())
             .await
             .expect("pragma");
-        while let Some(row) = cols.next().await.expect("next") {
+        for row in cols {
             assert_ne!(
                 row.get::<String>(1).expect("col name"),
                 "env",
@@ -1130,7 +1124,7 @@ mod tests {
     }
 
     /// INDEX-DRIFT LOCK: asserts the live `SELECT`'s column
-    /// NAMES at positions 0..=10 via `Row::column_name` (libsql 0.9.30). A
+    /// NAMES at positions 0..=11 via `Row::column_name`. A
     /// round-trip cannot catch an off-by-one between type-compatible columns
     /// (e.g. `cwd`/`config_dir`), so the contract is pinned by name.
     #[tokio::test]
@@ -1146,7 +1140,7 @@ mod tests {
             )
             .await
             .expect("query");
-        let row = rows.next().await.expect("next").expect("seeded row");
+        let row = rows.next().expect("seeded row");
         let expected = [
             "name",
             "argv",
@@ -1163,7 +1157,7 @@ mod tests {
         ];
         assert_eq!(row.column_count(), 12);
         for (i, name) in expected.iter().enumerate() {
-            assert_eq!(row.column_name(i as i32), Some(*name), "column {i} drifted");
+            assert_eq!(row.column_name(i), Some(*name), "column {i} drifted");
         }
     }
 
@@ -1239,7 +1233,7 @@ mod tests {
 
     /// A pasted credential long enough to be a secret is refused, and the ROW
     /// IS ABSENT afterwards: an error return alone would still admit a partial
-    /// upsert. Real on-disk db, read back through libsql's own engine.
+    /// upsert. Real on-disk db, read back through the engine itself.
     #[tokio::test]
     async fn upsert_refuses_a_pasted_secret_and_writes_no_row() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1267,7 +1261,7 @@ mod tests {
             .query("SELECT count(name) FROM harness_profiles", ())
             .await
             .expect("count");
-        let row = rows.next().await.expect("next").expect("one row");
+        let row = rows.next().expect("one row");
         assert_eq!(row.get::<i64>(0).expect("count"), 0, "no row may exist");
     }
 
@@ -1359,12 +1353,12 @@ mod tests {
         let contender = SettingsDb::open(&path).await.expect("open contender");
         holder
             .conn()
-            .execute_batch("BEGIN IMMEDIATE")
+            .raw_execute_batch("BEGIN IMMEDIATE")
             .await
             .expect("hold independent file write lock");
         holder
             .conn()
-            .execute("DELETE FROM harness_profiles WHERE name = 'nobody'", ())
+            .raw_execute("DELETE FROM harness_profiles WHERE name = 'nobody'", ())
             .await
             .expect("take the reserved lock");
 
@@ -1403,7 +1397,7 @@ mod tests {
             .expect("the contended upsert must retry, not fail on the lock");
         holder
             .conn()
-            .execute_batch("COMMIT")
+            .raw_execute_batch("COMMIT")
             .await
             .expect("release the independent file write lock");
         retry_released.wait().await;
@@ -1762,15 +1756,14 @@ mod tests {
         // Name-level check over the names enumerated below. It settles NAMING,
         // not containment — `argv` holds the declaration verbatim.
         let db = SettingsDb::open_in_memory().await.expect("open");
-        let mut rows = db
+        let rows = db
             .conn()
             .query("PRAGMA table_info(harness_profiles)", ())
             .await
             .expect("pragma");
-        let mut cols = Vec::new();
-        while let Some(row) = rows.next().await.expect("next") {
-            cols.push(row.get::<String>(1).expect("col name"));
-        }
+        let cols: Vec<String> = rows
+            .map(|row| row.get::<String>(1).expect("col name"))
+            .collect();
         assert!(cols.contains(&"api_key_env_var".to_string()));
         // `env` belongs in this list because the write path refuses its VALUES
         // by variable NAME (`reject_env_values`), and the destructure above

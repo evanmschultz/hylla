@@ -5,8 +5,8 @@
 use camino::Utf8PathBuf;
 use hylla_config::storage_write::BUSY_TIMEOUT_MS_KEY;
 use hylla_config::{Cascade, ConfigError, Layer, STORAGE_WRITE_DEFAULTS_TOML};
-use hylla_storage_libsql::WriteContention;
-use hylla_work::{WorkError, WorkGraph, open_libsql_at};
+use hylla_storage_sqlite::WriteContention;
+use hylla_work::{WorkError, WorkGraph, open_sqlite_at};
 
 fn db_path(tmp: &tempfile::TempDir) -> Utf8PathBuf {
     Utf8PathBuf::from_path_buf(tmp.path().join("work.db")).expect("utf8 path")
@@ -43,9 +43,9 @@ async fn a_declared_contention_policy_reaches_the_store() {
         .expect("definition"),
     );
 
-    // `open_at` opens its adapter through `open_libsql_at` and then erases it
+    // `open_at` opens its adapter through `open_sqlite_at` and then erases it
     // behind the port, so the policy is observable only at that constructor.
-    let storage = open_libsql_at(&db_path(&tmp), &cascade)
+    let storage = open_sqlite_at(&db_path(&tmp), &cascade)
         .await
         .expect("open work storage");
     assert_eq!(

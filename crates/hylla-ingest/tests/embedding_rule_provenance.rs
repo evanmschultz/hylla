@@ -11,11 +11,11 @@ use hylla_doc::PdfiumDocLoader;
 use hylla_ingest::report::EmbeddingRuleProvenance;
 use hylla_ingest::{EmbeddingUnits, IngestError, IngestPipeline, testing};
 use hylla_model::{ArtifactRef, Snapshot, UnitClass, UnitRules};
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use tempfile::TempDir;
 
-async fn store() -> LibsqlStorage {
-    let storage = LibsqlStorage::open_in_memory().await.expect("open libsql");
+async fn store() -> SqliteStorage {
+    let storage = SqliteStorage::open_in_memory().await.expect("open SQLite");
     storage
         .configure_embedding_dim(testing::dimension())
         .expect("configure embedding dimension before schema");

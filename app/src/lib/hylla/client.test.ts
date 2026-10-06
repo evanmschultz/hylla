@@ -1327,3 +1327,195 @@ describe("kanbanCardDelete client seam (offline)", () => {
     });
   });
 });
+
+/**
+ * Moving and archiving a board card: the HTTP legs POST the request to
+ * `/card_move` and `/card_archive`, the Tauri legs pass it as the commands'
+ * `request` arg, and a refusal surfaces with the server's status and message.
+ */
+describe("kanbanCardMove and kanbanCardArchive client seams (offline)", () => {
+  const invokeMock = vi.mocked(invoke);
+  afterEach(() => {
+    vi.restoreAllMocks();
+    invokeMock.mockReset();
+  });
+  const id = "hylla.work@main/card/k";
+  const moved = { card_id: id, version: "v2", column: "done", archived: false };
+  const archived = { ...moved, column: "todo", archived: true };
+
+  it("http arms POST each request to its route", async () => {
+    const asked: { path: string; body: unknown }[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      asked.push({ path, body: JSON.parse(String(init?.body)) });
+      return new Response(
+        JSON.stringify(path === "/card_move" ? moved : archived),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+
+    await expect(client.kanbanCardMove(id, "v1", "done")).resolves.toEqual(
+      moved,
+    );
+    await expect(client.kanbanCardArchive(id, "v2")).resolves.toEqual(archived);
+    expect(asked).toEqual([
+      {
+        path: "/card_move",
+        body: { card_id: id, card_version: "v1", column: "done" },
+      },
+      { path: "/card_archive", body: { card_id: id, card_version: "v2" } },
+    ]);
+  });
+
+  it("http arm surfaces a 409 with the server's message", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ error: "changed since it was read" }), {
+          status: 409,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+
+    const err = await client
+      .kanbanCardArchive(id, "v1")
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(HyllaClientError);
+    expect(err).toMatchObject({ kind: "http", status: 409 });
+    expect((err as Error).message).toContain("changed since it was read");
+  });
+
+  it("tauri arms invoke the commands with the request object", async () => {
+    invokeMock.mockResolvedValueOnce(moved);
+    invokeMock.mockResolvedValueOnce(archived);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+
+    await expect(client.kanbanCardMove(id, "v1", "done")).resolves.toEqual(
+      moved,
+    );
+    await expect(client.kanbanCardArchive(id, "v2")).resolves.toEqual(archived);
+    expect(invokeMock.mock.calls).toEqual([
+      [
+        "hylla_card_move",
+        { request: { card_id: id, card_version: "v1", column: "done" } },
+      ],
+      ["hylla_card_archive", { request: { card_id: id, card_version: "v2" } }],
+    ]);
+  });
+});
+
+/**
+ * A linked file's facts: the HTTP leg GETs `/attachment_trust?id=`, the Tauri
+ * leg invokes `hylla_attachment_trust` with the id as `attachmentId`, and an
+ * answer that is not the facts is refused rather than trusted.
+ */
+describe("attachmentTrust client seam (offline)", () => {
+  const invokeMock = vi.mocked(invoke);
+  afterEach(() => {
+    vi.restoreAllMocks();
+    invokeMock.mockReset();
+  });
+  const id = "hylla.work@main/attachment/a";
+  const facts = {
+    attachment_id: id,
+    state: "trusted",
+    file_name: "notes.md",
+    path: "/work/notes.md",
+    size: 7,
+    media_type: "text/markdown",
+    sha256: "ab",
+    attached_by: "orch",
+    attached_to: "card",
+  };
+
+  it("http arm GETs the facts by id", async () => {
+    let asked: URL | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      asked = new URL(String(input));
+      expect(init?.method ?? "GET").toBe("GET");
+      return new Response(JSON.stringify(facts), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+
+    await expect(client.attachmentTrust(id)).resolves.toEqual(facts);
+    expect(asked?.pathname).toBe("/attachment_trust");
+    expect(asked?.searchParams.get("id")).toBe(id);
+  });
+
+  it("tauri arm invokes hylla_attachment_trust and refuses a malformed answer", async () => {
+    invokeMock.mockResolvedValueOnce(facts);
+    invokeMock.mockResolvedValueOnce({ state: "trusted" });
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+
+    await expect(client.attachmentTrust(id)).resolves.toEqual(facts);
+    expect(invokeMock).toHaveBeenCalledWith("hylla_attachment_trust", {
+      attachmentId: id,
+    });
+    await expect(client.attachmentTrust(id)).rejects.toMatchObject({
+      kind: "decode",
+    });
+  });
+});
+
+/**
+ * The board's change signal and the one-card read: the HTTP legs GET
+ * `/kanban_board_mark` and `/kanban_card?id=`, the Tauri legs invoke the
+ * commands of the same names with the card id as `cardId`.
+ */
+describe("kanbanBoardMark and kanbanCard client seams (offline)", () => {
+  const invokeMock = vi.mocked(invoke);
+  afterEach(() => {
+    vi.restoreAllMocks();
+    invokeMock.mockReset();
+  });
+  const id = "hylla.work@main/card/k:1";
+  const read = { card: null, free_card: null };
+
+  it("http arms GET the mark and the card by id", async () => {
+    const asked: URL[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      asked.push(url);
+      const body =
+        url.pathname === "/kanban_board_mark" ? { mark: "7:ab" } : read;
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+
+    await expect(client.kanbanBoardMark()).resolves.toEqual({ mark: "7:ab" });
+    await expect(client.kanbanCard(id)).resolves.toEqual(read);
+    expect(asked.map((u) => u.pathname)).toEqual([
+      "/kanban_board_mark",
+      "/kanban_card",
+    ]);
+    expect(asked[1].searchParams.get("id")).toBe(id);
+  });
+
+  it("tauri arms invoke the mark and the card commands", async () => {
+    invokeMock.mockResolvedValueOnce({ mark: "7:ab" });
+    invokeMock.mockResolvedValueOnce(read);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+
+    await expect(client.kanbanBoardMark()).resolves.toEqual({ mark: "7:ab" });
+    await expect(client.kanbanCard(id)).resolves.toEqual(read);
+    expect(invokeMock.mock.calls[0][0]).toBe("hylla_kanban_board_mark");
+    expect(invokeMock).toHaveBeenCalledWith("hylla_kanban_card", {
+      cardId: id,
+    });
+  });
+});

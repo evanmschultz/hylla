@@ -74,7 +74,7 @@ const IMPORT_HIT_SCORE: f32 = 1.0;
 /// imported-package node itself.
 ///
 /// Edge liveness is best-effort, not transactional with node liveness:
-/// `hylla-storage-libsql`'s `apply()` evicts a file's *nodes* by closing their
+/// `hylla-storage-sqlite`'s `apply()` evicts a file's *nodes* by closing their
 /// version windows but never retracts `imports` edges that pointed at (or
 /// from) that file — so an ordinary re-ingest/delete can leave a dangling
 /// `imports` edge whose `to` or `from` no longer resolves via `get_node`
@@ -130,7 +130,7 @@ pub async fn imports_find(
             // SPEC §6.4 wants `language` present on every hit; this
             // adapter-facing projection carries whatever the storage layer
             // tracks, which today is nothing (see
-            // `hylla-storage-libsql/src/search.rs`'s own documented
+            // `hylla-storage-sqlite/src/search.rs`'s own documented
             // limitation) — `None` here for the same honest reason.
             language: None,
             score: IMPORT_HIT_SCORE,
@@ -188,7 +188,7 @@ fn endpoint_pin(caller: Option<SnapshotPredicate>, edge: &Edge) -> Option<Snapsh
 /// STORAGE OWNS THE BAND RULE — this hydration holds no predicate of its own, so
 /// there is one definition of "working" rather than a Rust copy that can drift
 /// from it. A COMMITTED `At` pin routes through `push_exclude_working_band`
-/// (`hylla-storage-libsql/src/reads.rs`), which excludes the scaled in-flight
+/// (`hylla-storage-sqlite/src/reads.rs`), which excludes the scaled in-flight
 /// overlay (`version_start >= SCALE` off a boundary) while deliberately KEEPING
 /// legacy band-0 raw committed content (`version_start` below `SCALE`) — a
 /// Rust-side band test cannot express that, because `Snapshot`'s modulo reports
@@ -234,7 +234,7 @@ mod tests {
         NodeIdBuilder, Snapshot, SnapshotWindow,
     };
     use hylla_storage::{WorkingEdgeOpen, WorkingOpen, WorkingSetOp};
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -265,7 +265,7 @@ mod tests {
 
     /// Like [`node`] but with a real [`Locator`] whose `file_path` matches
     /// `file_path` — needed to reproduce the dangling-edge eviction path,
-    /// which is keyed on `nodes.file_path` (`hylla-storage-libsql`'s
+    /// which is keyed on `nodes.file_path` (`hylla-storage-sqlite`'s
     /// `apply()` only evicts nodes carrying a locator).
     fn node_with_locator(artifact: &ArtifactRef, segment: &str, kind: &str, name: &str) -> Node {
         let hash = HashHex::parse("0000000000000001").unwrap();
@@ -315,8 +315,8 @@ mod tests {
         }
     }
 
-    async fn store() -> LibsqlStorage {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn store() -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
     }
@@ -814,7 +814,7 @@ mod tests {
     /// node streams return at that same pin. The oracle [`imports_find`] must
     /// equal — the facet owes no band rule of its own.
     async fn storage_importers(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         scope: &Scope,
         import_name: &str,
         pin: Option<SnapshotPredicate>,
@@ -850,7 +850,7 @@ mod tests {
     }
 
     async fn found_importers(
-        storage: &LibsqlStorage,
+        storage: &SqliteStorage,
         scope: &Scope,
         import_name: &str,
         pin: Option<SnapshotPredicate>,

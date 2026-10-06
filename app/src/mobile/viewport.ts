@@ -109,7 +109,7 @@ const CONTEXT_LINES = 1;
  * the terminal keeps its prompt in view itself, and a second hand scrolling
  * its pane would fight it.
  */
-function isTypingField(el: Element | null): el is HTMLElement {
+export function isTypingField(el: Element | null): el is HTMLElement {
   if (!(el instanceof HTMLElement) || el.closest(".xterm") !== null) {
     return false;
   }
@@ -200,10 +200,32 @@ function textAreaCaret(field: HTMLTextAreaElement): {
 }
 
 /**
- * The line being typed, with `CONTEXT_LINES` above it, in viewport px. A
+ * The box of the line a collapsed selection sits on. A caret on an empty line
+ * has no box of its own, so the line's element gives it.
+ */
+function caretLineBox(range: Range, field: HTMLElement): DOMRect | null {
+  const own = range.getBoundingClientRect();
+  if (own.height > 0) return own;
+  const at = range.endContainer;
+  let el: Element | null =
+    at instanceof Element ? at : (at.parentElement ?? null);
+  if (el === field) {
+    const child = field.childNodes[range.endOffset] ?? field.lastChild;
+    el = child instanceof Element ? child : null;
+  }
+  if (el === null || !field.contains(el)) return null;
+  const box = el.getBoundingClientRect();
+  return box.height > 0 ? box : null;
+}
+
+/**
+ * The line being typed, with `context` lines above it, in viewport px. A
  * one-line input is its own line. Where no caret can be read, the field.
  */
-export function caretSpan(field: HTMLElement): { top: number; bottom: number } {
+export function caretSpan(
+  field: HTMLElement,
+  context = CONTEXT_LINES,
+): { top: number; bottom: number } {
   const box = field.getBoundingClientRect();
   if (field instanceof HTMLTextAreaElement) {
     const caret = textAreaCaret(field);
@@ -220,7 +242,7 @@ export function caretSpan(field: HTMLElement): { top: number; bottom: number } {
         top: Math.max(
           box.top,
           Math.min(firstLine, top),
-          top - caret.height * CONTEXT_LINES,
+          top - caret.height * context,
         ),
         bottom: Math.min(box.bottom, top + caret.height),
       };
@@ -232,11 +254,10 @@ export function caretSpan(field: HTMLElement): { top: number; bottom: number } {
   if (selection === null || selection.rangeCount === 0) return box;
   const range = selection.getRangeAt(0);
   if (!field.contains(range.endContainer)) return box;
-  const line = range.getBoundingClientRect();
-  // A caret on an empty line has no box of its own.
-  if (line.height === 0) return box;
+  const line = caretLineBox(range, field);
+  if (line === null) return box;
   return {
-    top: Math.max(box.top, line.top - line.height * CONTEXT_LINES),
+    top: Math.max(box.top, line.top - line.height * context),
     bottom: line.bottom,
   };
 }
@@ -289,6 +310,9 @@ export function revealField(
     };
     const fieldBox = field.getBoundingClientRect();
     const caret = caretSpan(field);
+    // Where even one line of context does not fit, the line being typed
+    // alone: a caret under the keyboard is typing blind.
+    const bare = caretSpan(field, 0);
     const sendBottom = submit?.getBoundingClientRect().bottom;
     const toSend = (from: Span): Span =>
       sendBottom === undefined
@@ -304,14 +328,16 @@ export function revealField(
           [toSend(caret), spaced],
           [toSend(caret), edge],
           [fieldBox, spaced],
+          [caret, spaced],
         ]
       : [
           [toSend(caret), spaced],
           [toSend(caret), edge],
+          [caret, spaced],
         ];
     const [target, within] = tries.find(
       ([t, room]) => t.bottom - t.top <= room.bottom - room.top,
-    ) ?? [caret, spaced];
+    ) ?? [bare, edge];
     scrollInto(pane, field, target, within.top, within.bottom);
   }
   if (box) keepCaretInBox(box, shownOf(box, band));
@@ -396,6 +422,10 @@ function scrollInto(
   } else if (target.top < top) {
     by = target.top - top;
   }
+  // Whole pixels, rounded away from the edge: WebKit keeps a scroll offset as
+  // a whole number, so a move under one pixel would be dropped and the
+  // target's edge left past it.
+  by = by > 0 ? Math.ceil(by) : Math.floor(by);
   if (by === 0) return;
   const was = pane.scrollTop;
   const before = field.getBoundingClientRect().top;
@@ -403,6 +433,31 @@ function scrollInto(
   if (Math.abs(field.getBoundingClientRect().top - before) < 1) {
     pane.scrollTop = was;
   }
+}
+
+/**
+ * The height of the bar Hylla draws on top of the keyboard. To everything
+ * else on screen it is part of the keyboard: the shell, panels and dialogs end
+ * above it, and a field is brought up above it, so nothing is typed under it.
+ */
+let keyboardBar = 0;
+/** Re-measures at once; set while `trackVisualViewport` runs. */
+let remeasure: (() => void) | null = null;
+
+/**
+ * Sets the keyboard bar's height, in CSS px, and lays the shell out around it
+ * before the next paint: a frame late, the bar would be drawn over the bottom
+ * of the screen it has not yet made room in.
+ */
+export function setKeyboardBarHeight(px: number): void {
+  const next = Math.max(0, Math.round(px));
+  if (next === keyboardBar) return;
+  keyboardBar = next;
+  document.documentElement.style.setProperty(
+    "--keyboard-bar-height",
+    `${next}px`,
+  );
+  remeasure?.();
 }
 
 /**
@@ -440,7 +495,7 @@ export function trackVisualViewport(root: HTMLElement): () => void {
     if (!isTypingField(field)) return;
     revealField(
       field,
-      { top: vv.offsetTop, bottom: vv.offsetTop + vv.height },
+      { top: vv.offsetTop, bottom: vv.offsetTop + vv.height - keyboardBar },
       all,
       up,
     );
@@ -462,14 +517,15 @@ export function trackVisualViewport(root: HTMLElement): () => void {
     // and put overlays under it.
     const layout = restingLayoutHeight();
     const box = viewportBox(layout, vv.height, vv.offsetTop, appliedZoom());
-    const next = `${box.top}/${box.height}/${box.keyboard}`;
+    const next = `${box.top}/${box.height}/${box.keyboard}/${keyboardBar}`;
     if (next === last) return;
     last = next;
+    const height = Math.max(0, box.height - keyboardBar);
     // Overlays portal outside the shell, so they are told where the keyboard
     // starts rather than inheriting the shell's box.
-    const bottom = Math.max(0, layout - box.top - box.height);
+    const bottom = Math.max(0, layout - box.top - height);
     root.style.setProperty("--vv-top", `${box.top}px`);
-    root.style.setProperty("--vv-height", `${box.height}px`);
+    root.style.setProperty("--vv-height", `${height}px`);
     root.style.setProperty("--vv-bottom", `${Math.round(bottom)}px`);
     root.dataset.keyboard = box.keyboard ? "open" : "closed";
     if (box.keyboard) scheduleReveal();
@@ -511,6 +567,10 @@ export function trackVisualViewport(root: HTMLElement): () => void {
   const onFocusOut = () => holders?.disconnect();
   write();
   mounted = true;
+  remeasure = () => {
+    if (frame !== 0) cancelAnimationFrame(frame);
+    write();
+  };
   vv.addEventListener("resize", schedule);
   vv.addEventListener("scroll", schedule);
   window.addEventListener("resize", onTurn);
@@ -520,6 +580,7 @@ export function trackVisualViewport(root: HTMLElement): () => void {
   document.addEventListener("input", scheduleCaret, true);
   document.addEventListener("selectionchange", scheduleCaret);
   return () => {
+    remeasure = null;
     if (frame !== 0) cancelAnimationFrame(frame);
     if (revealFrame !== 0) cancelAnimationFrame(revealFrame);
     holders?.disconnect();

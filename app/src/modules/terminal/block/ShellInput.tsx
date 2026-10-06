@@ -1,4 +1,4 @@
-import { resolveFontFamily } from "@/lib/fonts";
+import { resolveFontFamily, useMonoFontDetected } from "@/lib/fonts";
 import { fmtShortcut, MOD_KEY } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
@@ -69,6 +69,9 @@ export default function ShellInput({
 
   const fontFamilyPref = usePreferencesStore(terminalFontFamilyOf);
   const fontSize = usePreferencesStore(terminalBaseFontSize);
+  // A blank face resolves only once the installed one is known; this renders
+  // again then, so the input is not left in the stand-in face.
+  useMonoFontDetected();
   const fontFamily = resolveFontFamily(fontFamilyPref);
   const fontRef = useRef({ fontFamily, fontSize });
   fontRef.current = { fontFamily, fontSize };

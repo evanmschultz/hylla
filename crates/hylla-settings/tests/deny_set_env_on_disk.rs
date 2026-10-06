@@ -75,18 +75,10 @@ fn overflow(needle: &str) -> String {
     format!("{filler}{needle}{filler}")
 }
 
-async fn journal_mode(path: &Utf8PathBuf) -> String {
-    let db = libsql::Builder::new_local(path.as_std_path())
-        .build()
-        .await
-        .expect("probe build");
-    let conn = db.connect().expect("probe connect");
-    let mut rows = conn.query("PRAGMA journal_mode", ()).await.expect("pragma");
-    rows.next()
-        .await
-        .expect("pragma row")
-        .expect("pragma some")
-        .get(0)
+fn journal_mode(path: &Utf8PathBuf) -> String {
+    rusqlite::Connection::open(path.as_std_path())
+        .expect("probe open")
+        .query_row("PRAGMA journal_mode", (), |row| row.get(0))
         .expect("pragma text")
 }
 
@@ -197,7 +189,7 @@ async fn refused_deny_set_env_values_reach_no_byte_while_an_accepted_entry_does(
     }
 
     assert_eq!(
-        journal_mode(&path).await,
+        journal_mode(&path),
         "delete",
         "shipped journal mode changed; re-audit ARTIFACTS"
     );

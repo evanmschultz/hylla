@@ -3,7 +3,7 @@
 //! Thin `#[tauri::command]` wrappers over `Arc<dyn hylla_fe_api::FeApi>` — the
 //! same port `hylla-fe-api`'s axum devserver (the Playwright e2e target)
 //! exposes over HTTP/SSE. Both front ends hold ONE `Arc<dyn FeApi>` built once
-//! at startup over a real, on-disk libsql-backed `LibsqlStorage`; neither opens
+//! at startup over a real, on-disk `SqliteStorage`; neither opens
 //! a second path to `hylla_storage`.
 //!
 //! Each command is a one-liner over a plain `*_impl` fn taking `&HyllaState`
@@ -29,7 +29,7 @@ use hylla_model::{ArtifactRef, NodeId, Page, Scope, SearchHit};
 use hylla_search::analytics::GraphStats;
 use hylla_settings::{HarnessProfile, SettingsDb, SettingsError};
 use hylla_storage::{GraphHead, Storage};
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use tauri::State;
 
 use crate::desktop_settings::{chain, DesktopSettings};
@@ -542,8 +542,9 @@ async fn build_state_with(
     build_state_from(cascade, app_data_dir).await
 }
 
-/// The author of every answer typed into this shell: the desktop is the developer's own process.
-const DEVELOPER: &str = "developer";
+/// The author of every answer, move and archive typed into this shell: the desktop is the
+/// developer's own process.
+pub(crate) const DEVELOPER: &str = "developer";
 
 /// THE ONE ROUTE to this host's api, every seam included.
 ///
@@ -629,7 +630,7 @@ fn own_gate() -> Result<hylla_fe_api::GateProgram, Box<dyn std::error::Error>> {
 ///
 /// DIMENSION-FIRST (DL-88/89): the corpus vector width resolves from the SAME
 /// cascade BEFORE this call creates the root directory or opens either db, and
-/// is configured BEFORE `ensure_schema` renders the `F32_BLOB(n)` DDL — so a
+/// is configured BEFORE `ensure_schema` renders the vector column's DDL — so a
 /// missing/invalid width fails loud before THIS CALL creates or opens any
 /// corpus path (pre-existing state from an earlier run is untouched), and the
 /// index is built at the operator's width rather than a hardcoded constant.
@@ -729,9 +730,9 @@ async fn build_state_from(
 /// value type.
 fn resolve_write_contention(
     cascade: &Cascade,
-) -> Result<hylla_storage_libsql::WriteContention, Box<dyn std::error::Error>> {
+) -> Result<hylla_storage_sqlite::WriteContention, Box<dyn std::error::Error>> {
     let declared = hylla_config::resolve_storage_write_contention(cascade)?;
-    Ok(hylla_storage_libsql::WriteContention::from_millis(
+    Ok(hylla_storage_sqlite::WriteContention::from_millis(
         declared.busy_timeout_ms.value,
         declared.max_attempts.value,
         declared.base_backoff_ms.value,
@@ -759,20 +760,20 @@ async fn open_settings(
 async fn open_corpus(
     dirs: &hylla_config::DataDirs,
     embedding_dim: Option<&hylla_config::Resolved<std::num::NonZeroU32>>,
-    write_contention: hylla_storage_libsql::WriteContention,
-) -> Result<LibsqlStorage, Box<dyn std::error::Error>> {
-    let storage = LibsqlStorage::open_local(&dirs.corpus_db.path).await?;
+    write_contention: hylla_storage_sqlite::WriteContention,
+) -> Result<SqliteStorage, Box<dyn std::error::Error>> {
+    let storage = SqliteStorage::open_local(&dirs.corpus_db.path).await?;
     // The CLI and devserver may hold the same file; `ensure_schema` below is
     // already a write that can meet their lock.
-    storage.configure_write_contention(write_contention)?;
+    storage.configure_write_contention(write_contention).await?;
     // Width BEFORE schema: `ensure_vector_schema` (run by `ensure_schema`)
-    // renders `F32_BLOB(dim)` from the configured width, so configuring after
+    // renders the vector column from the configured width, so configuring after
     // it would leave the store in the typed configure-after-ensure state.
     if let Some(dim) = embedding_dim {
         storage.configure_embedding_dim(dim.value)?;
     }
     // Fully-qualified so this resolves to `Storage::ensure_schema` (aggregate
-    // base + FTS5 + vector DDL), not `LibsqlStorage`'s inherent `ensure_schema`.
+    // base + FTS5 + vector DDL), not `SqliteStorage`'s inherent `ensure_schema`.
     Storage::ensure_schema(&storage).await?;
     Ok(storage)
 }
@@ -936,11 +937,11 @@ pub(crate) async fn seed_board_question(work: &WorkGraph, key: &str) -> (String,
 /// an ingest of eligible content lands vectors rather than the DL-161 refusal.
 /// `root` holds the runner's stores and must outlive the state.
 #[cfg(test)]
-pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<LibsqlStorage>) {
+pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<SqliteStorage>) {
     use hylla_fe_api::testing;
 
-    let storage = LibsqlStorage::open_in_memory().await.expect("open");
-    // Width BEFORE schema — `ensure_schema` renders `F32_BLOB(dim)`, and the
+    let storage = SqliteStorage::open_in_memory().await.expect("open");
+    // Width BEFORE schema — `ensure_schema` renders the vector column, and the
     // runtime/storage width must match or an embed never reaches a row.
     storage
         .configure_embedding_dim(testing::dimension())
@@ -991,7 +992,7 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Libsq
             harness_ts_donor,
             kept_edits,
             work: WorkGraph::from_storage(Arc::new(
-                LibsqlStorage::open_in_memory().await.expect("work"),
+                SqliteStorage::open_in_memory().await.expect("work"),
             ))
             .await
             .expect("work schema"),
@@ -1013,7 +1014,7 @@ mod tests {
     use hylla_storage::ArtifactMeta;
     // Test-only: the width-proof asserts the EXACT adapter error under
     // `StorageError::Backend`; production code here never names it.
-    use hylla_storage_libsql::LibsqlError;
+    use hylla_storage_sqlite::SqliteError;
 
     use super::*;
 
@@ -1036,7 +1037,7 @@ mod tests {
     async fn the_desktop_shell_wires_every_ingest_seam_onto_its_api() {
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         let storage: Arc<dyn Storage> =
-            Arc::new(LibsqlStorage::open_in_memory().await.expect("corpus"));
+            Arc::new(SqliteStorage::open_in_memory().await.expect("corpus"));
 
         let bare = LiveFeApi::new(Arc::clone(&storage));
         assert!(
@@ -1084,7 +1085,7 @@ mod tests {
     /// embeds here exactly as a declared host does: without it every such test
     /// would only ever observe the DL-161 refusal.
     /// The returned dir holds the runner's stores; it lives as long as the state does.
-    async fn state() -> (HyllaState, Arc<LibsqlStorage>, tempfile::TempDir) {
+    async fn state() -> (HyllaState, Arc<SqliteStorage>, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("tempdir");
         let (state, storage) = test_state(dir.path()).await;
         (state, storage, dir)
@@ -1093,8 +1094,8 @@ mod tests {
     /// Acceptance (a): `build_state_with(Some(base))` twice sequentially, with an
     /// on-disk write between the two, and the second open reads the first
     /// session's persisted corpus write — proving the seam is real on-disk
-    /// libsql, not `open_in_memory`. The between-write goes through a direct
-    /// `LibsqlStorage` handle (not the `FeApi`) because `FeApi` has no cheap
+    /// SQLite, not `open_in_memory`. The between-write goes through a direct
+    /// `SqliteStorage` handle (not the `FeApi`) because `FeApi` has no cheap
     /// non-ingest corpus write path.
     #[tokio::test]
     async fn build_state_with_persists_corpus_writes_across_sequential_reopens() {
@@ -1119,7 +1120,7 @@ mod tests {
 
         // A prior session writes to the SAME persistent corpus db, then closes.
         {
-            let storage = LibsqlStorage::open_local(&dirs.corpus_db.path)
+            let storage = SqliteStorage::open_local(&dirs.corpus_db.path)
                 .await
                 .expect("open corpus");
             Storage::ensure_schema(&storage).await.expect("schema");
@@ -1410,7 +1411,7 @@ mod tests {
             .expect("open corpus");
         assert_eq!(
             storage.write_contention(),
-            Some(hylla_storage_libsql::WriteContention::from_millis(1234, 3, 7, 70).unwrap())
+            Some(hylla_storage_sqlite::WriteContention::from_millis(1234, 3, 7, 70).unwrap())
         );
     }
 
@@ -1589,8 +1590,8 @@ mod tests {
         };
         assert!(
             matches!(
-                source.downcast_ref::<LibsqlError>(),
-                Some(LibsqlError::VectorDimMismatch {
+                source.downcast_ref::<SqliteError>(),
+                Some(SqliteError::VectorDimMismatch {
                     existing: 8,
                     configured: 16
                 })
@@ -1607,7 +1608,7 @@ mod tests {
         );
 
         // And the ON-DISK index really is width 8.
-        let reopened = LibsqlStorage::open_local(&dirs.corpus_db.path)
+        let reopened = SqliteStorage::open_local(&dirs.corpus_db.path)
             .await
             .expect("reopen corpus");
         reopened
@@ -1698,13 +1699,13 @@ mod tests {
     async fn build_state_from_absent_model_opens_vectorless() {
         let dir = tempfile::tempdir().expect("tempdir");
         let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
-        let cascade = explicit_cascade("[storage]\nbackend = \"libsql\"\n");
+        let cascade = explicit_cascade("[storage]\nbackend = \"sqlite\"\n");
         let dirs = resolve_data_dirs(&cascade, Some(base.as_path())).expect("resolve");
 
         let state = build_state_from(cascade, Some(base)).await.expect("open");
         drop(state);
 
-        let reopened = LibsqlStorage::open_local(&dirs.corpus_db.path)
+        let reopened = SqliteStorage::open_local(&dirs.corpus_db.path)
             .await
             .expect("reopen corpus");
         reopened
@@ -1785,7 +1786,7 @@ mod tests {
                 .expect("startup honours the declared width"),
         );
 
-        let reopened = LibsqlStorage::open_local(&dirs.corpus_db.path)
+        let reopened = SqliteStorage::open_local(&dirs.corpus_db.path)
             .await
             .expect("reopen corpus");
         reopened
@@ -1800,8 +1801,8 @@ mod tests {
         };
         assert!(
             matches!(
-                source.downcast_ref::<LibsqlError>(),
-                Some(LibsqlError::VectorDimMismatch {
+                source.downcast_ref::<SqliteError>(),
+                Some(SqliteError::VectorDimMismatch {
                     existing: 8,
                     configured: 16
                 })
@@ -1811,7 +1812,7 @@ mod tests {
     }
 
     /// Invokes `hylla_list_artifacts`'s real logic against a real in-memory
-    /// libsql-backed `FeApi` — one command handler exercised end-to-end.
+    /// SQLite-backed `FeApi` — one command handler exercised end-to-end.
     #[tokio::test]
     async fn list_artifacts_command_reports_every_tracked_artifact_via_a_real_fe_api() {
         let (state, storage, _dir) = state().await;
@@ -2042,6 +2043,83 @@ mod tests {
         assert_eq!(summary.not_read.total(), 1, "{not_read}");
     }
 
+    /// An open GDD edit session refuses the desktop ingest, and the IPC error
+    /// the form reads carries the pipeline's typed object as data — the same
+    /// fields the CLI, MCP and devserver hand back — while the edit stays open
+    /// (DL-234).
+    #[tokio::test]
+    async fn desktop_ingest_over_an_open_edit_session_refuses_with_the_session_as_data() {
+        use futures_util::StreamExt as _;
+        let (state, storage, _dir) = state().await;
+        let repo_dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(repo_dir.path().join("README.md"), "# Notes\n\nIntro.\n")
+            .expect("write markdown");
+        let repo = Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).expect("utf8");
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/desktop-edit-session", "main").unwrap();
+        let request = |version: &str| IngestRequest {
+            repo: repo.clone(),
+            artifact: artifact.clone(),
+            version: version.into(),
+            artifact_type: "code".into(),
+            prompt_profile: "default".into(),
+            ignore: Vec::new(),
+        };
+        ingest_start_impl(&state, request("0.0.1"))
+            .await
+            .expect("first ingest");
+
+        let original = storage
+            .nodes(hylla_model::NodeQuery {
+                scope: Some(hylla_model::Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            })
+            .map(|row| row.expect("node row"))
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .find(|n| n.core.locator.is_some())
+            .expect("a located node to edit");
+        let mut edited = original.clone();
+        edited.core.content = Some("EDITED".into());
+        storage
+            .advance_working(hylla_storage::WorkingAdvance {
+                node: edited,
+                expected_snapshot: original.version.version_start,
+                expected_region_hash: original.core.locator.clone().unwrap().region_hash,
+            })
+            .await
+            .expect("open an edit session");
+
+        let error = ingest_start_impl(&state, request("0.0.2"))
+            .await
+            .expect_err("an open edit session must refuse the ingest");
+        let body = error.wire_body();
+        assert_eq!(
+            body["edit_session_open"],
+            serde_json::json!({
+                "artifact": {
+                    "artifact_id": "github.com/hylla-io/desktop-edit-session",
+                    "branch": "main",
+                },
+                "band": 1,
+                "row_count": 2,
+            }),
+            "{body}"
+        );
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|m| m.contains("has unsaved edits")),
+            "{body}"
+        );
+        let head = storage
+            .get_node(&hylla_model::Scope::Artifact(artifact), &original.core.id)
+            .await
+            .expect("the edited row is open");
+        assert_eq!(head.core.content.as_deref(), Some("EDITED"));
+    }
+
     /// The form's choices come from the same settings.db the ingest checks.
     #[tokio::test]
     async fn ingest_choices_offer_the_seeded_types_and_what_each_set_serves() {
@@ -2197,21 +2275,15 @@ mod tests {
     /// A raw second connection holding EXCLUSIVE on a current-schema file: a
     /// rival process in its commit phase. RESERVED would still admit the open's
     /// reads.
-    async fn exclusive_holder(path: &Utf8Path) -> libsql::Connection {
+    async fn exclusive_holder(path: &Utf8Path) -> rusqlite::Connection {
         drop(
             SettingsDb::open(path)
                 .await
                 .expect("migrate the file current"),
         );
-        let holder = libsql::Builder::new_local(path.as_std_path())
-            .build()
-            .await
-            .expect("build holder")
-            .connect()
-            .expect("connect holder");
+        let holder = rusqlite::Connection::open(path.as_std_path()).expect("open holder");
         holder
             .execute_batch("BEGIN EXCLUSIVE")
-            .await
             .expect("take the exclusive lock");
         holder
     }
@@ -2248,7 +2320,7 @@ mod tests {
                 build_cascade_with_settings(&desktop, Some(base.as_path())),
                 async {
                     tokio::time::sleep(LOCK_HOLD).await;
-                    holder.execute_batch("COMMIT").await
+                    holder.execute_batch("COMMIT")
                 }
             )
         })
@@ -2314,7 +2386,7 @@ mod tests {
         let (built, released) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             tokio::join!(build_state_from(explicit_cascade(""), Some(base)), async {
                 tokio::time::sleep(LOCK_HOLD).await;
-                holder.execute_batch("COMMIT").await
+                holder.execute_batch("COMMIT")
             })
         })
         .await

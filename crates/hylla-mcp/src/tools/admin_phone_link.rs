@@ -99,6 +99,9 @@ pub struct PhoneLinkTuningDto {
     pub typing_hold_ms: u64,
     pub typing_wait_limit_ms: u64,
     pub typing_queue_max: u64,
+    /// How long a full-screen program is kept a row taller to make it redraw
+    /// for a phone, in milliseconds. 0 is refused when the link starts.
+    pub repaint_hold_ms: u64,
     pub outbound_frames: u64,
     pub concurrent_calls: u64,
     pub pending_handshakes: u64,
@@ -134,6 +137,7 @@ impl From<PhoneLinkDto> for PhoneLink {
             typing_hold_ms,
             typing_wait_limit_ms,
             typing_queue_max,
+            repaint_hold_ms,
             outbound_frames,
             concurrent_calls,
             pending_handshakes,
@@ -164,6 +168,7 @@ impl From<PhoneLinkDto> for PhoneLink {
                 typing_hold_ms,
                 typing_wait_limit_ms,
                 typing_queue_max,
+                repaint_hold_ms,
                 outbound_frames,
                 concurrent_calls,
                 pending_handshakes,
@@ -202,6 +207,7 @@ impl From<PhoneLink> for PhoneLinkDto {
             typing_hold_ms,
             typing_wait_limit_ms,
             typing_queue_max,
+            repaint_hold_ms,
             outbound_frames,
             concurrent_calls,
             pending_handshakes,
@@ -232,6 +238,7 @@ impl From<PhoneLink> for PhoneLinkDto {
                 typing_hold_ms,
                 typing_wait_limit_ms,
                 typing_queue_max,
+                repaint_hold_ms,
                 outbound_frames,
                 concurrent_calls,
                 pending_handshakes,
@@ -343,13 +350,13 @@ mod tests {
     use std::sync::Arc;
 
     use hylla_settings::SettingsDb;
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
 
     use super::*;
     use crate::ScopeBinding;
 
     async fn orch_server() -> HyllaServer {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open storage");
+        let storage = SqliteStorage::open_in_memory().await.expect("open storage");
         storage.ensure_schema().await.expect("ensure_schema");
         let settings = SettingsDb::open_in_memory().await.expect("open settings");
         HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage)).with_settings(settings)

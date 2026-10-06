@@ -131,12 +131,12 @@ fn write_config(dir: &Path, db_path: &Path) -> std::path::PathBuf {
 fn seed_corpus<F>(db_path: &Path, seed: F)
 where
     F: for<'a> FnOnce(
-        &'a hylla_storage_libsql::LibsqlStorage,
+        &'a hylla_storage_sqlite::SqliteStorage,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>>,
 {
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
     runtime.block_on(async {
-        let storage = hylla_storage_libsql::LibsqlStorage::open_local(db_path)
+        let storage = hylla_storage_sqlite::SqliteStorage::open_local(db_path)
             .await
             .expect("open corpus");
         storage.ensure_schema().await.expect("ensure_schema");

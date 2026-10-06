@@ -220,7 +220,7 @@ mod tests {
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Enrichment, EnrichmentStatus,
         Node, NodeCore, NodeIdBuilder, Snapshot, SnapshotWindow,
     };
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use hylla_test_support::fixtures::test_artifact;
     use pretty_assertions::assert_eq;
     use std::collections::HashSet as StdHashSet;
@@ -230,8 +230,8 @@ mod tests {
     use super::*;
     use crate::policy::fixture_policy;
 
-    async fn store() -> LibsqlStorage {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    async fn store() -> SqliteStorage {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
     }
@@ -319,7 +319,7 @@ mod tests {
         node
     }
 
-    async fn offered(storage: &LibsqlStorage, scope: &Scope) -> StdHashSet<NodeId> {
+    async fn offered(storage: &SqliteStorage, scope: &Scope) -> StdHashSet<NodeId> {
         enrichment_ready(storage, &fixture_policy(), scope, pin1())
             .await
             .expect("ready")

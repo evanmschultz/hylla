@@ -51,6 +51,16 @@ describe("NerdFontNotice", () => {
     expect(localStorage.getItem(NERD_NOTICE_KEY)).toBe("dismissed");
   });
 
+  // Phone only, so its one button is sized for a finger: 44 pt at any zoom.
+  it("nerd_font_notice_dismiss_is_finger_size", async () => {
+    vi.stubEnv("MODE", "mobile");
+    fontFaces([]);
+    render(<NerdFontNotice />);
+    await screen.findByRole("status", { name: "Prompt icons" });
+    const dismiss = screen.getByRole("button", { name: "Dismiss" });
+    expect(dismiss.className.split(/\s+/)).toContain("h-(--touch-target)");
+  });
+
   it("nerd_font_notice_stays_hidden_when_a_nerd_font_loads", async () => {
     vi.stubEnv("MODE", "mobile");
     fontFaces(["MesloLGS NF"]);

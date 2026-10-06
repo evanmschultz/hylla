@@ -1,5 +1,5 @@
 //! The `Storage` port — the single trait the embedded backend adapter
-//! (`hylla-storage-libsql`) implements. It stays a trait, not a concrete type,
+//! (`hylla-storage-sqlite`) implements. It stays a trait, not a concrete type,
 //! so the SPEC-planned storage seam remains a real dependency-inversion port.
 //!
 //! Per `docs/archive/RUST_REWRITE_EVALUATION.md` storage-model CHANGE item, this
@@ -1389,7 +1389,7 @@ pub enum IngestCheckpointState {
 }
 
 impl IngestCheckpointState {
-    /// Stable database token used by the libSQL adapter.
+    /// Stable database token used by the SQLite adapter.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -1708,7 +1708,7 @@ pub trait Storage: Send + Sync {
     /// wrapper (the hylla-mcp `StorageAdapter`/`CommittedOnlyReads`) silently
     /// shipped as a lost-update race under concurrency, the exact bug this op
     /// exists to close. Deleting the body forces every adapter to provide a REAL
-    /// atomic monotonic advance (the embedded libsql adapter's single-statement
+    /// atomic monotonic advance (the embedded SQLite adapter's single-statement
     /// band-aware upsert, the in-process port double's one-lock op, or an explicit
     /// forward to an inner store) rather than inherit a broken default. Mirrors the
     /// [`Storage::record_external_facts`] fail-loud-default precedent.
@@ -1764,7 +1764,7 @@ pub trait Storage: Send + Sync {
     /// - [`StorageError::ExternalFactsUnsupported`] from this DEFAULT — an
     ///   adapter that does not back the external-fact side-store inherits a
     ///   fail-loud reject (never a silent drop that would lose the evidence a
-    ///   veracity score must ground on); the embedded libsql adapter OVERRIDES
+    ///   veracity score must ground on); the embedded SQLite adapter OVERRIDES
     ///   this with the real append. Mirrors the [`Storage::promote_working`]
     ///   default precedent.
     /// - [`StorageError::Backend`] on a backend failure.
@@ -1802,7 +1802,7 @@ pub trait Storage: Send + Sync {
     /// # Errors
     /// - [`StorageError::ExternalFactsUnsupported`] from this DEFAULT — an
     ///   adapter that does not back the binding side-store inherits a fail-loud
-    ///   reject; the embedded libsql adapter OVERRIDES this with the real write.
+    ///   reject; the embedded SQLite adapter OVERRIDES this with the real write.
     /// - [`StorageError::Backend`] on a backend failure.
     async fn record_doi_binding(
         &self,
@@ -1846,7 +1846,7 @@ pub trait Storage: Send + Sync {
     /// # Errors
     /// - [`StorageError::ActivationUnsupported`] from this DEFAULT — an adapter
     ///   with no activation side-table inherits a fail-loud reject rather than
-    ///   a silent drop that would lose the usage signal; the embedded libsql
+    ///   a silent drop that would lose the usage signal; the embedded SQLite
     ///   adapter OVERRIDES this with the real UPSERT. Mirrors the
     ///   [`Storage::record_external_facts`] default precedent.
     /// - [`StorageError::Backend`] on a backend failure.
@@ -2262,7 +2262,7 @@ pub trait Storage: Send + Sync {
     ///   no-or-multiple open rows).
     /// - [`StorageError::WorkingAdvanceUnsupported`] from this DEFAULT — an
     ///   adapter that does not back the GDD working band inherits a fail-loud
-    ///   reject; the embedded libsql adapter OVERRIDES this method with the
+    ///   reject; the embedded SQLite adapter OVERRIDES this method with the
     ///   real primitive.
     /// - [`StorageError::Validation`] on invalid new node fields;
     ///   [`StorageError::Backend`] on a backend or seq-overflow failure.
@@ -2322,7 +2322,7 @@ pub trait Storage: Send + Sync {
     ///   `SessionBandMismatch` discriminant (DL-73 ruling 2 — retired band P3 /
     ///   future-leapfrog band P7).
     /// - [`StorageError::WorkingAdvanceUnsupported`] from this DEFAULT — the
-    ///   embedded libsql adapter OVERRIDES this with the real batch primitive.
+    ///   embedded SQLite adapter OVERRIDES this with the real batch primitive.
     async fn advance_working_set(
         &self,
         _ops: Vec<WorkingSetOp>,
@@ -2353,7 +2353,7 @@ pub trait Storage: Send + Sync {
     /// # Errors
     /// [`StorageError::WorkingAdvanceUnsupported`] from this DEFAULT — an
     /// adapter that does not back the GDD working band cannot answer; the
-    /// embedded libsql adapter OVERRIDES this with the real read.
+    /// embedded SQLite adapter OVERRIDES this with the real read.
     async fn max_working_seq_in_band(
         &self,
         scope: &Scope,
@@ -2443,7 +2443,7 @@ pub trait Storage: Send + Sync {
     ///   session band and the forward definition never diverge.
     /// - [`StorageError::WorkingAdvanceUnsupported`] from this DEFAULT — an
     ///   adapter that does not back the GDD working band inherits a fail-loud
-    ///   reject; the embedded libsql adapter OVERRIDES this with the real
+    ///   reject; the embedded SQLite adapter OVERRIDES this with the real
     ///   atomic primitive.
     /// - [`StorageError::Backend`] on a backend or `committed(N+1)` band
     ///   overflow (fail-loud, never a silent wrap).
@@ -2472,15 +2472,15 @@ pub trait Storage: Send + Sync {
     /// the GDD working band has no stranded working rows to sweep, so an empty
     /// report is the truthful answer (NOT the fail-loud `Unsupported` the
     /// working-band WRITE methods return — a read-that-finds-nothing is not a
-    /// missing capability). The embedded libsql adapter OVERRIDES this with the
+    /// missing capability). The embedded SQLite adapter OVERRIDES this with the
     /// real row surgery.
     ///
     /// # Errors
     /// - [`StorageError::Validation`] (via [`ArtifactRef::validate`], typed
     ///   `InvalidScope(EmptyArtifactId/EmptyBranch)`) on an empty-field `r` —
-    ///   hoisted HERE (was libsql-local) so the empty-key reject is UNIFORM at
+    ///   checked HERE so the empty-key reject is UNIFORM at
     ///   the port for EVERY adapter (a phantom ArtifactRef never rides a
-    ///   sweep as a silent no-op). The libsql override repeats it
+    ///   sweep as a silent no-op). The adapter's override repeats it
     ///   before its `BEGIN IMMEDIATE`; the port double inherits it here.
     async fn reconcile_working_band(
         &self,
@@ -2509,7 +2509,7 @@ pub trait Storage: Send + Sync {
     /// # Errors
     /// - [`StorageError::WorkingAdvanceUnsupported`] from this DEFAULT — an
     ///   adapter that does not back the GDD working band inherits a fail-loud
-    ///   reject (mirrors [`Self::promote_working`]); the embedded libsql adapter
+    ///   reject (mirrors [`Self::promote_working`]); the embedded SQLite adapter
     ///   OVERRIDES this with the real atomic row surgery.
     /// - [`StorageError::Backend`] on a backend failure — zero writes.
     async fn abandon_working_band(&self, _r: &ArtifactRef) -> Result<AbandonReport, StorageError> {
@@ -2525,7 +2525,7 @@ pub trait Storage: Send + Sync {
     /// A pure READ, so — like [`Self::reconcile_working_band`] — the DEFAULT is
     /// `Ok(None)` (a working-band-less adapter has no working rows, so "none" is
     /// the truthful answer, NOT the fail-loud `Unsupported` the working-band WRITE
-    /// methods return). The embedded libsql adapter OVERRIDES this with the real
+    /// methods return). The embedded SQLite adapter OVERRIDES this with the real
     /// aggregate read.
     ///
     /// # Errors
@@ -2715,7 +2715,7 @@ pub struct EmbeddingApplyReport {
 #[async_trait]
 pub trait VectorIndex: Send + Sync {
     /// The fixed dimensionality this index was CONFIGURED for — the adapter's
-    /// `F32_BLOB(n)` width, supplied as a parameter (never a hardcoded
+    /// vector column width, supplied as a parameter (never a hardcoded
     /// constant; dim-as-parameter ruling DL-88/89). Callers building a probe
     /// vector read this instead of assuming a width, so an `embedding.len() !=
     /// dim()` mismatch is caught before it corrupts distance semantics. `dim`
@@ -2784,7 +2784,7 @@ pub trait VectorIndex: Send + Sync {
     /// successfully committed terminal state is XOR-coherent.
     ///
     /// This contract does not close AF17: concurrent multiwriter calls through
-    /// clones that share one underlying libsql connection remain outside the
+    /// clones that share one underlying SQLite connection remain outside the
     /// supported proof surface.
     ///
     /// An empty batch is a valid, explicit zero-count completion. This is how an
@@ -3045,8 +3045,8 @@ mod tests {
     /// methods (every one `unimplemented!()`) so the four external-fact methods
     /// fall through to their trait DEFAULT bodies. It exists solely to invoke
     /// those defaults — it is NOT a behavioral storage mock (it stores nothing
-    /// and answers nothing), so it does not violate the "real libsql, no mocks"
-    /// rule; the OVERRIDE is proven against real libsql in the adapter's
+    /// and answers nothing), so it does not violate the "real SQLite, no mocks"
+    /// rule; the OVERRIDE is proven against real SQLite in the adapter's
     /// contract suite.
     struct DefaultOnlyStore;
 

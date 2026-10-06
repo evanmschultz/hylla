@@ -43,6 +43,7 @@ function Keys() {
           desktopIsMac: true,
         })}
         desktopIsMac
+        macKeyNames
         onAction={(action) => window.__terminalKeys.push(action)}
         onArm={() => {}}
         onPaste={() => {}}

@@ -171,6 +171,9 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         // the phone shows the same prompt the computer does. Listing and
         // removing decisions stay on the computer, where Settings shows them.
         attachments::hylla_attachment_trust_set("attachmentId", "decision"),
+        // What the phone reads before it opens a linked file where every file
+        // opens: the file's facts and the owner's answer, by attachment id.
+        attachments::hylla_attachment_trust("attachmentId"),
         settings_cmds::hylla_harness_list(),
         settings_cmds::hylla_harness_upsert("profile"),
         settings_cmds::hylla_harness_delete("name"),
@@ -190,7 +193,11 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_provider_settings_delete("providerId"),
         settings_cmds::hylla_workflow_events("after", "runId", "limit"),
         settings_cmds::hylla_kanban_board(),
+        settings_cmds::hylla_kanban_board_mark(),
+        settings_cmds::hylla_kanban_card("cardId"),
         settings_cmds::hylla_card_delete("request"),
+        settings_cmds::hylla_card_move("request"),
+        settings_cmds::hylla_card_archive("request"),
         settings_cmds::hylla_workflow_upsert("definition"),
         settings_cmds::hylla_workflow_list(),
         settings_cmds::hylla_workflow_get("id"),
@@ -320,6 +327,7 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__TYPING_HOLD_MS", "400"),
                 ("HYLLA_REMOTE_TERMINAL__TYPING_WAIT_LIMIT_MS", "10000"),
                 ("HYLLA_REMOTE_TERMINAL__TYPING_QUEUE_MAX", "256"),
+                ("HYLLA_REMOTE_TERMINAL__REPAINT_HOLD_MS", "100"),
                 ("HYLLA_REMOTE_TERMINAL__OUTBOUND_FRAMES", "256"),
                 ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
                 ("HYLLA_REMOTE_TERMINAL__PENDING_HANDSHAKES", "8"),
@@ -595,6 +603,20 @@ mod tests {
             "the owner's yes lands from the phone: {r:?}"
         );
         pairs.push(("hylla_attachment_trust_set", r, d));
+        let r = p
+            .call(
+                "hylla_attachment_trust",
+                json!({"attachmentId": attachment.id.as_str()}),
+            )
+            .await;
+        let d = seen_typed(
+            attachments::hylla_attachment_trust(st(), attachment.id.as_str().to_owned()).await,
+        );
+        assert!(
+            matches!(&r, Ok(v) if v["state"] == "trusted" && v["path"].is_string()),
+            "the phone reads the file's facts and the answer: {r:?}"
+        );
+        pairs.push(("hylla_attachment_trust", r, d));
         let r = p
             .call(
                 "hylla_attachment_trust_set",
@@ -983,6 +1005,21 @@ mod tests {
         let r = p.call("hylla_kanban_board", json!({})).await;
         let d = seen(settings_cmds::hylla_kanban_board(st()).await);
         pairs.push(("hylla_kanban_board", r, d));
+        let r = p.call("hylla_kanban_board_mark", json!({})).await;
+        let d = seen(settings_cmds::hylla_kanban_board_mark(st()).await);
+        assert!(
+            matches!(&r, Ok(v) if v["mark"].as_str().is_some_and(|m| !m.is_empty())),
+            "{r:?}"
+        );
+        pairs.push(("hylla_kanban_board_mark", r, d));
+        let never = "hylla.work@main/card/no-such-card";
+        let r = p.call("hylla_kanban_card", json!({"cardId": never})).await;
+        let d = seen(settings_cmds::hylla_kanban_card(st(), never.to_owned()).await);
+        assert!(
+            matches!(&r, Ok(v) if v["card"].is_null() && v["free_card"].is_null()),
+            "a card not on the board reads empty: {r:?}"
+        );
+        pairs.push(("hylla_kanban_card", r, d));
         let gone = json!({
             "card_id": "hylla.work@main/card/no-such-card",
             "card_version": "",
@@ -992,6 +1029,31 @@ mod tests {
         let d = seen(settings_cmds::hylla_card_delete(st(), from(&gone)).await);
         assert!(r.is_err(), "an unknown card is refused: {r:?}");
         pairs.push(("hylla_card_delete", r, d));
+        let nowhere = json!({
+            "card_id": "hylla.work@main/card/no-such-card",
+            "card_version": "",
+            "column": "todo",
+        });
+        let r = p.call("hylla_card_move", json!({"request": nowhere})).await;
+        let d = seen(settings_cmds::hylla_card_move(st(), from(&nowhere)).await);
+        assert!(
+            matches!(&r, Err(m) if m.contains("no-such-card") || m.contains("not a column")),
+            "an unknown card or column is refused: {r:?}"
+        );
+        pairs.push(("hylla_card_move", r, d));
+        let unknown = json!({
+            "card_id": "hylla.work@main/card/no-such-card",
+            "card_version": "",
+        });
+        let r = p
+            .call("hylla_card_archive", json!({"request": unknown}))
+            .await;
+        let d = seen(settings_cmds::hylla_card_archive(st(), from(&unknown)).await);
+        assert!(
+            matches!(&r, Err(m) if m.contains("no-such-card")),
+            "an unknown card is refused: {r:?}"
+        );
+        pairs.push(("hylla_card_archive", r, d));
 
         // Argument handling matches Tauri's own refusals.
         let r = p.call("hylla_search", json!({})).await;

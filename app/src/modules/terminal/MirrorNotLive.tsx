@@ -8,6 +8,8 @@ import {
 } from "@/lib/remote/linkStatus";
 import * as React from "react";
 import { useDesktopName } from "./lib/desktopName";
+import { TYPING_NOT_SENT } from "./lib/linkAwayWords";
+import { TerminalCover } from "./TerminalCover";
 
 /**
  * How long a view may go without its stream before it says so. Opening a
@@ -101,43 +103,46 @@ export function LinkLiveCover({
       off();
     };
   }, []);
-  return live ? children : <MirrorNotLive />;
+  // Its writes go over the link and fail while it is away: nothing holds them.
+  return live ? children : <MirrorNotLive typing={TYPING_NOT_SENT} />;
 }
 
 /**
- * Drawn over a mirrored terminal whose stream is away. The screen under it is
- * the last one the computer sent: it must never read as the terminal now, and
- * what is typed into it is held rather than sent, so it says both and offers
- * the way back.
+ * A mirrored desktop terminal holds what is typed until the link is back,
+ * under the desktop's declared wait (`desktopSession`).
  */
-export function MirrorNotLive(): React.ReactElement {
+const TYPING_HELD = "Typing waits until it is back.";
+
+/**
+ * Drawn over a terminal whose stream is away. The screen under it is the last
+ * one the computer sent: it must never read as the terminal now, and what
+ * typing does depends on the terminal beneath, so it says both and offers the
+ * way back.
+ */
+export function MirrorNotLive({
+  typing = TYPING_HELD,
+}: {
+  typing?: string;
+} = {}): React.ReactElement {
   const computer = useDesktopName();
   return (
-    <div
-      data-testid="mirror-not-live"
-      role="status"
-      aria-live="polite"
-      // The keyboard stays with the terminal beneath: what is typed is held
-      // for the link, and a focus change here would drop the keyboard.
-      onMouseDown={(e) => e.preventDefault()}
-      className="absolute inset-0 z-20 flex select-none flex-col items-center justify-center gap-1.5 bg-background/60 px-4 text-center backdrop-blur-[2px]"
+    // What is typed goes to the terminal beneath, held or refused by it.
+    <TerminalCover
+      testId="mirror-not-live"
+      layer="z-20"
+      wash="bg-background/60"
+      action={
+        <Button variant="outline" size="touch" onClick={requestRedial}>
+          Reconnect
+        </Button>
+      }
     >
       {/* One idea per line: what this is, what typing does, the way out. */}
       <span className="text-sm font-medium text-foreground">Not live.</span>
       <span className="text-xs text-muted-foreground">
         This is the last screen from {computer ?? "the computer"}.
       </span>
-      <span className="text-xs text-muted-foreground">
-        Typing waits until it is back.
-      </span>
-      <Button
-        variant="outline"
-        size="touch"
-        className="mt-1"
-        onClick={requestRedial}
-      >
-        Reconnect
-      </Button>
-    </div>
+      <span className="text-xs text-muted-foreground">{typing}</span>
+    </TerminalCover>
   );
 }

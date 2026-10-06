@@ -29,6 +29,15 @@ os.environ[reap.SCRATCH_VAR] = SCRATCH
 os.environ.pop(reap.REQUIRE_MOUNT_VAR, None)
 os.environ.pop(reap.SESSION_ROOT_VAR, None)
 reap.init_root(SCRATCH)
+# CI's runners have no git identity; a developer's machine does, in the global config. A setup
+# commit that needs that identity passes here and fails there, and the failure surfaces as a wrong
+# verdict much later. So every git in this suite sees CI's condition: no global or system config,
+# and no identity guessed from the host name. A repository a case commits in declares its own.
+GITCONFIG = os.path.join(BOX, "gitconfig")
+with open(GITCONFIG, "w") as _fh:
+    _fh.write("[user]\n\tuseConfigOnly = true\n")
+os.environ["GIT_CONFIG_GLOBAL"] = GITCONFIG
+os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
 import lanetest  # noqa: E402
 import lanegraph  # noqa: E402
 
@@ -606,6 +615,95 @@ def build_dir_failures() -> list[str]:
     return bad
 
 
+def foreign_reap_failures() -> list[str]:
+    """`--repo <another repository> <job> --reap` reaps THAT repository's lane: its worktree, its
+    branch once merged into the base it was cut from (`origin/main`, which the local `main` of a
+    package repository lags), and its own `<name>-gate-lane-<job>` build dir. A same-named Hylla
+    lane's build dir and test runtime are not its to touch, and nothing but --reap is offered."""
+    bad = []
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        root = Path(tmp)
+        src = root / "src"
+        (src / "src").mkdir(parents=True)
+        git("init", "-q", "-b", "main", cwd=src)
+        git("config", "user.email", "t@t", cwd=src)
+        git("config", "user.name", "t", cwd=src)
+        (src / "Cargo.toml").write_text('[package]\nname = "probe"\nversion = "0.0.0"\nedition = "2021"\n')
+        (src / "src" / "lib.rs").write_text("pub fn f() {}\n")
+        (src / ".gitignore").write_text("/target\ngraphify-out/\n")
+        # Committed, as bage's is: a build that writes a lock file leaves the lane dirty.
+        subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=src, check=True,
+                       capture_output=True)
+        git("add", "-A", cwd=src)
+        git("commit", "-q", "-m", "feat(x): crate", cwd=src)
+        bage = root / "bage"
+        lane, branch = bage / "lanes" / f"{land.PREFIX}speed", f"{land.BRANCH_PREFIX}speed"
+        # A clone does not carry `src`'s local identity, and the lane's commit needs one. Every step
+        # is checked: an unchecked failed commit leaves the lane dirty and its branch at main, which
+        # reads as --reap refusing a merged lane.
+        def setup(*steps) -> str | None:
+            for args, cwd in steps:
+                done = git(*args, cwd=cwd)
+                if done.returncode:
+                    return (f"control: git {' '.join(args[:2])} in the other repository failed: "
+                            f"{(done.stderr or done.stdout).strip()}")
+            return None
+
+        failed = setup(
+            (("clone", "-q", "--bare", str(src), str(bage)), root),
+            (("config", "user.email", "t@t"), bage),
+            (("config", "user.name", "t"), bage),
+            (("worktree", "add", "-q", str(bage / "main"), "main"), bage),
+            (("update-ref", "refs/remotes/origin/main", "main"), bage),
+            (("worktree", "add", "-q", "--lock", "--reason", "lane pid=999999 job=speed",
+              "-b", branch, str(lane), "main"), bage))
+        if not failed:
+            (lane / "fast.txt").write_text("fast\n")
+            failed = setup((("add", "-A"), lane), (("commit", "-q", "-m", "perf(x): fast"), lane))
+        if failed:
+            return [failed]
+        target = Path(SCRATCH) / "bage-gate-lane-speed"
+        decoy = Path(SCRATCH) / "hylla-gate-lane-speed"
+        for t in (target, decoy):
+            done = subprocess.run(["cargo", "build", "-q", "--offline"], cwd=lane,
+                                  env={**os.environ, "CARGO_TARGET_DIR": str(t)},
+                                  capture_output=True, text=True)
+            if done.returncode != 0:
+                return [f"could not build a real target dir to clean: {done.stderr.strip()}"]
+        reap.write_lane_owner(str(target), str(bage), "speed")
+        app = lanetest.spawn("speed", ["/bin/sleep", "300"], "app", SCRATCH)
+        saved = land.REPO, land.LANES
+        try:
+            for argv in (("-m", "feat(x): land it"), ("--check",)):
+                if land_main("--repo", str(bage), "speed", *argv) == 0 or not lane.is_dir():
+                    bad.append(f"another repository's lane was offered {argv[0]}, not only --reap")
+            if land_main("--repo", str(bage), "speed", "--reap") == 0 or not lane.is_dir():
+                bad.append("--reap took another repository's lane not yet merged into origin/main")
+            # Merged on the remote only: the package's local main still lags, as bage's does.
+            tip = git("rev-parse", branch, cwd=bage).stdout.strip()
+            git("update-ref", "refs/remotes/origin/main", tip, cwd=bage)
+            if land_main("--repo", str(bage), "speed", "--reap") != 0:
+                bad.append("--reap refused another repository's lane merged into origin/main")
+            if lane.exists():
+                bad.append("--reap left another repository's lane worktree")
+            if git("branch", "--list", branch, cwd=bage).stdout.strip():
+                bad.append("--reap left another repository's merged lane branch")
+            if target.exists() and any(target.rglob("*.rlib")):
+                bad.append("--reap left cargo artifacts in another repository's lane build dir")
+            if not any(decoy.rglob("*.rlib")):
+                bad.append("--reap of another repository's lane cleaned the same-named Hylla dir")
+            if lanetest.identity(app) is None:
+                bad.append("--reap of another repository's lane stopped a Hylla lane's test app")
+        finally:
+            land.REPO, land.LANES = saved
+            if lanetest.identity(app) is not None:
+                os.kill(app, 9)
+            lanetest.release("speed", SCRATCH)
+            shutil.rmtree(decoy, ignore_errors=True)
+            shutil.rmtree(target, ignore_errors=True)
+    return bad
+
+
 REFUSED = [
     ("Feat(x): capitalised type", "not a conventional type"),
     ("banana(x): unknown type", "not a conventional type"),
@@ -706,6 +804,7 @@ def main() -> int:
     failures.extend(unremovable_failures())
     failures.extend(orphan_lane_failures())
     failures.extend(build_dir_failures())
+    failures.extend(foreign_reap_failures())
     failures.extend(scratch_guard_failures())
 
     for line in failures:

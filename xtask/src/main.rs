@@ -1,7 +1,7 @@
 //! Hylla gate runner (matklad `xtask` pattern).
 //!
 //! `cargo xtask ci` is the local aggregate merge gate. Its stages are the manifest guards
-//! (duplicate dependencies and unused-dependency ignore reasons among them), fmt-check, clippy
+//! (unused and duplicate dependencies among them), fmt-check, clippy
 //! with denied warnings, tests, the
 //! coverage floor, doctests, and the size report, which never fails. It
 //! intentionally shells out to the real cargo subcommands. Root hosted CI runs its own lint + nextest workflow
@@ -11,19 +11,19 @@
 //! never a silent false PASS — per the project rule that a skipped tier must be visible.
 //!
 //! Subcommands:
-//!   ci         env-guard → test-doubles-guard → exact-pins → unused-dep ignore reasons
-//!              → duplicate-deps
+//!   ci         env-guard → test-doubles-guard → exact-pins → unused-deps → duplicate-deps
 //!              → doc-counts → doc-foundation → fmt --check → clippy -D warnings
 //!              → test+coverage (floor 70%) → doctests → tree-leaks → size (report only)
 //!   fmt        cargo fmt --all
 //!   lint       cargo clippy --all-targets --all-features -- -D warnings
 //!   test       cargo nextest run (fallback: cargo test)
-//!   coverage   cargo llvm-cov ... --fail-under-lines 70
+//!   coverage   cargo llvm-cov ... then a JSON report judged against the 70% floor; a refused
+//!              profile is named as a merge failure, never as a shortfall (coverage.rs)
 //!   doctests   cargo test --doc --workspace (nextest cannot run doctests)
 //!   size       release-build hylla-cli; REPORT its size and the biggest growth by crate, never fail
 //!   unused-deps
-//!              cargo-shear over every Cargo graph: a declared but unused dependency fails.
-//!              No gate runs it until cargo-shear is approved (DL-382)
+//!              cargo-shear over every Cargo graph: a declared but unused dependency fails
+//!              unless ignored with a reason in that manifest's cargo-shear metadata
 //!   duplicate-deps
 //!              cargo-deny bans per graph: two versions of one crate fail unless listed with a reason
 //!   env-guard  deny std::env::var/vars reads outside hylla-config (INV-010)
@@ -49,12 +49,7 @@
 //!              set; `pre-push` runs them on a clean checkout of the pushed commit, adding the
 //!              Linux jobs in act for Linux-only changes; `release-check` runs every job, Linux
 //!              ones in act
-//!   install-hooks [--uninstall]
-//!              pre-push shim in the effective hooks dir, running .githooks/pre-push (and any
-//!              pre-push it displaced) so `git push` runs `ci-job pre-push` first; never sets
-//!              core.hooksPath (hooks.rs)
 //!   doctor     OK/MISSING per tool the local CI needs; non-zero on a required miss (doctor.rs)
-//!   setup      install-hooks, then doctor
 
 mod act;
 mod action_pins;
@@ -62,7 +57,9 @@ mod advisory_ignores;
 mod bench;
 mod case_guard;
 mod ci_job;
+mod coverage;
 mod dep_hygiene;
+mod dependency_guard;
 mod doc_counts;
 mod doc_foundation;
 mod doctor;
@@ -70,7 +67,6 @@ mod env_guard;
 mod exact_pins;
 mod fmt_gate;
 mod foundation;
-mod hooks;
 mod licences;
 mod owned_pins;
 mod prepush;
@@ -138,17 +134,7 @@ fn main() -> Result<()> {
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
-        Some("install-hooks") => hooks::run(
-            &workspace_root()?,
-            &std::env::args().skip(2).collect::<Vec<_>>(),
-        ),
         Some("doctor") => doctor::run(&workspace_root()?),
-        Some("setup") => {
-            let root = workspace_root()?;
-            hooks::run(&root, &[])?;
-            println!();
-            doctor::run(&root)
-        }
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
@@ -156,7 +142,7 @@ fn main() -> Result<()> {
                  |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation|owned-pins\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\
-                 |install-hooks [--uninstall]|doctor|setup>",
+                 |doctor>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);
@@ -174,11 +160,8 @@ fn ci_steps() -> Vec<CiStep> {
         ("env-guard", env_guard::check),
         ("test-doubles-guard", test_doubles_guard::check),
         ("exact-pins", exact_pins::check),
-        // Reasons only: cargo-shear is not a gate until approved (DL-382).
-        (
-            "unused-dep ignore reasons",
-            dep_hygiene::ignore_reasons_check,
-        ),
+        // Every ignore's reason, then cargo-shear over every graph (DL-401 item 2).
+        ("unused-deps", dep_hygiene::unused),
         ("duplicate-deps", dep_hygiene::duplicates),
         ("doc-counts", doc_counts::check),
         ("doc-foundation", doc_foundation::check),
@@ -308,16 +291,22 @@ fn coverage() -> Result<()> {
             runner,
         ],
     )?;
-    run(
-        "cargo",
-        &[
-            "llvm-cov",
-            "report",
-            "--fail-under-lines",
-            &COVERAGE_FLOOR.to_string(),
-        ],
-    )
-    .with_context(|| format!("line coverage is below the {COVERAGE_FLOOR}% floor"))?;
+    let args = ["llvm-cov", "report", "--json", "--summary-only"];
+    let out = Command::new("cargo")
+        .args(args)
+        .output()
+        .with_context(|| format!("failed to spawn `cargo {}`", args.join(" ")))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    eprint!("{stderr}");
+    let percent = coverage::judge(
+        out.status.success(),
+        &out.status.to_string(),
+        &stdout,
+        &stderr,
+        COVERAGE_FLOOR,
+    )?;
+    println!("line coverage {percent:.2}% (floor {COVERAGE_FLOOR}%)");
     Ok(())
 }
 
@@ -422,6 +411,20 @@ mod ci_tests {
         assert!(
             tree_leaks::behaves_as_the_leak_check(steps[leaks].1),
             "the tree-leaks step does not run the leak check"
+        );
+    }
+
+    /// DL-401 item 2: an unused dependency fails a gate. The step reads manifests and source
+    /// only, so it runs with the other manifest guards, before anything builds.
+    #[test]
+    fn ci_runs_the_unused_dependency_check_before_the_build() {
+        let steps = ci_steps();
+        let at = |label: &str| steps.iter().position(|(l, _)| *l == label);
+        let unused = at("unused-deps").expect("cargo xtask ci has no unused-deps step");
+        assert!(unused < at("clippy -D warnings").unwrap());
+        assert!(
+            at("unused-dep ignore reasons").is_none(),
+            "the reasons check runs inside unused-deps; a second copy runs it twice"
         );
     }
 }

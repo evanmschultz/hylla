@@ -10,6 +10,7 @@ use std::net::SocketAddr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::db::Query;
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::seed::{SeedRow, canonical_hash, record_shipped, seed_record, seed_set};
 use crate::util;
@@ -77,6 +78,9 @@ pub struct PhoneLinkTuning {
     pub typing_hold_ms: u64,
     pub typing_wait_limit_ms: u64,
     pub typing_queue_max: u64,
+    /// How long a full-screen program is kept a row taller to make it redraw
+    /// for a phone; it must read the taller size within this many milliseconds.
+    pub repaint_hold_ms: u64,
     pub outbound_frames: u64,
     pub concurrent_calls: u64,
     pub pending_handshakes: u64,
@@ -383,9 +387,9 @@ impl SettingsDb {
             vec![SeedRow {
                 key: PHONE_LINK_KEY.to_owned(),
                 params: vec![
-                    libsql::Value::Text(PHONE_LINK_KEY.to_owned()),
-                    libsql::Value::Text(value),
-                    libsql::Value::Text(now.clone()),
+                    crate::db::Value::Text(PHONE_LINK_KEY.to_owned()),
+                    crate::db::Value::Text(value),
+                    crate::db::Value::Text(now.clone()),
                 ],
             }],
             &now,
@@ -437,9 +441,13 @@ impl SettingsDb {
         let held = commands_hash(&link.commands)?;
         if held == commands_hash(&shipped_full_app_commands()?)? {
             let now = util::now_rfc3339()?;
-            let tx = begin_migration_tx(self.conn()).await?;
-            record_shipped(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY, &held, &now).await?;
-            commit_migration_tx(tx).await?;
+            self.conn()
+                .with_conn(move |conn| {
+                    let tx = begin_migration_tx(conn)?;
+                    record_shipped(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY, &held, &now)?;
+                    commit_migration_tx(tx)
+                })
+                .await?;
         }
         Ok(())
     }
@@ -459,65 +467,64 @@ impl SettingsDb {
             .map(|list| commands_hash(list))
             .collect::<Result<Vec<_>, _>>()?;
         let now = util::now_rfc3339()?;
-        let tx = begin_migration_tx(self.conn()).await?;
-        let stored = {
-            let mut rows = tx
-                .query(
-                    "SELECT value FROM settings WHERE key = ?1",
-                    [PHONE_LINK_KEY],
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_migration_tx(conn)?;
+                let stored = tx
+                    .query(
+                        "SELECT value FROM settings WHERE key = ?1",
+                        [PHONE_LINK_KEY],
+                    )
+                    .seal()?
+                    .next()
+                    .map(|row| row.get::<String>(0).seal())
+                    .transpose()?;
+                // A row that does not parse is left to the read path, which names it.
+                let link = stored.and_then(|text| serde_json::from_str::<PhoneLink>(&text).ok());
+                let Some(mut link) = link.filter(|l| !l.commands.is_empty()) else {
+                    tx.rollback().seal()?;
+                    return Ok(FullAppFollow::NotChosen);
+                };
+                let held = commands_hash(&link.commands)?;
+                if held == shipped {
+                    record_shipped(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY, &shipped, &now)?;
+                    commit_migration_tx(tx)?;
+                    return Ok(FullAppFollow::Current);
+                }
+                let recorded = seed_record(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY)?;
+                // A record is what this install last held as the whole app, so it
+                // alone decides. The earlier lists stand in only where no release
+                // recorded one: a list cut down by hand can equal an earlier list.
+                let unedited = match recorded.flatten() {
+                    Some(recorded) => recorded == held,
+                    None => previous.contains(&held),
+                };
+                // No save writes a name twice, so a row that has one was written
+                // around the save and is its owner's.
+                let names: BTreeSet<&str> = link.commands.iter().map(String::as_str).collect();
+                let unedited = unedited && names.len() == link.commands.len();
+                if !unedited {
+                    tx.rollback().seal()?;
+                    return Ok(FullAppFollow::EditedKept {
+                        missing: full_app_missing(&link.commands)?,
+                    });
+                }
+                let added = full_app_missing(&link.commands)?;
+                link.commands = full;
+                tx.execute(
+                    "UPDATE settings SET value = ?1, updated_at = ?2 WHERE key = ?3",
+                    [
+                        crate::db::Value::Text(serde_json::to_string(&link)?),
+                        crate::db::Value::Text(now.clone()),
+                        crate::db::Value::Text(PHONE_LINK_KEY.to_owned()),
+                    ],
                 )
-                .await
                 .seal()?;
-            match rows.next().await.seal()? {
-                Some(row) => Some(row.get::<String>(0).seal()?),
-                None => None,
-            }
-        };
-        // A row that does not parse is left to the read path, which names it.
-        let link = stored.and_then(|text| serde_json::from_str::<PhoneLink>(&text).ok());
-        let Some(mut link) = link.filter(|l| !l.commands.is_empty()) else {
-            tx.rollback().await.seal()?;
-            return Ok(FullAppFollow::NotChosen);
-        };
-        let held = commands_hash(&link.commands)?;
-        if held == shipped {
-            record_shipped(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY, &shipped, &now).await?;
-            commit_migration_tx(tx).await?;
-            return Ok(FullAppFollow::Current);
-        }
-        let recorded = seed_record(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY).await?;
-        // A record is what this install last held as the whole app, so it
-        // alone decides. The earlier lists stand in only where no release
-        // recorded one: a list cut down by hand can equal an earlier list.
-        let unedited = match recorded.flatten() {
-            Some(recorded) => recorded == held,
-            None => previous.contains(&held),
-        };
-        // No save writes a name twice, so a row that has one was written
-        // around the save and is its owner's.
-        let names: BTreeSet<&str> = link.commands.iter().map(String::as_str).collect();
-        let unedited = unedited && names.len() == link.commands.len();
-        if !unedited {
-            tx.rollback().await.seal()?;
-            return Ok(FullAppFollow::EditedKept {
-                missing: full_app_missing(&link.commands)?,
-            });
-        }
-        let added = full_app_missing(&link.commands)?;
-        link.commands = full;
-        tx.execute(
-            "UPDATE settings SET value = ?1, updated_at = ?2 WHERE key = ?3",
-            [
-                libsql::Value::Text(serde_json::to_string(&link)?),
-                libsql::Value::Text(now.clone()),
-                libsql::Value::Text(PHONE_LINK_KEY.to_owned()),
-            ],
-        )
-        .await
-        .seal()?;
-        record_shipped(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY, &shipped, &now).await?;
-        commit_migration_tx(tx).await?;
-        Ok(FullAppFollow::Updated { added })
+                record_shipped(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY, &shipped, &now)?;
+                commit_migration_tx(tx)?;
+                Ok(FullAppFollow::Updated { added })
+            })
+            .await
     }
 }
 
@@ -682,6 +689,14 @@ mod tests {
     /// A file stamped just before the recheck step, holding `row`, as a build
     /// that predates the step wrote it.
     async fn pre_step_file(row: &serde_json::Value) -> (tempfile::TempDir, camino::Utf8PathBuf) {
+        before_step(row, crate::migrate::PHONE_LINK_RECHECK_STEP).await
+    }
+
+    /// A file stamped just before `step`, holding `row`.
+    async fn before_step(
+        row: &serde_json::Value,
+        step: i64,
+    ) -> (tempfile::TempDir, camino::Utf8PathBuf) {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf-8 path");
@@ -690,10 +705,7 @@ mod tests {
             .await
             .expect("the old row is written");
         db.conn()
-            .execute_batch(&format!(
-                "PRAGMA user_version = {}",
-                crate::migrate::PHONE_LINK_RECHECK_STEP - 1
-            ))
+            .execute_batch(&format!("PRAGMA user_version = {}", step - 1))
             .await
             .expect("the file predates the step");
         assert!(
@@ -731,8 +743,133 @@ mod tests {
         );
     }
 
+    /// A row saved before `repaint_hold_ms` existed, opened by this build.
+    #[tokio::test]
+    async fn a_pre_step_row_without_the_repaint_hold_gains_the_shipped_value() {
+        let saved = on("100.64.0.1:4960");
+        let mut old_shape = serde_json::to_value(&saved).expect("json");
+        old_shape["tuning"]
+            .as_object_mut()
+            .expect("an object")
+            .remove("repaint_hold_ms");
+        let (_dir, path) = before_step(&old_shape, crate::migrate::PHONE_LINK_REPAINT_STEP).await;
+
+        let db = SettingsDb::open(&path).await.expect("reopen migrates");
+        let shipped = shipped_phone_link()
+            .expect("seed parses")
+            .tuning
+            .repaint_hold_ms;
+        assert_eq!(
+            (shipped > 0, db.phone_link().await.expect("reads cleanly")),
+            (
+                true,
+                Some(PhoneLink {
+                    tuning: PhoneLinkTuning {
+                        repaint_hold_ms: shipped,
+                        ..saved.tuning.clone()
+                    },
+                    ..saved
+                })
+            )
+        );
+    }
+
+    /// The replay size every release before the raise shipped.
+    const OLD_SHIPPED_REPLAY: u64 = 262_144;
+    const TWO_MIB: u64 = 2 * 1024 * 1024;
+
+    /// A file stamped just before the replay raise, holding `row` as an earlier
+    /// build saved it. Unlike [`before_step`], the row reads cleanly already:
+    /// the raise changes a value, not the shape.
+    async fn before_the_replay_raise(row: &PhoneLink) -> (tempfile::TempDir, camino::Utf8PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf-8 path");
+        let db = SettingsDb::open(&path).await.expect("open");
+        db.setting_set(PHONE_LINK_KEY, &serde_json::to_value(row).expect("json"))
+            .await
+            .expect("the old row is written");
+        db.conn()
+            .execute_batch(&format!(
+                "PRAGMA user_version = {}",
+                crate::migrate::PHONE_LINK_REPLAY_STEP - 1
+            ))
+            .await
+            .expect("the file predates the raise");
+        (dir, path)
+    }
+
+    fn with_replay(bytes: u64) -> PhoneLink {
+        let mut link = on("100.64.0.1:4960");
+        link.tuning.replay_ring_bytes = bytes;
+        link
+    }
+
+    #[test]
+    fn the_shipped_replay_is_two_mib() {
+        assert_eq!(
+            shipped_phone_link()
+                .expect("seed parses")
+                .tuning
+                .replay_ring_bytes,
+            TWO_MIB
+        );
+    }
+
+    /// A shipped default change reaches an existing install: a row still at
+    /// the old shipped size is raised, and every other field it holds is kept.
+    #[tokio::test]
+    async fn an_existing_install_at_the_old_shipped_replay_is_raised_to_the_new_one() {
+        let saved = with_replay(OLD_SHIPPED_REPLAY);
+        let (_dir, path) = before_the_replay_raise(&saved).await;
+
+        let db = SettingsDb::open(&path).await.expect("reopen migrates");
+        assert_eq!(
+            db.phone_link().await.expect("reads cleanly"),
+            Some(PhoneLink {
+                tuning: PhoneLinkTuning {
+                    replay_ring_bytes: TWO_MIB,
+                    ..saved.tuning.clone()
+                },
+                ..saved
+            })
+        );
+    }
+
+    /// A size the user chose is theirs: smaller, larger, or one byte off the
+    /// old default, the row and its stamp are left exactly as they were.
+    #[tokio::test]
+    async fn a_replay_size_the_user_chose_is_left_exactly_as_it_was() {
+        for chosen in [65_536, OLD_SHIPPED_REPLAY + 1, 1_048_576, 8 * 1_048_576] {
+            let (_dir, path) = before_the_replay_raise(&with_replay(chosen)).await;
+            let unmigrated = crate::db::Connection::open(path.as_std_path())
+                .await
+                .expect("raw open");
+            let stamped = raw_row(&unmigrated).await;
+            drop(unmigrated);
+
+            let db = SettingsDb::open(&path).await.expect("reopen migrates");
+            assert_eq!(raw_row(db.conn()).await, stamped, "{chosen}");
+        }
+    }
+
+    /// A fresh install is seeded with the new size and the raise finds
+    /// nothing to do.
+    #[tokio::test]
+    async fn a_new_install_gets_the_two_mib_replay() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_phone_link().await.expect("seed");
+        assert_eq!(
+            db.phone_link()
+                .await
+                .expect("read")
+                .map(|l| l.tuning.replay_ring_bytes),
+            Some(TWO_MIB)
+        );
+    }
+
     /// The stored text and its stamp, exactly as on disk.
-    async fn raw_row(conn: &libsql::Connection) -> (String, String) {
+    async fn raw_row(conn: &crate::db::Connection) -> (String, String) {
         let mut rows = conn
             .query(
                 "SELECT value, updated_at FROM settings WHERE key = ?1",
@@ -740,7 +877,7 @@ mod tests {
             )
             .await
             .expect("query");
-        let row = rows.next().await.expect("step").expect("a row");
+        let row = rows.next().expect("a row");
         (
             row.get::<String>(0).expect("value"),
             row.get::<String>(1).expect("updated_at"),
@@ -758,12 +895,9 @@ mod tests {
             }
             let (_dir, path) = pre_step_file(&row).await;
             // Read around `SettingsDb::open`, which would migrate first.
-            let unmigrated = libsql::Builder::new_local(path.as_std_path())
-                .build()
+            let unmigrated = crate::db::Connection::open(path.as_std_path())
                 .await
-                .expect("raw open")
-                .connect()
-                .expect("connect");
+                .expect("raw open");
             let stamped = raw_row(&unmigrated).await;
             let db = SettingsDb::open(&path).await.expect("reopen migrates");
 
@@ -779,8 +913,8 @@ mod tests {
     }
 
     /// The earlier lists hold each list once, all inside this release's, and
-    /// the release before this one's among them: this release's less the one
-    /// command it adds.
+    /// the release before this one's among them: this release's less the
+    /// commands it adds.
     #[test]
     fn the_earlier_whole_app_lists_are_distinct_and_grow_into_this_one() {
         let sets: Vec<BTreeSet<String>> = earlier_full_app_lists()
@@ -793,7 +927,12 @@ mod tests {
             .collect();
         let distinct: BTreeSet<&BTreeSet<String>> = sets.iter().collect();
         let mut before_this = shipped.clone();
-        let added = ["hylla_attachment_trust_set"].map(|c| before_this.remove(c));
+        let added = [
+            "hylla_attachment_trust",
+            "hylla_card_move",
+            "hylla_card_archive",
+        ]
+        .map(|c| before_this.remove(c));
         assert_eq!(
             (
                 sets.len(),
@@ -802,7 +941,7 @@ mod tests {
                 added,
                 sets.contains(&before_this),
             ),
-            (7, 7, true, [true], true)
+            (9, 9, true, [true, true, true], true)
         );
     }
 
@@ -1004,14 +1143,17 @@ mod tests {
             ..on("100.64.0.1:4960")
         };
         db.phone_link_set(&whole).await.expect("save");
-        let tx = begin_migration_tx(db.conn()).await.expect("tx");
-        assert_eq!(
-            seed_record(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY)
-                .await
-                .expect("record"),
-            Some(Some(commands_hash(&full).expect("hash")))
-        );
-        commit_migration_tx(tx).await.expect("commit");
+        let recorded = db
+            .conn()
+            .with_conn(|conn| {
+                let tx = begin_migration_tx(conn)?;
+                let recorded = seed_record(&tx, FULL_APP_SEED_SET, FULL_APP_SEED_KEY)?;
+                commit_migration_tx(tx)?;
+                Ok::<_, SettingsError>(recorded)
+            })
+            .await
+            .expect("record");
+        assert_eq!(recorded, Some(Some(commands_hash(&full).expect("hash"))));
         assert_eq!(
             db.phone_link_follow_full_app().await.expect("follow"),
             FullAppFollow::Current

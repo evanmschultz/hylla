@@ -12,7 +12,7 @@
 //! outside this crate consumes its error types), which is exactly the case
 //! the project's error-handling rule carves out for `anyhow`; the typed
 //! errors from every library crate this CLI calls into (`hylla-config`,
-//! `hylla-model`, `hylla-storage-libsql`, `hylla-skill`, `hylla-ingest`,
+//! `hylla-model`, `hylla-storage-sqlite`, `hylla-skill`, `hylla-ingest`,
 //! `hylla-mcp`) stay fully reachable via `anyhow::Error::downcast_ref` (see
 //! `cmd::ingest`'s and `cmd::skill`'s own tests) — `anyhow` layers
 //! human-readable context without erasing them.
@@ -20,7 +20,6 @@
 pub mod capability;
 pub mod common;
 pub mod config;
-pub mod data;
 pub mod ingest;
 pub mod lsp;
 pub mod policy;
@@ -78,12 +77,6 @@ pub enum Commands {
         /// Which configuration action to run.
         #[command(subcommand)]
         action: config::ConfigAction,
-    },
-    /// On-disk data management (legacy `.hylla/` migration).
-    Data {
-        /// Which data action to run.
-        #[command(subcommand)]
-        action: data::DataAction,
     },
     /// Trust-store inspection + editing (the GDD/edit consent gate — WAVE2 T3).
     Trust(trust::TrustArgs),
@@ -150,10 +143,6 @@ pub enum WorkflowAction {
 pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
     let json = cli.json;
     let config_path = cli.config.as_deref();
-    // Startup probe: one stderr warning iff legacy `.hylla/` data
-    // sits unmigrated at the default location; advisory-only + silent otherwise
-    // (see `data::warn_if_legacy_present`), so it never gates the subcommand.
-    data::warn_if_legacy_present(config_path);
     match cli.command {
         Commands::Serve(args) => {
             serve::run(config_path, &args).await?;
@@ -185,7 +174,6 @@ pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
             }
         },
         Commands::Config { action } => Ok(Some(Report::Config(config::run(config_path, action)?))),
-        Commands::Data { action } => Ok(Some(Report::Migrate(data::run(config_path, action)?))),
         Commands::Trust(args) => Ok(Some(Report::Trust(trust::run(config_path, args).await?))),
         Commands::Lsp(args) => Ok(Some(Report::Lsp(lsp::run(config_path, args).await?))),
         Commands::Routes(args) => Ok(Some(Report::Routes(routes::run(config_path, args).await?))),

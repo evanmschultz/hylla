@@ -1,8 +1,19 @@
 import { spawnSync } from "node:child_process";
 import { X509Certificate, createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll } from "vitest";
 
 /**
  * A stand-in keychain for `apple-team.sh`: a `security` on PATH that answers
@@ -45,6 +56,31 @@ export function certList(certs: Cert[]): string {
 }
 
 /**
+ * The one executable copy of stub-tools.sh a test file runs, made on first use.
+ *
+ * One per test file, linked to by every stub, because macOS charges the first
+ * exec of each newly created executable file: a stub written per test paid
+ * that on every test (stub-tools.sh has the numbers). A copy, because the
+ * tracked file carries no executable bit and a test must not change its mode.
+ */
+let stubTools: string | undefined;
+afterAll(() => {
+  if (stubTools !== undefined) rmSync(dirname(stubTools), { recursive: true, force: true });
+  stubTools = undefined;
+});
+
+/** Puts a stand-in for the tool `name` in `dir`, creating `dir` if need be. */
+export function linkStubTool(dir: string, name: "security" | "codesign" | "xcrun" | "tauri") {
+  if (stubTools === undefined) {
+    stubTools = join(mkdtempSync(join(tmpdir(), "stub-tools-")), "stub-tools.sh");
+    copyFileSync(join(dirname(fileURLToPath(import.meta.url)), "stub-tools.sh"), stubTools);
+    chmodSync(stubTools, 0o755);
+  }
+  mkdirSync(dir, { recursive: true });
+  symlinkSync(stubTools, join(dir, name));
+}
+
+/**
  * A bin dir holding the stub `security`. It logs every call to `calls`, and
  * answers from the files `identities` and `certs`, exiting with the number in
  * `identity-exit` when that file exists.
@@ -52,21 +88,8 @@ export function certList(certs: Cert[]): string {
 export function stubKeychain(identities: string, certs: string): { bin: string; dir: string } {
   const dir = mkdtempSync(join(tmpdir(), "apple-team-"));
   const bin = join(dir, "bin");
-  mkdirSync(bin);
   writeFileSync(join(dir, "identities"), identities);
   writeFileSync(join(dir, "certs"), certs);
-  writeFileSync(
-    join(bin, "security"),
-    `#!/usr/bin/env bash
-d=${JSON.stringify(dir)}
-echo "$*" >> "$d/calls"
-case "$1" in
-  find-identity) cat "$d/identities"; [[ -f "$d/identity-exit" ]] && exit "$(cat "$d/identity-exit")"; exit 0 ;;
-  find-certificate) cat "$d/certs" ;;
-  *) exit 99 ;;
-esac
-`,
-  );
-  chmodSync(join(bin, "security"), 0o755);
+  linkStubTool(bin, "security");
   return { bin, dir };
 }

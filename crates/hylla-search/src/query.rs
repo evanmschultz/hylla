@@ -446,7 +446,7 @@ mod tests {
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder,
         SnapshotWindow,
     };
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -500,12 +500,12 @@ mod tests {
 
     /// `parser` matches the text; `lexer` (which it calls) and `caller` (which
     /// calls it) share no text with the query — only the graph can surface them.
-    async fn fixture() -> (LibsqlStorage, Vec<Node>) {
+    async fn fixture() -> (SqliteStorage, Vec<Node>) {
         let parser = node("parser.rs", "parse_tokens", "parse the token stream");
         let lexer = node("lexer.rs", "next_char", "advance one character");
         let caller = node("main.rs", "run", "entry point");
         let noise = node("noise.rs", "unrelated", "nothing to see");
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         storage.ensure_search_schema().await.expect("search schema");
         let nodes = vec![parser, lexer, caller, noise];
@@ -776,7 +776,7 @@ mod tests {
     /// reports when matches remain beyond it.
     #[tokio::test]
     async fn the_keyword_leg_reads_past_one_index_page_to_its_depth() {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         storage.ensure_search_schema().await.expect("search schema");
         let many: Vec<Node> = (0..45)

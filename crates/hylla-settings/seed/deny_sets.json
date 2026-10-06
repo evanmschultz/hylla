@@ -1,7 +1,7 @@
 [
   {
     "name": "claude-concept",
-    "note": "Claude Code concept agent: no builtin tool, no inherited settings, a few turns. Only the concept write reaches Hylla. argv_allow is what a declaration may carry, not the capability boundary.",
+    "note": "Claude Code concept agent: no builtin tool, no inherited settings, a few turns. Only the concept write reaches Hylla. Board-only by default: Hylla's agents talk only through the board (DL-348 item 18), so SendMessage and ListAgents are denied and crossSessionInbound is refuse; a floor you declare may turn messaging back on. argv_allow is what a declaration may carry, not the capability boundary.",
     "deny_set": {
       "deny": [
         "Bash",
@@ -10,7 +10,9 @@
         "Write",
         "NotebookEdit",
         "Glob",
-        "Grep"
+        "Grep",
+        "SendMessage",
+        "ListAgents"
       ],
       "allow": [
         "mcp__hylla__*"
@@ -35,6 +37,7 @@
         "disableBundledSkills": true,
         "disableWorkflows": true,
         "enableArtifact": false,
+        "crossSessionInbound": "refuse",
         "env": {
           "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
           "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
@@ -54,7 +57,7 @@
   },
   {
     "name": "claude-default",
-    "note": "Claude Code default: nothing inherited, no builtin tool. The agent keeps the sealed Hylla MCP, its prompt and the seeded protocol. argv_allow is what a declaration may carry, not the capability boundary.",
+    "note": "Claude Code default: nothing inherited, no builtin tool. The agent keeps the sealed Hylla MCP, its prompt and the seeded protocol. Board-only by default: Hylla's agents talk only through the board (DL-348 item 18), so SendMessage and ListAgents are denied and crossSessionInbound is refuse; a floor you declare may turn messaging back on. argv_allow is what a declaration may carry, not the capability boundary.",
     "deny_set": {
       "deny": [
         "Bash",
@@ -63,7 +66,9 @@
         "Write",
         "NotebookEdit",
         "Glob",
-        "Grep"
+        "Grep",
+        "SendMessage",
+        "ListAgents"
       ],
       "allow": [
         "mcp__hylla__*"
@@ -78,7 +83,8 @@
         ""
       ],
       "settings": {
-        "autoMemoryEnabled": false
+        "autoMemoryEnabled": false,
+        "crossSessionInbound": "refuse"
       },
       "argv_allow": [
         "claude",
@@ -91,7 +97,7 @@
   },
   {
     "name": "claude-gdd",
-    "note": "Claude Code GDD agent: no builtin file or shell tool; it edits through Hylla's GDD tools. Default prompt, effort and turns. argv_allow is what a declaration may carry, not the capability boundary.",
+    "note": "Claude Code GDD agent: no builtin file or shell tool; it edits through Hylla's GDD tools. Default prompt, effort and turns. Board-only by default: Hylla's agents talk only through the board (DL-348 item 18), so SendMessage and ListAgents are denied and crossSessionInbound is refuse; a floor you declare may turn messaging back on. argv_allow is what a declaration may carry, not the capability boundary.",
     "deny_set": {
       "deny": [
         "Bash",
@@ -100,7 +106,9 @@
         "Write",
         "NotebookEdit",
         "Glob",
-        "Grep"
+        "Grep",
+        "SendMessage",
+        "ListAgents"
       ],
       "allow": [
         "mcp__hylla__*"
@@ -124,6 +132,7 @@
         "disableBundledSkills": true,
         "disableWorkflows": true,
         "enableArtifact": false,
+        "crossSessionInbound": "refuse",
         "env": {
           "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
           "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
@@ -143,7 +152,7 @@
   },
   {
     "name": "claude-summary",
-    "note": "Claude Code summary agent: no builtin tool, no memory, hook, skill or subagent, at most 4 turns. Only the summary write reaches Hylla. argv_allow is what a declaration may carry, not the capability boundary.",
+    "note": "Claude Code summary agent: no builtin tool, no memory, hook, skill or subagent, at most 4 turns. Only the summary write reaches Hylla. Board-only by default: Hylla's agents talk only through the board (DL-348 item 18), so SendMessage and ListAgents are denied and crossSessionInbound is refuse; a floor you declare may turn messaging back on. argv_allow is what a declaration may carry, not the capability boundary.",
     "deny_set": {
       "deny": [
         "Bash",
@@ -152,7 +161,9 @@
         "Write",
         "NotebookEdit",
         "Glob",
-        "Grep"
+        "Grep",
+        "SendMessage",
+        "ListAgents"
       ],
       "allow": [
         "mcp__hylla__*"
@@ -177,6 +188,7 @@
         "disableBundledSkills": true,
         "disableWorkflows": true,
         "enableArtifact": false,
+        "crossSessionInbound": "refuse",
         "env": {
           "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
           "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",

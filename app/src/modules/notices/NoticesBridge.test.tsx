@@ -80,7 +80,6 @@ import {
   NOTICE_FROM_EARLIER,
   NOTICE_TOO_OLD,
   openTappedTerminal,
-  QUESTION_GONE,
   STAYED,
   TERMINAL_GONE,
   TERMINAL_RESTARTED,
@@ -112,6 +111,9 @@ function boardWith(questions: KanbanQuestion[]): KanbanBoard {
         run_id: "r",
         step_key: "s",
         column: "x",
+        author: "runtime",
+        created_seq: 1,
+        updated_seq: 1,
         comments: [],
         questions,
         outcomes: [],
@@ -258,51 +260,25 @@ describe("a clicked notice", () => {
     expect(onActivate).not.toHaveBeenCalled();
   });
 
-  it("for a question whose card was deleted stays put and says so", async () => {
-    mount({ loadBoard: async () => EMPTY });
-
-    await click({ kind: "question", questionId: Q1.id });
-
-    await vi.waitFor(() =>
-      expect(toast.error).toHaveBeenCalledWith(
-        QUESTION_GONE,
-        expect.anything(),
-      ),
-    );
-    expect(link.requestQuestion).not.toHaveBeenCalled();
-    expect(toast).not.toHaveBeenCalled();
-  });
-
-  it("for a question when the board cannot be read stays put and says so", async () => {
-    mount({
-      loadBoard: async () => {
-        throw new Error("work.db is locked");
-      },
-    });
-
-    await click({ kind: "question", questionId: Q1.id });
-
-    await vi.waitFor(() =>
-      expect(toast.error).toHaveBeenCalledWith(
-        "Could not read the board.",
-        expect.objectContaining({
-          description: expect.stringContaining("work.db is locked"),
-        }),
-      ),
-    );
-    expect(link.requestQuestion).not.toHaveBeenCalled();
-    expect(toast).not.toHaveBeenCalled();
-  });
-
-  it("for a question still on the board opens it", async () => {
-    mount({ loadBoard: async () => boardWith([Q1]) });
+  // The board reads itself fresh for a linked question and says there when it
+  // is gone (`KanbanPage`), so a read here first would be the same read twice.
+  it("for a question asks the board to open it, with no read of its own, and offers the way back", async () => {
+    const loadBoard = vi.fn(async () => boardWith([Q1]));
+    const { onShowTab } = mount({ loadBoard });
 
     await click({ kind: "question", questionId: Q1.id });
 
     await vi.waitFor(() =>
       expect(link.requestQuestion).toHaveBeenCalledWith(Q1.id),
     );
+    expect(loadBoard).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith(
+      "Opened from a notice.",
+      expect.anything(),
+    );
+    toast.mock.calls[0][1].action.onClick();
+    expect(onShowTab).toHaveBeenCalledWith(1);
   });
 });
 
@@ -429,6 +405,31 @@ describe("going to a terminal from a bell row, a toast or a shortcut", () => {
 });
 
 describe("the question poller", () => {
+  it("takes a question answered anywhere out of the bell at its next read", async () => {
+    const { useAgentStore } = await import("@/modules/agents/store/agentStore");
+    useAgentStore.setState({ notifications: [] });
+    useAgentStore.getState().pushNotification({
+      source: "terminal",
+      agent: "orchestrator",
+      kind: "question",
+      tabId: 0,
+      leafId: 0,
+      title: "Which lane?",
+      questionId: Q1.id,
+    });
+    settings.pollMs = 5;
+    mount({
+      loadBoard: async () =>
+        boardWith([
+          { ...Q1, answers: [{ id: "a1", author: "developer", body: "two" }] },
+        ]),
+    });
+
+    await vi.waitFor(() =>
+      expect(useAgentStore.getState().notifications).toEqual([]),
+    );
+  });
+
   it("announces a question asked while the first board read was failing", async () => {
     settings.pollMs = 5;
     let reads = 0;

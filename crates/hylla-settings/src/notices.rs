@@ -101,9 +101,9 @@ impl SettingsDb {
             vec![SeedRow {
                 key: NOTICES_KEY.to_owned(),
                 params: vec![
-                    libsql::Value::Text(NOTICES_KEY.to_owned()),
-                    libsql::Value::Text(value),
-                    libsql::Value::Text(now.clone()),
+                    crate::db::Value::Text(NOTICES_KEY.to_owned()),
+                    crate::db::Value::Text(value),
+                    crate::db::Value::Text(now.clone()),
                 ],
             }],
             &now,
@@ -210,7 +210,7 @@ mod tests {
     }
 
     /// The notices row's stored text and stamp, exactly as on disk.
-    async fn stored_row(conn: &libsql::Connection) -> Option<(String, String)> {
+    async fn stored_row(conn: &crate::db::Connection) -> Option<(String, String)> {
         let mut rows = conn
             .query(
                 "SELECT value, updated_at FROM settings WHERE key = ?1",
@@ -218,7 +218,7 @@ mod tests {
             )
             .await
             .expect("query");
-        rows.next().await.expect("next").map(|r| {
+        rows.next().map(|r| {
             (
                 r.get::<String>(0).expect("text"),
                 r.get::<String>(1).expect("stamp"),
@@ -274,13 +274,10 @@ mod tests {
         };
         let (_dir, path) = file_before_the_notices_step(true, Some(&edited)).await;
         let before = {
-            let raw = libsql::Builder::new_local(path.as_std_path())
-                .build()
+            let raw = crate::db::Connection::open(path.as_std_path())
                 .await
-                .expect("build");
-            stored_row(&raw.connect().expect("connect"))
-                .await
-                .expect("the user's row")
+                .expect("open");
+            stored_row(&raw).await.expect("the user's row")
         };
 
         let db = SettingsDb::open(&path).await.expect("reopen migrates");

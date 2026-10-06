@@ -17,6 +17,18 @@
         "HYLLA_DATA_DIR": "/Users/evanschultz/Developer/hylla/hylla/main/.hylla/codex-researcher"
       }
     },
+    "playwright": {
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@playwright/mcp@0.0.83",
+        "--headless",
+        "--isolated",
+        "--output-dir",
+        "/Volumes/HyllaBuild/playwright-mcp-out"
+      ]
+    },
     "graphify": {
       "type": "stdio",
       "command": "sh",

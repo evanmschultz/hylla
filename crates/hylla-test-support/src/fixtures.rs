@@ -229,6 +229,30 @@ pub fn make_changeset(scope: Scope, nodes: Vec<Node>) -> ChangeSet {
     }
 }
 
+/// Makes the OPEN corpus row of `node_id` in the SQLite file `db` unreadable,
+/// and returns how many rows changed.
+///
+/// A real read failure on a row that EXISTS: the adapter decodes
+/// `structural_only` as 0 or 1 and refuses anything else as a corrupt row, so
+/// a caller that reads every failure as "absent" is caught writing over a
+/// live identity. The store under test keeps its own connection; this opens a
+/// second one on the same file, so nothing of the adapter is stood in for.
+/// The schema's own CHECK refuses the value, so this connection alone turns
+/// CHECK enforcement off: the damage is what an outside writer leaves behind.
+///
+/// # Panics
+/// If the file cannot be opened or the update fails.
+pub fn corrupt_open_node_row(db: &std::path::Path, node_id: &str) -> usize {
+    let conn = rusqlite::Connection::open(db).expect("open the corpus file");
+    conn.pragma_update(None, "ignore_check_constraints", true)
+        .expect("turn CHECK enforcement off on this connection");
+    conn.execute(
+        "UPDATE nodes SET structural_only = 2 WHERE node_id = ?1 AND version_end IS NULL",
+        [node_id],
+    )
+    .expect("corrupt the open row")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

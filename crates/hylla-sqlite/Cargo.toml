@@ -1,0 +1,25 @@
+[package]
+name = "hylla-sqlite"
+description = "The stock-SQLite connection seam every Hylla database shares: one connection, one operation at a time"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+# WHY a feature: a test arranges and inspects a store with single raw statements that skip the
+# turn's transaction check. A shipped build has no caller for that door, so it does not exist there.
+raw = []
+
+[dependencies]
+rusqlite = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

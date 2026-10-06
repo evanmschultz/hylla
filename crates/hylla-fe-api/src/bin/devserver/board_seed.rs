@@ -200,12 +200,12 @@ async fn probe_attachments(
 mod tests {
     use std::sync::Arc;
 
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
 
     use super::*;
 
     async fn stores() -> (WorkGraph, SettingsDb) {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         let work = WorkGraph::from_storage(Arc::new(storage))
             .await
             .expect("schema");
@@ -222,9 +222,10 @@ mod tests {
 
     /// The committed fixture seeds, per viewport, a board card with a follow-up
     /// the board reads back linked to its original, a card holding one long
-    /// question, a card to delete with no thread, a card linking to files, and
-    /// a card linking to one file of its own to be asked about; and, for the
-    /// phone only, a short question under a title that wraps.
+    /// question, a card to delete with no thread, a card the board-poll spec
+    /// deletes while the board is open, a card linking to files, and a card
+    /// linking to one file of its own to be asked about; and, for the phone
+    /// only, a short question under a title that wraps.
     #[tokio::test]
     async fn the_shipped_fixture_reads_back_as_board_cards_with_a_follow_up() {
         let (work, settings) = stores().await;
@@ -243,7 +244,16 @@ mod tests {
         let board = hylla_fe_api::work_board::kanban_board(&work, &settings)
             .await
             .expect("board");
-        assert_eq!(board.free_cards.len(), 16, "{:?}", board.free_cards);
+        assert_eq!(board.free_cards.len(), 31, "{:?}", board.free_cards);
+        assert_eq!(
+            board
+                .free_cards
+                .iter()
+                .filter(|c| c.id.contains("/e2e-poll-") && c.questions.is_empty())
+                .count(),
+            3,
+            "one card per viewport with no thread, for the board-poll spec"
+        );
         let with_prefix = |prefix: &str| -> Vec<_> {
             board
                 .free_cards
@@ -268,14 +278,25 @@ mod tests {
             ),
             (3, 3, 3, 3, 1)
         );
+        // One card each to move and to archive per viewport, WebKit's too,
+        // with no thread, so each project changes ITS OWN card.
+        for prefix in ["/e2e-move-", "/e2e-archive-"] {
+            let cards = with_prefix(prefix);
+            assert_eq!(cards.len(), 6, "{prefix}");
+            assert!(
+                cards
+                    .iter()
+                    .all(|c| c.column == "backlog" && c.questions.is_empty()),
+                "{prefix}: {cards:?}"
+            );
+        }
         for card in files {
-            // The board lists attachments by id, which is minted, not by file.
-            let mut kinds: Vec<_> = card
+            // In the order the seed attached them.
+            let kinds: Vec<_> = card
                 .attachments
                 .iter()
                 .map(|a| (a.file_name.as_str(), a.media_type.as_str()))
                 .collect();
-            kinds.sort_unstable();
             assert_eq!(
                 kinds,
                 [

@@ -1,4 +1,5 @@
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import { picture } from "./picture";
 import { expectInsidePadding, insetsWithin } from "./steady";
 import { installTauriStub } from "./tauri-stub";
 
@@ -25,6 +26,7 @@ const LEAST_PADDING = 4;
 
 const BUTTONS = [
   "terminal-keys-open",
+  "terminal-compose-open",
   "terminal-keyboard-toggle",
   "status-more",
 ] as const;
@@ -40,7 +42,12 @@ async function strip(
   page: Page,
   screen: { width: number; height: number },
   zoom: number,
-  options: { name?: string; saveDirty?: boolean; ownStrip?: boolean } = {},
+  options: {
+    name?: string;
+    saveDirty?: boolean;
+    ownStrip?: boolean;
+    phone?: boolean;
+  } = {},
 ): Promise<void> {
   await installTauriStub(page);
   // The phone lays its page out 1/zoom as wide and scales it up.
@@ -132,6 +139,71 @@ for (const [device, screen] of Object.entries(SCREENS)) {
   }
 }
 
+/**
+ * DL-521 item 1: on the phone the strip under the terminal draws no path. The
+ * header names the terminal; a path squeezed beside Keys and Compose was cut
+ * to a few letters and said nothing new.
+ */
+for (const zoom of [1, 1.55]) {
+  test(`the phone's strip at ${zoom * 100}% draws no path, and every button is whole`, async ({
+    page,
+  }, info) => {
+    oneProjectPerEngine(info);
+    await strip(page, SCREENS.phone, zoom, { phone: true });
+    const bar = page.getByTestId("phone-status-strip");
+    await expect(
+      bar.getByRole("navigation", { name: "breadcrumb" }),
+    ).toHaveCount(0);
+    await expect(bar).not.toContainText("desktop 6");
+    const target = await touchTarget(page);
+    for (const button of BUTTONS) {
+      const box = await page.getByTestId(button).boundingBox();
+      expect(box?.height, `${button} height`).toBeCloseTo(target, 1);
+      const cut = await page
+        .getByTestId(button)
+        .evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+      expect(cut, `${button} cut`).toBe(false);
+    }
+    await expect(page.getByTestId("terminal-owner-word")).toHaveText("Yours");
+
+    // Keys and Compose behave alike: one font, and both words or both marks,
+    // whichever this width takes; every mark on the strip one size.
+    const faces = await page.evaluate(() =>
+      ["terminal-keys-open", "terminal-compose-open"].map((id) => {
+        const b = document.querySelector(`[data-testid="${id}"]`) as Element;
+        const shown = (sel: string) => {
+          const el = b.querySelector(sel);
+          return el !== null && el.getBoundingClientRect().width > 1;
+        };
+        return {
+          font: getComputedStyle(b).fontFamily,
+          word: shown("[data-strip-word]"),
+          mark: shown("[data-strip-mark]"),
+        };
+      }),
+    );
+    expect(faces[0]).toEqual(faces[1]);
+    expect(
+      faces[0].word !== faces[0].mark,
+      "a word or a mark, never both",
+    ).toBe(true);
+    // The narrow strip takes marks; at 100% there is room for the words.
+    expect(faces[0].mark).toBe(zoom > 1);
+    const marks = await bar.evaluate((el) =>
+      [...el.querySelectorAll("button svg")]
+        .filter((s) => s.getBoundingClientRect().width > 1)
+        .map((s) => Math.round(s.getBoundingClientRect().width)),
+    );
+    expect(new Set(marks).size, `mark sizes ${marks}`).toBe(1);
+    // The status button is its own mark, never a second "…" beside the
+    // header's menu.
+    await expect(page.getByTestId("status-more")).toHaveAccessibleName(
+      "Status",
+    );
+    await picture(page, info, `strip-phone-no-path-${zoom}`);
+  });
+}
+
 test("an editor's Save sits inside the strip's padding too", async ({
   page,
 }, info) => {
@@ -158,7 +230,11 @@ for (const zoom of [1, 1.5]) {
     oneProjectPerEngine(info);
     await strip(page, SCREENS.phone, zoom, { ownStrip: true });
     await expect(page.getByTestId("phone-status-strip")).toHaveCount(0);
-    for (const button of ["terminal-keys-open", "terminal-keyboard-toggle"]) {
+    for (const button of [
+      "terminal-keys-open",
+      "terminal-compose-open",
+      "terminal-keyboard-toggle",
+    ]) {
       await expectInsidePadding(
         page,
         button,
@@ -194,7 +270,11 @@ for (const zoom of [1, 1.5]) {
     const floating = page.getByTestId("phone-status-strip");
     await expect(floating).toHaveCSS("position", "absolute");
     await expect(page.getByTestId("status-more")).toBeHidden();
-    for (const button of ["terminal-keys-open", "terminal-keyboard-toggle"]) {
+    for (const button of [
+      "terminal-keys-open",
+      "terminal-compose-open",
+      "terminal-keyboard-toggle",
+    ]) {
       const { gap } = await insetsWithin(page, button, "owner-host");
       expect(gap.right, `${button} right`).toBeGreaterThanOrEqual(
         LEAST_PADDING - 0.5,

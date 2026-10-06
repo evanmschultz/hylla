@@ -27,7 +27,7 @@ use hylla_model::{
 };
 use hylla_settings::LspServer;
 use hylla_storage::{CasExpectation, Storage, StorageError};
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use tempfile::TempDir;
 
 pub const ARTIFACT_ID: &str = "hylla-foundation/fixture";
@@ -440,7 +440,7 @@ impl Foundation {
         db.lsp_list(None).await.expect("setup: list servers").items
     }
 
-    pub async fn storage(&self) -> LibsqlStorage {
+    pub async fn storage(&self) -> SqliteStorage {
         common::open_storage(Some(&self.config))
             .await
             .expect("setup: open corpus storage")
@@ -448,7 +448,7 @@ impl Foundation {
 
     pub async fn nodes(&self) -> Vec<Node> {
         let storage = self.storage().await;
-        collect(<LibsqlStorage as Storage>::nodes(
+        collect(<SqliteStorage as Storage>::nodes(
             &storage,
             NodeQuery {
                 scope: Some(scope()),
@@ -460,7 +460,7 @@ impl Foundation {
 
     pub async fn edges(&self) -> Vec<Edge> {
         let storage = self.storage().await;
-        collect(<LibsqlStorage as Storage>::edges(
+        collect(<SqliteStorage as Storage>::edges(
             &storage,
             EdgeQuery {
                 scope: Some(scope()),
@@ -480,13 +480,8 @@ impl Foundation {
     }
 
     /// Raw connection to the corpus file.
-    pub async fn raw(&self) -> libsql::Connection {
-        libsql::Builder::new_local(self.corpus.as_str())
-            .build()
-            .await
-            .expect("setup: open corpus file")
-            .connect()
-            .expect("setup: connect corpus")
+    pub fn raw(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.corpus.as_std_path()).expect("setup: open corpus file")
     }
 
     /// Eligibility exactly as `hylla serve` builds it: seed the shipped unit
@@ -592,7 +587,7 @@ impl Foundation {
         );
     }
 
-    pub fn store(storage: LibsqlStorage) -> RealStore {
+    pub fn store(storage: SqliteStorage) -> RealStore {
         RealStore(storage)
     }
 
@@ -792,26 +787,26 @@ pub async fn collect<T>(mut stream: BoxStream<'_, Result<T, StorageError>>) -> V
 }
 
 /// The production enrichment ports over the real corpus.
-pub struct RealStore(pub LibsqlStorage);
+pub struct RealStore(pub SqliteStorage);
 
 #[async_trait]
 impl EnrichmentStore for RealStore {
     type Error = StorageError;
 
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, Self::Error> {
-        <LibsqlStorage as Storage>::get_node(&self.0, scope, id).await
+        <SqliteStorage as Storage>::get_node(&self.0, scope, id).await
     }
 
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, Self::Error>> {
-        <LibsqlStorage as Storage>::nodes(&self.0, q)
+        <SqliteStorage as Storage>::nodes(&self.0, q)
     }
 
     fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, Self::Error>> {
-        <LibsqlStorage as Storage>::edges(&self.0, q)
+        <SqliteStorage as Storage>::edges(&self.0, q)
     }
 
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, Self::Error> {
-        <LibsqlStorage as Storage>::apply(&self.0, cs).await
+        <SqliteStorage as Storage>::apply(&self.0, cs).await
     }
 }
 
@@ -823,7 +818,7 @@ impl hylla_enrich::handlers::submit::EnrichmentSubmitStore for RealStore {
         expectation: CasExpectation,
         summary_embedding: Vec<f32>,
     ) -> Result<ApplyReport, Self::Error> {
-        <LibsqlStorage as Storage>::apply_enrichment_submit(
+        <SqliteStorage as Storage>::apply_enrichment_submit(
             &self.0,
             changes,
             expectation,
@@ -888,22 +883,14 @@ pub fn relations_summary(edges: &[Edge]) -> BTreeMap<String, usize> {
     out
 }
 
-/// Number of vector rows the corpus holds for `node` at HEAD. `count(node_id)`
-/// because `count(*)` is misplanned on this table.
-pub async fn vector_rows(conn: &libsql::Connection, node: &NodeId) -> i64 {
-    let mut rows = conn
-        .query(
-            "SELECT count(node_id) FROM node_embeddings WHERE node_id = ?1 AND version_end IS NULL",
-            [node.as_str()],
-        )
-        .await
-        .expect("setup: count vector rows");
-    let row = rows
-        .next()
-        .await
-        .expect("setup: row")
-        .expect("setup: one row");
-    row.get::<i64>(0).expect("setup: count value")
+/// Number of vector rows the corpus holds for `node` at HEAD.
+pub fn vector_rows(conn: &rusqlite::Connection, node: &NodeId) -> i64 {
+    conn.query_row(
+        "SELECT count(node_id) FROM node_embeddings WHERE node_id = ?1 AND version_end IS NULL",
+        [node.as_str()],
+        |row| row.get(0),
+    )
+    .expect("setup: count vector rows")
 }
 
 pub fn nonzero(k: u32) -> NonZeroU32 {
@@ -913,19 +900,15 @@ pub fn nonzero(k: u32) -> NonZeroU32 {
 /// The facets (content / summary) of `node`'s open vector rows. `Err` carries
 /// the storage refusal verbatim: a corpus that cannot say which facet a vector
 /// embeds is itself the missing capability.
-pub async fn facets(conn: &libsql::Connection, node: &NodeId) -> Result<BTreeSet<String>, String> {
-    let mut rows = conn
-        .query(
+pub fn facets(conn: &rusqlite::Connection, node: &NodeId) -> Result<BTreeSet<String>, String> {
+    let read = || -> rusqlite::Result<BTreeSet<String>> {
+        conn.prepare(
             "SELECT facet FROM node_embeddings WHERE node_id = ?1 AND version_end IS NULL",
-            [node.as_str()],
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut out = BTreeSet::new();
-    while let Some(row) = rows.next().await.map_err(|e| e.to_string())? {
-        out.insert(row.get::<String>(0).map_err(|e| e.to_string())?);
-    }
-    Ok(out)
+        )?
+        .query_map([node.as_str()], |row| row.get(0))?
+        .collect()
+    };
+    read().map_err(|e| e.to_string())
 }
 
 /// The artifact's own node: the id rooted at `<artifact_id>@<branch>` with no

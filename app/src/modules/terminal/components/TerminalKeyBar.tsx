@@ -2,17 +2,25 @@ import { Button } from "@/components/ui/button";
 import { KeyboardDownGlyph } from "@/components/ui/keyboard-down-glyph";
 import { Textarea } from "@/components/ui/textarea";
 import { appliedZoom } from "@/lib/useZoom";
+import { useKeyboardKeys, useStandingKeys } from "@/mobile/KeyboardKeysBar";
+import { raisesKeyboard } from "@/mobile/keyboardKeys";
 import {
   restingLayoutHeight,
   type ViewportBox,
   viewportBox,
 } from "@/mobile/viewport";
+import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { Tab } from "@/modules/tabs";
-import { KeyboardIcon } from "@hugeicons/core-free-icons";
+import {
+  CommandIcon,
+  KeyboardIcon,
+  PencilEdit02Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type RefObject,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -21,16 +29,17 @@ import {
 import { createPortal, flushSync } from "react-dom";
 import { useDesktopPlatform } from "../lib/desktopPlatform";
 import {
+  armModifiers,
   type ChordAction,
   type ChordContext,
   getModifiers,
   pasteBytes,
   resetModifiers,
   subscribeModifiers,
-  tapModifier,
   wordAt,
 } from "../lib/keyBar";
 import { KEYS_OPEN_FLAG, useTerminalKeysSlot } from "../lib/keysSlot";
+import { noteTypedInto } from "../lib/mirrorFit";
 import { clampZoom, MAGNIFY_MIN, trackPinch } from "../lib/pinchGesture";
 import { focusSlot, getSlotForLeaf } from "../lib/rendererPool";
 import {
@@ -42,11 +51,13 @@ import {
 } from "../lib/softKeyboard";
 import {
   readTerminalClipboard,
+  reportPasteFailure,
   writeTerminalClipboard,
 } from "../lib/terminalClipboard";
+import { useTap } from "../lib/useTap";
 import { writeToSession } from "../lib/useTerminalSession";
 import { NerdFontNotice } from "./NerdFontNotice";
-import { TerminalKeySheet } from "./TerminalKeySheet";
+import { modifierNames, TerminalKeySheet } from "./TerminalKeySheet";
 
 const LONG_PRESS_MS = 500;
 /** A finger drifting further than this is a scroll, not a long-press. */
@@ -58,12 +69,31 @@ const REDRAW = "\x0c";
 // A key that took focus would drop the soft keyboard mid-sequence.
 const keepFocus = (e: { preventDefault: () => void }) => e.preventDefault();
 
-/** Return rides in the same write so it can never overtake the paste. */
-function sendPaste(leafId: number, text: string, enter = false): void {
-  if (text.length === 0) return;
+/**
+ * Return rides in the same write so it can never overtake the paste. False
+ * when the terminal has no shell to take it.
+ */
+function sendPaste(leafId: number, text: string, enter = false): boolean {
+  if (text.length === 0) return true;
   const bracketed =
     getSlotForLeaf(leafId)?.term.modes.bracketedPasteMode ?? false;
-  writeToSession(leafId, pasteBytes(text, bracketed) + (enter ? "\r" : ""));
+  const sent = writeToSession(
+    leafId,
+    pasteBytes(text, bracketed) + (enter ? "\r" : ""),
+  );
+  if (sent) noteTypedInto(leafId);
+  return sent;
+}
+
+/**
+ * A failed read is shown by the clipboard module; text read for a terminal
+ * whose shell is gone is shown the same way, never dropped unseen.
+ */
+async function pasteClipboard(leafId: number): Promise<void> {
+  const text = await readTerminalClipboard();
+  if (text !== null && !sendPaste(leafId, text)) {
+    reportPasteFailure("this terminal's shell is not running");
+  }
 }
 
 function useKeyboardBox(): ViewportBox | null {
@@ -115,27 +145,72 @@ function KeyboardKey({ leafId, up }: { leafId: number; up: boolean }) {
       data-testid="terminal-keyboard-toggle"
       onMouseDown={keepFocus}
       onClick={() => {
-        if (up) hideSoftKeyboard(field());
+        // The one bar above the keyboard, so it hides it for any field on
+        // this screen; only the terminal's own is a choice that lasts.
+        const active = document.activeElement;
+        if (up && raisesKeyboard(active)) active.blur();
+        else if (up) hideSoftKeyboard(field());
         else showSoftKeyboard(field(), () => focusSlot(leafId));
       }}
     >
       {up ? (
         <KeyboardDownGlyph />
       ) : (
-        <HugeiconsIcon icon={KeyboardIcon} size={22} strokeWidth={1.6} />
+        <HugeiconsIcon icon={KeyboardIcon} strokeWidth={1.6} />
       )}
     </Button>
   );
 }
 
-/** "Ctrl" or "Ctrl Alt" while held for the next typed key; else nothing. */
-function useArmed(): string {
-  return useSyncExternalStore(subscribeModifiers, () => {
+/**
+ * A strip button's face. Keys and Compose behave alike: each is its word, and
+ * on a strip too narrow for the words beside the terminal's name and who holds
+ * it, as under a big text size, each gives way to its mark together, at the
+ * one size every mark on the strip takes (`Button`); the button's name stays
+ * the word.
+ */
+function StripLabel({
+  icon,
+  word,
+}: {
+  icon: typeof CommandIcon;
+  word: string;
+}) {
+  return (
+    <>
+      <HugeiconsIcon
+        icon={icon}
+        strokeWidth={1.6}
+        aria-hidden="true"
+        data-strip-mark
+        className="hidden @max-[22rem]:block"
+      />
+      <span data-strip-word className="@max-[22rem]:sr-only">
+        {word}
+      </span>
+    </>
+  );
+}
+
+/**
+ * What is held for the next typed key, as its marks ("⌃⌥") and in words
+ * ("Control Option"); both empty while nothing is.
+ */
+function useArmed(macKeyNames: boolean): { marks: string; words: string } {
+  const held = useSyncExternalStore(subscribeModifiers, () => {
     const mods = getModifiers();
-    return [mods.ctrl !== "off" ? "Ctrl" : "", mods.alt !== "off" ? "Alt" : ""]
-      .filter(Boolean)
+    return modifierNames(macKeyNames)
+      .filter((m) => m.mod !== "cmd" && mods[m.mod] !== "off")
+      .map((m) => m.mod)
       .join(" ");
   });
+  const defs = modifierNames(macKeyNames).filter((m) =>
+    held.split(" ").includes(m.mod),
+  );
+  return {
+    marks: defs.map((m) => m.label).join(""),
+    words: defs.map((m) => m.name).join(" "),
+  };
 }
 
 type Props = { leafId: number };
@@ -148,14 +223,25 @@ type Props = { leafId: number };
 export function TerminalKeyBar({ leafId }: Props) {
   const box = useKeyboardBox();
   const slot = useTerminalKeysSlot();
-  const desktopIsMac = useDesktopPlatform() === "macos";
-  const armed = useArmed();
+  const desktopOs = useDesktopPlatform();
+  const desktopIsMac = desktopOs === "macos";
+  const macKeyNames = desktopOs === null || desktopIsMac;
+  const armed = useArmed(macKeyNames);
   const [open, setOpen] = useState(false);
   const [sheetHeight, setSheetHeight] = useState(0);
   const [pad, setPad] = useState(0);
   const [composing, setComposing] = useState(false);
   const [draft, setDraft] = useState("");
+  // Said under the box when Insert or Send finds nothing in it.
+  const [composeNote, setComposeNote] = useState<string | null>(null);
+  const composeNoteId = useId();
+  const autocorrect = usePreferencesStore((s) => s.terminalComposeAutocorrect);
   const composeRef = useRef<HTMLTextAreaElement>(null);
+  const composeId = useId();
+  // The terminal's keys stand above the keyboard; a second bar would bury them.
+  const ownKeys = useKeyboardKeys("own");
+  // Its keyboard key hides the keyboard for any field on this screen.
+  const standing = useStandingKeys();
   const padRef = useRef<HTMLDivElement>(null);
   // Whether closing the sheet should hand the keyboard back.
   const keyboardWasUp = useRef(false);
@@ -222,9 +308,9 @@ export function TerminalKeyBar({ leafId }: Props) {
 
   const act = (action: Exclude<ChordAction, { kind: "none" }>) => {
     if (action.kind === "bytes") {
-      writeToSession(leafId, action.data);
+      if (writeToSession(leafId, action.data)) noteTypedInto(leafId);
     } else if (action.kind === "paste") {
-      void readTerminalClipboard().then((t) => sendPaste(leafId, t));
+      void pasteClipboard(leafId);
     } else {
       const term = getSlotForLeaf(leafId)?.term;
       const text = term?.getSelection() ?? "";
@@ -240,34 +326,79 @@ export function TerminalKeyBar({ leafId }: Props) {
   };
   const closeCompose = () => {
     setComposing(false);
+    setComposeNote(null);
     focusSlot(leafId);
   };
   // One paste, so a shell or an agent's prompt sees the draft whole; Send
   // then presses Return, Insert leaves the line for editing.
   const deliverCompose = (enter: boolean) => {
-    sendPaste(leafId, draft, enter);
+    // The box, never the last change event: dictation and a keyboard that
+    // types for the reader fill it with no key pressed, and their event can
+    // arrive after this tap or not at all.
+    const text = composeRef.current?.value ?? draft;
+    if (text.length === 0) {
+      setComposeNote(enter ? "Nothing to send" : "Nothing to insert");
+      composeRef.current?.focus();
+      return;
+    }
+    if (!sendPaste(leafId, text, enter)) {
+      // The reader's message outlives a shell that is not there to take it.
+      setDraft(text);
+      setComposeNote(enter ? "Not sent: no shell" : "Not inserted: no shell");
+      composeRef.current?.focus();
+      return;
+    }
     setDraft("");
     closeCompose();
   };
 
   const buttons = (
     <div
+      ref={standing}
       role="toolbar"
       aria-label="Terminal keys"
       className="flex shrink-0 items-center gap-1"
     >
       <Button
-        variant={armed ? "default" : "outline"}
+        variant={armed.marks ? "default" : "outline"}
         size="touch"
-        className="font-mono"
         data-testid="terminal-keys-open"
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={armed ? `Keys. ${armed} held for the next key.` : "Keys"}
+        aria-label={
+          armed.words ? `Keys. ${armed.words} held for the next key.` : "Keys"
+        }
         onMouseDown={keepFocus}
         onClick={() => setSheet(true)}
       >
-        {armed ? `${armed} +` : "Keys"}
+        {/* The strip's one font, as Compose beside it; the marks in the font
+            that has them (`font-keys`). */}
+        {armed.marks ? (
+          <>
+            <span data-key-marks className="font-keys">
+              {armed.marks}
+            </span>{" "}
+            +
+          </>
+        ) : (
+          <StripLabel icon={CommandIcon} word="Keys" />
+        )}
+      </Button>
+      {/* On the bar itself, not only in the sheet: a longer message is
+          written often enough that two taps to reach it were one too many. */}
+      <Button
+        variant={composing ? "default" : "outline"}
+        size="touch"
+        data-testid="terminal-compose-open"
+        aria-expanded={composing}
+        aria-controls={composing ? composeId : undefined}
+        aria-label="Compose"
+        title="Write a message, then send it to the terminal"
+        onMouseDown={keepFocus}
+        // It announces itself as expandable, so a second tap must collapse.
+        onClick={composing ? closeCompose : openCompose}
+      >
+        <StripLabel icon={PencilEdit02Icon} word="Compose" />
       </Button>
       <KeyboardKey leafId={leafId} up={box?.keyboard === true} />
     </div>
@@ -276,18 +407,37 @@ export function TerminalKeyBar({ leafId }: Props) {
   return (
     <>
       {composing ? (
-        <div className="flex shrink-0 flex-col gap-1 border-t bg-background p-1">
+        // Stacked over the terminal above it: a mirrored grid is sized by the
+        // desktop and overhangs its pane, and an unpositioned box would sit
+        // under that overhang, its buttons under the terminal's own layers.
+        <div
+          id={composeId}
+          ref={ownKeys}
+          className="relative z-10 flex shrink-0 flex-col gap-1 border-t bg-background p-1"
+        >
           <Textarea
             ref={composeRef}
             aria-label="Compose"
+            // Says what the empty box is for; the name stays on the toggle's word.
+            placeholder="Type here, then Insert or Send"
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            // Commands must arrive as typed; the keyboard's dictation key is
-            // offered with these off, as xterm's own input already shows.
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              setComposeNote(null);
+            }}
+            aria-describedby={composeNote ? composeNoteId : undefined}
+            // A writing app's keyboard by default, because Compose is where
+            // prose is written; the setting gives commands back their raw
+            // keyboard. The terminal's own input is untouched by either.
+            autoCorrect={autocorrect ? "on" : "off"}
+            autoCapitalize={autocorrect ? "sentences" : "off"}
+            spellCheck
           />
+          {/* On the page before it has anything to say: a live region added
+              with its words already in it is not read out. */}
+          <p id={composeNoteId} role="status" className="px-1 text-sm">
+            {composeNote}
+          </p>
           <div className="flex justify-end gap-1">
             <Button variant="ghost" size="touch" onClick={closeCompose}>
               Cancel
@@ -333,15 +483,10 @@ export function TerminalKeyBar({ leafId }: Props) {
         onOpenChange={(next) => setSheet(next)}
         context={context}
         desktopIsMac={desktopIsMac}
+        macKeyNames={macKeyNames}
         onAction={act}
-        onArm={(mods) => {
-          resetModifiers();
-          if (mods.ctrl) tapModifier("ctrl");
-          if (mods.alt) tapModifier("alt");
-        }}
-        onPaste={() =>
-          void readTerminalClipboard().then((t) => sendPaste(leafId, t))
-        }
+        onArm={(mods) => armModifiers(mods, context)}
+        onPaste={() => void pasteClipboard(leafId)}
         onCompose={openCompose}
         onRedraw={() => writeToSession(leafId, REDRAW)}
         onHeight={setSheetHeight}
@@ -353,7 +498,9 @@ export function TerminalKeyBar({ leafId }: Props) {
 /**
  * xterm 6.0.0 owns no touch gesture (pinch, long-press select), so the phone
  * gets them here: pinch magnifies the pixels for as long as the fingers are
- * down, a long-press selects the word under the finger and offers Copy.
+ * down, a long-press opens the edit menu a text field's long-press opens:
+ * Copy for the word under the finger, and Paste wherever it lands. The grid
+ * is no text field, so the system's own menu never comes for it.
  *
  * The magnifier is deliberately not a font change: the font is what the grid
  * is measured from, so writing it would refit, resize the pty, and reflow the
@@ -363,8 +510,8 @@ export function TerminalKeyBar({ leafId }: Props) {
 function useTerminalGestures(
   surface: RefObject<HTMLElement | null> | undefined,
   leafId: number,
-): { at: { x: number; y: number } | null; dismiss: () => void } {
-  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+): { at: PressedAt | null; dismiss: () => void } {
+  const [at, setAt] = useState<PressedAt | null>(null);
   useEffect(() => {
     const el = surface?.current;
     if (!el) return;
@@ -400,23 +547,32 @@ function useTerminalGestures(
       if (press) clearTimeout(press.timer);
       press = null;
     };
-    const selectWord = (x: number, y: number) => {
+    /** Selects the word under (x, y); false where there is none. */
+    const selectWord = (x: number, y: number): boolean => {
       const term = getSlotForLeaf(leafId)?.term;
       const screen = term?.element?.querySelector(".xterm-screen");
-      if (!term || !screen) return;
+      if (!term || !screen) return false;
       const r = screen.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) return;
+      if (r.width <= 0 || r.height <= 0) return false;
       const col = Math.floor((x - r.left) / (r.width / term.cols));
       const row = Math.floor((y - r.top) / (r.height / term.rows));
-      if (col < 0 || col >= term.cols || row < 0 || row >= term.rows) return;
+      if (col < 0 || col >= term.cols || row < 0 || row >= term.rows) {
+        return false;
+      }
       const bufRow = term.buffer.active.viewportY + row;
       const line =
         term.buffer.active.getLine(bufRow)?.translateToString(false) ?? "";
       const word = wordAt(line, col);
-      if (!word) return;
+      if (!word) return false;
       term.select(word.start, bufRow, word.length);
+      return true;
+    };
+    const openMenu = (x: number, y: number) => {
+      // A selection left from an earlier press is not what this one is for.
+      getSlotForLeaf(leafId)?.term.clearSelection();
+      const word = selectWord(x, y);
       pressed = true;
-      setAt({ x, y });
+      setAt({ x, y, word });
     };
     const onStart = (e: TouchEvent) => {
       setAt(null);
@@ -428,7 +584,7 @@ function useTerminalGestures(
         y,
         timer: setTimeout(() => {
           press = null;
-          selectWord(x, y);
+          openMenu(x, y);
         }, LONG_PRESS_MS),
       };
     };
@@ -471,31 +627,88 @@ function useTerminalGestures(
   return { at, dismiss: () => setAt(null) };
 }
 
-function CopyWord({
+/** Where a long-press landed, and whether it selected a word there. */
+type PressedAt = { x: number; y: number; word: boolean };
+
+/** Space kept between the menu and the screen's edge, and the finger. */
+const MENU_GAP_PX = 12;
+
+/** One item of the edit menu: it acts on the finger's tap, as the Keys sheet's do. */
+function EditMenuItem({ label, onTap }: { label: string; onTap: () => void }) {
+  const tap = useTap(onTap);
+  return (
+    <Button size="touch" variant="ghost" onMouseDown={keepFocus} {...tap}>
+      {label}
+    </Button>
+  );
+}
+
+/**
+ * The terminal's edit menu, above the finger as iOS puts a text field's.
+ * Paste goes the Keys sheet's way, one paste the program sees whole; a
+ * clipboard filled by another app is first offered to the person by iOS's
+ * own Paste, which is the system's consent and not Hylla's to skip.
+ */
+function TerminalEditMenu({
   leafId,
   at,
   dismiss,
 }: {
   leafId: number;
-  at: { x: number; y: number };
+  at: PressedAt;
   dismiss: () => void;
 }) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState<{ left: number; top: number } | null>(
+    null,
+  );
+  // Measured, so a press near an edge leaves the whole menu on screen.
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!el) return;
+    const { width, height } = el.getBoundingClientRect();
+    const maxLeft = window.innerWidth - width - MENU_GAP_PX;
+    const left = Math.max(MENU_GAP_PX, Math.min(at.x - width / 2, maxLeft));
+    const above = at.y - MENU_GAP_PX - height;
+    setPlace({
+      left,
+      top: above >= MENU_GAP_PX ? above : at.y + MENU_GAP_PX * 2,
+    });
+  }, [at]);
+  const term = () => getSlotForLeaf(leafId)?.term;
   return (
-    <Button
-      size="touch"
-      className="fixed z-50 -translate-x-1/2 -translate-y-full shadow-md"
-      style={{ left: at.x, top: at.y - 12 }}
-      onMouseDown={keepFocus}
-      onClick={() => {
-        const term = getSlotForLeaf(leafId)?.term;
-        const text = term?.getSelection() ?? "";
-        if (text) void writeTerminalClipboard(text);
-        term?.clearSelection();
-        dismiss();
-      }}
+    <div
+      ref={menuRef}
+      role="toolbar"
+      aria-label="Edit"
+      data-testid="terminal-edit-menu"
+      className="fixed z-50 flex gap-1 rounded-full border bg-background p-1 shadow-md"
+      style={
+        place
+          ? { left: place.left, top: place.top }
+          : { left: at.x, top: at.y, visibility: "hidden" }
+      }
     >
-      Copy
-    </Button>
+      {at.word ? (
+        <EditMenuItem
+          label="Copy"
+          onTap={() => {
+            const text = term()?.getSelection() ?? "";
+            if (text) void writeTerminalClipboard(text);
+            term()?.clearSelection();
+            dismiss();
+          }}
+        />
+      ) : null}
+      <EditMenuItem
+        label="Paste"
+        onTap={() => {
+          term()?.clearSelection();
+          dismiss();
+          void pasteClipboard(leafId);
+        }}
+      />
+    </div>
   );
 }
 
@@ -511,7 +724,9 @@ function PhoneTerminalControls({
     <>
       <NerdFontNotice />
       <TerminalKeyBar leafId={leafId} />
-      {at ? <CopyWord leafId={leafId} at={at} dismiss={dismiss} /> : null}
+      {at ? (
+        <TerminalEditMenu leafId={leafId} at={at} dismiss={dismiss} />
+      ) : null}
     </>
   );
 }

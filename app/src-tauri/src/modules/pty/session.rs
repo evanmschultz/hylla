@@ -73,6 +73,26 @@ pub struct Session {
     /// across publish and send, so a reattach's replay and its first live
     /// chunk can neither overlap nor leave a gap.
     pub(super) sink: Arc<Mutex<Sink>>,
+    /// Every resize takes this turn, so one that reads the size to choose the
+    /// next can hold it across both and no other resize lands in between.
+    resizing: Mutex<()>,
+}
+
+/// A turn at sizing one terminal: while it is held no other resize lands, so a
+/// size read through it is still the size when its own resize lands.
+pub(super) struct Sizing<'a> {
+    session: &'a Session,
+    _turn: std::sync::MutexGuard<'a, ()>,
+}
+
+impl Sizing<'_> {
+    pub(super) fn size(&self) -> Option<(u16, u16)> {
+        self.session.size()
+    }
+
+    pub(super) fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
+        self.session.apply_size(cols, rows)
+    }
 }
 
 /// Who holds the shell's terminal.
@@ -197,7 +217,15 @@ impl Session {
         }
     }
 
-    pub(super) fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
+    /// The only way to resize: wait for the turn, then size through it.
+    pub(super) fn sizing(&self) -> Sizing<'_> {
+        Sizing {
+            session: self,
+            _turn: lock(&self.resizing),
+        }
+    }
+
+    fn apply_size(&self, cols: u16, rows: u16) -> Result<(), String> {
         match &self.control {
             Control::Local { master, .. } => lock(master)
                 .resize(PtySize {
@@ -522,6 +550,31 @@ fn app_host<R: Runtime>(app: AppHandle<R>, id: u32) -> SessionHost {
     }
 }
 
+/// The reload ring a terminal keeps. A phone's own terminal comes back to the
+/// phone through it when the link returns, so it keeps at least the declared
+/// replay; the desktop page's ring is the page's own preference.
+fn reload_ring_for(
+    owner: Owner,
+    reload_ring_bytes: Option<usize>,
+    fanout: Option<&Fanout>,
+) -> Option<usize> {
+    match (owner, fanout) {
+        (Owner::Remote(_), Some(fanout)) => {
+            Some(reload_ring_bytes.map_or(fanout.ring_bytes(), |r| r.max(fanout.ring_bytes())))
+        }
+        _ => reload_ring_bytes,
+    }
+}
+
+/// What the daemon keeps of a terminal: as much as any ring it seeds after a
+/// relaunch, so the phone's replay is never cut by a smaller ring behind it.
+/// Without a declared ring it still keeps the least any terminal may.
+#[cfg(unix)]
+fn daemon_ring_for(reload_ring_bytes: Option<usize>, fanout: Option<&Fanout>) -> usize {
+    let reload = reload_ring_bytes.unwrap_or(MIN_RELOAD_RING_BYTES);
+    fanout.map_or(reload, |fanout| reload.max(fanout.ring_bytes()))
+}
+
 fn ring_floor(reload_ring_bytes: Option<usize>) -> Result<(), String> {
     match reload_ring_bytes.filter(|&n| n < MIN_RELOAD_RING_BYTES) {
         Some(n) => Err(format!(
@@ -550,10 +603,9 @@ pub(super) fn spawn_daemon(
     // Before the shell exists, so a malformed declaration starts nothing.
     let fanout = declared_fanout(cascade)?;
     ring_floor(reload_ring_bytes)?;
+    let reload_ring_bytes = reload_ring_for(owner, reload_ring_bytes, fanout.as_deref());
     let name = daemon::session_name(owner, id);
-    // A phone's own terminal is never reattached by a page; the daemon still
-    // keeps the least any desktop terminal may.
-    let ring = reload_ring_bytes.unwrap_or(MIN_RELOAD_RING_BYTES);
+    let ring = daemon_ring_for(reload_ring_bytes, fanout.as_deref());
     let open = daemon::open_request(name.clone(), cmd, size.cols, size.rows, ring)?;
     let client = link.open(&open)?;
     if !client.attached().created {
@@ -642,6 +694,7 @@ pub(super) fn ended(
             ended: Some(Gone::Exit(code)),
             ..Sink::default()
         })),
+        resizing: Mutex::default(),
     })
 }
 
@@ -717,6 +770,7 @@ fn start_daemon_session(
             reload,
             ended: None,
         })),
+        resizing: Mutex::default(),
     });
     start_threads(
         id,
@@ -805,6 +859,7 @@ pub(super) fn spawn_command(
     // Before the child exists, so a malformed declaration spawns nothing.
     let fanout = declared_fanout(cascade)?;
     ring_floor(reload_ring_bytes)?;
+    let reload_ring_bytes = reload_ring_for(owner, reload_ring_bytes, fanout.as_deref());
 
     #[cfg(windows)]
     let _spawn_guard = CONPTY_LIFECYCLE_LOCK.lock().unwrap();
@@ -858,6 +913,7 @@ pub(super) fn spawn_command(
             reload: reload_ring_bytes.map(ReplayRing::new),
             ended: None,
         })),
+        resizing: Mutex::default(),
     });
     start_threads(id, &session, host, Feed::Local(reader), Exit::Child(child));
     Ok((session, size))
@@ -1243,6 +1299,7 @@ mod tests {
             fanout: None,
             owner: Owner::Desktop,
             sink: Default::default(),
+            resizing: Mutex::default(),
         });
 
         assert!(
@@ -1298,6 +1355,7 @@ mod tests {
             fanout: None,
             owner: Owner::Desktop,
             sink: Default::default(),
+            resizing: Mutex::default(),
         });
 
         drop_session(session);

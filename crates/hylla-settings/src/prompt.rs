@@ -12,15 +12,13 @@
 //! user-visible group name is one stored key whichever surface minted it
 //! (DL-297 obligation 2).
 
-use libsql::{Row, Transaction, TransactionBehavior, Value};
 use time::OffsetDateTime;
 
-use crate::prompt_profile::{body_clashes, commit};
+use crate::db::{Query, Row, Transaction, TransactionBehavior, Value};
+use crate::prompt_profile::body_clashes;
 use crate::prompt_seed::{component_present, shipped_layer_on};
-use crate::retry::{
-    begin_with_lock_retry, count_returned_with_lock_retry, query_cursor_with_lock_retry,
-};
-use crate::util::{self, Listing, PREALLOC_CAP};
+use crate::retry::{begin_with_lock_retry, commit_with_lock_retry, count_returned_with_lock_retry};
+use crate::util::{self, Listing};
 use crate::{ComponentSeed, ProfileName, SealDriverError, SettingsDb, SettingsError};
 
 /// One `prompt_templates` row, keyed by the
@@ -124,53 +122,62 @@ impl SettingsDb {
     ) -> Result<(), SettingsError> {
         checked_body(group, node_type, action, template)?;
         let now = util::now_rfc3339()?;
-        let tx = begin_with_lock_retry(self.conn(), TransactionBehavior::Immediate, |_| {
-            std::future::ready(())
-        })
-        .await?;
-        let layer = shipped_layer_on(&tx, shipped).await?;
-        if !component_present(&tx, &layer, group).await? {
-            return Err(SettingsError::UnknownPromptGroup {
-                prompt_group: group.clone(),
-            });
-        }
-        // Rewriting a body the component already holds gives no profile a new
-        // holder, so only a NEW body is judged. Judging an edit too would lock
-        // a user out of their own body whenever a release's shipped body
-        // brought in a clash they cannot delete. A standing shipped body is
-        // held exactly as a row is: ingest serves it at this coordinate.
-        let held = layer.body(group, node_type, action).is_some()
-            || body_present(&tx, group, node_type, action).await?;
-        let clashes = if held {
-            Vec::new()
-        } else {
-            body_clashes(&tx, &layer, group, node_type, action).await?
-        };
-        if !clashes.is_empty() {
-            return Err(SettingsError::PromptBodyOverlap {
-                prompt_group: group.as_str().to_owned(),
-                node_type: node_type.to_owned(),
-                action: action.to_owned(),
-                clashes,
-            });
-        }
-        tx.execute(
-            "INSERT INTO prompt_templates
-                 (prompt_group, node_type, action, template, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(prompt_group, node_type, action) DO UPDATE SET
-                template = excluded.template, updated_at = excluded.updated_at",
-            [
-                Value::Text(group.as_str().to_string()),
-                Value::Text(node_type.to_string()),
-                Value::Text(action.to_string()),
-                Value::Text(template.to_string()),
-                Value::Text(now),
-            ],
-        )
-        .await
-        .seal()?;
-        commit(tx).await
+        let (shipped, group, node_type, action, template) = (
+            shipped.to_vec(),
+            group.clone(),
+            node_type.to_owned(),
+            action.to_owned(),
+            template.to_owned(),
+        );
+        self.conn()
+            .with_conn(move |conn| {
+                let (group, node_type, action) = (&group, node_type.as_str(), action.as_str());
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                let layer = shipped_layer_on(&tx, &shipped)?;
+                if !component_present(&tx, &layer, group)? {
+                    return Err(SettingsError::UnknownPromptGroup {
+                        prompt_group: group.clone(),
+                    });
+                }
+                // Rewriting a body the component already holds gives no profile
+                // a new holder, so only a NEW body is judged. Judging an edit
+                // too would lock a user out of their own body whenever a
+                // release's shipped body brought in a clash they cannot delete.
+                // A standing shipped body is held exactly as a row is: ingest
+                // serves it at this coordinate.
+                let held = layer.body(group, node_type, action).is_some()
+                    || body_present(&tx, group, node_type, action)?;
+                let clashes = if held {
+                    Vec::new()
+                } else {
+                    body_clashes(&tx, &layer, group, node_type, action)?
+                };
+                if !clashes.is_empty() {
+                    return Err(SettingsError::PromptBodyOverlap {
+                        prompt_group: group.as_str().to_owned(),
+                        node_type: node_type.to_owned(),
+                        action: action.to_owned(),
+                        clashes,
+                    });
+                }
+                tx.execute(
+                    "INSERT INTO prompt_templates
+                         (prompt_group, node_type, action, template, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(prompt_group, node_type, action) DO UPDATE SET
+                        template = excluded.template, updated_at = excluded.updated_at",
+                    [
+                        Value::Text(group.as_str().to_string()),
+                        Value::Text(node_type.to_string()),
+                        Value::Text(action.to_string()),
+                        Value::Text(template),
+                        Value::Text(now),
+                    ],
+                )
+                .seal()?;
+                commit_with_lock_retry(tx)
+            })
+            .await
     }
 
     /// Fetches the template for `(group, node_type, action)`. A miss is the
@@ -200,7 +207,7 @@ impl SettingsDb {
             )
             .await
             .seal()?;
-        match rows.next().await.seal()? {
+        match rows.next() {
             Some(row) => row_to_prompt(&row),
             None => Err(SettingsError::PromptNotFound {
                 prompt_group: group.clone(),
@@ -246,11 +253,9 @@ impl SettingsDb {
     /// an editing surface enumerating the whole registry needs (drain /
     /// reported-truncation per SPEC §1.1.22).
     ///
-    /// The group is a BOUND param, which rules out the shared `list_drained`
-    /// helper (it reserves `?1` for its own limit probe), so the drain and the
-    /// `limit + 1` truncation probe are inlined on
-    /// [`crate::SettingsDb::events_after`]'s precedent — same executor, same
-    /// prealloc clamp, same no-silent-cap semantics.
+    /// The group is a BOUND param, so the read goes through the shared list
+    /// helper's parameterised form: same executor, same no-silent-cap
+    /// semantics as every other list.
     ///
     /// # Errors
     /// [`SettingsError::LockRetryExhausted`] when contention outlasts the
@@ -269,55 +274,7 @@ impl SettingsDb {
             sql.push_str(" WHERE prompt_group = ?1");
         }
         sql.push_str(" ORDER BY prompt_group, node_type, action");
-        match limit {
-            // Explicit limit: one extra row purely as a truncation probe.
-            Some(n) => {
-                let probe = n.saturating_add(1);
-                params.push(Value::Integer(probe as i64));
-                sql.push_str(&format!(" LIMIT ?{}", params.len()));
-                // Cloned per attempt: the executor re-issues the same statement.
-                let (mut rows, first) = query_cursor_with_lock_retry(
-                    || self.conn().query(&sql, params.clone()),
-                    |_| std::future::ready(()),
-                )
-                .await?;
-                // Clamp the PREALLOCATION hint only (never the LIMIT): an
-                // unvalidated `usize::MAX` from a transport would otherwise
-                // request a `usize::MAX`-elem allocation and ABORT the process.
-                let mut items = Vec::with_capacity(n.min(PREALLOC_CAP));
-                let mut count = 0usize;
-                let mut next = first;
-                while let Some(row) = next {
-                    count += 1;
-                    if count <= n {
-                        items.push(row_to_prompt(&row)?);
-                    }
-                    next = rows.next().await.seal()?;
-                }
-                Ok(Listing {
-                    items,
-                    truncated: count > n,
-                })
-            }
-            // No limit: drain the whole cursor; truncation is impossible.
-            None => {
-                let (mut rows, first) = query_cursor_with_lock_retry(
-                    || self.conn().query(&sql, params.clone()),
-                    |_| std::future::ready(()),
-                )
-                .await?;
-                let mut items = Vec::new();
-                let mut next = first;
-                while let Some(row) = next {
-                    items.push(row_to_prompt(&row)?);
-                    next = rows.next().await.seal()?;
-                }
-                Ok(Listing {
-                    items,
-                    truncated: false,
-                })
-            }
-        }
+        util::list_drained_params(self.conn(), &sql, params, limit, row_to_prompt).await
     }
 }
 
@@ -348,7 +305,7 @@ fn row_to_prompt(row: &Row) -> Result<PromptTemplate, SettingsError> {
 
 /// Whether `group` already holds a stored body at `(node_type, action)`, read
 /// in the caller's transaction.
-async fn body_present(
+fn body_present(
     tx: &Transaction,
     group: &ProfileName,
     node_type: &str,
@@ -364,10 +321,8 @@ async fn body_present(
                 Value::Text(action.to_owned()),
             ],
         )
-        .await
         .seal()?;
-    // The cursor drops on return: an open one locks the caller's next write.
-    Ok(rows.next().await.seal()?.is_some())
+    Ok(rows.next().is_some())
 }
 
 #[cfg(test)]

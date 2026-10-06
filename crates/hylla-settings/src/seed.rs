@@ -8,9 +8,9 @@
 //! transaction per set: the rows and their records land together, and an open
 //! pays one commit rather than one per row.
 
-use libsql::{Transaction, Value};
 use serde_json::Value as Json;
 
+use crate::db::{Connection, Query, Transaction, Value};
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::{SealDriverError, SettingsError};
 
@@ -53,7 +53,7 @@ pub(crate) fn canonical_hash(body: &Json) -> Result<String, SettingsError> {
 }
 
 /// `None` = never seeded; `Some(None)` = seeded with no recorded hash.
-pub(crate) async fn seed_record(
+pub(crate) fn seed_record(
     tx: &Transaction,
     set: &str,
     key: &str,
@@ -63,16 +63,15 @@ pub(crate) async fn seed_record(
             "SELECT seeded_hash FROM shipped_seed_rows WHERE seed_set = ?1 AND seed_key = ?2",
             [Value::Text(set.to_string()), Value::Text(key.to_string())],
         )
-        .await
         .seal()?;
-    match rows.next().await.seal()? {
+    match rows.next() {
         Some(row) => Ok(Some(row.get::<Option<String>>(0).seal()?)),
         None => Ok(None),
     }
 }
 
 /// Records `key` of `set` as seeded, with the hash of what was written when one is known.
-pub(crate) async fn insert_record(
+pub(crate) fn insert_record(
     tx: &Transaction,
     set: &str,
     key: &str,
@@ -90,13 +89,12 @@ pub(crate) async fn insert_record(
             hash,
         ],
     )
-    .await
     .seal()?;
     Ok(())
 }
 
 /// Moves `key`'s record to the hash of the body now written.
-pub(crate) async fn update_record(
+pub(crate) fn update_record(
     tx: &Transaction,
     set: &str,
     key: &str,
@@ -113,23 +111,22 @@ pub(crate) async fn update_record(
             Value::Text(now.to_string()),
         ],
     )
-    .await
     .seal()?;
     Ok(())
 }
 
 /// Records `key` of `set` as holding the shipped body `hash`, whether or not it was seeded
 /// before, so every later seed reads the row as unedited and moves it with the next release.
-pub(crate) async fn record_shipped(
+pub(crate) fn record_shipped(
     tx: &Transaction,
     set: &str,
     key: &str,
     hash: &str,
     now: &str,
 ) -> Result<(), SettingsError> {
-    match seed_record(tx, set, key).await? {
-        Some(_) => update_record(tx, set, key, hash, now).await,
-        None => insert_record(tx, set, key, Some(hash), now).await,
+    match seed_record(tx, set, key)? {
+        Some(_) => update_record(tx, set, key, hash, now),
+        None => insert_record(tx, set, key, Some(hash), now),
     }
 }
 
@@ -205,7 +202,7 @@ pub(crate) enum Conffile {
 ///
 /// # Errors
 /// Driver failures.
-pub(crate) async fn conffile_verdict(
+pub(crate) fn conffile_verdict(
     tx: &Transaction,
     set: &str,
     key: &str,
@@ -215,33 +212,33 @@ pub(crate) async fn conffile_verdict(
     now: &str,
 ) -> Result<Conffile, SettingsError> {
     let old_default = |cur: &str| previously_shipped.iter().any(|p| p == cur);
-    let record = seed_record(tx, set, key).await?;
+    let record = seed_record(tx, set, key)?;
     Ok(match (record, current) {
         (None, None) => {
-            insert_record(tx, set, key, Some(shipped), now).await?;
+            insert_record(tx, set, key, Some(shipped), now)?;
             Conffile::Insert
         }
         (None, Some(cur)) if cur == shipped => {
-            insert_record(tx, set, key, Some(shipped), now).await?;
+            insert_record(tx, set, key, Some(shipped), now)?;
             Conffile::Current
         }
         (None, Some(cur)) if old_default(cur) => {
-            insert_record(tx, set, key, Some(shipped), now).await?;
+            insert_record(tx, set, key, Some(shipped), now)?;
             Conffile::Replace
         }
         (None, Some(_)) => {
-            insert_record(tx, set, key, None, now).await?;
+            insert_record(tx, set, key, None, now)?;
             Conffile::EditedKept
         }
         (Some(_), None) => Conffile::Deleted,
         (Some(recorded), Some(cur)) if cur == shipped => {
             if recorded.as_deref() != Some(shipped) {
-                update_record(tx, set, key, shipped, now).await?;
+                update_record(tx, set, key, shipped, now)?;
             }
             Conffile::Current
         }
         (Some(recorded), Some(cur)) if recorded.as_deref() == Some(cur) || old_default(cur) => {
-            update_record(tx, set, key, shipped, now).await?;
+            update_record(tx, set, key, shipped, now)?;
             Conffile::Replace
         }
         (Some(_), Some(_)) => Conffile::EditedKept,
@@ -299,16 +296,20 @@ pub(crate) struct SeedRow {
 /// # Errors
 /// Driver failures, or [`SettingsError::LockRetryExhausted`] under a held lock.
 pub(crate) async fn seed_set(
-    conn: &libsql::Connection,
+    conn: &Connection,
     set: &str,
     insert_sql: &str,
     rows: Vec<SeedRow>,
     now: &str,
 ) -> Result<usize, SettingsError> {
-    let tx = begin_migration_tx(conn).await?;
-    let inserted = seed_rows(&tx, set, insert_sql, rows, now).await?;
-    commit_migration_tx(tx).await?;
-    Ok(inserted)
+    let (set, insert_sql, now) = (set.to_owned(), insert_sql.to_owned(), now.to_owned());
+    conn.with_conn(move |conn| {
+        let tx = begin_migration_tx(conn)?;
+        let inserted = seed_rows(&tx, &set, &insert_sql, rows, &now)?;
+        commit_migration_tx(tx)?;
+        Ok(inserted)
+    })
+    .await
 }
 
 /// [`seed_set`] inside a transaction the caller owns, so a seed whose rows
@@ -316,7 +317,7 @@ pub(crate) async fn seed_set(
 ///
 /// # Errors
 /// Driver failures.
-pub(crate) async fn seed_rows(
+pub(crate) fn seed_rows(
     tx: &Transaction,
     set: &str,
     insert_sql: &str,
@@ -325,11 +326,15 @@ pub(crate) async fn seed_rows(
 ) -> Result<usize, SettingsError> {
     let mut inserted = 0usize;
     for row in rows {
-        if recorded(tx, set, &row.key).await? {
+        if recorded(tx, set, &row.key)? {
             continue;
         }
-        let affected = tx.execute(insert_sql, row.params).await.seal()?;
-        inserted += usize::try_from(affected).unwrap_or(0);
+        // Counted from the rows the insert itself returns, never from the
+        // connection's change counter.
+        inserted += tx
+            .query(&format!("{insert_sql}\n RETURNING 1"), row.params)
+            .seal()?
+            .len();
         tx.execute(
             "INSERT INTO shipped_seed_rows (seed_set, seed_key, seeded_at) VALUES (?1, ?2, ?3)",
             [
@@ -338,7 +343,6 @@ pub(crate) async fn seed_rows(
                 Value::Text(now.to_string()),
             ],
         )
-        .await
         .seal()?;
     }
     Ok(inserted)
@@ -348,20 +352,14 @@ pub(crate) async fn seed_rows(
 ///
 /// # Errors
 /// Driver failures.
-pub(crate) async fn recorded(
-    tx: &Transaction,
-    set: &str,
-    key: &str,
-) -> Result<bool, SettingsError> {
+pub(crate) fn recorded(tx: &Transaction, set: &str, key: &str) -> Result<bool, SettingsError> {
     let mut seen = tx
         .query(
             "SELECT 1 FROM shipped_seed_rows WHERE seed_set = ?1 AND seed_key = ?2",
             [Value::Text(set.to_string()), Value::Text(key.to_string())],
         )
-        .await
         .seal()?;
-    // The cursor drops on return: an open one locks the caller's next write.
-    Ok(seen.next().await.seal()?.is_some())
+    Ok(seen.next().is_some())
 }
 
 #[cfg(test)]
@@ -382,30 +380,30 @@ mod tests {
     #[tokio::test]
     async fn the_conffile_rule_decides_every_arm() {
         let db = SettingsDb::open_in_memory().await.expect("open");
-        let tx = begin_migration_tx(db.conn()).await.expect("tx");
-        let old = vec!["h-old".to_owned()];
-        let v = |key: &'static str, cur: Option<&'static str>| {
-            let tx = &tx;
-            let old = &old;
-            async move {
-                conffile_verdict(tx, "t", key, "h-new", old, cur, "now")
-                    .await
-                    .expect("verdict")
-            }
-        };
-        assert_eq!(v("absent", None).await, Conffile::Insert);
-        assert_eq!(v("absent", None).await, Conffile::Deleted);
-        assert_eq!(v("same", Some("h-new")).await, Conffile::Current);
-        assert_eq!(v("prior", Some("h-old")).await, Conffile::Replace);
-        assert_eq!(v("prior", Some("h-new")).await, Conffile::Current);
-        assert_eq!(v("edited", Some("h-user")).await, Conffile::EditedKept);
-        assert_eq!(v("edited", Some("h-user")).await, Conffile::EditedKept);
-        assert_eq!(
-            seed_record(&tx, "t", "edited").await.expect("read"),
-            Some(None),
-            "an unproven row records no hash, so no later seed can mistake it for unedited"
-        );
-        assert_eq!(v("recorded", None).await, Conffile::Insert);
-        assert_eq!(v("recorded", Some("h-new")).await, Conffile::Current);
+        db.conn()
+            .with_conn(|conn| {
+                let tx = begin_migration_tx(conn)?;
+                let old = vec!["h-old".to_owned()];
+                let v = |key: &'static str, cur: Option<&'static str>| {
+                    conffile_verdict(&tx, "t", key, "h-new", &old, cur, "now").expect("verdict")
+                };
+                assert_eq!(v("absent", None), Conffile::Insert);
+                assert_eq!(v("absent", None), Conffile::Deleted);
+                assert_eq!(v("same", Some("h-new")), Conffile::Current);
+                assert_eq!(v("prior", Some("h-old")), Conffile::Replace);
+                assert_eq!(v("prior", Some("h-new")), Conffile::Current);
+                assert_eq!(v("edited", Some("h-user")), Conffile::EditedKept);
+                assert_eq!(v("edited", Some("h-user")), Conffile::EditedKept);
+                assert_eq!(
+                    seed_record(&tx, "t", "edited").expect("read"),
+                    Some(None),
+                    "an unproven row records no hash, so no later seed can mistake it for unedited"
+                );
+                assert_eq!(v("recorded", None), Conffile::Insert);
+                assert_eq!(v("recorded", Some("h-new")), Conffile::Current);
+                Ok::<_, SettingsError>(())
+            })
+            .await
+            .expect("the transaction opens and rolls back");
     }
 }

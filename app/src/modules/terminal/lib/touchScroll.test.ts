@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
-import { fireEvent } from "@testing-library/dom";
+import { createEvent, fireEvent } from "@testing-library/dom";
 import type { Terminal } from "@xterm/xterm";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { scrollHistory, takeRows, trackTouchScroll } from "./touchScroll";
 
 const ROW = 20;
@@ -271,5 +271,66 @@ describe("trackTouchScroll", () => {
     drag(el, 100, 120, 200);
 
     expect(wheels).toHaveLength(0);
+  });
+});
+
+/** A touch `t` ms into the gesture, so the drag has the speed it is given. */
+function timed(
+  el: HTMLElement,
+  type: "touchStart" | "touchMove" | "touchEnd",
+  y: number | null,
+  t: number,
+): void {
+  const e = createEvent[type](el, y === null ? { touches: [] } : finger(y));
+  Object.defineProperty(e, "timeStamp", { value: t });
+  fireEvent(el, e);
+}
+
+/**
+ * A cover over the grid gives way while the rows are moving (DL-526), so the
+ * drag says when it starts and when the view comes to rest.
+ */
+describe("trackTouchScroll's drag signal", () => {
+  function tracked() {
+    const { term } = fakeTerm("alternate");
+    const el = document.createElement("div");
+    document.body.append(el);
+    const said: boolean[] = [];
+    trackTouchScroll(el, {
+      term: () => term,
+      rowHeight: () => ROW,
+      onDrag: (d) => said.push(d),
+    });
+    return { el, said };
+  }
+
+  it("says nothing for a tap", () => {
+    const { el, said } = tracked();
+    timed(el, "touchStart", 100, 0);
+    timed(el, "touchMove", 104, 100);
+    timed(el, "touchEnd", null, 100);
+    expect(said).toEqual([]);
+  });
+
+  it("says a slow drag starts, and ends where the finger lifts", () => {
+    const { el, said } = tracked();
+    timed(el, "touchStart", 100, 0);
+    timed(el, "touchMove", 140, 1000);
+    expect(said).toEqual([true]);
+    timed(el, "touchEnd", null, 1000);
+    expect(said).toEqual([true, false]);
+  });
+
+  it("keeps a flung view moving until its glide stops", async () => {
+    const { el, said } = tracked();
+    timed(el, "touchStart", 100, 0);
+    timed(el, "touchMove", 140, 20);
+    timed(el, "touchMove", 180, 40);
+    timed(el, "touchEnd", null, 40);
+    // Still gliding: the rows are still moving under the reader.
+    expect(said).toEqual([true]);
+    await vi.waitFor(() => expect(said).toEqual([true, false]), {
+      timeout: 5000,
+    });
   });
 });

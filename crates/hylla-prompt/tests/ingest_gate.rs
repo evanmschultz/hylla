@@ -2,7 +2,7 @@
 //! a body only for the kinds THIS walk will summarize, and a miss refuses
 //! after the walk and before the first write.
 //!
-//! Production everywhere but one seam: real libsql, real walker and builders,
+//! Production everywhere but one seam: real SQLite, real walker and builders,
 //! real settings.db seeded by the production pass, the gate the hosts install.
 //! The doubled seam is `hylla_doc::DocLoader`, because the shipped loader binds
 //! a native library this workspace does not vendor; nothing here asserts PDF
@@ -20,7 +20,7 @@ use hylla_model::{ArtifactRef, EdgeQuery, Node, NodeQuery, Scope, Snapshot};
 use hylla_prompt::{ProfileResolveError, SUMMARIZE_ACTION, Taxonomy, resolve_ingest_declaration};
 use hylla_settings::{ProfileName, SettingsDb};
 use hylla_storage::BlobStore;
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_sqlite::SqliteStorage;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
 
@@ -84,10 +84,10 @@ const DOCS_KEYS: [&str; 6] = [
 ];
 
 struct Fixture {
-    storage: Arc<LibsqlStorage>,
+    storage: Arc<SqliteStorage>,
     /// A second connection to the corpus file: embedding rows are read by SQL,
     /// because no storage read enumerates every facet and window.
-    corpus: libsql::Connection,
+    corpus: rusqlite::Connection,
     _corpus_dir: TempDir,
     settings: SettingsDb,
     repo: TempDir,
@@ -100,19 +100,14 @@ impl Fixture {
     async fn new() -> Self {
         let corpus_dir = TempDir::new().expect("corpus dir");
         let corpus_path = corpus_dir.path().join("hylla.db");
-        let storage = LibsqlStorage::open_local(&corpus_path)
+        let storage = SqliteStorage::open_local(&corpus_path)
             .await
             .expect("open corpus");
         storage
             .configure_embedding_dim(testing::dimension())
             .expect("width before schema");
         storage.ensure_schema().await.expect("schema");
-        let corpus = libsql::Builder::new_local(&corpus_path)
-            .build()
-            .await
-            .expect("open corpus file")
-            .connect()
-            .expect("connect");
+        let corpus = rusqlite::Connection::open(&corpus_path).expect("open corpus file");
         let settings = SettingsDb::open_in_memory().await.expect("settings.db");
         settings
             .seed_default_ingest_declarations()
@@ -280,29 +275,27 @@ impl Fixture {
         }
         edges.sort();
 
-        // Keyed on `node_id`, never `count(*)`: the vector index misplans a
-        // count over this table.
-        let mut rows = self
+        let embeddings: Vec<String> = self
             .corpus
-            .query(
+            .prepare(
                 "SELECT node_id, facet, version_start, version_end, hex(embedding) \
                  FROM node_embeddings WHERE artifact_id = ?1 \
                  ORDER BY node_id, facet, version_start",
-                [self.artifact.artifact_id.as_str()],
             )
-            .await
-            .expect("embedding rows");
-        let mut embeddings = Vec::new();
-        while let Some(row) = rows.next().await.expect("row") {
-            embeddings.push(format!(
-                "{} {} {} {:?} {}",
-                row.get::<String>(0).expect("node_id"),
-                row.get::<String>(1).expect("facet"),
-                row.get::<i64>(2).expect("version_start"),
-                row.get::<Option<i64>>(3).expect("version_end"),
-                row.get::<String>(4).expect("embedding"),
-            ));
-        }
+            .expect("prepare the embedding read")
+            .query_map([self.artifact.artifact_id.as_str()], |row| {
+                Ok(format!(
+                    "{} {} {} {:?} {}",
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })
+            .expect("embedding rows")
+            .collect::<Result<_, _>>()
+            .expect("row");
 
         GraphState {
             epoch,

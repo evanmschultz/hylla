@@ -114,6 +114,7 @@ export function PhoneHeader({
       <NotificationBell
         onActivate={onActivateAgent}
         onActivateLocal={onActivateLocalAgent}
+        touch
       />
 
       <Button

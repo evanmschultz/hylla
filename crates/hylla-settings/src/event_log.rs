@@ -19,11 +19,11 @@
 
 use std::future::Future;
 
-use libsql::{Row, Value};
 use serde_json::Value as Json;
 
-use crate::retry::{execute_with_lock_retry, query_cursor_with_lock_retry};
-use crate::util::{Listing, PREALLOC_CAP};
+use crate::db::{Row, Value};
+use crate::retry::{execute_with_lock_retry, query_rows_with_lock_retry};
+use crate::util::Listing;
 use crate::{SealDriverError, SettingsDb, SettingsError};
 
 /// One `workflow_events` row — the primitive-column form of a workflow event
@@ -112,15 +112,15 @@ impl SettingsDb {
     /// The extra bound params rule out reusing the shared `list_drained` helper
     /// (which reserves `?1` for its own limit probe), so the drain + `limit + 1`
     /// truncation probe are inlined here with the same no-silent-cap semantics.
-    /// What is NOT re-invented: the budget — the statement and its first step
-    /// ride [`query_cursor_with_lock_retry`], the same executor that helper uses,
+    /// What is NOT re-invented: the budget — the statement rides
+    /// [`query_rows_with_lock_retry`], the same executor that helper uses,
     /// because a rival's EXCLUSIVE lock refuses this READ with the busy/locked
     /// family too, and a lock that clears must reach a caller as an exhausted
     /// budget rather than as [`SettingsError::Backend`], which the devserver leg
     /// answers as a 500. (The tauri command flattens both variants to a `String`
     /// and `hylla-workflow` answers no status at all, so neither distinguishes
-    /// them.) Nor the allocation guard — the prealloc hint is clamped to the
-    /// same `PREALLOC_CAP`, because an unvalidated `limit` reaches this arm from
+    /// them.) Nor the allocation guard — the page is sized by the rows read,
+    /// never by `limit`, because an unvalidated `limit` reaches this arm from
     /// the transports above.
     ///
     /// # Errors
@@ -179,45 +179,30 @@ impl SettingsDb {
                 sql.push_str(&format!(" LIMIT ?{}", params.len()));
                 // Cloned per attempt: the executor re-issues the same statement,
                 // so the bound values must outlive a single call.
-                let (mut rows, first) = query_cursor_with_lock_retry(
+                let rows = query_rows_with_lock_retry(
                     || self.conn().query(&sql, params.clone()),
                     on_retry,
                 )
                 .await?;
-                // Clamp only the PREALLOCATION hint (never the LIMIT / result
-                // count): reserving `n` elements unclamped lets a
-                // caller-supplied `limit` of `usize::MAX` request a
-                // `usize::MAX`-elem allocation and ABORT the process.
-                let mut items = Vec::with_capacity(n.min(PREALLOC_CAP));
-                let mut count = 0usize;
-                let mut next = first;
-                while let Some(row) = next {
-                    count += 1;
-                    if count <= n {
-                        items.push(row_to_event(&row)?);
-                    }
-                    next = rows.next().await.seal()?;
-                }
-                Ok(Listing {
-                    items,
-                    truncated: count > n,
-                })
+                let truncated = rows.len() > n;
+                let items = rows
+                    .take(n)
+                    .map(|row| row_to_event(&row))
+                    .collect::<Result<_, _>>()?;
+                Ok(Listing { items, truncated })
             }
-            // No limit: drain the whole cursor; truncation is impossible.
+            // No limit: every row the statement produced; truncation is
+            // impossible.
             None => {
-                let (mut rows, first) = query_cursor_with_lock_retry(
+                let rows = query_rows_with_lock_retry(
                     || self.conn().query(&sql, params.clone()),
                     on_retry,
                 )
                 .await?;
-                let mut items = Vec::new();
-                let mut next = first;
-                while let Some(row) = next {
-                    items.push(row_to_event(&row)?);
-                    next = rows.next().await.seal()?;
-                }
                 Ok(Listing {
-                    items,
+                    items: rows
+                        .map(|row| row_to_event(&row))
+                        .collect::<Result<_, _>>()?,
                     truncated: false,
                 })
             }
@@ -236,18 +221,12 @@ impl SettingsDb {
         let sql =
             format!("SELECT {EVENT_COLUMNS} FROM workflow_events WHERE caused_by = ?1 ORDER BY id");
         let params = vec![Value::Text(cause.to_string())];
-        let (mut rows, first) = query_cursor_with_lock_retry(
+        let rows = query_rows_with_lock_retry(
             || self.conn().query(&sql, params.clone()),
             |_| std::future::ready(()),
         )
         .await?;
-        let mut items = Vec::new();
-        let mut next = first;
-        while let Some(row) = next {
-            items.push(row_to_event(&row)?);
-            next = rows.next().await.seal()?;
-        }
-        Ok(items)
+        rows.map(|row| row_to_event(&row)).collect()
     }
 }
 
@@ -545,21 +524,19 @@ mod tests {
     /// process: the devserver and the tauri settings command pass a
     /// caller-supplied `limit` through unvalidated, so
     /// `GET /workflow_events?limit=18446744073709551615` reaches this arm
-    /// directly. Reserving the limit unclamped asks the allocator for a
+    /// directly. Reserving the limit asks the allocator for a
     /// `usize::MAX`-element Vec and dies before a row is read — a capacity
     /// overflow, not a typed error any transport can map.
     ///
-    /// The seed EXCEEDS `PREALLOC_CAP` BY TWO so that a clamp misapplied to the
-    /// LIMIT binding reddens on either side of the `saturating_add`: clamping
-    /// the probe yields `PREALLOC_CAP` rows, clamping `n` first yields
-    /// `PREALLOC_CAP + 1`, and both are short of the seed. A seed at or one past
-    /// the cap leaves one of those two spellings green. The length assertion
-    /// fires first so a short answer localises to a count rather than to a
-    /// vector diff. This seed decides those clamp sites and nothing wider.
+    /// The seed is larger than any page a reader might reserve for, so a bound
+    /// applied to the LIMIT binding instead of to an allocation answers short.
+    /// The length assertion fires first so a short answer localises to a count
+    /// rather than to a vector diff.
     #[tokio::test]
     async fn events_after_with_a_saturating_limit_returns_the_whole_log() {
+        const SEEDED: usize = 1026;
         let db = SettingsDb::open_in_memory().await.expect("open");
-        let seeded: Vec<String> = (0..PREALLOC_CAP + 2).map(|i| format!("e{i:07}")).collect();
+        let seeded: Vec<String> = (0..SEEDED).map(|i| format!("e{i:07}")).collect();
         for id in &seeded {
             db.event_append(&row(id, "r", "step_started"))
                 .await

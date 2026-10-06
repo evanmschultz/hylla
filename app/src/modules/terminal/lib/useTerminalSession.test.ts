@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { ConnectionError } from "@/lib/remote/connection";
+import { setLinkStatus } from "@/lib/remote/linkStatus";
 import { FORKED_APP_NAME } from "@/lib/storageNames";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -170,10 +171,6 @@ vi.mock("./rendererPool", () => {
     poolSlotStats: () => [],
     applyBackgroundActive: noop,
     applyCursorBlink: noop,
-    applyFontFamily: noop,
-    applyFontSize: noop,
-    applyFontWeight: noop,
-    applyLetterSpacing: noop,
     applyTheme: noop,
     applyScrollback: noop,
     applyWebglPreference: noop,
@@ -323,6 +320,104 @@ describe("useTerminalSession remote leaf", () => {
     conn.emit("frame", { kind: "replay-begin", truncated: true });
     conn.emit("frame", { kind: "output", data: bytes("fresh") });
     expect(statsOf(mod, leafId)?.ringBytes).toBe(5);
+  });
+
+  /**
+   * DL-524: the computer sends up to its declared 2 MiB. A tab out of sight
+   * parks the replay until it binds, and must not cut it to a smaller size of
+   * its own.
+   */
+  it("a 2 MiB replay to a tab out of sight comes back whole when it binds", async () => {
+    const { mod, leafId, conn, hook } = await mountRemote();
+    hook.unmount();
+    const line = `${"replayed line ".padEnd(62, ".")}\r\n`;
+    const chunk = line.repeat(1024);
+    conn.emit("frame", { kind: "replay-begin", truncated: false });
+    conn.emit("frame", { kind: "output", data: bytes("first-line\r\n") });
+    for (let i = 0; i < 32; i++) {
+      conn.emit("frame", { kind: "output", data: bytes(chunk) });
+    }
+    conn.emit("frame", { kind: "output", data: bytes("last-line\r\n") });
+    conn.emit("frame", { kind: "replay-end" });
+    const sent = 12 + 32 * chunk.length + 11;
+    expect(sent).toBeGreaterThan(2 * 1024 * 1024);
+    expect(statsOf(mod, leafId)?.ringBytes).toBe(sent);
+
+    const container = { current: document.createElement("div") };
+    renderHook(() =>
+      mod.useTerminalSession({
+        leafId,
+        container,
+        visible: true,
+        remote: { connection: conn, sessionId: 3 },
+      }),
+    );
+    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+    const term = termOf(leafId);
+    term.flush();
+    const drawn = term.events.join("");
+    expect(drawn).toContain("first-line");
+    expect(drawn).toContain("last-line");
+    expect(drawn).not.toContain("dropped");
+  });
+
+  /**
+   * A cut replay is all the phone has of what scrolled away on the computer.
+   * The pane says so beside the grid (`historyTop.ts`); written into the grid
+   * it sat at the program's cursor and the program's next redraw wrote over it.
+   */
+  it("a cut replay marks the leaf cut and writes nothing into the grid", async () => {
+    const { mod, leafId, conn } = await mountRemote();
+    const term = termOf(leafId);
+    term.flush();
+    term.events.length = 0;
+    let heard = 0;
+    const off = mod.subscribeReplayCut(leafId, () => {
+      heard += 1;
+    });
+    conn.emit("frame", { kind: "replay-begin", truncated: true });
+    conn.emit("frame", { kind: "output", data: bytes("replayed") });
+    conn.emit("frame", { kind: "replay-end" });
+    term.flush();
+    expect(mod.leafReplayCut(leafId)).toBe(true);
+    expect(heard).toBe(1);
+    expect(term.events).toEqual(["reset", "write:replayed"]);
+
+    // A later whole replay has the computer's every line again.
+    conn.emit("frame", { kind: "replay-begin", truncated: false });
+    conn.emit("frame", { kind: "replay-end" });
+    expect(mod.leafReplayCut(leafId)).toBe(false);
+    expect(heard).toBe(2);
+    off();
+  });
+
+  /**
+   * A replay opens with the modes the desktop's terminal is in, focus
+   * reporting among them, and xterm answers a mode switch or a query as if
+   * typed. Sent on, every reconnect told the program its terminal lost focus.
+   */
+  it("a replay's own answers reach nobody, and typing after it does", async () => {
+    const { leafId, conn } = await mountRemote();
+    const term = termOf(leafId);
+    term.flush();
+    const bridge = pool.state.adapter?.resolveLeaf(leafId);
+    conn.emit("frame", { kind: "replay-begin", truncated: true });
+    conn.emit("frame", { kind: "output", data: bytes("\x1b[?1004h\x1b[c") });
+    conn.emit("frame", { kind: "replay-end" });
+    // xterm's answers while it parses the replay.
+    bridge?.writeToPty("\x1b[O\x1b[?1;2c");
+    term.flush();
+    bridge?.writeToPty("k");
+    // A second replay, cut short by a dropped link, then a whole one: one
+    // end releases the mute however many began.
+    conn.emit("frame", { kind: "replay-begin", truncated: true });
+    conn.emit("frame", { kind: "replay-begin", truncated: false });
+    conn.emit("frame", { kind: "replay-end" });
+    term.flush();
+    bridge?.writeToPty("j");
+    await waitFor(() =>
+      expect(conn.sendInput.mock.calls.map(([d]) => d)).toEqual(["k", "j"]),
+    );
   });
 
   it("incoming Size sets the phone's cols/rows and grid, sending nothing", async () => {
@@ -1447,24 +1542,177 @@ describe("useTerminalSession writes that fail", () => {
     bridge?.writeToPty("l");
     bridge?.writeToPty("s");
     const shown = await shownIn(leafId);
-    expect(shown.split("Not sent").length).toBe(2);
+    expect(shown.split("not sent").length).toBe(2);
+    // The same words the cover over this terminal says.
+    expect(shown).toContain(
+      "Typing is not sent. Type it again once it is back.",
+    );
   });
 
-  it("asks the desktop whether each of its own terminals is still there, and never a mirrored one", async () => {
-    const { mod, leafId } = await mountRefusing((body) =>
-      body.length === 0 ? GONE : "unexpected",
+  it("a write the desktop took before the link paused never says Not sent", async () => {
+    const { RemoteError } = await import("@/lib/remote/rpcClient");
+    const { leafId } = await mountRefusing(
+      () => new RemoteError("disconnected", "the desktop paused the link"),
     );
+    pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("ls\r");
+    const shown = await shownIn(leafId);
+    expect(shown.toLowerCase()).not.toContain("not sent");
+    expect(shown).not.toContain("[hylla]");
+  });
+
+  it("a write that never left the phone still says Not sent", async () => {
+    const { RemoteError } = await import("@/lib/remote/rpcClient");
+    const { leafId } = await mountRefusing(
+      () =>
+        new RemoteError(
+          "disconnected",
+          "the desktop paused the link: cannot run `pty_write`",
+          undefined,
+          true,
+        ),
+    );
+    pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("ls\r");
+    const shown = await shownIn(leafId);
+    expect(shown.split("not sent").length).toBe(2);
+  });
+});
+
+// The phone's own terminal is bound to channels on one link. A dropped link
+// ends them, so typing still reaches the shell while its output reaches
+// nobody, until the new link takes the output back.
+describe("useTerminalSession own terminal across a dropped link", () => {
+  /** `gone` in `src-tauri/src/modules/pty/mod.rs`, as the phone link carries it. */
+  const GONE =
+    "pty-gone: remote_pty_reattach: terminal 41 is gone; the desktop no longer has it";
+
+  type Sent = { onmessage: (m: ArrayBuffer) => void };
+  const send = (channel: unknown, text: string) =>
+    (channel as Sent).onmessage(bytes(text).buffer as ArrayBuffer);
+  const reattaches = () =>
+    calls.filter((c) => c.cmd === "remote_pty_reattach").map((c) => c.args.id);
+
+  afterEach(() => {
+    setLinkStatus("connecting");
+  });
+
+  /** An own leaf whose `remote_pty_reattach` answers `answer(onData)`. */
+  async function mountOwn(answer: (onData: unknown) => unknown) {
+    mockIPC((cmd, args) => {
+      if (cmd.startsWith("plugin:event|")) return null;
+      calls.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "pty_open") return 41;
+      if (cmd === "remote_pty_reattach")
+        return answer((args as { onData: unknown }).onData);
+      return null;
+    });
+    const m = await mount();
+    await waitFor(() => expect(m.mod.leafIdForPty(41)).toBe(m.leafId));
+    return m;
+  }
+
+  const relink = () => {
+    setLinkStatus("live");
+    setLinkStatus("lost");
+    setLinkStatus("live");
+  };
+
+  it("takes its output back on the new link, the screen redrawn from the replay", async () => {
+    let channel: unknown = null;
+    const { leafId } = await mountOwn((onData) => {
+      channel = onData;
+      send(onData, "SCREEN-AGAIN");
+      return {
+        cols: 80,
+        rows: 24,
+        replayed: "full",
+        replayBytes: 12,
+        exited: null,
+        lost: null,
+      };
+    });
+    const term = termOf(leafId);
+    term.flush();
+    term.events = [];
+
+    relink();
+    await waitFor(() => expect(reattaches()).toContain(41));
+    await waitFor(() => {
+      term.flush();
+      expect(term.events).toContain("write:SCREEN-AGAIN");
+    });
+    send(channel, "LIVE-AFTER");
+    term.flush();
+
+    const shown = term.events;
+    // The phone's screen already holds what the replay redraws; drawing it
+    // over that would show every line twice.
+    expect(shown.indexOf("reset")).toBeGreaterThan(-1);
+    expect(shown.indexOf("reset")).toBeLessThan(
+      shown.indexOf("write:SCREEN-AGAIN"),
+    );
+    expect(shown.indexOf("write:SCREEN-AGAIN")).toBeLessThan(
+      shown.indexOf("write:LIVE-AFTER"),
+    );
+  });
+
+  /**
+   * DL-524: the desktop sends back up to its declared 2 MiB. A tab out of
+   * sight parks the replay until it binds, and must not cut it to a smaller
+   * size of its own.
+   */
+  it("a 2 MiB replay to its own tab out of sight comes back whole when it binds", async () => {
+    const line = `${"replayed line ".padEnd(62, ".")}\r\n`;
+    const replay = bytes(
+      `first-line\r\n${line.repeat(32 * 1024)}last-line\r\n`,
+    );
+    const sent = replay.length;
+    expect(sent).toBeGreaterThan(2 * 1024 * 1024);
+    const { mod, leafId, hook } = await mountOwn((onData) => {
+      (onData as Sent).onmessage(replay.buffer as ArrayBuffer);
+      return {
+        cols: 80,
+        rows: 24,
+        replayed: "full",
+        replayBytes: sent,
+        exited: null,
+        lost: null,
+      };
+    });
+    hook.unmount();
+    expect(pool.state.bound.has(leafId)).toBe(false);
+
+    relink();
+    await waitFor(() => expect(reattaches()).toContain(41));
+    await waitFor(() => expect(statsOf(mod, leafId)?.ringBytes).toBe(sent));
+
+    const container = { current: document.createElement("div") };
+    renderHook(() =>
+      mod.useTerminalSession({ leafId, container, visible: true }),
+    );
+    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+    const term = termOf(leafId);
+    term.flush();
+    const drawn = term.events.join("");
+    expect(drawn).toContain("first-line");
+    expect(drawn).toContain("last-line");
+  });
+
+  it("says a terminal the desktop no longer has, and never takes back a mirrored one", async () => {
+    const { mod, leafId } = await mountOwn(() => {
+      throw GONE;
+    });
     const { conn } = await mountRemote();
     const gone: number[] = [];
     const off = mod.subscribePtyGone((leaf) => gone.push(leaf));
     try {
-      mod.probeOwnTerminals();
+      relink();
       await waitFor(() => expect(gone).toEqual([leafId]));
-      expect(
-        calls
-          .filter((c) => c.cmd === "pty_write")
-          .map((c) => (c.args as unknown as Uint8Array).length),
-      ).toEqual([0]);
+      const term = termOf(leafId);
+      term.flush();
+      expect(term.events.join("")).toContain(
+        "The desktop no longer has this terminal.",
+      );
+      expect(reattaches()).toEqual([41]);
       expect(conn.sendInput).not.toHaveBeenCalled();
     } finally {
       off();

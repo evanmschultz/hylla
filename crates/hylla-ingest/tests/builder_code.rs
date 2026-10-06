@@ -1,6 +1,6 @@
-//! Fast integration tier (SPEC "fast" = in-process libsql, real bage parse,
+//! Fast integration tier (SPEC "fast" = in-process SQLite, real bage parse,
 //! and real-data fixtures, no Docker): [`hylla_ingest::builder::code`]
-//! against a REAL [`LibsqlStorage`] backing the store-backed slot registry.
+//! against a REAL [`SqliteStorage`] backing the store-backed slot registry.
 //!
 //! Acceptance: a renamed declaration re-ingest keeps its primary ID stable,
 //! mints a `renamed-to` alias edge, and does not orphan a summary attached to
@@ -14,7 +14,7 @@ use hylla_model::{
     ArtifactRef, ChangeSet, Enrichment, EnrichmentStatus, Node, NodeId, NodeQuery, Scope, Snapshot,
     SnapshotPredicate,
 };
-use hylla_storage_libsql::{LibsqlError, LibsqlStorage};
+use hylla_storage_sqlite::{SqliteError, SqliteStorage};
 use tempfile::TempDir;
 
 /// The frozen tier-2 substrate subtype set. Asserting the emitted
@@ -44,28 +44,28 @@ fn is_tier2(node: &Node) -> bool {
         && TIER2_SUBSTRATE_SUBTYPES.contains(&subtype(node.core.kind.as_str()))
 }
 
-/// Adapts [`LibsqlStorage::get_node`] (which errors on a missing row) to the
+/// Adapts [`SqliteStorage::get_node`] (which errors on a missing row) to the
 /// `Option`-returning [`NodeLookup`] port `hylla-ingest`'s registry depends
-/// on — the real in-process-libsql implementor this crate's production code
+/// on — the real in-process-SQLite implementor this crate's production code
 /// never references directly (see `hylla_ingest::builder::registry`'s
 /// module doc for why).
-struct StoreReader<'a>(&'a LibsqlStorage);
+struct StoreReader<'a>(&'a SqliteStorage);
 
 #[async_trait::async_trait]
 impl NodeLookup for StoreReader<'_> {
-    type Error = LibsqlError;
+    type Error = SqliteError;
 
-    async fn lookup(&self, scope: &Scope, id: &NodeId) -> Result<Option<Node>, LibsqlError> {
+    async fn lookup(&self, scope: &Scope, id: &NodeId) -> Result<Option<Node>, SqliteError> {
         match self.0.get_node(scope, id).await {
             Ok(node) => Ok(Some(node)),
-            Err(LibsqlError::NodeNotFound { .. }) => Ok(None),
+            Err(SqliteError::NodeNotFound { .. }) => Ok(None),
             Err(other) => Err(other),
         }
     }
 }
 
-async fn store() -> LibsqlStorage {
-    let storage = LibsqlStorage::open_in_memory().await.expect("open");
+async fn store() -> SqliteStorage {
+    let storage = SqliteStorage::open_in_memory().await.expect("open");
     storage.ensure_schema().await.expect("ensure_schema");
     storage
 }
@@ -1124,7 +1124,7 @@ fn write_named(dir: &TempDir, name: &str, content: &str) -> Utf8PathBuf {
 /// Builds `path` at `version` against `storage`, applies it, and returns the
 /// decl nodes (`code.*` kinds with a locator) the build minted.
 async fn build_and_apply(
-    storage: &LibsqlStorage,
+    storage: &SqliteStorage,
     artifact: &ArtifactRef,
     version: i64,
     path: &Utf8PathBuf,

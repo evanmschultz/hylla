@@ -64,12 +64,18 @@ test.describe("board card (live devserver)", () => {
       `[data-column="${card.column}"] [data-board-card-id="${card.id}"]`,
     );
     await expect(button).toBeVisible({ timeout: 30_000 });
+    // Never opened in this browser, so it is new.
     await expect(button).toHaveAccessibleName(
-      `Open ${card.title}, 2 open questions`,
+      `Open ${card.title}, 2 open questions, new`,
     );
-    // Named up top too: on a phone its column can sit off-screen.
+    // Named up top too: on a phone its column can sit off-screen. The list
+    // shows its first three, and the rest on request (DL-517 item 2).
     const waiting = page.locator(`[data-waiting-card-id="${card.id}"]`);
-    await expect(waiting).toHaveAccessibleName(`${card.title}, 2 open`);
+    if ((await waiting.count()) === 0) {
+      await expect(page.locator("[data-waiting-card-id]")).toHaveCount(3);
+      await page.getByTestId("kanban-waiting-more").click();
+    }
+    await expect(waiting).toHaveAccessibleName(`${card.title}, 2 open, new`);
     // The title as written, nothing in front of it.
     await expect(waiting.locator("[data-waiting-title]")).toHaveText(
       card.title,
@@ -119,7 +125,7 @@ test.describe("board card (live devserver)", () => {
     expect(bodyOverflows, "no horizontal page scroll").toBe(false);
     expect(
       await detail.evaluate((el) => el.scrollWidth > el.clientWidth + 1),
-      "the panel fits its width",
+      "the card fits its width",
     ).toBe(false);
     await page.screenshot({
       path: testInfo.outputPath(`board-card-open-${project}.png`),

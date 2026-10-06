@@ -6,11 +6,13 @@
 //! this file. That is the whole separation; there is no filter to forget.
 
 mod attachment;
+mod head;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
+pub use head::{WorkHead, added_order};
 
 use camino::Utf8Path;
 use futures::TryStreamExt;
@@ -24,7 +26,7 @@ use hylla_storage::traits::{InitializeContentExpected, VeracityAnchor};
 use hylla_storage::{
     CasDriftCause, CasExpectation, CasIntent, RetireAnchor, Storage, StorageError,
 };
-use hylla_storage_libsql::{LibsqlStorage, WriteContention};
+use hylla_storage_sqlite::{SqliteStorage, WriteContention};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -934,10 +936,10 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
 /// # Errors
 /// [`WorkError::Config`] naming the key for an undeclared or invalid policy,
 /// resolved before the file is touched; storage open failure.
-pub async fn open_libsql_at(
+pub async fn open_sqlite_at(
     path: &Utf8Path,
     cascade: &Cascade,
-) -> Result<LibsqlStorage, WorkError> {
+) -> Result<SqliteStorage, WorkError> {
     let declared = resolve_storage_write_contention(cascade)?;
     let policy = WriteContention::from_millis(
         declared.busy_timeout_ms.value,
@@ -946,11 +948,12 @@ pub async fn open_libsql_at(
         declared.max_backoff_ms.value,
     )
     .map_err(StorageError::from)?;
-    let storage = LibsqlStorage::open_local(path.as_std_path())
+    let storage = SqliteStorage::open_local(path.as_std_path())
         .await
         .map_err(StorageError::from)?;
     storage
         .configure_write_contention(policy)
+        .await
         .map_err(StorageError::from)?;
     Ok(storage)
 }
@@ -978,9 +981,9 @@ impl WorkGraph {
     /// `cascade` declares.
     ///
     /// # Errors
-    /// As [`open_libsql_at`]; plus schema failure.
+    /// As [`open_sqlite_at`]; plus schema failure.
     pub async fn open_at(path: &Utf8Path, cascade: &Cascade) -> Result<Self, WorkError> {
-        let mut graph = Self::from_storage(Arc::new(open_libsql_at(path, cascade).await?)).await?;
+        let mut graph = Self::from_storage(Arc::new(open_sqlite_at(path, cascade).await?)).await?;
         graph.hylla_data = path.parent().map(|dir| dir.as_std_path().to_path_buf());
         Ok(graph)
     }
@@ -2229,6 +2232,49 @@ impl WorkGraph {
         Ok(history)
     }
 
+    /// The first stored version of every node of `kind`, closed or open, by id:
+    /// what each was when it was created. One read for the whole kind, where
+    /// [`history`](Self::history) per node would read every version once per node.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn first_versions(
+        &self,
+        kind: WorkNodeKind,
+    ) -> Result<BTreeMap<NodeId, WorkNodeVersion>, WorkError> {
+        let rows: Vec<Node> = self
+            .storage
+            .nodes(NodeQuery {
+                scope: Some(self.scope.clone()),
+                kinds: vec![kind.as_str().into()],
+                snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::committed(0)?)),
+                ..NodeQuery::default()
+            })
+            .try_collect()
+            .await?;
+        let mut first: BTreeMap<NodeId, &Node> = BTreeMap::new();
+        for row in &rows {
+            let earlier = first
+                .get(&row.core.id)
+                .is_none_or(|held| row.version.version_start < held.version.version_start);
+            if earlier {
+                first.insert(row.core.id.clone(), row);
+            }
+        }
+        first
+            .into_iter()
+            .map(|(id, row)| {
+                Ok((
+                    id,
+                    WorkNodeVersion {
+                        node: decode(row)?,
+                        window: row.version,
+                    },
+                ))
+            })
+            .collect()
+    }
+
     /// Reads a node's outgoing edges at HEAD.
     ///
     /// # Errors
@@ -2260,6 +2306,17 @@ impl WorkGraph {
                 })
             })
             .collect()
+    }
+
+    /// `policy`, also refusing this graph's own data folder, so a probe made
+    /// with it refuses before any write what [`attach`](Self::attach) would
+    /// refuse after the writes before it.
+    #[must_use]
+    pub fn attach_policy(&self, policy: AttachPolicy) -> AttachPolicy {
+        match &self.hylla_data {
+            Some(dir) => policy.refusing_hylla_data(dir),
+            None => policy,
+        }
     }
 
     /// Records `file` as attached to `target`: a new attachment node holding
@@ -2313,7 +2370,7 @@ impl WorkGraph {
             .await
     }
 
-    /// The attachments on `target` at HEAD, in id order.
+    /// The attachments on `target` at HEAD, in the order they were attached.
     ///
     /// # Errors
     /// Malformed row or storage failure.
@@ -2327,12 +2384,10 @@ impl WorkGraph {
             })
             .try_collect()
             .await?;
-        let mut ids: Vec<NodeId> = rows
-            .into_iter()
-            .filter(|e| e.relation_kind.as_deref() == Some(WorkEdgeKind::AttachedTo.as_str()))
-            .map(|e| e.from)
-            .collect();
-        ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        let ids = head::added_order(
+            rows.iter()
+                .filter(|e| e.relation_kind.as_deref() == Some(WorkEdgeKind::AttachedTo.as_str())),
+        );
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
             out.push(self.read_node(&id).await?);
@@ -2381,10 +2436,7 @@ impl WorkGraph {
             .ok_or_else(|| WorkError::UnknownAttachment {
                 id: id.as_str().to_owned(),
             })?;
-        let policy = match &self.hylla_data {
-            Some(dir) => policy.clone().refusing_hylla_data(dir),
-            None => policy.clone(),
-        };
+        let policy = self.attach_policy(policy.clone());
         let bytes = tokio::task::spawn_blocking(move || file.read_verified(&policy))
             .await
             .map_err(|e| WorkError::AttachmentGone {
@@ -2392,6 +2444,40 @@ impl WorkGraph {
                 reason: format!("read task failed: {e}"),
             })??;
         Ok((node, bytes))
+    }
+
+    /// The attachment `id` with its file as it is on disk NOW: sized and
+    /// hashed afresh under `policy`, whatever was recorded when it was
+    /// attached. A link is followed to the file as it stands, so a decision
+    /// about it must be about these bytes, not the ones attached.
+    ///
+    /// # Errors
+    /// [`WorkError::UnknownAttachment`], or what
+    /// [`AttachmentFile::probe`] refuses for the file as it is now.
+    pub async fn attachment_now(
+        &self,
+        id: &NodeId,
+        policy: &AttachPolicy,
+    ) -> Result<(WorkNode, AttachmentFile), WorkError> {
+        let node = self.attachment(id).await?;
+        let file = node
+            .attachment
+            .clone()
+            .ok_or_else(|| WorkError::UnknownAttachment {
+                id: id.as_str().to_owned(),
+            })?;
+        let policy = self.attach_policy(policy.clone());
+        let path = std::path::PathBuf::from(file.path());
+        let media_type = file.media_type().to_owned();
+        let now = tokio::task::spawn_blocking(move || {
+            AttachmentFile::probe(&path, Some(&media_type), &policy)
+        })
+        .await
+        .map_err(|e| WorkError::AttachmentGone {
+            path: node.body.clone(),
+            reason: format!("read task failed: {e}"),
+        })??;
+        Ok((node, now))
     }
 }
 
@@ -2443,7 +2529,7 @@ mod tests {
     /// check is driven directly: a future caller must meet it, not bypass it.
     #[tokio::test]
     async fn advance_refuses_an_illegal_link_and_writes_nothing() {
-        let storage = hylla_storage_libsql::LibsqlStorage::open_in_memory()
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
             .await
             .expect("open");
         let work = WorkGraph::from_storage(Arc::new(storage))
@@ -2605,7 +2691,7 @@ mod tests {
     /// it is the card's open question until answered, and one arrival asks once.
     #[tokio::test]
     async fn a_card_asks_about_itself_once_per_arrival_until_answered() {
-        let storage = hylla_storage_libsql::LibsqlStorage::open_in_memory()
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
             .await
             .expect("open");
         let work = WorkGraph::from_storage(Arc::new(storage))
@@ -2680,7 +2766,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_dot_or_control_key_is_refused() {
-        let storage = hylla_storage_libsql::LibsqlStorage::open_in_memory()
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
             .await
             .expect("open");
         let work = WorkGraph::from_storage(Arc::new(storage))

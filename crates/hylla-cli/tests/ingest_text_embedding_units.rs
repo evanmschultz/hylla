@@ -61,87 +61,63 @@ fn ingest(data_dir: &Path, repo: &Path, embed_base_url: &str, artifact: &str) {
     );
 }
 
-async fn corpus(data_dir: &Path) -> libsql::Connection {
+fn corpus(data_dir: &Path) -> rusqlite::Connection {
     let path = data_dir.join("hylla.db");
     assert!(
         path.is_file(),
         "ingest wrote no corpus at {}",
         path.display()
     );
-    libsql::Builder::new_local(path)
-        .build()
-        .await
-        .expect("open corpus")
-        .connect()
-        .expect("connect corpus")
+    rusqlite::Connection::open(path).expect("open corpus")
+}
+
+/// Every `(first column, second column)` row `sql` answers for `artifact`.
+fn pairs<K, V, C>(conn: &rusqlite::Connection, sql: &str, artifact: &str) -> C
+where
+    K: rusqlite::types::FromSql,
+    V: rusqlite::types::FromSql,
+    C: FromIterator<(K, V)>,
+{
+    conn.prepare(sql)
+        .expect("prepare")
+        .query_map([artifact], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("row")
 }
 
 /// Open nodes of `artifact` per kind, counted by `node_id`.
-async fn node_kinds(conn: &libsql::Connection, artifact: &str) -> BTreeMap<String, i64> {
-    let mut rows = conn
-        .query(
-            "SELECT kind, count(node_id) FROM nodes \
-             WHERE artifact_id = ?1 AND version_end IS NULL GROUP BY kind",
-            [artifact],
-        )
-        .await
-        .expect("node kinds");
-    let mut out = BTreeMap::new();
-    while let Some(row) = rows.next().await.expect("row") {
-        out.insert(
-            row.get::<String>(0).expect("kind"),
-            row.get::<i64>(1).expect("n"),
-        );
-    }
-    out
+fn node_kinds(conn: &rusqlite::Connection, artifact: &str) -> BTreeMap<String, i64> {
+    pairs(
+        conn,
+        "SELECT kind, count(node_id) FROM nodes \
+         WHERE artifact_id = ?1 AND version_end IS NULL GROUP BY kind",
+        artifact,
+    )
 }
 
-/// Open content vectors of `artifact` per node kind, counted by `node_id`
-/// (never `count(*)`: the vector index misplans it).
-async fn embedded_kinds(conn: &libsql::Connection, artifact: &str) -> BTreeMap<String, i64> {
-    let mut rows = conn
-        .query(
-            "SELECT n.kind, count(e.node_id) FROM node_embeddings e \
-             JOIN nodes n ON n.scope_kind = e.scope_kind AND n.artifact_id = e.artifact_id \
-               AND n.branch = e.branch AND n.node_id = e.node_id AND n.version_end IS NULL \
-             WHERE e.artifact_id = ?1 AND e.version_end IS NULL AND e.facet = 'content' \
-             GROUP BY n.kind",
-            [artifact],
-        )
-        .await
-        .expect("embedded kinds");
-    let mut out = BTreeMap::new();
-    while let Some(row) = rows.next().await.expect("row") {
-        out.insert(
-            row.get::<String>(0).expect("kind"),
-            row.get::<i64>(1).expect("n"),
-        );
-    }
-    out
+/// Open content vectors of `artifact` per node kind, counted by `node_id`.
+fn embedded_kinds(conn: &rusqlite::Connection, artifact: &str) -> BTreeMap<String, i64> {
+    pairs(
+        conn,
+        "SELECT n.kind, count(e.node_id) FROM node_embeddings e \
+         JOIN nodes n ON n.scope_kind = e.scope_kind AND n.artifact_id = e.artifact_id \
+           AND n.branch = e.branch AND n.node_id = e.node_id AND n.version_end IS NULL \
+         WHERE e.artifact_id = ?1 AND e.version_end IS NULL AND e.facet = 'content' \
+         GROUP BY n.kind",
+        artifact,
+    )
 }
 
 /// The stored content of every open node of `artifact`, in offset order:
 /// `None` for a node whose bytes live in its pieces (DL-348 item 7).
-async fn stored_contents(
-    conn: &libsql::Connection,
-    artifact: &str,
-) -> Vec<(String, Option<String>)> {
-    let mut rows = conn
-        .query(
-            "SELECT kind, content FROM nodes WHERE artifact_id = ?1 AND version_end IS NULL \
-             ORDER BY json_extract(locator_json, '$.start_byte')",
-            [artifact],
-        )
-        .await
-        .expect("stored contents");
-    let mut out = Vec::new();
-    while let Some(row) = rows.next().await.expect("row") {
-        out.push((
-            row.get::<String>(0).expect("kind"),
-            row.get::<Option<String>>(1).expect("content"),
-        ));
-    }
-    out
+fn stored_contents(conn: &rusqlite::Connection, artifact: &str) -> Vec<(String, Option<String>)> {
+    pairs(
+        conn,
+        "SELECT kind, content FROM nodes WHERE artifact_id = ?1 AND version_end IS NULL \
+         ORDER BY json_extract(locator_json, '$.start_byte')",
+        artifact,
+    )
 }
 
 fn text_repo(root: &Path) -> std::path::PathBuf {
@@ -168,14 +144,14 @@ async fn text_lines_are_graph_only_and_the_file_carries_every_byte() {
     let repo = text_repo(root.path());
     let artifact = "github.com/hylla-io/text-units";
     ingest(&data_dir, &repo, &echo_server(), artifact);
-    let conn = corpus(&data_dir).await;
+    let conn = corpus(&data_dir);
 
-    let nodes = node_kinds(&conn, artifact).await;
+    let nodes = node_kinds(&conn, artifact);
     assert!(
         nodes.get("code.line").is_some_and(|n| *n > 0),
         "precondition: the text route built no `code.line` nodes; kinds = {nodes:?}"
     );
-    let embedded = embedded_kinds(&conn, artifact).await;
+    let embedded = embedded_kinds(&conn, artifact);
     assert_eq!(
         embedded,
         BTreeMap::from([("file.Source".to_owned(), 1)]),
@@ -186,7 +162,7 @@ async fn text_lines_are_graph_only_and_the_file_carries_every_byte() {
     // the lines plus the separators between them — read in offset order are the
     // file (DL-348 item 7). The vector above is the holder's, resolved from its
     // whole-file region.
-    let stored = stored_contents(&conn, artifact).await;
+    let stored = stored_contents(&conn, artifact);
     let holder: Vec<&Option<String>> = stored
         .iter()
         .filter(|(kind, _)| kind == "file.Source")
@@ -231,24 +207,17 @@ async fn redeclaring_line_as_a_unit_embeds_lines() {
 
     let artifact = "github.com/hylla-io/text-units-redeclared";
     ingest(&data_dir, &repo, &server, artifact);
-    let conn = corpus(&data_dir).await;
+    let conn = corpus(&data_dir);
     // A blank line has no text to embed whatever its class.
-    let mut rows = conn
-        .query(
+    let lines: i64 = conn
+        .query_row(
             "SELECT count(node_id) FROM nodes WHERE artifact_id = ?1 AND kind = 'code.line' \
              AND version_end IS NULL AND trim(content) != ''",
             [artifact],
+            |row| row.get(0),
         )
-        .await
         .expect("non-blank lines");
-    let lines: i64 = rows
-        .next()
-        .await
-        .expect("row")
-        .expect("one row")
-        .get(0)
-        .expect("count");
-    let embedded = embedded_kinds(&conn, artifact).await;
+    let embedded = embedded_kinds(&conn, artifact);
     assert!(
         lines > 0 && embedded.get("code.line") == Some(&lines),
         "with `line` declared a unit every non-blank line node holds a content vector; \

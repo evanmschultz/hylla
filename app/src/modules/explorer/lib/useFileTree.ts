@@ -16,6 +16,7 @@ import { isUnderRoot, listenFsChanged, WatchLeaseSession } from "./watch";
 
 export type DirEntry = {
   name: string;
+  /** A link is never followed by the listing, so what it leads to is unknown. */
   kind: "file" | "dir" | "symlink";
   size: number;
   mtime: number;
@@ -501,6 +502,8 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     (failure: unknown, root: string | null, epoch: number) => void
   >(() => undefined);
   const skipExpansionWatchRef = useRef(false);
+  /** The open folders the last expansion pass saw, to tell which just opened. */
+  const openSeenRef = useRef<Set<string>>(expanded);
   const rootPathRef = useRef(rootPath);
   const rootEpochRef = useRef(0);
   const requestGenerationsRef = useRef<Map<string, number>>(new Map());
@@ -596,9 +599,10 @@ export function useFileTree(rootPath: string | null, options?: Options) {
         return;
       }
 
+      // A link may be a folder the person opened, so its open state is kept.
       const liveDirs = new Set(
         entries
-          .filter((e) => e.kind === "dir")
+          .filter((e) => e.kind === "dir" || e.kind === "symlink")
           .map((e) => joinPath(path, e.name)),
       );
       const removedRoots: string[] = [];
@@ -943,6 +947,11 @@ export function useFileTree(rootPath: string | null, options?: Options) {
   // new scope is skipped because the root lifecycle already reconciled the
   // restored expansion snapshot.
   useEffect(() => {
+    // A folded folder holds no watch lease, so what changed in it while folded
+    // was never heard: a folder that just opened is read again, cached or not.
+    const seen = openSeenRef.current;
+    const opened = new Set([...expanded].filter((p) => !seen.has(p)));
+    openSeenRef.current = expanded;
     if (skipExpansionWatchRef.current) {
       skipExpansionWatchRef.current = false;
       return;
@@ -981,7 +990,7 @@ export function useFileTree(rootPath: string | null, options?: Options) {
         for (const path of expanded) {
           if (
             isUnder(path, rootPath) &&
-            !nodesRef.current[path] &&
+            (!nodesRef.current[path] || opened.has(path)) &&
             !inFlightGenerationsRef.current.has(path)
           ) {
             void fetchChildren(path);
@@ -1046,12 +1055,32 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     });
   }, []);
 
+  /** Closes a folder and every folder open inside it. */
+  const collapse = useCallback((path: string) => {
+    setExpanded((curr) => {
+      const next = new Set<string>();
+      for (const open of curr) if (!isUnder(open, path)) next.add(open);
+      return next.size === curr.size ? curr : next;
+    });
+  }, []);
+
+  /** Settles once the read has published, so a caller can act on its result. */
   const refresh = useCallback(
-    (path: string) => {
-      void fetchChildren(path);
-    },
+    (path: string): Promise<void> => fetchChildren(path),
     [fetchChildren],
   );
+
+  /**
+   * Whether the latest listing of the folder above still holds this folder.
+   * Read from the listing as it is published, not from the last render, so it
+   * answers right after a `refresh` of that folder settles.
+   */
+  const isListedDir = useCallback((path: string): boolean => {
+    const parent = nodesRef.current[dirname(path)];
+    if (parent?.status !== "loaded") return false;
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    return parent.entries.some((e) => e.kind === "dir" && e.name === name);
+  }, []);
 
   // --- mutations ---
 
@@ -1207,6 +1236,18 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     [fetchChildren, options],
   );
 
+  /**
+   * Whether the link at `path` leads to a folder. A listing never follows a
+   * link, so this is asked only when the person opens one.
+   */
+  const linkIsDir = useCallback(async (path: string) => {
+    const stat = await invoke<{ is_dir: boolean }>("fs_stat", {
+      path,
+      workspace: cloneWorkspace(workspaceRef.current),
+    });
+    return stat.is_dir;
+  }, []);
+
   return {
     nodes,
     expanded,
@@ -1214,8 +1255,11 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     pendingCreate,
     renaming,
     toggle,
+    linkIsDir,
     expand,
+    collapse,
     refresh,
+    isListedDir,
     beginCreate,
     cancelCreate,
     commitCreate,

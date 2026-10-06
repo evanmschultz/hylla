@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import type { AlgoModelSetting, ModelSettingWire } from "@/lib/hylla";
 import { DEVSERVER, pinnedBinary } from "../e2e-bins";
 import { collectBrowserErrors } from "./console-collectors";
+import { pickOption } from "./select-option";
 
 /**
  * Em4f: per-algo model settings acceptance against the real hylla-fe-api
@@ -644,7 +645,7 @@ async function selectToken(
   token: string,
 ): Promise<void> {
   await page.getByLabel(label, { exact: true }).click();
-  await page.getByRole("option", { name: token, exact: true }).click();
+  await pickOption(page, token);
 }
 
 /**

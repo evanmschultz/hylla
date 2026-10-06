@@ -26,6 +26,7 @@ export type FontPrefs = {
   fontSize: number;
   uiFontFamily: string;
   codeFontFamily: string;
+  codeFontWeight: string;
   terminalFontOverride: boolean;
   terminalFontSize: number;
   phoneTerminalFontSize: number;
@@ -50,10 +51,15 @@ export function fontScale(p: Pick<FontPrefs, "fontSize">): number {
  * The root element's font size. Every text size in the app is written in rem
  * against a 16px root, so at the design size the root stays at the browser's
  * own 100% and each size draws exactly as designed; any other General size
- * moves all of them by the same ratio.
+ * moves all of them by the same ratio. `systemScale` is the reader's
+ * system text size over its default (iOS Text Size on the phone; 1 elsewhere),
+ * so the General size applies on top of it.
  */
-export function rootFontSize(p: Pick<FontPrefs, "fontSize">): string {
-  return `${fontScale(p) * 100}%`;
+export function rootFontSize(
+  p: Pick<FontPrefs, "fontSize">,
+  systemScale = 1,
+): string {
+  return `${fontScale(p) * systemScale * 100}%`;
 }
 
 export type TerminalFont = {
@@ -65,15 +71,17 @@ export type TerminalFont = {
 };
 
 /**
- * The terminal's font on this build. Off, it is the General size and code
- * font exactly. On, the terminal's own four settings apply, and a blank face
- * still means the General code font rather than a second, hidden default.
+ * The terminal's font on this build. Off, it is the General size, code font
+ * and code weight exactly. On, the terminal's own four settings apply, and a
+ * blank face still means the General code font rather than a second, hidden
+ * default.
  */
 export function terminalFont(
   p: Pick<
     FontPrefs,
     | "fontSize"
     | "codeFontFamily"
+    | "codeFontWeight"
     | "terminalFontOverride"
     | "terminalFontSize"
     | "phoneTerminalFontSize"
@@ -87,7 +95,7 @@ export function terminalFont(
     return {
       size: clampFontSize(p.fontSize),
       family: p.codeFontFamily,
-      weight: "normal",
+      weight: p.codeFontWeight,
       letterSpacing: 0,
     };
   }

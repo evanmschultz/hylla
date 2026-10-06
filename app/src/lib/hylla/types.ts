@@ -883,13 +883,19 @@ export interface KanbanCard {
   step_key: string;
   /** The column the card's open window records; may be undeclared. */
   column: string;
-  /** Files attached to the card itself, in id order. */
+  /** Files attached to the card itself, in the order they were added. */
   attachments?: KanbanAttachment[];
-  /** Comments on the card, in id order. */
+  /** Who created the card. */
+  author: string;
+  /** As {@link KanbanFreeCard.created_seq}. */
+  created_seq: number;
+  /** As {@link KanbanFreeCard.updated_seq}. */
+  updated_seq: number;
+  /** Comments on the card, in the order they were added. */
   comments: KanbanEntry[];
-  /** Every question on the card, answered or open, in id order. */
+  /** Every question on the card, answered or open, in the order they were added. */
   questions: KanbanQuestion[];
-  /** Outcomes recorded on the card, in id order. */
+  /** Outcomes recorded on the card, in the order they were added. */
   outcomes: KanbanEntry[];
 }
 
@@ -899,7 +905,7 @@ export interface KanbanEntry {
   id: string;
   author: string;
   body: string;
-  /** Files attached to it, in id order. */
+  /** Files attached to it, in the order they were added. */
   attachments?: KanbanAttachment[];
 }
 
@@ -972,7 +978,7 @@ export interface KanbanQuestion {
   /** Id of the question this one follows up, when it is a follow-up. */
   caused_by: string | null;
   answers: KanbanEntry[];
-  /** Files attached to the question, in id order. */
+  /** Files attached to the question, in the order they were added. */
   attachments?: KanbanAttachment[];
 }
 
@@ -985,6 +991,20 @@ export interface CardAnswerOutcome {
   step_key: string | null;
   /** `completed`, `failed`, `cancelled` or `suspended`. */
   run_status: string | null;
+}
+
+/**
+ * A board card as a move or an archive left it — mirror of
+ * `hylla_fe_api::CardChangeOutcome`.
+ */
+export interface CardChangeOutcome {
+  card_id: string;
+  /** The card's version now. */
+  version: string;
+  /** The column it is in now. */
+  column: string;
+  /** Whether it is off the board. */
+  archived: boolean;
 }
 
 /** What a card delete closed — mirror of `hylla_fe_api::CardDeleteOutcome`. */
@@ -1037,6 +1057,24 @@ export interface KanbanBoard {
   free_cards: KanbanFreeCard[];
 }
 
+/**
+ * What a board reader polls — mirror of `hylla_fe_api::KanbanBoardMark`. Two
+ * marks that differ mean the board may read differently. Opaque: compared,
+ * never taken apart.
+ */
+export interface KanbanBoardMark {
+  mark: string;
+}
+
+/**
+ * One card as the board shows it — mirror of `hylla_fe_api::KanbanCardRead`.
+ * At most one half is set; both are null when the card is not on the board.
+ */
+export interface KanbanCardRead {
+  card: KanbanCard | null;
+  free_card: KanbanFreeCard | null;
+}
+
 /** One card tied to no run — mirror of `hylla_fe_api::KanbanFreeCard`. */
 export interface KanbanFreeCard {
   /** Work-graph node id. */
@@ -1047,10 +1085,23 @@ export interface KanbanFreeCard {
   /** The branch its work happens on, once linked. */
   branch: string | null;
   body: string;
-  /** Files attached to the card itself, in id order. */
+  /** Files attached to the card itself, in the order they were added. */
   attachments?: KanbanAttachment[];
   /** The card version this read saw; a new one on every change to the card. */
   version: string;
+  /** Who created the card. */
+  author: string;
+  /**
+   * The `work.db` write that created the card, counted from the first. It
+   * orders cards by age and is not a clock time: `work.db` records none.
+   */
+  created_seq: number;
+  /**
+   * The latest `work.db` write to the card or its thread: an edit, a move, a
+   * comment, a question, an answer or an outcome. Files attached later do not
+   * count.
+   */
+  updated_seq: number;
   comments: KanbanEntry[];
   questions: KanbanQuestion[];
   outcomes: KanbanEntry[];

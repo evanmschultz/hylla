@@ -12,10 +12,10 @@
 //! so two groups can summarize the same node type differently, and a lookup that
 //! fell back would make one group's choice silently govern the other's nodes.
 
-use libsql::{Row, Value};
 use thiserror::Error;
 use time::OffsetDateTime;
 
+use crate::db::{Row, Value};
 use crate::retry::execute_with_lock_retry;
 use crate::util::{self, Listing, list_drained};
 use crate::{ProfileName, SealDriverError, SettingsDb, SettingsError};
@@ -128,7 +128,7 @@ impl SettingsDb {
             )
             .await
             .seal()?;
-        match rows.next().await.seal()? {
+        match rows.next() {
             Some(row) => Ok(row_to_granularity(&row)?),
             None => Err(GranularityError::NotFound {
                 prompt_group: group.clone(),

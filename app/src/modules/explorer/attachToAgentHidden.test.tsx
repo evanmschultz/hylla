@@ -11,60 +11,80 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 const { ROOT } = vi.hoisted(() => ({ ROOT: "/proj" }));
 
-vi.mock("./lib/useFileTree", () => {
-  const nodes = {
-    [ROOT]: {
-      status: "loaded",
-      entries: [
-        {
-          name: "main.ts",
-          kind: "file",
-          size: 1,
-          mtime: 0,
-          gitignored: false,
-          protected: false,
-        },
-      ],
-    },
-  };
-  const expanded = new Set<string>();
-  const noop = () => {};
-  const tree = {
-    nodes,
-    expanded,
-    renaming: null,
-    pendingCreate: null,
-    toggle: noop,
-    expand: noop,
-    beginRename: noop,
-    commitRename: noop,
-    cancelRename: noop,
-    beginCreate: noop,
-    commitCreate: noop,
-    cancelCreate: noop,
-    deletePath: async () => {},
-    movePath: async () => {},
-    refresh: noop,
-  };
-  return {
-    useFileTree: () => tree,
-    joinPath: (parent: string, name: string) => `${parent}/${name}`,
-  };
-});
-vi.mock("./lib/useGitStatus", () => ({
-  useGitStatus: () => ({ lookup: () => null }),
+// The explorer and everything it is built from run for real. Only what is
+// outside the app is answered here: the desktop's commands, in their own
+// reply shapes, and the window's events.
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: async (cmd: string, args: Record<string, unknown>) => {
+    switch (cmd) {
+      case "fs_read_dir":
+        if (args.path !== ROOT) throw new Error(`no such folder: ${args.path}`);
+        return [
+          {
+            name: "main.ts",
+            kind: "file",
+            size: 1,
+            mtime: 0,
+            gitignored: false,
+            protected: false,
+          },
+        ];
+      case "fs_canonicalize":
+        return args.path;
+      case "fs_watch_add":
+        return {
+          outcomes: (
+            args.leaseRequests as {
+              requestId: string;
+              leaseId: string;
+              path: string;
+            }[]
+          ).map((r) => ({
+            requestId: r.requestId,
+            leaseId: r.leaseId,
+            status: "accepted",
+            canonical: r.path,
+            message: null,
+          })),
+        };
+      case "fs_watch_remove":
+        return {
+          outcomes: (
+            (args.leaseReleases as { leaseId: string }[] | undefined) ?? []
+          ).map((r) => ({
+            requestId: null,
+            leaseId: r.leaseId,
+            status: "accepted",
+            canonical: null,
+            message: null,
+          })),
+        };
+      case "fs_search":
+        return {
+          hits: [
+            {
+              path: `${ROOT}/main.ts`,
+              rel: "main.ts",
+              name: "main.ts",
+              is_dir: false,
+              score: 140,
+            },
+          ],
+          total: 1,
+          truncated: false,
+          scan_limit: 50_000,
+          skipped_protected: [],
+        };
+      default:
+        throw new Error(`unexpected command ${cmd}`);
+    }
+  },
 }));
-vi.mock("./lib/useExplorerDnd", () => ({
-  useExplorerDnd: () => ({
-    dropTargetDir: null,
-    onPointerDown: () => {},
-    onClickCapture: () => {},
-    dragLabel: null,
-    ghostRef: { current: null },
-  }),
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({ listen: async () => () => {} }),
 }));
-vi.mock("./lib/useExplorerFileDrop", () => ({
-  useExplorerFileDrop: () => ({ externalTargetDir: null }),
+vi.mock("@tauri-apps/api/webview", () => ({
+  getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }),
 }));
 // jsdom lays nothing out, so the real virtualizer would mount no rows at all.
 vi.mock("@tanstack/react-virtual", () => ({
@@ -79,37 +99,8 @@ vi.mock("@tanstack/react-virtual", () => ({
         start: index * 24,
       })),
     scrollToIndex: () => {},
+    measure: () => {},
   }),
-}));
-vi.mock("./lib/iconResolver", () => ({
-  fileIconUrl: () => "file.svg",
-  folderIconUrl: () => "folder.svg",
-}));
-vi.mock("@/modules/settings/preferences", () => {
-  const state = { explorerGitDecorations: false, showHidden: false };
-  const usePreferencesStore = (sel: (s: typeof state) => unknown) => sel(state);
-  return { usePreferencesStore };
-});
-vi.mock("@/modules/shortcuts", () => ({ useGlobalShortcuts: () => {} }));
-vi.mock("@/modules/workspace", () => ({
-  currentWorkspaceEnv: () => ({ kind: "local" }),
-}));
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: async (cmd: string) => {
-    if (cmd !== "fs_search") throw new Error(`unexpected ${cmd}`);
-    return {
-      hits: [
-        {
-          path: `${ROOT}/main.ts`,
-          rel: "main.ts",
-          name: "main.ts",
-          is_dir: false,
-        },
-      ],
-      truncated: false,
-      skipped_protected: [],
-    };
-  },
 }));
 
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
@@ -141,9 +132,13 @@ describe("the explorer offers no 'Attach to Agent'", () => {
       />,
     );
 
-    const row = document.querySelector(`[data-fs-path="${ROOT}/main.ts"]`);
-    expect(row).not.toBeNull();
-    fireEvent.contextMenu(row as Element);
+    // The listing arrives from the desktop a moment after the first render.
+    const row = await waitFor(() => {
+      const found = document.querySelector(`[data-fs-path="${ROOT}/main.ts"]`);
+      if (!found) throw new Error("main.ts is not listed yet");
+      return found;
+    });
+    fireEvent.contextMenu(row);
     const fileMenu = await screen.findByRole("menu");
     // Control: this is the file's own menu, not the empty-space one.
     expect(fileMenu.textContent).toContain("Copy Relative Path");

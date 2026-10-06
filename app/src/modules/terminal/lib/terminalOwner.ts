@@ -37,7 +37,8 @@ export type Ownership = {
   holdMs: number;
   /**
    * Whoever used the terminal last; it is sized to them and stays theirs
-   * until the other side uses it. Null leaves it the desktop's.
+   * until the other side uses it. Null is nobody: the window that opened it
+   * sizes it.
    */
   owner: Holder | null;
   /**
@@ -77,8 +78,14 @@ export function myConnection(): number | null {
  * Whether a device that is NOT this one owns the terminal. What follows from it
  * is the whole of "one PTY, one size": this window may neither size the PTY nor
  * size its own grid until control comes back.
+ *
+ * A terminal nobody has used is no other device's: the window that opened it
+ * sizes it. Drawn, a phone shows such a terminal as the computer's, but a
+ * phone that read it so here would never size its own terminals, whose owner
+ * stays empty for as long as only the phone types into them.
  */
 export function ownedByAnother(word: Ownership | null): boolean {
+  if (!word?.owner) return false;
   return stateOf(word).held === "them";
 }
 

@@ -478,6 +478,34 @@ def stale_seed_refused():
         fail("a refresh from the new main did not make the seed fresh")
 
 
+def refresh_builds_from_empty():
+    """A refresh never starts from the previous seed: cargo has no GC, so a seed cloned forward
+    keeps every old unit it ever built and only grows."""
+    repo, root = make_case("fromempty")
+    lanes.refresh(repo, ["workspace"], root)
+    seed = lanes.seed_path(root, "workspace")
+    left_over = os.path.join(seed, "debug", "deps", "libold-0000000000000000.rlib")
+    write(left_over, "an artifact no current build makes\n")
+    cloned = []
+    saved = lanes.clone
+
+    def spy(src, dest):
+        cloned.append(src)
+        return saved(src, dest)
+
+    lanes.clone = spy
+    try:
+        lanes.refresh(repo, ["workspace"], root)
+    finally:
+        lanes.clone = saved
+    if any(os.path.realpath(s) == os.path.realpath(seed) for s in cloned):
+        fail(f"refresh cloned the previous seed: {cloned}")
+    if os.path.lexists(os.path.join(seed, "debug", "deps", "libold-0000000000000000.rlib")):
+        fail("the refreshed seed still holds an artifact only the previous seed had")
+    if lanes.seed_status(root, "workspace", repo)[0] != "fresh":
+        fail("a seed refreshed from empty is not fresh")
+
+
 def failed_refresh_keeps_seed():
     repo, root = make_case("broken")
     lanes.refresh(repo, ["workspace"], root)
@@ -647,6 +675,130 @@ def sweep_keeps_seeds():
         fail("sweep deleted the warm seeds")
 
 
+def make_foreign_case(name):
+    """(bage, home, root): a bare clone named `bage` holding a root workspace and nothing else, its
+    `main` worktree, and `origin/main` one commit AHEAD of `main` (the package repository's local
+    main lags its remote); `home` is the case's own repository standing in for Hylla."""
+    home, root = make_case(name)
+    bage = os.path.join(os.path.dirname(home), "bage")
+    git("clone", "-q", "--bare", home, bage, cwd=os.path.dirname(home))
+    ahead = os.path.join(os.path.dirname(home), "ahead")
+    git("worktree", "add", "-q", "-b", "ahead", ahead, "main", cwd=bage)
+    git("config", "user.email", "t@t", cwd=ahead)
+    git("config", "user.name", "t", cwd=ahead)
+    write(f"{ahead}/util/src/lib.rs", "pub fn v() -> u32 { 3 }\n")
+    git("commit", "-q", "-am", "feat(x): three", cwd=ahead)
+    git("update-ref", "refs/remotes/origin/main", "ahead", cwd=bage)
+    git("worktree", "remove", "--force", ahead, cwd=bage)
+    git("branch", "-D", "ahead", cwd=bage)
+    git("worktree", "add", "-q", os.path.join(bage, "main"), "main", cwd=bage)
+    return bage, home, root
+
+
+def cli(argv):
+    """(exit code or the error raised, stdout) of `lanes.main(argv)`."""
+    import io
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc, err = attempt(lambda: lanes.main(argv))
+    return (rc if err is None else err), out.getvalue()
+
+
+def foreign_lane_builds_cold_on_its_own_base():
+    """`lanes.py --repo <bage> new <job>`: the sets are what the repository HAS (a root workspace
+    only), so nothing asks for a Tauri or mobile lock; no seed is read or written; the lane is a
+    branch from origin/main and ONE empty build dir under the repository's own prefix, stamped with
+    its owner before the sweep can see it, and cargo builds the lane's code there, cold."""
+    bage, home, root = make_foreign_case("foreign")
+    saved_min = os.environ.get(reap.MIN_FREE_VAR)
+    os.environ[reap.MIN_FREE_VAR] = "0"
+    try:
+        _foreign_lane_case(bage, home, root)
+    finally:
+        if saved_min is None:
+            os.environ.pop(reap.MIN_FREE_VAR, None)
+        else:
+            os.environ[reap.MIN_FREE_VAR] = saved_min
+
+
+def _foreign_lane_case(bage, home, root):
+    if lanes.available_sets(bage, "origin/main") != ["workspace"]:
+        fail(f"a root-workspace repository reports sets {lanes.available_sets(bage, 'origin/main')}")
+    git("checkout", "-q", "-b", "withtauri", cwd=home)
+    write(f"{home}/app/src-tauri/Cargo.lock", "# stand-in\n")
+    git("add", "-A", cwd=home)
+    git("commit", "-q", "-m", "feat(x): tauri lock", cwd=home)
+    git("checkout", "-q", "main", cwd=home)
+    if lanes.available_sets(home, "withtauri") != ["tauri", "workspace"]:
+        fail(f"control: a committed tauri lock is not a set: {lanes.available_sets(home, 'withtauri')}")
+
+    pid = str(os.getpid())
+    rc, out = cli(["--repo", bage, "new", "speed", "--no-pnpm", "--owner-pid", pid])
+    if rc != 0:
+        return fail(f"lanes.py --repo <bage> new failed: {rc!r}\n{out}")
+    lane = lanes._lane_path(bage, "speed")
+    target = os.path.join(root, "bage-gate-lane-speed")
+    want = git("rev-parse", "origin/main", cwd=bage).strip()
+    if git("rev-parse", "HEAD", cwd=lane).strip() != want:
+        fail("the lane was not cut from origin/main")
+    if f"pid={pid}" not in (lane_lock(bage, lane) or ""):
+        fail(f"the lane is not locked to its owner: {lane_lock(bage, lane)!r}")
+    if cargo_tag_bytes(target) != reap.CARGO_TAG_BODY:
+        fail(f"the lane's build dir carries no cargo tag: {cargo_tag_bytes(target)!r}")
+    owner, why = reap.read_lane_owner(target)
+    if why or owner != {"repo": os.path.realpath(bage), "job": "speed"}:
+        fail(f"the lane's build dir is not stamped with its owner: {owner} {why}")
+    left = sorted(n for n in os.listdir(root) if n != reap.MARKER)
+    if left != ["bage-gate-lane-speed"]:
+        fail(f"a foreign lane left more than its one build dir in the root (no seed, no mint): {left}")
+    if "bage-gate-lane-speed" not in out or "cold" not in out or "-tauri" in out \
+            or "HYLLA_DATA_DIR" in out:
+        fail(f"the env lines do not name the one cold build dir alone: {out}")
+    p = subprocess.run(["cargo", "build", "--locked", "--offline"], cwd=lane,
+                       env=lanes.cargo_env(target), capture_output=True, text=True)
+    if p.returncode:
+        return fail(f"the foreign lane does not build: {p.stderr[-800:]}")
+    got = subprocess.run([os.path.join(target, "debug", "app")], capture_output=True,
+                         text=True).stdout.strip()
+    if got != "3":
+        fail(f"the foreign lane ran {got!r}, not origin/main's 3")
+    rep = reap.sweep(root=root, repo=home, env=dict(os.environ, **{reap.IDLE_VAR: "0"}), now=4e9,
+                     lsof=lambda: "p1\nn/nowhere\n", registry=os.path.join(root, "nope.json"),
+                     session_scratch=None)
+    if not os.path.isdir(target) or any(x == target for x, _, _ in rep["deleted"]):
+        fail("a sweep at idle 0 deleted a live foreign lane's build dir")
+
+    for argv, what in ((["seed", "refresh"], "a seed refresh"), (["seed", "status"], "seed status"),
+                       (["new", "x", "--set", "tauri", "--no-pnpm", "--owner-pid", pid], "--set"),
+                       (["cli", "speed"], "cli"), (["release", "speed"], "release")):
+        rc, _ = cli(["--repo", bage, *argv])
+        if not isinstance(rc, lanes.LaneError):
+            fail(f"{what} for another repository was not refused ({rc!r})")
+    if os.path.lexists(lanes.seeds_dir(root)):
+        fail("a command for another repository wrote the seeds dir")
+    rc, _ = cli(["--repo", bage, "new", "speed", "--no-pnpm", "--owner-pid", pid])
+    if not isinstance(rc, lanes.LaneError):
+        fail(f"a second lane of the same name was minted ({rc!r})")
+
+    # A short disk sweeps with THIS repository's lanes, holding its lock: a sweep handed `bage`
+    # reads every live Hylla lane's build dir as unowned.
+    calls = []
+
+    def sweep(**kw):
+        calls.append(kw)
+        return {"deleted": [], "kept": [], "notes": [], "failed": []}
+
+    os.environ[reap.MIN_FREE_VAR] = "10"
+    _, err = attempt(lambda: lanes.new_foreign(bage, "short", root, owner=os.getpid(), home=home,
+                                               free=lambda p: 0, sweep=sweep))
+    if not isinstance(err, reap.DiskGuardError) or not calls \
+            or calls[0].get("repo") != home or calls[0].get("hold_worktrees_lock") is not True:
+        fail(f"a short disk did not sweep with the home repository under its lock: {err!r} {calls}")
+    if os.path.lexists(lanes._lane_path(bage, "short")) \
+            or os.path.lexists(os.path.join(root, "bage-gate-lane-short")):
+        fail("a foreign lane refused for disk still left its worktree or build dir")
+
+
 HUB_ID = "com.apple.dt.Devices"
 FRONT_ASN = "ASN:0x0-0xd33d33:"
 
@@ -679,9 +831,17 @@ class FakeXcode:
             pids = self.hub if argv[2] == f"bundleid={HUB_ID}" else []
             return (0, " ".join(f'ASN:0x0-0x{p:x}-"Device_Hub":' for p in pids) + "\n", "")
         if argv[:2] == ["lsappinfo", "info"]:
+            # The record macOS 27.0.1 prints for `-only`: every unasked field NULL, keys unquoted.
             if argv[-1] == FRONT_ASN:
-                return (0, '"CFBundleIdentifier"="com.mitchellh.ghostty"\n"pid"=46702\n', "")
-            return (0, f'"pid"={int(argv[-1].split("-0x")[1].rstrip(":"), 16)}\n', "")
+                return (0, f"[ NULL ]  {FRONT_ASN} (in front) \n"
+                           '    bundleID="com.mitchellh.ghostty"\n    bundle path=[ NULL ] \n'
+                           "    executable path=[ NULL ] \n    pid = 46702 !cgsConnection "
+                           "!signalled type=[ NULL ]  flavor=[ NULL ]  Version=[ NULL ]  "
+                           "Arch=!!none \n\n", "")
+            pid = int(argv[-1].split("-0x")[1].rstrip(":"), 16)
+            return (0, "[ NULL ]  [ NULL ]  \n    bundleID=[ NULL ] \n    bundle path=[ NULL ] \n"
+                       f"    executable path=[ NULL ] \n    pid = {pid} !cgsConnection !signalled "
+                       "type=[ NULL ]  flavor=[ NULL ]  Version=[ NULL ]  Arch=!!none \n\n", "")
         return (1, "", f"unexpected {argv}")
 
     def opens(self):
@@ -777,15 +937,162 @@ def sim_viewer_is_opt_in_reused_and_closed():
                 lanetest.release(job, root, sim_runner=sims, lsof=unheld)
 
 
+class FakeWatch:
+    """focus.Watch's surface for launch_app: records the order of start, park and stop."""
+
+    def __init__(self, log):
+        self.log, self.pids = log, set()
+
+    def start(self):
+        self.log.append("watch")
+        return self
+
+    def stop(self):
+        self.log.append("stop")
+        return {"took": [], "front_at_start": [], "notes": [], "errors": [], "seen": []}
+
+
+def app_launch_parks_its_window():
+    """AeroSpace hands the front to a sibling lane window when a lane app quits. Every launch moves
+    its window out of the developer's workspace while the watch runs, and a window that cannot be
+    moved fails the launch with the app still recorded, so `release` stops it."""
+    import lanetest
+    lanetest.LIBRARY = os.path.join(BOX, "Library")
+    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
+    _, root = fake_xcode_root("parks")
+    conf = {"identifier": "app.hylla.test.parked"}
+    for job, refuse in (("parked", False), ("unparked", True)):
+        app = subprocess.Popen(["/bin/sleep", "300"])
+        log = []
+
+        def park(pid, app=app, log=log, refuse=refuse):
+            log.append(("park", pid))
+            if refuse:
+                raise lanes.focus.FocusError("AeroSpace shows no window")
+            return "parked 1 window(s)"
+        try:
+            got, err = attempt(lambda: lanes.launch_app(
+                job, "/x/App.app", conf, "/x/data", root=root, watch_s=0,
+                launch=lambda bundle, env, logf, args=(), app=app: app.pid, park=park,
+                sleep=lambda s: None, watch=lambda ids, log=log: FakeWatch(log)))
+            if not refuse and (err or got[2] != "parked 1 window(s)"
+                               or log != ["watch", ("park", app.pid), "stop"]):
+                fail(f"launch did not park its window inside the watch: {got} {err} {log}")
+            if refuse and not isinstance(err, lanes.focus.FocusError):
+                fail(f"a window that could not be parked did not fail the launch: {got} {err}")
+            if refuse and log[-1] != "stop":
+                fail(f"a failed park left the watch running: {log}")
+            pids = [r.get("pid") for r in lanetest.records(lanetest.testdir(job, root))]
+            if app.pid not in pids:
+                fail(f"{job}: the app was not recorded before parking, so release cannot stop it")
+            lanetest.release(job, root, sim_runner=sims, lsof=unheld)
+            if pid_alive(app.pid):
+                fail(f"{job}: release left the launched app running")
+        finally:
+            app.kill()
+            app.wait()
+
+
+HOME_VARS = ("ZDOTDIR", "HISTFILE", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME",
+             "XDG_STATE_HOME")
+
+
+def app_launch_gets_a_lane_home():
+    """A lane app given the developer's HOME rooted its explorer, search and terminals at his home
+    folder; macOS asked him for Desktop, Documents and Downloads, and its terminals ran his shell
+    startup files and history. Every launch carries the job's own HOME, ZDOTDIR, HISTFILE and XDG
+    dirs inside its test dir, opens on a folder there, and no caller can point one elsewhere."""
+    import lanetest
+    lanetest.LIBRARY = os.path.join(BOX, "Library")
+    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
+    _, root = fake_xcode_root("lanehome")
+    conf = {"identifier": "app.hylla.test.homed"}
+    real = lanes.focus.real_home()
+    app = subprocess.Popen(["/bin/sleep", "300"])
+    seen = []
+
+    def launch(bundle, env, logf, args=(), app=app):
+        seen.append((dict(env), list(args)))
+        return app.pid
+
+    def run(job, env):
+        return attempt(lambda: lanes.launch_app(
+            job, "/x/App.app", conf, "/x/data", root=root, env=env, watch_s=0, launch=launch,
+            park=lambda pid: "parked", sleep=lambda s: None, watch=lambda ids: FakeWatch([])))
+    try:
+        _, err = run("homed", {"TAURI_WEBDRIVER_PORT": "1"})
+        home = os.path.join(lanetest.testdir("homed", root), "home")
+        env, args = seen[-1] if seen else ({}, [])
+        if err or env.get("HOME") != home:
+            fail(f"the launch did not carry the job's own HOME {home}: {env.get('HOME')} {err}")
+        if env.get("ZDOTDIR") != home:
+            fail(f"ZDOTDIR is not the lane HOME whose startup files were written: {env}")
+        for var in HOME_VARS:
+            value = env.get(var) or ""
+            if not value.startswith(home + os.sep) and value != home:
+                fail(f"{var}={value!r} is not inside the lane HOME {home}")
+        if env.get("HYLLA_DATA_DIR") != "/x/data" or env.get("TAURI_WEBDRIVER_PORT") != "1":
+            fail(f"the launch lost the data dir or the caller's own variables: {env}")
+        workspace = os.path.join(home, "workspace")
+        if args != [workspace] or not os.path.isdir(workspace):
+            fail(f"the app is not launched on a folder inside its lane HOME: {args}")
+        for name in (".zshenv", ".zprofile", ".zshrc", ".zlogin"):
+            path = os.path.join(home, name)
+            text = ""
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8") as fh:
+                    text = fh.read()
+            code = [ln for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+            if not code or any(not ln.startswith("export HISTFILE=") for ln in code) \
+                    or real in text:
+                fail(f"{name} is not the minimal startup file that sources nothing: {text!r}")
+        for bad in ({"HOME": real}, {"ZDOTDIR": real}, {"HISTFILE": real + "/.zsh_history"},
+                    {"XDG_CONFIG_HOME": "/tmp"}):
+            before = len(seen)
+            _, err = run("homed", bad)
+            if not isinstance(err, lanes.focus.FocusError) or len(seen) != before:
+                fail(f"a caller's {bad} was not refused before launch: {err}")
+        rep = lanetest.release("homed", root, sim_runner=sims, lsof=unheld)
+        if os.path.lexists(home):
+            fail(f"release left the lane HOME behind: {rep}")
+
+        # A data dir from before lane HOMEs may hold spaces rooted at the developer's home, which
+        # a relaunch restores and authorizes.
+        old, old_data = lanetest.ensure("olddata", root)
+        shutil.rmtree(os.path.join(old, "home"), ignore_errors=True)
+        with open(os.path.join(old_data, "settings.db"), "w") as fh:
+            fh.write("saved spaces\n")
+        before = len(seen)
+        _, err = run("olddata", {})
+        if not isinstance(err, lanetest.LaneTestError) or len(seen) != before \
+                or "lanes.py release olddata" not in str(err):
+            fail(f"a data dir from before lane HOMEs was launched, not refused: {err!r}")
+        if os.path.lexists(os.path.join(old, "home")):
+            fail("the refused launch added a HOME to a data dir from before lane HOMEs")
+        lanetest.release("olddata", root, sim_runner=sims, lsof=unheld)
+    finally:
+        app.kill()
+        app.wait()
+
+
 def main():
-    for case in (sim_viewer_is_opt_in_reused_and_closed,
-                 warm_lane_runs_its_own_code, stale_seed_refused, failed_refresh_keeps_seed,
+    if sys.platform != "darwin":
+        # Seeds are APFS clones (`cp -c`) and lanes launch macOS apps and simulators; hosted lint
+        # runs on Linux, where none of it exists.
+        print(f"SKIP every lanes case: needs macOS, this host is {sys.platform}")
+        return 0
+    for case in (app_launch_gets_a_lane_home, app_launch_parks_its_window,
+                 sim_viewer_is_opt_in_reused_and_closed,
+                 warm_lane_runs_its_own_code, stale_seed_refused, refresh_builds_from_empty,
+                 failed_refresh_keeps_seed,
                  clone_waits_for_swap, refuses_what_it_did_not_mint,
                  dead_refresh_leftovers_cleared, sweep_keeps_seeds, identities_never_collide,
                  seed_child_symlink_refused, locked_lane_is_recoverable, owner_is_never_guessed,
                  short_disk_refused_before_any_write, lane_env_matches_the_seed,
                  lane_dirs_carry_cargos_tag, lane_has_its_own_graph,
-                 baked_paths_are_rebuilt_in_every_clone):
+                 baked_paths_are_rebuilt_in_every_clone, foreign_lane_builds_cold_on_its_own_base):
         try:
             case()
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip

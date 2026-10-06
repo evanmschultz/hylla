@@ -11,14 +11,16 @@ use hylla_settings::{
 
 /// What a paired phone may always do, whatever `commands` holds: list the
 /// desktop's own terminals, watch them, type into them, and paint them in the
-/// desktop's theme. None of these starts a process — a PTY the phone did not
-/// open is written only by attaching, and an attached PTY's size stays the
-/// desktop's — so an empty `commands` is a phone with no shell of its own. The
-/// theme is read only; changing it stays a declared command.
-pub const VIEW_AND_TYPE: [&str; 9] = [
+/// desktop's theme; and take back the output of a terminal it opened itself
+/// once a dropped link comes back. None of these starts a process — a PTY the
+/// phone did not open is written only by attaching, and an attached PTY's size
+/// stays the desktop's — so an empty `commands` is a phone with no shell of its
+/// own. The theme is read only; changing it stays a declared command.
+pub const VIEW_AND_TYPE: [&str; 10] = [
     "remote_sessions",
     "theme_authority_snapshot",
     "remote_pty_attach",
+    "remote_pty_reattach",
     "terminal_owner",
     "terminal_take",
     "pty_write",
@@ -262,6 +264,7 @@ pub fn cascade(link: &PhoneLink, data_root: &Utf8Path) -> Result<Cascade, Vec<In
         ("TYPING_HOLD_MS", t.typing_hold_ms),
         ("TYPING_WAIT_LIMIT_MS", t.typing_wait_limit_ms),
         ("TYPING_QUEUE_MAX", t.typing_queue_max),
+        ("REPAINT_HOLD_MS", t.repaint_hold_ms),
         ("OUTBOUND_FRAMES", t.outbound_frames),
         ("CONCURRENT_CALLS", t.concurrent_calls),
         ("PENDING_HANDSHAKES", t.pending_handshakes),
@@ -385,6 +388,20 @@ mod tests {
         }
     }
 
+    /// A phone's own terminal goes deaf when its link drops, and taking its
+    /// output back starts nothing, so no command list may withhold it.
+    #[test]
+    fn an_empty_command_list_still_lets_a_phone_take_its_own_terminals_output_back() {
+        let cascade = cascade(&on("127.0.0.1:4960"), root()).expect("valid");
+        assert!(
+            commands(&cascade)
+                .split(',')
+                .any(|c| c == "remote_pty_reattach"),
+            "{}",
+            commands(&cascade)
+        );
+    }
+
     /// A fresh phone paints the desktop's terminals in the desktop's theme,
     /// so reading it needs no declaration; changing it still does.
     #[test]
@@ -466,7 +483,7 @@ mod tests {
                 after.ring_bytes,
                 after.broadcast_chunks
             ),
-            (None, 262_144, 256)
+            (None, 2_097_152, 256)
         );
     }
 

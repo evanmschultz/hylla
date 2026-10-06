@@ -83,13 +83,9 @@ export const SearchInline = forwardRef<SearchInlineHandle, Props>(
 
     const baseLabel = target?.kind === "git-history" ? "Git search" : "Search";
 
-    const placeholder = useMemo(() => {
-      return shortcutText ? `${baseLabel} (${shortcutText})` : baseLabel;
-    }, [baseLabel, shortcutText]);
-
-    const tooltipTitle = useMemo(() => {
-      return shortcutText ? `${baseLabel} (${shortcutText})` : baseLabel;
-    }, [baseLabel, shortcutText]);
+    // A touch screen has no key to press, so its name carries none.
+    const label =
+      shortcutText && !touch ? `${baseLabel} (${shortcutText})` : baseLabel;
 
     const expanded = !compact || openInCompact;
     useEffect(() => {
@@ -175,7 +171,7 @@ export const SearchInline = forwardRef<SearchInlineHandle, Props>(
             <Input
               ref={setInputRef}
               value={q}
-              placeholder={placeholder}
+              placeholder={label}
               className="h-7 w-full bg-muted/80 pr-7 pl-7 text-[0.8125rem]! placeholder:text-muted-foreground/70 focus-visible:ring-0"
               onChange={(e) => {
                 const next = e.target.value;
@@ -222,7 +218,7 @@ export const SearchInline = forwardRef<SearchInlineHandle, Props>(
               size={touch ? "icon-touch" : "icon"}
               className={`${touch ? "" : "size-7"} rounded-md text-muted-foreground hover:bg-accent hover:text-foreground`}
               onClick={focus}
-              title={tooltipTitle}
+              title={label}
             >
               <HugeiconsIcon icon={Search01Icon} size={15} strokeWidth={1.75} />
             </Button>

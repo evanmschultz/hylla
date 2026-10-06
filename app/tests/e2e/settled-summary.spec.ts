@@ -171,9 +171,17 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-answer-header.spec.ts": "not-readiness",
   "board-attachments.spec.ts": "not-readiness",
   "board-card.spec.ts": "not-readiness",
+  // Its `ready` is the board's Ready column, never the graph renderer.
+  "board-card-actions.spec.ts": "not-readiness",
   "board-card-delete.spec.ts": "not-readiness",
+  // Its `ready` is the board's Ready column, never the graph renderer.
+  "board-card-in-place.spec.ts": "not-readiness",
+  "board-card-markdown.spec.ts": "not-readiness",
   "board-long-question.spec.ts": "not-readiness",
   "board-open-card-stays.spec.ts": "not-readiness",
+  "board-poll.spec.ts": "not-readiness",
+  "board-send-once.spec.ts": "not-readiness",
+  "board-sort-filter.spec.ts": "not-readiness",
   "concept-groups.spec.ts": "not-readiness",
   "concept-pane.spec.ts": "not-readiness",
   "console-collectors.ts": "not-readiness",
@@ -211,26 +219,42 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "kanban-reachable.spec.ts": "not-readiness",
   "kanban.spec.ts": "not-readiness",
   "keyring-toast.spec.ts": "not-readiness",
+  "mount/compose.tsx": "not-readiness",
   "mount/editorProbe.tsx": "not-readiness",
+  "mount/keyboardBar.tsx": "not-readiness",
   "mount/phoneDrawer.tsx": "not-readiness",
+  "mount/phoneFiles.tsx": "not-readiness",
   "mount/phoneNav.tsx": "not-readiness",
   "mount/settingsSheet.tsx": "not-readiness",
+  "mount/terminalCover.tsx": "not-readiness",
+  "mount/terminalEdit.tsx": "not-readiness",
+  "mount/terminalEditIpc.ts": "not-readiness",
   "mount/terminalKeys.tsx": "not-readiness",
   "mount/terminalOwner.tsx": "not-readiness",
   "palette-focus.spec.ts": "not-readiness",
   "palette.ts": "not-readiness",
+  "phone-compose.spec.ts": "not-readiness",
+  // Its `ready` is `document.fonts.ready`, never the graph renderer.
+  "phone-files.spec.ts": "not-readiness",
+  "phone-keyboard-bar.spec.ts": "not-readiness",
   "phone-keyboard-typing.spec.ts": "not-readiness",
   "phone-nav.spec.ts": "not-readiness",
   "phone-select-copy.spec.ts": "not-readiness",
   "phone-status-strip.spec.ts": "not-readiness",
+  "phone-terminal-cover.spec.ts": "not-readiness",
+  "phone-terminal-drag.spec.ts": "not-readiness",
+  // Its `ready` is `document.fonts.ready`, never the graph renderer.
+  "phone-terminal-edit.spec.ts": "not-readiness",
   "phone-terminal-keys.spec.ts": "not-readiness",
   "phone-terminal-typing.spec.ts": "not-readiness",
+  "picture.ts": "not-readiness",
   // The anchored entry is a readiness literal the bound check cannot reach. It is
   // declared, not blessed: the declaration is what a dropped bound-check filter
   // would silently invalidate.
   "readiness-bound-lock.ts": claimant(1, ["renderer:\\s*ready"]),
   "run-workflow.spec.ts": "not-readiness",
   "search.spec.ts": "not-readiness",
+  "select-option.ts": "not-readiness",
   "settings-about.spec.ts": "not-readiness",
   "settings-algo-models.spec.ts": "not-readiness",
   "settings-attachment-limit.spec.ts": "not-readiness",
@@ -238,6 +262,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "settings-harness.spec.ts": "not-readiness",
   "settings-models.spec.ts": "not-readiness",
   "settings-prompts.spec.ts": "not-readiness",
+  "settings-search.spec.ts": "not-readiness",
   "settings-shipped-defaults.spec.ts": "not-readiness",
   "settings-trust.spec.ts": "not-readiness",
   "settled-summary.spec.ts": "fixture",
@@ -606,12 +631,26 @@ const UNBOUNDED = String.raw`nodes:\s*([1-9]\d*)\s*·\s*edges:\s*\d+\s*·\s*rend
 /** The flags that carry a cursor, plus the flagless control. */
 const STATEFUL_FLAGS = ["", "g", "y"];
 
+/**
+ * What the tripwire would say about an undeclared file, so the failure names
+ * the decision rather than only the file. A hint, never an entry: the reader
+ * still opens the file and decides, because a clean probe is evidence of
+ * nothing.
+ */
+function undeclaredHint(file: string): string {
+  const hit = READINESS_CLAIM.exec(sourceOf(file));
+  return hit === null
+    ? `${file}: no readiness bytes; if reading it confirms it asserts no renderer readiness, add "${file}": "not-readiness"`
+    : `${file}: reads ${JSON.stringify(hit[0])}; declare claimant(<matchers>, [<unaccounted>]), or rewrite it if it is not a readiness read`;
+}
+
 test("settled-summary ledger covers the spec directory", () => {
   const onDisk = entriesUnder(SPEC_DIR);
   const declared = Object.keys(LEDGER).sort();
+  const undeclared = onDisk.filter((name) => !(name in LEDGER));
   expect(
-    onDisk.filter((name) => !(name in LEDGER)),
-    "spec files with no LEDGER disposition; decide claimant or not-readiness",
+    undeclared,
+    `spec files with no disposition in settled-summary.spec.ts's LEDGER; decide each:\n${undeclared.map(undeclaredHint).join("\n")}`,
   ).toEqual([]);
   expect(
     declared.filter((name) => !onDisk.includes(name)),

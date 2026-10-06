@@ -107,11 +107,32 @@ pub fn plan_kinds(
     units: &EmbeddingUnits,
     containers: &LanguageContainers,
 ) -> Result<IngestPlan, BageBuildError<StorageError>> {
+    plan_of(
+        walked
+            .iter()
+            .map(|file| runner::minted_kinds(parser, read, file).map(|kinds| (file, kinds))),
+        units,
+        containers,
+    )
+}
+
+/// [`plan_kinds`] over kinds already read, one entry per walked file: an
+/// ingest plans from the parse it builds from, never from a second one.
+///
+/// # Errors
+/// The first entry's failure.
+pub(crate) fn plan_of<'w>(
+    minted: impl IntoIterator<
+        Item = Result<(&'w WalkedFile, MintedKinds), BageBuildError<StorageError>>,
+    >,
+    units: &EmbeddingUnits,
+    containers: &LanguageContainers,
+) -> Result<IngestPlan, BageBuildError<StorageError>> {
     let mut plan = IngestPlan::default();
     plan.add(ARTIFACT_KIND, &KindSource::Artifact);
 
-    for file in walked {
-        let kinds = runner::minted_kinds(parser, read, file)?;
+    for entry in minted {
+        let (file, kinds) = entry?;
         let (source, language) = match file.route {
             Route::Bage(lang) => (KindSource::Language(lang.name().to_owned()), Some(lang)),
             Route::Doc => (

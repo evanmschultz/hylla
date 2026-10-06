@@ -18,15 +18,15 @@ use thiserror::Error;
 /// this way. The cause stays reachable through [`std::error::Error::source`],
 /// so a failure is no harder to diagnose.
 #[derive(Debug)]
-pub struct BackendError(libsql::Error);
+pub struct BackendError(crate::db::Error);
 
 impl BackendError {
-    pub(crate) fn new(source: libsql::Error) -> Self {
-        Self(source)
+    pub(crate) fn new(source: impl Into<crate::db::Error>) -> Self {
+        Self(source.into())
     }
 
     /// SQLite's own result code for this failure, for the in-crate classifiers
-    /// ([`crate::retry`]); `None` when the driver failed without one.
+    /// ([`crate::retry`]); `None` when the failure carries none.
     pub(crate) fn code(&self) -> Option<SqliteCode> {
         SqliteCode::of(&self.0)
     }
@@ -49,8 +49,8 @@ pub(crate) struct SqliteCode {
 }
 
 impl SqliteCode {
-    /// Splits an extended code. A negative value is a driver-internal marker,
-    /// not an SQLite result, so it has no code.
+    /// Splits an extended code. A negative value is not an SQLite result, so
+    /// it has no code.
     pub(crate) fn from_extended(extended: i32) -> Option<Self> {
         (extended >= 0).then_some(Self {
             primary: extended & 0xff,
@@ -58,10 +58,16 @@ impl SqliteCode {
         })
     }
 
-    /// The code the driver attached to `error`, if any.
-    pub(crate) fn of(error: &libsql::Error) -> Option<Self> {
+    /// The code SQLite attached to `error`, if any.
+    ///
+    /// A statement SQLite refuses to compile arrives as its own driver variant,
+    /// which the driver's code accessors skip, so both are read here.
+    pub(crate) fn of(error: &crate::db::Error) -> Option<Self> {
         match error {
-            libsql::Error::SqliteFailure(code, _) => Self::from_extended(*code),
+            crate::db::Error::Driver(
+                rusqlite::Error::SqliteFailure(code, _)
+                | rusqlite::Error::SqlInputError { error: code, .. },
+            ) => Self::from_extended(code.extended_code),
             _ => None,
         }
     }
@@ -82,14 +88,22 @@ impl std::error::Error for BackendError {
 /// Seals a driver result at the `?` that would otherwise widen
 /// [`SettingsError`]'s contract to the driver's error type.
 ///
-/// Spelled at every site rather than left to a `From<libsql::Error>` blanket:
-/// that blanket is itself the leak, since an impl naming the driver's type is
-/// public however private the field it feeds.
+/// Spelled at every site rather than left to a `From` blanket over the
+/// driver's error: that blanket is itself the leak, since an impl naming the
+/// driver's type is public however private the field it feeds.
 pub(crate) trait SealDriverError<T> {
     fn seal(self) -> Result<T, SettingsError>;
 }
 
-impl<T> SealDriverError<T> for Result<T, libsql::Error> {
+/// A statement that took its own turn.
+impl<T> SealDriverError<T> for Result<T, crate::db::Error> {
+    fn seal(self) -> Result<T, SettingsError> {
+        self.map_err(|source| SettingsError::Backend(BackendError::new(source)))
+    }
+}
+
+/// A statement run inside a turn, on the driver's own connection.
+impl<T> SealDriverError<T> for Result<T, rusqlite::Error> {
     fn seal(self) -> Result<T, SettingsError> {
         self.map_err(|source| SettingsError::Backend(BackendError::new(source)))
     }
@@ -105,8 +119,16 @@ impl<T> SealDriverError<T> for Result<T, libsql::Error> {
 ///
 /// [`seal`]: SealDriverError::seal
 #[cfg(test)]
-impl From<libsql::Error> for SettingsError {
-    fn from(source: libsql::Error) -> Self {
+impl From<crate::db::Error> for SettingsError {
+    fn from(source: crate::db::Error) -> Self {
+        Self::Backend(BackendError::new(source))
+    }
+}
+
+/// As the impl above, for a test that runs the driver's own connection.
+#[cfg(test)]
+impl From<rusqlite::Error> for SettingsError {
+    fn from(source: rusqlite::Error) -> Self {
         Self::Backend(BackendError::new(source))
     }
 }
@@ -408,7 +430,7 @@ pub enum SettingsError {
     /// than `1`. The pragma is per-connection and OFF by default (probed:
     /// `docs/evidence/D2A_V10_MECHANISM.txt` — `secure_delete_default=0`, and
     /// the pragma IS honoured today), so every downstream claim that dropped
-    /// secret bytes were actually zeroed rests on it. A future libsql that
+    /// secret bytes were actually zeroed rests on it. An engine that
     /// silently ignored the pragma would make those erase claims vacuous;
     /// asserting the read-back turns that into a detectable, typed failure.
     #[error("PRAGMA secure_delete read back as {observed} (expected 1); byte erasure unavailable")]

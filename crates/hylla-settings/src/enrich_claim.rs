@@ -13,9 +13,9 @@
 
 use std::num::NonZeroU64;
 
-use libsql::Value;
 use serde::{Deserialize, Serialize};
 
+use crate::db::Value;
 use crate::retry::{count_returned_with_lock_retry, query_first_row_with_lock_retry};
 use crate::seed::{SeedRow, seed_set};
 use crate::util;
@@ -94,15 +94,12 @@ pub fn shipped_enrichment_claim_policy() -> Result<EnrichmentClaimPolicy, Settin
 /// the insert, and a row the caller itself already holds is renewed rather
 /// than refused, so a caller that lost a response can take its unit back.
 ///
-/// Counted by the rows it returns, not the connection's affected count: the
-/// handle is shared across tasks, and another task's statement finishing in
-/// between would answer that count for this one.
+/// Counted by the rows it returns, which are this statement's own, not by the
+/// connection's change counter.
 ///
 /// The claim id is made inside the statement, `MATERIALIZED` so every member
-/// shares one, and never read back: libsql reads a column value outside the
-/// connection's lock, and a computed text value is copied on that read
-/// through the connection's allocator, which corrupts memory while another
-/// task's statement runs on the same handle.
+/// shares one. No caller needs it back, so the statement returns the node ids
+/// alone.
 const CLAIM_UNIT_SQL: &str = "
 WITH claim(id) AS MATERIALIZED (SELECT lower(hex(randomblob(16))))
 INSERT INTO enrichment_claims

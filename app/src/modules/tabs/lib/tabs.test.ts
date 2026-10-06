@@ -201,6 +201,7 @@ describe("desktop sessions in the drawer", () => {
       onData: (bytes) => seen.push(`data:${new TextDecoder().decode(bytes)}`),
       onSize: (c, r) => seen.push(`size:${c}x${r}`),
       onReplayBegin: (t) => seen.push(`replay:${t}`),
+      onReplayEnd: () => seen.push("replay-end"),
       onClose: (info) => seen.push(`close:${info?.kind}`),
     });
     const call = invoke.mock.calls.find(([c]) => c === "remote_pty_attach");
@@ -280,6 +281,7 @@ describe("desktop sessions in the drawer", () => {
         onData: () => {},
         onSize: () => {},
         onReplayBegin: () => {},
+        onReplayEnd: () => {},
         onClose: () => {},
       },
     );

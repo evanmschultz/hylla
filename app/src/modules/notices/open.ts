@@ -1,4 +1,4 @@
-import { createHyllaClient } from "@/lib/hylla/client";
+import { sharedBoardReader } from "@/lib/boardReader";
 import type { KanbanBoard } from "@/lib/hylla/types";
 import { requestQuestion } from "@/lib/questionLink";
 import { type OpenTerminalDeps, openLinkedTerminal } from "@/lib/terminalLink";
@@ -9,15 +9,18 @@ import { toast } from "sonner";
 export const TERMINAL_GONE = "That terminal is closed.";
 export const TERMINAL_RESTARTED =
   "That terminal closed when Hylla restarted on your computer.";
-export const QUESTION_GONE = "That question is no longer on the board.";
 export const NOTICE_FROM_EARLIER =
   "That notice is from before Hylla restarted, so it cannot open anything.";
 export const NOTICE_TOO_OLD = "That notice is too old to open anything.";
 export const STAYED = "You are still where you were.";
 
-/** The board as notices read it; the client is built on first use. */
+/**
+ * The board as notices read it: through the app's shared reader, so a board
+ * already read for the board page is not read again, and an unchanged board
+ * costs only its mark.
+ */
 export const loadNoticeBoard = (): Promise<KanbanBoard> =>
-  createHyllaClient().kanbanBoard();
+  sharedBoardReader().read();
 
 /** Whether the terminal a notice names is still open. */
 export function terminalOpen(tabs: Tab[], tabId: number, leafId: number) {
@@ -135,30 +138,9 @@ export async function openTappedTerminal(
 }
 
 /**
- * Opens the board on the question a notice names, after a fresh read shows it
- * is still there; otherwise says so and stays put. True when it opened.
+ * Opens the board on the question a notice names. The board reads itself
+ * fresh for it, and says so there when the question is gone.
  */
-export async function openQuestion(
-  questionId: string,
-  loadBoard: () => Promise<KanbanBoard>,
-): Promise<boolean> {
-  let board: KanbanBoard;
-  try {
-    board = await loadBoard();
-  } catch (e) {
-    const why = e instanceof Error ? e.message : String(e);
-    toast.error("Could not read the board.", {
-      description: `${why} ${STAYED}`,
-    });
-    return false;
-  }
-  const there = [...board.cards, ...board.free_cards].some((card) =>
-    card.questions.some((q) => q.id === questionId),
-  );
-  if (!there) {
-    toast.error(QUESTION_GONE, { description: STAYED });
-    return false;
-  }
+export function openQuestion(questionId: string): void {
   requestQuestion(questionId);
-  return true;
 }

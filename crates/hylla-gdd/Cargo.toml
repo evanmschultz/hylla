@@ -14,13 +14,15 @@ hylla-storage = { path = "../hylla-storage" }
 bage = { workspace = true }
 thiserror = { workspace = true }
 camino = { workspace = true }
+# A re-parse after a Markdown edit must find the sections ingest minted, so it
+# reads them through ingest's own section walk rather than a second copy.
+hylla-ingest = { path = "../hylla-ingest" }
 
 [dev-dependencies]
-hylla-storage-libsql = { path = "../hylla-storage-libsql" }
+hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
 futures = { workspace = true }
-hylla-ingest = { path = "../hylla-ingest" }
 tokio = { workspace = true }
 
 [lints]

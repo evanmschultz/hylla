@@ -26,9 +26,6 @@ vi.mock("@tauri-apps/api/core", () => ({
     if (cmd === "fs_copy") copies.destDirs.push(args.destDir);
   },
 }));
-vi.mock("@/modules/workspace", () => ({
-  currentWorkspaceEnv: () => ({ kind: "local" }),
-}));
 
 afterEach(() => {
   cleanup();

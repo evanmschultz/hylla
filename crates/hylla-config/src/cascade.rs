@@ -124,7 +124,7 @@ mod tests {
     use crate::provenance::Provenance;
 
     fn default_layer() -> Layer {
-        Layer::defaults("[storage]\nbackend = \"libsql\"\ntimeout_ms = 1000\n").unwrap()
+        Layer::defaults("[storage]\nbackend = \"sqlite\"\ntimeout_ms = 1000\n").unwrap()
     }
 
     #[test]
@@ -133,7 +133,7 @@ mod tests {
         cascade.push(default_layer());
 
         let resolved: Resolved<String> = cascade.resolve("storage.backend").unwrap();
-        assert_eq!(resolved.value, "libsql");
+        assert_eq!(resolved.value, "sqlite");
         assert_eq!(resolved.provenance, Provenance::Default);
     }
 

@@ -8,7 +8,7 @@
 //! need to branch on gets its own variant here instead: a missing artifact is
 //! never a zero-value `ArtifactMeta`, it is `StorageError::ArtifactNotFound`.
 //! Adapter-internal failures that callers cannot meaningfully branch on
-//! (a libsql I/O error, an FTS index failure) are wrapped opaquely in
+//! (a SQLite I/O error, an FTS index failure) are wrapped opaquely in
 //! [`StorageError::Backend`] rather than each adapter inventing its own
 //! error type that this crate would then have to know about.
 
@@ -720,7 +720,7 @@ pub enum StorageError {
 
     /// [`crate::traits::Storage::advance_working`]/[`advance_working_set`]'s
     /// DEFAULT reject: an adapter that does not back the GDD working band (any
-    /// storage double that is not the embedded libsql adapter) inherits a
+    /// storage double that is not the embedded SQLite adapter) inherits a
     /// fail-loud "unsupported" rather than a silent success. The embedded
     /// adapter OVERRIDES both trait methods with the real in-place primitive
     /// and never returns this.
@@ -743,7 +743,7 @@ pub enum StorageError {
     /// external DOI-keyed facts only)
     /// inherits a fail-loud "unsupported" rather than a silent success (write
     /// legs) or a silent empty `Vec` (read legs — which would falsely assert "no
-    /// evidence/binding exists"). The embedded libsql adapter OVERRIDES all four
+    /// evidence/binding exists"). The embedded SQLite adapter OVERRIDES all four
     /// methods with the real side-store and never returns this. Mirrors the
     /// [`StorageError::WorkingAdvanceUnsupported`] precedent.
     #[error("external-fact side-store is not supported by this storage adapter")]
@@ -755,7 +755,7 @@ pub enum StorageError {
     /// `hylla-search`, never carried through `apply()`) inherits a fail-loud
     /// "unsupported" rather than a silent success (write leg) or a silent
     /// empty map (read leg, which would falsely assert "no node was ever
-    /// used"). The embedded libsql adapter OVERRIDES both methods and never
+    /// used"). The embedded SQLite adapter OVERRIDES both methods and never
     /// returns this. Mirrors the [`StorageError::ExternalFactsUnsupported`]
     /// precedent.
     #[error("activation side-table is not supported by this storage adapter")]
@@ -766,7 +766,7 @@ pub enum StorageError {
     /// land the summary and its vector in ONE transaction refuses rather than
     /// landing the text and dropping the vector — which would leave the node
     /// permanently unsearchable by its summary with nothing left to retry. The
-    /// embedded libsql adapter OVERRIDES the method and never returns this.
+    /// embedded SQLite adapter OVERRIDES the method and never returns this.
     /// Mirrors the [`StorageError::ActivationUnsupported`] precedent.
     #[error("atomic summary submit with its embedding is not supported by this storage adapter")]
     EnrichmentSubmitUnsupported,
@@ -775,7 +775,7 @@ pub enum StorageError {
     /// refine lowering spans the corpus scope and N artifact scopes, and partial
     /// per-scope lowering is FORBIDDEN — so an adapter that cannot land every
     /// scope in ONE transaction refuses rather than landing some of them. The
-    /// embedded libsql adapter OVERRIDES the method and never returns this.
+    /// embedded SQLite adapter OVERRIDES the method and never returns this.
     /// Mirrors the [`StorageError::EnrichmentSubmitUnsupported`] precedent.
     #[error("atomic multi-scope concept refine is not supported by this storage adapter")]
     ConceptRefineUnsupported,
@@ -784,7 +784,7 @@ pub enum StorageError {
     /// adapter that cannot read its high-water mark inside the write
     /// transaction cannot promise the write lands above every pinned read, so
     /// it refuses rather than landing in a past a read already saw. The
-    /// embedded libsql adapter OVERRIDES the method and never returns this.
+    /// embedded SQLite adapter OVERRIDES the method and never returns this.
     #[error("a forward CAS write is not supported by this storage adapter")]
     ForwardWriteUnsupported,
 
@@ -831,10 +831,10 @@ pub enum StorageError {
     /// candidate that lands in a GDD *working band* (`>= SCALE`, off a committed
     /// `SCALE` boundary). A head advance records COMMITTED band identity only, so
     /// a working-band candidate is a caller bug. Rejected LOUD on EVERY adapter (the
-    /// libsql adapter's single-statement upsert AND the in-process port double)
+    /// SQLite adapter's single-statement upsert AND the in-process port double)
     /// with ZERO writes, so the two backends can never diverge on it (F-D1 M1:
-    /// libsql's old raw-`MAX` upsert would have ADVANCED the head to the
-    /// working-band value while a band-compare no-oped). Callers branch on the
+    /// a raw-`MAX` upsert would ADVANCE the head to the
+    /// working-band value while a band-compare no-ops). Callers branch on the
     /// VARIANT, never `Display` text.
     #[error(
         "advance_artifact_latest_version rejected: candidate {candidate} is a GDD working band (>= SCALE, off a committed boundary) — a head advance records committed identity only"
@@ -850,7 +850,7 @@ pub enum StorageError {
     /// adapter inheriting it (the hylla-mcp `StorageAdapter`/`CommittedOnlyReads`
     /// wrappers). An adapter that does not back an ATOMIC band-monotonic head
     /// advance now inherits a fail-loud "unsupported" rather than that silent
-    /// race; the embedded libsql adapter, the in-process port double, and the
+    /// race; the embedded SQLite adapter, the in-process port double, and the
     /// forwarding wrappers all OVERRIDE it. Mirrors the
     /// [`StorageError::WorkingAdvanceUnsupported`] /
     /// [`StorageError::ExternalFactsUnsupported`] fail-loud-default precedent.
@@ -918,7 +918,7 @@ pub enum StorageError {
 
     /// An adapter-internal failure (transport, driver, serialization) that
     /// callers cannot branch on by variant — wrapped opaquely so this crate
-    /// never needs to depend on `libsql`/driver crates to express it.
+    /// never needs to depend on a driver crate to express it.
     #[error("storage backend error: {0}")]
     Backend(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
 }
@@ -1028,7 +1028,7 @@ pub enum WorkingAdvanceConflict {
         latest: i64,
     },
     /// A [`crate::WorkingSetOp::Open`]'s INSERT collided with an existing row's
-    /// primary key (`version_start` reused) (F-D3s-1a-2 ruling 3): the raw libsql
+    /// primary key (`version_start` reused) (F-D3s-1a-2 ruling 3): the raw SQLite
     /// `SQLITE_CONSTRAINT_PRIMARYKEY` (1555) / `UNIQUE` (2067) surfaced as an
     /// opaque `Backend` error on this path is mapped to this typed conflict so a
     /// GDD caller branches on it. The forward guard normally makes this
@@ -1168,7 +1168,7 @@ pub enum WorkingEdgeConflict {
     },
     /// A [`crate::WorkingSetOp::EdgeOpen`]'s INSERT collided with an existing
     /// row's primary key (`version_start` reused) (F-D3s-1a-2 ruling 3): the raw
-    /// libsql `SQLITE_CONSTRAINT_PRIMARYKEY` (1555) / `UNIQUE` (2067) is mapped to
+    /// SQLite `SQLITE_CONSTRAINT_PRIMARYKEY` (1555) / `UNIQUE` (2067) is mapped to
     /// this typed conflict so a caller branches on it (the forward guard normally
     /// makes it unreachable; kept as a fail-loud belt-and-suspenders).
     #[error(

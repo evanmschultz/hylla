@@ -49,6 +49,16 @@ import { LockScreen } from "@/mobile/LockScreen";
 import { PairScreen } from "@/mobile/PairScreen";
 import { judge } from "./a11y.test-support";
 
+// jsdom has no ResizeObserver; WKWebView does, and the phone build watches its
+// iOS text size with one.
+vi.hoisted(() => {
+  (globalThis as Record<string, unknown>).ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+});
+
 afterEach(() => {
   cleanup();
   vi.unstubAllEnvs();
@@ -120,7 +130,7 @@ async function settingsApp() {
   const { DEFAULT_PREFERENCES } = await import("@/modules/settings/store");
   vi.doMock("@/modules/settings/preferences", () => ({
     usePreferencesStore: (select: (s: object) => unknown) =>
-      select({ ...DEFAULT_PREFERENCES, init: () => {} }),
+      select({ ...DEFAULT_PREFERENCES, hydrated: true, init: async () => {} }),
   }));
   vi.doMock("@/settings/components/ShippedDefaultsNotice", () => ({
     ShippedDefaultsNotice: () => null,

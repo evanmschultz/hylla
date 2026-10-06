@@ -24,7 +24,7 @@ import type { WorkspaceEnv } from "@/modules/workspace";
 import {
   FloppyDiskIcon,
   IncognitoIcon,
-  MoreHorizontalIcon,
+  InformationCircleIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { CwdBreadcrumb } from "./CwdBreadcrumb";
@@ -48,6 +48,11 @@ type Props = {
   /** Active editor has unsaved edits; phone width shows a Save button. */
   saveDirty?: boolean;
   onSave?: () => void;
+  /**
+   * Whether the compact strip draws the folder or file path. The phone names
+   * the terminal and the file at the top, so its strip draws none.
+   */
+  showPath?: boolean;
 };
 
 /**
@@ -88,6 +93,7 @@ export function StatusBar({
   compact = false,
   saveDirty = false,
   onSave,
+  showPath = true,
 }: Props) {
   const panelOpen = useChatStore((s) => s.panelOpen);
   const openPanel = useChatStore((s) => s.openPanel);
@@ -104,13 +110,15 @@ export function StatusBar({
         {/* A strip too narrow for the name and who holds it side by side, as
             under a big text size, stacks them: both stay words on the glass. */}
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden @max-[22rem]:flex-col @max-[22rem]:items-start @max-[22rem]:justify-center @max-[22rem]:gap-0 @max-[22rem]:leading-tight">
-          <CwdBreadcrumb
-            cwd={cwd}
-            filePath={filePath}
-            home={home}
-            onCd={onCd}
-            fallbackLabel={fallbackLabel}
-          />
+          {showPath ? (
+            <CwdBreadcrumb
+              cwd={cwd}
+              filePath={filePath}
+              home={home}
+              onCd={onCd}
+              fallbackLabel={fallbackLabel}
+            />
+          ) : null}
           {/* Who holds the terminal named beside it: over the terminal, the
               mark covered the first line of its output. */}
           <div
@@ -155,18 +163,17 @@ export function StatusBar({
         />
         <Popover>
           <PopoverTrigger asChild>
+            {/* What the desktop is doing: its own mark, never a second "…"
+                beside the header's menu of things to do. */}
             <Button
               variant="ghost"
               size="icon-touch"
               className="text-muted-foreground"
-              aria-label="More status"
+              aria-label="Status"
+              title="Status"
               data-testid="status-more"
             >
-              <HugeiconsIcon
-                icon={MoreHorizontalIcon}
-                size={16}
-                strokeWidth={1.75}
-              />
+              <HugeiconsIcon icon={InformationCircleIcon} strokeWidth={1.75} />
             </Button>
           </PopoverTrigger>
           <PopoverContent

@@ -1,8 +1,16 @@
-//! Kanban card tools over the work graph: `hylla_card_{get,comment,ask,outcome}`
-//! and `hylla_card_batch` for a card-pinned agent; `hylla_board_get`,
+//! Kanban card tools over the work graph: `hylla_card_ask` and
+//! `hylla_card_batch` for a card-pinned agent; `hylla_board_get`,
 //! `hylla_card_create`, `hylla_card_move`, `hylla_card_{archive,unarchive}`,
 //! `hylla_card_delete`, `hylla_card_attach`, `hylla_question_{ask,answer}` and
-//! `hylla_board_batch` for the orchestrator.
+//! `hylla_board_batch` for the orchestrator; `hylla_card_{get,comment,outcome}`
+//! for both.
+//!
+//! Every tool that names a card asks [`reach`] whether the caller reaches it,
+//! whether it comes as its own tool or as an item of `hylla_board_batch`: a
+//! card named directly, a new card's parent, and the card a question being
+//! answered hangs on. So a rule placed in [`reach`] binds every one of them.
+//! The orchestrator-only tools still refuse a pinned serve first, and the
+//! agent-only ones refuse an unpinned serve first; [`reach`] decides the card.
 //!
 //! A card entering a column declared `needs_human` asks the developer: it
 //! raises an ordinary question about itself on itself and pushes it, so it is
@@ -30,7 +38,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use futures::TryStreamExt;
-use hylla_model::{EdgeQuery, NodeId, NodeQuery};
+use hylla_model::{EdgeQuery, NodeId, NodeQuery, Snapshot};
 use hylla_work::{
     Author, CorpusRef, CorpusTarget, NewCard, NewQuestion, NewWorkNode, WorkEdgeKind, WorkError,
     WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
@@ -105,6 +113,108 @@ impl CardPin {
     pub fn agent_id(&self) -> &str {
         &self.agent_id
     }
+
+    /// Refuses a card or author a call carries that is not this pin's, so an
+    /// argument that slipped past the proxy cannot move the write.
+    fn admit(
+        &self,
+        tool: &'static str,
+        card_id: Option<&str>,
+        agent_id: Option<&str>,
+    ) -> Result<(), CardToolError> {
+        if let Some(card_id) = card_id
+            && card_id != self.card_id
+        {
+            return Err(CardToolError::CardOutsidePin {
+                tool,
+                card_id: card_id.to_owned(),
+                pinned: self.card_id.clone(),
+            });
+        }
+        if let Some(agent_id) = agent_id
+            && agent_id != self.agent_id
+        {
+            return Err(CardToolError::AgentOutsidePin {
+                tool,
+                agent_id: agent_id.to_owned(),
+                pinned: self.agent_id.clone(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Who is asking to write on a card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BoardCaller<'s> {
+    /// The orchestrator's own connection: no card pin and no authority binding.
+    Orchestrator,
+    /// An agent whose serve is pinned to one card.
+    Agent(&'s CardPin),
+}
+
+/// The key of the card `caller` may write on, given the card it named.
+///
+/// Every card tool, single or batched, passes the card it names through here,
+/// so which cards a caller reaches is one rule for all of them. The board is
+/// one level: the orchestrator reaches every card on it, and an agent reaches
+/// the card it is pinned to and no other. A rule that compares the caller's
+/// level with the card's belongs here; this function deliberately holds no
+/// level of its own, because levels are not yet designed.
+///
+/// # Errors
+/// [`CardToolError::CardOutsidePin`] when an agent names a card other than its
+/// own; [`CardToolError::CardNotNamed`] when the orchestrator names none.
+pub(crate) fn reach<'a>(
+    tool: &'static str,
+    caller: BoardCaller<'a>,
+    named: Option<&'a str>,
+) -> Result<&'a str, CardToolError> {
+    let card = match (caller, named) {
+        (BoardCaller::Agent(pin), named) => {
+            pin.admit(tool, named, None)?;
+            pin.card_id()
+        }
+        (BoardCaller::Orchestrator, Some(named)) => named,
+        (BoardCaller::Orchestrator, None) => return Err(CardToolError::CardNotNamed { tool }),
+    };
+    #[cfg(test)]
+    reach_stand_in::check(tool, card)?;
+    Ok(card)
+}
+
+/// A rule a test places inside [`reach`] where a level rule would go, so a test
+/// can prove that every card write asks it: a write that skips [`reach`] is not
+/// refused by it.
+#[cfg(test)]
+pub(crate) mod reach_stand_in {
+    use std::cell::RefCell;
+
+    use super::CardToolError;
+
+    /// What the stand-in's refusal names as the pin it compared against, so a
+    /// test tells it from a real pin refusal.
+    pub(crate) const RULE: &str = "stand-in reach rule";
+
+    thread_local! {
+        static REFUSED: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    /// Makes [`super::reach`] refuse `card` on this thread; `None` lifts it.
+    pub(crate) fn refuse(card: Option<&str>) {
+        REFUSED.with(|r| *r.borrow_mut() = card.map(str::to_owned));
+    }
+
+    pub(super) fn check(tool: &'static str, card: &str) -> Result<(), CardToolError> {
+        REFUSED.with(|r| match r.borrow().as_deref() {
+            Some(refused) if refused == card => Err(CardToolError::CardOutsidePin {
+                tool,
+                card_id: card.to_owned(),
+                pinned: RULE.to_owned(),
+            }),
+            _ => Ok(()),
+        })
+    }
 }
 
 /// Card-tool failures; each names what it refused.
@@ -130,9 +240,39 @@ pub(crate) enum CardToolError {
         agent_id: String,
         pinned: String,
     },
-    /// The pinned id is not a card in work.db.
+    /// The orchestrator named no card, and it has no pinned one to fall back on.
+    #[error(
+        "`{tool}` refused: a card must be named; this serve is pinned to no card, so name it with `card_key`"
+    )]
+    CardNotNamed { tool: &'static str },
+    /// The orchestrator named no writer, and it has no pinned one to fall back on.
+    #[error(
+        "`{tool}` refused: a writer must be named; this serve is pinned to no agent, so name it with `author`"
+    )]
+    AuthorNotNamed { tool: &'static str },
+    /// A pin argument arrived on a serve that carries no pin to hold it to.
+    #[error(
+        "`{tool}` refused: `{arg}` is a card pin and this serve carries none; name the card with `card_key` and the writer with `author`"
+    )]
+    PinArgWithoutPin {
+        tool: &'static str,
+        arg: &'static str,
+    },
+    /// The named id is not a card in work.db.
     #[error("`{tool}` refused: card `{card_id}` does not exist in work.db")]
     CardNotFound { tool: &'static str, card_id: String },
+    /// No card has the named key and more than one key begins with it, so
+    /// which card is meant is not decidable.
+    #[error(
+        "`{tool}` refused: no card is keyed `{prefix}` and {} card keys begin with it: {}; give more of the key",
+        matches.len(),
+        matches.join(", ")
+    )]
+    CardKeyAmbiguous {
+        tool: &'static str,
+        prefix: String,
+        matches: Vec<String>,
+    },
     /// An orchestrator-only tool was called on a card-pinned (agent) serve.
     #[error("`{tool}` is orchestrator-only; this serve is pinned to card `{pinned}`")]
     OrchOnly { tool: &'static str, pinned: String },
@@ -293,7 +433,11 @@ impl CardToolError {
             Self::NotPinned { .. } => "card-not-pinned",
             Self::CardOutsidePin { .. } => "card-outside-pin",
             Self::AgentOutsidePin { .. } => "agent-outside-pin",
+            Self::CardNotNamed { .. } => "card-not-named",
+            Self::AuthorNotNamed { .. } => "author-not-named",
+            Self::PinArgWithoutPin { .. } => "pin-arg-without-pin",
             Self::CardNotFound { .. } => "card-not-found",
+            Self::CardKeyAmbiguous { .. } => "card-key-ambiguous",
             Self::OrchOnly { tool, .. } if is_board_state_write(tool) => BOARD_WRITE_FORBIDDEN,
             Self::OrchOnly { .. } => "settings-admin-forbidden",
             Self::Work { .. } => "work-graph-failed",
@@ -347,6 +491,9 @@ impl CardToolError {
                 if let Some((field, value)) = self.refused_value() {
                     data[field] = serde_json::Value::String(value);
                 }
+                if let Self::CardKeyAmbiguous { matches, .. } = self {
+                    data["matches"] = serde_json::json!(matches);
+                }
                 data
             }
         }
@@ -355,9 +502,11 @@ impl CardToolError {
     /// The refused value, keyed by its field, so a caller need not parse prose.
     fn refused_value(&self) -> Option<(&'static str, String)> {
         match self {
-            Self::CardNotFound { card_id, .. } | Self::NeedsYouNotRaised { card_id, .. } => {
-                Some(("card_id", card_id.clone()))
-            }
+            Self::CardNotFound { card_id, .. }
+            | Self::NeedsYouNotRaised { card_id, .. }
+            | Self::CardKeyAmbiguous {
+                prefix: card_id, ..
+            } => Some(("card_id", card_id.clone())),
             Self::QuestionNotFound { question_id, .. } => {
                 Some(("question_id", question_id.clone()))
             }
@@ -394,11 +543,14 @@ impl From<CardToolError> for rmcp::ErrorData {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CardGetParams {
-    /// The card key; pinned by policy.
+    /// The card key, as `card_id` in `hylla_board_get`. A card-pinned agent's
+    /// is set by its policy and names only its own card. The orchestrator may
+    /// give the whole key or the start of one, when no other key starts the
+    /// same way.
     pub card_id: String,
 }
 
-/// `hylla_card_{comment,ask,outcome}` input.
+/// `hylla_card_ask` input.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CardWriteParams {
@@ -406,20 +558,56 @@ pub struct CardWriteParams {
     pub card_id: String,
     /// The author; pinned by policy.
     pub agent_id: String,
-    /// Free text.
+    /// The question, in Markdown.
     pub body: String,
 }
 
-/// `hylla_board_get` input.
-#[derive(Debug, Deserialize, JsonSchema)]
+/// `hylla_card_comment` and `hylla_card_outcome` input.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CardNoteParams {
+    /// A card-pinned agent's card, set by its policy; it must be the card this
+    /// serve is pinned to. The orchestrator leaves it out.
+    pub card_id: Option<String>,
+    /// A card-pinned agent's author, set by its policy; it must be the agent
+    /// this serve is pinned to. The orchestrator leaves it out.
+    pub agent_id: Option<String>,
+    /// The card to write on, as `card_id` in `hylla_board_get`. The
+    /// orchestrator must name one. A card-pinned agent may leave it out, and
+    /// can name only its own card.
+    pub card_key: Option<String>,
+    /// Who writes. The orchestrator must give it. A card-pinned agent writes
+    /// as its pinned agent and can name no one else.
+    pub author: Option<String>,
+    /// The text, in Markdown.
+    pub body: String,
+}
+
+/// `hylla_board_get` input. Every filter is optional; together they keep only
+/// cards that pass all of them, and `filtered` counts what each left out.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BoardGetParams {
-    /// Explicit card cap; omitted reads every card. A cut is reported as
-    /// `truncated`.
+    /// Explicit card cap, applied after the filters; omitted reads every
+    /// card. A cut is reported as `truncated` and `filtered.cut_by_limit`.
     pub limit: Option<u32>,
     /// `true` also returns archived cards, each marked `archived`.
     #[serde(default)]
     pub include_archived: bool,
+    /// Only cards in one of these columns. A run's card is in the column its
+    /// body holds. An empty list matches no card. Omitted: every column.
+    pub columns: Option<Vec<String>>,
+    /// Only these cards: each a whole key, or the start of exactly one key.
+    /// One that matches no card, or the start of several, refuses the read.
+    /// Omitted: every card.
+    pub card_ids: Option<Vec<String>>,
+    /// Only cards whose `updated_seq` is greater than this: pass the highest
+    /// `updated_seq` an earlier read returned to get what changed since.
+    pub changed_since: Option<i64>,
+    /// `false` leaves out every card's comments, questions and outcomes,
+    /// keeping their `counts`; `filtered.threads_omitted` then says so.
+    /// Omitted: `true`.
+    pub include_threads: Option<bool>,
 }
 
 /// `hylla_card_move` input.
@@ -562,9 +750,9 @@ pub struct CardCreateParams {
     pub author: String,
     /// A declared board column.
     pub column: String,
-    /// Short title.
+    /// Short title, shown as written.
     pub title: String,
-    /// Full text.
+    /// Full text, in Markdown.
     pub body: String,
     /// Corpus nodes it concerns.
     #[serde(default)]
@@ -636,9 +824,9 @@ pub struct QuestionAskParams {
     pub card_id: String,
     /// Who asks.
     pub author: String,
-    /// One line: what a notification shows.
+    /// One line: what a notification shows. Markdown.
     pub title: String,
-    /// The full explanation.
+    /// The full explanation, in Markdown.
     pub body: String,
     /// Corpus nodes it concerns.
     #[serde(default)]
@@ -675,7 +863,7 @@ pub struct QuestionAnswerParams {
     pub question_id: String,
     /// Who replies.
     pub author: String,
-    /// The answer, or the follow-up question's full text.
+    /// The answer, or the follow-up question's full text, in Markdown.
     pub body: String,
     /// Present: record the reply as a new question linked to this one, which
     /// stays open. Absent: answer it; a question takes one answer.
@@ -789,6 +977,33 @@ pub enum BoardBatchItem {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         work_refs: Vec<String>,
     },
+    /// As hylla_card_comment.
+    Comment {
+        /// The card's key; it may be one an earlier item creates.
+        card_key: String,
+        /// Free text.
+        body: String,
+    },
+    /// As hylla_card_outcome.
+    Outcome {
+        /// The card's key; it may be one an earlier item creates.
+        card_key: String,
+        /// Free text.
+        body: String,
+    },
+    /// As hylla_card_attach.
+    Attach {
+        /// The card's key; it may be one an earlier item creates.
+        card_key: String,
+        /// Node id of a comment, question, answer or outcome already on the
+        /// card to attach to; omitted attaches to the card itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_id: Option<String>,
+        /// Absolute paths of files on this machine. Recorded by path, size and
+        /// hash, never copied; a path that is not a readable file refuses the
+        /// whole batch before anything is written.
+        paths: Vec<String>,
+    },
 }
 
 impl BoardBatchItem {
@@ -800,6 +1015,9 @@ impl BoardBatchItem {
             Self::Archive { .. } => "hylla_card_archive",
             Self::Unarchive { .. } => "hylla_card_unarchive",
             Self::Ask { .. } => "hylla_question_ask",
+            Self::Comment { .. } => "hylla_card_comment",
+            Self::Outcome { .. } => "hylla_card_outcome",
+            Self::Attach { .. } => "hylla_card_attach",
         }
     }
 }
@@ -855,6 +1073,8 @@ pub enum BatchItemResult {
     Written(CardWriteOutput),
     /// A moved, archived or unarchived card.
     State(CardStateOutput),
+    /// Files attached to a card or to something on it.
+    Attached(CardAttachOutput),
 }
 
 /// Where one batch item got to.
@@ -1040,6 +1260,15 @@ pub struct CardDto {
     pub archived: bool,
     /// The card version this read saw; a new one on every change to the card.
     pub version: String,
+    /// The `work.db` write that created the card, counted from the first. It
+    /// orders cards by age and is not a clock time.
+    pub created_seq: i64,
+    /// The latest `work.db` write to the card or its thread: an edit, a move,
+    /// an archive, a comment, a question, an answer or an outcome. Files
+    /// attached later do not count.
+    pub updated_seq: i64,
+    /// How much hangs on the card, given even when the thread is left out.
+    pub counts: ThreadCounts,
     /// Corpus nodes it concerns.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<CorpusRefWire>,
@@ -1049,21 +1278,58 @@ pub struct CardDto {
     /// Files attached to the card itself.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AttachmentDto>,
-    /// Comments, in id order.
+    /// Comments, in id order. Empty when the read left threads out.
     pub comments: Vec<WorkEntryDto>,
-    /// Questions, in the order they were asked.
+    /// Questions, in the order they were asked. Empty when the read left
+    /// threads out.
     pub questions: Vec<QuestionDto>,
-    /// Outcomes, in id order.
+    /// Outcomes, in id order. Empty when the read left threads out.
     pub outcomes: Vec<WorkEntryDto>,
 }
 
-/// `hylla_board_get` output: every card, drained.
+/// How much hangs on one card.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ThreadCounts {
+    /// Comments.
+    pub comments: usize,
+    /// Questions, answered or open.
+    pub questions: usize,
+    /// Questions with no answer yet.
+    pub open_questions: usize,
+    /// Outcomes.
+    pub outcomes: usize,
+}
+
+/// What a board read left out, filter by filter. A card is counted once,
+/// under the first of these that left it out, in this order.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct BoardFilterReport {
+    /// Cards on the board, archived ones included.
+    pub on_board: usize,
+    /// Left out because archived and `include_archived` was not set.
+    pub archived: usize,
+    /// Left out by `card_ids`.
+    pub not_named: usize,
+    /// Left out by `columns`.
+    pub not_in_columns: usize,
+    /// Left out by `changed_since`.
+    pub unchanged: usize,
+    /// Matched every filter and were cut by `limit`.
+    pub cut_by_limit: usize,
+    /// `true` when every card's comments, questions and outcomes were left
+    /// out (`include_threads: false`).
+    pub threads_omitted: bool,
+}
+
+/// `hylla_board_get` output: every card that passed the filters, drained.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct BoardOutput {
     /// Cards, in id order.
     pub cards: Vec<CardDto>,
-    /// `true` iff an explicit `limit` cut cards that exist.
+    /// `true` iff an explicit `limit` cut cards that passed the filters.
     pub truncated: bool,
+    /// What the filters left out.
+    pub filtered: BoardFilterReport,
 }
 
 fn attachment_dto(node: &WorkNode) -> Option<AttachmentDto> {
@@ -1097,7 +1363,8 @@ async fn entry(work: &WorkGraph, node: WorkNode) -> Result<WorkEntryDto, WorkErr
     })
 }
 
-/// Sources of `relation` edges ending at `to`, sorted so output order is stable.
+/// Sources of `relation` edges ending at `to`, in the order they were added,
+/// so a card reads here as it was written and as the board shows it.
 async fn sources_into(
     work: &WorkGraph,
     to: &NodeId,
@@ -1111,13 +1378,9 @@ async fn sources_into(
         })
         .try_collect()
         .await?;
-    let mut from: Vec<NodeId> = edges
-        .into_iter()
-        .filter(|e| e.relation_kind.as_deref() == Some(relation.as_str()))
-        .map(|e| e.from)
-        .collect();
-    from.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-    Ok(from)
+    Ok(hylla_work::added_order(edges.iter().filter(|e| {
+        e.relation_kind.as_deref() == Some(relation.as_str())
+    })))
 }
 
 /// Targets of `relation` edges leaving `from`, sorted so output order is stable.
@@ -1137,19 +1400,102 @@ async fn targets_from(
     Ok(to)
 }
 
-async fn card_view(work: &WorkGraph, card_key: &str, card: WorkNode) -> Result<CardDto, WorkError> {
+/// The `work.db` write a snapshot belongs to. The work graph writes only
+/// committed snapshots, one band per write, so the band counts writes; the
+/// packed value would not fit a JavaScript number once the count grows.
+fn write_number(at: Snapshot) -> i64 {
+    at.value() / Snapshot::SCALE
+}
+
+/// The column a card sits in on the board: its own, or for a run's card the
+/// one its body holds. `None` for a card that is on no column.
+async fn board_column(work: &WorkGraph, card: &WorkNode) -> Result<Option<String>, WorkError> {
+    if let Some(column) = &card.column {
+        return Ok(Some(column.clone()));
+    }
+    let run_step = work
+        .edges_from(&card.id)
+        .await?
+        .iter()
+        .any(|e| e.kind == WorkEdgeKind::StepOf);
+    Ok(run_step.then(|| card.body.clone()))
+}
+
+/// Every card key at HEAD, archived ones included.
+async fn card_keys(work: &WorkGraph) -> Result<Vec<String>, WorkError> {
+    let rows: Vec<hylla_model::Node> = work
+        .storage()
+        .nodes(NodeQuery {
+            kinds: vec![WorkNodeKind::Card.as_str().into()],
+            ..NodeQuery::default()
+        })
+        .try_collect()
+        .await?;
+    Ok(rows.into_iter().map(|r| r.core.name.to_string()).collect())
+}
+
+/// The one key `named` means among `keys`: itself when a card has it, else
+/// the only key that starts with it. A blank name means no card.
+///
+/// # Errors
+/// [`CardToolError::CardNotFound`] when no key is or starts with it;
+/// [`CardToolError::CardKeyAmbiguous`] when several start with it.
+fn resolve_key<'k>(
+    tool: &'static str,
+    keys: impl IntoIterator<Item = &'k str>,
+    named: &str,
+) -> Result<String, CardToolError> {
+    let not_found = || CardToolError::CardNotFound {
+        tool,
+        card_id: named.to_owned(),
+    };
+    if named.trim().is_empty() {
+        return Err(not_found());
+    }
+    let mut matches = Vec::new();
+    for key in keys {
+        if key == named {
+            return Ok(key.to_owned());
+        }
+        if key.starts_with(named) {
+            matches.push(key.to_owned());
+        }
+    }
+    matches.sort();
+    match matches.len() {
+        0 => Err(not_found()),
+        1 => Ok(matches.remove(0)),
+        _ => Err(CardToolError::CardKeyAmbiguous {
+            tool,
+            prefix: named.to_owned(),
+            matches,
+        }),
+    }
+}
+
+async fn card_view(
+    work: &WorkGraph,
+    card_key: &str,
+    card: WorkNode,
+    created: Snapshot,
+) -> Result<CardDto, WorkError> {
     let mut comments = Vec::new();
     let mut questions = Vec::new();
     let mut outcomes = Vec::new();
+    let mut latest = work.node_version(&card.id).await?.window.version_start;
     for id in sources_into(work, &card.id, WorkEdgeKind::On).await? {
-        let node = work.node(&id).await?;
+        let read = work.node_version(&id).await?;
+        latest = latest.max(read.window.version_start);
+        let node = read.node;
         match node.kind {
             WorkNodeKind::Comment => comments.push(entry(work, node).await?),
             WorkNodeKind::Outcome => outcomes.push(entry(work, node).await?),
             WorkNodeKind::Question => {
                 let mut answers = Vec::new();
                 for answer in sources_into(work, &node.id, WorkEdgeKind::Answers).await? {
-                    answers.push(entry(work, work.node(&answer).await?).await?);
+                    let read = work.node_version(&answer).await?;
+                    latest = latest.max(read.window.version_start);
+                    answers.push(entry(work, read.node).await?);
                 }
                 let mut follow_ups = Vec::new();
                 for source in sources_into(work, &node.id, WorkEdgeKind::CausedBy).await? {
@@ -1159,7 +1505,7 @@ async fn card_view(work: &WorkGraph, card_key: &str, card: WorkNode) -> Result<C
                 }
                 // A question is written once, so the window it opened is when
                 // it was asked; the id breaks ties within one band.
-                let asked = work.node_version(&node.id).await?.window.version_start;
+                let asked = read.window.version_start;
                 questions.push((
                     asked,
                     QuestionDto {
@@ -1187,15 +1533,24 @@ async fn card_view(work: &WorkGraph, card_key: &str, card: WorkNode) -> Result<C
         }
     }
     questions.sort_by(|(a, qa), (b, qb)| a.cmp(b).then_with(|| qa.node_id.cmp(&qb.node_id)));
-    let questions = questions.into_iter().map(|(_, q)| q).collect();
+    let questions: Vec<QuestionDto> = questions.into_iter().map(|(_, q)| q).collect();
     let parent_card_id = match work.parent_of(&card.id).await? {
         Some(parent) => Some(work.key_of(&parent).await?),
         None => None,
+    };
+    let counts = ThreadCounts {
+        comments: comments.len(),
+        questions: questions.len(),
+        open_questions: questions.iter().filter(|q| q.open).count(),
+        outcomes: outcomes.len(),
     };
     Ok(CardDto {
         parent_card_id,
         archived: card.archived,
         version: card.uuid.to_string(),
+        created_seq: write_number(created),
+        updated_seq: write_number(latest),
+        counts,
         work_refs: targets_from(work, &card.id, WorkEdgeKind::RefersTo).await?,
         refs: card.refs.iter().map(CorpusRefWire::of).collect(),
         attachments: attachments_on(work, &card.id).await?,
@@ -1219,6 +1574,9 @@ impl HyllaServer {
     }
 
     /// The pinned card, refusing any call that names another card or author.
+    /// These tools are an agent's alone, so a serve with no pin is refused
+    /// before [`reach`] is asked; the card is then [`reach`]'s answer, so a
+    /// rule placed there binds them too.
     fn check_card_pin(
         &self,
         tool: &'static str,
@@ -1226,23 +1584,30 @@ impl HyllaServer {
         agent_id: Option<&str>,
     ) -> Result<(), CardToolError> {
         let pin = self.card_pin().ok_or(CardToolError::NotPinned { tool })?;
-        if card_id != pin.card_id() {
-            return Err(CardToolError::CardOutsidePin {
-                tool,
-                card_id: card_id.to_owned(),
-                pinned: pin.card_id().to_owned(),
-            });
+        reach(tool, BoardCaller::Agent(pin), Some(card_id))?;
+        pin.admit(tool, None, agent_id)
+    }
+
+    /// Who this serve speaks for. A spawn bound by an authority tuple and
+    /// pinned to no card is neither an agent with a card nor the orchestrator,
+    /// so it is refused rather than handed the orchestrator's reach.
+    fn board_caller(&self, tool: &'static str) -> Result<BoardCaller<'_>, CardToolError> {
+        match self.card_pin() {
+            Some(pin) => Ok(BoardCaller::Agent(pin)),
+            None if self.scope().authority.is_some() => Err(CardToolError::NotPinned { tool }),
+            None => Ok(BoardCaller::Orchestrator),
         }
-        if let Some(agent_id) = agent_id
-            && agent_id != pin.agent_id()
-        {
-            return Err(CardToolError::AgentOutsidePin {
-                tool,
-                agent_id: agent_id.to_owned(),
-                pinned: pin.agent_id().to_owned(),
-            });
-        }
-        Ok(())
+    }
+
+    /// The key of the card this serve's caller reaches, given the card it
+    /// named: [`reach`] asked of this serve, so a single tool and a batch item
+    /// get one answer.
+    fn reached<'a>(
+        &'a self,
+        tool: &'static str,
+        named: Option<&'a str>,
+    ) -> Result<&'a str, CardToolError> {
+        reach(tool, self.board_caller(tool)?, named)
     }
 
     /// The card node for `card_id`, refusing an id that is not a card.
@@ -1267,25 +1632,100 @@ impl HyllaServer {
         }
     }
 
+    /// One card with its thread. An agent reads the card it is pinned to, by
+    /// its whole key; the orchestrator reads any card, by its key or the
+    /// start of exactly one key, and the card is then [`reach`]'s answer.
     pub(crate) async fn run_card_get(
         &self,
         params: CardGetParams,
     ) -> Result<CardDto, CardToolError> {
         const TOOL: &str = "hylla_card_get";
+        let work_err = |source| CardToolError::work(TOOL, source);
         let work = self.work_for(TOOL)?;
-        self.check_card_pin(TOOL, &params.card_id, None)?;
-        let card = Self::existing_card(work, TOOL, &params.card_id).await?;
-        card_view(work, &params.card_id, card)
+        let key = match self.board_caller(TOOL)? {
+            BoardCaller::Agent(_) => {
+                self.check_card_pin(TOOL, &params.card_id, None)?;
+                params.card_id
+            }
+            BoardCaller::Orchestrator => {
+                let keys = card_keys(work).await.map_err(work_err)?;
+                let key = resolve_key(TOOL, keys.iter().map(String::as_str), &params.card_id)?;
+                reach(TOOL, BoardCaller::Orchestrator, Some(&key))?.to_owned()
+            }
+        };
+        let card = Self::existing_card(work, TOOL, &key).await?;
+        let created = work
+            .history(&card.id)
             .await
-            .map_err(|source| CardToolError::work(TOOL, source))
+            .map_err(work_err)?
+            .first()
+            .map(|v| v.window.version_start)
+            .ok_or_else(|| {
+                work_err(WorkError::Corrupt {
+                    id: card.id.clone(),
+                    reason: "card at HEAD has no first version".to_owned(),
+                })
+            })?;
+        card_view(work, &key, card, created).await.map_err(work_err)
     }
 
-    pub(crate) async fn run_card_write(
+    /// A comment or outcome on the card the caller reaches. An agent writes as
+    /// its pinned self; the orchestrator, which carries no pin, names the
+    /// writer.
+    pub(crate) async fn run_card_note(
         &self,
         tool: &'static str,
         kind: WorkNodeKind,
+        params: CardNoteParams,
+    ) -> Result<CardWriteOutput, CardToolError> {
+        let work = self.work_for(tool)?;
+        let caller = self.board_caller(tool)?;
+        if let BoardCaller::Agent(pin) = caller {
+            pin.admit(tool, params.card_id.as_deref(), params.agent_id.as_deref())?;
+            pin.admit(tool, None, params.author.as_deref())?;
+        }
+        let card_key = reach(tool, caller, params.card_key.as_deref())?.to_owned();
+        let author = match caller {
+            BoardCaller::Agent(pin) => {
+                Author::new(pin.agent_id()).map_err(|source| CardToolError::work(tool, source))?
+            }
+            BoardCaller::Orchestrator => {
+                for (arg, given) in [("card_id", &params.card_id), ("agent_id", &params.agent_id)] {
+                    if given.is_some() {
+                        return Err(CardToolError::PinArgWithoutPin { tool, arg });
+                    }
+                }
+                let named = params
+                    .author
+                    .ok_or(CardToolError::AuthorNotNamed { tool })?;
+                Author::new(named).map_err(|source| CardToolError::refused_or_work(tool, source))?
+            }
+        };
+        let card = Self::existing_card(work, tool, &card_key).await?;
+        if params.body.trim().is_empty() {
+            return Err(CardToolError::refused_or_work(
+                tool,
+                WorkError::EmptyBody { field: "body" },
+            ));
+        }
+        let note = NoteStep {
+            tool,
+            kind,
+            card_key,
+            card: card.id,
+            author,
+            body: params.body,
+        };
+        Self::write_note(work, note).await
+    }
+
+    /// A question on the pinned card as the pinned agent.
+    pub(crate) async fn run_card_ask(
+        &self,
         params: CardWriteParams,
     ) -> Result<CardWriteOutput, CardToolError> {
+        let tool = "hylla_card_ask";
+        let kind = WorkNodeKind::Question;
         let work = self.work_for(tool)?;
         self.check_card_pin(tool, &params.card_id, Some(&params.agent_id))?;
         let card = Self::existing_card(work, tool, &params.card_id).await?;
@@ -1331,27 +1771,83 @@ impl HyllaServer {
             .await
             .map_err(|e| work_err(WorkError::Storage(e)))?;
         rows.sort_by(|a, b| a.core.id.as_str().cmp(b.core.id.as_str()));
+        // Read after the listing, so every card it lists has its first version here.
+        let created = work
+            .first_versions(WorkNodeKind::Card)
+            .await
+            .map_err(work_err)?;
+        let named: Option<BTreeSet<String>> = match &params.card_ids {
+            Some(ids) => Some(
+                ids.iter()
+                    .map(|id| resolve_key(TOOL, rows.iter().map(|r| r.core.name.as_str()), id))
+                    .collect::<Result<_, _>>()?,
+            ),
+            None => None,
+        };
+        let mut filtered = BoardFilterReport {
+            on_board: rows.len(),
+            threads_omitted: params.include_threads == Some(false),
+            ..BoardFilterReport::default()
+        };
         let mut shown = Vec::with_capacity(rows.len());
         for row in rows {
+            let key = row.core.name.to_string();
             let card = work.node(&row.core.id).await.map_err(work_err)?;
-            if params.include_archived || !card.archived {
-                shown.push((row.core.name.to_string(), card));
+            if card.archived && !params.include_archived {
+                filtered.archived += 1;
+            } else if named.as_ref().is_some_and(|named| !named.contains(&key)) {
+                filtered.not_named += 1;
+            } else if let Some(columns) = &params.columns
+                && !board_column(work, &card)
+                    .await
+                    .map_err(work_err)?
+                    .is_some_and(|column| columns.contains(&column))
+            {
+                filtered.not_in_columns += 1;
+            } else {
+                shown.push((key, card));
             }
         }
-        // The cap applies to what the caller asked to see, so an archived card
-        // never spends it.
-        let truncated = match params.limit.map(|l| l as usize) {
-            Some(limit) if shown.len() > limit => {
-                shown.truncate(limit);
-                true
-            }
-            _ => false,
-        };
+        // The cap applies to what passed the filters, so a card left out never
+        // spends it.
+        let limit = params.limit.map(|l| l as usize);
         let mut cards = Vec::with_capacity(shown.len());
         for (key, card) in shown {
-            cards.push(card_view(work, &key, card).await.map_err(work_err)?);
+            let full = limit.is_some_and(|limit| cards.len() >= limit);
+            if full && params.changed_since.is_none() {
+                filtered.cut_by_limit += 1;
+                continue;
+            }
+            let first = created.get(&card.id).ok_or_else(|| {
+                work_err(WorkError::Corrupt {
+                    id: card.id.clone(),
+                    reason: "card at HEAD has no first version".to_owned(),
+                })
+            })?;
+            let mut view = card_view(work, &key, card, first.window.version_start)
+                .await
+                .map_err(work_err)?;
+            if params
+                .changed_since
+                .is_some_and(|since| view.updated_seq <= since)
+            {
+                filtered.unchanged += 1;
+            } else if full {
+                filtered.cut_by_limit += 1;
+            } else {
+                if filtered.threads_omitted {
+                    view.comments.clear();
+                    view.questions.clear();
+                    view.outcomes.clear();
+                }
+                cards.push(view);
+            }
         }
-        Ok(BoardOutput { cards, truncated })
+        Ok(BoardOutput {
+            cards,
+            truncated: filtered.cut_by_limit > 0,
+            filtered,
+        })
     }
 
     /// Refuses on a card-pinned serve. The dispatcher already closes the
@@ -1449,6 +1945,12 @@ impl HyllaServer {
     ) -> Result<CreateStep, CardToolError> {
         const TOOL: &str = "hylla_card_create";
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
+        // The new card joins its parent's thread, so naming a parent is a write
+        // on the parent and must reach it.
+        let parent_card_key = match parent_card_key {
+            Some(key) => Some(self.reached(TOOL, Some(&key))?.to_owned()),
+            None => None,
+        };
         let author = Author::new(author).map_err(refuse)?;
         let refs = parse_refs(refs).map_err(refuse)?;
         let related = parse_work_refs(work_refs);
@@ -1543,6 +2045,7 @@ impl HyllaServer {
     ) -> Result<MoveStep, CardToolError> {
         const TOOL: &str = "hylla_card_move";
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
+        let card_key = self.reached(TOOL, Some(&card_key))?.to_owned();
         let author = Author::new(author).map_err(refuse)?;
         let card = Self::plan_card(work, plan, TOOL, &card_key).await?;
         let columns = self.plan_columns(plan, TOOL).await?;
@@ -1571,6 +2074,7 @@ impl HyllaServer {
 
     /// Checks one `archive` or `unarchive`.
     async fn plan_archive(
+        &self,
         work: &WorkGraph,
         plan: &mut BoardPlan,
         tool: &'static str,
@@ -1579,6 +2083,7 @@ impl HyllaServer {
         card_key: String,
     ) -> Result<ArchiveStep, CardToolError> {
         let refuse = |source| CardToolError::refused_or_work(tool, source);
+        let card_key = self.reached(tool, Some(&card_key))?.to_owned();
         let author = Author::new(author).map_err(refuse)?;
         let card = Self::plan_card(work, plan, tool, &card_key).await?;
         if card.column.is_none() {
@@ -1607,6 +2112,7 @@ impl HyllaServer {
     ) -> Result<AskStep, CardToolError> {
         const TOOL: &str = "hylla_question_ask";
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
+        let card_key = self.reached(TOOL, Some(&card_key))?.to_owned();
         let author = Author::new(author).map_err(refuse)?;
         let refs = parse_refs(refs).map_err(refuse)?;
         let related = parse_work_refs(work_refs);
@@ -1633,6 +2139,90 @@ impl HyllaServer {
             },
             related,
             files: Vec::new(),
+        })
+    }
+
+    /// Checks one comment or outcome on a card the caller names.
+    #[allow(clippy::too_many_arguments)]
+    async fn plan_note(
+        &self,
+        work: &WorkGraph,
+        plan: &mut BoardPlan,
+        tool: &'static str,
+        kind: WorkNodeKind,
+        author: &str,
+        card_key: String,
+        body: String,
+    ) -> Result<NoteStep, CardToolError> {
+        let card_key = self.reached(tool, Some(&card_key))?.to_owned();
+        let author =
+            Author::new(author).map_err(|source| CardToolError::refused_or_work(tool, source))?;
+        let card = Self::plan_card(work, plan, tool, &card_key).await?;
+        if body.trim().is_empty() {
+            return Err(CardToolError::refused_or_work(
+                tool,
+                WorkError::EmptyBody { field: "body" },
+            ));
+        }
+        Ok(NoteStep {
+            tool,
+            kind,
+            card_key,
+            card: card.id,
+            author,
+            body,
+        })
+    }
+
+    /// Checks one attach, probing every file before anything is written.
+    async fn plan_attach(
+        &self,
+        work: &WorkGraph,
+        plan: &mut BoardPlan,
+        author: &str,
+        card_key: String,
+        target_id: Option<String>,
+        paths: Vec<String>,
+    ) -> Result<AttachStep, CardToolError> {
+        const TOOL: &str = "hylla_card_attach";
+        let refuse = |source| CardToolError::refused_or_work(TOOL, source);
+        let card_key = self.reached(TOOL, Some(&card_key))?.to_owned();
+        let author = Author::new(author).map_err(refuse)?;
+        let card = Self::plan_card(work, plan, TOOL, &card_key).await?;
+        let target = match target_id {
+            None => card.id,
+            Some(raw) => {
+                let not_on_card = || CardToolError::TargetNotOnCard {
+                    tool: TOOL,
+                    target_id: raw.clone(),
+                    card_id: card_key.clone(),
+                };
+                let id = super::search::parse_node_id(raw.clone());
+                let node = match work.node(&id).await {
+                    Ok(node) => node,
+                    Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound {
+                        ..
+                    })) => return Err(not_on_card()),
+                    Err(source) => return Err(CardToolError::work(TOOL, source)),
+                };
+                if !hangs_on(work, &node, &card.id)
+                    .await
+                    .map_err(|source| CardToolError::work(TOOL, source))?
+                {
+                    return Err(not_on_card());
+                }
+                node.id
+            }
+        };
+        if paths.is_empty() {
+            return Err(refuse(WorkError::EmptyBody { field: "paths" }));
+        }
+        let files = self.probe_files(TOOL, paths).await?;
+        Ok(AttachStep {
+            card_key,
+            target,
+            author,
+            files,
         })
     }
 
@@ -1672,16 +2262,14 @@ impl HyllaServer {
                 .plan_move(work, plan, author, card_key, column)
                 .await
                 .map(BoardStep::Move),
-            BoardBatchItem::Archive { card_key } => {
-                Self::plan_archive(work, plan, "hylla_card_archive", true, author, card_key)
-                    .await
-                    .map(BoardStep::Archive)
-            }
-            BoardBatchItem::Unarchive { card_key } => {
-                Self::plan_archive(work, plan, "hylla_card_unarchive", false, author, card_key)
-                    .await
-                    .map(BoardStep::Archive)
-            }
+            BoardBatchItem::Archive { card_key } => self
+                .plan_archive(work, plan, "hylla_card_archive", true, author, card_key)
+                .await
+                .map(BoardStep::Archive),
+            BoardBatchItem::Unarchive { card_key } => self
+                .plan_archive(work, plan, "hylla_card_unarchive", false, author, card_key)
+                .await
+                .map(BoardStep::Archive),
             BoardBatchItem::Ask {
                 card_key,
                 title,
@@ -1692,6 +2280,38 @@ impl HyllaServer {
                 .plan_ask(work, plan, author, card_key, title, body, refs, work_refs)
                 .await
                 .map(BoardStep::Ask),
+            BoardBatchItem::Comment { card_key, body } => self
+                .plan_note(
+                    work,
+                    plan,
+                    "hylla_card_comment",
+                    WorkNodeKind::Comment,
+                    author,
+                    card_key,
+                    body,
+                )
+                .await
+                .map(BoardStep::Note),
+            BoardBatchItem::Outcome { card_key, body } => self
+                .plan_note(
+                    work,
+                    plan,
+                    "hylla_card_outcome",
+                    WorkNodeKind::Outcome,
+                    author,
+                    card_key,
+                    body,
+                )
+                .await
+                .map(BoardStep::Note),
+            BoardBatchItem::Attach {
+                card_key,
+                target_id,
+                paths,
+            } => self
+                .plan_attach(work, plan, author, card_key, target_id, paths)
+                .await
+                .map(BoardStep::Attach),
         }
     }
 
@@ -1719,7 +2339,32 @@ impl HyllaServer {
                 .apply_ask(work, step)
                 .await
                 .map(BatchItemResult::Written),
+            BoardStep::Note(note) => Self::write_note(work, note)
+                .await
+                .map(BatchItemResult::Written),
+            BoardStep::Attach(step) => Self::apply_attach(work, step)
+                .await
+                .map(BatchItemResult::Attached),
         }
+    }
+
+    async fn apply_attach(
+        work: &WorkGraph,
+        step: AttachStep,
+    ) -> Result<CardAttachOutput, CardToolError> {
+        let attachments = attach_files(
+            work,
+            "hylla_card_attach",
+            &step.target,
+            &step.author,
+            step.files,
+        )
+        .await?;
+        Ok(CardAttachOutput {
+            card_id: step.card_key,
+            target_id: step.target.to_string(),
+            attachments,
+        })
     }
 
     async fn apply_create(
@@ -1970,15 +2615,16 @@ impl HyllaServer {
         self.refuse_pinned(tool)?;
         let work = self.work_for(tool)?;
         let mut plan = BoardPlan::default();
-        let step = Self::plan_archive(
-            work,
-            &mut plan,
-            tool,
-            archived,
-            &params.author,
-            params.card_key,
-        )
-        .await?;
+        let step = self
+            .plan_archive(
+                work,
+                &mut plan,
+                tool,
+                archived,
+                &params.author,
+                params.card_key,
+            )
+            .await?;
         Self::apply_archive(work, step).await
     }
 
@@ -2202,7 +2848,8 @@ impl HyllaServer {
         self.refuse_pinned(TOOL)?;
         let work = self.work_for(TOOL)?;
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
-        let mut card = Self::existing_card(work, TOOL, &params.card_key).await?;
+        let card_key = self.reached(TOOL, Some(&params.card_key))?.to_owned();
+        let mut card = Self::existing_card(work, TOOL, &card_key).await?;
         let drift = |card: &WorkNode| {
             refuse(WorkError::Drift {
                 id: card.id.clone(),
@@ -2220,7 +2867,7 @@ impl HyllaServer {
         }
         let deleted = work.delete_card_seen(&card, &shown).await.map_err(refuse)?;
         Ok(CardDeleteOutput {
-            card_id: params.card_key,
+            card_id: card_key,
             node_id: deleted.card.to_string(),
             nodes_closed: deleted.nodes.iter().map(ToString::to_string).collect(),
             edges_closed: deleted.edges_closed,
@@ -2235,44 +2882,18 @@ impl HyllaServer {
         const TOOL: &str = "hylla_card_attach";
         self.refuse_pinned(TOOL)?;
         let work = self.work_for(TOOL)?;
-        let refuse = |source| CardToolError::refused_or_work(TOOL, source);
-        let author = Author::new(params.author).map_err(refuse)?;
-        let card = Self::existing_card(work, TOOL, &params.card_key).await?;
-        let target = match params.target_id {
-            None => card.clone(),
-            Some(raw) => {
-                let not_on_card = || CardToolError::TargetNotOnCard {
-                    tool: TOOL,
-                    target_id: raw.clone(),
-                    card_id: params.card_key.clone(),
-                };
-                let id = super::search::parse_node_id(raw.clone());
-                let node = match work.node(&id).await {
-                    Ok(node) => node,
-                    Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound {
-                        ..
-                    })) => return Err(not_on_card()),
-                    Err(source) => return Err(CardToolError::work(TOOL, source)),
-                };
-                if !hangs_on(work, &node, &card.id)
-                    .await
-                    .map_err(|source| CardToolError::work(TOOL, source))?
-                {
-                    return Err(not_on_card());
-                }
-                node
-            }
-        };
-        if params.paths.is_empty() {
-            return Err(refuse(WorkError::EmptyBody { field: "paths" }));
-        }
-        let files = self.probe_files(TOOL, params.paths).await?;
-        let attachments = attach_files(work, TOOL, &target.id, &author, files).await?;
-        Ok(CardAttachOutput {
-            card_id: params.card_key,
-            target_id: target.id.to_string(),
-            attachments,
-        })
+        let mut plan = BoardPlan::default();
+        let step = self
+            .plan_attach(
+                work,
+                &mut plan,
+                &params.author,
+                params.card_key,
+                params.target_id,
+                params.paths,
+            )
+            .await?;
+        Self::apply_attach(work, step).await
     }
 
     fn notify_for(&self, tool: &'static str) -> Result<&hylla_config::NotifyConfig, CardToolError> {
@@ -2343,6 +2964,30 @@ impl HyllaServer {
         self.apply_ask(work, step).await
     }
 
+    /// The key of the card `question` hangs on. Every question is written with
+    /// an `on` edge, so one without is corrupt rather than cardless.
+    async fn question_card_key(
+        work: &WorkGraph,
+        tool: &'static str,
+        question: &WorkNode,
+    ) -> Result<String, CardToolError> {
+        let work_err = |source| CardToolError::work(tool, source);
+        let card = work
+            .edges_from(&question.id)
+            .await
+            .map_err(work_err)?
+            .into_iter()
+            .find(|e| e.kind == WorkEdgeKind::On)
+            .ok_or_else(|| {
+                work_err(WorkError::Corrupt {
+                    id: question.id.clone(),
+                    reason: "question hangs on no card".to_owned(),
+                })
+            })?
+            .to;
+        work.key_of(&card).await.map_err(work_err)
+    }
+
     pub(crate) async fn run_question_answer(
         &self,
         params: QuestionAnswerParams,
@@ -2364,6 +3009,10 @@ impl HyllaServer {
             }
             Err(source) => return Err(CardToolError::work(TOOL, source)),
         };
+        // A reply is a write on the card the question hangs on, so the caller
+        // must reach that card.
+        let card_key = Self::question_card_key(work, TOOL, &question).await?;
+        self.reached(TOOL, Some(&card_key))?;
         let limits = self.limits_for(TOOL)?;
         let (reply, pushed) = match params.follow_up {
             None => {
@@ -2447,9 +3096,14 @@ impl HyllaServer {
                 source: Box::new(source),
             })?
             .ok_or(CardToolError::AttachmentLimitsUndeclared { tool })?;
+        let policy = hylla_work::AttachPolicy::new(limits.max_bytes);
+        let policy = match self.work_graph() {
+            Some(work) => work.attach_policy(policy),
+            None => policy,
+        };
         hylla_work::probe_all(
             paths.into_iter().map(std::path::PathBuf::from).collect(),
-            hylla_work::AttachPolicy::new(limits.max_bytes),
+            policy,
         )
         .await
         .map_err(|source| CardToolError::refused_or_work(tool, source))
@@ -2573,15 +3227,27 @@ struct AskStep {
     files: Vec<hylla_work::AttachmentFile>,
 }
 
+/// A checked attach.
+struct AttachStep {
+    card_key: String,
+    /// The card, or the node on it the files hang on.
+    target: NodeId,
+    author: Author,
+    /// Files probed before any write.
+    files: Vec<hylla_work::AttachmentFile>,
+}
+
 /// A checked orchestrator board write.
 enum BoardStep {
     Create(CreateStep),
     Move(MoveStep),
     Archive(ArchiveStep),
     Ask(AskStep),
+    Note(NoteStep),
+    Attach(AttachStep),
 }
 
-/// A checked comment, question or outcome on a pinned card.
+/// A checked comment, question or outcome on a card.
 struct NoteStep {
     tool: &'static str,
     kind: WorkNodeKind,
@@ -2708,10 +3374,10 @@ fn parse_work_refs(ids: Vec<String>) -> Vec<NodeId> {
 
 #[tool_router(router = card_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
-    /// Reads the pinned card with its comments, questions and outcomes.
+    /// Reads one card with its comments, questions and outcomes.
     #[tool(
         name = "hylla_card_get",
-        description = "Reads the pinned kanban card with its comments, questions (and answers) and outcomes."
+        description = "Reads one kanban card with its comments, questions (and answers) and outcomes. A card-pinned agent reads only its pinned card. The orchestrator reads any card, by its whole key or the start of exactly one key; a start several keys share is refused naming them."
     )]
     async fn hylla_card_get_tool(
         &self,
@@ -2723,16 +3389,16 @@ impl HyllaServer {
             .map_err(rmcp::ErrorData::from)
     }
 
-    /// Comments on the pinned card as the pinned agent.
+    /// Comments on the card the caller reaches.
     #[tool(
         name = "hylla_card_comment",
-        description = "Adds a comment to the pinned kanban card as the pinned agent."
+        description = "Adds a comment to a kanban card. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author. The body is Markdown, shown rendered."
     )]
     async fn hylla_card_comment_tool(
         &self,
-        Parameters(params): Parameters<CardWriteParams>,
+        Parameters(params): Parameters<CardNoteParams>,
     ) -> Result<Json<CardWriteOutput>, rmcp::ErrorData> {
-        self.run_card_write("hylla_card_comment", WorkNodeKind::Comment, params)
+        self.run_card_note("hylla_card_comment", WorkNodeKind::Comment, params)
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -2741,37 +3407,37 @@ impl HyllaServer {
     /// Asks a question on the pinned card as the pinned agent.
     #[tool(
         name = "hylla_card_ask",
-        description = "Raises a question on the pinned kanban card as the pinned agent."
+        description = "Raises a question on the pinned kanban card as the pinned agent. The body is Markdown, shown rendered."
     )]
     async fn hylla_card_ask_tool(
         &self,
         Parameters(params): Parameters<CardWriteParams>,
     ) -> Result<Json<CardWriteOutput>, rmcp::ErrorData> {
-        self.run_card_write("hylla_card_ask", WorkNodeKind::Question, params)
+        self.run_card_ask(params)
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
     }
 
-    /// Records an outcome on the pinned card as the pinned agent.
+    /// Records an outcome on the card the caller reaches.
     #[tool(
         name = "hylla_card_outcome",
-        description = "Records an outcome on the pinned kanban card as the pinned agent."
+        description = "Records an outcome on a kanban card. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author. The body is Markdown, shown rendered."
     )]
     async fn hylla_card_outcome_tool(
         &self,
-        Parameters(params): Parameters<CardWriteParams>,
+        Parameters(params): Parameters<CardNoteParams>,
     ) -> Result<Json<CardWriteOutput>, rmcp::ErrorData> {
-        self.run_card_write("hylla_card_outcome", WorkNodeKind::Outcome, params)
+        self.run_card_note("hylla_card_outcome", WorkNodeKind::Outcome, params)
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
     }
 
-    /// Lists every card on the board with its comments and questions.
+    /// Lists the cards on the board with their comments and questions.
     #[tool(
         name = "hylla_board_get",
-        description = "Orch-only: lists every kanban card with its comments, open questions and outcomes. Archived cards are left out unless include_archived is true."
+        description = "Orch-only: lists kanban cards with their comments, questions and outcomes. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out."
     )]
     async fn hylla_board_get_tool(
         &self,
@@ -2786,7 +3452,7 @@ impl HyllaServer {
     /// Posts a card to a declared column.
     #[tool(
         name = "hylla_card_create",
-        description = "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. A column declared needs_human makes the card ask the developer: a question from its title and text, pushed like any question."
+        description = "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. The text is Markdown, shown rendered. A column declared needs_human makes the card ask the developer: a question from its title and text, pushed like any question."
     )]
     async fn hylla_card_create_tool(
         &self,
@@ -2876,7 +3542,7 @@ impl HyllaServer {
     /// Asks the developer a question on a card.
     #[tool(
         name = "hylla_question_ask",
-        description = "Orch-only: asks a question on a card, with a one-line title for notifications, a full explanation, and optional refs to corpus nodes and work nodes."
+        description = "Orch-only: asks a question on a card, with a one-line title for notifications, a full explanation, and optional refs to corpus nodes and work nodes. Title and explanation are Markdown, shown rendered."
     )]
     async fn hylla_question_ask_tool(
         &self,
@@ -2891,7 +3557,7 @@ impl HyllaServer {
     /// Many board writes in one call, checked whole before any lands.
     #[tool(
         name = "hylla_board_batch",
-        description = "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask), each with its single tool's arguments and checks. Every item is checked before any is written, so one bad item writes nothing. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed."
+        description = "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask, comment, outcome, attach), each with its single tool's arguments and checks. Every item is checked before any is written, so one bad item writes nothing. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered."
     )]
     async fn hylla_board_batch_tool(
         &self,
@@ -2906,7 +3572,7 @@ impl HyllaServer {
     /// Many writes onto the pinned card in one call.
     #[tool(
         name = "hylla_card_batch",
-        description = "Adds many comments, questions and outcomes to the pinned kanban card as the pinned agent, in order. Every item is checked before any is written; each gets its own audit row and outcome, and a write that fails midway stops the batch and the error lists which items landed."
+        description = "Adds many comments, questions and outcomes to the pinned kanban card as the pinned agent, in order. Every item is checked before any is written; each gets its own audit row and outcome, and a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered."
     )]
     async fn hylla_card_batch_tool(
         &self,
@@ -2921,7 +3587,7 @@ impl HyllaServer {
     /// Answers a question, or records a clarifying question as its reply.
     #[tool(
         name = "hylla_question_answer",
-        description = "Orch-only: answers a question (one answer each), or with follow_up records a clarifying question linked to it by caused_by; the original stays open."
+        description = "Orch-only: answers a question (one answer each), or with follow_up records a clarifying question linked to it by caused_by; the original stays open. The reply is Markdown, shown rendered."
     )]
     async fn hylla_question_answer_tool(
         &self,
@@ -2965,7 +3631,7 @@ mod tests {
     }
 
     async fn server(work: Option<WorkGraph>, pin: Option<CardPin>) -> HyllaServer {
-        let storage = hylla_storage_libsql::LibsqlStorage::open_in_memory()
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
             .await
             .expect("storage");
         let mut server =
@@ -2993,6 +3659,595 @@ mod tests {
         }
     }
 
+    /// The served schema of a comment and an outcome offers the card and the
+    /// writer by name and requires neither, since which of them a caller owes
+    /// depends on whether its serve is pinned; the pin arguments stay declared
+    /// so a policy can still pin them.
+    #[test]
+    fn the_note_schema_offers_card_key_and_author_and_requires_only_the_body() {
+        let tools = HyllaServer::combined_tool_router().list_all();
+        for name in ["hylla_card_comment", "hylla_card_outcome"] {
+            let tool = tools
+                .iter()
+                .find(|t| t.name.as_ref() == name)
+                .unwrap_or_else(|| panic!("{name} is served"));
+            let schema = serde_json::to_value(&*tool.input_schema).expect("schema");
+            let mut declared: Vec<&str> = schema["properties"]
+                .as_object()
+                .expect("properties")
+                .keys()
+                .map(String::as_str)
+                .collect();
+            declared.sort_unstable();
+            assert_eq!(
+                declared,
+                ["agent_id", "author", "body", "card_id", "card_key"],
+                "{name}: {schema}"
+            );
+            assert_eq!(
+                schema["required"],
+                serde_json::json!(["body"]),
+                "{name}: {schema}"
+            );
+            for arg in ["card_key", "author"] {
+                assert!(
+                    schema["properties"][arg]["description"]
+                        .as_str()
+                        .is_some_and(|d| d.contains("orchestrator") && d.contains("pinned")),
+                    "{name}.{arg} says who owes it: {schema}"
+                );
+            }
+        }
+    }
+
+    /// A comment or outcome as lagom delivers it to a pinned serve.
+    fn note(card: &str, agent: &str) -> CardNoteParams {
+        CardNoteParams {
+            card_id: Some(card.into()),
+            agent_id: Some(agent.into()),
+            body: "b".into(),
+            ..CardNoteParams::default()
+        }
+    }
+
+    /// The reach rule on its own: an agent reaches its pinned card and no
+    /// other, and the orchestrator reaches the card it names and must name one.
+    #[test]
+    fn reach_holds_an_agent_to_its_card_and_makes_the_orchestrator_name_one() {
+        const TOOL: &str = "hylla_card_comment";
+        let pin = pin();
+        let agent = BoardCaller::Agent(&pin);
+        assert_eq!(reach(TOOL, agent, None).expect("own card"), CARD);
+        assert_eq!(reach(TOOL, agent, Some(CARD)).expect("named own"), CARD);
+        let other = reach(TOOL, agent, Some("card-b")).unwrap_err();
+        assert!(
+            matches!(
+                &other,
+                CardToolError::CardOutsidePin { tool, card_id, pinned }
+                    if *tool == TOOL && card_id == "card-b" && pinned == CARD
+            ),
+            "{other:?}"
+        );
+
+        let orch = BoardCaller::Orchestrator;
+        assert_eq!(reach(TOOL, orch, Some("card-b")).expect("named"), "card-b");
+        let unnamed = reach(TOOL, orch, None).unwrap_err();
+        assert!(
+            matches!(unnamed, CardToolError::CardNotNamed { tool } if tool == TOOL),
+            "{unnamed:?}"
+        );
+        assert_eq!(unnamed.code(), "card-not-named");
+        assert!(unnamed.to_string().contains("card_key"), "{unnamed}");
+    }
+
+    /// A spawn bound by an authority tuple and pinned to no card is not the
+    /// orchestrator: naming a card gets it nothing, and nothing is written.
+    #[tokio::test]
+    async fn an_authority_bound_serve_with_no_card_is_not_the_orchestrator() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bound = authority_bound(work_graph(&dir).await).await;
+        let err = bound
+            .run_card_note(
+                "hylla_card_comment",
+                WorkNodeKind::Comment,
+                CardNoteParams {
+                    card_key: Some(CARD.into()),
+                    author: Some("someone".into()),
+                    body: "b".into(),
+                    ..CardNoteParams::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CardToolError::NotPinned { .. }), "{err:?}");
+
+        let board = server(Some(work_graph_reopen(&dir).await), None)
+            .await
+            .run_board_get(BoardGetParams {
+                limit: None,
+                include_archived: false,
+                ..BoardGetParams::default()
+            })
+            .await
+            .expect("board");
+        assert!(board.cards[0].comments.is_empty(), "{:?}", board.cards);
+    }
+
+    /// A board batch's comment, outcome and attach items ask the same reach
+    /// question their single tools ask, so a caller the single tool turns away
+    /// is turned away item by item, by the single tool's name, with nothing
+    /// written. The dispatcher refuses a bound serve the batch before the
+    /// handler, so only a direct call shows the handler asking.
+    #[tokio::test]
+    async fn a_batch_note_or_attach_asks_the_reach_its_single_tool_asks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bound = authority_bound(work_graph(&dir).await).await;
+        let items = [
+            (
+                "hylla_card_comment",
+                BoardBatchItem::Comment {
+                    card_key: CARD.into(),
+                    body: "b".into(),
+                },
+            ),
+            (
+                "hylla_card_outcome",
+                BoardBatchItem::Outcome {
+                    card_key: CARD.into(),
+                    body: "b".into(),
+                },
+            ),
+            (
+                "hylla_card_attach",
+                BoardBatchItem::Attach {
+                    card_key: CARD.into(),
+                    target_id: None,
+                    paths: vec!["/nonexistent/never-probed.png".into()],
+                },
+            ),
+        ];
+        for (tool, item) in items {
+            let err = bound
+                .run_board_batch(BoardBatchParams {
+                    author: "someone".into(),
+                    items: vec![item],
+                })
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(
+                    &err,
+                    CardToolError::BatchItem { index: 0, source, .. }
+                        if matches!(**source, CardToolError::NotPinned { tool: t } if t == tool)
+                ),
+                "{tool}: {err:?}"
+            );
+            let single = bound.reached(tool, Some(CARD)).unwrap_err();
+            assert_eq!(err.code(), single.code(), "{tool}: one rule, one answer");
+        }
+
+        let board = server(Some(work_graph_reopen(&dir).await), None)
+            .await
+            .run_board_get(BoardGetParams {
+                limit: None,
+                include_archived: false,
+                ..BoardGetParams::default()
+            })
+            .await
+            .expect("board");
+        let card = &board.cards[0];
+        assert!(
+            card.comments.is_empty() && card.outcomes.is_empty() && card.attachments.is_empty(),
+            "{card:?}"
+        );
+    }
+
+    /// Every write that names a card, by either caller, single or batched.
+    fn every_card_write<'s>(
+        orch: &'s HyllaServer,
+        agent: &'s HyllaServer,
+        question_id: &str,
+    ) -> Vec<(
+        &'static str,
+        futures::future::LocalBoxFuture<'s, Result<(), CardToolError>>,
+    )> {
+        use futures::FutureExt;
+        const BY: &str = "orch";
+        let note = |card_key: Option<&str>, author: Option<&str>| CardNoteParams {
+            card_key: card_key.map(str::to_owned),
+            author: author.map(str::to_owned),
+            body: "b".into(),
+            ..CardNoteParams::default()
+        };
+        let batch = |item: BoardBatchItem| {
+            orch.run_board_batch(BoardBatchParams {
+                author: BY.into(),
+                items: vec![item],
+            })
+            .map(|r| r.map(drop))
+            .boxed_local()
+        };
+        let mut calls: Vec<(&'static str, futures::future::LocalBoxFuture<'s, _>)> = vec![
+            (
+                "hylla_card_comment",
+                orch.run_card_note(
+                    "hylla_card_comment",
+                    WorkNodeKind::Comment,
+                    note(Some(CARD), Some(BY)),
+                )
+                .map(|r| r.map(drop))
+                .boxed_local(),
+            ),
+            (
+                "hylla_card_outcome",
+                orch.run_card_note(
+                    "hylla_card_outcome",
+                    WorkNodeKind::Outcome,
+                    note(Some(CARD), Some(BY)),
+                )
+                .map(|r| r.map(drop))
+                .boxed_local(),
+            ),
+            (
+                "hylla_card_attach",
+                orch.run_card_attach(CardAttachParams {
+                    card_key: CARD.into(),
+                    target_id: None,
+                    author: BY.into(),
+                    paths: vec!["/nonexistent/never-probed.png".into()],
+                })
+                .map(|r| r.map(drop))
+                .boxed_local(),
+            ),
+            (
+                "hylla_card_move",
+                orch.run_card_move(CardMoveParams {
+                    card_key: CARD.into(),
+                    author: BY.into(),
+                    column: "todo".into(),
+                })
+                .map(|r| r.map(drop))
+                .boxed_local(),
+            ),
+            (
+                "hylla_card_archive",
+                orch.run_card_archive(
+                    "hylla_card_archive",
+                    true,
+                    CardArchiveParams {
+                        card_key: CARD.into(),
+                        author: BY.into(),
+                    },
+                )
+                .map(|r| r.map(drop))
+                .boxed_local(),
+            ),
+            (
+                "hylla_card_unarchive",
+                orch.run_card_archive(
+                    "hylla_card_unarchive",
+                    false,
+                    CardArchiveParams {
+                        card_key: CARD.into(),
+                        author: BY.into(),
+                    },
+                )
+                .map(|r| r.map(drop))
+                .boxed_local(),
+            ),
+            (
+                "hylla_card_delete",
+                orch.run_card_delete(CardDeleteParams {
+                    card_key: CARD.into(),
+                    version: uuid::Uuid::nil().to_string(),
+                    thread: Vec::new(),
+                })
+                .map(|r| r.map(drop))
+                .boxed_local(),
+            ),
+            (
+                "hylla_question_ask",
+                orch.run_question_ask(QuestionAskParams {
+                    card_id: CARD.into(),
+                    author: BY.into(),
+                    title: "t".into(),
+                    body: "b".into(),
+                    refs: Vec::new(),
+                    work_refs: Vec::new(),
+                    attachments: Vec::new(),
+                })
+                .map(|r| r.map(drop))
+                .boxed_local(),
+            ),
+            (
+                "hylla_question_answer",
+                orch.run_question_answer(QuestionAnswerParams {
+                    question_id: question_id.to_owned(),
+                    author: BY.into(),
+                    body: "b".into(),
+                    follow_up: None,
+                })
+                .map(|r| r.map(drop))
+                .boxed_local(),
+            ),
+            (
+                "hylla_card_create",
+                orch.run_card_create(CardCreateParams {
+                    card_id: Some("child".into()),
+                    author: BY.into(),
+                    column: "todo".into(),
+                    title: "t".into(),
+                    body: "b".into(),
+                    refs: Vec::new(),
+                    work_refs: Vec::new(),
+                    parent_card_id: Some(CARD.into()),
+                    attachments: Vec::new(),
+                })
+                .map(|r| r.map(drop))
+                .boxed_local(),
+            ),
+            (
+                "hylla_card_get",
+                agent
+                    .run_card_get(CardGetParams {
+                        card_id: CARD.into(),
+                    })
+                    .map(|r| r.map(drop))
+                    .boxed_local(),
+            ),
+            (
+                "hylla_card_ask",
+                agent
+                    .run_card_ask(write(CARD, AGENT))
+                    .map(|r| r.map(drop))
+                    .boxed_local(),
+            ),
+            (
+                CARD_BATCH,
+                agent
+                    .run_card_batch(CardBatchParams {
+                        card_id: CARD.into(),
+                        agent_id: AGENT.into(),
+                        items: vec![CardBatchItem::Comment { body: "b".into() }],
+                    })
+                    .map(|r| r.map(drop))
+                    .boxed_local(),
+            ),
+            (
+                "hylla_card_comment",
+                agent
+                    .run_card_note(
+                        "hylla_card_comment",
+                        WorkNodeKind::Comment,
+                        note(None, None),
+                    )
+                    .map(|r| r.map(drop))
+                    .boxed_local(),
+            ),
+            (
+                "hylla_card_outcome",
+                agent
+                    .run_card_note(
+                        "hylla_card_outcome",
+                        WorkNodeKind::Outcome,
+                        note(Some(CARD), None),
+                    )
+                    .map(|r| r.map(drop))
+                    .boxed_local(),
+            ),
+        ];
+        for item in [
+            BoardBatchItem::Create {
+                card_key: Some("child".into()),
+                column: "todo".into(),
+                title: "t".into(),
+                body: "b".into(),
+                refs: Vec::new(),
+                work_refs: Vec::new(),
+                parent_card_key: Some(CARD.into()),
+            },
+            BoardBatchItem::Move {
+                card_key: CARD.into(),
+                column: "todo".into(),
+            },
+            BoardBatchItem::Archive {
+                card_key: CARD.into(),
+            },
+            BoardBatchItem::Unarchive {
+                card_key: CARD.into(),
+            },
+            BoardBatchItem::Ask {
+                card_key: CARD.into(),
+                title: "t".into(),
+                body: "b".into(),
+                refs: Vec::new(),
+                work_refs: Vec::new(),
+            },
+            BoardBatchItem::Comment {
+                card_key: CARD.into(),
+                body: "b".into(),
+            },
+            BoardBatchItem::Outcome {
+                card_key: CARD.into(),
+                body: "b".into(),
+            },
+            BoardBatchItem::Attach {
+                card_key: CARD.into(),
+                target_id: None,
+                paths: vec!["/nonexistent/never-probed.png".into()],
+            },
+        ] {
+            calls.push((item.tool(), batch(item)));
+        }
+        calls
+    }
+
+    /// The refusal a stand-in rule in [`reach`] gives `tool` on [`CARD`],
+    /// whether the tool ran alone or as a batch item.
+    fn is_stand_in(err: &CardToolError, tool: &str) -> bool {
+        match err {
+            CardToolError::BatchItem { source, .. } => is_stand_in(source, tool),
+            CardToolError::CardOutsidePin {
+                tool: t,
+                card_id,
+                pinned,
+            } => *t == tool && card_id == CARD && pinned == reach_stand_in::RULE,
+            _ => false,
+        }
+    }
+
+    /// A rule placed in [`reach`] binds every write that names a card: with
+    /// a stand-in refusing one card, every tool and batch item naming it, from
+    /// the orchestrator or from an agent pinned to it, is refused by that rule,
+    /// by its own name, with nothing written. A tool that skipped [`reach`]
+    /// would not be. Refusing another card instead refuses none of them, so the
+    /// refusal is the card's and not the call's.
+    #[tokio::test]
+    async fn a_rule_in_reach_binds_every_card_write_by_name() {
+        let orch_dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&orch_dir).await;
+        let card = work.id_for(WorkNodeKind::Card, CARD).expect("card id");
+        let question = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Question,
+                    key: "q".into(),
+                    author: Author::new("orchestrator").expect("author"),
+                    body: "q".into(),
+                },
+                &[(WorkEdgeKind::On, card)],
+            )
+            .await
+            .expect("question");
+        let question_id = question.id.to_string();
+        let orch = server(Some(work), None).await;
+        let agent_dir = tempfile::tempdir().expect("tempdir");
+        let agent = server(Some(work_graph(&agent_dir).await), Some(pin())).await;
+
+        reach_stand_in::refuse(Some(CARD));
+        let mut skipped = Vec::new();
+        for (tool, call) in every_card_write(&orch, &agent, &question_id) {
+            match call.await {
+                Err(err) if is_stand_in(&err, tool) => {}
+                other => skipped.push(format!("{tool}: {other:?}")),
+            }
+        }
+        assert!(
+            skipped.is_empty(),
+            "these name the card and skip reach:\n{}",
+            skipped.join("\n")
+        );
+        let thread = orch
+            .run_board_get(BoardGetParams {
+                limit: None,
+                include_archived: true,
+                ..BoardGetParams::default()
+            })
+            .await
+            .expect("board");
+        let card = thread
+            .cards
+            .iter()
+            .find(|c| c.card_id == CARD)
+            .expect("card");
+        assert!(
+            !card.archived
+                && card.comments.is_empty()
+                && card.outcomes.is_empty()
+                && card.attachments.is_empty()
+                && card.questions.len() == 1
+                && thread.cards.len() == 1,
+            "nothing was written: {thread:?}"
+        );
+
+        reach_stand_in::refuse(Some("card-z"));
+        for (tool, call) in every_card_write(&orch, &agent, &question_id) {
+            if let Err(err) = call.await {
+                assert!(!is_stand_in(&err, tool), "{tool}: {err:?}");
+            }
+        }
+        reach_stand_in::refuse(None);
+    }
+
+    /// Attach asks the same reach question a comment does. The dispatcher turns
+    /// a bound serve away before the handler, so only a direct call can show the
+    /// handler asking: everything else an attach needs is in place here, and the
+    /// caller is still refused with nothing recorded.
+    #[tokio::test]
+    async fn attach_asks_who_is_calling_before_it_records_a_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let files = tempfile::tempdir().expect("files");
+        let png = files.path().join("shot.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nbody").expect("png");
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        settings
+            .seed_default_attachment_limits()
+            .await
+            .expect("seed limits");
+        let attach = || CardAttachParams {
+            card_key: CARD.into(),
+            target_id: None,
+            author: "someone".into(),
+            paths: vec![png.to_str().expect("utf8").into()],
+        };
+
+        let err = authority_bound(work_graph(&dir).await)
+            .await
+            .with_settings(settings.clone())
+            .run_card_attach(attach())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, CardToolError::NotPinned { tool } if tool == "hylla_card_attach"),
+            "{err:?}"
+        );
+
+        let orch = server(Some(work_graph_reopen(&dir).await), None)
+            .await
+            .with_settings(settings);
+        let attachments_on_card = || async {
+            let board = orch
+                .run_board_get(BoardGetParams {
+                    limit: None,
+                    include_archived: false,
+                    ..BoardGetParams::default()
+                })
+                .await
+                .expect("board");
+            board.cards[0].attachments.len()
+        };
+        assert_eq!(
+            attachments_on_card().await,
+            0,
+            "the refusal recorded nothing"
+        );
+
+        // The same call from the orchestrator lands, so the refusal above was
+        // the caller and nothing else about the request.
+        orch.run_card_attach(attach()).await.expect("orchestrator");
+        assert_eq!(attachments_on_card().await, 1);
+    }
+
+    /// A serve bound by an authority tuple and pinned to no card.
+    async fn authority_bound(work: WorkGraph) -> HyllaServer {
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .expect("storage");
+        let binding = crate::AuthorityBinding {
+            artifact: hylla_model::ArtifactRef::new("github.com/me/foo", "main").expect("ref"),
+            version_pin: crate::authority::VersionPin::Latest,
+            version_range: None,
+            identity: None,
+        };
+        HyllaServer::new(
+            ScopeBinding::unrestricted().with_authority(Some(binding)),
+            std::sync::Arc::new(storage),
+        )
+        .with_work(work)
+    }
+
     #[test]
     fn a_partial_or_blank_pin_is_refused_by_name() {
         assert_eq!(
@@ -3016,10 +4271,10 @@ mod tests {
     async fn an_unconfigured_work_graph_refuses_naming_the_tool() {
         let server = server(None, Some(pin())).await;
         let err = server
-            .run_card_write(
+            .run_card_note(
                 "hylla_card_outcome",
                 WorkNodeKind::Outcome,
-                write(CARD, AGENT),
+                note(CARD, AGENT),
             )
             .await
             .unwrap_err();
@@ -3035,10 +4290,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let server = server(Some(work_graph(&dir).await), Some(pin())).await;
         let err = server
-            .run_card_write(
+            .run_card_note(
                 "hylla_card_comment",
                 WorkNodeKind::Comment,
-                write(CARD, "forger"),
+                note(CARD, "forger"),
             )
             .await
             .unwrap_err();
@@ -3053,10 +4308,7 @@ mod tests {
     async fn an_unpinned_serve_refuses_card_writes() {
         let dir = tempfile::tempdir().expect("tempdir");
         let server = server(Some(work_graph(&dir).await), None).await;
-        let err = server
-            .run_card_write("hylla_card_ask", WorkNodeKind::Question, write(CARD, AGENT))
-            .await
-            .unwrap_err();
+        let err = server.run_card_ask(write(CARD, AGENT)).await.unwrap_err();
         assert!(matches!(err, CardToolError::NotPinned { .. }), "{err:?}");
     }
 
@@ -3065,15 +4317,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let work = work_graph(&dir).await;
         let pinned = server(Some(work), Some(pin())).await;
+        pinned.run_card_ask(write(CARD, AGENT)).await.expect("ask");
         pinned
-            .run_card_write("hylla_card_ask", WorkNodeKind::Question, write(CARD, AGENT))
-            .await
-            .expect("ask");
-        pinned
-            .run_card_write(
+            .run_card_note(
                 "hylla_card_outcome",
                 WorkNodeKind::Outcome,
-                write(CARD, AGENT),
+                note(CARD, AGENT),
             )
             .await
             .expect("outcome");
@@ -3092,6 +4341,7 @@ mod tests {
             .run_board_get(BoardGetParams {
                 limit: None,
                 include_archived: false,
+                ..BoardGetParams::default()
             })
             .await
             .unwrap_err();
@@ -3105,6 +4355,7 @@ mod tests {
             .run_board_get(BoardGetParams {
                 limit: None,
                 include_archived: false,
+                ..BoardGetParams::default()
             })
             .await
             .expect("board");
@@ -3114,6 +4365,7 @@ mod tests {
             .run_board_get(BoardGetParams {
                 limit: Some(0),
                 include_archived: false,
+                ..BoardGetParams::default()
             })
             .await
             .expect("limited board");
@@ -3151,6 +4403,7 @@ mod tests {
             .run_board_get(BoardGetParams {
                 limit: None,
                 include_archived: false,
+                ..BoardGetParams::default()
             })
             .await
             .expect("board");
@@ -3210,6 +4463,7 @@ mod tests {
             orch.run_board_get(BoardGetParams {
                 limit,
                 include_archived,
+                ..BoardGetParams::default()
             })
         };
 
@@ -3420,6 +4674,7 @@ mod tests {
             .run_board_get(BoardGetParams {
                 limit: None,
                 include_archived: false,
+                ..BoardGetParams::default()
             })
             .await
             .expect("board");
@@ -3522,6 +4777,7 @@ mod tests {
             .run_board_get(BoardGetParams {
                 limit: None,
                 include_archived: true,
+                ..BoardGetParams::default()
             })
             .await
             .expect("board");
@@ -3758,6 +5014,7 @@ mod tests {
             .run_board_get(BoardGetParams {
                 limit: None,
                 include_archived: false,
+                ..BoardGetParams::default()
             })
             .await
             .expect("board");
@@ -3859,10 +5116,407 @@ mod tests {
         );
     }
 
+    /// Free cards on `work`, each in its column; the last `archived` ones are
+    /// archived after they are made.
+    async fn free_cards(work: &WorkGraph, cards: &[(&str, &str)], archived: &[&str]) {
+        let author = || Author::new("orchestrator").expect("author");
+        let cols = hylla_work::DeclaredColumns::new(["todo", "doing"]).expect("columns");
+        for (key, column) in cards {
+            let card = work
+                .create_card(
+                    hylla_work::NewCard {
+                        key: (*key).into(),
+                        author: author(),
+                        title: (*key).into(),
+                        column: (*column).into(),
+                        body: format!("{key} body"),
+                    },
+                    &cols,
+                )
+                .await
+                .expect("card");
+            if archived.contains(key) {
+                work.archive_card(&card, author()).await.expect("archive");
+            }
+        }
+    }
+
+    fn get(card_id: &str) -> CardGetParams {
+        CardGetParams {
+            card_id: card_id.into(),
+        }
+    }
+
+    /// The orchestrator's unpinned serve reads any one card: by its whole
+    /// key, or by a prefix only one key starts with. A whole key wins over a
+    /// longer key it begins, a prefix two keys share is refused naming both,
+    /// and a key nothing starts with is not found.
+    #[tokio::test]
+    async fn the_orchestrator_reads_any_card_by_its_key_or_a_unique_prefix() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        free_cards(
+            &work,
+            &[
+                ("7f3a9c01-aaaa", "todo"),
+                ("7f3a9c01-bbbb", "todo"),
+                ("c0ffee12-cccc", "doing"),
+                ("abc", "todo"),
+                ("abc-long", "todo"),
+                ("gone-by", "todo"),
+            ],
+            &["gone-by"],
+        )
+        .await;
+        let orch = server(Some(work), None).await;
+
+        let whole = orch.run_card_get(get("c0ffee12-cccc")).await.expect("key");
+        assert_eq!(whole.card_id, "c0ffee12-cccc");
+        assert_eq!(whole.column.as_deref(), Some("doing"));
+        assert_eq!(whole.body, "c0ffee12-cccc body");
+
+        let short = orch.run_card_get(get("c0ffee12")).await.expect("prefix");
+        assert_eq!(short.card_id, "c0ffee12-cccc", "the key it resolved to");
+        assert_eq!(short.node_id, whole.node_id);
+
+        let exact = orch.run_card_get(get("abc")).await.expect("exact");
+        assert_eq!(exact.card_id, "abc", "a whole key wins over a longer one");
+        let longer = orch.run_card_get(get("abc-l")).await.expect("longer");
+        assert_eq!(longer.card_id, "abc-long");
+
+        let archived = orch.run_card_get(get("gone")).await.expect("archived");
+        assert!(archived.archived, "an archived card is still readable");
+
+        let shared = orch.run_card_get(get("7f3a9c01")).await.unwrap_err();
+        assert!(
+            matches!(
+                &shared,
+                CardToolError::CardKeyAmbiguous { tool, prefix, matches }
+                    if *tool == "hylla_card_get"
+                        && prefix == "7f3a9c01"
+                        && matches == &["7f3a9c01-aaaa", "7f3a9c01-bbbb"]
+            ),
+            "{shared:?}"
+        );
+        assert_eq!(shared.code(), "card-key-ambiguous");
+        let data = rmcp::ErrorData::from(shared).data.expect("data");
+        assert_eq!(data["card_id"], "7f3a9c01");
+        assert_eq!(
+            data["matches"],
+            serde_json::json!(["7f3a9c01-aaaa", "7f3a9c01-bbbb"])
+        );
+
+        for missing in ["zz-nothing", "", " "] {
+            let err = orch.run_card_get(get(missing)).await.unwrap_err();
+            assert!(
+                matches!(&err, CardToolError::CardNotFound { card_id, .. } if card_id == missing),
+                "{missing:?}: {err:?}"
+            );
+        }
+    }
+
+    /// The orchestrator's read is still asked of [`reach`], so a rule placed
+    /// there binds it on the key the prefix resolved to.
+    #[tokio::test]
+    async fn the_orchestrators_card_read_asks_reach_on_the_resolved_key() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = server(Some(work_graph(&dir).await), None).await;
+        reach_stand_in::refuse(Some(CARD));
+        let err = orch.run_card_get(get("card-")).await.unwrap_err();
+        reach_stand_in::refuse(None);
+        assert!(is_stand_in(&err, "hylla_card_get"), "{err:?}");
+    }
+
+    /// A pinned agent keeps its pin: it reads its own card by its whole key
+    /// and no other card, not even by a prefix of its own.
+    #[tokio::test]
+    async fn a_pinned_agent_reads_only_its_own_card() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        free_cards(&work, &[("card-b", "todo")], &[]).await;
+        let pinned = server(Some(work), Some(pin())).await;
+
+        assert_eq!(
+            pinned.run_card_get(get(CARD)).await.expect("own").card_id,
+            CARD
+        );
+        for other in ["card-b", "card-", "card"] {
+            let err = pinned.run_card_get(get(other)).await.unwrap_err();
+            assert!(
+                matches!(
+                    &err,
+                    CardToolError::CardOutsidePin { card_id, pinned, .. }
+                        if card_id == other && pinned == CARD
+                ),
+                "{other}: {err:?}"
+            );
+        }
+    }
+
+    /// A spawn bound by an authority tuple and pinned to no card is not the
+    /// orchestrator, so it reads no card.
+    #[tokio::test]
+    async fn an_authority_bound_serve_with_no_card_reads_no_card() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bound = authority_bound(work_graph(&dir).await).await;
+        let err = bound.run_card_get(get(CARD)).await.unwrap_err();
+        assert!(
+            matches!(err, CardToolError::NotPinned { tool } if tool == "hylla_card_get"),
+            "{err:?}"
+        );
+    }
+
+    fn keys(board: &BoardOutput) -> Vec<&str> {
+        board.cards.iter().map(|c| c.card_id.as_str()).collect()
+    }
+
+    /// The board read narrows by column, by card and by change, and says how
+    /// many cards each filter left out, so a narrowed read is never mistaken
+    /// for the whole board.
+    #[tokio::test]
+    async fn the_board_read_filters_and_reports_what_it_left_out() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        free_cards(
+            &work,
+            &[
+                ("t1", "todo"),
+                ("t2", "todo"),
+                ("d1", "doing"),
+                ("arch", "todo"),
+            ],
+            &["arch"],
+        )
+        .await;
+        let orch = server(Some(work), None).await;
+        let read = |params: BoardGetParams| orch.run_board_get(params);
+
+        let all = read(BoardGetParams::default()).await.expect("board");
+        assert_eq!(keys(&all), [CARD, "d1", "t1", "t2"]);
+        assert_eq!(
+            all.filtered,
+            BoardFilterReport {
+                on_board: 5,
+                archived: 1,
+                ..BoardFilterReport::default()
+            }
+        );
+        let since = all.cards.iter().map(|c| c.updated_seq).max().expect("seq");
+        let t2_before = all.cards.iter().find(|c| c.card_id == "t2").expect("t2");
+        assert!(t2_before.created_seq <= t2_before.updated_seq);
+
+        orch.run_card_note(
+            "hylla_card_comment",
+            WorkNodeKind::Comment,
+            CardNoteParams {
+                card_key: Some("t2".into()),
+                author: Some("orchestrator".into()),
+                body: "moved on".into(),
+                ..CardNoteParams::default()
+            },
+        )
+        .await
+        .expect("comment");
+
+        let changed = read(BoardGetParams {
+            changed_since: Some(since),
+            ..BoardGetParams::default()
+        })
+        .await
+        .expect("changed");
+        assert_eq!(keys(&changed), ["t2"]);
+        assert_eq!(changed.filtered.unchanged, 3);
+        assert!(changed.cards[0].updated_seq > since);
+        assert_eq!(changed.cards[0].created_seq, t2_before.created_seq);
+        assert_eq!(changed.cards[0].comments.len(), 1);
+
+        let doing = read(BoardGetParams {
+            columns: Some(vec!["doing".into()]),
+            ..BoardGetParams::default()
+        })
+        .await
+        .expect("doing");
+        assert_eq!(keys(&doing), ["d1"]);
+        assert_eq!(doing.filtered.archived, 1);
+        assert_eq!(doing.filtered.not_in_columns, 3, "{:?}", doing.filtered);
+
+        let none = read(BoardGetParams {
+            columns: Some(Vec::new()),
+            ..BoardGetParams::default()
+        })
+        .await
+        .expect("no column");
+        assert!(none.cards.is_empty(), "an empty list names no column");
+        assert_eq!(none.filtered.not_in_columns, 4);
+
+        let named = read(BoardGetParams {
+            card_ids: Some(vec!["d1".into(), "t1".into()]),
+            ..BoardGetParams::default()
+        })
+        .await
+        .expect("named");
+        assert_eq!(keys(&named), ["d1", "t1"]);
+        assert_eq!(named.filtered.not_named, 2);
+
+        let archived_named = read(BoardGetParams {
+            card_ids: Some(vec!["arc".into()]),
+            include_archived: true,
+            ..BoardGetParams::default()
+        })
+        .await
+        .expect("an archived card by prefix");
+        assert_eq!(keys(&archived_named), ["arch"]);
+
+        let shared = read(BoardGetParams {
+            card_ids: Some(vec!["t".into()]),
+            ..BoardGetParams::default()
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(shared.code(), "card-key-ambiguous", "{shared:?}");
+        let unknown = read(BoardGetParams {
+            card_ids: Some(vec!["nope".into()]),
+            ..BoardGetParams::default()
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&unknown, CardToolError::CardNotFound { card_id, .. } if card_id == "nope"),
+            "{unknown:?}"
+        );
+
+        let slim = read(BoardGetParams {
+            card_ids: Some(vec!["t2".into()]),
+            include_threads: Some(false),
+            ..BoardGetParams::default()
+        })
+        .await
+        .expect("slim");
+        assert!(slim.filtered.threads_omitted);
+        let t2 = &slim.cards[0];
+        assert!(t2.comments.is_empty() && t2.questions.is_empty() && t2.outcomes.is_empty());
+        assert_eq!(
+            t2.counts,
+            ThreadCounts {
+                comments: 1,
+                ..ThreadCounts::default()
+            }
+        );
+        let wire = serde_json::to_value(&slim).expect("json");
+        assert_eq!(wire["filtered"]["threads_omitted"], true, "{wire}");
+
+        let capped = read(BoardGetParams {
+            columns: Some(vec!["todo".into()]),
+            limit: Some(1),
+            ..BoardGetParams::default()
+        })
+        .await
+        .expect("capped");
+        assert_eq!(keys(&capped), ["t1"]);
+        assert!(capped.truncated);
+        assert_eq!(capped.filtered.cut_by_limit, 1);
+    }
+
+    /// The served board schema offers every filter and requires none, so the
+    /// call every existing reader makes still reads the whole board.
+    #[test]
+    fn the_board_schema_offers_the_filters_and_requires_none() {
+        let tools = HyllaServer::combined_tool_router().list_all();
+        let tool = tools
+            .iter()
+            .find(|t| t.name.as_ref() == "hylla_board_get")
+            .expect("served");
+        let schema = serde_json::to_value(&*tool.input_schema).expect("schema");
+        for arg in [
+            "columns",
+            "card_ids",
+            "changed_since",
+            "include_threads",
+            "include_archived",
+            "limit",
+        ] {
+            assert!(schema["properties"].get(arg).is_some(), "{arg}: {schema}");
+        }
+        assert!(
+            schema
+                .get("required")
+                .is_none_or(|r| r.as_array().is_some_and(Vec::is_empty)),
+            "{schema}"
+        );
+    }
+
     async fn work_graph_reopen(dir: &tempfile::TempDir) -> WorkGraph {
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
         let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
         WorkGraph::open_at(&path, &cascade).await.expect("reopen")
+    }
+
+    /// A card read lists its comments, outcomes and a question's answers in
+    /// the order they were written, as the board read does. Each key sorts
+    /// before the one written ahead of it, so id order is the reverse.
+    #[tokio::test]
+    async fn card_get_lists_the_thread_in_written_order() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        let card = work.id_for(WorkNodeKind::Card, CARD).expect("card id");
+        let author = || Author::new("orchestrator").expect("author");
+        let write = |kind: WorkNodeKind, key: &'static str, to: (WorkEdgeKind, NodeId)| {
+            let work = &work;
+            async move {
+                work.create(
+                    NewWorkNode {
+                        kind,
+                        key: key.to_owned(),
+                        author: author(),
+                        body: key.to_owned(),
+                    },
+                    &[to],
+                )
+                .await
+                .expect("written")
+            }
+        };
+        let question = write(
+            WorkNodeKind::Question,
+            "question",
+            (WorkEdgeKind::On, card.clone()),
+        )
+        .await;
+        for key in ["zz-comment", "mm-comment", "aa-comment"] {
+            write(WorkNodeKind::Comment, key, (WorkEdgeKind::On, card.clone())).await;
+        }
+        for key in ["zz-outcome", "aa-outcome"] {
+            write(WorkNodeKind::Outcome, key, (WorkEdgeKind::On, card.clone())).await;
+        }
+        for key in ["zz-answer", "aa-answer"] {
+            write(
+                WorkNodeKind::Answer,
+                key,
+                (WorkEdgeKind::Answers, question.id.clone()),
+            )
+            .await;
+        }
+
+        let read = server(Some(work_graph_reopen(&dir).await), None)
+            .await
+            .run_card_get(CardGetParams {
+                card_id: CARD.into(),
+            })
+            .await
+            .expect("card");
+        let bodies = |entries: &[WorkEntryDto]| -> Vec<String> {
+            entries.iter().map(|e| e.body.clone()).collect()
+        };
+        assert_eq!(
+            bodies(&read.comments),
+            ["zz-comment", "mm-comment", "aa-comment"]
+        );
+        assert_eq!(bodies(&read.outcomes), ["zz-outcome", "aa-outcome"]);
+        assert_eq!(read.questions.len(), 1, "{:?}", read.questions);
+        assert_eq!(
+            bodies(&read.questions[0].answers),
+            ["zz-answer", "aa-answer"]
+        );
     }
 }

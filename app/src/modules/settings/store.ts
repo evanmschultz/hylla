@@ -16,6 +16,11 @@ import {
   WHISPERCPP_DEFAULT_BASE_URL,
 } from "@/modules/ai/config";
 import {
+  isSearchMatch,
+  SEARCH_MATCH_DEFAULT,
+  type SearchMatch,
+} from "@/modules/explorer/lib/searchMatch";
+import {
   AUTO_SAVE_MODE_DEFAULT,
   type AutoSaveMode,
   isAutoSaveMode,
@@ -29,6 +34,13 @@ import {
   migrateFontPrefs,
   terminalFont,
 } from "@/modules/settings/fontSettings";
+import {
+  checkPhoneTextSizeMax,
+  type IosTextSize,
+  PHONE_TEXT_SIZE_MAX_DEFAULT,
+  PHONE_TEXT_SIZE_MAX_KEY,
+  readPhoneTextSizeMax,
+} from "@/modules/settings/phoneTextSizeMax";
 import {
   checkReplayRing,
   REPLAY_RING_DEFAULT,
@@ -155,6 +167,13 @@ export type Preferences = {
   uiFontFamily: string;
   /** The General code face for terminal, editor and code; blank auto-detects. */
   codeFontFamily: string;
+  /** The General code weight: the editor always, the terminal while it follows General. */
+  codeFontWeight: string;
+  /**
+   * The font upgrade turned the terminal's own font on to keep its look, and
+   * Settings has not yet said so. Settings says it once, then clears it.
+   */
+  terminalFontNotice: boolean;
   /** While off, the editor ignores `editorFontSize`. */
   editorFontOverride: boolean;
   editorFontSize: number;
@@ -187,6 +206,8 @@ export type Preferences = {
   editorWordWrap: boolean;
   showHidden: boolean;
   explorerGitDecorations: boolean;
+  /** Letters in order with gaps, or side by side, in the file search. */
+  explorerSearchMatch: SearchMatch;
   terminalWebglEnabled: boolean;
   terminalCursorBlink: boolean;
   terminalFontFamily: string;
@@ -200,7 +221,17 @@ export type Preferences = {
    * — `terminalBaseFontSize` is its only reader and it branches on the build.
    */
   phoneTerminalFontSize: number;
+  /** The largest iOS Text Size the phone's text follows; the phone's own. */
+  phoneTextSizeMax: IosTextSize;
+  /** A stored largest size no step of iOS has; never written, only shown. */
+  phoneTextSizeMaxFault: string | null;
   terminalScrollback: number;
+  /**
+   * Compose is where a person writes prose, so the phone keyboard fixes
+   * spelling and capitals there unless they write commands in it instead.
+   * The live terminal's own input stays raw either way.
+   */
+  terminalComposeAutocorrect: boolean;
   /** Bytes each terminal keeps for a reload to bring back. */
   terminalReplayRingBytes: number;
   /** A stored ring size no terminal can open with; never written, only shown. */
@@ -261,6 +292,8 @@ const KEY_EDITOR_FONT_SIZE = "editorFontSize";
 const KEY_FONT_SIZE = "fontSize";
 const KEY_UI_FONT_FAMILY = "uiFontFamily";
 const KEY_CODE_FONT_FAMILY = "codeFontFamily";
+const KEY_CODE_FONT_WEIGHT = "codeFontWeight";
+const KEY_TERMINAL_FONT_NOTICE = "terminalFontNotice";
 const KEY_EDITOR_FONT_OVERRIDE = "editorFontOverride";
 const KEY_TERMINAL_FONT_OVERRIDE = "terminalFontOverride";
 const KEY_FONT_SETTINGS_VERSION = "fontSettingsVersion";
@@ -294,6 +327,7 @@ const KEY_EDITOR_WORD_WRAP = "editorWordWrap";
 const KEY_SHOW_HIDDEN = "showHidden";
 const LEGACY_KEY_SHOW_HIDDEN_DIRS = "showHiddenDirectories";
 const KEY_EXPLORER_GIT_DECORATIONS = "explorerGitDecorations";
+const KEY_EXPLORER_SEARCH_MATCH = "explorerSearchMatch";
 const KEY_TERMINAL_WEBGL_ENABLED = "terminalWebglEnabled";
 const KEY_TERMINAL_CURSOR_BLINK = "terminalCursorBlink";
 const KEY_TERMINAL_FONT_FAMILY = "terminalFontFamily";
@@ -303,6 +337,7 @@ const KEY_TERMINAL_LETTER_SPACING = "terminalLetterSpacing";
 const KEY_TERMINAL_FONT_SIZE = "terminalFontSize";
 const KEY_PHONE_TERMINAL_FONT_SIZE = "phoneTerminalFontSize";
 const KEY_TERMINAL_SCROLLBACK = "terminalScrollback";
+const KEY_TERMINAL_COMPOSE_AUTOCORRECT = "terminalComposeAutocorrect";
 const KEY_LAST_WSL_DISTRO = "lastWslDistro";
 const KEY_ZOOM_LEVEL = "zoomLevel";
 const KEY_AGENT_NOTIFICATIONS = "agentNotifications";
@@ -362,6 +397,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   fontSize: FONT_SIZE_DEFAULT,
   uiFontFamily: "",
   codeFontFamily: "",
+  codeFontWeight: "normal",
+  terminalFontNotice: false,
   editorFontOverride: false,
   editorFontSize: EDITOR_FONT_SIZE_DEFAULT,
   terminalFontOverride: false,
@@ -392,6 +429,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   editorWordWrap: false,
   showHidden: false,
   explorerGitDecorations: true,
+  explorerSearchMatch: SEARCH_MATCH_DEFAULT,
   terminalWebglEnabled: true,
   terminalCursorBlink: false,
   terminalFontFamily: "",
@@ -400,7 +438,10 @@ export const DEFAULT_PREFERENCES: Preferences = {
   terminalLetterSpacing: 0,
   terminalFontSize: TERMINAL_FONT_SIZE_DEFAULT,
   phoneTerminalFontSize: PHONE_TERMINAL_FONT_SIZE_DEFAULT,
+  phoneTextSizeMax: PHONE_TEXT_SIZE_MAX_DEFAULT,
+  phoneTextSizeMaxFault: null,
   terminalScrollback: TERMINAL_SCROLLBACK_DEFAULT,
+  terminalComposeAutocorrect: true,
   terminalReplayRingBytes: REPLAY_RING_DEFAULT,
   terminalReplayRingFault: null,
   lastWslDistro: null,
@@ -444,12 +485,16 @@ export async function loadPreferences(): Promise<Preferences> {
   }
   const ring = readReplayRing(map.get(REPLAY_RING_KEY));
   if (ring.fault) console.error(`[hylla] ${ring.fault}`);
+  const textMax = readPhoneTextSizeMax(map.get(PHONE_TEXT_SIZE_MAX_KEY));
+  if (textMax.fault) console.error(`[hylla] ${textMax.fault}`);
   await migrateFonts(map);
   return {
     ...updates.prefs,
     updateFaults: updates.faults,
     terminalReplayRingBytes: ring.bytes,
     terminalReplayRingFault: ring.fault,
+    phoneTextSizeMax: textMax.size,
+    phoneTextSizeMaxFault: textMax.fault,
     theme: get<ThemePref>(KEY_THEME) ?? DEFAULT_PREFERENCES.theme,
     themeId: get<string>(KEY_THEME_ID) ?? DEFAULT_PREFERENCES.themeId,
     backgroundKind:
@@ -482,6 +527,12 @@ export async function loadPreferences(): Promise<Preferences> {
       get<string>(KEY_UI_FONT_FAMILY) ?? DEFAULT_PREFERENCES.uiFontFamily,
     codeFontFamily:
       get<string>(KEY_CODE_FONT_FAMILY) ?? DEFAULT_PREFERENCES.codeFontFamily,
+    codeFontWeight: coerceFontWeight(
+      get<string>(KEY_CODE_FONT_WEIGHT) ?? DEFAULT_PREFERENCES.codeFontWeight,
+    ),
+    terminalFontNotice:
+      get<boolean>(KEY_TERMINAL_FONT_NOTICE) ??
+      DEFAULT_PREFERENCES.terminalFontNotice,
     editorFontOverride:
       get<boolean>(KEY_EDITOR_FONT_OVERRIDE) ??
       DEFAULT_PREFERENCES.editorFontOverride,
@@ -565,6 +616,7 @@ export async function loadPreferences(): Promise<Preferences> {
     explorerGitDecorations:
       get<boolean>(KEY_EXPLORER_GIT_DECORATIONS) ??
       DEFAULT_PREFERENCES.explorerGitDecorations,
+    explorerSearchMatch: readSearchMatch(map.get(KEY_EXPLORER_SEARCH_MATCH)),
     terminalWebglEnabled:
       get<boolean>(KEY_TERMINAL_WEBGL_ENABLED) ??
       DEFAULT_PREFERENCES.terminalWebglEnabled,
@@ -593,6 +645,9 @@ export async function loadPreferences(): Promise<Preferences> {
       get<number>(KEY_TERMINAL_SCROLLBACK) ??
         DEFAULT_PREFERENCES.terminalScrollback,
     ),
+    terminalComposeAutocorrect:
+      get<boolean>(KEY_TERMINAL_COMPOSE_AUTOCORRECT) ??
+      DEFAULT_PREFERENCES.terminalComposeAutocorrect,
     lastWslDistro:
       get<string | null>(KEY_LAST_WSL_DISTRO) ??
       DEFAULT_PREFERENCES.lastWslDistro,
@@ -652,13 +707,31 @@ async function migrateFonts(map: Map<string, unknown>): Promise<void> {
     [KEY_EDITOR_FONT_OVERRIDE, migration.editorFontOverride],
     [KEY_FONT_SETTINGS_VERSION, FONT_SETTINGS_VERSION],
   ];
+  // The terminal switch the upgrade itself turns on, which Settings says once.
+  const turnedOn =
+    migration.terminalFontOverride && !map.has(KEY_TERMINAL_FONT_OVERRIDE);
+  if (turnedOn) writes.push([KEY_TERMINAL_FONT_NOTICE, true]);
   for (const [key, value] of writes) {
     // A switch the user already set is theirs, never the migration's.
-    if (key !== KEY_FONT_SETTINGS_VERSION && map.has(key)) continue;
+    if (
+      key !== KEY_FONT_SETTINGS_VERSION &&
+      key !== KEY_TERMINAL_FONT_NOTICE &&
+      map.has(key)
+    )
+      continue;
     await store.set(key, value);
     map.set(key, value);
   }
   await store.save();
+}
+
+/** Settings has said the upgrade turned the terminal's own font on. */
+export async function clearTerminalFontNotice(): Promise<void> {
+  await writePref(KEY_TERMINAL_FONT_NOTICE, false);
+}
+
+export async function setCodeFontWeight(value: string): Promise<void> {
+  await writePref(KEY_CODE_FONT_WEIGHT, coerceFontWeight(value));
 }
 
 export async function setFontSize(value: number): Promise<void> {
@@ -893,7 +966,8 @@ export async function setTerminalFontFamily(value: string): Promise<void> {
 
 /** One list feeds both the picker and the allowlist, so a weight offered is a
  * weight that survives reload. */
-export const TERMINAL_FONT_WEIGHTS = [
+/** The weights offered for the General code font and the terminal's own. */
+export const FONT_WEIGHTS = [
   { value: "100", label: "Thin" },
   { value: "200", label: "Extra-Light" },
   { value: "300", label: "Light" },
@@ -903,13 +977,11 @@ export const TERMINAL_FONT_WEIGHTS = [
   { value: "bold", label: "Bold" },
 ] as const;
 
-const TERMINAL_FONT_WEIGHT_VALUES = new Set<string>(
-  TERMINAL_FONT_WEIGHTS.map((w) => w.value),
-);
+const FONT_WEIGHT_VALUES = new Set<string>(FONT_WEIGHTS.map((w) => w.value));
 
 export function coerceFontWeight(value: string): string {
   const v = value.trim();
-  return TERMINAL_FONT_WEIGHT_VALUES.has(v) ? v : "normal";
+  return FONT_WEIGHT_VALUES.has(v) ? v : "normal";
 }
 
 export async function setTerminalFontWeight(value: string): Promise<void> {
@@ -947,6 +1019,11 @@ export async function setPhoneTerminalFontSize(value: number): Promise<void> {
     KEY_PHONE_TERMINAL_FONT_SIZE,
     clampTerminalFontSize(value, PHONE_TERMINAL_FONT_SIZE_DEFAULT),
   );
+}
+
+/** Refuses, and stores nothing, for a size no step of iOS has. */
+export async function setPhoneTextSizeMax(value: IosTextSize): Promise<void> {
+  await writePref(PHONE_TEXT_SIZE_MAX_KEY, checkPhoneTextSizeMax(value));
 }
 
 type TerminalFontPrefs = Parameters<typeof terminalFont>[0];
@@ -991,6 +1068,35 @@ function clampScrollback(value: number): number {
 
 export async function setTerminalScrollback(value: number): Promise<void> {
   await writePref(KEY_TERMINAL_SCROLLBACK, clampScrollback(value));
+}
+
+/**
+ * The stored way, or fuzzy when none is stored. A value no build knows is
+ * said aloud and searched fuzzy, never taken as a third way.
+ */
+function readSearchMatch(stored: unknown): SearchMatch {
+  if (stored === undefined) return DEFAULT_PREFERENCES.explorerSearchMatch;
+  if (isSearchMatch(stored)) return stored;
+  console.error(
+    `[hylla] ${KEY_EXPLORER_SEARCH_MATCH}: unknown value ${JSON.stringify(stored)}; searching ${DEFAULT_PREFERENCES.explorerSearchMatch}`,
+  );
+  return DEFAULT_PREFERENCES.explorerSearchMatch;
+}
+
+/** Refuses, and stores nothing, for a way the search does not know. */
+export async function setExplorerSearchMatch(
+  value: SearchMatch,
+): Promise<void> {
+  if (!isSearchMatch(value)) {
+    throw new Error(`unknown search matching: ${String(value)}`);
+  }
+  await writePref(KEY_EXPLORER_SEARCH_MATCH, value);
+}
+
+export async function setTerminalComposeAutocorrect(
+  value: boolean,
+): Promise<void> {
+  await writePref(KEY_TERMINAL_COMPOSE_AUTOCORRECT, value);
 }
 
 /** Refuses, and stores nothing, for a size no terminal can open with. */
@@ -1115,6 +1221,8 @@ export async function onPreferencesChange(
     [KEY_FONT_SIZE]: "fontSize",
     [KEY_UI_FONT_FAMILY]: "uiFontFamily",
     [KEY_CODE_FONT_FAMILY]: "codeFontFamily",
+    [KEY_CODE_FONT_WEIGHT]: "codeFontWeight",
+    [KEY_TERMINAL_FONT_NOTICE]: "terminalFontNotice",
     [KEY_EDITOR_FONT_OVERRIDE]: "editorFontOverride",
     [KEY_TERMINAL_FONT_OVERRIDE]: "terminalFontOverride",
     [KEY_CUSTOM_INSTRUCTIONS]: "customInstructions",
@@ -1144,6 +1252,7 @@ export async function onPreferencesChange(
     [KEY_EDITOR_WORD_WRAP]: "editorWordWrap",
     [KEY_SHOW_HIDDEN]: "showHidden",
     [KEY_EXPLORER_GIT_DECORATIONS]: "explorerGitDecorations",
+    [KEY_EXPLORER_SEARCH_MATCH]: "explorerSearchMatch",
     [KEY_TERMINAL_WEBGL_ENABLED]: "terminalWebglEnabled",
     [KEY_TERMINAL_CURSOR_BLINK]: "terminalCursorBlink",
     [KEY_TERMINAL_FONT_FAMILY]: "terminalFontFamily",
@@ -1152,7 +1261,9 @@ export async function onPreferencesChange(
     [KEY_TERMINAL_LETTER_SPACING]: "terminalLetterSpacing",
     [KEY_TERMINAL_FONT_SIZE]: "terminalFontSize",
     [KEY_PHONE_TERMINAL_FONT_SIZE]: "phoneTerminalFontSize",
+    [PHONE_TEXT_SIZE_MAX_KEY]: "phoneTextSizeMax",
     [KEY_TERMINAL_SCROLLBACK]: "terminalScrollback",
+    [KEY_TERMINAL_COMPOSE_AUTOCORRECT]: "terminalComposeAutocorrect",
     [REPLAY_RING_KEY]: "terminalReplayRingBytes",
     [KEY_LAST_WSL_DISTRO]: "lastWslDistro",
     [KEY_ZOOM_LEVEL]: "zoomLevel",

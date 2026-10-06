@@ -1,14 +1,22 @@
 import { cn } from "@/lib/utils";
-import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
+import { ArrowRight01Icon, Link01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { memo } from "react";
 import { InlineInput } from "./InlineInput";
 import { explorerGitTextClass } from "./lib/gitStatusColor";
 import type { GitStatusCode } from "./lib/gitStatusUtils";
-import { fileIconUrl, folderIconUrl } from "./lib/iconResolver";
+import { fileIconUrl, folderIconUrl, useIconMode } from "./lib/iconResolver";
+
+/**
+ * The phone list's left margin, the same `pl-4` the panel's title and path
+ * line take, so all three start on one edge at any text size.
+ */
+export const DRILL_ROW_INSET = "calc(var(--spacing) * 4)";
 
 export type RowActions = {
   toggle: (path: string) => void;
+  /** Learns where the link leads, then opens it as a folder or a file. */
+  openLink: (path: string) => void;
   beginRename: (path: string) => void;
   commitRename: (newName: string) => void | Promise<void>;
   cancelRename: () => void;
@@ -19,6 +27,8 @@ export type EntryRowProps = {
   path: string;
   name: string;
   isDir: boolean;
+  /** A symbolic link, never followed until the person opens it. */
+  isLink?: boolean;
   isExpanded: boolean;
   depth: number;
   actions: RowActions;
@@ -30,6 +40,12 @@ export type EntryRowProps = {
   onSelectPath: (path: string) => void;
   gitStatusCode?: GitStatusCode | null;
   gitignored?: boolean;
+  /**
+   * The phone's list: a folder row moves the reader into the folder rather
+   * than opening beneath itself, so it never claims to expand, says it is a
+   * folder in words, and is as tall as a finger needs.
+   */
+  drill?: boolean;
 };
 
 function EntryRowImpl(props: EntryRowProps) {
@@ -38,6 +54,7 @@ function EntryRowImpl(props: EntryRowProps) {
     path,
     name,
     isDir,
+    isLink = false,
     isExpanded,
     depth,
     actions,
@@ -49,10 +66,17 @@ function EntryRowImpl(props: EntryRowProps) {
     onSelectPath,
     gitStatusCode,
     gitignored = false,
+    drill = false,
   } = props;
 
-  const iconUrl = isDir ? folderIconUrl(name, isExpanded) : fileIconUrl(name);
-  const paddingLeft = 6 + depth * 12;
+  const iconMode = useIconMode();
+  const iconUrl = isDir
+    ? folderIconUrl(name, isExpanded, iconMode)
+    : fileIconUrl(name, iconMode);
+  // The phone lists one folder, so every row starts at the panel's margin.
+  const paddingLeft = drill ? DRILL_ROW_INSET : 6 + depth * 12;
+  const expands = isDir && !drill ? isExpanded : undefined;
+  const height = drill ? "h-full" : "h-6";
 
   if (isRenaming) {
     return (
@@ -60,13 +84,16 @@ function EntryRowImpl(props: EntryRowProps) {
         id={treeItemId}
         role="treeitem"
         aria-level={depth + 1}
-        aria-expanded={isDir ? isExpanded : undefined}
+        aria-expanded={expands}
         aria-selected={isSelected}
         tabIndex={-1}
-        className="flex h-6 w-full min-w-0 items-center gap-2 px-1.5 text-[0.8125rem]"
+        className={cn(
+          "flex w-full min-w-0 items-center gap-2 px-1.5 text-[0.8125rem]",
+          height,
+        )}
         style={{ paddingLeft }}
       >
-        <span className="size-3.5 shrink-0" />
+        {drill ? null : <span className="size-3.5 shrink-0" />}
         {iconUrl ? (
           <img src={iconUrl} alt="" className="size-4 shrink-0" />
         ) : (
@@ -76,6 +103,7 @@ function EntryRowImpl(props: EntryRowProps) {
           initial={name}
           onCommit={actions.commitRename}
           onCancel={actions.cancelRename}
+          touch={drill}
         />
       </div>
     );
@@ -85,8 +113,11 @@ function EntryRowImpl(props: EntryRowProps) {
     if (renameInProgress) return;
     onSelectPath(path);
     if (isDir) actions.toggle(path);
+    else if (isLink) actions.openLink(path);
     else onOpenFile(path);
   };
+  const spokenName =
+    drill && isDir ? `${name}, folder` : isLink ? `${name}, link` : undefined;
 
   return (
     <button
@@ -94,14 +125,18 @@ function EntryRowImpl(props: EntryRowProps) {
       type="button"
       role="treeitem"
       aria-level={depth + 1}
-      aria-expanded={isDir ? isExpanded : undefined}
+      aria-expanded={expands}
       aria-selected={isSelected}
       tabIndex={-1}
       data-fs-path={path}
+      // One name for the whole row: iOS reads a row's text pieces as separate
+      // stops, and the words that say it is a folder were read alone.
+      aria-label={spokenName}
       onClick={handleClick}
       onDoubleClick={() => !isDir && actions.beginRename(path)}
       className={cn(
-        "group flex h-6 w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm px-1.5 text-left text-[0.8125rem] transition-colors hover:bg-accent/70",
+        "group flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm px-1.5 text-left text-[0.8125rem] transition-colors hover:bg-accent/70",
+        height,
         isSelected
           ? "bg-accent text-foreground"
           : // Ignored rows read as quieter, never as under 4.5:1: a faded
@@ -113,16 +148,18 @@ function EntryRowImpl(props: EntryRowProps) {
       )}
       style={{ paddingLeft }}
     >
-      <span className="flex size-3.5 shrink-0 items-center justify-center text-muted-foreground">
-        {isDir ? (
-          <HugeiconsIcon
-            icon={ArrowRight01Icon}
-            size={12}
-            strokeWidth={2.25}
-            className={cn("transition-transform", isExpanded && "rotate-90")}
-          />
-        ) : null}
-      </span>
+      {drill ? null : (
+        <span className="flex size-3.5 shrink-0 items-center justify-center text-muted-foreground">
+          {isDir ? (
+            <HugeiconsIcon
+              icon={ArrowRight01Icon}
+              size={12}
+              strokeWidth={2.25}
+              className={cn("transition-transform", isExpanded && "rotate-90")}
+            />
+          ) : null}
+        </span>
+      )}
       {iconUrl ? (
         <img src={iconUrl} alt="" className="size-4 shrink-0" />
       ) : (
@@ -139,6 +176,25 @@ function EntryRowImpl(props: EntryRowProps) {
       >
         {name}
       </span>
+      {isLink ? (
+        <HugeiconsIcon
+          icon={Link01Icon}
+          size={12}
+          strokeWidth={2}
+          aria-hidden="true"
+          data-testid="explorer-link-mark"
+          className="shrink-0 text-muted-foreground"
+        />
+      ) : null}
+      {drill && isDir ? (
+        // At the trailing edge, where a phone marks a row that leads somewhere.
+        <HugeiconsIcon
+          icon={ArrowRight01Icon}
+          size={14}
+          strokeWidth={2.25}
+          className="shrink-0 text-muted-foreground"
+        />
+      ) : null}
     </button>
   );
 }
@@ -158,6 +214,7 @@ export function PendingRow({
   onCommit,
   onCancel,
 }: PendingRowProps) {
+  const iconMode = useIconMode();
   return (
     <div
       role="none"
@@ -167,7 +224,9 @@ export function PendingRow({
       <span className="size-3.5 shrink-0" />
       <img
         src={
-          kind === "dir" ? folderIconUrl("", false) : fileIconUrl("untitled")
+          kind === "dir"
+            ? folderIconUrl("", false, iconMode)
+            : fileIconUrl("untitled", iconMode)
         }
         alt=""
         className="size-4 shrink-0 opacity-70"

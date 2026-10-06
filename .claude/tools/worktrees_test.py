@@ -931,6 +931,41 @@ with tempfile.TemporaryDirectory() as tmp:
     check("stale refuses to guess a default branch that is neither origin/HEAD, main nor master",
           isinstance(err, wt.WorktreeError), repr(err))
 
+# A LANE OF ANOTHER REPOSITORY: `recover --remove --repo <bage>` reaps its `bage-gate-lane-<job>`
+# build dir, never the same-named `hylla-gate-lane-<job>`, which only Hylla's own lanes decide.
+with tempfile.TemporaryDirectory() as tmp, \
+        tempfile.TemporaryDirectory(dir=BOX, prefix="wt-test-") as scratch:
+    os.environ[wt.reap.SCRATCH_VAR] = scratch
+    wt.reap.init_root(scratch)
+    src = fresh_repo(tmp)
+    bage = os.path.join(tmp, "bage")
+    subprocess.run(["git", "clone", "-q", "--bare", src, bage], check=True, capture_output=True)
+    git(bage, "worktree", "add", "-q", os.path.join(bage, "main"), "main")
+    lanes = {}
+    for job, pid in (("crashed", 999999), ("alive", os.getpid())):
+        lanes[job] = os.path.join(bage, "lanes", wt.PREFIX + job)
+        git(bage, "worktree", "add", "-q", "--lock", "--reason", wt.lock_reason(job, pid),
+            "-b", wt.BRANCH_PREFIX + job, lanes[job], "main")
+    built = {job: os.path.join(scratch, "bage-gate-lane-" + job) for job in lanes}
+    decoy = os.path.join(scratch, "hylla-gate-lane-crashed")
+    mkdirs(*built.values(), decoy)
+    for job, path in built.items():
+        wt.reap.write_lane_owner(path, bage, job)
+    saved_lsof = wt.reap.lsof_snapshot
+    wt.reap.lsof_snapshot = lambda: "p1\nn/nowhere\n"
+    try:
+        rc = wt.main(["recover", "--remove", "--repo", bage])
+    finally:
+        wt.reap.lsof_snapshot = saved_lsof
+    check("recover --repo <another repository> removes its crashed lane",
+          rc == 0 and not os.path.exists(lanes["crashed"]), str(rc))
+    check("recover --repo <another repository> reaps that lane's own build dir",
+          not os.path.exists(built["crashed"]), "")
+    check("recover of another repository's lane never touches the same-named Hylla build dir",
+          os.path.isdir(decoy), "")
+    check("recover of another repository keeps its live lane and that lane's build dir",
+          os.path.isdir(lanes["alive"]) and os.path.isdir(built["alive"]), "")
+
 for name, ok, detail in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}" + ("" if ok else f"\n        {detail}"))
 print("RESULT:", "PASS" if all(ok for _, ok, _ in checks) else "FAIL")

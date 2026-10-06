@@ -915,7 +915,7 @@ mod tests {
     use std::sync::Arc;
 
     use hylla_model::{ConfidenceTier, EdgeFamily, NodeCore, NodeIdBuilder};
-    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -965,7 +965,7 @@ mod tests {
     }
 
     async fn live_server(nodes: Vec<Node>, edges: Vec<Edge>, scope: Scope) -> HyllaServer {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -1069,7 +1069,7 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let leaf = node(&artifact, "leaf", "code.Function");
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -1110,7 +1110,7 @@ mod tests {
         edges: Vec<Edge>,
     ) -> HyllaServer {
         use crate::authority::{AuthorityBinding, ShadowSessionIdentity, VersionPin};
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -1974,7 +1974,7 @@ mod tests {
         let artifact = artifact();
         let shadow = ArtifactRef::new(artifact.artifact_id.as_str(), "shadow/k").unwrap();
         let shadow_scope = Scope::Artifact(shadow.clone());
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -2457,7 +2457,7 @@ mod tests {
             for e in &mut edges {
                 e.version = SnapshotWindow::open(c1);
             }
-            let inner = LibsqlStorage::open_in_memory().await.expect("open");
+            let inner = SqliteStorage::open_in_memory().await.expect("open");
             inner.ensure_schema().await.expect("ensure_schema");
             inner
                 .apply(ChangeSet {

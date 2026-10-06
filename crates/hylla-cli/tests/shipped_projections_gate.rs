@@ -114,7 +114,7 @@ impl Fixture {
             String::from_utf8_lossy(&out.stderr)
         );
         // Precondition: every pin below names the snapshot the function was committed at.
-        let committed = hylla_storage_libsql::LibsqlStorage::open_local(&state.join("hylla.db"))
+        let committed = hylla_storage_sqlite::SqliteStorage::open_local(&state.join("hylla.db"))
             .await
             .expect("reopen the corpus")
             .get_node(

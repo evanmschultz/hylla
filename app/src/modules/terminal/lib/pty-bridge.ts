@@ -111,17 +111,41 @@ export async function openPty(
  * Takes over a shell the previous page left running. Its replay arrives
  * through `onData` before any live output.
  */
-export async function reattachPty(
+export function reattachPty(
   id: number,
   handlers: PtyHandlers,
 ): Promise<Reattached> {
+  return bind(id, handlers, (onData, onExit) =>
+    invoke<ReattachReply>("pty_reattach", { id, onData, onExit }),
+  );
+}
+
+/**
+ * Takes a terminal this phone opened back onto the link that is up now. The
+ * old link's channels ended with it, so the shell kept taking typing while
+ * its output reached nobody. The replay arrives through `onData` first, as
+ * after a reload. The desktop refuses any terminal this phone did not open.
+ */
+export function reattachOwnPty(
+  id: number,
+  handlers: PtyHandlers,
+): Promise<Reattached> {
+  return bind(id, handlers, (onData, onExit) =>
+    invoke<ReattachReply>("remote_pty_reattach", { id, onData, onExit }),
+  );
+}
+
+async function bind(
+  id: number,
+  handlers: PtyHandlers,
+  call: (
+    onData: Channel<ArrayBuffer>,
+    onExit: Channel<number>,
+  ) => Promise<ReattachReply>,
+): Promise<Reattached> {
   const { onData, onExit, release } = channels(handlers);
   try {
-    const got = await invoke<ReattachReply>("pty_reattach", {
-      id,
-      onData,
-      onExit,
-    });
+    const got = await call(onData, onExit);
     return { session: session(id, release), ...got };
   } catch (e) {
     release();
