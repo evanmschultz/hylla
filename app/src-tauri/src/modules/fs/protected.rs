@@ -6,6 +6,7 @@
 //! The set is a DECLARATION: seeded per OS beneath the desktop settings file
 //! and the environment, both of which override it.
 
+use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -43,6 +44,7 @@ protected_bundle_suffixes = []
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ProtectedSet {
+    /// As declared; compared by [`same_path`] and [`under`].
     roots: Vec<PathBuf>,
     /// Lowercased; matched against the final path component.
     bundle_suffixes: Vec<String>,
@@ -50,6 +52,57 @@ pub struct ProtectedSet {
 
 /// Symlink hops followed before a chain is refused, as the kernel's ELOOP.
 const MAX_LINK_HOPS: usize = 40;
+
+/// The default macOS volume opens `Pictures` and `PICTURES` as one folder,
+/// and asking the volume which name it records would read the protected
+/// folder. So names are matched ignoring case, from their text alone; on a
+/// volume that tells case apart this only refuses more.
+const IGNORES_CASE: bool = cfg!(target_os = "macos");
+
+/// A character's simple case fold, from the standard library's one-to-one
+/// case mappings: up, then down, each only where it is one character. Where
+/// this parts from Unicode's simple folding it joins more (dotless `ı` with
+/// `i`), which only refuses more.
+fn fold(c: char) -> char {
+    fn single(mut chars: impl Iterator<Item = char>) -> Option<char> {
+        match (chars.next(), chars.next()) {
+            (Some(c), None) => Some(c),
+            _ => None,
+        }
+    }
+    let upper = single(c.to_uppercase()).unwrap_or(c);
+    single(upper.to_lowercase()).unwrap_or(upper)
+}
+
+fn same_name(a: &OsStr, b: &OsStr) -> bool {
+    if a == b {
+        return true;
+    }
+    // A name that is not UTF-8 cannot be on an APFS volume, so it is matched
+    // only as given.
+    match (IGNORES_CASE, a.to_str(), b.to_str()) {
+        (true, Some(a), Some(b)) => a.chars().map(fold).eq(b.chars().map(fold)),
+        _ => false,
+    }
+}
+
+fn same_component(a: Component, b: Component) -> bool {
+    match (a, b) {
+        (Component::Normal(a), Component::Normal(b)) => same_name(a, b),
+        (a, b) => a == b,
+    }
+}
+
+/// `path` is `root` or lies inside it.
+fn under(path: &Path, root: &Path) -> bool {
+    let mut path = path.components();
+    root.components()
+        .all(|r| path.next().is_some_and(|p| same_component(p, r)))
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    a.components().count() == b.components().count() && under(a, b)
+}
 
 /// Every folder a `~/` entry names: `$HOME`, and the account database's home
 /// when that differs. A process given another HOME (a lane's test app) can
@@ -115,6 +168,10 @@ pub fn account_home() -> Option<PathBuf> {
 impl ProtectedSet {
     /// `paths` accept `~/…` (expanded against each of `homes`) or absolute
     /// paths; a relative entry has no anchor and is refused.
+    ///
+    /// Built from the strings alone. Nothing at a named path is read: the
+    /// set is built at every app start, and a read there is what raises the
+    /// prompt.
     pub fn declared(
         paths: &[String],
         bundle_suffixes: &[String],
@@ -142,16 +199,6 @@ impl ProtectedSet {
                 ));
             }
         }
-        // A volume that ignores case keeps `~/Pictures` as `pictures` if it
-        // was made so, and a walk meets it by the name on disk. The recorded
-        // name is read from the folder's own attributes, never its contents;
-        // a folder that does not exist yet has none and keeps its declared
-        // spelling only.
-        let recorded: Vec<PathBuf> = roots
-            .iter()
-            .filter_map(|root| std::fs::canonicalize(root).ok())
-            .collect();
-        roots.extend(recorded);
         roots.sort();
         roots.dedup();
         let mut suffixes = Vec::with_capacity(bundle_suffixes.len());
@@ -198,7 +245,7 @@ impl ProtectedSet {
     /// `path` itself is guarded. Its descendants are "inside" it, which is a
     /// different question: [`Self::walk_skips`] answers that for walks.
     pub fn is_protected(&self, path: &Path) -> bool {
-        self.roots.iter().any(|r| r == path) || self.is_bundle(path)
+        self.roots.iter().any(|r| same_path(r, path)) || self.is_bundle(path)
     }
 
     fn is_bundle(&self, path: &Path) -> bool {
@@ -211,7 +258,7 @@ impl ProtectedSet {
 
     /// The declared location `path` is, or lies inside.
     fn covering(&self, path: &Path) -> Option<PathBuf> {
-        if let Some(root) = self.roots.iter().find(|r| path.starts_with(r)) {
+        if let Some(root) = self.roots.iter().find(|r| under(path, r)) {
             return Some(root.clone());
         }
         let mut prefix = PathBuf::new();
@@ -228,21 +275,17 @@ impl ProtectedSet {
     /// location that `opened`, the folder being listed, is not itself inside
     /// (opening one is consent for what it holds). Each hop is read with
     /// readlink and judged on its path BEFORE anything there is looked up,
-    /// so the answer never comes from touching what it guards. A chain too
-    /// long, or a link that cannot be read, counts as reaching one.
-    ///
-    /// A volume that ignores case reaches `~/Pictures` by `~/PICTURES` too,
-    /// which no text comparison sees. So each step that is not a link is
-    /// replaced by the name the volume records for it, and judged again,
-    /// before the step after it is looked up: that reads the step's own
-    /// attributes, never what it holds.
+    /// so the answer never comes from touching what it guards; a step is
+    /// judged by [`under`], so `~/PICTURES` counts as `~/Pictures` without
+    /// asking the volume. A chain too long, or a link that cannot be read,
+    /// counts as reaching one.
     pub fn link_reaches_protected(&self, link: &Path, opened: &Path) -> bool {
         // The listed folder was already read, so resolving it touches nothing
         // new; a `..` hop must leave from where the kernel would, not from
         // the spelling it was reached by.
         let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let opened = real(opened);
-        let guarded = |p: &Path| self.covering(p).is_some_and(|c| !opened.starts_with(&c));
+        let guarded = |p: &Path| self.covering(p).is_some_and(|c| !under(&opened, &c));
         let (Some(parent), Some(name)) = (link.parent(), link.file_name()) else {
             return false;
         };
@@ -283,16 +326,7 @@ impl ProtectedSet {
                                 .collect();
                             pending.extend(parts.into_iter().rev());
                         }
-                        Ok(_) => {
-                            // Not a link and `resolved` is already real, so
-                            // this resolves only the step's own spelling.
-                            let named = real(&next);
-                            if guarded(&named) {
-                                return true;
-                            }
-                            resolved = named;
-                        }
-                        Err(_) => resolved = next,
+                        _ => resolved = next,
                     }
                 }
                 Some(Component::CurDir) | None => {}
@@ -304,7 +338,7 @@ impl ProtectedSet {
     /// A walk rooted at `walk_root` must not enter `entry`. The root itself
     /// is never skipped: opening a protected folder directly is consent.
     pub fn walk_skips(&self, walk_root: &Path, entry: &Path) -> bool {
-        entry != walk_root && self.is_protected(entry)
+        !same_path(entry, walk_root) && self.is_protected(entry)
     }
 }
 
@@ -407,6 +441,68 @@ mod tests {
         assert!(set.is_protected(&home().join("Pictures")));
         assert!(set.is_protected(Path::new("/Volumes/x")));
         assert!(!set.is_protected(&home().join("code")));
+    }
+
+    /// Judged on the path's text alone: none of these paths exists.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_name_in_any_case_is_the_declared_folder() {
+        let set = ProtectedSet::declared(
+            &strings(&["~/Pictures", "~/Library/Mobile Documents"]),
+            &[],
+            &[home()],
+        )
+        .unwrap();
+        assert!(set.is_protected(Path::new("/users/SOMEONE/pictures")));
+        assert!(set.is_protected(Path::new("/Users/someone/LIBRARY/mobile DOCUMENTS")));
+        assert!(set.walk_skips(&home(), Path::new("/Users/someone/PICTURES")));
+        assert!(set
+            .covering(Path::new("/Users/someone/pictures/inner"))
+            .is_some());
+        // Opening it by another spelling is still opening it.
+        assert!(!set.walk_skips(
+            Path::new("/Users/someone/PICTURES"),
+            &home().join("Pictures")
+        ));
+        for other in ["Pictures2", "Picture", "Pictures/inner", "Library"] {
+            let path = home().join(other);
+            assert!(!set.is_protected(&path), "{}", path.display());
+        }
+        assert!(set.covering(&home().join("Library/Mobile")).is_none());
+    }
+
+    /// Pairs Unicode's simple case folding joins, including the ones a plain
+    /// lowercase misses (final sigma, long s, the Kelvin and Ohm signs).
+    #[test]
+    fn folding_joins_what_simple_case_folding_joins() {
+        let joined = [
+            ('P', 'p'),
+            ('\u{212A}', 'k'),
+            ('\u{3A3}', '\u{3C3}'),
+            ('\u{3C2}', '\u{3C3}'),
+            ('\u{17F}', 's'),
+            ('\u{1E9E}', '\u{DF}'),
+            ('\u{2126}', '\u{3C9}'),
+            ('\u{212B}', '\u{E5}'),
+            ('\u{3F4}', '\u{3B8}'),
+            ('\u{13A0}', '\u{AB70}'),
+            ('\u{1F88}', '\u{1F80}'),
+            ('\u{1C4}', '\u{1C5}'),
+        ];
+        for (a, b) in joined {
+            assert_eq!(fold(a), fold(b), "{a} and {b} are not joined");
+        }
+        for (a, b) in [('a', 'b'), ('\u{DF}', 's'), ('\u{E9}', 'e')] {
+            assert_ne!(fold(a), fold(b), "{a} and {b} are joined");
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_name_in_another_case_is_another_folder() {
+        let set = ProtectedSet::declared(&strings(&["~/Pictures"]), &[], &[home()]).unwrap();
+        assert!(!set.is_protected(&home().join("pictures")));
+        assert!(set.covering(&home().join("PICTURES/inner")).is_none());
     }
 
     #[test]

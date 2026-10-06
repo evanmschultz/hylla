@@ -462,19 +462,51 @@ fn a_folder_named_on_disk_in_another_case_than_declared_is_never_opened() {
     let fx = FsFixture::new();
     fx.write("code/app.rs", "needle\n");
     fx.write("pictures/secret.txt", "needle\n");
-    let on_disk = fx.root.join("pictures");
     assert!(
         fx.root.join("Pictures").is_dir(),
         "this volume tells case apart, so nothing here can be proven"
     );
-    let set = Arc::new(
+    let set = pictures_declared(&fx);
+    never_opened_by_any_walk(&fx, &set, &fx.root.join("pictures"));
+}
+
+/// As at app start, the set is built before the folder exists; the folder is
+/// then made in another case than declared, so nothing read while building
+/// the set can have named it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_made_in_another_case_after_the_set_was_built_is_never_opened() {
+    let fx = FsFixture::new();
+    fx.write("code/app.rs", "needle\n");
+    let set = pictures_declared(&fx);
+    fx.write("pictures/secret.txt", "needle\n");
+    let on_disk = fx.root.join("pictures");
+    never_opened_by_any_walk(&fx, &set, &on_disk);
+    let link = fx.root.join("later-link");
+    std::os::unix::fs::symlink(&on_disk, &link).unwrap();
+    assert!(
+        set.link_reaches_protected(&link, &fx.root),
+        "a link to the folder made later is not seen to reach it"
+    );
+}
+
+#[cfg(target_os = "macos")]
+fn pictures_declared(fx: &FsFixture) -> Arc<ProtectedSet> {
+    Arc::new(
         ProtectedSet::declared(
             &["~/Pictures".to_string()],
             &[],
             std::slice::from_ref(&fx.root),
         )
         .expect("declared"),
-    );
+    )
+}
+
+/// Every walk from `fx.root`, and its listing, names `on_disk` as skipped
+/// and never opens or stats it.
+#[cfg(target_os = "macos")]
+fn never_opened_by_any_walk(fx: &FsFixture, set: &Arc<ProtectedSet>, on_disk: &Path) {
+    let on_disk = on_disk.to_path_buf();
     let wires = Tripwires {
         guarded: vec![on_disk.join(".gitignore")],
         control: fx.root.join(".gitignore"),
@@ -524,7 +556,7 @@ fn a_folder_named_on_disk_in_another_case_than_declared_is_never_opened() {
     assert_eq!(res.skipped_protected, want);
 
     let mut statted: Vec<PathBuf> = Vec::new();
-    let entries = read_dir_with(&fx.root, false, false, &set, &mut |p| {
+    let entries = read_dir_with(&fx.root, false, false, set, &mut |p| {
         statted.push(p.to_path_buf());
         std::fs::metadata(p)
     })
@@ -536,6 +568,61 @@ fn a_folder_named_on_disk_in_another_case_than_declared_is_never_opened() {
         "stat reached a protected path: {statted:?}"
     );
     assert!(statted.contains(&fx.root.join("code")), "{statted:?}");
+}
+
+/// Building the set reads nothing at the paths it names: whatever sits at
+/// `~/Pictures` and `~/Library/Mobile Documents`, the set is the same.
+#[cfg(unix)]
+#[test]
+fn the_set_is_the_same_whatever_is_at_the_folders_it_names() {
+    use std::os::unix::fs::symlink;
+    let fx = FsFixture::new();
+    fx.mkdir("elsewhere");
+    let declare = || {
+        ProtectedSet::declared(
+            &[
+                "~/Pictures".to_string(),
+                "~/Library/Mobile Documents".to_string(),
+            ],
+            &[".photoslibrary".to_string()],
+            std::slice::from_ref(&fx.root),
+        )
+        .expect("declared")
+    };
+    let absent = declare();
+    let pictures = fx.root.join("Pictures");
+    let mut seen = Vec::new();
+
+    fx.mkdir("pictures");
+    fx.mkdir("library/mobile documents");
+    seen.push(("present, in another case", declare()));
+    std::fs::remove_dir_all(fx.root.join("pictures")).unwrap();
+    std::fs::remove_dir_all(fx.root.join("library")).unwrap();
+
+    fx.mkdir("Pictures");
+    fx.mkdir("Library/Mobile Documents");
+    seen.push(("present, as declared", declare()));
+    std::fs::remove_dir_all(&pictures).unwrap();
+    std::fs::remove_dir_all(fx.root.join("Library")).unwrap();
+
+    symlink(fx.root.join("elsewhere"), &pictures).unwrap();
+    symlink(fx.root.join("elsewhere"), fx.root.join("Library")).unwrap();
+    seen.push(("a link to a folder elsewhere", declare()));
+    std::fs::remove_file(&pictures).unwrap();
+    std::fs::remove_file(fx.root.join("Library")).unwrap();
+
+    symlink(fx.root.join("nothing-here"), &pictures).unwrap();
+    seen.push(("a dangling link", declare()));
+
+    let differing: Vec<&str> = seen
+        .iter()
+        .filter(|(_, set)| *set != absent)
+        .map(|(state, _)| *state)
+        .collect();
+    assert!(
+        differing.is_empty(),
+        "the set changed with what is on disk: {differing:?}"
+    );
 }
 
 /// Wide enough that a walk stopping at a small limit has met only some of

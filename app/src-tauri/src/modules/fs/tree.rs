@@ -80,10 +80,9 @@ fn git_non_ignored_names(dir: &Path, show_hidden: bool) -> HashSet<String> {
     names.clone()
 }
 
-/// Whether a child of `root` is itself a declared location. The declaration
-/// names real paths, and a volume that ignores case opens `~/PICTURES` as
-/// `~/Pictures`; so the child is judged under `root`'s recorded name too,
-/// which reads only `root`'s own attributes.
+/// Whether a child of `root` is itself a declared location. A `root` listed
+/// through a link is spelled otherwise than the declaration, so the child is
+/// judged under `root`'s real path too, which reads only `root` itself.
 fn protected_child<'a>(root: &Path, protected: &'a ProtectedSet) -> impl Fn(&Path) -> bool + 'a {
     let real_root = std::fs::canonicalize(root).ok();
     let root = root.to_path_buf();
