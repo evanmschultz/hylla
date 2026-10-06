@@ -14,8 +14,9 @@ for lane `wt-<job>`, and in `<scratch root>/hylla-ra-<checkout>-<path hash>` for
 - WHY `hylla-ra-`: the sweep deletes a `hylla-` dir once it is idle. The path hash keeps two
   checkouts with one basename apart.
 - WHY NEVER A GATE DIR: every checkout would queue on one lock and overwrite one another's output.
-- WHY RUSTUP FIRST ON PATH: Homebrew rust shadows rustup (HYLLA §11), and rust-toolchain.toml
-  binds only through rustup. The job bound is the lanes' own, so N sessions cannot fill the cores.
+- WHY RUSTUP FIRST ON PATH: rust-toolchain.toml pins the compiler and lists rust-analyzer, and it
+  binds only through rustup's proxies, so any other cargo on PATH would check with a toolchain the
+  checkout does not pin. The job bound is the lanes' own, so N sessions cannot fill the cores.
 
 typescript: the checkout's own pinned TypeScript, `app/node_modules/.bin/tsc --lsp --stdio`.
 - WHY NOT typescript-language-server: TypeScript 7 ships no tsserver.js for it to load.
@@ -147,9 +148,9 @@ def rust_argv(checkout, env, which_s=WHICH_S):
                            f"it in {checkout} to see what it waits on") from None
         if asked.returncode == 0:
             return [exe]
-    raise LspError("rust-analyzer is not installed for this checkout's toolchain nor anywhere "
-                   "else on PATH: `rustup component add rust-analyzer` in the checkout, or "
-                   "`brew install rust-analyzer`")
+    raise LspError("rust-analyzer is not installed for this checkout's toolchain: "
+                   "rust-toolchain.toml lists it, so run `rustup component add rust-analyzer` "
+                   "in the checkout")
 
 
 def typescript_argv(checkout):

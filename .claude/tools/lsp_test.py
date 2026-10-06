@@ -114,7 +114,7 @@ def test_undeclared_scratch_root_refuses_naming_the_variable():
 
 def test_rust_env_pins_target_and_rustup_cargo():
     root = scratch()
-    env = {**env_with(root), "CARGO_BUILD_TARGET_DIR": "/elsewhere", "PATH": "/opt/homebrew/bin"}
+    env = {**env_with(root), "CARGO_BUILD_TARGET_DIR": "/elsewhere", "PATH": "/usr/local/bin"}
     got = lsp.rust_env("/x/lanes/wt-alpha", env)
     if got.get("CARGO_TARGET_DIR") != lsp.rust_target_dir("/x/lanes/wt-alpha", env):
         fail(f"CARGO_TARGET_DIR not pinned: {got.get('CARGO_TARGET_DIR')!r}")
@@ -507,9 +507,9 @@ def test_wrong_arguments_exit_2_with_usage_and_start_nothing():
 
 def test_a_rustup_proxy_is_used_only_when_its_toolchain_has_the_server():
     root, where = scratch(), checkouts()
-    elsewhere = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="brew-"))
+    elsewhere = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="standalone-"))
     theirs = _executable(os.path.join(elsewhere, "rust-analyzer"))
-    # Homebrew's shape: a real server in one dir with a rustup that is not what it links to.
+    # A standalone install: a real server in one dir with a rustup that is not what it links to.
     beside = _home()
     _executable(os.path.join(beside, ".cargo", "bin", "rustup"), RUSTUP)
     # (label, what `rustup which` exits with or None for the real rustup, HOME, whether the
