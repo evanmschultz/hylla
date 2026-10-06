@@ -18,6 +18,7 @@
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { More } from "@/components/ui/fold-more";
 import { dropPointToCss } from "@/lib/dropPoint";
 import {
   type AttachmentPlace,
@@ -566,14 +567,7 @@ export function AddFiles({
               <AlertDescription>
                 <div>{refusal.message}</div>
                 {refusal.detail !== undefined && (
-                  <details className="mt-1">
-                    <summary className="cursor-pointer underline-offset-2 hover:underline">
-                      More
-                    </summary>
-                    <div className="mt-1 break-all whitespace-pre-line">
-                      {refusal.detail}
-                    </div>
-                  </details>
+                  <More title="More">{refusal.detail}</More>
                 )}
                 {inBar && (
                   // Drawn over the terminal, so it goes when the person is

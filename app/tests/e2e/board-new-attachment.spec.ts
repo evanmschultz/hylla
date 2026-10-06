@@ -572,9 +572,11 @@ test.describe("the phone terminal bar's + (live devserver)", () => {
     await expect(alert).toHaveAttribute("data-tone", "error");
     await expect(alert).toContainText("Not inserted");
     await expect(alert).toContainText("Saved. No shell to type it into.");
-    // Where it was saved, behind "More".
-    await alert.getByText("More").click();
-    await expect(alert).toContainText(`Saved to ${saved}`);
+    // Where it was saved, behind "More": the one fold arrow (DL-546 item 1).
+    const where = alert.getByText(`Saved to ${saved}`);
+    await expect(where).toBeHidden();
+    await alert.getByRole("button", { name: "Show more" }).click();
+    await expect(where).toBeVisible();
     expect(readFileSync(saved).equals(PNG)).toBe(true);
     // Drawn above the bar, not squeezed into it: the bar's keys keep their
     // place and the whole notice is on screen.

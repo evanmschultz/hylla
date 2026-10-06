@@ -15,6 +15,7 @@
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { More } from "@/components/ui/fold-more";
 import { FoldToggle } from "@/components/ui/fold-toggle";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -182,14 +183,7 @@ export function SendRefused({
               Your text is kept.
             </>
           )}
-          {more !== undefined && (
-            <details className="mt-1">
-              <summary className="cursor-pointer underline-offset-2 hover:underline">
-                More
-              </summary>
-              <div className="mt-1 break-all whitespace-pre-line">{more}</div>
-            </details>
-          )}
+          {more !== undefined && <More title="More">{more}</More>}
         </AlertDescription>
       </div>
       <Button

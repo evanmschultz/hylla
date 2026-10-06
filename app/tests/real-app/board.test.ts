@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { entryHeadClashes } from "../e2e/entry-head";
 import { workWrite, workWrites } from "../e2e/work-writes";
 import { WebDriver } from "./webdriver";
 
@@ -32,6 +33,8 @@ const declared =
   WEBDRIVER !== undefined && DATA !== undefined && CLI !== undefined;
 
 const ORCH = "realapp-orchestrator";
+/** An agent id of one word with nowhere to break, as many are. */
+const LONG_AUTHOR = "realappbuilderwithalongagentnamenowheretobreak";
 const BELL = 'button[title="Agent notifications"]';
 
 describe.skipIf(!declared)("the board on the real desktop app", () => {
@@ -573,11 +576,13 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
          return b !== undefined;`,
       );
 
-    // At the end of the card: it is brought into view.
+    // At the end of the card: it is brought into view. Its author is one long
+    // word, as an agent's id often is: it wraps within its own room and never
+    // runs under New, the Rendered and Raw switch or the fold arrow.
     await scrollBody("end");
     const atEnd = workWrite("hylla_card_comment", {
       card_key: key,
-      author: "realapp-builder",
+      author: LONG_AUTHOR,
       body: "Built it. **Ready** for a look.",
     }) as { node_id: string };
     const shownAtEnd = await wd.until(
@@ -590,6 +595,14 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     );
     expect(shownAtEnd.inView).toBe(true);
     expect(await jump()).toBe(false);
+    expect(
+      await wd.run<string[]>(
+        `const el = [...document.querySelectorAll('[data-entry-id]')]
+           .find((e) => e.dataset.entryId === arguments[0]);
+         return (${entryHeadClashes.toString()})(el);`,
+        atEnd.node_id,
+      ),
+    ).toEqual([]);
     // The New mark is small text: it must still read against the card.
     expect(
       await axe('[data-testid="kanban-card-detail"]', {

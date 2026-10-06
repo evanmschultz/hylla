@@ -56,6 +56,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { More } from "@/components/ui/fold-more";
 import { FoldToggle } from "@/components/ui/fold-toggle";
 import { Textarea } from "@/components/ui/textarea";
 import { useAttachmentPlace } from "@/features/attachments/AddFiles";
@@ -219,6 +220,41 @@ export function answerDraftKey(cardId: string, questionId: string): string {
 }
 
 /**
+ * The first line of a thread item, a comment's or a question's: who wrote it,
+ * then its controls at the right edge, the fold arrow last. A long name wraps
+ * within its own room and never runs under the controls; where the line is
+ * too narrow for both, the controls go to the line under it, still at the
+ * right.
+ */
+function EntryHead({
+  children,
+  controls,
+}: {
+  children: ReactNode;
+  controls: ReactNode;
+}): ReactElement {
+  return (
+    <div
+      data-entry-head=""
+      className="flex flex-wrap items-center gap-x-3 gap-y-0.5"
+    >
+      {/* A name of one word, an agent's id among them, breaks anywhere
+          rather than running out of its room. Room for a short name first,
+          or the controls take the next line. */}
+      <p
+        data-entry-by=""
+        className="min-w-0 flex-[1_1_6rem] text-xs wrap-anywhere text-muted-foreground"
+      >
+        {children}
+      </p>
+      <div className="ml-auto flex shrink-0 items-center gap-x-3">
+        {controls}
+      </div>
+    </div>
+  );
+}
+
+/**
  * One reply, comment or outcome: who wrote it, then its text and files, which
  * fold away with the one fold arrow at the end of that first line (DL-546
  * item 1). Folded, the line still says whose it is. Text whose Markdown shows
@@ -256,27 +292,33 @@ function Entry({
         fresh || linked ? "border-primary" : ""
       }`}
     >
-      <div className="flex min-w-0 items-center gap-x-3">
-        <p className="min-w-0 flex-1 text-xs text-muted-foreground">
-          {fresh && (
-            <>
-              <span className="font-medium text-primary">New</span>
-              {" · "}
-            </>
-          )}
-          {entry.author}
-        </p>
-        {!folded && rendersDifferently(entry.body) && (
-          <ShownAsSwitch shownAs={shownAs} onChange={setShownAs} of={what} />
+      <EntryHead
+        controls={
+          <>
+            {!folded && rendersDifferently(entry.body) && (
+              <ShownAsSwitch
+                shownAs={shownAs}
+                onChange={setShownAs}
+                of={what}
+              />
+            )}
+            <FoldToggle
+              folded={folded}
+              onToggle={() => setFolded((was) => !was)}
+              what={what}
+              aria-controls={bodyId}
+            />
+          </>
+        }
+      >
+        {fresh && (
+          <>
+            <span className="font-medium text-primary">New</span>
+            {" · "}
+          </>
         )}
-        <FoldToggle
-          folded={folded}
-          onToggle={() => setFolded((was) => !was)}
-          what={what}
-          aria-controls={bodyId}
-          className="shrink-0"
-        />
-      </div>
+        {entry.author}
+      </EntryHead>
       <div
         id={bodyId}
         hidden={folded}
@@ -334,65 +376,6 @@ function Section({
       </h3>
       {children}
     </section>
-  );
-}
-
-/**
- * Text shown only when asked for: a line naming it, and the one fold arrow at
- * that line's end (DL-546 item 1). Folded at first, so a long text never
- * lands on the reader first (Rule Zero).
- *
- * @param title the line's words, which also name the arrow: "Details" gives
- *   "Show details"
- */
-function More({
-  title,
-  ofId,
-  children,
-}: {
-  title: string;
-  /**
-   * The element whose words are heard after the arrow's own where several
-   * share its words, so each names what it opens.
-   */
-  ofId?: string;
-  children: ReactNode;
-}): ReactElement {
-  const [folded, setFolded] = useState(true);
-  const nameId = useId();
-  const bodyId = useId();
-  const what = title.toLowerCase();
-  return (
-    <div className="flex flex-col">
-      <div className="flex min-w-0 items-center gap-2">
-        <span className="min-w-0 flex-1 text-sm font-medium">{title}</span>
-        {ofId !== undefined && (
-          <span id={nameId} hidden>
-            {folded ? "Show" : "Hide"} {what}
-          </span>
-        )}
-        <FoldToggle
-          folded={folded}
-          onToggle={() => setFolded((was) => !was)}
-          what={what}
-          aria-controls={bodyId}
-          // Its own words, then the named element's words as shown, so
-          // rendered Markdown is heard, never its marks. No separator of our
-          // own: WebKit joins the parts of a name with a space, and a hidden
-          // ": " between them was heard as "question : …".
-          aria-labelledby={ofId === undefined ? undefined : `${nameId} ${ofId}`}
-          className="-mr-2 shrink-0"
-        />
-      </div>
-      <div
-        id={bodyId}
-        hidden={folded}
-        data-fold-body=""
-        className="mt-1 whitespace-pre-wrap"
-      >
-        {children}
-      </div>
-    </div>
   );
 }
 
@@ -1058,6 +1041,8 @@ function QuestionItem({
   const { headline, detail } = questionShown(question, cardWords);
   // One switch for the whole question: its first line and the rest of it.
   const [shownAs, setShownAs] = useState<ShownAs>("rendered");
+  const [folded, setFolded] = useState(false);
+  const bodyId = useId();
   // Only where its Markdown shows differently is there anything to switch.
   const switchToRaw = rendersDifferently(
     `${headline ?? ""}\n\n${detail ?? ""}`,
@@ -1124,91 +1109,107 @@ function QuestionItem({
         // points there, so it never stands with no question, and copies none.
         <p className="text-base font-medium">{ASKS_THE_CARD}</p>
       )}
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        <p className="text-xs text-muted-foreground">
-          Question · {open ? "Open" : "Closed"} · asked by {question.author}
-        </p>
-        {/* A question with more to it has its switch with that text, out of
-            the room between the question and its replies. One drawn in none
-            of its own words has nothing to switch. */}
-        {detail === null && headline !== null && switchToRaw}
-      </div>
-      {question.caused_by !== null && (
-        <p className="text-sm" data-follows-up={question.caused_by}>
-          {priorIndex === -1 ? (
-            "Follows up a question on another card."
-          ) : (
-            <>
-              Follows up:{" "}
-              <a
-                href={`#${questionDomId(priorIndex)}`}
-                onClick={(e) => jumpTo(e, questionDomId(priorIndex))}
-                className="rounded-sm text-primary underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
-              >
-                {questionText(questions[priorIndex]).headline}
-              </a>
-            </>
-          )}
-        </p>
-      )}
-      {detail !== null && (
-        <More title="Full question" ofId={headingId}>
-          <div className="flex flex-col gap-1.5">
-            <CardText text={detail} shownAs={shownAs} under={QUESTION_LEVEL} />
-            {switchToRaw !== null && (
-              <div className="flex justify-end">{switchToRaw}</div>
+      <EntryHead
+        controls={
+          <>
+            {/* A question with more to it has its switch with that text, out
+                of the room between the question and its replies. One drawn
+                in none of its own words has nothing to switch. */}
+            {!folded && detail === null && headline !== null && switchToRaw}
+            <FoldToggle
+              folded={folded}
+              onToggle={() => setFolded((was) => !was)}
+              what={`question by ${question.author}`}
+              aria-controls={bodyId}
+            />
+          </>
+        }
+      >
+        Question · {open ? "Open" : "Closed"} · asked by {question.author}
+      </EntryHead>
+      {/* Folded, as a comment is: what it asks and who asked stay. */}
+      <div id={bodyId} hidden={folded} className="flex flex-col gap-2">
+        {question.caused_by !== null && (
+          <p className="text-sm" data-follows-up={question.caused_by}>
+            {priorIndex === -1 ? (
+              "Follows up a question on another card."
+            ) : (
+              <>
+                Follows up:{" "}
+                <a
+                  href={`#${questionDomId(priorIndex)}`}
+                  onClick={(e) => jumpTo(e, questionDomId(priorIndex))}
+                  className="rounded-sm text-primary underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  {questionText(questions[priorIndex]).headline}
+                </a>
+              </>
             )}
-          </div>
-        </More>
-      )}
-      <AttachmentList attachments={question.attachments} />
-      {!open && (
-        <ul aria-label="Replies" className="flex flex-col gap-2">
-          {answers.map((a) => (
-            <Entry key={a.id} entry={a} kind="reply" under={QUESTION_LEVEL} />
-          ))}
-        </ul>
-      )}
-      {/* Under the question, so the eye that was on it sees the reply went.
+          </p>
+        )}
+        {detail !== null && (
+          <More title="Full question" ofId={headingId}>
+            <div className="flex flex-col gap-1.5">
+              <CardText
+                text={detail}
+                shownAs={shownAs}
+                under={QUESTION_LEVEL}
+              />
+              {switchToRaw !== null && (
+                <div className="flex justify-end">{switchToRaw}</div>
+              )}
+            </div>
+          </More>
+        )}
+        <AttachmentList attachments={question.attachments} />
+        {!open && (
+          <ul aria-label="Replies" className="flex flex-col gap-2">
+            {answers.map((a) => (
+              <Entry key={a.id} entry={a} kind="reply" under={QUESTION_LEVEL} />
+            ))}
+          </ul>
+        )}
+        {/* Under the question, so the eye that was on it sees the reply went.
           The header's status line says it to a screen reader; this one is
           not a live region, so it is not heard twice. */}
-      {sent !== null && (
-        <p
-          ref={sentLine}
-          data-testid="kanban-answer-sent"
-          className="flex items-center gap-1.5 text-sm font-medium"
-        >
-          <HugeiconsIcon
-            icon={Tick02Icon}
-            aria-hidden="true"
-            className="size-4 shrink-0"
-          />
-          Sent. Your reply is on the board.
-        </p>
-      )}
-      {open &&
-        (replying ? (
+        {sent !== null && (
           <p
-            data-testid="kanban-replying-here"
-            className="text-sm text-muted-foreground"
+            ref={sentLine}
+            data-testid="kanban-answer-sent"
+            className="flex items-center gap-1.5 text-sm font-medium"
           >
-            Your reply goes in the box below.
+            <HugeiconsIcon
+              icon={Tick02Icon}
+              aria-hidden="true"
+              className="size-4 shrink-0"
+            />
+            Sent. Your reply is on the board.
           </p>
-        ) : (
-          <div>
-            <Button
-              type="button"
-              variant="outline"
-              size={isPhoneBuild() ? "touch" : "sm"}
-              data-reply-button=""
-              aria-describedby={headingId}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={onReply}
+        )}
+        {open &&
+          (replying ? (
+            <p
+              data-testid="kanban-replying-here"
+              className="text-sm text-muted-foreground"
             >
-              Reply
-            </Button>
-          </div>
-        ))}
+              Your reply goes in the box below.
+            </p>
+          ) : (
+            <div>
+              <Button
+                type="button"
+                variant="outline"
+                size={isPhoneBuild() ? "touch" : "sm"}
+                data-reply-button=""
+                aria-describedby={headingId}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={onReply}
+              >
+                Reply
+              </Button>
+            </div>
+          ))}
+      </div>
     </li>
   );
 }
@@ -2645,7 +2646,8 @@ export function KanbanCardDetail({
             role="status"
             tabIndex={-1}
             data-testid="kanban-answer-status"
-            className="text-sm font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            // It can name an agent, whose id is often one long word.
+            className="text-sm font-medium wrap-break-word text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             style={head.hidden ? HEADER_AWAY : undefined}
           >
             {savedText}

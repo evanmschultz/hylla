@@ -17,19 +17,55 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { LINK_NOTE } from "./Attachments";
 import { KanbanCardDetail } from "./KanbanCardDetail";
+
+/**
+ * Every native disclosure drawn on a card while a test runs, error boxes
+ * included: one is a second fold control beside the shared arrow (DL-546
+ * item 1), in whatever state of the card it shows up.
+ */
+let disclosures: string[] = [];
+let watching: MutationObserver | null = null;
+
+function noteDisclosures(node: Node): void {
+  if (!(node instanceof Element)) return;
+  const found = [
+    ...(node.matches("details, summary") ? [node] : []),
+    ...node.querySelectorAll("details, summary"),
+  ];
+  for (const el of found)
+    disclosures.push(`${el.tagName.toLowerCase()}: ${el.textContent}`);
+}
 
 beforeEach(() => {
   stubDraftStorage();
   useWorkingFolder.getState().set("/work/hylla/app");
+  disclosures = [];
+  watching = new MutationObserver((records) => {
+    for (const r of records) for (const n of r.addedNodes) noteDisclosures(n);
+  });
+  watching.observe(document.body, { childList: true, subtree: true });
 });
 afterEach(() => {
+  for (const r of watching?.takeRecords() ?? [])
+    for (const n of r.addedNodes) noteDisclosures(n);
+  watching?.disconnect();
+  watching = null;
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   useWorkingFolder.getState().set(null);
+  expect(disclosures, "a native disclosure on the card").toEqual([]);
 });
 
 const CARD = "hylla.work@main/card/fold";
@@ -87,6 +123,15 @@ const props = {
   onMoved: vi.fn(),
 };
 
+/** The first line `arrow` sits on, checked to end with it: the last control. */
+function headEndingIn(arrow: HTMLElement): HTMLElement {
+  const head = arrow.closest<HTMLElement>("[data-entry-head]");
+  if (head === null) throw new Error("the arrow is on no first line");
+  const controls = head.querySelectorAll("button, [role=group]");
+  expect(controls[controls.length - 1]).toBe(arrow);
+  return head;
+}
+
 /** The one entry in the thread holding `words`. */
 function entryWith(words: string): HTMLElement {
   const el = screen.getByText(words).closest<HTMLElement>("[data-entry-id]");
@@ -121,9 +166,8 @@ describe("one fold control on a card (DL-546 item 1)", () => {
     });
     expect(arrow.getAttribute("aria-expanded")).toBe("true");
     // Its line holds who wrote it, so a folded comment still says whose it is.
-    const head = arrow.parentElement as HTMLElement;
+    const head = headEndingIn(arrow);
     expect(head.textContent).toContain("builder");
-    expect(head.lastElementChild).toBe(arrow);
     fireEvent.click(arrow);
     expect(arrow.getAttribute("aria-expanded")).toBe("false");
     expect(
@@ -172,10 +216,112 @@ describe("one fold control on a card (DL-546 item 1)", () => {
       name: "Show full question Which layout?",
     });
     expect(arrow.getAttribute("aria-expanded")).toBe("false");
+    const reasons = within(item).getByText("The long reasons behind it.");
+    expect(reasons.closest("[hidden]")).not.toBeNull();
     fireEvent.click(arrow);
-    expect(
-      within(item).getByText("The long reasons behind it.").closest("[hidden]"),
-    ).toBeNull();
+    expect(reasons.closest("[hidden]")).toBeNull();
+  });
+
+  it("folds each question in the thread with the same arrow as a comment, at the end of its asked-by line", () => {
+    const shown = boardCard({
+      questions: [
+        {
+          id: Q,
+          author: "orchestrator",
+          title: "Which layout?",
+          body: "Pick one of the two.",
+          caused_by: null,
+          answers: [
+            { id: "a-1", author: "developer", body: "The narrow one." },
+          ],
+        },
+      ],
+    });
+    render(<KanbanCardDetail card={shown} client={client()} {...props} />);
+    const item = screen.getByRole("listitem", { name: "Which layout?" });
+    const arrow = within(item).getByRole("button", {
+      name: "Hide question by orchestrator",
+    });
+    expect(arrow.getAttribute("aria-expanded")).toBe("true");
+    const head = headEndingIn(arrow);
+    expect(head.textContent).toContain("asked by orchestrator");
+    const reply = within(item).getByText("The narrow one.");
+    expect(reply.closest("[hidden]")).toBeNull();
+    fireEvent.click(arrow);
+    expect(arrow.getAttribute("aria-expanded")).toBe("false");
+    expect(arrow.getAttribute("aria-label")).toBe(
+      "Show question by orchestrator",
+    );
+    expect(reply.closest("[hidden]")).not.toBeNull();
+    // Folded, it still says what it asks and who asked.
+    expect(within(item).getByText("Which layout?").closest("[hidden]")).toBe(
+      null,
+    );
+    expect(head.closest("[hidden]")).toBeNull();
+  });
+});
+
+/** Opens the shared arrow named "Show more" in `alert`, checking it hides `words` first. */
+function opensMore(alert: HTMLElement, words: string): void {
+  const arrow = within(alert).getByRole("button", { name: "Show more" });
+  expect(arrow.getAttribute("aria-expanded")).toBe("false");
+  const full = within(alert).getByText(words);
+  expect(full.closest("[hidden]")).not.toBeNull();
+  fireEvent.click(arrow);
+  expect(arrow.getAttribute("aria-expanded")).toBe("true");
+  expect(full.closest("[hidden]")).toBeNull();
+}
+
+describe("an error box's More on a card is the same arrow (DL-546 item 1)", () => {
+  it("a refused comment folds its full reason with the shared arrow", async () => {
+    const c = client({
+      kanbanCardComment: vi.fn(async () => {
+        throw new HyllaClientError("http", "The comment was refused.", {
+          status: 422,
+          body: {
+            error: "The comment was refused.",
+            detail: "Why: the card was archived.",
+          },
+        });
+      }),
+    });
+    render(<KanbanCardDetail card={boardCard()} client={c} {...props} />);
+    const form = screen.getByTestId("kanban-comment-form");
+    fireEvent.change(within(form).getByRole("textbox"), {
+      target: { value: "Mine." },
+    });
+    fireEvent.click(within(form).getByRole("button", { name: "Send comment" }));
+    const alert = await within(form).findByText("Comment not saved");
+    opensMore(
+      alert.closest<HTMLElement>('[data-tone="error"]') as HTMLElement,
+      "Why: the card was archived.",
+    );
+  });
+
+  it("a refused file folds its full reason with the shared arrow", async () => {
+    const c = client({
+      attachmentSave: vi.fn(async () => {
+        throw new HyllaClientError("tauri", "big.mov is over the limit.", {
+          body: {
+            error: "big.mov is over the limit.",
+            detail: "File: /work/big.mov\nLimit: 10 MB",
+          },
+        });
+      }),
+    });
+    render(<KanbanCardDetail card={boardCard()} client={c} {...props} />);
+    const form = screen.getByTestId("kanban-comment-form");
+    await within(form).findByText(/Saves to/);
+    const input = within(form).getByTestId(
+      "add-files-input",
+    ) as HTMLInputElement;
+    Object.defineProperty(input, "files", {
+      value: [new File(["x"], "big.mov")],
+      configurable: true,
+    });
+    fireEvent.change(input);
+    const alert = await within(form).findByRole("alert");
+    opensMore(alert, "File: /work/big.mov Limit: 10 MB");
   });
 });
 
@@ -255,6 +401,10 @@ describe("a comment this reader sends", () => {
     Element.prototype.scrollIntoView = function (this: Element) {
       seen(this.getAttribute("data-entry-id"));
     };
+    // jsdom has none of its own; taken away again even when the test fails.
+    onTestFinished(() => {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    });
     const c = client();
     const { rerender } = render(
       <KanbanCardDetail card={boardCard()} client={c} {...props} />,
@@ -277,7 +427,5 @@ describe("a comment this reader sends", () => {
     ];
     rerender(<KanbanCardDetail card={withMine} client={c} {...props} />);
     await waitFor(() => expect(seen).toHaveBeenCalledWith("c-new"));
-    // jsdom has none of its own.
-    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
   });
 });

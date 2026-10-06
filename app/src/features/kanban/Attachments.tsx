@@ -23,6 +23,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { More } from "@/components/ui/fold-more";
 import { folderLabel } from "@/features/attachments/AddFiles";
 import {
   FileNotOpened,
@@ -36,7 +37,7 @@ import {
   HyllaClientError,
   type KanbanAttachment,
 } from "@/lib/hylla";
-import { ArrowRight01Icon, Link01Icon } from "@hugeicons/core-free-icons";
+import { Link01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   createContext,
@@ -396,8 +397,7 @@ export function AttachmentList({
 
 /**
  * The short reason, always; the full text, with the file's path, only when
- * the reader opens "More". Native `details`, so keyboard and screen readers
- * get it without extra wiring.
+ * the reader opens "More", with the card's one fold arrow.
  */
 function Refused({ refusal }: { refusal: Refusal }): ReactElement {
   return (
@@ -406,23 +406,9 @@ function Refused({ refusal }: { refusal: Refusal }): ReactElement {
       <AlertDescription>
         <div>{refusal.message}</div>
         {refusal.detail !== undefined && (
-          <details data-testid="attachment-refusal-more" className="group mt-1">
-            {/* inline-flex drops the native marker, so the chevron shows it opens. */}
-            <summary className="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-sm underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring">
-              <HugeiconsIcon
-                icon={ArrowRight01Icon}
-                size={14}
-                strokeWidth={2.25}
-                aria-hidden="true"
-                data-testid="attachment-refusal-more-chevron"
-                className="shrink-0 transition-transform group-open:rotate-90 motion-reduce:transition-none"
-              />
-              More
-            </summary>
-            <div className="mt-1 break-all whitespace-pre-line">
-              {refusal.detail}
-            </div>
-          </details>
+          <More title="More" testId="attachment-refusal-more">
+            {refusal.detail}
+          </More>
         )}
       </AlertDescription>
     </Alert>

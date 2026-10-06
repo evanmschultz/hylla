@@ -6,9 +6,11 @@ import {
   type KanbanAttachment,
   type KanbanFreeCard,
 } from "@/lib/hylla";
+import { useWorkingFolder } from "@/lib/workingFolder";
 import { MobileShell } from "@/mobile/MobileShell";
 import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import { loadAppDesign } from "@/styles/tailwindDesign";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -18,7 +20,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { StrictMode } from "react";
 import {
   afterEach,
@@ -29,7 +30,6 @@ import {
   it,
   vi,
 } from "vitest";
-import { useWorkingFolder } from "@/lib/workingFolder";
 import {
   attachmentView,
   formatSize,
@@ -416,23 +416,24 @@ describe("board attachments", () => {
     const open = await screen.findByTestId("card-file-open");
     const alert = await within(open).findByRole("alert");
     expect(alert.getAttribute("data-tone")).toBe("error");
-    const more = within(alert).getByTestId(
-      "attachment-refusal-more",
-    ) as HTMLDetailsElement;
-    // Everything outside "More" is the short sentence, with no path in it.
+    // "More" is the one fold arrow every fold on a card uses (DL-546 item 1),
+    // never a native disclosure.
+    expect(alert.querySelector("details, summary")).toBeNull();
+    const more = within(alert).getByTestId("attachment-refusal-more");
+    const arrow = within(more).getByRole("button", { name: "Show more" });
+    expect(arrow.getAttribute("aria-expanded")).toBe("false");
+    // Everything shown is the short sentence, with no path in it.
     const outside = alert.cloneNode(true) as HTMLElement;
-    outside.querySelector('[data-testid="attachment-refusal-more"]')?.remove();
+    for (const hidden of outside.querySelectorAll("[hidden]")) hidden.remove();
     const shown = outside.textContent ?? "";
     expect(shown).toContain(
       "The file shot.png can't be read where it was attached.",
     );
     expect(shown).not.toContain("/");
-    expect(more.open).toBe(false);
-    expect(more.textContent).toContain("/Users/dev/Desktop/shot.png");
-    const summary = more.querySelector("summary");
-    const chevron = within(more).getByTestId("attachment-refusal-more-chevron");
-    expect(summary?.contains(chevron)).toBe(true);
-    expect(chevron.getAttribute("aria-hidden")).toBe("true");
+    const path = within(more).getByText(/\/Users\/dev\/Desktop\/shot\.png/);
+    expect(path.closest("[hidden]")).not.toBeNull();
+    fireEvent.click(arrow);
+    expect(path.closest("[hidden]")).toBeNull();
     expect(onOpenFile).not.toHaveBeenCalled();
     // No "Back to card": closing returns to the card.
     expect(within(open).queryByText("Back to card")).toBeNull();

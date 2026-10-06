@@ -3,6 +3,7 @@ import path from "node:path";
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
+import { entryHeadClashes } from "./entry-head";
 import {
   fakeKeyboard,
   mountPhoneHandling,
@@ -274,6 +275,64 @@ test.describe("the composer on a phone (live devserver)", () => {
       ratio: 1,
     });
     await picture(page, info, "tall-box-thread-floor");
+  });
+
+  test("a long author name never runs under a comment's or question's controls, down to 320 wide", async ({
+    page,
+  }, info) => {
+    phoneOnly(info);
+    // One word with nowhere to break, as an agent's id often is.
+    const LONG = "e2elongagentnamewithnowheretobreak";
+    const key = `e2e-entry-head-${info.project.name}-${info.retry}-${Date.now().toString(36)}`;
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: ORCH,
+      column: "backlog",
+      title: `Long author ${info.project.name}`,
+      body: "A card whose thread has a long author.",
+    }) as { node_id: string };
+    workWrite("hylla_question_ask", {
+      card_id: key,
+      author: LONG,
+      title: "Which **layout** reads best?",
+      body: "Asked under a long name.",
+    });
+    await page.goto("/kanban.html");
+    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    await expect(opener).toBeVisible({ timeout: 30_000 });
+    await opener.click();
+    const detail = page.getByTestId("kanban-card-detail");
+    // Written while the card is open, so it also carries the New mark.
+    workWrites(
+      [
+        [
+          "hylla_card_comment",
+          { card_id: key, agent_id: LONG, body: "Built it. **Ready** now." },
+        ],
+      ],
+      { cardKey: key, agentId: LONG },
+    );
+    const comment = detail.locator("[data-entry-new]");
+    await expect(comment).toContainText(LONG, { timeout: 30_000 });
+    await expect(comment).toContainText("New");
+    await expect(
+      comment.getByRole("group", { name: `Show comment by ${LONG} as` }),
+    ).toBeVisible();
+    const question = detail.locator("[data-question-id]");
+    for (const width of [375, 320]) {
+      await page.setViewportSize({ width, height: 667 });
+      await transitionsDone(page);
+      expect(
+        await comment.evaluate(entryHeadClashes),
+        `comment at ${width}`,
+      ).toEqual([]);
+      expect(
+        await question.evaluate(entryHeadClashes),
+        `question at ${width}`,
+      ).toEqual([]);
+      await comment.scrollIntoViewIfNeeded();
+      await picture(page, info, `long-author-${width}`);
+    }
   });
 
   test("Details and each comment fold with the one arrow, and only Markdown offers Rendered and Raw", async ({

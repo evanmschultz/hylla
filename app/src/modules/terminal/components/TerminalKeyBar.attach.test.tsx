@@ -257,10 +257,11 @@ describe("the keyboard bar's +", () => {
     expect(alert.getAttribute("data-tone")).toBe("error");
     expect(alert.textContent).toContain("Not inserted");
     expect(alert.textContent).toContain("Saved. No shell to type it into.");
-    // Where it was saved, behind "More".
-    expect(
-      within(alert).getByText(`Saved to ${SAVED}`).closest("details"),
-    ).not.toBeNull();
+    // Where it was saved, behind "More": the one fold arrow (DL-546 item 1).
+    const where = within(alert).getByText(`Saved to ${SAVED}`);
+    expect(where.closest("[hidden]")).not.toBeNull();
+    fireEvent.click(within(alert).getByRole("button", { name: "Show more" }));
+    expect(where.closest("[hidden]")).toBeNull();
     expect(alert.textContent).not.toContain("File not added");
     // It is drawn over the terminal, so the person can put it away.
     fireEvent.click(within(alert).getByRole("button", { name: "Dismiss" }));

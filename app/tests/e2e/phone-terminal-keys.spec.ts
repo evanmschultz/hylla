@@ -9,6 +9,7 @@ import {
   FONT_SIZE_MAX,
   rootFontSize,
 } from "../../src/modules/settings/fontSettings";
+import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
 import { picture } from "./picture";
@@ -527,6 +528,50 @@ for (const zoom of [1, 1.5, 1.55]) {
       await page.getByTestId(key("C")).click();
       await sheet.getByRole("button", { name: "Send", exact: true }).click();
       expect(await sent(page)).toEqual([{ kind: "bytes", data: "\u0003" }]);
+    });
+
+    /**
+     * Folded, the sheet stays while the screen under it is used, so it
+     * stands above the tab bar, which itself stands above the home bar
+     * inside the phone's frame: every tab is there to be pressed.
+     */
+    test("folded, stands above the tab bar and leaves every tab uncovered", async ({
+      page,
+    }, info) => {
+      oneProjectPerEngine(info);
+      await phonePage(page, zoom);
+      await page.addScriptTag({
+        type: "module",
+        content:
+          'import { mountTerminalKeysInShell } from "/tests/e2e/mount/terminalKeys.tsx"; mountTerminalKeysInShell();',
+      });
+      await page.getByRole("button", { name: "Keys" }).click();
+      const sheet = page.getByRole("dialog", { name: "Keys" });
+      await expect(sheet).toBeVisible();
+      await sheet.getByRole("button", { name: "Hide keys" }).click();
+      await expect(page.getByTestId(key("Left"))).toHaveCount(0);
+      await transitionsDone(page);
+      const bar = page.getByTestId("phone-tab-bar");
+      const s = await sheet.boundingBox();
+      const b = await bar.boundingBox();
+      if (s === null || b === null) throw new Error("not laid out");
+      expect(
+        s.y + s.height,
+        "the sheet's bottom against the bar's top",
+      ).toBeLessThanOrEqual(b.y + PRESS_PX);
+      // Each tab answers a press where it is drawn: nothing lies over it.
+      for (const tab of await bar.getByRole("button").all()) {
+        const on = await tab.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          const top = document.elementFromPoint(
+            r.left + r.width / 2,
+            r.top + r.height / 2,
+          );
+          return top !== null && el.contains(top);
+        });
+        expect(on, `${await tab.textContent()} uncovered`).toBe(true);
+      }
+      await picture(page, info, `terminal-keys-folded-over-tabs-${zoom}`);
     });
 
     /**
