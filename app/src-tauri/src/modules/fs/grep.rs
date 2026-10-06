@@ -67,7 +67,8 @@ fn escape_literal(s: &str) -> String {
 }
 
 /// Content search over a resolved, existing root; declared protected folders
-/// are neither entered nor read, and are named in the response.
+/// are neither entered nor read, and are named in the response. A link is
+/// never followed, so none is searched.
 #[allow(clippy::too_many_arguments)]
 pub fn search_tree(
     root_path: &Path,
@@ -127,7 +128,7 @@ pub fn search_tree(
                     return WalkState::Continue;
                 }
             }
-            if let Ok(meta) = std::fs::metadata(path) {
+            if let Ok(meta) = std::fs::symlink_metadata(path) {
                 if meta.len() > FILE_SIZE_CAP {
                     return WalkState::Continue;
                 }

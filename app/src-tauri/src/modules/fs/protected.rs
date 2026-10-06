@@ -3,6 +3,10 @@
 //! prompt the user never asked for, so listings, walks and searches treat each
 //! as opaque unless the user opened it directly.
 //!
+//! A symbolic link is never followed by a listing, walk or search, so where a
+//! link leads is never judged here: following one is the user's own act of
+//! opening it, judged like opening any path.
+//!
 //! The set is a DECLARATION: seeded per OS beneath the desktop settings file
 //! and the environment, both of which override it.
 
@@ -49,9 +53,6 @@ pub struct ProtectedSet {
     /// Lowercased; matched against the final path component.
     bundle_suffixes: Vec<String>,
 }
-
-/// Symlink hops followed before a chain is refused, as the kernel's ELOOP.
-const MAX_LINK_HOPS: usize = 40;
 
 /// The default macOS volume opens `Pictures` and `PICTURES` as one folder,
 /// and asking the volume which name it records would read the protected
@@ -267,87 +268,9 @@ impl ProtectedSet {
         self.bundle_suffixes.iter().any(|s| lower.ends_with(s))
     }
 
-    /// The declared location `path` is, or lies inside.
-    fn covering(&self, path: &Path) -> Option<PathBuf> {
-        if let Some(root) = self.roots.iter().find(|r| under(path, r)) {
-            return Some(root.clone());
-        }
-        let mut prefix = PathBuf::new();
-        for part in path.components() {
-            prefix.push(part);
-            if self.is_bundle(&prefix) {
-                return Some(prefix);
-            }
-        }
-        None
-    }
-
-    /// Whether following the symlink at `link` would reach a declared
-    /// location that `opened`, the folder being listed, is not itself inside
-    /// (opening one is consent for what it holds). Each hop is read with
-    /// readlink and judged on its path BEFORE anything there is looked up,
-    /// so the answer never comes from touching what it guards; a step is
-    /// judged by [`under`], so `~/PICTURES` counts as `~/Pictures` without
-    /// asking the volume. A chain too long, or a link that cannot be read,
-    /// counts as reaching one.
-    pub fn link_reaches_protected(&self, link: &Path, opened: &Path) -> bool {
-        // The listed folder was already read, so resolving it touches nothing
-        // new; a `..` hop must leave from where the kernel would, not from
-        // the spelling it was reached by.
-        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        let opened = real(opened);
-        let guarded = |p: &Path| self.covering(p).is_some_and(|c| !under(&opened, &c));
-        let (Some(parent), Some(name)) = (link.parent(), link.file_name()) else {
-            return false;
-        };
-        let mut resolved = real(parent);
-        // One component each, last to resolve first.
-        let mut pending: Vec<PathBuf> = vec![PathBuf::from(name)];
-        let mut hops = 0;
-        while let Some(part) = pending.pop() {
-            match part.components().next() {
-                Some(Component::Prefix(_)) => resolved = part,
-                Some(Component::RootDir) => {
-                    let prefix: PathBuf = resolved
-                        .components()
-                        .take_while(|c| matches!(c, Component::Prefix(_)))
-                        .collect();
-                    resolved = prefix.join(part);
-                }
-                Some(Component::ParentDir) => {
-                    resolved.pop();
-                }
-                Some(Component::Normal(step)) => {
-                    let next = resolved.join(step);
-                    if guarded(&next) {
-                        return true;
-                    }
-                    match std::fs::symlink_metadata(&next) {
-                        Ok(meta) if meta.file_type().is_symlink() => {
-                            hops += 1;
-                            if hops > MAX_LINK_HOPS {
-                                return true;
-                            }
-                            let Ok(target) = std::fs::read_link(&next) else {
-                                return true;
-                            };
-                            let parts: Vec<PathBuf> = target
-                                .components()
-                                .map(|c| PathBuf::from(c.as_os_str()))
-                                .collect();
-                            pending.extend(parts.into_iter().rev());
-                        }
-                        _ => resolved = next,
-                    }
-                }
-                Some(Component::CurDir) | None => {}
-            }
-        }
-        false
-    }
-
     /// A walk rooted at `walk_root` must not enter `entry`. The root itself
-    /// is never skipped: opening a protected folder directly is consent.
+    /// is never skipped: opening a protected folder directly is consent, and
+    /// only to what it holds that no other declared location covers.
     pub fn walk_skips(&self, walk_root: &Path, entry: &Path) -> bool {
         !same_path(entry, walk_root) && self.is_protected(entry)
     }
@@ -467,9 +390,6 @@ mod tests {
         assert!(set.is_protected(Path::new("/users/SOMEONE/pictures")));
         assert!(set.is_protected(Path::new("/Users/someone/LIBRARY/mobile DOCUMENTS")));
         assert!(set.walk_skips(&home(), Path::new("/Users/someone/PICTURES")));
-        assert!(set
-            .covering(Path::new("/Users/someone/pictures/inner"))
-            .is_some());
         // Opening it by another spelling is still opening it.
         assert!(!set.walk_skips(
             Path::new("/Users/someone/PICTURES"),
@@ -479,7 +399,7 @@ mod tests {
             let path = home().join(other);
             assert!(!set.is_protected(&path), "{}", path.display());
         }
-        assert!(set.covering(&home().join("Library/Mobile")).is_none());
+        assert!(!set.is_protected(&home().join("Library/Mobile")));
     }
 
     /// Pairs Unicode's simple case folding joins, including the ones a plain
@@ -513,7 +433,6 @@ mod tests {
     fn a_name_in_another_case_is_another_folder() {
         let set = ProtectedSet::declared(&strings(&["~/Pictures"]), &[], &[home()]).unwrap();
         assert!(!set.is_protected(&home().join("pictures")));
-        assert!(set.covering(&home().join("PICTURES/inner")).is_none());
     }
 
     #[test]
@@ -579,6 +498,19 @@ mod tests {
         let pics = home().join("Pictures");
         assert!(!set.walk_skips(&pics, &pics));
         assert!(set.walk_skips(&home(), &pics));
+    }
+
+    #[test]
+    fn a_folder_declared_inside_an_opened_one_is_still_skipped() {
+        let set = ProtectedSet::declared(
+            &strings(&["~/Library", "~/Library/Mobile Documents"]),
+            &[],
+            &[home()],
+        )
+        .unwrap();
+        let lib = home().join("Library");
+        assert!(set.walk_skips(&lib, &lib.join("Mobile Documents")));
+        assert!(!set.walk_skips(&lib, &lib.join("Prefs")));
     }
 
     #[test]

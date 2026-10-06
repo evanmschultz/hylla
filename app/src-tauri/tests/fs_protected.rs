@@ -293,8 +293,8 @@ fn git_decorations_never_open_a_protected_folder() {
     assert!(!pics.gitignored, "git ignores nothing here");
 }
 
-/// Links that lead into a protected folder by every route a link can take:
-/// absolute, relative with `..`, and through a second link.
+/// Links into a protected folder (absolute, relative with `..`, through a
+/// second link) and `src`, a link to an ordinary folder.
 #[cfg(unix)]
 fn linked(fx: &FsFixture) {
     use std::os::unix::fs::symlink;
@@ -305,64 +305,64 @@ fn linked(fx: &FsFixture) {
     symlink("code", fx.root.join("src")).unwrap();
 }
 
+/// Wherever a link leads, a protected folder or not, a listing names it as
+/// a link and never follows it.
 #[cfg(unix)]
 #[test]
-fn a_link_into_a_protected_folder_is_named_never_followed() {
+fn a_listing_never_follows_a_link() {
     let (fx, set) = home_like();
     linked(&fx);
-    for dir in [fx.root.clone(), fx.root.join("code")] {
-        let mut statted: Vec<PathBuf> = Vec::new();
-        let entries = read_dir_with(&dir, false, false, &set, &mut |p| {
-            statted.push(p.to_path_buf());
-            std::fs::metadata(p)
-        })
-        .expect("read_dir");
-        for link in ["docs", "hop1", "hop2", "pics"] {
-            let path = dir.join(link);
-            assert!(!statted.contains(&path), "followed {}", path.display());
-            if let Some(entry) = entries.iter().find(|e| e.name == link) {
-                assert!(entry.protected, "{link} is not marked protected");
-                assert!(matches!(entry.kind, EntryKind::Symlink), "{link}");
-            }
-        }
-    }
-    // The control: a link to an ordinary folder is still followed.
+    let followed = links_followed(&fx.root, &set, &["docs", "hop1", "hop2", "src"]);
+    assert!(followed.is_empty(), "followed {followed:?}");
+    let followed = links_followed(&fx.root.join("code"), &set, &["pics"]);
+    assert!(followed.is_empty(), "followed {followed:?}");
+    // The control: a link is the one kind the listing does not stat.
     let mut statted: Vec<PathBuf> = Vec::new();
     read_dir_with(&fx.root, false, false, &set, &mut |p| {
         statted.push(p.to_path_buf());
         std::fs::metadata(p)
     })
     .unwrap();
-    assert!(statted.contains(&fx.root.join("src")), "{statted:?}");
+    assert!(statted.contains(&fx.root.join("code")), "{statted:?}");
 }
 
+/// Opening a link is the user's own act: it lists where the link leads, and
+/// each child there is judged by its real path, as when that folder is opened.
 #[cfg(unix)]
 #[test]
-fn a_link_inside_an_opened_protected_folder_is_followed() {
+fn opening_a_link_lists_where_it_leads_and_guards_what_is_there() {
     let (fx, set) = home_like();
-    std::os::unix::fs::symlink("inner", fx.root.join("Pictures/alias")).unwrap();
+    let link_parent = tempfile::TempDir::new().unwrap();
+    let home_link = link_parent.path().join("home-link");
+    std::os::unix::fs::symlink(&fx.root, &home_link).unwrap();
     let mut statted: Vec<PathBuf> = Vec::new();
-    let entries = read_dir_with(&fx.root.join("Pictures"), false, false, &set, &mut |p| {
+    let entries = read_dir_with(&home_link, false, false, &set, &mut |p| {
         statted.push(p.to_path_buf());
         std::fs::metadata(p)
     })
-    .unwrap();
+    .expect("read_dir");
+    let pics = entries.iter().find(|e| e.name == "Pictures").unwrap();
+    assert!(pics.protected, "Pictures is not marked protected");
     assert!(
-        statted.contains(&fx.root.join("Pictures/alias")),
+        !statted.contains(&home_link.join("Pictures")),
         "{statted:?}"
     );
-    assert!(entries.iter().all(|e| !e.protected));
+    assert!(statted.contains(&home_link.join("code")), "{statted:?}");
 }
 
 #[cfg(unix)]
 #[test]
-fn subfolder_list_never_follows_a_link_into_a_protected_folder() {
+fn subfolder_list_names_folders_and_leaves_out_links() {
     let (fx, set) = home_like();
     linked(&fx);
     std::os::unix::fs::symlink(fx.root.join("code"), fx.root.join("Saved.photoslibrary")).unwrap();
-    let names = list_subdirs_in(&fx.root, false, &set).expect("list");
+    let followed = links_followed(&fx.root, &set, &["docs", "src", "Saved.photoslibrary"]);
+    assert!(followed.is_empty(), "followed {followed:?}");
     // A protected folder is named from its directory entry, never opened.
-    assert_eq!(names, ["code", "Pictures", "src"]);
+    assert_eq!(
+        list_subdirs_in(&fx.root, false).expect("list"),
+        ["code", "Pictures"]
+    );
 }
 
 #[cfg(unix)]
@@ -379,7 +379,7 @@ fn guard_matches_a_root_reached_through_a_symlink() {
 
 /// HOME names the home through a link, and the declaration is expanded from
 /// it: a walk or listing from the home's real path still never opens
-/// Pictures, and a link to Pictures by its real path is still caught.
+/// Pictures, and a link to Pictures by its real path is never followed.
 #[cfg(unix)]
 #[test]
 fn a_home_named_through_a_link_guards_its_real_path_too() {
@@ -422,12 +422,9 @@ fn a_home_named_through_a_link_guards_its_real_path_too() {
     assert!(pics.protected, "Pictures is not marked protected");
     assert!(!statted.contains(&pictures), "stat reached {statted:?}");
 
-    let link = fx.root.join("code/real-pics");
-    std::os::unix::fs::symlink(&pictures, &link).unwrap();
-    assert!(
-        set.link_reaches_protected(&link, &fx.root.join("code")),
-        "a link to Pictures by its real path is not seen to reach it"
-    );
+    std::os::unix::fs::symlink(&pictures, fx.root.join("code/real-pics")).unwrap();
+    let followed = links_followed(&fx.root.join("code"), &set, &["real-pics"]);
+    assert!(followed.is_empty(), "followed {followed:?}");
 }
 
 /// `path` with its last component in capitals, which a volume that ignores
@@ -445,45 +442,6 @@ fn recased(path: &Path) -> PathBuf {
         upper.display()
     );
     upper
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn a_link_typed_in_another_case_is_named_never_followed() {
-    let (fx, set) = home_like();
-    let pictures = recased(&fx.root.join("Pictures"));
-    std::os::unix::fs::symlink(pictures.join("inner"), fx.root.join("caselink")).unwrap();
-    // Through the folder and back out: only a check that stops AT the
-    // protected folder refuses this; one that steps inside resolves the
-    // `..`s and lands on an ordinary folder.
-    std::os::unix::fs::symlink(pictures.join("inner/../../code"), fx.root.join("through")).unwrap();
-    // Straight at the folder, by an absolute and a relative route: only the
-    // name the volume records for the last step shows where these land.
-    std::os::unix::fs::symlink(&pictures, fx.root.join("exact")).unwrap();
-    std::os::unix::fs::symlink(pictures.file_name().unwrap(), fx.root.join("rel")).unwrap();
-    let links = ["caselink", "through", "exact", "rel"];
-
-    let missed: Vec<&str> = links
-        .into_iter()
-        .filter(|link| !set.link_reaches_protected(&fx.root.join(link), &fx.root))
-        .collect();
-    assert!(
-        missed.is_empty(),
-        "not seen to reach the protected folder: {missed:?}"
-    );
-    let mut statted: Vec<PathBuf> = Vec::new();
-    let entries = read_dir_with(&fx.root, false, false, &set, &mut |p| {
-        statted.push(p.to_path_buf());
-        std::fs::metadata(p)
-    })
-    .expect("read_dir");
-    for link in links {
-        let entry = entries.iter().find(|e| e.name == link).unwrap();
-        assert!(entry.protected, "{link} is not marked protected");
-        assert!(!statted.contains(&fx.root.join(link)), "followed {link}");
-    }
-    let names = list_subdirs_in(&fx.root, false, &set).expect("list");
-    assert_eq!(names, ["code", "Pictures"]);
 }
 
 #[cfg(target_os = "macos")]
@@ -535,12 +493,6 @@ fn a_folder_made_in_another_case_after_the_set_was_built_is_never_opened() {
     fx.write("pictures/secret.txt", "needle\n");
     let on_disk = fx.root.join("pictures");
     never_opened_by_any_walk(&fx, &set, &on_disk);
-    let link = fx.root.join("later-link");
-    std::os::unix::fs::symlink(&on_disk, &link).unwrap();
-    assert!(
-        set.link_reaches_protected(&link, &fx.root),
-        "a link to the folder made later is not seen to reach it"
-    );
 }
 
 #[cfg(target_os = "macos")]
@@ -676,6 +628,146 @@ fn the_set_is_the_same_whatever_is_at_the_folders_it_names() {
         differing.is_empty(),
         "the set changed with what is on disk: {differing:?}"
     );
+}
+
+/// Lists `dir` and its subfolders; returns each of `links` the listing
+/// followed: statted, shown as other than a link, or offered as a subfolder.
+#[cfg(unix)]
+fn links_followed(dir: &Path, set: &ProtectedSet, links: &[&str]) -> Vec<String> {
+    let mut statted: Vec<PathBuf> = Vec::new();
+    let entries = read_dir_with(dir, true, false, set, &mut |p| {
+        statted.push(p.to_path_buf());
+        std::fs::metadata(p)
+    })
+    .expect("read_dir");
+    let subdirs = list_subdirs_in(dir, true).expect("list");
+    links
+        .iter()
+        .filter(|link| {
+            let shown_as_link = entries
+                .iter()
+                .any(|e| e.name == **link && matches!(e.kind, EntryKind::Symlink));
+            !shown_as_link
+                || statted.contains(&dir.join(link))
+                || subdirs.iter().any(|s| s == *link)
+        })
+        .map(|link| link.to_string())
+        .collect()
+}
+
+/// `/System/Volumes/Data/...` names the same folder as its usual path.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_link_by_the_firmlink_spelling_is_listed_never_followed() {
+    let (fx, set) = home_like();
+    let firm = Path::new("/System/Volumes/Data").join(fx.root.strip_prefix("/").unwrap());
+    assert!(
+        firm.join("Pictures").is_dir(),
+        "{} does not resolve, so nothing here can be proven",
+        firm.display()
+    );
+    let code = fx.root.join("code");
+    std::os::unix::fs::symlink(firm.join("Pictures/inner"), code.join("fl_inner")).unwrap();
+    std::os::unix::fs::symlink(firm.join("Pictures"), code.join("fl_dir")).unwrap();
+    let followed = links_followed(&code, &set, &["fl_inner", "fl_dir"]);
+    assert!(followed.is_empty(), "followed {followed:?}");
+}
+
+/// The home is declared in one Unicode form (NFD) and reached in another
+/// (NFC), which the volume opens as one folder.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_home_in_another_unicode_form_guards_its_folders_and_links() {
+    let fx = FsFixture::new();
+    let nfc = "h\u{f6}m\u{e9}";
+    let nfd = "ho\u{308}me\u{301}";
+    fx.write(&format!("{nfc}/code/app.rs"), "needle\n");
+    fx.write(&format!("{nfc}/Pictures/inner/deep.txt"), "needle\n");
+    let mut fails = Vec::new();
+    for (home, walk_form) in [(nfd, nfc), (nfc, nfd), (nfd, nfd)] {
+        let homes =
+            hylla_app_lib::modules::fs::protected::home_list(Some(fx.root.join(home)), None);
+        let set = Arc::new(
+            ProtectedSet::declared(&["~/Pictures".to_string()], &[], &homes).expect("declared"),
+        );
+        let walk = fx.root.join(walk_form);
+        let wires = Tripwires {
+            guarded: vec![fx.root.join(nfc).join("Pictures/.gitignore")],
+            control: fx.root.join(nfc).join(".gitignore"),
+        };
+        wires.arm();
+        let res = list_files_in(&walk, 1000, 16, false, set.clone());
+        let walked_in = !read_since_aged(&wires.control) || read_since_aged(&wires.guarded[0]);
+        let mut statted: Vec<PathBuf> = Vec::new();
+        let entries = read_dir_with(&walk, false, false, &set, &mut |p| {
+            statted.push(p.to_path_buf());
+            std::fs::metadata(p)
+        })
+        .expect("read_dir");
+        let named = entries.iter().any(|e| e.name == "Pictures" && e.protected)
+            && !statted.iter().any(|p| p.ends_with("Pictures"));
+        let link = walk.join("code/l");
+        std::os::unix::fs::symlink(walk.join("Pictures/inner"), &link).unwrap();
+        let followed = links_followed(&walk.join("code"), &set, &["l"]);
+        std::fs::remove_file(&link).unwrap();
+        if walked_in || res.skipped_protected.len() != 1 || !named || !followed.is_empty() {
+            fails.push((home == nfd, walk_form == nfd, walked_in, named, followed));
+        }
+    }
+    assert!(
+        fails.is_empty(),
+        "(home in NFD, walk in NFD, walked in, Pictures named unstatted, links followed): {fails:?}"
+    );
+}
+
+/// `~/Library` and `~/Library/Mobile Documents` are both declared: opening
+/// the first is no consent to the second.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_declared_inside_another_stays_guarded_when_the_outer_is_opened() {
+    let fx = FsFixture::new();
+    fx.write("Library/Prefs/p.txt", "needle\n");
+    fx.write("Library/Mobile Documents/icloud/doc.txt", "needle\n");
+    let homes = hylla_app_lib::modules::fs::protected::home_list(Some(fx.root.clone()), None);
+    let set = Arc::new(
+        ProtectedSet::declared(
+            &[
+                "~/Library".to_string(),
+                "~/Library/Mobile Documents".to_string(),
+            ],
+            &[],
+            &homes,
+        )
+        .expect("declared"),
+    );
+    let lib = fx.root.join("Library");
+    std::os::unix::fs::symlink("Mobile Documents/icloud", lib.join("md2")).unwrap();
+    let followed = links_followed(&lib, &set, &["md2"]);
+    assert!(followed.is_empty(), "followed {followed:?}");
+
+    let mut statted: Vec<PathBuf> = Vec::new();
+    let entries = read_dir_with(&lib, false, false, &set, &mut |p| {
+        statted.push(p.to_path_buf());
+        std::fs::metadata(p)
+    })
+    .expect("read_dir");
+    let inner = lib.join("Mobile Documents");
+    let md = entries
+        .iter()
+        .find(|e| e.name == "Mobile Documents")
+        .unwrap();
+    assert!(md.protected, "Mobile Documents is not marked protected");
+    assert!(!statted.contains(&inner), "stat reached {statted:?}");
+
+    let wires = Tripwires {
+        guarded: vec![inner.join(".gitignore")],
+        control: lib.join(".gitignore"),
+    };
+    wires.arm();
+    let res = list_files_in(&lib, 1000, 16, false, set);
+    wires.assert_untouched("fs_list_files from ~/Library");
+    assert_eq!(res.files, ["Prefs/p.txt"]);
+    assert_eq!(res.skipped_protected, [to_canon(&inner)]);
 }
 
 /// Wide enough that a walk stopping at a small limit has met only some of

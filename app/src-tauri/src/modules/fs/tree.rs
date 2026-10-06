@@ -14,6 +14,8 @@ use crate::modules::workspace::{resolve_path, WorkspaceEnv};
 pub enum EntryKind {
     File,
     Dir,
+    /// Never followed by a listing, so whether it leads to a folder is known
+    /// only once the user opens it.
     Symlink,
 }
 
@@ -25,8 +27,8 @@ pub struct DirEntry {
     /// Milliseconds since UNIX epoch; 0 if unavailable.
     pub mtime: u64,
     pub gitignored: bool,
-    /// A declared privacy-guarded location, or a link leading into one:
-    /// named, never statted, so its size and mtime are 0.
+    /// A declared privacy-guarded location: named, never statted, so its
+    /// size and mtime are 0.
     pub protected: bool,
 }
 
@@ -96,13 +98,6 @@ fn protected_child<'a>(root: &Path, protected: &'a ProtectedSet) -> impl Fn(&Pat
     }
 }
 
-/// A link that would lead into a protected location is named, never
-/// followed: following it is what raises the OS prompt.
-fn guarded_link(entry: &std::fs::DirEntry, root: &Path, protected: &ProtectedSet) -> bool {
-    entry.file_type().is_ok_and(|t| t.is_symlink())
-        && protected.link_reaches_protected(&entry.path(), root)
-}
-
 /// Lists immediate children of `path`. Dirs first, then files, each sorted
 /// case-insensitively. Dot-prefixed entries (files and dirs) are hidden unless
 /// `show_hidden` is set. `git_decorations` opts into the per-entry `gitignored`
@@ -122,12 +117,13 @@ pub fn fs_read_dir(
         show_hidden,
         git_decorations.unwrap_or(false),
         &protected,
-        &mut |p| std::fs::metadata(p),
+        &mut |p| std::fs::symlink_metadata(p),
     )
 }
 
-/// [`fs_read_dir`] over a resolved root. `stat` is the only per-child
-/// metadata call, so a caller can observe exactly which paths were touched.
+/// [`fs_read_dir`] over a resolved root. `stat` is called only for a child
+/// that is neither a declared location nor a link, so a caller can observe
+/// that nothing else was touched.
 pub fn read_dir_with(
     root: &Path,
     show_hidden: bool,
@@ -159,47 +155,33 @@ pub fn read_dir_with(
             }
 
             let path = entry.path();
-            if child_named(&path) || guarded_link(&entry, root, protected) {
-                // readdir's d_type, not a stat: statting a guarded bundle or
-                // following a link into one is what raises the OS prompt.
-                let kind = match entry.file_type() {
-                    Ok(t) if t.is_symlink() => EntryKind::Symlink,
-                    Ok(t) if t.is_file() => EntryKind::File,
+            // readdir's d_type, and a link's own lstat: statting a guarded
+            // folder, or following a link anywhere, is what raises the OS
+            // prompt.
+            let file_type = entry.file_type().ok();
+            let protected = child_named(&path);
+            let (kind, meta) = if protected {
+                let kind = match file_type {
+                    Some(t) if t.is_symlink() => EntryKind::Symlink,
+                    Some(t) if t.is_file() => EntryKind::File,
                     _ => EntryKind::Dir,
                 };
-                let gitignored = git_decorations && !git_visible.contains(&name);
-                return Some(DirEntry {
-                    name,
-                    kind,
-                    size: 0,
-                    mtime: 0,
-                    gitignored,
-                    protected: true,
-                });
-            }
-
-            // `metadata()` follows symlinks → it returns the target's stat in
-            // one syscall (file_type + size + mtime all derived from it). We
-            // fall back to `symlink_metadata` for broken symlinks so we don't
-            // silently drop them from the listing.
-            let (meta, was_symlink) = match stat(&path) {
-                Ok(m) => (Some(m), false),
-                Err(_) => (entry.metadata().ok(), true),
-            };
-            let meta = meta?;
-
-            let kind = if was_symlink {
-                EntryKind::Symlink
-            } else if meta.is_dir() {
-                EntryKind::Dir
+                (kind, None)
+            } else if file_type.is_some_and(|t| t.is_symlink()) {
+                (EntryKind::Symlink, entry.metadata().ok())
             } else {
-                EntryKind::File
+                let meta = stat(&path).ok()?;
+                let kind = if meta.is_dir() {
+                    EntryKind::Dir
+                } else {
+                    EntryKind::File
+                };
+                (kind, Some(meta))
             };
 
-            let size = meta.len();
+            let size = meta.as_ref().map_or(0, |m| m.len());
             let mtime = meta
-                .modified()
-                .ok()
+                .and_then(|m| m.modified().ok())
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or(0);
@@ -211,7 +193,7 @@ pub fn read_dir_with(
                 size,
                 mtime,
                 gitignored,
-                protected: false,
+                protected,
             })
         })
         .collect();
@@ -232,8 +214,10 @@ pub fn read_dir_with(
 
 /// Lists immediate subdirectories of `path`. Kept for the CwdBreadcrumb.
 ///
-/// Symlinks to directories are included (matches shell `cd` semantics).
-/// Hidden entries are filtered by dot-prefix only.
+/// Named from readdir alone, so a protected folder is listed and never
+/// touched. A link is left out: only following it would tell a link to a
+/// folder from a link to a file. Hidden entries are filtered by dot-prefix
+/// only.
 #[tauri::command]
 pub fn list_subdirs(
     path: String,
@@ -242,36 +226,19 @@ pub fn list_subdirs(
 ) -> Result<Vec<String>, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     let root = resolve_path(&path, &workspace);
-    let protected = super::protected::current()?;
-    list_subdirs_in(&root, show_hidden, &protected)
+    list_subdirs_in(&root, show_hidden)
 }
 
 /// [`list_subdirs`] over a resolved root.
-pub fn list_subdirs_in(
-    root: &Path,
-    show_hidden: bool,
-    protected: &ProtectedSet,
-) -> Result<Vec<String>, String> {
+pub fn list_subdirs_in(root: &Path, show_hidden: bool) -> Result<Vec<String>, String> {
     let read = std::fs::read_dir(root).map_err(|e| {
         log::debug!("list_subdirs({}) read_dir failed: {e}", root.display());
         e.to_string()
     })?;
 
-    // A protected folder is named from its directory entry, which touches
-    // nothing. A link is a folder only if followed, so one that is protected
-    // or leads into a protected location is left out instead.
-    let child_named = protected_child(root, protected);
     let mut dirs: Vec<String> = read
         .filter_map(Result::ok)
-        .filter(|entry| match entry.file_type() {
-            Ok(t) if t.is_dir() => true,
-            Ok(t) if t.is_symlink() => {
-                !child_named(&entry.path())
-                    && !guarded_link(entry, root, protected)
-                    && std::fs::metadata(entry.path()).is_ok_and(|m| m.is_dir())
-            }
-            _ => false,
-        })
+        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter(|name| show_hidden || !name.starts_with('.'))
         .collect();

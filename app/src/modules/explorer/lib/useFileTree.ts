@@ -16,6 +16,7 @@ import { isUnderRoot, listenFsChanged, WatchLeaseSession } from "./watch";
 
 export type DirEntry = {
   name: string;
+  /** A link is never followed by the listing, so what it leads to is unknown. */
   kind: "file" | "dir" | "symlink";
   size: number;
   mtime: number;
@@ -596,9 +597,10 @@ export function useFileTree(rootPath: string | null, options?: Options) {
         return;
       }
 
+      // A link may be a folder the person opened, so its open state is kept.
       const liveDirs = new Set(
         entries
-          .filter((e) => e.kind === "dir")
+          .filter((e) => e.kind === "dir" || e.kind === "symlink")
           .map((e) => joinPath(path, e.name)),
       );
       const removedRoots: string[] = [];
@@ -1227,6 +1229,18 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     [fetchChildren, options],
   );
 
+  /**
+   * Whether the link at `path` leads to a folder. A listing never follows a
+   * link, so this is asked only when the person opens one.
+   */
+  const linkIsDir = useCallback(async (path: string) => {
+    const stat = await invoke<{ is_dir: boolean }>("fs_stat", {
+      path,
+      workspace: cloneWorkspace(workspaceRef.current),
+    });
+    return stat.is_dir;
+  }, []);
+
   return {
     nodes,
     expanded,
@@ -1234,6 +1248,7 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     pendingCreate,
     renaming,
     toggle,
+    linkIsDir,
     expand,
     collapse,
     refresh,

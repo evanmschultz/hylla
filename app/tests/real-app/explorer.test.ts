@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -404,6 +410,75 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
     await wd.until("the folder folded", async () =>
       (await attr(root, "aria-expanded")) === "false" ? true : null,
     );
+  }, 90_000);
+
+  it("names a link as a link, and a click on one to a folder opens it", async () => {
+    const links = path.join(root, "links");
+    mkdirSync(links, { recursive: true });
+    symlinkSync(path.join(root, "src"), path.join(links, "to-src"));
+    symlinkSync(path.join(root, "README.md"), path.join(links, "to-readme"));
+    const disk = new FakeDisk({
+      [links]: [
+        { name: "to-readme", kind: "symlink", to: "file" },
+        { name: "to-src", kind: "symlink", to: "dir" },
+      ],
+    });
+    const list = {
+      path: links,
+      showHidden: false,
+      gitDecorations: false,
+      workspace: { kind: "local" },
+    };
+    const drawn = (rows: Record<string, unknown>[]) =>
+      rows.map((r) => ({ name: r.name, kind: r.kind, protected: r.protected }));
+    const real = (await wd.invoke("fs_read_dir", list)) as {
+      ok: Record<string, unknown>[];
+    };
+    expect(drawn(real.ok)).toEqual(
+      drawn(disk.handle("fs_read_dir", list) as Record<string, unknown>[]),
+    );
+    for (const name of ["to-src", "to-readme"]) {
+      const stat = { path: `${links}/${name}`, workspace: { kind: "local" } };
+      const got = (await wd.invoke("fs_stat", stat)) as {
+        ok: Record<string, unknown>;
+      };
+      const assumed = disk.handle("fs_stat", stat) as Record<string, unknown>;
+      expect({ kind: got.ok.kind, is_dir: got.ok.is_dir }, name).toEqual({
+        kind: assumed.kind,
+        is_dir: assumed.is_dir,
+      });
+    }
+
+    const attr = (p: string, name: string) =>
+      wd.run<string | null>(
+        "return document.querySelector(arguments[0])?.getAttribute(arguments[1]) ?? null",
+        TREE_ROW(p),
+        name,
+      );
+    const top = await wd.until("this run's folder in the file list", () =>
+      wd.find(TREE_ROW(root)),
+    );
+    await wd.click(top);
+    try {
+      await wd.click(
+        await wd.until("the links folder", () => wd.find(TREE_ROW(links))),
+      );
+      const link = await wd.until("the link to a folder", () =>
+        wd.find(TREE_ROW(`${links}/to-src`)),
+      );
+      expect(await attr(`${links}/to-src`, "aria-label")).toBe("to-src, link");
+      expect(await attr(`${links}/to-src`, "aria-expanded")).toBeNull();
+      await shot("desktop-tree-link-closed");
+      await wd.click(link);
+      await wd.until("the folder the link leads to, open beneath it", () =>
+        wd.find(TREE_ROW(`${links}/to-src/app`)),
+      );
+      expect(await attr(`${links}/to-src`, "aria-expanded")).toBe("true");
+      await shot("desktop-tree-link-open");
+    } finally {
+      await wd.click(top);
+      rmSync(links, { recursive: true, force: true });
+    }
   }, 90_000);
 
   it("a search hit with a long path stays inside the panel, its name whole", async () => {
