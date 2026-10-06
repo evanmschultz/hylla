@@ -1,8 +1,7 @@
 //! `IngestReport` — real, non-zero counts of what one
 //! `IngestPipeline::ingest` call actually did.
 //!
-//! `docs/archive/RUST_REWRITE_EVALUATION.md` ("cli-config" CHANGE item): the Go MVP's
-//! ingest report returned zero counts even on a successful ingest.
+//! The Go MVP's ingest report returned zero counts even on a successful ingest.
 //! `hylla_model::ApplyReport` is the storage-layer half of that fix (every
 //! count is a real observation, never a placeholder); this type is the
 //! ingest-layer half — `nodes_written`/`edges_written`/`windows_closed` are

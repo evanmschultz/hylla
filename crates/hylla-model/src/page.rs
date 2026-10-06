@@ -2,8 +2,7 @@
 //! returns.
 //!
 //! The Go MVP defaulted graph reads to `first:100` with no signal that a
-//! result had been cut off (`docs/archive/RUST_REWRITE_EVALUATION.md` "storage-model"
-//! CHANGE item; SPEC §1.1.22 NO SILENT CAPS). This rebuild's rule is: the
+//! result had been cut off (SPEC §1.1.22 NO SILENT CAPS). This rebuild's rule is: the
 //! *only* way a caller gets fewer rows than exist is an explicit
 //! `NonZeroU32` `limit` passed to a `*_page` call, and when that happens the
 //! result says so via `truncated` — never a bare `Vec<T>` that looks

@@ -1,5 +1,5 @@
 //! `DocLoader`: the port for lossless multimodal document ingestion
-//! (SPEC §6.6.6 / `docs/archive/RUST_REWRITE_EVALUATION.md` "doc" subsystem).
+//! (SPEC §6.6.6).
 //!
 //! A document loads into three layers, none of which ever put raw bytes
 //! straight into the graph (the same "no bytes in the graph" prohibition

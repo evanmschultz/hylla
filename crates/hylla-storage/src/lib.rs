@@ -2,8 +2,7 @@
 //! (`hylla-storage-sqlite`) implements. Kept a trait, not a concrete type, so
 //! the SPEC-planned storage seam stays a real dependency-inversion boundary.
 //!
-//! Per `docs/archive/RUST_REWRITE_EVALUATION.md` ("storage-model" subsystem), this
-//! crate exists to collapse the Go MVP's five uncoordinated write methods
+//! This crate exists to collapse the Go MVP's five uncoordinated write methods
 //! into one atomic [`Storage::apply`], replace its silent `first:100` reads
 //! with cursor-drained-by-default streams plus an explicit-limit paged form,
 //! and give every adapter one typed [`StorageError`] instead of

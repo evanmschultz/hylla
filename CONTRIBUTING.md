@@ -77,6 +77,31 @@ doesn't fit the roadmap.
 - FE changes: Playwright against a real backend is required evidence; screenshots for anything
   visual.
 
+## Install the commit hook (once per clone)
+
+`.githooks/pre-commit` refuses a commit with unformatted Rust or front-end files, or an image
+outside its allowed places. git runs it only through a shim in the clone's hooks dir, and a fresh
+clone has none.
+
+Save this as `$(git rev-parse --git-common-dir)/hooks/pre-commit`, then `chmod +x` it:
+
+```sh
+#!/bin/sh
+# Runs the tracked .githooks/pre-commit, so the check changes with the commit being made.
+top=$(git rev-parse --show-toplevel) || exit 1
+tracked="$top/.githooks/pre-commit"
+if [ ! -x "$tracked" ]; then
+  echo "pre-commit: $tracked is missing or not executable; refusing the commit" >&2
+  exit 1
+fi
+exec "$tracked" "$@"
+```
+
+- Do not set `core.hooksPath` instead: git reads one hooks dir, so pointing it at `.githooks/`
+  turns off every other hook in the clone.
+- The shim fails loud when the tracked hook is missing, so a commit is never silently unchecked.
+- There is no pre-push hook to install. Push after the local gate passes (`HYLLA.md` §2.1).
+
 ## Run CI locally
 
 Every hosted CI job is a `cargo xtask ci-job <job>` entry point, and the workflow calls that same
@@ -86,7 +111,8 @@ command, so a local green is the CI result without spending runner minutes. Run 
   its install command, and a closing `DOCTOR_RESULT:` line. It exits non-zero only when a
   REQUIRED item is missing: rustc from rustup (a Homebrew `rustc` first on PATH breaks the coverage
   step), the `rust-toolchain.toml` components, cargo-nextest, Node and pnpm as `app/package.json`
-  declares them, TypeScript 7, rust-analyzer, gopls and basedpyright.
+  declares them, TypeScript 7, the pinned `python3` (3.14.8), rust-analyzer, gopls and
+  basedpyright.
   OPTIONAL items are cargo-llvm-cov (nightly coverage), and Docker plus act (only Linux-only
   changes need them, and `ci-job pre-push` stops and says so when they are missing).
 - `cargo xtask ci-job list` — the jobs: `lint`, `frontend-static`, `test`, `tauri-suites`, and
@@ -101,7 +127,7 @@ command, so a local green is the CI result without spending runner minutes. Run 
   checks out exactly the commit being pushed, installs the frontend dependencies there, and runs
   `ci-job changed` from that checkout.
   Untracked, ignored and uncommitted files never reach it, so they cannot make a push look green.
-  - The checkout is ONE reused git worktree, `hylla-prepush/checkout` under the cascade scratch
+  - The checkout is ONE reused git worktree, `hylla-prepush/checkout` under the declared scratch
     root (otherwise the system temp dir). Each push moves it with `git checkout --force` and
     `git clean -ffdx`, so only the files that changed are rewritten and only the crates they
     touch rebuild. It builds into its own `hylla-prepush/target*`, never your target dir.

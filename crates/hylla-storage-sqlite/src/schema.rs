@@ -13,7 +13,7 @@
 //! history row: closing a window only ever touches `version_end` on the
 //! prior row, it never deletes it, so a second `apply()` for the same
 //! identity leaves BOTH rows physically present (SPEC "real time-travel"
-//! ruling, `docs/archive/RUST_REWRITE_LESSONS.md` §6.4).
+//! ruling).
 //!
 //! `file_path` is denormalized onto `nodes` (pulled out of the node's
 //! optional [`hylla_model::Locator`] when present) purely so

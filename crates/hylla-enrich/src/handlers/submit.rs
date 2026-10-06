@@ -7,9 +7,8 @@
 //! one item's gate rejection — an agent fleet submitting many nodes at once
 //! needs to know exactly which ones landed), and re-running the SAME
 //! [`crate::gate::containment_complete`] check `hylla_enrichment_context`'s
-//! advisory view uses (`docs/archive/RUST_REWRITE_EVALUATION.md` "ONE gated write
-//! path… the v1 gate duplication between enforce.go and containmentReadiness
-//! cannot recur") — an agent racing ahead of its siblings gets a
+//! advisory view uses (ONE gated write path, so two copies of the gate
+//! cannot drift apart) — an agent racing ahead of its siblings gets a
 //! deterministic first-offender rejection here, never a silently ungrounded
 //! summary.
 //!

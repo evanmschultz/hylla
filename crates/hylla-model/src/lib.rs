@@ -6,7 +6,7 @@
 //! (`Snapshot`/`SnapshotWindow`), and node addressing (slug derivation,
 //! hierarchical `NodeId`) instead of each subsystem inventing its own — the
 //! exact kind-prefix-string / stringly-sentinel duplication the Go MVP paid
-//! for repeatedly (see `docs/archive/RUST_REWRITE_EVALUATION.md`).
+//! for repeatedly.
 
 pub mod artifact;
 pub mod blob;

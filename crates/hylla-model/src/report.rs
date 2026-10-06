@@ -1,8 +1,7 @@
 //! `ApplyReport` — what a `Storage::apply(ChangeSet)` call actually did.
 //!
 //! The Go MVP's ingest report returned zero counts even on a successful
-//! ingest (`docs/archive/RUST_REWRITE_EVALUATION.md` "cli-config" CHANGE item: "ingest
-//! reports zero counts (fix via typed IngestReport)"). This type is the
+//! ingest. This type is the
 //! storage-layer half of that fix: every field is a real count the adapter
 //! observed while performing the write, never a placeholder zero. Adapters
 //! populate the closed-window count too, so a caller can positively confirm
