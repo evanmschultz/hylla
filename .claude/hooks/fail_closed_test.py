@@ -189,6 +189,10 @@ def timeouts(tmp):
     for label, source in (
         ("sleeps forever", "import time\ndef main():\n    time.sleep(10 ** 6)\n"),
         ("spins in Python", "def main():\n    while True:\n        pass\n"),
+        # A broad except around slow work catches the runner's timeout and returns an allow.
+        ("swallows the runner's timeout", "import time\ndef main():\n    try:\n"
+         "        time.sleep(10 ** 6)\n    except BaseException:\n        return 0\n"
+         "    return 0\n"),
         # One C call that never checks for signals, so no Python-level handler runs inside it.
         ("is stuck inside one C call", "def main():\n    sum(range(10 ** 15))\n"),
     ):

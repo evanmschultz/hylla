@@ -1078,6 +1078,11 @@ def app_launch_gets_a_lane_home():
 
 
 def main():
+    if sys.platform != "darwin":
+        # Seeds are APFS clones (`cp -c`) and lanes launch macOS apps and simulators; hosted lint
+        # runs on Linux, where none of it exists.
+        print(f"SKIP every lanes case: needs macOS, this host is {sys.platform}")
+        return 0
     for case in (app_launch_gets_a_lane_home, app_launch_parks_its_window,
                  sim_viewer_is_opt_in_reused_and_closed,
                  warm_lane_runs_its_own_code, stale_seed_refused, refresh_builds_from_empty,

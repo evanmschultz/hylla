@@ -2,16 +2,32 @@
 
 The orchestrator is the only actor that changes git history or the remote (HYLLA §6). A subagent's
 tool call carries `agent_id` (or `agent_type`) in the hook input; for one, a command that runs a
-listed write verb is denied and every other command passes. The main session is never judged.
+listed write is denied and every other command passes. The main session is never judged.
 
-A convenience, not a boundary (DL-288, DL-543): it reads a command string, so a git alias, a
-script file or a program that runs git itself is invisible to it. The boundary is the effect-level
-compare after each dispatch (HYLLA §6).
+What is denied, and nothing more:
+- git: commit, merge, rebase, reset, push, pull, cherry-pick, revert, am, update-ref; tag create
+  or delete; checkout -b/-B/--orphan; switch -c/-C/--create/--force-create/--orphan; branch
+  -d/-D/-m/-M/-f and --delete/--move/--force; stash push/save/pop/drop/clear/store/branch and a
+  bare stash; worktree add/remove. A dashed program (`git-push`) is read as `git push`.
+- gh: pr merge/create; release and repo, except view/list (and release download); alias, except
+  list; api with a method other than GET, or with a body (-f/-F/--field/--raw-field/--input) and no
+  explicit GET.
+- What hides the verb: a git or gh verb word that is not plain text (`$`, a substitution,
+  backticks, a glob); git or gh given arguments by xargs; a shell fed its commands on stdin, by a
+  here-string or here-document, or from a process substitution; a shell `-c` or eval payload whose
+  command word cannot be named; `env -S`.
+- What redefines a verb: `git -c` or `--config-env` setting an alias.* or include key, or with a
+  value that is not plain text; `git config` naming an alias.* or include key; any GIT_CONFIG*
+  assignment.
+
+A convenience, not a boundary (DL-288, DL-543): it reads a command string, so an alias already in a
+git or gh config, a script file or a program that runs git itself is invisible to it. The boundary
+is the effect-level compare after each dispatch (HYLLA §6).
 
 Every `git` or `gh` word in a segment is judged, not only the command word, so a launcher
-(`xargs`, `sudo`, `timeout`, `find -exec`) does not hide one. Payloads handed to another shell
-(`sh -c`, `eval`) and command substitutions are judged the same way. Input that does not parse, and
-any error inside the gate for a subagent, denies.
+(`sudo`, `timeout`, `find -exec`) does not hide one. Payloads handed to another shell (`sh -c`,
+`eval`) and command substitutions are judged the same way. Input that does not parse, and any error
+inside the gate for a subagent, denies.
 """
 
 from __future__ import annotations
@@ -22,11 +38,16 @@ import re
 import sys
 
 from shell_words import (
+    ENV_ASSIGN,
     _mask_substitutions,
+    _opaque,
     _prerender,
+    _redirection_span,
     _segment_tokens,
+    _segments_with_separators,
+    _unrenderable,
     bound_expansion,
-    split_segments,
+    command_word_indices,
 )
 
 SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish"})
@@ -34,10 +55,27 @@ SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish"})
 GIT_VALUED = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env",
                         "--super-prefix", "--exec-path"})
 GH_VALUED = frozenset({"-R", "--repo", "--hostname"})
+GIT_ALWAYS_WRITE = frozenset({"commit", "merge", "rebase", "reset", "push", "pull", "cherry-pick",
+                              "revert", "am", "update-ref"})
+STASH_WRITE = frozenset({None, "push", "save", "pop", "drop", "clear", "store", "branch"})
+STASH_VALUED = frozenset({"-m", "--message", "--pathspec-from-file"})
+# Config keys that change what a git word runs: an alias names a new verb, an include pulls in a
+# file that can hold aliases.
+CONFIG_KEYS_DENIED = ("alias.", "include.", "includeif.")
+GIT_CONFIG_ENV = re.compile(r"GIT_CONFIG\w*=")
+GH_API_BODY = ("-f", "-F", "--field", "--raw-field", "--input")
+# Shell options whose value is the next word, so it is not the script operand.
+SHELL_VALUED = frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"})
+STDIN_FILES = ("-", "/dev/stdin")
 # Nesting past this is refused rather than followed.
 MAX_DEPTH = 4
 # Last resort for text no tokenizer reads: whether git or gh could be in it at all.
 NAMES_GIT = re.compile(r"(?<![\w.-])(git|gh)(?![\w.-])")
+
+
+def _literal(word) -> bool:
+    """True if the shell hands `word` over as written: no expansion, substitution or glob."""
+    return not (_opaque(word) or _unrenderable(word) or "`" in word)
 
 
 def _short_cluster(args, letters) -> bool:
@@ -48,7 +86,8 @@ def _short_cluster(args, letters) -> bool:
 
 
 def _git_verb(args):
-    """(subcommand, its arguments) after git's own options, or (None, [])."""
+    """(subcommand, its arguments, git's own option words) after `git`; subcommand None if
+    there is none."""
     i = 0
     while i < len(args):
         a = args[i]
@@ -57,19 +96,60 @@ def _git_verb(args):
         elif a.startswith("-"):
             i += 1
         else:
-            return a, args[i + 1:]
-    return None, []
+            return a, args[i + 1:], args[:i]
+    return None, [], args
+
+
+def _config_override(opts) -> str | None:
+    """The `-c`/`--config-env` word that can change what a verb runs, or None."""
+    for k, a in enumerate(opts):
+        if a in ("-c", "--config-env"):
+            value = opts[k + 1] if k + 1 < len(opts) else ""
+        elif a.startswith("--config-env="):
+            value = a.partition("=")[2]
+        elif a.startswith("-c") and not a.startswith("--"):
+            value = a[2:]
+        else:
+            continue
+        if not _literal(value) or value.lower().startswith(CONFIG_KEYS_DENIED):
+            return f"git {a.split('=')[0]} {value}".strip()
+    return None
 
 
 def _first_positional(args):
     return next((a for a in args if not a.startswith("-")), None)
 
 
+def _stash_sub(args):
+    """The stash subcommand, skipping option values; None for a bare stash (a push)."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            return None
+        if a in STASH_VALUED:
+            i += 2
+        elif a.startswith("-"):
+            i += 1
+        else:
+            return a
+    return None
+
+
 def git_write(args) -> str | None:
     """The write a git argv (after `git`) performs, or None."""
-    verb, rest = _git_verb(args)
-    if verb in ("commit", "merge", "rebase", "reset", "push"):
+    verb, rest, opts = _git_verb(args)
+    override = _config_override(opts)
+    if override:
+        return override
+    if verb is None:
+        return None
+    if not _literal(verb):
+        return f"git with a verb the gate cannot read ({verb})"
+    if verb in GIT_ALWAYS_WRITE:
         return f"git {verb}"
+    if verb == "config" and any(a.lower().startswith(CONFIG_KEYS_DENIED) for a in rest):
+        return "git config of an alias or include"
     if verb == "tag":
         # No name, or a list-mode option, is a listing; a name otherwise is a tag to create.
         listing = (_first_positional(rest) is None or any(a in ("-l", "--list") or a.startswith(
@@ -79,20 +159,43 @@ def git_write(args) -> str | None:
             return "git tag (create or delete)"
     if verb == "checkout" and (_short_cluster(rest, "bB") or "--orphan" in rest):
         return "git checkout -b"
-    if verb == "switch" and (_short_cluster(rest, "cC")
-                             or any(a in ("--create", "--force-create") for a in rest)):
-        return "git switch -c"
-    if verb == "branch" and (_short_cluster(rest, "dDmM")
-                             or any(a in ("--delete", "--move") for a in rest)):
-        return "git branch -d/-D/-m"
+    if verb == "switch" and (_short_cluster(rest, "cC") or any(
+            a in ("--create", "--force-create", "--orphan") for a in rest)):
+        return "git switch -c/--orphan"
+    if verb == "branch" and (_short_cluster(rest, "dDmMf")
+                             or any(a in ("--delete", "--move", "--force") for a in rest)):
+        return "git branch -d/-D/-m/-f"
     if verb == "stash":
-        sub = _first_positional(rest)
+        sub = _stash_sub(rest)
         # A bare `git stash` (options or not) is `git stash push`.
-        if sub in (None, "push", "save", "pop", "drop", "clear"):
+        if sub in STASH_WRITE or not _literal(sub):
             return f"git stash {sub or 'push'}"
     if verb == "worktree" and _first_positional(rest) in ("add", "remove"):
         return f"git worktree {_first_positional(rest)}"
     return None
+
+
+def _gh_api_write(args) -> bool:
+    """True if a `gh api` call can change state: a method other than GET, or a body, which gh
+    sends as POST unless a method is named."""
+    method, body, i = None, False, 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-X", "--method"):
+            method = args[i + 1] if i + 1 < len(args) else ""
+            i += 2
+            continue
+        if a.startswith("--method="):
+            method = a.partition("=")[2]
+        elif a.startswith("-X"):
+            method = a[2:].removeprefix("=")
+        elif a in GH_API_BODY or a.startswith(("--field=", "--raw-field=", "--input=", "-f",
+                                               "-F")):
+            body = True
+        i += 1
+    if method is not None:
+        return not (_literal(method) and method.upper() == "GET")
+    return body
 
 
 def gh_write(args) -> str | None:
@@ -104,15 +207,22 @@ def gh_write(args) -> str | None:
             i += 2
             continue
         if not a.startswith("-"):
-            words.append(a)
+            words.append((a, i))
         i += 1
-    topic, verb = (words + [None, None])[:2]
+    topic, verb = ([w for w, _ in words] + [None, None])[:2]
+    for w in (topic, verb):
+        if w is not None and not _literal(w):
+            return f"gh with a command word the gate cannot read ({w})"
     if topic == "pr" and verb in ("merge", "create"):
         return f"gh pr {verb}"
     if topic == "release" and verb not in ("view", "list", "download"):
         return f"gh release {verb or ''}".strip()
     if topic == "repo" and verb not in ("view", "list"):
         return f"gh repo {verb or ''}".strip()
+    if topic == "alias" and verb != "list":
+        return f"gh alias {verb or ''}".strip()
+    if topic == "api" and _gh_api_write(args[words[0][1] + 1:]):
+        return "gh api with a method other than GET, or a body"
     return None
 
 
@@ -121,6 +231,94 @@ def _shell_payload(args):
     for k, a in enumerate(args):
         if a.startswith("-") and not a.startswith("--") and "c" in a[1:]:
             return args[k + 1] if k + 1 < len(args) else None
+    return None
+
+
+def _shell_reads_stream(args, piped: bool) -> bool:
+    """True if a shell given `args` (no `-c`) takes its commands from stdin or a stream: `-s`, no
+    script with stdin piped or redirected, or a script that is stdin or a substitution."""
+    if _short_cluster([a for a in args if a not in SHELL_VALUED], "s"):
+        return True
+    operand, redirected, i = None, False, 0
+    while i < len(args):
+        span = _redirection_span(args, i)
+        if span is not None:
+            redirected = redirected or args[i].lstrip("0123456789").startswith("<")
+            i = span
+            continue
+        a = args[i]
+        if a in SHELL_VALUED:
+            i += 2
+            continue
+        if operand is None and not a.startswith(("-", "+")):
+            operand = a
+        i += 1
+    if operand is None:
+        return piped or redirected
+    return (_opaque(operand) or operand in STDIN_FILES or operand.startswith("/dev/fd/"))
+
+
+def _env_splits(args) -> bool:
+    """True if an `env` given `args` splits a string into a command line (`-S`)."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if ENV_ASSIGN.match(a):
+            i += 1
+        elif a in ("-u", "-C", "-P", "--unset", "--chdir"):
+            i += 2
+        elif a.startswith("--split-string"):
+            return True
+        elif a == "--":
+            return False
+        elif a.startswith("--"):
+            i += 1
+        elif a.startswith("-") and a != "-":
+            for ch in a[1:]:
+                if ch == "S":
+                    return True
+                if ch in "uCP":
+                    break
+            i += 1
+        else:
+            return False
+    return False
+
+
+def _segment_verdict(tokens, piped: bool, depth: int) -> str | None:
+    words = list(command_word_indices(tokens))
+    if depth > 0 and None in words:
+        return "a command handed to a shell whose command word cannot be named"
+    # Without a nameable command word, every shell in the segment is judged as one.
+    shell_at = set(words) if None not in words else set(range(len(tokens)))
+    after_xargs = False
+    for j, token in enumerate(tokens):
+        name, rest = os.path.basename(token), tokens[j + 1:]
+        if GIT_CONFIG_ENV.match(token):
+            return f"a GIT_CONFIG assignment ({token.split('=')[0]})"
+        if after_xargs and (name in ("git", "gh") or name in SHELLS):
+            return f"{name} given its arguments by xargs"
+        if name == "xargs":
+            after_xargs = True
+        if name == "git":
+            found = git_write(rest)
+        elif name.startswith("git-"):
+            # git's own dashed programs: `git-core/git-push` is `git push`.
+            found = git_write([name[len("git-"):]] + rest)
+        elif name == "gh":
+            found = gh_write(rest)
+        elif name in SHELLS and _shell_payload(rest) is not None:
+            found = verdict(_shell_payload(rest), depth + 1)
+        elif name in SHELLS and j in shell_at and _shell_reads_stream(rest, piped):
+            found = f"{name} reading its commands from stdin or a stream"
+        elif name == "eval":
+            found = verdict(" ".join(rest), depth + 1)
+        elif name == "env" and _env_splits(rest):
+            found = "env -S"
+        else:
+            found = None
+        if found:
+            return found
     return None
 
 
@@ -137,26 +335,18 @@ def verdict(command: str, depth: int = 0) -> str | None:
     for source in (text, expanded):
         if not source:
             continue
-        for segment in split_segments(source):
+        piped = False
+        for segment, sep in _segments_with_separators(source):
             tokens = _segment_tokens(segment.strip())
             if tokens is None:
                 if NAMES_GIT.search(segment):
                     return "a segment naming git or gh that does not parse"
-                continue
-            for j, token in enumerate(tokens):
-                name, rest = os.path.basename(token), tokens[j + 1:]
-                if name == "git":
-                    found = git_write(rest)
-                elif name == "gh":
-                    found = gh_write(rest)
-                elif name in SHELLS and _shell_payload(rest):
-                    found = verdict(_shell_payload(rest), depth + 1)
-                elif name == "eval":
-                    found = verdict(" ".join(rest), depth + 1)
-                else:
-                    found = None
+            elif tokens:
+                found = _segment_verdict(tokens, piped, depth)
                 if found:
                     return found
+            # A pipe feeds the next command; `|&` arrives as `|` then an empty segment.
+            piped = sep == "|" or (not segment.strip() and piped)
     return None
 
 

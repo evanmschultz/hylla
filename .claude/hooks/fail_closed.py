@@ -16,7 +16,8 @@ that is not a deny decision.
 One process, because a process per guard costs a Python start each on every Bash call.
 
 TIMEOUT_S bounds the whole run, well under Claude Code's own hook timeout, because a hook Claude
-Code times out lets the call run. A guard still deciding at that point is denied, named. A guard
+Code times out lets the call run. A guard still deciding at that point is denied, named, even one
+that catches the timeout and returns an allow. A guard
 stuck inside one C call never returns to Python, so no handler can run; two seconds later
 `faulthandler` prints where every thread stands, which names the guard's file, and exits 1, and the
 settings line's `|| exit 2` makes that a deny.
@@ -149,8 +150,11 @@ def run(argv):
     if HERE not in sys.path:
         sys.path.insert(0, HERE)
     current = [guards[0]]
+    # Set before the raise, so a guard that catches the Timeout and returns an allow still denies.
+    fired = [False]
 
     def on_alarm(signum, frame):
+        fired[0] = True
         raise Timeout()
 
     signal.signal(signal.SIGALRM, on_alarm)
@@ -167,6 +171,8 @@ def run(argv):
             except BaseException as exc:  # noqa: BLE001 - every failure of a guard denies
                 detail = traceback.format_exception_only(type(exc), exc)
                 return _deny(guard, "It raised {0}".format(_last_line("".join(detail))))
+            if fired[0]:
+                return _deny(guard, "It did not decide within {0}s.".format(TIMEOUT_S))
             if err:
                 sys.__stderr__.write(err)
             if code == DENY:

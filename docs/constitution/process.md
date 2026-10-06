@@ -9,8 +9,9 @@
 Orchestrator = SOLE actor for history/state-mutating git (commit, push, add/stage, merge,
 rebase, reset, checkout, branch, tag, stash, restore, mv). Subagents: read-only git
 (diff/status/log/show) — unconditional, overrides any spawn instruction. Enforcement lives in
-`.claude/hooks/subagent_gate.py` (best-effort — DL-288, below), spawn clauses, the effect-level
-compare defined below, and the independent check stage.
+spawn clauses, the effect-level compare defined below, and the independent check stage.
+`.claude/hooks/subagent_gate.py` refuses only the list below (best-effort — DL-288); `add`,
+`restore`, `mv` and the rest of the rule are held by the compare, not the hook.
 **PUSH IS STANDING-AUTHORIZED (dev-ruled 2026-08-27).** The orchestrator pushes and watches
 hosted CI without asking each time. The gate is what gates a push, not a permission prompt:
 §2.1 must report `GATE_RESULT: PASS` on a quiet tree first, and CI is then pinned to that exact
@@ -40,10 +41,22 @@ unrecognised cause would hard-stop the only actor permitted to commit and would 
 not the real one. The same hook refuses an added image outside the places images belong
 (`.githooks/image_location_guard.py`). git runs it for every commit however it is spelled;
 `git commit --no-verify` skips it, and a clone with no pre-commit shim in its hooks dir never runs it.
-It is a convenience, NOT a capability boundary. **Neither is `subagent_gate.py` (DL-288, DL-543): it
-refuses a subagent's git and gh WRITE verbs and nothing else, reading a command string, so a shell
-alias, a function wrapping git, or a script file that runs git is invisible to it.** The boundary
-is three things (DL-541).
+It is a convenience, NOT a capability boundary. **Neither is `subagent_gate.py` (DL-288, DL-543).**
+It reads a subagent's command string and refuses exactly this, nothing more:
+- git: `commit`, `merge`, `rebase`, `reset`, `push`, `pull`, `cherry-pick`, `revert`, `am`,
+  `update-ref`; `tag` create or delete; `checkout -b/-B/--orphan`; `switch -c/-C/--orphan`;
+  `branch -d/-D/-m/-M/-f`; a bare `stash` and `stash push/save/pop/drop/clear/store/branch`;
+  `worktree add/remove`. A dashed program (`git-push`) counts as `git push`.
+- gh: `pr merge/create`; `release` and `repo` except view/list (and release download); `alias`
+  except list; `api` with a method other than GET, or with a body and no explicit GET.
+- A hidden verb: a git or gh verb that is not plain text (`$`, a substitution, backticks, a glob);
+  git or gh fed arguments by `xargs`; a shell reading commands from stdin, `<<<`, a here-document
+  or `<( )`; a `sh -c` or `eval` payload whose command cannot be named; `env -S`.
+- A redefined verb: `git -c`/`--config-env` setting `alias.*` or `include*`, or with a value that
+  is not plain text; `git config` naming such a key; any `GIT_CONFIG*` assignment.
+
+An alias already in a git or gh config, a script file, or a program that runs git itself (a
+`python3 -c` calling subprocess) is invisible to it. The boundary is three things (DL-541).
 **(1) The delegate's returned report**: what it changed and what was refused. It is a claim, never
 proof. **(2) THE EFFECT-LEVEL COMPARE**, which checks that claim: before a dispatch the orchestrator
 holds `git status --short` and `git log --oneline -1`; after EVERY delegated result it re-runs both and
