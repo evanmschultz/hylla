@@ -65,6 +65,7 @@ function five(): KanbanBoard {
     version: `${key}-v`,
     author: key === "e" ? "evan" : "orchestrator",
     created_seq: seq,
+    topped_seq: seq,
     updated_seq: seq,
     comments: [],
     questions: [

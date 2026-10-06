@@ -9,8 +9,10 @@ import { collectBrowserErrors } from "./console-collectors";
  * The phone app renders this same screen, so every viewport project runs it.
  *
  * The oracle is the board read itself: every card carries the write that made
- * it (`created_seq`), which never changes, so the order on screen is checked
- * against it even while other specs answer, attach to or delete seeded cards.
+ * it (`created_seq`), which never changes, and the one that last put it on
+ * top (`topped_seq`), which only an escalation moves, so the order on screen
+ * is checked against them even while other specs answer, attach to or delete
+ * seeded cards.
  * Only cards present in both reads are compared, for the same reason.
  */
 
@@ -21,9 +23,14 @@ interface Card {
   title: string;
   column: string;
   created_seq: number;
+  topped_seq: number;
   updated_seq: number;
   attachments?: unknown[];
 }
+
+/** "Newest first": the card put on top last, then the newer. */
+const newest = (a: Card, b: Card): number =>
+  b.topped_seq - a.topped_seq || b.created_seq - a.created_seq;
 
 async function readBoard(page: Page): Promise<Card[]> {
   const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
@@ -91,7 +98,7 @@ test.describe("board sort and filter (live devserver)", () => {
     await expect(
       page.getByRole("combobox", { name: "Sort:", exact: true }),
     ).toBeVisible();
-    await expectOrder(page, (a, b) => b.created_seq - a.created_seq, "newest");
+    await expectOrder(page, newest, "newest");
     await page.screenshot({
       path: testInfo.outputPath(`board-sort-newest-${project}.png`),
     });
@@ -105,7 +112,7 @@ test.describe("board sort and filter (live devserver)", () => {
         a.title.localeCompare(b.title, undefined, {
           sensitivity: "base",
           numeric: true,
-        }) || b.created_seq - a.created_seq,
+        }) || newest(a, b),
       "title",
     );
     await pickSort(page, "Newest first");

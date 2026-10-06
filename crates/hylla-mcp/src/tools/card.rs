@@ -17,9 +17,10 @@
 //! answered, listed and announced exactly as any question to him is. Which
 //! columns do that is the declaration's, never a name here.
 //!
-//! A comment anyone but the developer writes is pushed to him the same way. The
-//! orchestrator may send one as an escalation, which also makes its card new
-//! again, so the board puts it back on top.
+//! A comment anyone but the developer writes is pushed to him the same way,
+//! unless its card is archived: no board shows that card, so a tap would find
+//! nothing. The orchestrator may send one as an escalation, which also puts
+//! its card back on top of the board.
 //!
 //! A batch checks every item against the board as the earlier items will leave
 //! it before writing any, then writes in order under one audit row per item.
@@ -285,6 +286,18 @@ pub(crate) enum CardToolError {
         "`{tool}` refused: only the orchestrator sends an escalation; this serve is pinned to card `{pinned}`"
     )]
     EscalateOrchOnly { tool: &'static str, pinned: String },
+    /// An escalation named an archived card: the board does not show it, so
+    /// it cannot go on top and a tap on its push would find nothing.
+    #[error(
+        "`{tool}` refused: card `{card_id}` is archived, so an escalation cannot put it on top; unarchive it first"
+    )]
+    EscalateArchived { tool: &'static str, card_id: String },
+    /// An escalation named the developer as its writer: it is written to
+    /// tell him, so it is never his own.
+    #[error(
+        "`{tool}` refused: an escalation tells the developer, so it cannot be written as `{author}`"
+    )]
+    EscalateAsDeveloper { tool: &'static str, author: String },
     /// The work graph rejected the read or write.
     #[error("`{tool}` failed: {source}")]
     Work {
@@ -450,6 +463,8 @@ impl CardToolError {
             Self::OrchOnly { tool, .. } if is_board_state_write(tool) => BOARD_WRITE_FORBIDDEN,
             Self::OrchOnly { .. } => "settings-admin-forbidden",
             Self::EscalateOrchOnly { .. } => "escalate-forbidden",
+            Self::EscalateArchived { .. } => "escalate-archived",
+            Self::EscalateAsDeveloper { .. } => "escalate-as-developer",
             Self::Work { .. } => "work-graph-failed",
             Self::QuestionNotFound { .. } => "question-not-found",
             Self::SettingsNotConfigured { .. } => "settings-not-configured",
@@ -613,7 +628,8 @@ pub struct CardCommentParams {
     /// The text, in Markdown.
     pub body: String,
     /// Orchestrator only: `true` sends the comment as an escalation, which
-    /// also puts the card back on top of its column as if it were new.
+    /// also puts the card back on top of its column. Refused on an archived
+    /// card, and written as `developer`.
     #[serde(default)]
     pub escalate: bool,
 }
@@ -1033,7 +1049,8 @@ pub enum BoardBatchItem {
         /// Free text.
         body: String,
         /// `true` sends it as an escalation, which also puts the card back on
-        /// top of its column as if it were new.
+        /// top of its column. Refused on an archived card, and written as
+        /// `developer`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         escalate: bool,
     },
@@ -1182,7 +1199,7 @@ pub struct BatchOutput {
 /// already on the board.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct NotifyOutcome {
-    /// `sent`, `disabled`, `off` or `failed`.
+    /// `sent`, `disabled`, `off`, `archived` or `failed`.
     pub status: NotifyStatus,
     /// Why it failed; present only for `failed`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1200,6 +1217,9 @@ pub enum NotifyStatus {
     /// The developer turned phone notices for board questions and comments
     /// off; nothing was sent.
     Off,
+    /// The card is archived, so the board does not show it and a tap would
+    /// find nothing; nothing was sent, and the comment is in its stored thread.
+    Archived,
     /// The push failed; `error` says why.
     Failed,
 }
@@ -1340,10 +1360,12 @@ pub struct CardDto {
     pub archived: bool,
     /// The card version this read saw; a new one on every change to the card.
     pub version: String,
-    /// The `work.db` write that created the card, or the later one that
-    /// escalated it, which makes it new again; counted from the first. It
+    /// The `work.db` write that created the card, counted from the first. It
     /// orders cards by age and is not a clock time.
     pub created_seq: i64,
+    /// The `work.db` write that put the card on top: its creation, or the
+    /// latest escalation on it. "Newest first" orders by it.
+    pub topped_seq: i64,
     /// The latest `work.db` write to the card or its thread: an edit, a move,
     /// an archive, a comment, a question, an answer or an outcome. Files
     /// attached later do not count.
@@ -1565,8 +1587,8 @@ async fn card_view(
     let mut questions = Vec::new();
     let mut outcomes = Vec::new();
     let mut latest = work.node_version(&card.id).await?.window.version_start;
-    // An escalation makes the card new again.
-    let mut arrived = created;
+    // An escalation puts the card back on top.
+    let mut topped = created;
     for id in sources_into(work, &card.id, WorkEdgeKind::On).await? {
         let read = work.node_version(&id).await?;
         latest = latest.max(read.window.version_start);
@@ -1574,7 +1596,7 @@ async fn card_view(
         match node.kind {
             WorkNodeKind::Comment => {
                 if node.escalated {
-                    arrived = arrived.max(read.window.version_start);
+                    topped = topped.max(read.window.version_start);
                 }
                 comments.push(entry(work, node).await?);
             }
@@ -1637,7 +1659,8 @@ async fn card_view(
         parent_card_id,
         archived: card.archived,
         version: card.uuid.to_string(),
-        created_seq: write_number(arrived),
+        created_seq: write_number(created),
+        topped_seq: write_number(topped),
         updated_seq: write_number(latest),
         counts,
         work_refs: targets_from(work, &card.id, WorkEdgeKind::RefersTo).await?,
@@ -1834,8 +1857,10 @@ impl HyllaServer {
             card: card.id,
             author,
             body: params.body,
+            archived: card.archived,
             escalate,
         };
+        note.check_escalation()?;
         self.write_note(work, note).await
     }
 
@@ -1865,6 +1890,7 @@ impl HyllaServer {
             card: card.id,
             author,
             body: params.body,
+            archived: card.archived,
             escalate: false,
         };
         self.write_note(work, note).await
@@ -2044,6 +2070,7 @@ impl HyllaServer {
             column: node.column,
             title: node.title,
             body: node.body,
+            archived: node.archived,
         };
         plan.cards.insert(key.to_owned(), card.clone());
         Ok(card)
@@ -2136,6 +2163,7 @@ impl HyllaServer {
                 column: Some(column.clone()),
                 title: Some(title.clone()),
                 body: body.clone(),
+                archived: false,
             },
         );
         plan.created.push(id);
@@ -2210,6 +2238,9 @@ impl HyllaServer {
         let card = Self::plan_card(work, plan, tool, &card_key).await?;
         if card.column.is_none() {
             return Err(refuse(WorkError::NotABoardCard { id: card.id }));
+        }
+        if let Some(planned) = plan.cards.get_mut(&card_key) {
+            planned.archived = archived;
         }
         Ok(ArchiveStep {
             tool,
@@ -2295,8 +2326,10 @@ impl HyllaServer {
             card: card.id,
             author,
             body,
+            archived: card.archived,
             escalate,
         };
+        note.check_escalation()?;
         if note.notifies() {
             self.notify_for(tool)?;
         }
@@ -2840,6 +2873,7 @@ impl HyllaServer {
                 card_name: card.title.clone().unwrap_or_else(|| params.card_id.clone()),
                 author,
                 body: body.to_owned(),
+                archived: card.archived,
                 escalate: false,
             };
             if note.notifies() {
@@ -2963,12 +2997,14 @@ impl HyllaServer {
     }
 
     /// One comment, question or outcome on a card. A comment someone other
-    /// than the developer wrote is pushed to him as a question is.
+    /// than the developer wrote is pushed to him as a question is, unless its
+    /// card is archived.
     async fn write_note(
         &self,
         work: &WorkGraph,
         note: NoteStep,
     ) -> Result<CardWriteOutput, CardToolError> {
+        let news = note.is_news();
         // Resolved before the write, so no comment lands that could not say
         // whether it reached him.
         let notify = if note.notifies() {
@@ -3001,6 +3037,11 @@ impl HyllaServer {
                 )
                 .await,
             ),
+            // News that tells nobody says why.
+            None if news => Some(NotifyOutcome {
+                status: NotifyStatus::Archived,
+                error: None,
+            }),
             None => None,
         };
         Ok(CardWriteOutput {
@@ -3364,6 +3405,8 @@ struct PlannedCard {
     column: Option<String>,
     title: Option<String>,
     body: String,
+    /// Off the default board read.
+    archived: bool,
 }
 
 /// A checked `create`.
@@ -3435,14 +3478,44 @@ struct NoteStep {
     card_name: String,
     author: Author,
     body: String,
+    /// The card is off the board read, as the items before this one leave it.
+    archived: bool,
     /// A comment sent as an escalation.
     escalate: bool,
 }
 
 impl NoteStep {
-    /// A comment tells the developer, unless he wrote it.
-    fn notifies(&self) -> bool {
+    /// A comment is news to the developer, unless he wrote it.
+    fn is_news(&self) -> bool {
         self.kind == WorkNodeKind::Comment && !self.author.is_developer()
+    }
+
+    /// A comment tells the developer when it is news and its card is on the
+    /// board: an archived card is not, so a tap would find nothing.
+    fn notifies(&self) -> bool {
+        self.is_news() && !self.archived
+    }
+
+    /// Refuses, before anything is written, an escalation that could not do
+    /// what it says: one written as the developer, whom it is meant to tell,
+    /// or one on an archived card, which no board shows on top.
+    fn check_escalation(&self) -> Result<(), CardToolError> {
+        if !self.escalate {
+            return Ok(());
+        }
+        if self.author.is_developer() {
+            return Err(CardToolError::EscalateAsDeveloper {
+                tool: self.tool,
+                author: self.author.as_str().to_owned(),
+            });
+        }
+        if self.archived {
+            return Err(CardToolError::EscalateArchived {
+                tool: self.tool,
+                card_id: self.card_key.clone(),
+            });
+        }
+        Ok(())
     }
 }
 
@@ -3581,7 +3654,7 @@ impl HyllaServer {
     /// Comments on the card the caller reaches.
     #[tool(
         name = "hylla_card_comment",
-        description = "Adds a comment to a kanban card and notifies the developer as a question does, unless he wrote it. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author, and with escalate true sends it as an escalation, which also puts the card back on top of its column as if it were new. The body is Markdown, shown rendered."
+        description = "Adds a comment to a kanban card and notifies the developer as a question does, unless he wrote it or the card is archived, when notify says archived. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author, and with escalate true sends it as an escalation, which also puts the card back on top of its column; an escalation on an archived card, or written as developer, is refused. The body is Markdown, shown rendered."
     )]
     async fn hylla_card_comment_tool(
         &self,
@@ -3746,7 +3819,7 @@ impl HyllaServer {
     /// Many board writes in one call, checked whole before any lands.
     #[tool(
         name = "hylla_board_batch",
-        description = "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask, comment, outcome, attach), each with its single tool's arguments and checks; a comment notifies the developer as a question does, and escalate true also puts its card back on top of its column. Every item is checked before any is written, so one bad item writes nothing. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered."
+        description = "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask, comment, outcome, attach), each with its single tool's arguments and checks; a comment notifies the developer as a question does unless its card is archived, and escalate true also puts its card back on top of its column. Every item is checked before any is written, so one bad item writes nothing. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered."
     )]
     async fn hylla_board_batch_tool(
         &self,

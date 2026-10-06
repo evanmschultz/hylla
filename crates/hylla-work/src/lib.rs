@@ -240,8 +240,8 @@ pub struct WorkNode {
     pub archived: bool,
     /// The file an attachment node refers to; `None` on every other kind.
     pub attachment: Option<AttachmentFile>,
-    /// A comment sent as an escalation: its card reads as new again, so the
-    /// board puts it back on top. `false` on every other kind.
+    /// A comment sent as an escalation, which puts its card back on top of
+    /// the board. `false` on every other kind.
     pub escalated: bool,
 }
 
@@ -1073,8 +1073,8 @@ impl WorkGraph {
         self.create_marked(new, links, false).await
     }
 
-    /// Writes a comment on `card` as an escalation: the card reads as new
-    /// again, so the board puts it back on top.
+    /// Writes a comment on `card` as an escalation, which puts the card back
+    /// on top of the board.
     ///
     /// # Errors
     /// [`WorkError::WrongKind`] for any kind but a comment, refused before

@@ -3,9 +3,10 @@
  * filter over what the board read carries. Pure, so the order and the counts
  * are tested without a screen.
  *
- * Age is the `work.db` write that made a card, or that last escalated it
- * (`created_seq`). Card ids are random, so the read's own id order says
- * nothing about age.
+ * Age is the `work.db` write that made a card (`created_seq`); "newest first"
+ * goes by the write that last put it on top (`topped_seq`), its creation or
+ * the latest escalation on it. Card ids are random, so the read's own id
+ * order says nothing about age.
  */
 
 import type {
@@ -106,10 +107,20 @@ const byTitle = new Intl.Collator(undefined, {
   numeric: true,
 });
 
-/** Newest first, then by id, so equal cards keep one order across reads. */
+/** By id, so equal cards keep one order across reads. */
+function byId(a: AnyCard, b: AnyCard): number {
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/** Created first, then by id. */
+function oldestFirst(a: AnyCard, b: AnyCard): number {
+  return a.created_seq - b.created_seq || byId(a, b);
+}
+
+/** The one put on top last first, then the newer, then by id. */
 function newestFirst(a: AnyCard, b: AnyCard): number {
   return (
-    b.created_seq - a.created_seq || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    b.topped_seq - a.topped_seq || b.created_seq - a.created_seq || byId(a, b)
   );
 }
 
@@ -121,7 +132,7 @@ export function compareCards(
     case "newest":
       return newestFirst;
     case "oldest":
-      return (a, b) => newestFirst(b, a);
+      return oldestFirst;
     case "updated":
       return (a, b) => b.updated_seq - a.updated_seq || newestFirst(a, b);
     case "title":

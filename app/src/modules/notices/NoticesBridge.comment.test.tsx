@@ -1,0 +1,154 @@
+// @vitest-environment jsdom
+
+/**
+ * A comment's desktop notice through the real bridge, the real board reader,
+ * the real send and the real bell. Only the desktop itself is stood in, at
+ * its IPC boundary, with Tauri's own mock (`@tauri-apps/api/mocks`), which
+ * records every notice the desktop is handed.
+ */
+
+import type { KanbanBoard, KanbanEntry } from "@/lib/hylla/types";
+import { useAgentStore } from "@/modules/agents/store/agentStore";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { cleanup, render } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { NoticeRequest } from "./api";
+import { COMMENT_HEADING } from "./text";
+
+const CARD = "Release name";
+
+function board(comments: KanbanEntry[]): KanbanBoard {
+  return {
+    columns: [{ name: "backlog", position: 0 }],
+    runs: [],
+    cards: [],
+    free_cards: [
+      {
+        id: "hylla.work@main/card/release",
+        title: CARD,
+        column: "backlog",
+        branch: null,
+        body: "",
+        version: "v1",
+        author: "orchestrator",
+        created_seq: 1,
+        topped_seq: 1,
+        updated_seq: comments.length + 1,
+        comments,
+        questions: [],
+        outcomes: [],
+      },
+    ],
+  };
+}
+
+const EARLIER: KanbanEntry = {
+  id: "hylla.work@main/comment/earlier",
+  author: "orchestrator",
+  body: "Written before the app looked.",
+};
+const OWN: KanbanEntry = {
+  id: "hylla.work@main/comment/own",
+  author: "developer",
+  body: "My own note.",
+};
+const NEW: KanbanEntry = {
+  id: "hylla.work@main/comment/new",
+  author: "builder",
+  body: "Built it.",
+};
+
+let shown: KanbanBoard;
+let mark = 0;
+let reads = 0;
+const posted: NoticeRequest[] = [];
+
+beforeEach(() => {
+  shown = board([EARLIER]);
+  mockWindows("main");
+  mockIPC(
+    (cmd, raw) => {
+      const args = (raw ?? {}) as Record<string, unknown>;
+      switch (cmd) {
+        case "hylla_notices_get":
+          return { notices: { question_poll_ms: 5 }, shipped: null };
+        case "hylla_kanban_board_mark":
+          return { mark: String(mark) };
+        case "hylla_kanban_board":
+          reads += 1;
+          return shown;
+        case "hylla_notice_post":
+          posted.push(args.request as NoticeRequest);
+          return { desktop: "in_app", phone: "by_board", phoneError: null };
+        default:
+          return null;
+      }
+    },
+    { shouldMockEvents: true },
+  );
+  useAgentStore.setState({ notifications: [] });
+});
+
+afterEach(async () => {
+  cleanup();
+  await new Promise((r) => setTimeout(r, 0));
+  clearMocks();
+  posted.length = 0;
+  reads = 0;
+});
+
+/** The board changes, as a write on the desktop moves its mark. */
+function write(next: KanbanBoard): void {
+  shown = next;
+  mark += 1;
+}
+
+describe("a comment someone else writes", () => {
+  it("raises one desktop notice and one bell row naming its card; his own and the ones already there raise none", async () => {
+    // Imported once the desktop is mocked: the terminal module listens for
+    // the desktop's events as it loads.
+    const { NoticesBridge } = await import("./NoticesBridge");
+    const { loadNoticeBoard } = await import("./open");
+    render(
+      <NoticesBridge
+        tabs={[]}
+        activeId={1}
+        onActivate={vi.fn()}
+        onShowTab={vi.fn()}
+        loadBoard={loadNoticeBoard}
+      />,
+    );
+    // The first read is the baseline: what was there is not news.
+    await vi.waitFor(() => expect(reads).toBeGreaterThan(0));
+    write(board([EARLIER, OWN]));
+    const before = reads;
+    await vi.waitFor(() => expect(reads).toBeGreaterThan(before));
+    expect(posted).toEqual([]);
+
+    write(board([EARLIER, OWN, NEW]));
+    await vi.waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]).toMatchObject({
+      kind: "question",
+      title: COMMENT_HEADING,
+      body: CARD,
+      target: { kind: "question", questionId: NEW.id },
+      private: false,
+    });
+    expect(
+      useAgentStore.getState().notifications.map((n) => ({
+        kind: n.kind,
+        agent: n.agent,
+        title: n.title,
+        questionId: n.questionId,
+      })),
+    ).toEqual([
+      { kind: "comment", agent: "builder", title: CARD, questionId: NEW.id },
+    ]);
+
+    // Read again, it is not news twice.
+    write(board([EARLIER, OWN, NEW]));
+    const again = reads;
+    await vi.waitFor(() => expect(reads).toBeGreaterThan(again));
+    expect(posted).toHaveLength(1);
+  });
+});

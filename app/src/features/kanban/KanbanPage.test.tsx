@@ -47,6 +47,7 @@ function board(answered: boolean): KanbanBoard {
         column: "waiting_on_human",
         author: "runtime",
         created_seq: 1,
+        topped_seq: 1,
         updated_seq: answered ? 3 : 2,
         comments: [],
         questions: [
@@ -325,6 +326,7 @@ function boardOnly(answered: boolean): KanbanBoard {
         version: "v1",
         author: "orchestrator",
         created_seq: 1,
+        topped_seq: 1,
         updated_seq: answered ? 3 : 2,
         comments: [],
         questions: [
@@ -997,6 +999,7 @@ describe("KanbanPage finding cards", () => {
       version: `${key}-v`,
       author: key === "c" ? "developer" : "orchestrator",
       created_seq: seq,
+      topped_seq: seq,
       updated_seq: seq,
       comments: [],
       questions: open
