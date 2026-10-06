@@ -11,7 +11,15 @@ import type { KanbanBoard, KanbanEntry } from "@/lib/hylla/types";
 import { useAgentStore } from "@/modules/agents/store/agentStore";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { cleanup, render } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { NoticeRequest } from "./api";
 import { COMMENT_HEADING } from "./text";
 
@@ -63,8 +71,7 @@ let mark = 0;
 let reads = 0;
 const posted: NoticeRequest[] = [];
 
-beforeEach(() => {
-  shown = board([EARLIER]);
+function installDesktop(): void {
   mockWindows("main");
   mockIPC(
     (cmd, raw) => {
@@ -86,6 +93,24 @@ beforeEach(() => {
     },
     { shouldMockEvents: true },
   );
+}
+
+let NoticesBridge: typeof import("./NoticesBridge").NoticesBridge;
+let loadNoticeBoard: typeof import("./open").loadNoticeBoard;
+
+// Imported once the desktop is mocked: the terminal module listens for the
+// desktop's events as it loads. Compiling it is slow on a loaded host, so it
+// happens here with its own timeout rather than inside the test's budget.
+beforeAll(async () => {
+  installDesktop();
+  ({ NoticesBridge } = await import("./NoticesBridge"));
+  ({ loadNoticeBoard } = await import("./open"));
+  clearMocks();
+}, 60_000);
+
+beforeEach(() => {
+  shown = board([EARLIER]);
+  installDesktop();
   useAgentStore.setState({ notifications: [] });
 });
 
@@ -105,10 +130,6 @@ function write(next: KanbanBoard): void {
 
 describe("a comment someone else writes", () => {
   it("raises one desktop notice and one bell row naming its card; his own and the ones already there raise none", async () => {
-    // Imported once the desktop is mocked: the terminal module listens for
-    // the desktop's events as it loads.
-    const { NoticesBridge } = await import("./NoticesBridge");
-    const { loadNoticeBoard } = await import("./open");
     render(
       <NoticesBridge
         tabs={[]}
