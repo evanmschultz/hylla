@@ -17876,3 +17876,17 @@ stores different call bytes.
 
 Broken if: a file's folder appears under more than one key; a record without `added_at` fails to
 read.
+
+## DL-540 · KEEP NOTHING STALE: GIT IS THE ARCHIVE; THE PERSON CAN CREATE CARDS AND COMMENT (dev-ruled 2026-10-05, cards 5fbb475e and e02fbd4e; supersedes DL-203's keep-in-docs/archive practice)
+
+1. Nothing finished, stale or superseded is kept in the tree or in untracked folders "in case": not
+   plans that are done, not point-in-time snapshots, not old evidence, not `docs/archive/`. Git
+   history is where to find them again. Evidence lives only while a live card, an open lane or
+   the prototype links to it, and is deleted when that ends.
+2. Agent run records and audit summaries are deleted once their session ends.
+3. The person can create a card (title, Details, column, "+ attach") and write a comment on any
+   card ("+ attach", @-mentions reach only the agents named, DL-534), on desktop and phone, through
+   the same composer component as the answer box.
+
+Broken if: a superseded plan or snapshot stays in the tree; evidence outlives its card and lane;
+a near-copy composer appears for cards or comments.
