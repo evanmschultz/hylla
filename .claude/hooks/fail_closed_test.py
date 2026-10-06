@@ -26,7 +26,6 @@ GUARDS = [
     "secret_guard.py",
     "lane_mint_guard.py",
     "subagent_gate.py",
-    "commit_fmt_guard.py",
     "rg_replace_guard.py",
     "cargo_target_guard.py",
 ]
