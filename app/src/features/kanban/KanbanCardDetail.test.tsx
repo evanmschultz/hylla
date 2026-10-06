@@ -6,6 +6,7 @@ import type {
   HyllaClient,
   KanbanCard,
   KanbanFreeCard,
+  KanbanQuestion,
 } from "@/lib/hylla";
 import { HyllaClientError } from "@/lib/hylla";
 import { RemoteError } from "@/lib/remote/rpcClient";
@@ -33,6 +34,7 @@ import {
   KanbanCardDetail,
   keptOn,
   lostThread,
+  questionShown,
   refusalReason,
   scrollToShow,
   threadIds,
@@ -753,14 +755,59 @@ describe("a card shows its header and its details once", () => {
     expect(within(panel).getAllByText(BODY)).toHaveLength(1);
   });
 
-  it("still shows a question's own words where they differ from the card's", async () => {
+  it("shows the question's own words, not the pointer, when only its title is the card's", async () => {
+    const shown = askedInItsOwnWords();
+    shown.questions[0].body =
+      "Pick one per picture.\n\nOne line each, in order.";
+    renderPanel(vi.fn(), shown);
+    const panel = screen.getByRole("region", { name: TITLE });
+    // The card's title and text still show once, in the header and Details.
+    expect(within(panel).getAllByText(TITLE)).toHaveLength(1);
+    await within(panel).findByText(BODY);
+    expect(within(panel).getAllByText(BODY)).toHaveLength(1);
+    // The question is headed by its own first line, and named by it.
+    const item = screen.getByRole("listitem", {
+      name: "Pick one per picture.",
+    });
+    expect(within(item).queryByText(ASKS_THE_CARD)).toBeNull();
+    expect(
+      within(item).getByRole("textbox", {
+        name: "Your answer to: Pick one per picture.",
+      }),
+    ).toBeTruthy();
+    // The rest of it is behind "Show full question", with nothing above
+    // saying the card is the question.
+    expect(within(item).getByText("Show full question")).toBeTruthy();
+    await within(item).findByText("One line each, in order.");
+  });
+
+  it("shows a one-line question of its own as its headline, under the card's title", async () => {
     const shown = askedInItsOwnWords();
     shown.questions[0].body = "Pick one per picture.";
     renderPanel(vi.fn(), shown);
     const panel = screen.getByRole("region", { name: TITLE });
     expect(within(panel).getAllByText(TITLE)).toHaveLength(1);
-    expect(within(panel).getByText("Show full question")).toBeTruthy();
-    await within(panel).findByText("Pick one per picture.");
+    const item = screen.getByRole("listitem", {
+      name: "Pick one per picture.",
+    });
+    expect(within(item).queryByText(ASKS_THE_CARD)).toBeNull();
+    expect(within(item).queryByText("Show full question")).toBeNull();
+  });
+
+  it("drops the pointer once the question is answered", async () => {
+    const shown = askedInItsOwnWords();
+    shown.questions[0].answers = [
+      { id: "a1", author: "developer", body: "The first picture." },
+    ];
+    renderPanel(vi.fn(), shown);
+    const panel = screen.getByRole("region", { name: TITLE });
+    await within(panel).findByText("The first picture.");
+    const item = screen.getByRole("listitem", { name: TITLE });
+    expect(within(item).queryByText(ASKS_THE_CARD)).toBeNull();
+    expect(within(item).getByText(/^Answered · asked by/)).toBeTruthy();
+    // Still nothing of the card's copied into the box.
+    expect(within(panel).getAllByText(TITLE)).toHaveLength(1);
+    expect(within(panel).getAllByText(BODY)).toHaveLength(1);
   });
 
   it("points at the card only when the question has no headline of its own", async () => {
@@ -769,6 +816,48 @@ describe("a card shows its header and its details once", () => {
     renderPanel(vi.fn(), shown);
     const item = screen.getByRole("listitem", { name: "Which picture first?" });
     expect(within(item).queryByText(ASKS_THE_CARD)).toBeNull();
+  });
+});
+
+describe("questionShown", () => {
+  const CARD = { title: "Pick a name", body: "Three names are left." };
+  function asked(title: string | null, body: string): KanbanQuestion {
+    return {
+      id: FIRST_Q,
+      author: "orchestrator",
+      title,
+      body,
+      caused_by: null,
+      answers: [],
+    };
+  }
+
+  it("draws nothing of a question in the card's exact words", () => {
+    expect(questionShown(asked(CARD.title, CARD.body), CARD)).toEqual({
+      headline: null,
+      detail: null,
+    });
+    expect(questionShown(asked(null, CARD.body), CARD)).toEqual({
+      headline: null,
+      detail: null,
+    });
+  });
+
+  it("heads other words under the card's title by their own first line", () => {
+    expect(
+      questionShown(asked(CARD.title, "Which one?\n\nAll three fit."), CARD),
+    ).toEqual({ headline: "Which one?", detail: "All three fit." });
+    // The same, when the title is only the body's first line.
+    expect(
+      questionShown(asked(null, `${CARD.title}\nWhich one?`), CARD),
+    ).toEqual({ headline: "Which one?", detail: null });
+  });
+
+  it("keeps a title of its own and drops only the card's text", () => {
+    expect(questionShown(asked("Which one?", CARD.body), CARD)).toEqual({
+      headline: "Which one?",
+      detail: null,
+    });
   });
 });
 

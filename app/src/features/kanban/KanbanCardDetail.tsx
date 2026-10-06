@@ -140,7 +140,7 @@ export const ANSWER_GROW_MIN_PX = 96;
 /** What the way back to the board says, on its button and to a screen reader. */
 export const BACK_TO_BOARD = "Back to board";
 
-/** What a question asked in its card's own words says in its box. */
+/** What an open question asked in its card's exact words says in its box. */
 const ASKS_THE_CARD = "The card above is the question.";
 
 /** The bar's Markdown keys over an answer box, in the order they show. */
@@ -1076,8 +1076,10 @@ function sameWords(a: string | null, b: string | null): boolean {
  * What of a question is drawn, given the card it is on (DL-521 item 11). An
  * agent often asks a card's one question in the card's own words; those are
  * already in the header and its Details, so they are not drawn a second time
- * around the answer box. `headline` is `null` when it is the card's title, and
- * the question is then named by that title.
+ * around the answer box. Both are `null` only when the question says nothing
+ * the card does not: it is then named by the card's title. Other words under
+ * the card's title are the question, so they are headed by their own first
+ * line rather than hidden behind a box that points at the card.
  */
 export function questionShown(
   question: KanbanQuestion,
@@ -1087,10 +1089,12 @@ export function questionShown(
   if (question.title === null && sameWords(question.body, card.body)) {
     return { headline: null, detail: null };
   }
-  return {
-    headline: sameWords(headline, card.title) ? null : headline,
-    detail: sameWords(detail, card.body) ? null : detail,
-  };
+  const ownDetail = sameWords(detail, card.body) ? null : detail;
+  if (!sameWords(headline, card.title)) {
+    return { headline, detail: ownDetail };
+  }
+  if (ownDetail === null) return { headline: null, detail: null };
+  return questionText({ ...question, title: null, body: ownDetail });
 }
 
 function QuestionItem({
@@ -1202,9 +1206,10 @@ function QuestionItem({
           />
         </h4>
       ) : (
-        // Asked in the card's words, which the header already shows: the box
-        // points there, so it never stands with no question, and copies none.
-        <p className="text-base font-medium">{ASKS_THE_CARD}</p>
+        // Asked in the card's words, which the header already shows: an open
+        // box points there, so it never stands with no question, and copies
+        // none. An answered one has nothing left to point at.
+        open && <p className="text-base font-medium">{ASKS_THE_CARD}</p>
       )}
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <p className="text-xs text-muted-foreground">

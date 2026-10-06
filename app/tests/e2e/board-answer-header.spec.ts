@@ -778,4 +778,118 @@ test.describe("answering a board question (live devserver)", () => {
     });
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
+
+  /**
+   * The card's title over other words: those words are the question, so the
+   * box shows them and never also says the card is the question.
+   */
+  test("a question with the card's title but its own text shows its own words", async ({
+    page,
+  }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const project = testInfo.project.name;
+    const key = `e2e-own-text-${project}-${Date.now().toString(36)}`;
+    const TITLE = `Pick the retry policy ${project}`;
+    const BODY = "The embedding step fails loud when the provider is down.";
+    const ASKS = "Retry three times, or fail at once?";
+    const MORE = "Three tries hide a short outage; failing at once shows it.";
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: "e2e-orchestrator",
+      column: "backlog",
+      title: TITLE,
+      body: BODY,
+    }) as { node_id: string };
+    workWrite("hylla_question_ask", {
+      card_id: key,
+      author: "e2e-orchestrator",
+      title: TITLE,
+      body: `${ASKS}\n\n${MORE}`,
+    });
+
+    await page.goto(KANBAN_URL);
+    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    await expect(opener).toBeAttached({ timeout: 30_000 });
+    await opener.scrollIntoViewIfNeeded();
+    await opener.click();
+    const detail = page.getByTestId("kanban-card-detail");
+    const question = detail.getByRole("listitem", { name: ASKS });
+    await expect(question.getByText(ASKS, { exact: true })).toBeVisible();
+    await expect(
+      detail.getByText("The card above is the question."),
+    ).toHaveCount(0);
+    await expect(
+      question.getByRole("textbox", { name: `Your answer to: ${ASKS}` }),
+    ).toBeVisible();
+    await question.getByText("Show full question").click();
+    await expect(question.getByText(MORE, { exact: true })).toBeVisible();
+    // The card's own words still show once.
+    await expect(detail.getByText(TITLE, { exact: true })).toHaveCount(1);
+    await detail.getByText("About this card").click();
+    await expect(detail.getByText(BODY, { exact: true })).toHaveCount(1);
+    const axe = await new AxeBuilder({ page })
+      .include('[data-testid="kanban-card-detail"]')
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+      .analyze();
+    expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
+    await question.scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: testInfo.outputPath(`own-text-${project}.png`),
+    });
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  /** An answered question in the card's own words points at nothing. */
+  test("an answered question in the card's own words drops the pointer", async ({
+    page,
+  }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const project = testInfo.project.name;
+    const key = `e2e-own-answered-${project}-${Date.now().toString(36)}`;
+    const TITLE = `Pick the retry policy ${project}`;
+    const BODY = "The embedding step fails loud when the provider is down.";
+    const ANSWER = "Fail at once.";
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: "e2e-orchestrator",
+      column: "backlog",
+      title: TITLE,
+      body: BODY,
+    }) as { node_id: string };
+    const asked = workWrite("hylla_question_ask", {
+      card_id: key,
+      author: "e2e-orchestrator",
+      title: TITLE,
+      body: BODY,
+    }) as { node_id: string };
+    workWrite("hylla_question_answer", {
+      question_id: asked.node_id,
+      author: "e2e-orchestrator",
+      body: ANSWER,
+    });
+
+    await page.goto(KANBAN_URL);
+    const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+    await expect(opener).toBeAttached({ timeout: 30_000 });
+    await opener.scrollIntoViewIfNeeded();
+    await opener.click();
+    const detail = page.getByTestId("kanban-card-detail");
+    const question = detail.getByRole("listitem", { name: TITLE });
+    await expect(question.getByText(ANSWER, { exact: true })).toBeVisible();
+    await expect(question.getByText(/^Answered · asked by/)).toBeVisible();
+    await expect(
+      detail.getByText("The card above is the question."),
+    ).toHaveCount(0);
+    await expect(detail.getByText(TITLE, { exact: true })).toHaveCount(1);
+    const axe = await new AxeBuilder({ page })
+      .include('[data-testid="kanban-card-detail"]')
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+      .analyze();
+    expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
+    await question.scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: testInfo.outputPath(`own-answered-${project}.png`),
+    });
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
 });
