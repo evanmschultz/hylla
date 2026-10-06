@@ -1108,13 +1108,120 @@ def app_launch_gets_a_lane_home():
         app.wait()
 
 
+ENV_FROM_NAME = "LANES_TEST_PROVIDER_API_KEY"
+ENV_FROM_VALUE = "sk-lanes-test-never-in-argv-9f3c"
+
+
+def app_env_from_reaches_the_app_outside_argv():
+    """`app --env-from NAME`: the caller's value reaches the app through the environment of the
+    `open` that launches it, never through `open --env`, which puts it in argv where any process
+    reads it. Measured: an app `open -g -n` launches inherits that environment. Refused, naming
+    only NAME, when NAME is unset, not a variable name, the lane's own, or also given by --env."""
+    import lanetest
+    lanetest.LIBRARY = os.path.join(BOX, "Library")
+    unheld = lambda: "p1\nn/nowhere\n"  # noqa: E731
+    sims = lambda argv: (0, json.dumps({"devices": {}}), "")  # noqa: E731
+    _, root = fake_xcode_root("envfrom")
+    script = os.path.join(root, "probe")
+    write(script, "#!/bin/sh\nexit 0\n")
+    os.chmod(script, 0o755)
+    bundle = lanes.focus.wrap_binary(script, "app.hylla.test.envfrom", dest_dir=root)
+    conf = {"identifier": "app.hylla.test.envfrom"}
+    app = subprocess.Popen(["/bin/sleep", "300"])
+    calls, state = [], {"opened": False}
+
+    def runner(argv, env=None):
+        calls.append((list(argv), dict(env) if env is not None else None))
+        if argv[0] == "open":
+            state["opened"] = True
+            return 0, "", ""
+        if argv[:2] == ["lsappinfo", "find"]:
+            return 0, ("ASN:0x0-0x1234:" if state["opened"] else ""), ""
+        if argv[:2] == ["lsappinfo", "info"]:
+            return 0, f'"pid"={app.pid}', ""
+        return 1, "", f"unexpected {argv}"
+
+    def launch(bundle, env, logf, args=(), inherit=None):
+        return lanes.focus.launch(bundle, env, logf, runner=runner, args=args, inherit=inherit)
+
+    def run(inherit):
+        return attempt(lambda: lanes.launch_app(
+            "envfrom", bundle, conf, os.path.join(root, "data"), root=root, env={},
+            inherit=inherit, watch_s=0, launch=launch, park=lambda pid: "parked",
+            sleep=lambda s: None, watch=lambda ids: FakeWatch([])))
+    try:
+        _, err = run({ENV_FROM_NAME: ENV_FROM_VALUE})
+        opens = [(a, e) for a, e in calls if a[0] == "open"]
+        if err or len(opens) != 1:
+            return fail(f"--env-from launch: {err!r}, open calls {opens}")
+        argv, env = opens[0]
+        if (env or {}).get(ENV_FROM_NAME) != ENV_FROM_VALUE:
+            fail(f"--env-from: {ENV_FROM_NAME} did not reach the app's environment")
+        leaked = [a for a, _ in calls if any(ENV_FROM_VALUE in x for x in a)]
+        if leaked:
+            fail(f"--env-from: the value reached argv: {leaked}")
+        if any(ENV_FROM_NAME in x for x in argv):
+            fail(f"--env-from: {ENV_FROM_NAME} was named on open's argv: {argv}")
+        lanetest.release("envfrom", root, sim_runner=sims, lsof=unheld)
+        # A value the home guard refuses is refused without being shown.
+        calls.clear()
+        state["opened"] = False
+        bad = "$" + ENV_FROM_VALUE
+        _, err = run({ENV_FROM_NAME: bad})
+        if not isinstance(err, lanes.focus.FocusError) or any(a[0] == "open" for a, _ in calls):
+            fail(f"--env-from with a value the home guard refuses was launched: {err!r}")
+        elif ENV_FROM_VALUE in str(err) or ENV_FROM_NAME not in str(err):
+            fail(f"--env-from refusal showed the value, or did not name the variable: {err}")
+        lanetest.release("envfrom", root, sim_runner=sims, lsof=unheld)
+    finally:
+        app.kill()
+        app.wait()
+
+    saved = dict(os.environ)
+    try:
+        os.environ[ENV_FROM_NAME] = ENV_FROM_VALUE
+        os.environ.pop("LANES_TEST_UNSET_VAR", None)
+        # Every name below except the unset one HOLDS a made-up value, so each refusal can only
+        # come from its own guard, never from the unset check behind it.
+        for name, value in (("NOT-A-NAME", "made-up-not-a-name"),
+                            ("HYLLA_DATA_DIR", "/made/up/data"),
+                            ("TAURI_WEBDRIVER_PORT", "4444"),
+                            ("LANES_TEST_EMPTY_VAR", "")):
+            os.environ[name] = value
+        for argv, needles in (
+                (["--env-from", "LANES_TEST_UNSET_VAR"], ("LANES_TEST_UNSET_VAR", "not set")),
+                (["--env-from", "LANES_TEST_EMPTY_VAR"], ("LANES_TEST_EMPTY_VAR", "not set")),
+                (["--env-from", "NOT-A-NAME"], ("NOT-A-NAME", "not a variable name")),
+                (["--env-from", "HOME"], ("HOME", "the lane sets HOME itself")),
+                (["--env-from", "HYLLA_DATA_DIR"],
+                 ("HYLLA_DATA_DIR", "the lane sets HYLLA_DATA_DIR itself")),
+                (["--env-from", "TAURI_WEBDRIVER_PORT"],
+                 ("TAURI_WEBDRIVER_PORT", "the lane sets TAURI_WEBDRIVER_PORT itself")),
+                (["--env-from", ENV_FROM_NAME, "--env", f"{ENV_FROM_NAME}=x"],
+                 (ENV_FROM_NAME, "also given by --env")),
+                (["--env-from", ENV_FROM_NAME, "--env-from", ENV_FROM_NAME],
+                 (ENV_FROM_NAME, "named twice"))):
+            try:
+                got, out = cli(["app", "envfrom", *argv])
+            except SystemExit as e:
+                got, out = e, ""
+            if not isinstance(got, lanes.LaneError) or any(n not in str(got) for n in needles):
+                fail(f"app {argv} was not refused by its own guard {needles}: {got!r} {out}")
+            elif ENV_FROM_VALUE in str(got) + out:
+                fail(f"app {argv}: the refusal showed the value: {got}")
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+
+
 def main():
     if sys.platform != "darwin":
         # Seeds are APFS clones (`cp -c`) and lanes launch macOS apps and simulators; hosted lint
         # runs on Linux, where none of it exists.
         print(f"SKIP every lanes case: needs macOS, this host is {sys.platform}")
         return 0
-    for case in (app_launch_gets_a_lane_home, app_launch_parks_its_window,
+    for case in (app_env_from_reaches_the_app_outside_argv,
+                 app_launch_gets_a_lane_home, app_launch_parks_its_window,
                  sim_viewer_is_opt_in_reused_and_closed,
                  warm_lane_runs_its_own_code, stale_seed_refused, refresh_builds_from_empty,
                  failed_refresh_keeps_seed, seed_holds_only_dependencies,

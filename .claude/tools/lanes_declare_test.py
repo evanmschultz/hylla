@@ -33,7 +33,8 @@ import reap  # noqa: E402
 LANES = os.path.join(TOOLS, "lanes.py")
 # Named here, never read from lanes.py: a suite that takes the path from the code under test cannot
 # catch the code naming the wrong file.
-SEED = os.path.join(reap.REPO, "crates", "hylla-settings", "seed", "phone_link_full_app.json")
+SEED_REL = os.path.join("crates", "hylla-settings", "seed", "phone_link_full_app.json")
+SEED = os.path.join(reap.REPO, SEED_REL)
 with open(SEED, encoding="utf-8") as _fh:
     SHIPPED = json.load(_fh)
 
@@ -45,6 +46,23 @@ os.environ.pop(reap.SESSION_ROOT_VAR, None)
 
 failures = []
 ran = []
+
+
+def lane_checkout(commands):
+    """A lane checkout under BOX whose shipped full-app list is `commands`. Returns its path."""
+    path = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="lane-checkout-"))
+    seed = os.path.join(path, SEED_REL)
+    os.makedirs(os.path.dirname(seed))
+    with open(seed, "w", encoding="utf-8") as fh:
+        json.dump(commands, fh)
+    return path
+
+
+# The lane every case declares from unless it says otherwise: one shipping this checkout's list.
+LANE = lane_checkout(SHIPPED)
+# A lane that ships one command more than the checkout running this suite: what a lane adding a
+# phone command looks like while `declare` runs from main.
+LONGER = SHIPPED + ["lane_only_command"]
 
 
 def fail(msg):
@@ -181,10 +199,12 @@ def lane(job, minted=True, marker=None, held=("data",)):
             os.environ[reap.SCRATCH_VAR] = saved
 
 
-def declare(*argv, env=None):
-    """(exit code, stdout, stderr) of the real CLI, run while this process keeps serving."""
-    p = subprocess.run([sys.executable, "-B", LANES, "declare", *argv], capture_output=True,
-                       text=True, timeout=120, env=env)
+def declare(*argv, env=None, lane=LANE):
+    """(exit code, stdout, stderr) of the real CLI, run while this process keeps serving. `lane`
+    is the checkout passed as `--lane`; None passes none, so the job's own worktree is read."""
+    extra = ["--lane", lane] if lane is not None else []
+    p = subprocess.run([sys.executable, "-B", LANES, "declare", *argv, *extra],
+                       capture_output=True, text=True, timeout=120, env=env)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -381,6 +401,53 @@ def declares_the_shipped_list_on_the_jobs_lane_test_app():
         printed = [line[2:] for line in out.splitlines() if line.startswith("  ")]
         if printed != SHIPPED:
             fail(f"declare printed {printed}, not every command of the seed")
+
+
+@case
+def declares_the_list_the_lane_ships_not_the_running_checkouts():
+    """Run from main, a lane that adds a phone command is declared with ITS list: the app was built
+    from the lane, so the lane's list is the one the app's own must equal."""
+    longer = lane_checkout(LONGER)
+    with lane("x"), desktop("app.hylla.test.x", full_app=LONGER) as d:
+        code, out, err = declare("x", "full-app", "--port", str(d.port), lane=longer)
+        if (code, err) != (0, ""):
+            return fail(f"a lane shipping a longer list: exit {code}\nstdout: {out}\n"
+                        f"stderr: {err}")
+        saved = d.saves()
+        if len(saved) != 1 or saved[0]["commands"] != LONGER:
+            fail(f"a lane shipping a longer list saved {saved}, not the lane's list")
+        if os.path.join(longer, SEED_REL) not in out:
+            fail(f"declare did not name the lane's list it declared: {out}")
+    code, out, err = declare("x", "full-app", "--check", lane=longer)
+    if code != 0 or f"full-app ships {len(LONGER)} commands ({longer}" not in out:
+        fail(f"--check on a lane shipping a longer list: exit {code}\n{out}{err}")
+
+
+@case
+def with_no_lane_named_reads_the_jobs_own_worktree_and_refuses_when_it_is_absent():
+    """No --lane: the list is read from the job's worktree, never from the checkout running the
+    tool. Job x has none here, so it is refused before the app is asked."""
+    with lane("x"), desktop("app.hylla.test.x") as d:
+        for argv in (("--port", str(d.port)), ("--check",)):
+            expect(f"no lane checkout {argv}", declare("x", "full-app", *argv, lane=None), 3,
+                   "no lane checkout", f"{os.sep}wt-x")
+        if d.opened or d.invoked:
+            fail(f"no lane checkout: the app was asked anyway: {d.opened} {d.invoked}")
+
+
+@case
+def the_default_lane_checkout_is_the_worktree_the_app_is_built_from():
+    """In-process: with no --lane, the checkout is `_lane_path(repo, job)`, where `app` builds."""
+    import lanes
+    repo = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="repo-"))
+    subprocess.run(["git", "init", "-q", repo], check=True)
+    want = lanes._lane_path(repo, "x")
+    got = lanes.lane_checkout(repo, "x", None)
+    if got != want:
+        fail(f"the default lane checkout is {got}, not the worktree `app` builds from {want}")
+    named = lane_checkout(LONGER)
+    if lanes.lane_checkout(repo, "x", named) != named:
+        fail("--lane did not name the checkout read")
 
 
 def main():
