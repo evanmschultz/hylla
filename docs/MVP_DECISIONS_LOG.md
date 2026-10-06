@@ -17773,3 +17773,33 @@ desktop; an attachment shows without the comment or creation it belongs to.
 
 Broken if: CI's Python is unpinned; `subagent_gate.py` gains a spelling patch; a dev tool lands in
 a product crate.
+
+## DL-534 · BOARD ANSWERS OF 2026-10-05 EVENING (dev-ruled, board cards e2e88424, 60578539, 373fff9b)
+
+1. Card attachments the person adds themselves are trusted (attachments card question 2: "yes").
+2. "Hylla's agents message only through the board" is a suggested best practice and the developer's
+   own setup, shipped as a default definition, never hardcoded (amends how DL-501 is described).
+3. Full phone history: build it in the sessions daemon with `alacritty_terminal` (audit card Q1 a).
+   The new dependency is approved (DL-382), pinned exactly.
+4. The board: the focused card takes the whole space the board had (no nested box look). The
+   search, sort and filter controls sit in a sticky collapsible menu behind a ">" / down-arrow
+   control instead of always open (amends DL-517 items 1 and 3). Design screenshots show only
+   what is being kept.
+5. Corner size (DL-425): screenshots of the options, then the developer picks (14-question card
+   item 1, rec e). Text sizes: name now, cut one area at a time with screenshots (item 2 a).
+6. Sending from the board (item 3): a message goes only to the agents @-mentioned in it, no
+   others; agents never see text the person saved but did not send; an answer closes a question
+   and a comment does not; "last keystroke wins" is enough for MVP across devices; card kinds
+   start from Tillsyn's set as sensible defaults, discussed, and users customise them per project.
+7. Agent levels (item 4): the person or the orchestrator above sets an agent's level; an agent may
+   not read one level up; sibling branches' boards are hidden from each other; the person is above
+   every level; an @ to an ended agent is refused, the text kept, with an option to forward it to
+   the orchestrator or to the next agent of that name (a separate id). Agents carry unique ids;
+   names may repeat.
+8. Outside library docs in code summaries (item 5): the recommendations stand (no condensing model
+   at MVP; measure E1–E3 first; raw docs outside the graph only if E1 fails; skip list and full-doc
+   fetch later; record types, traits, macros and constants before MVP).
+9. Security patches (item 7): a named security fix is taken at once and the phone is told.
+
+Broken if: an @-message reaches an agent it did not name; unsent text reaches any agent; the
+board's controls stay permanently open; agent ids repeat.
