@@ -487,7 +487,9 @@ def open_shared(app, runner=None, sleep=time.sleep, wait_s=LAUNCH_WAIT_S, clock=
 
 
 AEROSPACE_ID = "bobko.aerospace"
-LANE_WORKSPACE = "hylla-lanes"
+# The developer's AeroSpace workspace D: test windows stay in reach there and never sit in the
+# workspace he is working in (DL-537).
+LANE_WORKSPACE = "D"
 # A lane window appears once the page has painted; measured within seconds of launch.
 PARK_WAIT_S = 30.0
 _WINDOW_ROW = re.compile(r"^\s*(\d+)\|(\d+)\|(.*?)\s*$")
