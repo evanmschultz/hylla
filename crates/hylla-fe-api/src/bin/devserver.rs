@@ -491,6 +491,24 @@ fn allow_origin_args() -> Result<Vec<String>, BoxError> {
     Ok(allowed)
 }
 
+/// Reads repeatable `--open-folder <dir>`: the folders this devserver treats as
+/// open, as the desktop treats the folders a person opened, so a new
+/// attachment is refused anywhere else. None declared refuses every one. A
+/// flag with no value, or a folder that does not exist, is a loud usage error.
+fn open_folder_args() -> Result<hylla_fe_api::attachment_save::OpenFolders, BoxError> {
+    let mut folders = Vec::new();
+    let mut args = std::env::args();
+    while let Some(arg) = args.next() {
+        if arg == "--open-folder" {
+            folders.push(std::path::PathBuf::from(args.next().ok_or(
+                "--open-folder requires a folder argument, e.g. --open-folder /tmp/project",
+            )?));
+        }
+    }
+    hylla_fe_api::attachment_save::OpenFolders::new(folders)
+        .map_err(|e| format!("--open-folder: {e}").into())
+}
+
 /// The whole CORS verdict: refuse iff the method is outside the safe list AND an
 /// `Origin` is PRESENT AND its value is not allowed.
 ///
@@ -617,6 +635,8 @@ async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
     }
     // Insert-if-absent: an attachment read refuses without a declared limit.
     settings.seed_default_attachment_limits().await?;
+    // Insert-if-absent: a new attachment refuses without a declared folder.
+    settings.seed_default_attachment_folder().await?;
     // Insert-if-absent: board embeddings ship off; a person's choice survives.
     settings.seed_default_board_search().await?;
     Ok(())
@@ -734,6 +754,7 @@ async fn main() -> Result<(), BoxError> {
     let state = hylla_fe_api::router::RouterState::new(api, settings.clone(), work)
         .await?
         .with_settings_write_lock(settings_write)
+        .with_open_folders(open_folder_args()?)
         .with_board_person(Author::new(DEVELOPER)?)
         .with_board_cascade(cascade.clone());
     // The run bounds are NOT required here: the runner refuses an answer naming whichever is

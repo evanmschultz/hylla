@@ -13,7 +13,8 @@ const NERD_FONT_CANDIDATES = [
   "CaskaydiaCove Nerd Font",
   "CaskaydiaMono Nerd Font",
   "Iosevka Nerd Font",
-  "Iosevka Term Nerd Font",
+  "IosevkaTerm Nerd Font",
+  "IosevkaTerm Nerd Font Mono",
   "SauceCodePro Nerd Font",
   "Hasklug Nerd Font",
 ];

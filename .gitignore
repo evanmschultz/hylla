@@ -101,6 +101,8 @@ Thumbs.db
 !.claude/agents/
 .claude/agents/*
 !.claude/agents/*.md
+# The commit hook's suites import its Python checks.
+.githooks/__pycache__/
 
 # graphify machine-local state (regenerated per host, never tracked — dev ruling 2026-07-10)
 graphify-out/

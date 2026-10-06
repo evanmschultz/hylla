@@ -15,7 +15,7 @@ pub mod trust;
 #[cfg(all(feature = "wdio", target_os = "macos"))]
 mod wdio_native;
 
-use modules::{agent, fs, git, history, lsp, pty, remote, shell, theme, workspace};
+use modules::{agent, fonts, fs, git, history, lsp, pty, remote, shell, theme, workspace};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -1481,7 +1481,7 @@ pub fn run() {
     match fs::protected::ProtectedSet::from_desktop(
         &desktop,
         hylla_config::Layer::from_env(),
-        dirs::home_dir().as_deref(),
+        &fs::protected::homes(),
     ) {
         Ok(set) => fs::protected::install(set),
         Err(refusal) => refuse_launch(&refusal, SETTINGS_REFUSAL_FILE),
@@ -1557,7 +1557,9 @@ pub fn run() {
             // Not a refusal: the hooks live in the agents' own config files, and
             // one that stays unconverted shows as off in the notifications panel,
             // where enabling it again rewrites it.
-            for failure in agent::migrate_legacy_hooks() {
+            for failure in
+                agent::migrate_legacy_hooks(&_app.config().identifier, dirs::home_dir().as_deref())
+            {
                 log::error!("agent notifications: {failure}");
             }
             notices::install(_app.handle());
@@ -1717,8 +1719,11 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         pty::pty_idle,
         pty::pty_has_foreground_process,
         pty::pty_has_foreground_job,
+        pty::pty_cwd,
         pty::pty_shell_name,
         pty::pty_list_shells,
+        fonts::installed_font_family,
+        fonts::installed_font_face,
         fs::tree::list_subdirs,
         fs::tree::fs_read_dir,
         fs::file::fs_read_file,
@@ -1849,6 +1854,7 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_kanban_board,
         settings_cmds::hylla_kanban_board_mark,
         settings_cmds::hylla_kanban_card,
+        settings_cmds::hylla_board_search,
         attachments::hylla_attachment_read,
         attachments::hylla_attachment_trust,
         attachments::hylla_attachment_trust_set,
@@ -1856,6 +1862,13 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         attachments::hylla_file_trust_revoke,
         attachments::hylla_attachment_limits_get,
         attachments::hylla_attachment_limits_set,
+        attachments::hylla_attachment_place,
+        attachments::hylla_attachment_place_choose,
+        attachments::hylla_attachment_save,
+        attachments::hylla_attachment_copy_in,
+        attachments::hylla_card_attach,
+        attachments::hylla_card_create,
+        attachments::hylla_card_comment,
         settings_cmds::hylla_card_delete,
         settings_cmds::hylla_card_move,
         settings_cmds::hylla_card_archive,

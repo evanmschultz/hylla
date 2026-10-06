@@ -33,6 +33,7 @@ use hylla_storage_sqlite::SqliteStorage;
 use tauri::State;
 
 use crate::desktop_settings::{chain, DesktopSettings};
+use crate::modules::workspace::WorkspaceRegistry;
 
 /// A store under the data root refused to open. The operator can only act on
 /// a refusal that names the file.
@@ -114,6 +115,9 @@ pub struct HyllaState {
     kept_edits: Vec<String>,
     /// The work graph at the resolved `work.db`; the kanban board reads it.
     work: WorkGraph,
+    /// The cascade this app opened its stores under; board search resolves
+    /// the board embedding model and the ranking weights from it.
+    cascade: Cascade,
     /// The desktop hosts the runner: a developer's answer on a card resumes the run waiting on
     /// it here.
     card_answer: CardAnswerRunner,
@@ -122,6 +126,8 @@ pub struct HyllaState {
     workflow_start: WorkflowStarter,
     /// Verified attachment bytes while a reader asks for them in parts.
     part_reads: crate::attachments::PartReads,
+    /// New attachments arriving in parts, from this window or the phone.
+    uploads: hylla_fe_api::attachment_save::Uploads,
 }
 
 impl HyllaState {
@@ -140,9 +146,19 @@ impl HyllaState {
         &self.part_reads
     }
 
+    /// The new attachments being received in parts.
+    pub(crate) fn uploads(&self) -> &hylla_fe_api::attachment_save::Uploads {
+        &self.uploads
+    }
+
     /// Borrows the work graph the kanban board is read from.
     pub(crate) fn work(&self) -> &WorkGraph {
         &self.work
+    }
+
+    /// Borrows the cascade this app's stores were opened under.
+    pub(crate) fn cascade(&self) -> &Cascade {
+        &self.cascade
     }
 
     /// Borrows the open `settings.db` handle. The trust authority surface
@@ -334,12 +350,27 @@ pub async fn hylla_enrichment_coverage(
 
 async fn card_answer_impl(
     runner: &CardAnswerRunner,
+    registry: &WorkspaceRegistry,
     request: CardAnswerRequest,
 ) -> Result<CardAnswerOutcome, String> {
+    // The files are paths the caller names, the phone included, so each must
+    // be inside a folder open in Hylla before the answer is written.
+    crate::attachments::files_authorized(registry, &request.attachments).map_err(|r| r.error)?;
     runner
-        .answer(&request.card_id, &request.question_id, &request.text)
+        .answer_with_files(
+            &request.card_id,
+            &request.question_id,
+            &request.text,
+            request.attachments,
+        )
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| match e {
+            // A refused file in the person's words: the answer was not written.
+            hylla_fe_api::card_answer::CardAnswerError::Attachment(inner) => {
+                hylla_fe_api::attachment_save::attachment_save_refusal(&inner).error
+            }
+            other => other.to_string(),
+        })
 }
 
 /// The IPC leg of the devserver's `POST /card_answer`: the developer's answer to a card's
@@ -347,9 +378,10 @@ async fn card_answer_impl(
 #[tauri::command]
 pub async fn hylla_card_answer(
     state: State<'_, HyllaState>,
+    registry: State<'_, WorkspaceRegistry>,
     request: CardAnswerRequest,
 ) -> Result<CardAnswerOutcome, String> {
-    card_answer_impl(state.card_answer(), request).await
+    card_answer_impl(state.card_answer(), &registry, request).await
 }
 
 /// The IPC leg of the devserver's `POST /workflow_run`: the developer starts the declared workflow
@@ -544,7 +576,7 @@ async fn build_state_with(
 
 /// The author of every answer, move and archive typed into this shell: the desktop is the
 /// developer's own process.
-pub(crate) const DEVELOPER: &str = "developer";
+pub(crate) const DEVELOPER: &str = hylla_fe_api::DEVELOPER;
 
 /// THE ONE ROUTE to this host's api, every seam included.
 ///
@@ -708,7 +740,7 @@ async fn build_state_from(
         settings.clone(),
         audit,
         dirs,
-        owned,
+        owned.clone(),
         Author::new(DEVELOPER)?,
         gate,
     )
@@ -720,9 +752,11 @@ async fn build_state_from(
         harness_ts_donor,
         kept_edits,
         work,
+        cascade: owned,
         card_answer,
         workflow_start,
         part_reads: crate::attachments::PartReads::default(),
+        uploads: hylla_fe_api::attachment_save::Uploads::default(),
     })
 }
 
@@ -821,8 +855,12 @@ async fn seed_and_capture_donor(
     settings.seed_default_address_order().await?;
     // Insert-if-absent: an attachment read refuses without a declared limit.
     settings.seed_default_attachment_limits().await?;
+    // Insert-if-absent: a new attachment refuses without a declared folder.
+    settings.seed_default_attachment_folder().await?;
     settings.seed_default_notices().await?;
     settings.seed_default_terminal_sessions().await?;
+    // Insert-if-absent: board embeddings ship off; a person's choice survives.
+    settings.seed_default_board_search().await?;
     let donor = settings
         .harness_list(Some(1))
         .await?
@@ -882,15 +920,17 @@ async fn serverless_unit_declarations() -> SettingsDb {
 /// seed the runner's own `work.db`.
 #[cfg(test)]
 pub(crate) fn test_cascade(root: &std::path::Path) -> Cascade {
-    let root_text = root.to_str().expect("utf-8 root");
+    // Hylla's data folder sits below `root`, so a test's own files beside it
+    // are files on the computer, which Hylla may attach, as in the app.
+    let data = root.join("data");
+    let root_text = data.to_str().expect("utf-8 root");
     let mut cascade = Cascade::new();
     push_shipped_defaults(&mut cascade);
     cascade.push(Layer::defaults(&format!("data_dir = {root_text:?}\n")).expect("valid toml"));
     cascade
 }
 
-/// The `work.db` [`test_state`]'s runner answers from. The state's own `work`
-/// is a separate in-memory graph.
+/// The `work.db` [`test_state`]'s runner answers from and its board reads.
 #[cfg(test)]
 pub(crate) async fn test_runner_work(root: &std::path::Path) -> WorkGraph {
     let cascade = test_cascade(root);
@@ -965,6 +1005,9 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Sqlit
     let dirs = resolve_data_dirs(&cascade, None).expect("resolve");
     assert!(dirs.root.path.as_std_path().starts_with(root));
     std::fs::create_dir_all(dirs.root.path.as_std_path()).expect("root");
+    // The board reads the same work.db the answer runner writes, as in the
+    // app, so what an answer attaches is what a reader can reach.
+    let work = WorkGraph::open(&dirs, &cascade).await.expect("work.db");
     let audit = AuditDb::open_in_memory().await.expect("audit");
     let gate = own_gate().expect("the test binary is the gate");
     let workflow_start = WorkflowStarter::new(
@@ -979,7 +1022,7 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Sqlit
         settings.clone(),
         audit,
         dirs,
-        cascade,
+        cascade.clone(),
         Author::new(DEVELOPER).expect("author"),
         gate,
     )
@@ -991,14 +1034,12 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Sqlit
             settings,
             harness_ts_donor,
             kept_edits,
-            work: WorkGraph::from_storage(Arc::new(
-                SqliteStorage::open_in_memory().await.expect("work"),
-            ))
-            .await
-            .expect("work schema"),
+            work,
+            cascade,
             card_answer,
             workflow_start,
             part_reads: crate::attachments::PartReads::default(),
+            uploads: hylla_fe_api::attachment_save::Uploads::default(),
         },
         storage,
     )
@@ -2147,10 +2188,12 @@ mod tests {
         let card_id = "hylla.work@main/card/no-such-card";
         let err = card_answer_impl(
             state.card_answer(),
+            &WorkspaceRegistry::default(),
             CardAnswerRequest {
                 card_id: card_id.to_owned(),
                 question_id: "hylla.work@main/question/q".to_owned(),
                 text: "yes".to_owned(),
+                attachments: Vec::new(),
             },
         )
         .await
@@ -2180,10 +2223,12 @@ mod tests {
         let (card_id, question_id) = seed_board_question(state.work(), "unconfigured").await;
         let outcome = card_answer_impl(
             state.card_answer(),
+            &WorkspaceRegistry::default(),
             CardAnswerRequest {
                 card_id,
                 question_id,
                 text: "yes".to_owned(),
+                attachments: Vec::new(),
             },
         )
         .await
@@ -2202,11 +2247,17 @@ mod tests {
             card_id: card_id.clone(),
             question_id: question_id.to_owned(),
             text: text.to_owned(),
+            attachments: Vec::new(),
         };
 
-        let outcome = card_answer_impl(state.card_answer(), request(&question_id, "call it hylla"))
-            .await
-            .expect("the board answer is accepted");
+        let none_open = WorkspaceRegistry::default();
+        let outcome = card_answer_impl(
+            state.card_answer(),
+            &none_open,
+            request(&question_id, "call it hylla"),
+        )
+        .await
+        .expect("the board answer is accepted");
         assert_eq!(
             (&outcome.run_id, &outcome.step_key, &outcome.run_status),
             (&None, &None, &None)
@@ -2220,12 +2271,17 @@ mod tests {
             (DEVELOPER, "call it hylla")
         );
 
-        let err = card_answer_impl(state.card_answer(), request(&question_id, "again"))
-            .await
-            .expect_err("answered");
+        let err = card_answer_impl(
+            state.card_answer(),
+            &none_open,
+            request(&question_id, "again"),
+        )
+        .await
+        .expect_err("answered");
         assert!(err.contains("already answered"), "{err}");
         let err = card_answer_impl(
             state.card_answer(),
+            &none_open,
             request("hylla.work@main/question/nope", "x"),
         )
         .await

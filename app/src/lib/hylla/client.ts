@@ -13,19 +13,25 @@ import {
   DEFAULT_FE_API_URL,
   HyllaClientError,
   httpBytes,
+  httpPostBytes,
   httpRequest,
   isTauriRuntime,
   resolveFeApiUrl,
   type Transport,
   tauriInvoke,
+  tauriInvokeRaw,
 } from "./transport";
 import type {
   ArtifactRef,
   ArtifactSummary,
+  AttachmentPlace,
   AttachmentTrust,
+  BoardSearchAnswer,
+  BoardSearchRequest,
   CardAnswerOutcome,
   CardChangeOutcome,
   CardDeleteOutcome,
+  CardWriteOutcome,
   ConfidenceTier,
   Edge,
   EdgeFamily,
@@ -46,6 +52,7 @@ import type {
   IngestTypeDefaultRequest,
   KanbanBoard,
   KanbanBoardMark,
+  KanbanAttachment,
   KanbanCardRead,
   ModelSettingWire,
   Node as HyllaNode,
@@ -54,6 +61,7 @@ import type {
   Page,
   PromptTemplate,
   ProviderSettingWire,
+  SavedAttachment,
   Scope,
   SearchHit,
   SearchQuery,
@@ -135,6 +143,78 @@ function expectList<T>(what: string, raw: unknown): T[] {
     "decode",
     `${what} came back as ${JSON.stringify(raw) ?? String(raw)}, not a list`,
   );
+}
+
+/**
+ * A board search answer must carry its cards and modes as lists. An IPC
+ * bridge can answer `null` for a command it does not know, which would
+ * otherwise surface as a TypeError naming nothing.
+ */
+function parseBoardSearchAnswer(raw: unknown): BoardSearchAnswer {
+  const answer = raw as Partial<BoardSearchAnswer> | null;
+  expectList("the board search's cards", answer?.cards);
+  expectList("the board search's modes", answer?.modes);
+  return raw as BoardSearchAnswer;
+}
+
+/**
+ * One part of a new attachment, in bytes. A frame on the phone's link holds
+ * 4 MiB (`rpc-vectors.json`), which this leaves room under for the part's
+ * header and framing; the desktop's own window sends the same parts, so the
+ * two never take different paths.
+ */
+export const SAVE_PART_BYTES = 2 * 1024 * 1024;
+
+/** The header naming which file a part belongs to; mirror of the desktop's. */
+export const SAVE_PART_HEADER = "x-hylla-part";
+
+/**
+ * How long one part may take. A part crosses the phone's link and is written
+ * to disk when it completes the file, which can outlast a read's deadline.
+ */
+const SAVE_PART_TIMEOUT_MS = 60_000;
+
+/** What one part of a new attachment did, as both backends send it. */
+type UploadStepWire =
+  | { state: "receiving"; received: number }
+  | { state: "saved"; saved: SavedAttachment };
+
+/** An id for one file being sent: letters, digits and dashes, as the desktop takes. */
+function uploadId(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * `value` as JSON in ASCII alone: a header cannot carry other characters,
+ * and a file or folder name often holds them. JSON's own `\u` escapes keep
+ * the text exactly what the desktop parses back.
+ */
+export function asciiJson(value: unknown): string {
+  return JSON.stringify(value).replace(
+    /[\u007f-￿]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
+/**
+ * Runs `call`, and puts a refusal in the backend's own short words: the
+ * HTTP leg otherwise reads its status and the whole body as the message.
+ */
+async function refusedInWords<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (e) {
+    if (e instanceof HyllaClientError && e.body !== undefined) {
+      throw new HyllaClientError(e.kind, e.body.error, {
+        status: e.status,
+        cause: e,
+        body: e.body,
+      });
+    }
+    throw e;
+  }
 }
 
 /** The attachment size limit as both backends send it. */
@@ -535,6 +615,13 @@ export interface HyllaClient {
    */
   kanbanCard(cardId: string): Promise<KanbanCardRead>;
   /**
+   * The one board search the MCP runs too: words matched by keyword, or by
+   * meaning while board embeddings are on, over every card's text and its
+   * comments, questions and answers. `modes` says what this host offers now;
+   * a mode it does not offer is refused naming the `board.search` setting.
+   */
+  boardSearch(request: BoardSearchRequest): Promise<BoardSearchAnswer>;
+  /**
    * One board attachment's bytes, by its id alone, size-checked against the
    * declared limit and verified against the hash recorded when it was
    * attached. `size` is the size recorded when it was attached, which the
@@ -582,7 +669,72 @@ export interface HyllaClient {
     cardId: string,
     questionId: string,
     text: string,
+    /** Desktop paths of saved files to attach to the answer. */
+    attachments?: string[],
   ): Promise<CardAnswerOutcome>;
+  /**
+   * Where a new attachment made while working in `dir` is saved; `folder` is
+   * `null` until the person chooses one for a project outside any repository.
+   */
+  attachmentPlace(dir: string): Promise<AttachmentPlace>;
+  /**
+   * Records `folder` as where `project` saves new attachments; `null` returns
+   * it to the default. Resolves to the new place.
+   */
+  attachmentPlaceChoose(
+    project: string,
+    folder: string | null,
+  ): Promise<AttachmentPlace>;
+  /**
+   * Saves `file` as a new attachment made while working in `dir`, sent in
+   * parts so it fits the phone's link; resolves once the desktop holds all
+   * of it. A refusal raises a {@link HyllaClientError} whose `body` carries
+   * `choose_folder_for` when a folder must be chosen first.
+   */
+  attachmentSave(
+    dir: string,
+    file: Blob,
+    name: string,
+  ): Promise<SavedAttachment>;
+  /**
+   * Saves a copy of `source`, a file dropped from the desktop's own folders,
+   * as a new attachment. Only the desktop window takes such a drop.
+   */
+  attachmentCopyIn(dir: string, source: string): Promise<SavedAttachment>;
+  /**
+   * Attaches saved files to card `cardId`, or to the node `targetId` on it.
+   * Every file is checked before anything is written.
+   */
+  cardAttach(
+    cardId: string,
+    targetId: string | null,
+    paths: string[],
+  ): Promise<KanbanAttachment[]>;
+  /**
+   * Makes a board card as the person, with saved files attached to it.
+   * `key` names this card: the same key sent again is refused as already
+   * saved, never a second card. Every file and field is checked before
+   * anything is written; a refusal raises a {@link HyllaClientError} whose
+   * message is the person's words and whose `body.detail` says more.
+   */
+  kanbanCardCreate(card: {
+    key: string;
+    title: string;
+    body: string;
+    column: string;
+    attachments: string[];
+  }): Promise<CardWriteOutcome>;
+  /**
+   * Writes a comment on card `cardId` as the person, with saved files
+   * attached to the comment. `key` names the comment, as in
+   * {@link kanbanCardCreate}. Refused as that is.
+   */
+  kanbanCardComment(
+    cardId: string,
+    key: string,
+    text: string,
+    attachments: string[],
+  ): Promise<CardWriteOutcome>;
   /**
    * Deletes board card `cardId` with its whole thread. `cardVersion` is the
    * card version and `thread` every thread node id the person was shown; a
@@ -1118,6 +1270,15 @@ class HyllaTransportClient implements HyllaClient {
       : httpRequest(t.baseUrl, "/kanban_card", { query: { id: cardId } });
   }
 
+  async boardSearch(request: BoardSearchRequest): Promise<BoardSearchAnswer> {
+    const t = this.transport;
+    return parseBoardSearchAnswer(
+      t.kind === "tauri"
+        ? await tauriInvoke("hylla_board_search", { request })
+        : await httpRequest(t.baseUrl, "/board_search", { body: request }),
+    );
+  }
+
   async attachmentRead(
     attachmentId: string,
     size: number,
@@ -1275,12 +1436,173 @@ class HyllaTransportClient implements HyllaClient {
     cardId: string,
     questionId: string,
     text: string,
+    attachments: string[] = [],
   ): Promise<CardAnswerOutcome> {
     const t = this.transport;
-    const request = { card_id: cardId, question_id: questionId, text };
+    const request = {
+      card_id: cardId,
+      question_id: questionId,
+      text,
+      // Absent rather than empty, as the backend writes it.
+      ...(attachments.length > 0 ? { attachments } : {}),
+    };
     return t.kind === "tauri"
       ? tauriInvoke("hylla_card_answer", { request })
       : httpRequest(t.baseUrl, "/card_answer", { body: request });
+  }
+
+  async attachmentPlace(dir: string): Promise<AttachmentPlace> {
+    const t = this.transport;
+    return refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<AttachmentPlace>("hylla_attachment_place", { dir })
+        : httpRequest<AttachmentPlace>(t.baseUrl, "/attachment_place", {
+            query: { dir },
+          }),
+    );
+  }
+
+  async attachmentPlaceChoose(
+    project: string,
+    folder: string | null,
+  ): Promise<AttachmentPlace> {
+    const t = this.transport;
+    return refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<AttachmentPlace>("hylla_attachment_place_choose", {
+            project,
+            folder,
+          })
+        : httpRequest<AttachmentPlace>(t.baseUrl, "/attachment_place_choose", {
+            body: { project, folder },
+          }),
+    );
+  }
+
+  async attachmentSave(
+    dir: string,
+    file: Blob,
+    name: string,
+  ): Promise<SavedAttachment> {
+    const t = this.transport;
+    const upload = uploadId();
+    const total = file.size;
+    let offset = 0;
+    // An empty file is one empty part.
+    do {
+      const part = new Uint8Array(
+        await file.slice(offset, offset + SAVE_PART_BYTES).arrayBuffer(),
+      );
+      const header = asciiJson({ upload, dir, name, offset, total });
+      const step = await refusedInWords(() =>
+        t.kind === "tauri"
+          ? tauriInvokeRaw<UploadStepWire>(
+              "hylla_attachment_save",
+              part,
+              { [SAVE_PART_HEADER]: header },
+              SAVE_PART_TIMEOUT_MS,
+            )
+          : httpPostBytes<UploadStepWire>(
+              t.baseUrl,
+              "/attachment_save",
+              { part: header },
+              part,
+              SAVE_PART_TIMEOUT_MS,
+            ),
+      );
+      if (step.state === "saved") return step.saved;
+      offset += part.byteLength;
+      if (step.received !== offset) {
+        throw new HyllaClientError(
+          "decode",
+          `the desktop holds ${step.received} bytes of ${name}, not the ${offset} sent`,
+        );
+      }
+    } while (offset < total);
+    throw new HyllaClientError(
+      "decode",
+      `the desktop never said ${name} was saved after all ${total} bytes`,
+    );
+  }
+
+  async attachmentCopyIn(
+    dir: string,
+    source: string,
+  ): Promise<SavedAttachment> {
+    const t = this.transport;
+    if (t.kind !== "tauri") {
+      throw new HyllaClientError(
+        "http",
+        "Only the desktop app takes a file dropped from its own folders.",
+      );
+    }
+    return refusedInWords(() =>
+      tauriInvoke<SavedAttachment>("hylla_attachment_copy_in", { dir, source }),
+    );
+  }
+
+  async cardAttach(
+    cardId: string,
+    targetId: string | null,
+    paths: string[],
+  ): Promise<KanbanAttachment[]> {
+    const t = this.transport;
+    const request = {
+      card_id: cardId,
+      ...(targetId === null ? {} : { target_id: targetId }),
+      paths,
+    };
+    const attached = await refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<unknown>("hylla_card_attach", { request })
+        : httpRequest<unknown>(t.baseUrl, "/card_attach", { body: request }),
+    );
+    return expectList<KanbanAttachment>("the attached files", attached);
+  }
+
+  async kanbanCardCreate(card: {
+    key: string;
+    title: string;
+    body: string;
+    column: string;
+    attachments: string[];
+  }): Promise<CardWriteOutcome> {
+    const t = this.transport;
+    const { attachments, ...fields } = card;
+    // Absent rather than empty, as the backend writes it.
+    const request = {
+      ...fields,
+      ...(attachments.length > 0 ? { attachments } : {}),
+    };
+    return refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<CardWriteOutcome>("hylla_card_create", { request })
+        : httpRequest<CardWriteOutcome>(t.baseUrl, "/card_create", {
+            body: request,
+          }),
+    );
+  }
+
+  async kanbanCardComment(
+    cardId: string,
+    key: string,
+    text: string,
+    attachments: string[],
+  ): Promise<CardWriteOutcome> {
+    const t = this.transport;
+    const request = {
+      card_id: cardId,
+      key,
+      text,
+      ...(attachments.length > 0 ? { attachments } : {}),
+    };
+    return refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<CardWriteOutcome>("hylla_card_comment", { request })
+        : httpRequest<CardWriteOutcome>(t.baseUrl, "/card_comment", {
+            body: request,
+          }),
+    );
   }
 
   async kanbanCardDelete(

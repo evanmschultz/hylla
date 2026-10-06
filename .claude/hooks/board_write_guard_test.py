@@ -1,21 +1,18 @@
-"""Agents read the board and never write it; the orchestrator is untouched."""
+"""Agents read the board and never write it; the orchestrator is untouched; unreadable input
+is refused. An optional argument names another copy of the guard to run the cases against."""
 
 import json
 import subprocess
 import sys
 from pathlib import Path
 
-GUARD = Path(__file__).with_name("board_write_guard.py")
-DATA = '--data-dir "$HOME/Library/Application Support/io.hylla.app"'
+GUARD = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).with_name("board_write_guard.py")
 
 
-def decide(tool: str, command: str = "", agent: bool = True) -> str:
-    event = {"tool_name": tool, "tool_input": {"command": command} if command else {}}
-    if agent:
-        event["agent_id"] = "a1"
+def run(stdin: str) -> str:
     out = subprocess.run(
         [sys.executable, "-B", str(GUARD)],
-        input=json.dumps(event),
+        input=stdin,
         capture_output=True,
         text=True,
         check=True,
@@ -23,42 +20,15 @@ def decide(tool: str, command: str = "", agent: bool = True) -> str:
     return "deny" if '"deny"' in out else "allow"
 
 
-READ = "python3 -B .claude/tools/board.py --data-dir /x --as orchestrator get 4eb59a33"
-
-AGENT_DENIED_BASH = [
-    "python3 -B .claude/tools/board.py --as orchestrator comment abc --body hi",
-    "python3 -B .claude/tools/board.py ask --card abc --title t --body b",
-    "python3 -B .claude/tools/board.py create --title t",
-    "python3 -B .claude/tools/board.py move abc done",
-    "python3 -B .claude/tools/board.py archive abc",
-    READ + " && python3 -B .claude/tools/board.py move abc done",
-    READ + "; python3 -B .claude/tools/board.py move abc done",
-    READ + " | tee out",
-    "python3 -B .claude/tools/board.py $(echo move) abc done",
-    "python3 -B .claude/tools/board.py --as orchestrator",
-    "bash -c 'python3 -B .claude/tools/board.py move abc done'",
-    "python3 -B .claude/tools/board.py --data-dir get move abc done",
-    "python3 .claude/tools/board.py move abc done",
-    "python3 -c 'import runpy' .claude/tools/board.py move",
-]
-
-AGENT_ALLOWED_BASH = [
-    READ,
-    f"NTFY_TOKEN= python3 -B .claude/tools/board.py --as orchestrator list",
-    "python3 -B .claude/tools/board.py --json list",
-    "cargo nextest run -p hylla-work",
-    "rg -n board_py src",
-]
+def decide(tool: str, agent: bool = True) -> str:
+    event = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": {}}
+    if agent:
+        event["agent_id"] = "a1"
+    return run(json.dumps(event))
 
 
 def main() -> int:
     failures = []
-    for command in AGENT_DENIED_BASH:
-        if decide("Bash", command) != "deny":
-            failures.append(f"agent should be DENIED: {command}")
-    for command in AGENT_ALLOWED_BASH:
-        if decide("Bash", command) != "allow":
-            failures.append(f"agent should be ALLOWED: {command}")
     for tool in ["hylla_card_comment", "hylla_card_ask", "hylla_card_create", "hylla_card_move",
                  "hylla_card_archive", "hylla_card_outcome", "hylla_gdd_commit", "hylla_ingest",
                  "hylla_admin_workflow_upsert", "hylla_some_future_tool"]:
@@ -69,10 +39,12 @@ def main() -> int:
             failures.append(f"agent should be ALLOWED: {tool}")
     if decide("mcp__hylla_researcher__hylla_search") != "allow":
         failures.append("other MCP servers are not this guard's business")
-    if decide("Bash", "python3 -B .claude/tools/board.py move abc done", agent=False) != "allow":
-        failures.append("orchestrator should be ALLOWED to write")
     if decide("mcp__hylla_board__hylla_card_comment", agent=False) != "allow":
         failures.append("orchestrator should be ALLOWED the MCP write")
+    for label, stdin in [("empty input", ""), ("not JSON", "{oops"), ("a JSON list", "[1]"),
+                         ("a JSON string", '"x"')]:
+        if run(stdin) != "deny":
+            failures.append(f"unreadable input should be DENIED: {label}")
     for line in failures:
         print(line)
     print(f"board_write_guard: {len(failures)} failure(s)")

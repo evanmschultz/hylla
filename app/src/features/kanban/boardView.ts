@@ -3,8 +3,10 @@
  * filter over what the board read carries. Pure, so the order and the counts
  * are tested without a screen.
  *
- * Age is the `work.db` write that made a card (`created_seq`). Card ids are
- * random, so the read's own id order says nothing about age.
+ * Age is the `work.db` write that made a card (`created_seq`); "newest first"
+ * goes by the write that last put it on top (`topped_seq`), its creation or
+ * the latest escalation on it. Card ids are random, so the read's own id
+ * order says nothing about age.
  */
 
 import type {
@@ -34,9 +36,26 @@ export function isBoardSort(value: unknown): value is BoardSort {
   );
 }
 
+/**
+ * A sort the board can show: a saved one, or "best", which orders by how
+ * well each card matched the search. "Best" is offered only while a search
+ * is on and is never saved, because it means nothing without one.
+ */
+export type ShownSort = BoardSort | "best";
+
+/** The words "best" is offered by. */
+export const BEST_LABEL = "Best match";
+
+export function sortLabel(sort: ShownSort): string {
+  return sort === "best" ? BEST_LABEL : SORT_LABEL[sort];
+}
+
 /** What the reader narrowed the board to. `null` and `false` narrow nothing. */
 export interface BoardFilter {
-  /** Words that must all appear in a card's title or text. */
+  /**
+   * What the search box holds. The board search (the MCP's own) finds the
+   * cards that match it; the board shows only those.
+   */
   text: string;
   /** One declared column, by id. */
   column: string | null;
@@ -82,22 +101,21 @@ export function openQuestions(card: AnyCard): number {
   return card.questions.filter((q) => q.answers.length === 0).length;
 }
 
-function searchWords(text: string): string[] {
-  return text.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-}
-
-/** Whether `card` passes every part of `filter`. */
-export function cardMatches(card: AnyCard, filter: BoardFilter): boolean {
+/**
+ * Whether `card` passes every part of `filter`. `found` is the ids the board
+ * search answered for `filter.text`; `null` while there is no answer to
+ * narrow by, so the search box never matches text on its own.
+ */
+export function cardMatches(
+  card: AnyCard,
+  filter: BoardFilter,
+  found: ReadonlySet<string> | null = null,
+): boolean {
   if (filter.column !== null && card.column !== filter.column) return false;
   if (filter.author !== null && card.author !== filter.author) return false;
   if (filter.waiting && openQuestions(card) === 0) return false;
   if (filter.files && attachmentCount(card) === 0) return false;
-  const words = searchWords(filter.text);
-  if (words.length === 0) return true;
-  const text = (
-    isBoardCard(card) ? `${card.title}\n${card.body}` : card.step_key
-  ).toLocaleLowerCase();
-  return words.every((w) => text.includes(w));
+  return found === null || found.has(card.id);
 }
 
 const byTitle = new Intl.Collator(undefined, {
@@ -105,22 +123,41 @@ const byTitle = new Intl.Collator(undefined, {
   numeric: true,
 });
 
-/** Newest first, then by id, so equal cards keep one order across reads. */
+/** By id, so equal cards keep one order across reads. */
+function byId(a: AnyCard, b: AnyCard): number {
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/** Created first, then by id. */
+function oldestFirst(a: AnyCard, b: AnyCard): number {
+  return a.created_seq - b.created_seq || byId(a, b);
+}
+
+/** The one put on top last first, then the newer, then by id. */
 function newestFirst(a: AnyCard, b: AnyCard): number {
   return (
-    b.created_seq - a.created_seq || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    b.topped_seq - a.topped_seq || b.created_seq - a.created_seq || byId(a, b)
   );
 }
 
-/** The order `sort` puts two cards in. Every sort ends on a total order. */
+/**
+ * The order `sort` puts two cards in. Every sort ends on a total order.
+ * `rank` is each found card's place in the board search's answer, best
+ * first; "best" puts a card it does not hold after every card it does.
+ */
 export function compareCards(
-  sort: BoardSort,
+  sort: ShownSort,
+  rank: ReadonlyMap<string, number> | null = null,
 ): (a: AnyCard, b: AnyCard) => number {
   switch (sort) {
+    case "best": {
+      const place = (c: AnyCard) => rank?.get(c.id) ?? Number.POSITIVE_INFINITY;
+      return (a, b) => place(a) - place(b) || newestFirst(a, b);
+    }
     case "newest":
       return newestFirst;
     case "oldest":
-      return (a, b) => newestFirst(b, a);
+      return oldestFirst;
     case "updated":
       return (a, b) => b.updated_seq - a.updated_seq || newestFirst(a, b);
     case "title":
@@ -140,22 +177,24 @@ export interface BoardView {
 }
 
 /**
- * The cards `filter` lets through, in `sort` order, for the run `runId`
- * (`null` for board cards only). The columns are untouched: which to show is
- * the caller's, and a card in an undeclared column must still be refused from
- * the whole board, never hidden by a filter.
+ * The cards `filter` and the board search's `found` let through, in `sort`
+ * order, for the run `runId` (`null` for board cards only). The columns are
+ * untouched: which to show is the caller's, and a card in an undeclared
+ * column must still be refused from the whole board, never hidden by a filter.
  */
 export function viewBoard(
   board: KanbanBoard,
   runId: string | null,
-  sort: BoardSort,
+  sort: ShownSort,
   filter: BoardFilter,
+  found: ReadonlySet<string> | null = null,
+  rank: ReadonlyMap<string, number> | null = null,
 ): BoardView {
-  const order = compareCards(sort);
+  const order = compareCards(sort, rank);
   const steps = board.cards.filter((c) => c.run_id === runId);
-  const cards = steps.filter((c) => cardMatches(c, filter)).sort(order);
+  const cards = steps.filter((c) => cardMatches(c, filter, found)).sort(order);
   const free_cards = board.free_cards
-    .filter((c) => cardMatches(c, filter))
+    .filter((c) => cardMatches(c, filter, found))
     .sort(order);
   return {
     board: { ...board, cards, free_cards },

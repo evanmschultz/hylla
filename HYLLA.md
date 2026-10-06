@@ -36,10 +36,11 @@ Rule Zero supplements any rule that half-covers it and wins any conflict. Full t
   range**; locate a ruling by its text.
 - `docs/PLATFORM_VISION.md` is NOT protected: it is a summary, and the decisions log wins (DL-449).
   `AGENTS.md` is deleted — never recreate it. `CLAUDE.md` (bare root and `main/`) only points here.
-  `docs/archive/` is historical, never current state (DL-203).
+  **NOTHING STALE IS KEPT (DL-540)**: no finished plan, snapshot, old evidence or archive folder in
+  the tree; git history is the archive. Evidence lives only while a live card or open lane links it.
 - Read first: the board (the order of work, what is running, what waits on the developer) ·
-  `docs/MVP_EXECUTION_PLAN.md` · `docs/PLATFORM_VISION.md` · `docs/DEFERRED.md`. There is no
-  handoff file (DL-447).
+  `docs/PLATFORM_VISION.md` · `docs/DEFERRED.md`. `docs/MVP_EXECUTION_PLAN.md` holds unit specs
+  only, never order or status (DL-544 item 4). There is no handoff file (DL-447).
 - **DEPENDENCY STATE IS THE MANIFESTS AND NOTHING ELSE**: `Cargo.toml` + `Cargo.lock`;
   `app/package.json` + `app/pnpm-workspace.yaml` + `app/pnpm-lock.yaml`. A held-back FE pin belongs
   in a pnpm catalog in that workspace file, beside its `WHY` (DL-323 item 1); whether the catalog
@@ -129,7 +130,7 @@ its subsystem.**
 - **Concept mapping = cross-domain concept groups**: embeddings PREFILTER + LLM pairwise VERDICT,
   never slug-match, over enforced bottom-up summaries. Exact-sense identity by corpus `NodeId`;
   zero/one/many lookup NEVER guesses; CAS-guarded mutation; **partial per-scope refine lowering is
-  FORBIDDEN**; per-model thresholds. Sequencing: the plan under DL-113/DL-117/DL-119; no
+  FORBIDDEN**; per-model thresholds. Sequencing: DL-113/DL-117/DL-119 and the board (DL-447); no
   cross-artifact polysemy claim before E8.
 - **Summary enforcement**: ready-NOW per-node feed (`hylla_enrichment_ready`,
   `hylla_enrichment_context`, `hylla_submit_summary`), child-completeness gate. **ALL summary and
@@ -325,7 +326,8 @@ what hosted CI does and does not run.
 - **`GATE_RESULT: PASS` with exit 0 is the ONLY pass.** Never `|| echo`, never pipe to `tail`;
   redirect to a log and read the token. Name every skipped tier.
 - **Hosted CI and this gate overlap; neither contains the other.** CI does not run doctests,
-  `owned-pins`, `xtask size` or `pnpm test:e2e`. **`doc-counts` and `doc-foundation` run only in
+  `owned-pins`, `xtask size`, `pnpm test:e2e` or the `.claude/tools` suites (`tool-suites`,
+  DL-533 item 5). **`doc-counts` and `doc-foundation` run only in
   `cargo xtask ci`** — neither this recipe nor hosted CI runs them.
 - An enum variant added to a crate the devserver uses → `cargo check --workspace --all-targets
   --all-features`. A `pub` fe-api or devserver-startup change → run the Tauri and e2e steps.
@@ -411,10 +413,13 @@ Read `docs/constitution/process.md` §6 before committing or auditing a delegate
 - Commits: `type(scope): message`, subject line only, ≤~72 chars, lowercase except proper nouns and
   acronyms; doesn't fit = split.
 - **A BRANCH IS TRASH THE MOMENT ITS WORK IS MERGED** — merge, then delete branch and worktree.
-- `commit_fmt_guard.py` and `subagent_gate.py` are conveniences, NOT boundaries (DL-288). **The
-  boundary is the delegate's ACTUAL tool calls plus the EFFECT-LEVEL COMPARE** (`git status --short`
-  and `git log --oneline -1` before and after each dispatch); an unexplained change is a stop and a
-  security finding. Audit rows are truncated, so an absence there proves nothing.
+- `.githooks/pre-commit` (it runs `.githooks/commit_fmt_guard.py`, only where a clone installed
+  the fail-loud shim in `CONTRIBUTING.md`, DL-544 item 2) and `.claude/hooks/subagent_gate.py` (refuses a subagent's git and gh
+  writes on the exact list in `process.md` §6, no more) are conveniences, NOT boundaries (DL-288,
+  DL-543). **The
+  boundary is the delegate's returned report, checked against the EFFECT-LEVEL COMPARE**
+  (`git status --short` and `git log --oneline -1` before and after each dispatch), **plus the
+  independent check stage** (§4, DL-541). An unexplained change is a stop and a security finding.
 - The bare root's `settings.json` is untracked; its hook wiring is re-added by hand.
 
 ## 7. Code understanding — GRAPHIFY-FIRST (HARD RULE)

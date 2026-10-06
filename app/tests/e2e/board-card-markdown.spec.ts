@@ -1,5 +1,5 @@
-import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
+import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
 import { workWrite, workWrites } from "./work-writes";
 
@@ -87,8 +87,8 @@ test.describe("card text as Markdown (live devserver)", () => {
     await opener.click();
     const detail = page.getByTestId("kanban-card-detail");
     await expect(detail).toBeVisible();
-    await detail.getByText("About this card").click();
-    await detail.getByText("Show full question").click();
+    await detail.getByRole("button", { name: "Show details" }).click();
+    await detail.getByRole("button", { name: /^Show full question/ }).click();
 
     // Rendered: the marks are gone and what they mean is drawn.
     const strong = detail.locator(
@@ -274,7 +274,7 @@ test.describe("card text as Markdown (live devserver)", () => {
     await opener.click();
     const detail = page.getByTestId("kanban-card-detail");
     await expect(detail).toBeVisible();
-    await detail.getByText("About this card").click();
+    await detail.getByRole("button", { name: "Show details" }).click();
 
     await expect(
       detail.getByRole("heading", { level: 3, name: "Why" }),

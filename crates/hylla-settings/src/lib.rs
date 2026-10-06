@@ -30,6 +30,7 @@
 mod artifact_profile;
 mod artifact_root;
 mod artifact_type;
+mod attachment_folders;
 mod attachment_limits;
 mod board_search;
 mod composite;
@@ -76,6 +77,10 @@ mod workflow;
 pub use artifact_profile::{ARTIFACT_PROMPT_PROFILE_KEY_PREFIX, artifact_prompt_profile_key};
 pub use artifact_type::{
     ArtifactType, ArtifactTypeError, ArtifactTypeSeed, shipped_artifact_types,
+};
+pub use attachment_folders::{
+    ATTACHMENT_FOLDER_DEFAULT_KEY, ATTACHMENT_FOLDER_PROJECT_PREFIX, AttachmentFolderDefault,
+    attachment_folder_key, shipped_attachment_folder_default,
 };
 pub use attachment_limits::{ATTACHMENT_LIMITS_KEY, AttachmentLimits, shipped_attachment_limits};
 pub use board_search::{BOARD_SEARCH_KEY, BoardSearchSettings, shipped_board_search};

@@ -889,6 +889,8 @@ export interface KanbanCard {
   author: string;
   /** As {@link KanbanFreeCard.created_seq}. */
   created_seq: number;
+  /** As {@link KanbanFreeCard.topped_seq}. */
+  topped_seq: number;
   /** As {@link KanbanFreeCard.updated_seq}. */
   updated_seq: number;
   /** Comments on the card, in the order they were added. */
@@ -914,8 +916,7 @@ export interface KanbanEntry {
  * `hylla_fe_api::KanbanAttachment`. A reference, never a copy: its bytes are
  * read by `attachment_id` alone, and only while they still hash to `sha256`.
  * Optional on every holder because a desktop that serves no attachments sends
- * no field. No desktop path: the phone gets this same record, and the desktop
- * finds the file by id.
+ * no field. The file itself is read by id alone, on the desktop and the phone.
  */
 export interface KanbanAttachment {
   attachment_id: string;
@@ -926,7 +927,45 @@ export interface KanbanAttachment {
   sha256: string;
   /** e.g. `image/png`. */
   media_type: string;
+  /** Who attached it. */
   author: string;
+  /**
+   * When it was attached, RFC 3339 in UTC; `null` for a file attached before
+   * the time was kept, absent from a desktop that sends none.
+   */
+  added_at?: string | null;
+  /** The folder on the desktop the file is in: where it was saved. */
+  folder?: string;
+}
+
+/**
+ * Where a new attachment made while working in one folder is saved — mirror
+ * of `hylla_fe_api::attachment_save::AttachmentPlace`.
+ */
+export interface AttachmentPlace {
+  /** The project's root: its git repository's, or the folder itself. */
+  project: string;
+  /** Whether the project is a git repository. */
+  in_repo: boolean;
+  /** Where a new file goes; `null` until one is chosen outside a repository. */
+  folder: string | null;
+  /** Whether `folder` is the project's own choice rather than the default. */
+  chosen: boolean;
+}
+
+/**
+ * One new file saved on the desktop for attaching — mirror of
+ * `hylla_fe_api::attachment_save::SavedAttachment`.
+ */
+export interface SavedAttachment {
+  /** Absolute path on the desktop. */
+  path: string;
+  /** Its name, which can differ from the one sent when that was taken. */
+  file_name: string;
+  size: number;
+  sha256: string;
+  /** Read off the bytes, e.g. `image/png`. */
+  media_type: string;
 }
 
 /**
@@ -1007,6 +1046,16 @@ export interface CardChangeOutcome {
   archived: boolean;
 }
 
+/** What a card or comment the person wrote became — mirror of `hylla_fe_api::CardWriteOutcome`. */
+export interface CardWriteOutcome {
+  /** The card or comment written. */
+  node_id: string;
+  /** The card it is, or is on. */
+  card_id: string;
+  /** How many files were attached with it. */
+  attached: number;
+}
+
 /** What a card delete closed — mirror of `hylla_fe_api::CardDeleteOutcome`. */
 export interface CardDeleteOutcome {
   card_id: string;
@@ -1075,6 +1124,70 @@ export interface KanbanCardRead {
   free_card: KanbanFreeCard | null;
 }
 
+/** How a board search matches its words — mirror of `hylla_work::SearchMode`. */
+export type BoardSearchMode = "keyword" | "vector" | "mixed";
+
+/** A state a card is in — mirror of `hylla_work::CardState`. */
+export type BoardCardState = "active" | "archived" | "waiting";
+
+/**
+ * One board search — mirror of `hylla_work::BoardSearchRequest`. Every part
+ * is optional; together they keep only cards that pass all of them.
+ */
+export interface BoardSearchRequest {
+  query?: string;
+  /** `keyword` when absent. Vector and mixed need board embeddings on. */
+  mode?: BoardSearchMode;
+  /** A keyword match needs every word somewhere on the card or its thread. */
+  every_word?: boolean;
+  columns?: string[];
+  states?: BoardCardState[];
+  /** The most cards one page returns; absent returns every match. */
+  limit?: number;
+  /** The `next_cursor` of the page before. */
+  cursor?: string;
+}
+
+/** Why one card matched — mirror of `hylla_work::MatchReason`. */
+export interface BoardMatchReason {
+  via: "keyword" | "vector";
+  field:
+    | "title"
+    | "body"
+    | "step_key"
+    | "comment"
+    | "question"
+    | "answer"
+    | "outcome"
+    | "attachment";
+  /** The node holding the text: the card, or a node of its thread. */
+  node: string;
+  score: number;
+  terms: string[];
+}
+
+/** One card a board search returned — mirror of `hylla_work::CardHit`. */
+export interface BoardSearchHit {
+  /** Work-graph node id, as `KanbanFreeCard.id` and `KanbanCard.id`. */
+  id: string;
+  key: string;
+  score: number | null;
+  reasons: BoardMatchReason[];
+}
+
+/** One page of a board search — mirror of `hylla_work::BoardSearchAnswer`. */
+export interface BoardSearchAnswer {
+  at_seq: number;
+  cards: BoardSearchHit[];
+  /** Every card that matched, across all pages. */
+  matched: number;
+  /** True when more matches follow this page. */
+  truncated: boolean;
+  next_cursor: string | null;
+  /** The modes this host offers now; `keyword` alone while board embeddings are off. */
+  modes: BoardSearchMode[];
+}
+
 /** One card tied to no run — mirror of `hylla_fe_api::KanbanFreeCard`. */
 export interface KanbanFreeCard {
   /** Work-graph node id. */
@@ -1096,6 +1209,11 @@ export interface KanbanFreeCard {
    * orders cards by age and is not a clock time: `work.db` records none.
    */
   created_seq: number;
+  /**
+   * The `work.db` write that put the card on top: its creation, or the latest
+   * escalation on it. "Newest first" orders by it.
+   */
+  topped_seq: number;
   /**
    * The latest `work.db` write to the card or its thread: an edit, a move, a
    * comment, a question, an answer or an outcome. Files attached later do not

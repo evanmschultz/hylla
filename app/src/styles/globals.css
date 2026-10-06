@@ -9,27 +9,44 @@
 @custom-variant dark (&:is(.dark *));
 
 /*
- * THE GENERAL FONT SIZE IS THE ROOT FONT SIZE (`useApplyFonts`), so every text
- * size written in rem follows it. Tailwind also sizes spacing, widths and radii
- * in rem; they are pinned to the same px here so the setting moves text only.
- * Page zoom is what scales the whole layout.
+ * THE GENERAL FONT SIZE IS THE ROOT FONT SIZE (`useApplyFonts`), and every
+ * size here is rem, so text, spacing, widths and corners all grow with it and
+ * with zoom together (DL-550). A hard pixel is only for what a device pixel is
+ * the point of; `hardPx.test.ts` counts them.
  */
 @theme {
-    --spacing: 4px;
-    --radius-xs: 2px;
-    --container-3xs: 256px;
-    --container-2xs: 288px;
-    --container-xs: 320px;
-    --container-sm: 384px;
-    --container-md: 448px;
-    --container-lg: 512px;
-    --container-xl: 576px;
-    --container-2xl: 672px;
-    --container-3xl: 768px;
-    --container-4xl: 896px;
-    --container-5xl: 1024px;
-    --container-6xl: 1152px;
-    --container-7xl: 1280px;
+    --spacing: 0.25rem;
+    --container-3xs: 16rem;
+    --container-2xs: 18rem;
+    --container-xs: 20rem;
+    --container-sm: 24rem;
+    --container-md: 28rem;
+    --container-lg: 32rem;
+    --container-xl: 36rem;
+    --container-2xl: 42rem;
+    --container-3xl: 48rem;
+    --container-4xl: 56rem;
+    --container-5xl: 64rem;
+    --container-6xl: 72rem;
+    --container-7xl: 80rem;
+}
+
+/*
+ * ONE corner size, `--radius` (DL-425, DL-551): every step is a fixed share
+ * of it, the shadcn scale, so changing `--radius` changes every corner.
+ * `rounded-full` is only for what is round by nature (DL-551): switches,
+ * circles and the search input; `no-pills.test.ts` holds that list. Static,
+ * so stylesheets and editor themes can name the steps too.
+ */
+@theme static {
+    --radius-xs: calc(var(--radius) * 0.2);
+    --radius-sm: calc(var(--radius) * 0.6);
+    --radius-md: calc(var(--radius) * 0.8);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-2xl: calc(var(--radius) * 1.8);
+    --radius-3xl: calc(var(--radius) * 2.2);
+    --radius-4xl: calc(var(--radius) * 2.6);
 }
 
 @theme inline {
@@ -73,13 +90,6 @@
     --color-card: var(--card);
     --color-foreground: var(--foreground);
     --color-background: var(--background);
-    --radius-sm: calc(var(--radius) * 0.6);
-    --radius-md: calc(var(--radius) * 0.8);
-    --radius-lg: var(--radius);
-    --radius-xl: calc(var(--radius) * 1.4);
-    --radius-2xl: calc(var(--radius) * 1.8);
-    --radius-3xl: calc(var(--radius) * 2.2);
-    --radius-4xl: calc(var(--radius) * 2.6);
 }
 
 :root {
@@ -109,7 +119,8 @@
     --chart-3: oklch(0.45 0.017 213.2);
     --chart-4: oklch(0.378 0.015 216);
     --chart-5: oklch(0.275 0.011 216.9);
-    --radius: 10px;
+    /* The developer picks this from screenshots of the candidates (DL-545). */
+    --radius: 0.625rem;
     --sidebar: oklch(0.987 0.002 197.1);
     --sidebar-foreground: oklch(0.148 0.004 228.8);
     --sidebar-primary: oklch(0.218 0.008 223.9);
@@ -172,9 +183,9 @@
     }
   /* The setting a Settings search opened: one mark, drawn the same on any row. */
   [data-setting-found] {
-    outline: 2px solid var(--ring);
-    outline-offset: 2px;
-    border-radius: var(--radius-lg, 0.5rem);
+    outline: 0.125rem solid var(--ring);
+    outline-offset: 0.125rem;
+    border-radius: var(--radius-lg);
     }
 }
 
@@ -228,10 +239,12 @@
   --sheet-pad-bottom: max(0px, calc(var(--spacing) * 2 - var(--safe-bottom)));
   --sheet-pad-left: max(0px, calc(var(--spacing) * 3 - var(--safe-left)));
   /* The terminal's keys sheet on a screen too short for its usual room
-   * (`phoneInputs.css`). The height that shows its title row, two rows of
-   * keys and its Send row; and the least of the terminal it leaves above
-   * itself, a prompt's line and the one over it. Rem: the text in both is. */
-  --keys-sheet-height: 14rem;
+   * (`phoneInputs.css`). The height that shows its first row, two rows of
+   * keys (the arrows and Escape), its group row and its Send row, the first
+   * and the group row each wrapped to two lines on a zoomed phone; and the
+   * least of the terminal it leaves above itself, a prompt's line and the one
+   * over it. Rem: the text in both is. */
+  --keys-sheet-height: 22rem;
   --keys-sheet-leaves: 3rem;
 }
 
@@ -383,7 +396,7 @@ textarea,
   width: 0.85em;
   height: 0.85em;
   margin-right: 0.35em;
-  border-radius: 3px;
+  border-radius: var(--radius-xs);
   border: 1px solid rgba(128, 128, 128, 0.4);
   vertical-align: middle;
   position: relative;
@@ -506,7 +519,7 @@ html *::-webkit-scrollbar {
 @keyframes hylla-panel-in {
   from {
     opacity: 0;
-    transform: translateX(-40px);
+    transform: translateX(-2.5rem);
   }
   to {
     opacity: 1;
@@ -534,7 +547,7 @@ html *::-webkit-scrollbar {
 @keyframes hylla-pill-in {
   from {
     opacity: 0;
-    transform: translateY(2px) scale(0.96);
+    transform: translateY(0.125rem) scale(0.96);
   }
   to {
     opacity: 1;

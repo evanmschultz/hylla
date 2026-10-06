@@ -1,11 +1,12 @@
-use ignore::WalkBuilder;
+use ignore::{WalkBuilder, WalkState};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use serde::Serialize;
 
 use std::cmp::Ordering;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex};
 
 use super::protected::{ProtectedSet, WalkGuard};
 use super::to_canon;
@@ -40,7 +41,12 @@ pub struct SearchResult {
     pub skipped_protected: Vec<String>,
 }
 
-// Shared by every walk here: heavy-dir pruning plus the protected guard.
+// Shared by every walk here: heavy-dir pruning plus the protected guard. The
+// walks use the parallel walker because it asks this at the parent's listing;
+// the sequential one opens a folder, and reads its ignore files, before
+// asking, so a "skipped" protected folder would still be entered. They run it
+// on ONE thread, so a walk that stops at its limit has met the same entries
+// on every call.
 fn admit(dent: &ignore::DirEntry, guard: &WalkGuard) -> bool {
     if dent.depth() == 0 {
         return true;
@@ -56,7 +62,7 @@ fn admit(dent: &ignore::DirEntry, guard: &WalkGuard) -> bool {
 /// Hard cap on entries the walker is allowed to visit before bailing. Protects
 /// against pathological roots like $HOME where there's no .gitignore and the
 /// tree is effectively unbounded.
-const MAX_SCANNED: usize = 50_000;
+pub const MAX_SCANNED: usize = 50_000;
 
 /// Directory names pruned unconditionally — they're rarely useful in a
 /// file-explorer search and they dominate scan time when present.
@@ -110,11 +116,13 @@ pub fn fs_search(
         offset.unwrap_or(0),
         limit,
         show_hidden,
+        MAX_SCANNED,
         protected,
     ))
 }
 
-/// [`fs_search`] over a resolved, existing root.
+/// [`fs_search`] over a resolved, existing root, visiting at most
+/// `scan_limit` entries.
 #[allow(clippy::too_many_arguments)]
 pub fn search_in(
     root_path: &Path,
@@ -124,11 +132,12 @@ pub fn search_in(
     offset: usize,
     limit: Option<usize>,
     show_hidden: bool,
+    scan_limit: usize,
     protected: Arc<ProtectedSet>,
 ) -> SearchResult {
-    let mut cands: Vec<SearchHit> = Vec::new();
-    let mut scanned: usize = 0;
-    let mut truncated = false;
+    let cands: Mutex<Vec<SearchHit>> = Mutex::new(Vec::new());
+    let scanned = AtomicUsize::new(0);
+    let truncated = AtomicBool::new(false);
 
     let guard = WalkGuard::new(protected, root_path);
     let filter = guard.clone();
@@ -140,37 +149,46 @@ pub fn search_in(
         .ignore(true)
         .parents(true)
         .follow_links(false)
+        .threads(1)
         .filter_entry(move |dent| admit(dent, &filter))
-        .build();
+        .build_parallel();
 
-    for dent in walker.flatten() {
-        scanned += 1;
-        if scanned > MAX_SCANNED {
-            truncated = true;
-            break;
-        }
-        let path = dent.path();
-        if path == root_path {
-            continue;
-        }
-        let rel = match path.strip_prefix(root_path) {
-            Ok(r) => to_canon(r),
-            Err(_) => continue,
-        };
-        let name = path
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let is_dir = dent.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        cands.push(SearchHit {
-            path: display_path(path, root_path, root_display, workspace),
-            rel,
-            name,
-            is_dir,
-            score: 0,
-        });
-    }
+    let (found, seen, stopped) = (&cands, &scanned, &truncated);
+    walker.run(|| {
+        Box::new(move |dent| {
+            let Ok(dent) = dent else {
+                return WalkState::Continue;
+            };
+            if seen.fetch_add(1, AtomicOrdering::Relaxed) >= scan_limit {
+                stopped.store(true, AtomicOrdering::Relaxed);
+                return WalkState::Quit;
+            }
+            let path = dent.path();
+            if path == root_path {
+                return WalkState::Continue;
+            }
+            let Ok(rel) = path.strip_prefix(root_path).map(to_canon) else {
+                return WalkState::Continue;
+            };
+            let name = path
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let is_dir = dent.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            let hit = SearchHit {
+                path: display_path(path, root_path, root_display, workspace),
+                rel,
+                name,
+                is_dir,
+                score: 0,
+            };
+            found.lock().unwrap_or_else(|p| p.into_inner()).push(hit);
+            WalkState::Continue
+        })
+    });
 
+    let cands = cands.into_inner().unwrap_or_else(|p| p.into_inner());
+    let truncated = truncated.into_inner();
     let ranked = rank_fuzzy(cands, q);
     let total = ranked.len();
     let hits = ranked
@@ -182,7 +200,7 @@ pub fn search_in(
         hits,
         total,
         truncated,
-        scan_limit: MAX_SCANNED,
+        scan_limit,
         skipped_protected: guard.skipped(),
     }
 }
@@ -310,42 +328,51 @@ pub fn list_files_in(
         .parents(true)
         .follow_links(false)
         .max_depth(Some(depth))
+        .threads(1)
         .filter_entry(move |dent| admit(dent, &filter))
-        .build();
+        .build_parallel();
 
-    let mut files: Vec<String> = Vec::with_capacity(cap.min(256));
-    let mut scanned: usize = 0;
-    let mut truncated = false;
+    let files: Mutex<Vec<String>> = Mutex::new(Vec::with_capacity(cap.min(256)));
+    let scanned = AtomicUsize::new(0);
+    let truncated = AtomicBool::new(false);
 
-    for dent in walker.flatten() {
-        scanned += 1;
-        if scanned > MAX_SCANNED {
-            truncated = true;
-            break;
-        }
-        let is_file = dent.file_type().map(|t| t.is_file()).unwrap_or(false);
-        if !is_file {
-            continue;
-        }
-        let path = dent.path();
-        let rel = match path.strip_prefix(root_path) {
-            Ok(r) => to_canon(r),
-            Err(_) => continue,
-        };
-        if rel.is_empty() {
-            continue;
-        }
-        files.push(rel);
-        if files.len() >= cap {
-            truncated = true;
-            break;
-        }
-    }
+    let (found, seen, stopped) = (&files, &scanned, &truncated);
+    walker.run(|| {
+        Box::new(move |dent| {
+            let Ok(dent) = dent else {
+                return WalkState::Continue;
+            };
+            if seen.fetch_add(1, AtomicOrdering::Relaxed) >= MAX_SCANNED {
+                stopped.store(true, AtomicOrdering::Relaxed);
+                return WalkState::Quit;
+            }
+            if !dent.file_type().is_some_and(|t| t.is_file()) {
+                return WalkState::Continue;
+            }
+            let rel = match dent.path().strip_prefix(root_path) {
+                Ok(r) => to_canon(r),
+                Err(_) => return WalkState::Continue,
+            };
+            if rel.is_empty() {
+                return WalkState::Continue;
+            }
+            let mut files = found.lock().unwrap_or_else(|p| p.into_inner());
+            if files.len() < cap {
+                files.push(rel);
+            }
+            if files.len() >= cap {
+                stopped.store(true, AtomicOrdering::Relaxed);
+                return WalkState::Quit;
+            }
+            WalkState::Continue
+        })
+    });
 
+    let mut files = files.into_inner().unwrap_or_else(|p| p.into_inner());
     files.sort_by_key(|a| a.to_lowercase());
     ListFilesResult {
         files,
-        truncated,
+        truncated: truncated.into_inner(),
         skipped_protected: guard.skipped(),
     }
 }

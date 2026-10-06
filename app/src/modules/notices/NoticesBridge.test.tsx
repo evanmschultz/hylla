@@ -113,6 +113,7 @@ function boardWith(questions: KanbanQuestion[]): KanbanBoard {
         column: "x",
         author: "runtime",
         created_seq: 1,
+        topped_seq: 1,
         updated_seq: 1,
         comments: [],
         questions,

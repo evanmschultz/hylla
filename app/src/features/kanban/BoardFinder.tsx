@@ -6,6 +6,10 @@
  * takes it off again, so what narrows the board is always on screen. The
  * count says how many cards show.
  *
+ * The search box asks the board search the MCP runs too (DL-531), which also
+ * reads comments, questions and answers. "Search by" appears only when the
+ * host offers more than words, that is while board embeddings are on.
+ *
  * Select values carry a prefix because Radix keeps "" for "nothing chosen",
  * and a declared column or author may be named anything.
  */
@@ -21,10 +25,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { TickToggle } from "@/components/ui/tick-toggle";
-import type { KanbanColumn } from "@/lib/hylla";
+import type { BoardSearchMode, KanbanColumn } from "@/lib/hylla";
 import {
   Cancel01Icon,
   FilterHorizontalIcon,
+  Search01Icon,
   Sorting05Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -33,12 +38,11 @@ import { columnLabel } from "./board";
 import {
   BOARD_SORTS,
   type BoardFilter,
-  type BoardSort,
   filtersOn,
-  isBoardSort,
   isFiltered,
   NO_FILTER,
-  SORT_LABEL,
+  type ShownSort,
+  sortLabel,
 } from "./boardView";
 
 const ALL = "all";
@@ -50,6 +54,20 @@ const TALL = "h-(--touch-target)";
 
 /** The same for a select, whose own height is keyed to its `data-size`. */
 const TALL_SELECT = "data-[size=default]:h-(--touch-target)";
+
+/** The words each search mode is offered by. */
+export const MODE_LABEL: Readonly<Record<BoardSearchMode, string>> = {
+  keyword: "Words",
+  vector: "Meaning",
+  mixed: "Words and meaning",
+};
+
+function isMode(
+  value: string,
+  modes: readonly BoardSearchMode[],
+): value is BoardSearchMode {
+  return (modes as readonly string[]).includes(value);
+}
 
 /** One filter that is on, as the chip that takes it off. */
 interface OnFilter {
@@ -96,9 +114,15 @@ export function BoardFinder({
   authors,
   shown,
   total,
+  mode = "keyword",
+  modes = ["keyword"],
+  onMode,
+  searching = false,
+  searchError = null,
 }: {
-  sort: BoardSort;
-  onSort: (sort: BoardSort) => void;
+  /** The order shown; "best" only while a search is on. */
+  sort: ShownSort;
+  onSort: (sort: ShownSort) => void;
   filter: BoardFilter;
   onFilter: (filter: BoardFilter) => void;
   /** The declared columns, in declared order. */
@@ -107,10 +131,24 @@ export function BoardFinder({
   authors: readonly string[];
   shown: number;
   total: number;
+  /** How the search box matches. */
+  mode?: BoardSearchMode;
+  /** The modes the host offers; "Search by" shows only for more than one. */
+  modes?: readonly BoardSearchMode[];
+  onMode?: (mode: BoardSearchMode) => void;
+  /** A search for the box's words is on its way. */
+  searching?: boolean;
+  /** Why the last search failed, as the host said it. */
+  searchError?: string | null;
 }): ReactElement {
   const [open, setOpen] = useState(false);
   const filtersId = useId();
   const sortId = useId();
+  const modeId = useId();
+  // "Best match" means nothing without words to match, so it is offered
+  // only while the search box holds some.
+  const sorts: readonly ShownSort[] =
+    filter.text.trim() === "" ? BOARD_SORTS : ["best", ...BOARD_SORTS];
   const on = filtersOn(filter);
   const chips = onFilters(filter, columns);
   const set = (part: Partial<BoardFilter>) => onFilter({ ...filter, ...part });
@@ -154,10 +192,38 @@ export function BoardFinder({
             </button>
           )}
         </div>
+        {modes.length > 1 && onMode !== undefined && (
+          <Select
+            value={mode}
+            onValueChange={(v) => {
+              if (isMode(v, modes)) onMode(v);
+            }}
+          >
+            {/* Named by the words it shows, as the sort is. */}
+            <SelectTrigger
+              data-testid="kanban-search-mode"
+              aria-labelledby={modeId}
+              className={TALL_SELECT}
+            >
+              <HugeiconsIcon icon={Search01Icon} aria-hidden="true" />
+              <span className="truncate">
+                <span id={modeId}>Search by:</span> <SelectValue />
+              </span>
+            </SelectTrigger>
+            <SelectContent>
+              {modes.map((m) => (
+                <SelectItem key={m} value={m}>
+                  {MODE_LABEL[m]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
         <Select
           value={sort}
           onValueChange={(v) => {
-            if (isBoardSort(v)) onSort(v);
+            const chosen = sorts.find((s) => s === v);
+            if (chosen !== undefined) onSort(chosen);
           }}
         >
           {/* Named by the word it shows, so the words seen are the words
@@ -174,9 +240,9 @@ export function BoardFinder({
             </span>
           </SelectTrigger>
           <SelectContent>
-            {BOARD_SORTS.map((s) => (
+            {sorts.map((s) => (
               <SelectItem key={s} value={s}>
-                {SORT_LABEL[s]}
+                {sortLabel(s)}
               </SelectItem>
             ))}
           </SelectContent>
@@ -286,7 +352,7 @@ export function BoardFinder({
                   data-filter-chip={chip.key}
                   aria-label={`Remove filter ${chip.words}`}
                   onClick={() => set(chip.off)}
-                  className={`${TALL} flex max-w-full items-center gap-1.5 rounded-full border border-primary/60 bg-secondary px-3 text-sm text-secondary-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring`}
+                  className={`${TALL} flex max-w-full items-center gap-1.5 rounded-md border border-primary/60 bg-secondary px-3 text-sm text-secondary-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring`}
                 >
                   <span className="truncate">{chip.words}</span>
                   <HugeiconsIcon
@@ -305,14 +371,16 @@ export function BoardFinder({
           role="status"
           data-testid="kanban-shown"
           data-empty={shown === 0 ? "" : undefined}
+          aria-busy={searching}
           className={
             shown === 0
               ? "text-sm font-medium text-foreground"
               : "text-sm text-muted-foreground"
           }
         >
-          {shown === 0 && "No cards match. "}
-          {shown} of {total} card{total === 1 ? "" : "s"}
+          {searching
+            ? "Searching…"
+            : `${shown === 0 ? "No cards match. " : ""}${shown} of ${total} card${total === 1 ? "" : "s"}`}
         </p>
         {isFiltered(filter) && (
           <Button
@@ -325,6 +393,16 @@ export function BoardFinder({
           </Button>
         )}
       </div>
+      {searchError !== null && (
+        <p
+          role="alert"
+          data-tone="error"
+          data-testid="kanban-search-error"
+          className="text-sm font-medium text-destructive"
+        >
+          The search failed: {searchError}
+        </p>
+      )}
     </section>
   );
 }

@@ -1,8 +1,7 @@
 //! Dependency surfaces: manifest/lock parsing, drift checking, and the
 //! cross-surface vulnerability JOIN (SPEC §6.12).
 //!
-//! Per `docs/archive/RUST_REWRITE_EVALUATION.md`'s `checks-gdd` KEEP item, the
-//! dep-drift vuln JOIN is the ONE piece of the Go MVP's heuristic-check
+//! The dep-drift vuln JOIN is the ONE piece of the Go MVP's heuristic-check
 //! design that "ran live end-to-end" — two dependency surfaces (a manifest's
 //! declared requirements, a lockfile's resolved versions) compared at
 //! query time rather than baked into ingest-time edges. This crate ports

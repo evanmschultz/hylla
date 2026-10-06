@@ -2,8 +2,7 @@
 //! capability (SPEC §5.9 "beating Grep on library-name lookups").
 //!
 //! Two SPEC-driven corrections vs the Go MVP's search surface
-//! (`docs/archive/RUST_REWRITE_EVALUATION.md` "mcp-surface" CHANGE item; `SPEC.md`
-//! §3.2.7): the Go MVP had a schema asymmetry where the hybrid `hylla.search`
+//! (`SPEC.md` §3.2.7): the Go MVP had a schema asymmetry where the hybrid `hylla.search`
 //! took a singular `field` while `hylla.search.keyword` took plural
 //! `fields` — this type unifies on plural `fields` everywhere. Second, SPEC
 //! §5.9 calls out an **imports facet**: "find imports of `glamour`" must hit

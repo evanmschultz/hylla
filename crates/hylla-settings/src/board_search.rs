@@ -6,8 +6,7 @@
 //! to them, never Hylla's. With them off only keyword search is offered.
 //! Shipped as seeded, editable data (`seed/board_search.json`).
 
-use std::num::NonZeroU32;
-
+use hylla_model::UnitWeight;
 use serde::{Deserialize, Serialize};
 
 use crate::seed::{SeedRow, seed_set};
@@ -20,7 +19,7 @@ pub const BOARD_SEARCH_KEY: &str = "board.search";
 const SEED_BOARD_SEARCH: &str = include_str!("../seed/board_search.json");
 
 /// What board search may use.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BoardSearchSettings {
     /// Whether board text is embedded, so vector and mixed search are offered.
@@ -29,10 +28,11 @@ pub struct BoardSearchSettings {
     /// `embeddings` is on: Hylla names no model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding_model: Option<String>,
-    /// The reciprocal-rank-fusion constant mixed search ranks with: a card at
-    /// rank `r` in one list scores `1 / (rrf_k + r)` from it. Larger values
-    /// flatten the difference between the top ranks.
-    pub rrf_k: NonZeroU32,
+    /// How much the keyword ranking counts in a mixed search, from 0 to 1. The
+    /// corpus query's fusion stage takes it as its keyword leg weight.
+    pub keyword_weight: f64,
+    /// How much the meaning ranking counts in a mixed search, from 0 to 1.
+    pub vector_weight: f64,
 }
 
 impl BoardSearchSettings {
@@ -46,26 +46,27 @@ impl BoardSearchSettings {
         }
     }
 
-    /// A declaration from its wire parts, refused as [`validate`](Self::validate)
-    /// refuses, and for a zero `rrf_k`.
+    /// Mixed search's keyword and vector leg weights, as the fusion stage
+    /// takes them.
     ///
     /// # Errors
-    /// [`SettingsError::InvalidBoardSearch`] naming the field.
-    pub fn declare(
-        embeddings: bool,
-        embedding_model: Option<String>,
-        rrf_k: u32,
-    ) -> Result<Self, SettingsError> {
-        let declared = Self {
-            embeddings,
-            embedding_model,
-            rrf_k: NonZeroU32::new(rrf_k).ok_or(SettingsError::InvalidBoardSearch {
-                field: "rrf_k",
-                reason: "rrf_k must be greater than zero",
-            })?,
+    /// [`SettingsError::InvalidBoardSearch`] as [`validate`](Self::validate).
+    pub fn mixed_weights(&self) -> Result<(UnitWeight, UnitWeight), SettingsError> {
+        let unit = |field, value: f64| {
+            UnitWeight::new(value).map_err(|_| SettingsError::InvalidBoardSearch {
+                field,
+                reason: "a weight is a number from 0.0 to 1.0",
+            })
         };
-        declared.validate()?;
-        Ok(declared)
+        let keyword = unit("keyword_weight", self.keyword_weight)?;
+        let vector = unit("vector_weight", self.vector_weight)?;
+        if keyword.get() <= 0.0 && vector.get() <= 0.0 {
+            return Err(SettingsError::InvalidBoardSearch {
+                field: "keyword_weight",
+                reason: "keyword_weight and vector_weight are both 0, so mixed search could rank nothing",
+            });
+        }
+        Ok((keyword, vector))
     }
 
     /// Refuses a declaration no search could honour.
@@ -73,6 +74,7 @@ impl BoardSearchSettings {
     /// # Errors
     /// [`SettingsError::InvalidBoardSearch`] naming what is wrong.
     pub fn validate(&self) -> Result<(), SettingsError> {
+        self.mixed_weights()?;
         let bad = |reason| {
             Err(SettingsError::InvalidBoardSearch {
                 field: "embedding_model",
@@ -174,7 +176,8 @@ mod tests {
         BoardSearchSettings {
             embeddings: true,
             embedding_model: Some(model.to_owned()),
-            rrf_k: NonZeroU32::new(60).expect("non-zero"),
+            keyword_weight: 1.0,
+            vector_weight: 1.0,
         }
     }
 
@@ -233,7 +236,7 @@ mod tests {
         let db = SettingsDb::open_in_memory().await.expect("open");
         db.setting_set(
             BOARD_SEARCH_KEY,
-            &serde_json::json!({"embeddings": true, "rrf_k": 60}),
+            &serde_json::json!({"embeddings": true, "keyword_weight": 1.0, "vector_weight": 1.0}),
         )
         .await
         .expect("write");
@@ -241,16 +244,44 @@ mod tests {
             db.board_search().await,
             Err(SettingsError::CorruptRow(_))
         ));
-        db.setting_set(
-            BOARD_SEARCH_KEY,
-            &serde_json::json!({"embeddings": false, "rrf_k": 0}),
-        )
-        .await
-        .expect("write");
-        assert!(matches!(
-            db.board_search().await,
-            Err(SettingsError::CorruptRow(_))
-        ));
+        for (keyword, vector) in [(0.0, 0.0), (1.5, 1.0), (1.0, -0.1)] {
+            db.setting_set(
+                BOARD_SEARCH_KEY,
+                &serde_json::json!({"embeddings": false, "keyword_weight": keyword, "vector_weight": vector}),
+            )
+            .await
+            .expect("write");
+            assert!(
+                matches!(db.board_search().await, Err(SettingsError::CorruptRow(_))),
+                "{keyword} {vector}"
+            );
+        }
+    }
+
+    /// Mixed search weighs its two rankings as the corpus query does: each
+    /// weight from 0 to 1, and not both 0.
+    #[tokio::test]
+    async fn a_weight_outside_zero_to_one_or_both_zero_is_refused_naming_it() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        for (keyword, vector, field) in [
+            (1.5, 1.0, "keyword_weight"),
+            (1.0, -0.5, "vector_weight"),
+            (0.0, 0.0, "keyword_weight"),
+        ] {
+            let mut declared = on("embed_board");
+            declared.keyword_weight = keyword;
+            declared.vector_weight = vector;
+            let err = db.board_search_set(&declared).await.expect_err("refused");
+            assert!(
+                matches!(err, SettingsError::InvalidBoardSearch { field: f, .. } if f == field),
+                "{err:?}"
+            );
+        }
+        let mut keyword_only = on("embed_board");
+        keyword_only.vector_weight = 0.0;
+        db.board_search_set(&keyword_only)
+            .await
+            .expect("one leg may weigh 0");
     }
 
     /// Off with a model named keeps the name, so turning embeddings back on

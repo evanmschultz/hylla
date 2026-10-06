@@ -13,6 +13,7 @@ import "@/mobile/phoneInputs.css";
 import { WorkspaceLayout } from "@/app/WorkspaceLayout";
 import { useBackSwipe } from "@/lib/back";
 import { KeyboardBar } from "@/mobile/KeyboardKeysBar";
+import { DraftOffer } from "@/modules/editor/DraftOffer";
 import { EditorPane } from "@/modules/editor/EditorPane";
 import { EditorStack } from "@/modules/editor/EditorStack";
 import { linkFile } from "@/modules/editor/lib/linkedFiles";
@@ -250,8 +251,43 @@ function Pdf() {
   );
 }
 
+/**
+ * The offer of edits the phone kept, as the editor draws it above a file it
+ * opened and above one it could not open. The editor makes the offer only in
+ * the phone build, which this page is not, so the offer is drawn by itself.
+ */
+function Draft() {
+  const at = new Date(2026, 9, 5, 9, 30).getTime();
+  return (
+    <div
+      data-testid="phone-draft"
+      style={{ display: "flex", flexDirection: "column", height: "100%" }}
+    >
+      <DraftOffer
+        savedAt={at}
+        unopened
+        onRestore={() => note("restore")}
+        onSaveAsNew={() => note("save as new")}
+        onDiscard={() => note("discard unopened")}
+      />
+      <p className="px-6 py-4 text-center text-xs text-destructive">
+        No such file or directory (os error 2)
+      </p>
+      <DraftOffer
+        savedAt={at}
+        unopened={false}
+        onRestore={() => note("restore")}
+        onSaveAsNew={() => note("save as new")}
+        onDiscard={() => note("discard opened")}
+      />
+    </div>
+  );
+}
+
 /** Mounts the Files drawer, open, the editor, or a linked PDF, over the page. */
-export function mountPhoneFiles(what: "files" | "editor" | "pdf"): void {
+export function mountPhoneFiles(
+  what: "files" | "editor" | "pdf" | "draft",
+): void {
   window.__phoneFiles = [];
   answerDesktopFiles();
   linkFile(PDF, {
@@ -272,7 +308,15 @@ export function mountPhoneFiles(what: "files" | "editor" | "pdf"): void {
   document.body.append(host);
   createRoot(host).render(
     <ThemeProvider>
-      {what === "files" ? <Files /> : what === "editor" ? <Editor /> : <Pdf />}
+      {what === "files" ? (
+        <Files />
+      ) : what === "editor" ? (
+        <Editor />
+      ) : what === "draft" ? (
+        <Draft />
+      ) : (
+        <Pdf />
+      )}
     </ThemeProvider>,
   );
 }

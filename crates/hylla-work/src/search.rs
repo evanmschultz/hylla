@@ -4,26 +4,35 @@
 //! The board is read at one pinned write ([`WorkGraph::head`]), so every
 //! filter, every match and every page sees the same board.
 //!
-//! KEYWORD is the store's full-text index over every piece of card text: the
+//! The legs are the corpus query's own (`hylla-search`), so a board search
+//! and a corpus search rank alike, and both read only their own scope: the
+//! board's `work.db` artifact and branch, at the board's pinned write.
+//!
+//! KEYWORD is the corpus keyword search over every piece of card text: the
 //! card's title and body, its comments, questions, answers and outcomes, and
 //! the names of files attached to any of them. That index also holds each
 //! row's stored metadata (author, ids), so a hit counts only when a query word
 //! is in the text itself. A hit on metadata alone is counted in the report and
 //! never returned.
 //!
-//! VECTOR ranks every card by its nearest piece of text. Before ranking it
-//! embeds any piece not embedded yet, so a card written by any process, on any
-//! path, is searchable on the next search with no hook on each write.
+//! VECTOR ranks every card by its nearest piece of text, each piece its own
+//! embedded unit. Before ranking it embeds any piece not embedded yet, so a
+//! card written by any process, on any path, is searchable on the next search
+//! with no hook on each write.
 //!
-//! MIXED fuses the two rankings by reciprocal rank: keyword relevance (bm25)
-//! and cosine similarity are on scales that cannot be added, and a rank means
-//! the same thing in both lists.
+//! MIXED is the corpus fusion stage: each card's best keyword and best vector
+//! score is put on the one declared range, then averaged by the declared leg
+//! weights.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use hylla_llm::EmbedOutcome;
-use hylla_model::{EmbeddingFacet, NodeId, SearchQuery, Snapshot, SnapshotPredicate};
+use hylla_model::{
+    BaseScale, EmbeddingFacet, MatchTier, NodeId, PositiveWeight, SearchHit, SearchQuery, Snapshot,
+    SnapshotPredicate, UnitWeight, VectorSearchMode,
+};
+use hylla_search::Normalized;
 use hylla_storage::{EmbeddingOutcome, EmbeddingWrite};
 use serde::{Deserialize, Serialize};
 
@@ -43,19 +52,34 @@ pub enum CardState {
     Waiting,
 }
 
+/// How a mixed search fuses its two rankings: the corpus fusion stage's leg
+/// weights and the declared range both legs are put on first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MixedWeights {
+    /// How much the keyword ranking counts.
+    pub keyword: UnitWeight,
+    /// How much the meaning ranking counts.
+    pub vector: UnitWeight,
+    /// Top of the shared range (`weights.base_scale`).
+    pub base_scale: BaseScale,
+    /// The keyword relevance that lands at half of `base_scale`
+    /// (`weights.relevance_half_saturation`).
+    pub relevance_half_saturation: PositiveWeight,
+}
+
 /// What a search asks of the text, if anything.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum BoardQuery {
     /// Full-text match on any word.
     Keyword(String),
     /// Nearest meaning, through board embeddings.
     Vector(String),
-    /// Both, fused by reciprocal rank with the declared constant.
+    /// Both, fused by the corpus fusion stage under the declared weights.
     Mixed {
         /// The query text.
         text: String,
-        /// A card at rank `r` in one list scores `1 / (rrf_k + r)` from it.
-        rrf_k: NonZeroU32,
+        /// The leg weights and the range they are fused on.
+        weights: MixedWeights,
     },
 }
 
@@ -81,7 +105,7 @@ pub enum SearchMode {
     Keyword,
     /// Nearest meaning, through board embeddings.
     Vector,
-    /// Both rankings, fused by reciprocal rank.
+    /// Both rankings, fused by their declared weights.
     Mixed,
 }
 
@@ -105,20 +129,20 @@ impl SearchMode {
         self != Self::Keyword
     }
 
-    /// The query this mode makes of `text`. `rrf_k` is the declared fusion
-    /// constant, which only mixed reads; mixed with none declared is `None`.
+    /// The query this mode makes of `text`. `weights` are the declared fusion
+    /// weights, which only mixed reads; mixed with none declared is `None`.
     #[must_use]
-    pub fn query(self, text: String, rrf_k: Option<NonZeroU32>) -> Option<BoardQuery> {
+    pub fn query(self, text: String, weights: Option<MixedWeights>) -> Option<BoardQuery> {
         match self {
             Self::Keyword => Some(BoardQuery::Keyword(text)),
             Self::Vector => Some(BoardQuery::Vector(text)),
-            Self::Mixed => rrf_k.map(|rrf_k| BoardQuery::Mixed { text, rrf_k }),
+            Self::Mixed => weights.map(|weights| BoardQuery::Mixed { text, weights }),
         }
     }
 }
 
 /// One board search. Every filter is optional; omitted, it keeps every card.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct BoardSearch {
     /// Keep cards in any of these columns. A run's card is in the column its
     /// body holds.
@@ -128,6 +152,9 @@ pub struct BoardSearch {
     /// Rank the kept cards against this text; `None` keeps them all, in id
     /// order.
     pub query: Option<BoardQuery>,
+    /// A keyword match needs every query word somewhere on the card, its
+    /// thread included; otherwise any one word matches.
+    pub every_word: bool,
     /// The most cards one page returns; `None` returns every match.
     pub limit: Option<NonZeroUsize>,
     /// The `next_cursor` of the page before.
@@ -555,19 +582,22 @@ impl WorkGraph {
 
         let ranked: Option<Ranked> = match (&req.query, vectors) {
             (None, _) => None,
-            (Some(BoardQuery::Keyword(text)), _) => {
-                Some(self.keyword(&head, &board, text, &mut report).await?)
-            }
+            (Some(BoardQuery::Keyword(text)), _) => Some(
+                self.keyword(&head, &board, text, req.every_word, &mut report)
+                    .await?,
+            ),
             (Some(BoardQuery::Vector(text)), Some(vectors)) => Some(
                 self.vector(&head, &board, vectors, text, &mut report)
                     .await?,
             ),
-            (Some(BoardQuery::Mixed { text, rrf_k }), Some(vectors)) => {
-                let keyword = self.keyword(&head, &board, text, &mut report).await?;
+            (Some(BoardQuery::Mixed { text, weights }), Some(vectors)) => {
+                let keyword = self
+                    .keyword(&head, &board, text, req.every_word, &mut report)
+                    .await?;
                 let vector = self
                     .vector(&head, &board, vectors, text, &mut report)
                     .await?;
-                Some(fuse(&board, &[keyword, vector], *rrf_k))
+                Some(fuse(&board, keyword, vector, weights)?)
             }
             (Some(_), None) => return Err(WorkError::VectorSearchUnavailable),
         };
@@ -622,31 +652,35 @@ impl WorkGraph {
         })
     }
 
-    /// Keyword ranking: every full-text hit at the pinned write, drained page
-    /// by page, kept only where a query word is in the text.
+    /// Keyword ranking: every corpus keyword hit in this board's scope at the
+    /// pinned write, drained page by page, kept only where a query word is in
+    /// the text, and with `every_word` only on cards holding all of them.
     async fn keyword(
         &self,
         head: &WorkHead,
         board: &Board,
         text: &str,
+        every_word: bool,
         report: &mut BoardSearchReport,
     ) -> Result<Ranked, WorkError> {
         let asked = words(text);
         let mut ranked = Ranked::default();
         let mut after = None;
         loop {
-            let page = self
-                .storage
-                .search(SearchQuery {
+            let page = hylla_search::search(
+                self.storage.as_ref(),
+                SearchQuery {
                     query: text.to_owned(),
                     scope: Some(self.scope.clone()),
                     snapshot: Some(SnapshotPredicate::At(head.at())),
                     after,
                     ..SearchQuery::default()
-                })
-                .await?;
+                },
+            )
+            .await?;
             for found in page.items {
                 let Some(piece) = board.pieces.get(&found.id) else {
+                    self.refuse_foreign(&found.id)?;
                     continue;
                 };
                 if !board.cards[piece.card].kept {
@@ -679,11 +713,29 @@ impl WorkGraph {
                 None => break,
             }
         }
+        if every_word {
+            ranked.by_card.retain(|_, (_, reasons)| {
+                let held: BTreeSet<&String> = reasons.iter().flat_map(|r| &r.terms).collect();
+                asked.iter().all(|word| held.contains(word))
+            });
+        }
         Ok(ranked)
     }
 
+    /// Fails the search on a hit from outside this board's artifact and
+    /// branch: every leg reads this board's scope alone, so such a hit means
+    /// a store ignored the scope, and it is never passed on.
+    fn refuse_foreign(&self, id: &NodeId) -> Result<(), WorkError> {
+        let own = format!("{}/", self.artifact);
+        if id.as_str().starts_with(&own) {
+            Ok(())
+        } else {
+            Err(WorkError::SearchOutOfScope { id: id.clone() })
+        }
+    }
+
     /// Vector ranking: embeds what is missing, then scores every vector in
-    /// the board exactly.
+    /// this board's scope exactly, through the corpus vector search.
     async fn vector(
         &self,
         head: &WorkHead,
@@ -692,11 +744,7 @@ impl WorkGraph {
         text: &str,
         report: &mut BoardSearchReport,
     ) -> Result<Ranked, WorkError> {
-        let index = vectors
-            .graph()
-            .storage()
-            .vector()
-            .ok_or(WorkError::VectorIndexAbsent)?;
+        let store = vectors.graph().storage().as_ref();
         let query = match vectors.embedder().embed(&[text]).await?.pop() {
             Some(EmbedOutcome::Embedded(v)) => v,
             Some(EmbedOutcome::TooLong { tokens, cap }) => {
@@ -718,7 +766,16 @@ impl WorkGraph {
             .ok()
             .and_then(NonZeroU32::new)
             .ok_or(WorkError::BoardTooLargeForVectorScan { rows })?;
-        let mut hits = index.top_k(&query, k, Some(&self.scope)).await?;
+        let scan = || {
+            hylla_search::vector_search(
+                store,
+                &query,
+                k,
+                Some(&self.scope),
+                VectorSearchMode::Exact,
+            )
+        };
+        let mut hits = scan().await?;
 
         let have: HashSet<&NodeId> = hits.iter().map(|h| &h.id).collect();
         let mut missing: Vec<(&NodeId, &str)> = Vec::new();
@@ -752,8 +809,8 @@ impl WorkGraph {
                     },
                 });
             }
-            index.apply_embedding_outcomes(&self.scope, writes).await?;
-            hits = index.top_k(&query, k, Some(&self.scope)).await?;
+            hylla_search::vector::apply_embedding_outcomes(store, &self.scope, writes).await?;
+            hits = scan().await?;
         }
         if hits.len() >= k.get() as usize {
             return Err(WorkError::BoardTooLargeForVectorScan { rows });
@@ -763,6 +820,7 @@ impl WorkGraph {
         let mut embedded: HashSet<NodeId> = HashSet::new();
         for found in hits {
             let Some(piece) = board.pieces.get(&found.id) else {
+                self.refuse_foreign(&found.id)?;
                 if head.row_of(&found.id).is_err() {
                     report.newer_than_view += 1;
                 }
@@ -808,20 +866,76 @@ impl WorkGraph {
     }
 }
 
-/// Reciprocal-rank fusion: each list a card appears in adds `1 / (k + rank)`,
-/// rank counted from 1, and the card keeps every list's reasons.
-fn fuse(board: &Board, lists: &[Ranked], k: NonZeroU32) -> Ranked {
-    let mut fused = Ranked::default();
-    for list in lists {
-        for (rank, card) in list.order(board).into_iter().enumerate() {
-            let share = 1.0 / (f64::from(k.get()) + (rank + 1) as f64);
-            let reasons = list.by_card[&card].1.clone();
-            let entry = fused.by_card.entry(card).or_insert((0.0, Vec::new()));
-            entry.0 += share;
-            entry.1.extend(reasons);
+/// The corpus fusion stage over cards: each leg's best score per card is put
+/// on the declared range by that leg's own normaliser, then the legs are
+/// averaged by their declared weights, a card a leg did not rank counting 0
+/// there. The card keeps both legs' reasons.
+fn fuse(
+    board: &Board,
+    keyword: Ranked,
+    vector: Ranked,
+    weights: &MixedWeights,
+) -> Result<Ranked, WorkError> {
+    let staged = |ranked: &Ranked| -> Vec<SearchHit> {
+        ranked
+            .by_card
+            .iter()
+            .map(|(&card, (score, _))| card_hit(board, card, *score))
+            .collect()
+    };
+    let legs = vec![
+        (
+            Normalized::from_relevance(
+                staged(&keyword),
+                weights.relevance_half_saturation,
+                weights.base_scale,
+            ),
+            weights.keyword,
+        ),
+        (
+            Normalized::from_cosine(staged(&vector), weights.base_scale),
+            weights.vector,
+        ),
+    ];
+    let fused = hylla_search::fuse(legs).ok_or(WorkError::NoWeightedSearchLeg)?;
+    let by_id: HashMap<&NodeId, usize> = board
+        .cards
+        .iter()
+        .enumerate()
+        .map(|(idx, card)| (&card.id, idx))
+        .collect();
+    let mut out = Ranked::default();
+    for hit in fused.as_slice() {
+        let card = by_id[&hit.id];
+        let mut reasons = Vec::new();
+        for leg in [&keyword, &vector] {
+            if let Some((_, said)) = leg.by_card.get(&card) {
+                reasons.extend(said.iter().cloned());
+            }
         }
+        out.by_card.insert(card, (f64::from(hit.score), reasons));
     }
-    fused
+    Ok(out)
+}
+
+/// One card as a fusion-stage hit carrying `score`.
+fn card_hit(board: &Board, card: usize, score: f64) -> SearchHit {
+    let card = &board.cards[card];
+    // The legs' own scores are `f32`; this is their best, widened and back.
+    #[allow(clippy::cast_possible_truncation)]
+    let score = score as f32;
+    SearchHit {
+        id: card.id.clone(),
+        kind: WorkNodeKind::Card.as_str().into(),
+        name: card.key.as_str().into(),
+        language: None,
+        score,
+        veracity: None,
+        matched_facet: None,
+        approximate: None,
+        match_tier: MatchTier::Blended,
+        explored: None,
+    }
 }
 
 fn hit(card: &Card, score: Option<f64>, reasons: Vec<MatchReason>) -> CardHit {

@@ -29,6 +29,7 @@ function free(
     body: "",
     version: `${id}-v`,
     author: "orchestrator",
+    topped_seq: over.created_seq,
     updated_seq: over.created_seq,
     comments: [],
     questions: [],
@@ -47,6 +48,7 @@ function step(
     step_key: id,
     column: "todo",
     author: "runtime",
+    topped_seq: over.created_seq,
     updated_seq: over.created_seq,
     comments: [],
     questions: [],
@@ -117,6 +119,24 @@ describe("sorts", () => {
     ]);
   });
 
+  it("an escalated card is on top under newest first, and where it was created under oldest first", () => {
+    const escalated = [
+      free("old", { created_seq: 10, topped_seq: 90 }),
+      free("mid", { created_seq: 20 }),
+      free("new", { created_seq: 30 }),
+    ];
+    expect(ids([...escalated].sort(compareCards("newest")))).toEqual([
+      "old",
+      "new",
+      "mid",
+    ]);
+    expect(ids([...escalated].sort(compareCards("oldest")))).toEqual([
+      "old",
+      "mid",
+      "new",
+    ]);
+  });
+
   it("recently updated by the latest change, then newest", () => {
     expect(ids([...cards].sort(compareCards("updated")))).toEqual([
       "c",
@@ -160,22 +180,39 @@ describe("filters", () => {
     ...over,
   });
 
-  it("search needs every word, in the title or the text, in any case", () => {
+  it("the search box narrows to what the board search found, by id, and matches no text itself", () => {
     const card = free("k", {
       created_seq: 1,
       title: "Release name",
       body: "Fjord or Lagom?",
     });
-    expect(cardMatches(card, f({ text: "  release  " }))).toBe(true);
-    expect(cardMatches(card, f({ text: "LAGOM release" }))).toBe(true);
-    expect(cardMatches(card, f({ text: "release Hylla" }))).toBe(false);
-    expect(cardMatches(card, f({ text: "   " }))).toBe(true);
+    // Words that are on the card match nothing here: only the board search
+    // decides what matches.
+    expect(cardMatches(card, f({ text: "release" }), new Set())).toBe(false);
+    expect(cardMatches(card, f({ text: "absent" }), new Set(["k"]))).toBe(true);
+    // No answer yet narrows nothing.
+    expect(cardMatches(card, f({ text: "release" }), null)).toBe(true);
   });
 
-  it("a step is searched by its key", () => {
+  it("a step is narrowed by its id like a board card", () => {
     const card = step("build-docs", { created_seq: 1 });
-    expect(cardMatches(card, f({ text: "docs" }))).toBe(true);
-    expect(cardMatches(card, f({ text: "release" }))).toBe(false);
+    expect(
+      cardMatches(card, f({ text: "docs" }), new Set(["build-docs"])),
+    ).toBe(true);
+    expect(cardMatches(card, f({ text: "docs" }), new Set(["other"]))).toBe(
+      false,
+    );
+  });
+
+  it("what the search found still passes every other filter", () => {
+    const card = free("k", { created_seq: 1, column: "done" });
+    const found = new Set(["k"]);
+    expect(cardMatches(card, f({ text: "x", column: "todo" }), found)).toBe(
+      false,
+    );
+    expect(cardMatches(card, f({ text: "x", column: "done" }), found)).toBe(
+      true,
+    );
   });
 
   it("waiting on you means a question nobody answered", () => {
@@ -264,8 +301,51 @@ describe("viewBoard", () => {
   });
 
   it("an empty result says zero, not nothing", () => {
-    const v = viewBoard(b, "r1", "newest", { ...NO_FILTER, text: "absent" });
+    const v = viewBoard(
+      b,
+      "r1",
+      "newest",
+      { ...NO_FILTER, text: "absent" },
+      new Set(),
+    );
     expect([v.shown, v.total]).toEqual([0, 4]);
+  });
+
+  it("best match orders by the board search's rank, and what it did not rank goes last", () => {
+    const v = viewBoard(
+      b,
+      null,
+      "best",
+      { ...NO_FILTER, text: "words" },
+      null,
+      new Map([
+        ["old", 0],
+        ["new", 1],
+      ]),
+    );
+    expect(ids(v.board.free_cards)).toEqual(["old", "new"]);
+    const flipped = viewBoard(
+      b,
+      null,
+      "best",
+      { ...NO_FILTER, text: "words" },
+      null,
+      new Map([["new", 0]]),
+    );
+    expect(ids(flipped.board.free_cards)).toEqual(["new", "old"]);
+  });
+
+  it("narrows both lists to what the board search found", () => {
+    const v = viewBoard(
+      b,
+      "r1",
+      "newest",
+      { ...NO_FILTER, text: "words" },
+      new Set(["old", "s-new"]),
+    );
+    expect(ids(v.board.free_cards)).toEqual(["old"]);
+    expect(ids(v.board.cards)).toEqual(["s-new"]);
+    expect([v.shown, v.total]).toEqual([2, 4]);
   });
 
   it("leaves the read untouched", () => {

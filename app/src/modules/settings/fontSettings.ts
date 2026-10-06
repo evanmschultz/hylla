@@ -107,6 +107,21 @@ export function terminalFont(
   };
 }
 
+/** The settings box a person changes to change the terminal's font. */
+export type TerminalFontField = "terminal" | "code";
+
+/**
+ * Which box sets the terminal's face: its own while the switch is on and the
+ * box is filled, else the Code font, as `terminalFont` resolves it.
+ */
+export function terminalFontField(
+  p: Pick<FontPrefs, "terminalFontOverride" | "terminalFontFamily">,
+): TerminalFontField {
+  return p.terminalFontOverride && p.terminalFontFamily.trim()
+    ? "terminal"
+    : "code";
+}
+
 /** The editor's text size in px: its own only while its override is on. */
 export function editorFontSize(
   p: Pick<FontPrefs, "fontSize" | "editorFontOverride" | "editorFontSize">,

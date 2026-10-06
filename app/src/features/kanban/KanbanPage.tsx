@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import {
+  type BoardSearchMode,
   createHyllaClient,
   type HyllaClient,
   type KanbanBoard,
@@ -39,6 +40,9 @@ import {
   dropAnsweredQuestions,
   dropOpenedQuestions,
 } from "@/modules/notices/bell";
+import { isPhoneBuild } from "@/modules/settings/settingsSheet";
+import { Add01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ReactElement,
   type ReactNode,
@@ -56,6 +60,7 @@ import {
   cardAuthors,
   compareCards,
   NO_FILTER,
+  type ShownSort,
   viewBoard,
 } from "./boardView";
 import { KanbanBoardView, NEW_WORDS, UnseenBubble } from "./KanbanBoardView";
@@ -65,13 +70,16 @@ import {
   lostThread,
 } from "./KanbanCardDetail";
 import { keepScroll } from "./keepScroll";
+import { NewCardPanel } from "./NewCard";
 import {
+  countCommentsOnce,
   forgetClosed,
   markSeen,
   openOn,
   unseenOn,
   useSeenQuestions,
 } from "./seen";
+import { useBoardSearch } from "./useBoardSearch";
 import { useBoardSort } from "./useBoardSort";
 import { useKanbanBoard } from "./useKanbanBoard";
 import { useWorkflowEvents } from "./useWorkflowEvents";
@@ -215,6 +223,11 @@ export default function KanbanPage({
   // What the board last did at the developer's hand, said where focus lands.
   const [notice, setNotice] = useState<string | null>(null);
   const noticeRef = useRef<HTMLParagraphElement | null>(null);
+  // The person is making a card, in the board's own place as a card is shown.
+  const [creating, setCreating] = useState(false);
+  const newCardButton = useRef<HTMLButtonElement | null>(null);
+  // Where focus goes once the board is back after making a card.
+  const backFromNew = useRef<"button" | "notice" | null>(null);
   // The card the panel closed on is gone, so focus cannot return to it.
   const closedOnTakeOff = useRef(false);
   const linked = useLinkedQuestion();
@@ -266,6 +279,9 @@ export default function KanbanPage({
         restoreScroll.current = keepScroll(root, cardOnBoard(root, cardId));
       }
       opener.current = from;
+      // A card opened by a tapped push takes the place of a card being made,
+      // whose text is kept on the device for when the person comes back.
+      setCreating(false);
       setOpenCardId(cardId);
     },
     [],
@@ -296,15 +312,35 @@ export default function KanbanPage({
     back?.focus({ preventScroll: true });
   }, [shownId]);
 
-  // What this reader has seen, so a card asking something new wears a
-  // bubble. Opening a card sees its questions and takes their notices out of
-  // the bell; a re-read while it is open sees any it gained.
+  // Back on the board from making a card: focus where the reader was, or on
+  // the line saying the card was made. Before paint, as the way back from a
+  // card is.
+  useLayoutEffect(() => {
+    if (creating) return;
+    const to = backFromNew.current;
+    backFromNew.current = null;
+    if (to === "notice") noticeRef.current?.focus({ preventScroll: true });
+    else if (to === "button") newCardButton.current?.focus();
+  }, [creating]);
+
+  // What this reader has seen, so a card asking something new, or holding a
+  // comment someone else wrote, wears a bubble. Opening a card sees its
+  // questions and comments and takes their notices out of the bell; a re-read
+  // while it is open sees any it gained.
   const seen = useSeenQuestions();
   useEffect(() => {
     if (openCard === null) return;
     markSeen(openOn(openCard));
-    dropOpenedQuestions(openCard.questions.map((q) => q.id));
+    dropOpenedQuestions([
+      ...openCard.questions.map((q) => q.id),
+      ...openCard.comments.map((c) => c.id),
+    ]);
   }, [openCard]);
+  // Before paint, so the comments already on the board when this device
+  // first reads it never flash a bubble.
+  useLayoutEffect(() => {
+    if (board !== null) countCommentsOnce(board);
+  }, [board]);
   // Each read: what is answered leaves the bell, and what is no longer open
   // is forgotten, so the seen list never outgrows the board.
   useEffect(() => {
@@ -317,6 +353,25 @@ export default function KanbanPage({
   const boardCards = board?.free_cards.length ?? 0;
   const [sort, setSort] = useBoardSort();
   const [filter, setFilter] = useState<BoardFilter>(NO_FILTER);
+  const [searchMode, setSearchMode] = useState<BoardSearchMode>("keyword");
+  const search = useBoardSearch(seam, filter.text, searchMode, board);
+  // A mode the host stopped offering, such as meaning with embeddings now off,
+  // falls back to words rather than asking for a refusal.
+  useEffect(() => {
+    if (!search.modes.includes(searchMode)) setSearchMode("keyword");
+  }, [search.modes, searchMode]);
+  // While words are in the box the best match comes first, unless the reader
+  // picks another order for this search; the saved sort is left as it was.
+  const searchOn = filter.text.trim() !== "";
+  const [searchSort, setSearchSort] = useState<ShownSort>("best");
+  useEffect(() => {
+    if (!searchOn) setSearchSort("best");
+  }, [searchOn]);
+  const shownSort: ShownSort = searchOn ? searchSort : sort;
+  const chooseSort = (next: ShownSort): void => {
+    if (searchOn) setSearchSort(next);
+    else if (next !== "best") setSort(next);
+  };
   // Filters never hide what waits on the developer; only the order follows the sort.
   const waiting = (board?.free_cards ?? [])
     .map((card) => ({
@@ -352,8 +407,18 @@ export default function KanbanPage({
   const selectedRun = sortedRuns.find((r) => r.runId === selectedRunId) ?? null;
   const shownRunId = selectedRun?.runId ?? null;
   const view = useMemo(
-    () => (board === null ? null : viewBoard(board, shownRunId, sort, filter)),
-    [board, shownRunId, sort, filter],
+    () =>
+      board === null
+        ? null
+        : viewBoard(
+            board,
+            shownRunId,
+            shownSort,
+            filter,
+            search.found,
+            search.rank,
+          ),
+    [board, shownRunId, shownSort, filter, search.found, search.rank],
   );
   const authors = useMemo(
     () => (board === null ? [] : cardAuthors(board, shownRunId)),
@@ -369,8 +434,11 @@ export default function KanbanPage({
       refresh();
     }
     if (board === null) return;
-    const holder = [...board.cards, ...board.free_cards].find((c) =>
-      c.questions.some((q) => q.id === linked.id),
+    // A comment's push opens the card it is on, as a question's does.
+    const holder = [...board.cards, ...board.free_cards].find(
+      (c) =>
+        c.questions.some((q) => q.id === linked.id) ||
+        c.comments.some((e) => e.id === linked.id),
     );
     if (holder === undefined) {
       if (board === boardAtTap.current.board) return;
@@ -391,6 +459,28 @@ export default function KanbanPage({
       : board.cards.filter((c) => c.run_id === selectedRun.runId).length;
 
   const cardShown = openCard !== null;
+  // The board gives its place to a card shown or a card being made.
+  const away = cardShown || creating;
+  const closeNew = (then: "button" | "notice"): void => {
+    backFromNew.current = then;
+    setCreating(false);
+  };
+  const newCard =
+    board !== null && !away ? (
+      <Button
+        ref={newCardButton}
+        variant="outline"
+        size={isPhoneBuild() ? "touch" : "sm"}
+        data-testid="kanban-new-card-open"
+        onClick={() => {
+          setNotice(null);
+          setCreating(true);
+        }}
+      >
+        <HugeiconsIcon icon={Add01Icon} aria-hidden="true" />
+        New card
+      </Button>
+    ) : null;
   return (
     // Container queries, not viewport ones: the board lays out by its own box,
     // which may be a sidebar in a wide window. A card shown is exactly as tall
@@ -402,8 +492,12 @@ export default function KanbanPage({
       data-board-page=""
       // Clip, not hidden: a hidden overflow makes this box a scroller of its
       // own, which never scrolls, and the finder would stick to it instead
-      // of to the view that does.
-      className={`flex ${cardShown ? "h-dvh" : "min-h-dvh"} flex-col gap-4 overflow-x-clip p-4 @min-[48rem]:p-6`}
+      // of to the view that does. A card shown or being made is exactly as
+      // tall as the page and scrolls inside itself: clipped both ways, the
+      // view around it has nothing to scroll, so neither the phone's focus
+      // scroll nor a field brought above the keyboard can slide the page
+      // and leave a gap under the card.
+      className={`flex ${away ? "h-dvh overflow-clip" : "min-h-dvh overflow-x-clip"} flex-col gap-4 p-4 @min-[48rem]:p-6`}
     >
       <header className="flex flex-wrap items-center gap-3">
         {actions ? (
@@ -413,14 +507,18 @@ export default function KanbanPage({
             <h1 className="text-2xl font-semibold tracking-tight">
               {VIEW_NAME.kanban}
             </h1>
+            {newCard}
             <div className="ml-auto flex flex-wrap items-center gap-1">
               {actions}
             </div>
           </div>
         ) : (
-          <h1 className="text-2xl font-semibold tracking-tight">
-            {VIEW_NAME.kanban}
-          </h1>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <h1 className="text-2xl font-semibold tracking-tight">
+              {VIEW_NAME.kanban}
+            </h1>
+            {newCard}
+          </div>
         )}
         {sortedRuns.length > 0 && (
           <>
@@ -473,19 +571,24 @@ export default function KanbanPage({
           card shows through it. */}
       {board !== null && view !== null && view.total > 0 && (
         <div
-          hidden={cardShown}
+          hidden={away}
           data-testid="kanban-finder-bar"
           className="sticky top-0 z-10 -mx-4 border-b bg-background px-4 py-2 @min-[48rem]:-mx-6 @min-[48rem]:px-6"
         >
           <BoardFinder
-            sort={sort}
-            onSort={setSort}
+            sort={shownSort}
+            onSort={chooseSort}
             filter={filter}
             onFilter={setFilter}
             columns={board.columns}
             authors={authors}
             shown={view.shown}
             total={view.total}
+            mode={searchMode}
+            modes={search.modes}
+            onMode={setSearchMode}
+            searching={search.searching}
+            searchError={search.error}
           />
         </div>
       )}
@@ -509,7 +612,7 @@ export default function KanbanPage({
           its lifecycle meaning is theirs to know — say so instead of guessing. */}
       {selectedRun?.status === "unknown" && (
         <p
-          hidden={cardShown}
+          hidden={away}
           className="text-muted-foreground"
           data-testid="kanban-status-unknown"
         >
@@ -575,7 +678,7 @@ export default function KanbanPage({
           waits on the developer is named up top, one action each. */}
       {waiting.length > 0 && (
         <section
-          hidden={cardShown}
+          hidden={away}
           aria-labelledby="kanban-waiting-title"
           data-testid="kanban-waiting"
           className="flex flex-col gap-2"
@@ -628,7 +731,7 @@ export default function KanbanPage({
 
       {board !== null && sortedRuns.length === 0 && (
         <p
-          hidden={cardShown}
+          hidden={away}
           className="text-muted-foreground"
           data-testid="kanban-empty"
         >
@@ -643,7 +746,7 @@ export default function KanbanPage({
       {board !== null &&
         (selectedRun !== null || boardCards > 0 || openCard !== null) && (
           <div
-            hidden={cardShown}
+            hidden={away}
             className="flex min-h-0 flex-1 flex-col gap-3"
             data-testid="kanban-board"
           >
@@ -680,6 +783,19 @@ export default function KanbanPage({
             </footer>
           </div>
         )}
+
+      {creating && board !== null && (
+        <NewCardPanel
+          client={seam}
+          columns={board.columns}
+          onClose={() => closeNew("button")}
+          onCreated={(title) => {
+            setNotice(`Created “${title}”.`);
+            closeNew("notice");
+            refresh();
+          }}
+        />
+      )}
 
       {/* Always mounted, as the board is: what was said on a card stays said
           when the reader comes back to it. */}

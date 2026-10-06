@@ -35,7 +35,6 @@ export const claude: Theme = {
         sidebarAccentForeground: "#f5f4ee",
         sidebarBorder: "rgba(245,244,238,0.10)",
         sidebarRing: "#d97757",
-        radius: "0.5rem",
       },
       terminal: {
         cursor: "#d97757",
@@ -90,7 +89,6 @@ export const claude: Theme = {
         sidebarAccentForeground: "#3d3a2f",
         sidebarBorder: "rgba(61,58,47,0.12)",
         sidebarRing: "#c15f3c",
-        radius: "0.5rem",
       },
       terminal: {
         cursor: "#c15f3c",

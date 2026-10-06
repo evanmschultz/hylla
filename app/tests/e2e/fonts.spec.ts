@@ -1,5 +1,5 @@
-import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
 import {
   installTauriShellBridge,
@@ -112,7 +112,7 @@ async function openApp(
 type Drawn = {
   /** The root size every rem text size is read against. */
   root: number;
-  /** A Tailwind spacing utility, which the font size must leave alone. */
+  /** A Tailwind spacing utility, which grows with the font size (DL-550). */
   pad: number;
   ui: number;
   uiFamily: string;
@@ -201,8 +201,8 @@ test("the General size and faces reach the interface, the terminal and the edito
   const bigger = await drawn(page);
   expect(bigger.root).toBeCloseTo((16 * 18) / 14, 1);
   expect(bigger.editor).toBeCloseTo((13 * 18) / 14, 1);
-  // Text only: spacing keeps its px, since zoom is what scales layout.
-  expect(bigger.pad).toBe(8);
+  // Spacing is rem as well, so the layout grows with the text it holds.
+  expect(bigger.pad).toBeCloseTo((8 * 18) / 14, 1);
   await page.screenshot({ path: info.outputPath("app-font-18.png") });
 
   await set(page, "setUiFontFamily", "Georgia");

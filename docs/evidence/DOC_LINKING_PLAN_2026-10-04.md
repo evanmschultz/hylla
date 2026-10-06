@@ -160,7 +160,7 @@ section 9 lists what differs from the board card. The changelog is at the end.
 - Only one of three was a language server, and it was `typescript-language-server`, which today's seed no longer ships (`tsc --lsp`).
 - So none of the three says what blocks Hylla on current main. Only a fresh run does (L8z).
 
-**This repo, measured by the first pass** (104 tracked `.md` files outside `docs/archive/`; not re-measured):
+**This repo, measured by the first pass** (104 tracked `.md` files outside the archive folder, deleted under DL-540; not re-measured):
 - 37 relative Markdown links: 4 doc-to-doc, 14 to other existing paths, 19 that resolve to nothing.
 - One link cycle: `docs/BOARD_CHANNEL.md` ↔ `docs/BOARD_SETUP.md`.
 - 2,650 code spans that are a code-file path; 917 exist from the repo root.

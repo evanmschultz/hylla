@@ -61,12 +61,15 @@ const pool = vi.hoisted(() => {
     } | null;
     // Each focus asked of the pool, and whether it came from a show or a tap.
     focus: string[];
+    // The installed terminal face's load, held open by a test; null is loaded.
+    faceLoad: Promise<void> | null;
   } = {
     bound: new Map(),
     ownsSize: new Map(),
     fitOnBind: null,
     adapter: null,
     focus: [],
+    faceLoad: null,
   };
   const decode = (d: string | Uint8Array) =>
     typeof d === "string" ? d : new TextDecoder().decode(d);
@@ -158,6 +161,7 @@ vi.mock("./rendererPool", () => {
       pool.state.bound.delete(id);
     },
     discardRetainedSlot: noop,
+    ensureTerminalFace: () => pool.state.faceLoad ?? Promise.resolve(),
     isLeafAltScreen: () => false,
     parkLeafSlot: noop,
     refreshLeafSlot: noop,
@@ -242,7 +246,32 @@ afterEach(() => {
   pool.state.ownsSize.clear();
   pool.state.fitOnBind = null;
   pool.state.focus = [];
+  pool.state.faceLoad = null;
   link.heard = [];
+});
+
+// WebGL draws an installed font only once it is registered as a web font; a
+// terminal bound before that sizes and draws its first screen in another font.
+describe("a terminal's first draw", () => {
+  it("waits for the terminal's installed face to load", async () => {
+    let faceLoaded = () => {};
+    pool.state.faceLoad = new Promise<void>((r) => {
+      faceLoaded = r;
+    });
+    const leafId = nextLeaf++;
+    renderHook(() =>
+      session.useTerminalSession({
+        leafId,
+        container: { current: document.createElement("div") },
+        visible: true,
+      }),
+    );
+    // Long enough for everything else the session waits on to settle.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(pool.state.bound.has(leafId)).toBe(false);
+    faceLoaded();
+    await waitFor(() => expect(pool.state.bound.has(leafId)).toBe(true));
+  });
 });
 
 // Whether a show may focus is the pool's to say (`focusSlotOnShow`); the

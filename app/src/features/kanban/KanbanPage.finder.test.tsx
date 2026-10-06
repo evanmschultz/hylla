@@ -2,6 +2,8 @@
 
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import {
+  type BoardSearchAnswer,
+  type BoardSearchRequest,
   createHyllaClient,
   type KanbanBoard,
   type KanbanFreeCard,
@@ -30,12 +32,25 @@ await vi.hoisted(async () => {
 });
 
 let board: KanbanBoard;
+/** Every board search the page asked the desktop, in order. */
+let asked: BoardSearchRequest[];
+/** What the desktop's board search answers. */
+let answer: (request: BoardSearchRequest) => BoardSearchAnswer;
 beforeEach(() => {
   stubDraftStorage();
   board = five();
+  asked = [];
+  answer = () => ({
+    at_seq: 1,
+    cards: [],
+    matched: 0,
+    truncated: false,
+    next_cursor: null,
+    modes: ["keyword"],
+  });
   let mark = 0;
   mockWindows("main");
-  mockIPC((cmd) => {
+  mockIPC((cmd, args) => {
     switch (cmd) {
       case "hylla_kanban_board":
         return board;
@@ -44,6 +59,11 @@ beforeEach(() => {
         return { mark: String(mark) };
       case "hylla_workflow_events":
         return { items: [], truncated: false };
+      case "hylla_board_search": {
+        const request = (args as { request: BoardSearchRequest }).request;
+        asked.push(request);
+        return answer(request);
+      }
       default:
         throw `the test's desktop has no ${cmd}`;
     }
@@ -65,6 +85,7 @@ function five(): KanbanBoard {
     version: `${key}-v`,
     author: key === "e" ? "evan" : "orchestrator",
     created_seq: seq,
+    topped_seq: seq,
     updated_seq: seq,
     comments: [],
     questions: [
@@ -195,6 +216,119 @@ describe("the board's finder (DL-517)", () => {
         .map((b) => b.textContent),
     ).toEqual(["Waiting on you"]);
     expect(screen.getByTestId("kanban-shown").textContent).toBe("5 of 5 cards");
+  }, 60_000);
+});
+
+describe("the search box asks the one board search (DL-531)", () => {
+  const shownIds = () =>
+    [...document.querySelectorAll("[data-column] [data-board-card-id]")].map(
+      (e) => e.getAttribute("data-board-card-id")?.split("/").pop(),
+    );
+
+  it("sends the words, every word needed, and shows only the cards it found", async () => {
+    answer = (request) => ({
+      at_seq: 1,
+      // A card whose title holds none of the words: the comment it matched
+      // in is the desktop's to know, never this side's.
+      cards:
+        request.query === "heron sighting"
+          ? [
+              {
+                id: "hylla.work@main/card/d",
+                key: "d",
+                score: 1,
+                reasons: [],
+              },
+            ]
+          : [],
+      matched: request.query === "heron sighting" ? 1 : 0,
+      truncated: false,
+      next_cursor: null,
+      modes: ["keyword"],
+    });
+    page();
+    const box = await screen.findByRole("searchbox", { name: "Search cards" });
+    fireEvent.change(box, { target: { value: "heron sighting" } });
+    await waitFor(() => expect(shownIds()).toEqual(["d"]));
+    expect(asked[asked.length - 1]).toEqual({
+      query: "heron sighting",
+      mode: "keyword",
+      every_word: true,
+    });
+    expect(screen.getByTestId("kanban-shown").textContent).toBe("1 of 5 cards");
+    // While searching, the best match comes first and the sort says so.
+    expect(
+      screen
+        .getByTestId("kanban-sort")
+        .textContent?.replace(/\s+/g, " ")
+        .trim(),
+    ).toBe("Sort: Best match");
+    // With embeddings off, the host offers words alone, so no mode is shown.
+    expect(screen.queryByTestId("kanban-search-mode")).toBeNull();
+  }, 60_000);
+
+  it("offers search by meaning only when the host does, and sends the mode chosen", async () => {
+    // jsdom lays out nothing; the select scrolls its chosen option into view.
+    Element.prototype.scrollIntoView ??= () => {};
+    // Meaning ranks every card; the nearest is first in the answer, and a
+    // board shown best match first puts it first in its column.
+    const ranked = ["e", "b", "a"].map((key, i) => ({
+      id: `hylla.work@main/card/${key}`,
+      key,
+      score: 0.9 - i / 10,
+      reasons: [],
+    }));
+    answer = (request) => ({
+      at_seq: 1,
+      cards: request.mode === "vector" ? ranked : [],
+      matched: request.mode === "vector" ? 3 : 0,
+      truncated: false,
+      next_cursor: null,
+      modes: ["keyword", "vector", "mixed"],
+    });
+    page();
+    const mode = await screen.findByTestId("kanban-search-mode");
+    expect(mode.textContent?.replace(/\s+/g, " ").trim()).toBe(
+      "Search by: Words",
+    );
+    expect(screen.getByRole("combobox", { name: "Search by:" })).toBe(mode);
+    fireEvent.click(mode);
+    fireEvent.click(await screen.findByRole("option", { name: "Meaning" }));
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search cards" }), {
+      target: { value: "bird watching" },
+    });
+    // Backlog holds a, b and e (newest first a, b, e); best match puts e first.
+    await waitFor(() => expect(shownIds()).toEqual(["e", "b", "a"]));
+    expect(asked[asked.length - 1]).toEqual({
+      query: "bird watching",
+      mode: "vector",
+      every_word: false,
+    });
+  }, 60_000);
+
+  it("says a refused search out loud and shows no card as a match", async () => {
+    answer = (request) => {
+      if (request.query !== undefined)
+        throw "vector board search needs board embeddings, which are off. Turn them on in the `board.search` setting, or search by keyword.";
+      return {
+        at_seq: 1,
+        cards: [],
+        matched: 0,
+        truncated: false,
+        next_cursor: null,
+        modes: ["keyword"],
+      };
+    };
+    page();
+    fireEvent.change(
+      await screen.findByRole("searchbox", { name: "Search cards" }),
+      { target: { value: "anything" } },
+    );
+    const alert = await screen.findByTestId("kanban-search-error");
+    expect(alert.getAttribute("role")).toBe("alert");
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(alert.textContent).toContain("board.search");
+    expect(shownIds()).toEqual([]);
   }, 60_000);
 });
 

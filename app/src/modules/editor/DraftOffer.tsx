@@ -1,0 +1,64 @@
+import { Button } from "@/components/ui/button";
+import { useId } from "react";
+
+type Props = {
+  savedAt: number;
+  /**
+   * The file could not be opened, so there is no text to restore the edits
+   * into: they can be saved as a new file there instead.
+   */
+  unopened: boolean;
+  busy?: boolean;
+  onRestore: () => void;
+  onSaveAsNew: () => void;
+  onDiscard: () => void;
+};
+
+/**
+ * Edits the phone kept for a file, offered until the person picks: put them
+ * back (or, with no file to put them in, save them as one), or delete them.
+ * Phone-only, so its controls are finger size.
+ */
+export function DraftOffer({
+  savedAt,
+  unopened,
+  busy = false,
+  onRestore,
+  onSaveAsNew,
+  onDiscard,
+}: Props) {
+  const titleId = useId();
+  return (
+    <div
+      role="alert"
+      aria-labelledby={titleId}
+      data-tone="warning"
+      className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 bg-amber-500/15 px-3 py-2 text-xs text-foreground"
+    >
+      {/* Two lines of why get the width to themselves; the choices go below. */}
+      <div className={unopened ? "min-w-0 basis-full" : "min-w-0 flex-1"}>
+        <p id={titleId}>
+          Unsaved edits from {new Date(savedAt).toLocaleString()}
+        </p>
+        {unopened ? <p>The file could not be opened.</p> : null}
+      </div>
+      {unopened ? (
+        <Button
+          variant="outline"
+          size="touch"
+          disabled={busy}
+          onClick={onSaveAsNew}
+        >
+          Save as new file
+        </Button>
+      ) : (
+        <Button variant="outline" size="touch" onClick={onRestore}>
+          Restore
+        </Button>
+      )}
+      <Button variant="ghost" size="touch" disabled={busy} onClick={onDiscard}>
+        Discard
+      </Button>
+    </div>
+  );
+}

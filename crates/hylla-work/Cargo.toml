@@ -14,6 +14,10 @@ authors.workspace = true
 hylla-config = { path = "../hylla-config" }
 hylla-llm = { path = "../hylla-llm" }
 hylla-model = { path = "../hylla-model" }
+# The corpus query's keyword, vector and fusion stages, which board search reuses.
+hylla-search = { path = "../hylla-search" }
+# The board search setting every surface searches under.
+hylla-settings = { path = "../hylla-settings" }
 hylla-storage = { path = "../hylla-storage" }
 hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 futures = { workspace = true }
@@ -23,6 +27,7 @@ thiserror = { workspace = true }
 uuid = { workspace = true }
 camino = { workspace = true }
 sha2 = { workspace = true }
+time = { workspace = true }
 tokio = { workspace = true }
 
 # WHY: opening a named pipe blocks until a writer appears; `O_NONBLOCK` lets an

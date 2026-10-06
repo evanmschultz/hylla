@@ -14,10 +14,12 @@ use async_trait::async_trait;
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_llm::{BatchLimits, BoundedEmbedder, Embedder, GuardConfig, LlmError, TokenCounter};
+use hylla_model::UnitWeight;
 use hylla_work::{
     AttachPolicy, AttachmentFile, Author, BoardEmbedder, BoardQuery, BoardSearch, BoardSearchPage,
-    BoardVectors, CardKind, CardState, DeclaredColumns, MatchField, MatchVia, NewCard, NewQuestion,
-    NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkLimits, WorkNodeKind,
+    BoardVectors, CardKind, CardState, DeclaredColumns, MatchField, MatchVia, MixedWeights,
+    NewCard, NewQuestion, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkLimits,
+    WorkNodeKind,
 };
 
 const DIM: u32 = 16;
@@ -363,6 +365,79 @@ async fn a_limit_pages_through_every_match_and_a_changed_board_refuses_the_curso
     ));
 }
 
+/// The store's full-text index answers twenty rows a page. A board search
+/// reads every one of its pages, so a word on 45 cards finds 45, and a page
+/// the caller asks for says how many more there are and where they start.
+#[tokio::test]
+async fn keyword_search_reads_past_the_index_page_and_reports_every_cut() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    for i in 0..45 {
+        card(&work, &format!("k{i:02}"), "backlog", "egret", "x").await;
+    }
+    let all = work
+        .search_board(&search(keyword("egret")), None)
+        .await
+        .expect("search");
+    assert_eq!(all.matched, 45);
+    assert_eq!(all.cards.len(), 45, "no limit asked, none applied");
+    assert!(!all.truncated && all.next_cursor.is_none());
+
+    let mut req = BoardSearch {
+        query: keyword("egret"),
+        limit: NonZeroUsize::new(20),
+        ..BoardSearch::default()
+    };
+    let mut seen = BTreeSet::new();
+    let mut sizes = Vec::new();
+    loop {
+        let page = work.search_board(&req, None).await.expect("page");
+        assert_eq!(page.matched, 45, "every page names the whole count");
+        assert_eq!(page.truncated, page.next_cursor.is_some());
+        sizes.push(page.cards.len());
+        seen.extend(page.cards.iter().map(|c| c.key.clone()));
+        match page.next_cursor {
+            Some(next) => req.after = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(sizes, vec![20, 20, 5]);
+    assert_eq!(seen.len(), 45, "every match once");
+}
+
+/// Any word by default; with `every_word`, only cards holding all of them,
+/// counting the whole thread, so a word in a comment and one in the title
+/// together make a match.
+#[tokio::test]
+async fn every_word_keeps_only_cards_holding_all_the_words_across_their_thread() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let both = card(&work, "both", "backlog", "linked notes", "x").await;
+    note(&work, WorkNodeKind::Comment, "both-c", &both, "about files").await;
+    card(&work, "one", "backlog", "linked list", "y").await;
+    let any = work
+        .search_board(&search(keyword("linked files")), None)
+        .await
+        .expect("any");
+    assert_eq!(
+        keys(&any).into_iter().collect::<BTreeSet<_>>(),
+        BTreeSet::from(["both", "one"])
+    );
+    let all = work
+        .search_board(
+            &BoardSearch {
+                query: keyword("linked files"),
+                every_word: true,
+                ..BoardSearch::default()
+            },
+            None,
+        )
+        .await
+        .expect("all");
+    assert_eq!(keys(&all), vec!["both"]);
+    assert_eq!(all.report.not_matched, 1);
+}
+
 #[tokio::test]
 async fn a_query_with_no_word_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -509,6 +584,19 @@ fn vector(text: &str) -> Option<BoardQuery> {
     Some(BoardQuery::Vector(text.to_owned()))
 }
 
+/// Mixed weights on the range the shipped corpus weights declare.
+fn mixed_weights(keyword: f64, vector: f64) -> MixedWeights {
+    let mut declared = Cascade::new();
+    declared.push(Layer::defaults(hylla_config::WEIGHTS_DEFAULTS_TOML).expect("weights"));
+    let range = hylla_config::resolve_weights_config(&declared).expect("weights resolve");
+    MixedWeights {
+        keyword: UnitWeight::new(keyword).expect("unit"),
+        vector: UnitWeight::new(vector).expect("unit"),
+        base_scale: range.base_scale.value,
+        relevance_half_saturation: range.relevance_half_saturation.value,
+    }
+}
+
 #[tokio::test]
 async fn vector_and_mixed_search_without_embeddings_are_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -518,7 +606,7 @@ async fn vector_and_mixed_search_without_embeddings_are_refused() {
         vector("anything"),
         Some(BoardQuery::Mixed {
             text: "anything".to_owned(),
-            rrf_k: NonZeroU32::new(60).expect("non-zero"),
+            weights: mixed_weights(1.0, 1.0),
         }),
     ] {
         assert!(matches!(
@@ -741,10 +829,12 @@ async fn a_failing_model_fails_the_search_loudly_and_writes_no_vector() {
     );
 }
 
-/// Each card's mixed score is the sum, over the keyword and vector rankings it
-/// appears in, of `1 / (rrf_k + rank)`, and it keeps both lists' reasons.
+/// Each card's mixed score is the corpus fusion stage's: its keyword score and
+/// its vector score, each put on the declared range by the corpus
+/// normalisers, averaged by the declared weights, a leg that did not rank it
+/// counting 0. It keeps both legs' reasons.
 #[tokio::test]
-async fn mixed_search_fuses_both_rankings_by_reciprocal_rank() {
+async fn mixed_search_fuses_both_rankings_by_the_corpus_fusion_stage() {
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;
     card(
@@ -766,7 +856,7 @@ async fn mixed_search_fuses_both_rankings_by_reciprocal_rank() {
     card(&work, "other", "backlog", "garden", "water the tomatoes").await;
     let vectors = vectors(&work, fixture(), 8192).await;
     let text = "kestrel flight";
-    let k = NonZeroU32::new(60).expect("non-zero");
+    let weights = mixed_weights(1.0, 0.5);
     let kw = work
         .search_board(&search(keyword(text)), None)
         .await
@@ -779,7 +869,7 @@ async fn mixed_search_fuses_both_rankings_by_reciprocal_rank() {
         .search_board(
             &search(Some(BoardQuery::Mixed {
                 text: text.to_owned(),
-                rrf_k: k,
+                weights,
             })),
             Some(&vectors),
         )
@@ -795,21 +885,38 @@ async fn mixed_search_fuses_both_rankings_by_reciprocal_rank() {
         3,
         "the vector list ranks every embedded card"
     );
-    let share = |page: &BoardSearchPage, key: &str| {
+    let raw = |page: &BoardSearchPage, key: &str| {
         page.cards
             .iter()
-            .position(|c| c.key == key)
-            .map_or(0.0, |i| 1.0 / (f64::from(k.get()) + (i + 1) as f64))
+            .find(|c| c.key == key)
+            .and_then(|c| c.score)
     };
     for hit in &mixed.cards {
-        let expected = share(&kw, &hit.key) + share(&vc, &hit.key);
+        #[allow(clippy::cast_possible_truncation)]
+        let keyword = raw(&kw, &hit.key).map_or(0.0, |s| {
+            f64::from(hylla_search::normalize_relevance(
+                s as f32,
+                weights.relevance_half_saturation,
+                weights.base_scale,
+            ))
+        });
+        #[allow(clippy::cast_possible_truncation)]
+        let vector = raw(&vc, &hit.key).map_or(0.0, |s| {
+            f64::from(hylla_search::normalize_cosine(s as f32, weights.base_scale))
+        });
+        let expected = (keyword * weights.keyword.get() + vector * weights.vector.get())
+            / (weights.keyword.get() + weights.vector.get());
         let got = hit.score.expect("scored");
         assert!(
-            (got - expected).abs() < 1e-12,
+            (got - expected).abs() < 1e-4,
             "{}: {got} vs {expected}",
             hit.key
         );
     }
+    assert!(
+        raw(&kw, "other").is_none(),
+        "control: one card is ranked by meaning alone"
+    );
     let scores: Vec<f64> = mixed
         .cards
         .iter()
@@ -857,6 +964,244 @@ async fn vectors_need_a_file_and_a_matching_width() {
         BoardVectors::new(work, embedder(fixture(), 8192)),
         Err(WorkError::VectorIndexAbsent)
     ));
+}
+
+/// A comment, a question and an answer are each their own embedded unit, so a
+/// search by the meaning of any one of them finds the card it is on, and says
+/// which piece matched.
+#[tokio::test]
+async fn every_comment_question_and_answer_is_its_own_unit_and_finds_its_card() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = card(&work, "a", "backlog", "plain card", "nothing here").await;
+    let comment = note(
+        &work,
+        WorkNodeKind::Comment,
+        "a-c",
+        &a,
+        "albatross migration",
+    )
+    .await;
+    let b = card(&work, "b", "backlog", "second", "nothing either").await;
+    let question = ask(&work, "b-q", &b, "lighthouse", "keeper lighthouse").await;
+    let c = card(&work, "c", "backlog", "third", "still nothing").await;
+    let other = ask(&work, "c-q", &c, "anything", "any route").await;
+    let answer = work
+        .answer(&other, orch(), "submarine periscope")
+        .await
+        .expect("answer");
+    let vectors = vectors(&work, fixture(), 8192).await;
+
+    let first = work
+        .search_board(&search(vector("albatross migration")), Some(&vectors))
+        .await
+        .expect("search");
+    assert_eq!(
+        first.report.embedded_now, 7,
+        "three cards, one comment, two questions, one answer"
+    );
+    for (text, key, field, node) in [
+        ("albatross migration", "a", MatchField::Comment, &comment.id),
+        ("keeper lighthouse", "b", MatchField::Question, &question.id),
+        ("submarine periscope", "c", MatchField::Answer, &answer.id),
+    ] {
+        let page = work
+            .search_board(&search(vector(text)), Some(&vectors))
+            .await
+            .expect("search");
+        assert_eq!(keys(&page)[0], key, "{text}: {:?}", page.cards);
+        let reason = &page.cards[0].reasons[0];
+        assert_eq!((reason.field, &reason.node), (field, node), "{text}");
+        assert_eq!(page.report.embedded_now, 0, "embedded once");
+    }
+}
+
+/// The same `work.db` file holding rows of another branch of this board and
+/// of another project. Neither a keyword, a vector nor a mixed search returns
+/// any of their cards, comments, questions or answers, though the rows are in
+/// the file, searchable, and the foreign vectors sit exactly on the query.
+#[tokio::test]
+async fn a_search_never_returns_another_branchs_or_projects_cards_or_comments() {
+    use futures::TryStreamExt;
+    use hylla_model::{
+        ArtifactRef, ChangeSet, EdgeQuery, EmbeddingFacet, NodeIdBuilder, NodeQuery, Scope,
+        SearchQuery, Snapshot, SnapshotWindow, VectorSearchMode,
+    };
+    use hylla_storage::{EmbeddingOutcome, EmbeddingWrite};
+
+    // The other board, written by the real work graph in its own file.
+    let donor_dir = tempfile::tempdir().expect("tempdir");
+    let donor = open(&donor_dir).await;
+    let secret = card(&donor, "secret", "backlog", "zeppelin", "moor it").await;
+    note(
+        &donor,
+        WorkNodeKind::Comment,
+        "secret-c",
+        &secret,
+        "quokka zeppelin",
+    )
+    .await;
+    let q = ask(&donor, "secret-q", &secret, "zeppelin", "quokka zeppelin").await;
+    donor
+        .answer(&q, orch(), "quokka zeppelin")
+        .await
+        .expect("answer");
+    let own = donor
+        .search_board(&search(keyword("quokka")), None)
+        .await
+        .expect("donor search");
+    assert_eq!(
+        keys(&own),
+        vec!["secret"],
+        "control: the words are findable"
+    );
+    let rows: Vec<hylla_model::Node> = donor
+        .storage()
+        .nodes(NodeQuery::default())
+        .try_collect()
+        .await
+        .expect("donor rows");
+    let links: Vec<hylla_model::Edge> = donor
+        .storage()
+        .edges(EdgeQuery::default())
+        .try_collect()
+        .await
+        .expect("donor edges");
+    assert!(
+        rows.len() >= 4 && !links.is_empty(),
+        "control: a whole thread"
+    );
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    card(&work, "mine", "backlog", "airship", "moor the airship").await;
+    let vectors = vectors(&work, fixture(), 8192).await;
+    let store = vectors.graph().storage().as_ref();
+    let pull = Embedder::embed(&*fixture(), &["quokka zeppelin"])
+        .await
+        .expect("query vector")
+        .remove(0);
+    let once = SnapshotWindow::open(Snapshot::committed(1).expect("snapshot"));
+    let foreign_prefixes = ["hylla.work@feature/", "other.project@main/"];
+    for (artifact, branch) in [("hylla.work", "feature"), ("other.project", "main")] {
+        let foreign = ArtifactRef::new(artifact, branch).expect("artifact");
+        let scope = Scope::Artifact(foreign.clone());
+        let moved = |id: &hylla_model::NodeId| {
+            let rest = id
+                .as_str()
+                .strip_prefix("hylla.work@main/")
+                .expect("a work id");
+            NodeIdBuilder::new(&foreign).segment(rest).build()
+        };
+        let nodes: Vec<hylla_model::Node> = rows
+            .iter()
+            .map(|row| {
+                let mut row = row.clone();
+                row.core.id = moved(&row.core.id);
+                row.core.scope = scope.clone();
+                row.version = once;
+                row
+            })
+            .collect();
+        let edges = links
+            .iter()
+            .map(|edge| {
+                let mut edge = edge.clone();
+                edge.from = moved(&edge.from);
+                edge.to = moved(&edge.to);
+                edge.scope = scope.clone();
+                edge.version = once;
+                edge
+            })
+            .collect();
+        work.storage()
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: nodes.clone(),
+                edges,
+            })
+            .await
+            .expect("foreign rows");
+        let writes = nodes
+            .iter()
+            .map(|node| EmbeddingWrite {
+                node_id: node.core.id.clone(),
+                facet: EmbeddingFacet::Content,
+                expected_version_start: node.version.version_start,
+                expected_content_fingerprint: node.core.content_fingerprint(),
+                outcome: EmbeddingOutcome::Embedded(pull.clone()),
+            })
+            .collect();
+        hylla_search::vector::apply_embedding_outcomes(store, &scope, writes)
+            .await
+            .expect("foreign vectors");
+    }
+
+    // Controls: the foreign rows are in this file, and an unscoped read of the
+    // same index returns them.
+    let unscoped = hylla_search::search(
+        work.storage().as_ref(),
+        SearchQuery {
+            query: "quokka".to_owned(),
+            ..SearchQuery::default()
+        },
+    )
+    .await
+    .expect("unscoped keyword");
+    let near = hylla_search::vector_search(
+        store,
+        &pull,
+        NonZeroU32::new(64).expect("non-zero"),
+        None,
+        VectorSearchMode::Exact,
+    )
+    .await
+    .expect("unscoped vector");
+    for prefix in foreign_prefixes {
+        assert!(
+            unscoped
+                .items
+                .iter()
+                .any(|h| h.id.as_str().starts_with(prefix)),
+            "control: {prefix} keyword rows are in the file"
+        );
+        assert!(
+            near.iter().any(|h| h.id.as_str().starts_with(prefix)),
+            "control: {prefix} vectors are in the file"
+        );
+    }
+
+    let none = work
+        .search_board(&search(keyword("quokka zeppelin")), None)
+        .await
+        .expect("keyword");
+    assert!(none.cards.is_empty(), "{:?}", none.cards);
+    assert_eq!(none.matched, 0);
+    assert_eq!(none.report.on_board, 1, "only this board's card is counted");
+    for query in [
+        vector("quokka zeppelin"),
+        Some(BoardQuery::Mixed {
+            text: "quokka zeppelin".to_owned(),
+            weights: mixed_weights(1.0, 1.0),
+        }),
+    ] {
+        let page = work
+            .search_board(&search(query), Some(&vectors))
+            .await
+            .expect("search");
+        assert_eq!(keys(&page), vec!["mine"], "{:?}", page.cards);
+        for reason in page.cards.iter().flat_map(|c| &c.reasons) {
+            assert!(
+                reason.node.as_str().starts_with("hylla.work@main/"),
+                "{reason:?}"
+            );
+        }
+        assert_eq!(
+            page.report.newer_than_view, 0,
+            "no foreign vector was even seen"
+        );
+    }
 }
 
 // ------------------------------------------------------- real-model tier
@@ -918,4 +1263,33 @@ async fn real_model_ranks_a_card_by_meaning_not_shared_words() {
         .expect("search");
     assert_eq!(other.report.embedded_now, 0);
     assert_eq!(keys(&other)[0], "garden", "{:?}", other.cards);
+
+    // A comment is its own unit: its meaning finds the card it is on, though
+    // nothing on the card itself is near the query.
+    let ship = work
+        .node(&work.id_for(WorkNodeKind::Card, "ship").expect("id"))
+        .await
+        .expect("ship");
+    let comment = note(
+        &work,
+        WorkNodeKind::Comment,
+        "ship-c",
+        &ship,
+        "The cat knocked a mug of coffee onto the keyboard",
+    )
+    .await;
+    let spilled = work
+        .search_board(
+            &search(vector("someone spilled a drink on the computer")),
+            Some(&vectors),
+        )
+        .await
+        .expect("search");
+    assert_eq!(spilled.report.embedded_now, 1, "only the new comment");
+    assert_eq!(keys(&spilled)[0], "ship", "{:?}", spilled.cards);
+    let reason = &spilled.cards[0].reasons[0];
+    assert_eq!(
+        (reason.field, &reason.node),
+        (MatchField::Comment, &comment.id)
+    );
 }

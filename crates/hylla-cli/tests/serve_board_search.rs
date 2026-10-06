@@ -200,7 +200,8 @@ fn turning_embeddings_on_offers_and_serves_vector_and_mixed() {
         dir,
         (
             "hylla_settings_board_search_set",
-            json!({"embeddings": true, "embedding_model": "embed_board", "rrf_k": 60}),
+            json!({"embeddings": true, "embedding_model": "embed_board",
+                "keyword_weight": 1.0, "vector_weight": 1.0}),
         ),
     );
     let listed = one(dir, ("tools/list", json!({})));

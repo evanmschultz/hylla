@@ -1,4 +1,5 @@
 {
   "embeddings": false,
-  "rrf_k": 60
+  "keyword_weight": 1.0,
+  "vector_weight": 1.0
 }

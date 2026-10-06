@@ -1551,8 +1551,7 @@ mod tests {
     use super::*;
 
     /// A real (not mocked) in-memory storage fixture — the fast, no-Docker
-    /// tier `hylla-storage-sqlite` is built for (per this crate's own
-    /// `docs/DEPENDENCIES.md` ruling), used here only to give `HyllaServer`
+    /// tier `hylla-storage-sqlite` is built for, used here only to give `HyllaServer`
     /// a real `Arc<dyn Storage>` to hold.
     async fn test_storage() -> Arc<dyn hylla_storage::Storage> {
         let storage = SqliteStorage::open_in_memory().await.expect("open");

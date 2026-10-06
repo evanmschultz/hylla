@@ -91,8 +91,8 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 
 # The resolver every Bash hook shares, so a name bound to a program is read as
-# that program here exactly as the subagent gate reads it.
-from subagent_gate import bound_expansion
+# that program here exactly as every other hook reads it.
+from shell_words import bound_expansion
 
 # Command lines nested inside command lines: `$(...)`, `sh -c`, heredoc scripts.
 # Each level re-reads its text, so an unbounded depth would make the scan quadratic.

@@ -7,13 +7,10 @@
 //! are wired on this serve, the tool's advertised `mode` is `keyword` alone and
 //! a vector or mixed call is refused naming the setting.
 
-use std::collections::BTreeSet;
-use std::num::NonZeroUsize;
-
 use hylla_settings::{BOARD_SEARCH_KEY, BoardSearchSettings};
 use hylla_work::{
-    BoardEmbedder, BoardEmbedderError, BoardQuery, BoardSearch, BoardSearchPage, BoardVectors,
-    CardKind, CardState, MatchField, MatchVia, SearchMode, WorkError,
+    BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, CardKind, CardState, MatchField,
+    MatchVia, SearchMode, WorkError,
 };
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
@@ -33,7 +30,7 @@ pub enum BoardSearchMode {
     Keyword,
     /// Nearest meaning, through board embeddings.
     Vector,
-    /// Both rankings, fused by reciprocal rank.
+    /// Both rankings, fused by their declared weights.
     Mixed,
 }
 
@@ -50,6 +47,14 @@ impl BoardSearchMode {
             Self::Keyword => SearchMode::Keyword,
             Self::Vector => SearchMode::Vector,
             Self::Mixed => SearchMode::Mixed,
+        }
+    }
+
+    fn of(mode: SearchMode) -> Self {
+        match mode {
+            SearchMode::Keyword => Self::Keyword,
+            SearchMode::Vector => Self::Vector,
+            SearchMode::Mixed => Self::Mixed,
         }
     }
 
@@ -100,9 +105,13 @@ pub struct BoardSearchParams {
     /// How `query` matches: `keyword` finds any of its words in a card's
     /// title, text, comments, questions, answers, outcomes or file names,
     /// ranked by relevance; `vector` ranks by nearest meaning; `mixed` fuses
-    /// both by reciprocal rank. Omitted: `keyword`. Vector and mixed need board
+    /// both by the declared keyword and vector weights. Omitted: `keyword`.
+    /// Vector and mixed need board
     /// embeddings on.
     pub mode: Option<BoardSearchMode>,
+    /// `true`: a keyword match needs every word of `query` somewhere on the
+    /// card or its thread. Omitted or `false`: any one word matches.
+    pub every_word: Option<bool>,
     /// Keep cards in any of these columns. A run's card is in the column its
     /// body holds. An empty list keeps no card. Omitted: every column.
     pub columns: Option<Vec<String>>,
@@ -196,7 +205,7 @@ pub struct BoardSearchOutput {
 }
 
 /// Wire shape of the board search setting.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BoardSearchSettingsDto {
     /// Whether board text is embedded, offering vector and mixed search. Off
@@ -205,9 +214,22 @@ pub struct BoardSearchSettingsDto {
     /// The `models.<id>` row (see `hylla_settings_model_set`) whose model
     /// embeds the board. Required while `embeddings` is true.
     pub embedding_model: Option<String>,
-    /// Mixed search's reciprocal-rank-fusion constant (> 0): a card at rank
-    /// `r` in one list scores `1 / (rrf_k + r)` from it.
-    pub rrf_k: u32,
+    /// How much the keyword ranking counts in a mixed search, 0.0 to 1.0.
+    pub keyword_weight: f64,
+    /// How much the meaning ranking counts in a mixed search, 0.0 to 1.0;
+    /// not both 0.
+    pub vector_weight: f64,
+}
+
+impl BoardSearchSettingsDto {
+    fn into_settings(self) -> BoardSearchSettings {
+        BoardSearchSettings {
+            embeddings: self.embeddings,
+            embedding_model: self.embedding_model,
+            keyword_weight: self.keyword_weight,
+            vector_weight: self.vector_weight,
+        }
+    }
 }
 
 /// `hylla_settings_board_search_get` output.
@@ -240,40 +262,26 @@ pub(crate) enum BoardSearchToolError {
     /// The serve is pinned to a card; the board is the orchestrator's.
     #[error("`{TOOL}` is orchestrator-only; this serve is pinned to card `{pinned}`")]
     OrchOnly { pinned: String },
-    /// Vector or mixed asked while board embeddings are off or undeclared.
-    #[error(
-        "`{mode}` board search needs board embeddings, which are off; turn them on with hylla_settings_board_search_set (setting `{BOARD_SEARCH_KEY}`), or search by keyword"
-    )]
-    EmbeddingsOff { mode: &'static str },
-    /// Embeddings are on, but this serve holds no model declarations.
-    #[error(
-        "board embeddings are on, but this serve was started without its model declarations; restart it"
-    )]
-    ModelsNotWired,
-    /// The named model does not resolve.
-    #[error("board embedding model refused: {0}")]
-    Model(#[from] BoardEmbedderError),
-    /// A limit of zero.
-    #[error("`{TOOL}` refused: limit must be greater than zero")]
-    ZeroLimit,
-    /// The work graph refused or failed.
+    /// The shared board search refused or failed.
     #[error("`{TOOL}`: {0}")]
-    Work(#[from] WorkError),
-    /// settings.db refused or failed.
+    Search(#[from] BoardSearchRefusal),
+    /// settings.db is not wired on this serve.
     #[error(transparent)]
     Settings(#[from] SettingsModelToolError),
 }
 
 impl BoardSearchToolError {
     fn code(&self) -> &'static str {
+        use BoardSearchRefusal as R;
         match self {
             Self::WorkNotConfigured => "work-not-configured",
             Self::OrchOnly { .. } => "settings-admin-forbidden",
-            Self::EmbeddingsOff { .. } => "board-embeddings-off",
-            Self::ModelsNotWired => "board-models-not-wired",
-            Self::Model(_) => "board-embedding-model-invalid",
-            Self::ZeroLimit => "limit-invalid",
-            Self::Work(e) => match e {
+            Self::Search(R::EmbeddingsOff { .. }) => "board-embeddings-off",
+            Self::Search(R::ModelsNotWired) => "board-models-not-wired",
+            Self::Search(R::Model(_)) => "board-embedding-model-invalid",
+            Self::Search(R::Weights(_)) => "board-ranking-weights-invalid",
+            Self::Search(R::ZeroLimit) => "limit-invalid",
+            Self::Search(R::Work(e)) => match **e {
                 WorkError::EmptyQuery => "query-empty",
                 WorkError::BadSearchCursor { .. } => "cursor-invalid",
                 WorkError::SearchCursorStale { .. } => "cursor-stale",
@@ -282,41 +290,34 @@ impl BoardSearchToolError {
                 WorkError::VectorWidthMismatch { .. } => "board-vector-width-mismatch",
                 _ => "work-graph-failed",
             },
-            Self::Settings(SettingsModelToolError::Settings(
-                hylla_settings::SettingsError::InvalidBoardSearch { .. },
-            )) => "invalid-board-search",
-            Self::Settings(_) => "settings-failed",
+            Self::Search(R::Settings(e))
+                if matches!(
+                    **e,
+                    hylla_settings::SettingsError::InvalidBoardSearch { .. }
+                ) =>
+            {
+                "invalid-board-search"
+            }
+            Self::Search(R::Settings(_)) | Self::Settings(_) => "settings-failed",
         }
     }
 
     /// The field a refused declaration names, so a caller need not parse prose.
     fn field(&self) -> Option<&'static str> {
         match self {
-            Self::Settings(SettingsModelToolError::Settings(
-                hylla_settings::SettingsError::InvalidBoardSearch { field, .. },
-            )) => Some(field),
+            Self::Search(BoardSearchRefusal::Settings(e)) => match **e {
+                hylla_settings::SettingsError::InvalidBoardSearch { field, .. } => Some(field),
+                _ => None,
+            },
             _ => None,
         }
     }
 
     fn is_internal(&self) -> bool {
         match self {
-            Self::WorkNotConfigured | Self::ModelsNotWired => true,
-            Self::Work(e) => !matches!(
-                e,
-                WorkError::EmptyQuery
-                    | WorkError::BadSearchCursor { .. }
-                    | WorkError::SearchCursorStale { .. }
-                    | WorkError::QueryTooLong { .. }
-            ),
-            Self::Settings(SettingsModelToolError::Settings(inner)) => {
-                !inner.is_declaration_refusal()
-            }
-            Self::Settings(_) => true,
-            Self::OrchOnly { .. }
-            | Self::EmbeddingsOff { .. }
-            | Self::Model(_)
-            | Self::ZeroLimit => false,
+            Self::WorkNotConfigured | Self::Settings(_) => true,
+            Self::Search(refusal) => !refusal.is_caller_error(),
+            Self::OrchOnly { .. } => false,
         }
     }
 }
@@ -324,7 +325,10 @@ impl BoardSearchToolError {
 impl From<BoardSearchToolError> for rmcp::ErrorData {
     fn from(err: BoardSearchToolError) -> Self {
         let mut data = serde_json::json!({ "hylla_error": err.code() });
-        if matches!(err, BoardSearchToolError::EmbeddingsOff { .. }) {
+        if matches!(
+            err,
+            BoardSearchToolError::Search(BoardSearchRefusal::EmbeddingsOff { .. })
+        ) {
             data["setting"] = serde_json::Value::String(BOARD_SEARCH_KEY.to_owned());
         }
         if let Some(field) = err.field() {
@@ -342,7 +346,8 @@ fn settings_dto(s: &BoardSearchSettings) -> BoardSearchSettingsDto {
     BoardSearchSettingsDto {
         embeddings: s.embeddings,
         embedding_model: s.embedding_model.clone(),
-        rrf_k: s.rrf_k.get(),
+        keyword_weight: s.keyword_weight,
+        vector_weight: s.vector_weight,
     }
 }
 
@@ -359,9 +364,9 @@ fn field_name(field: MatchField) -> &'static str {
     }
 }
 
-fn output(page: BoardSearchPage, modes: Vec<BoardSearchMode>) -> BoardSearchOutput {
+fn output(page: BoardSearchAnswer) -> BoardSearchOutput {
     BoardSearchOutput {
-        at_seq: page.at.value() / hylla_model::Snapshot::SCALE,
+        at_seq: page.at_seq,
         cards: page
             .cards
             .into_iter()
@@ -398,21 +403,21 @@ fn output(page: BoardSearchPage, modes: Vec<BoardSearchMode>) -> BoardSearchOutp
         truncated: page.truncated,
         next_cursor: page.next_cursor,
         filtered: BoardSearchReportDto {
-            on_board: page.report.on_board,
-            not_in_columns: page.report.not_in_columns,
-            not_in_states: page.report.not_in_states,
-            not_matched: page.report.not_matched,
-            metadata_only_hits: page.report.metadata_only_hits,
-            embedded_now: page.report.embedded_now,
+            on_board: page.filtered.on_board,
+            not_in_columns: page.filtered.not_in_columns,
+            not_in_states: page.filtered.not_in_states,
+            not_matched: page.filtered.not_matched,
+            metadata_only_hits: page.filtered.metadata_only_hits,
+            embedded_now: page.filtered.embedded_now,
             not_embedded: page
-                .report
+                .filtered
                 .not_embedded
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
-            newer_than_view: page.report.newer_than_view,
+            newer_than_view: page.filtered.newer_than_view,
         },
-        modes,
+        modes: page.modes.into_iter().map(BoardSearchMode::of).collect(),
     }
 }
 
@@ -421,7 +426,7 @@ impl HyllaServer {
     /// One search over the board (orch-only).
     #[tool(
         name = "hylla_board_search",
-        description = "Orch-only: searches the board in one call. Filters keep cards in any of the given columns and any of the given states (active, archived, waiting); omit both for every card. A query matches by keyword (any word in a card's title, text, comments, questions, answers, outcomes or file names, ranked by relevance), vector (nearest meaning) or mixed (both, fused by reciprocal rank). Each card says why it matched. Every match is returned unless limit pages them; filtered counts what was left out."
+        description = "Orch-only: searches the board in one call. Filters keep cards in any of the given columns and any of the given states (active, archived, waiting); omit both for every card. A query matches by keyword (any word in a card's title, text, comments, questions, answers, outcomes or file names, ranked by relevance), vector (nearest meaning) or mixed (both, fused by the declared keyword and vector weights). Each card says why it matched. Every match is returned unless limit pages them; filtered counts what was left out."
     )]
     async fn hylla_board_search_tool(
         &self,
@@ -477,45 +482,21 @@ impl HyllaServer {
         }
     }
 
-    /// The board search setting, `None` when undeclared or no settings.db is
-    /// wired: either way only keyword search is offered.
-    async fn board_search_setting(
-        &self,
-    ) -> Result<Option<BoardSearchSettings>, BoardSearchToolError> {
-        let Ok(db) = self.settings_db() else {
-            return Ok(None);
-        };
-        Ok(db
-            .board_search()
+    /// The modes this serve offers now, as the shared board search decides
+    /// them. A setting that cannot be read offers what needs none.
+    async fn offered_board_search_modes(&self) -> Vec<BoardSearchMode> {
+        let setting = hylla_work::board_search_setting(self.settings_db().ok())
             .await
-            .map_err(SettingsModelToolError::from)?)
+            .ok()
+            .flatten();
+        hylla_work::offered_modes(setting.as_ref(), self.board_cascade())
+            .into_iter()
+            .map(BoardSearchMode::of)
+            .collect()
     }
 
-    /// The modes `setting` lets this serve offer.
-    fn offered_modes(&self, setting: Option<&BoardSearchSettings>) -> Vec<BoardSearchMode> {
-        let vectors = setting
-            .and_then(BoardSearchSettings::embedding_algo)
-            .is_some()
-            && self.board_cascade().is_some();
-        if vectors {
-            ALL_MODES.to_vec()
-        } else {
-            vec![BoardSearchMode::Keyword]
-        }
-    }
-
-    /// The vector side the setting names, opened on this serve's work.db.
-    async fn board_vectors(&self, algo: &str) -> Result<BoardVectors, BoardSearchToolError> {
-        let work = self
-            .work_graph()
-            .ok_or(BoardSearchToolError::WorkNotConfigured)?;
-        let cascade = self
-            .board_cascade()
-            .ok_or(BoardSearchToolError::ModelsNotWired)?;
-        let embedder = BoardEmbedder::resolve(cascade, algo)?;
-        Ok(BoardVectors::open(work, cascade, embedder).await?)
-    }
-
+    /// Runs the shared board search. No settings.db on this serve offers
+    /// keyword search alone.
     pub(crate) async fn run_board_search(
         &self,
         params: BoardSearchParams,
@@ -524,57 +505,33 @@ impl HyllaServer {
             .work_graph()
             .ok_or(BoardSearchToolError::WorkNotConfigured)?;
         self.refuse_pinned_board_search()?;
-        let setting = self.board_search_setting().await?;
-        let modes = self.offered_modes(setting.as_ref());
-        let limit = match params.limit {
-            Some(0) => return Err(BoardSearchToolError::ZeroLimit),
-            Some(n) => NonZeroUsize::new(n as usize),
-            None => None,
+        let request = BoardSearchRequest {
+            query: params.query,
+            mode: params.mode.map(BoardSearchMode::mode),
+            every_word: params.every_word.unwrap_or(false),
+            columns: params.columns,
+            states: params
+                .states
+                .map(|s| s.into_iter().map(CardStateWire::into_state).collect()),
+            limit: params.limit,
+            cursor: params.cursor,
         };
-        let mode = params.mode.unwrap_or(BoardSearchMode::Keyword).mode();
-        let algo = setting
-            .as_ref()
-            .and_then(BoardSearchSettings::embedding_algo);
-        let off = || BoardSearchToolError::EmbeddingsOff {
-            mode: mode.as_str(),
-        };
-        let query: Option<BoardQuery> = match params.query {
-            Some(_) if mode.needs_vectors() && algo.is_none() => return Err(off()),
-            Some(text) => Some(
-                mode.query(text, setting.as_ref().map(|s| s.rrf_k))
-                    .ok_or_else(off)?,
-            ),
-            None => None,
-        };
-        let vectors = match (&query, algo) {
-            (Some(q), Some(algo)) if q.needs_vectors() => Some(self.board_vectors(algo).await?),
-            _ => None,
-        };
-        let request = BoardSearch {
-            columns: params
-                .columns
-                .map(|c| c.into_iter().collect::<BTreeSet<String>>()),
-            states: params.states.map(|s| {
-                s.into_iter()
-                    .map(CardStateWire::into_state)
-                    .collect::<BTreeSet<CardState>>()
-            }),
-            query,
-            limit,
-            after: params.cursor,
-        };
-        let page = work.search_board(&request, vectors.as_ref()).await?;
-        Ok(output(page, modes))
+        let page = hylla_work::search_board_as_declared(
+            work,
+            self.settings_db().ok(),
+            self.board_cascade(),
+            request,
+        )
+        .await?;
+        Ok(output(page))
     }
 
     async fn run_board_search_settings_get(
         &self,
     ) -> Result<BoardSearchSettingsGetOutput, BoardSearchToolError> {
         let db = self.settings_db()?;
-        let settings = db
-            .board_search()
-            .await
-            .map_err(SettingsModelToolError::from)?
+        let settings = hylla_work::board_search_setting(Some(db))
+            .await?
             .as_ref()
             .map(settings_dto);
         Ok(BoardSearchSettingsGetOutput {
@@ -589,25 +546,17 @@ impl HyllaServer {
         &self,
         params: BoardSearchSettingsDto,
     ) -> Result<BoardSearchSettingsSetOutput, BoardSearchToolError> {
+        let work = self
+            .work_graph()
+            .ok_or(BoardSearchToolError::WorkNotConfigured)?;
         let db = self.settings_db()?;
-        let declared =
-            BoardSearchSettings::declare(params.embeddings, params.embedding_model, params.rrf_k)
-                .map_err(SettingsModelToolError::from)?;
-        if let Some(algo) = declared.embedding_algo() {
-            self.board_vectors(algo).await?;
-        }
-        db.board_search_set(&declared)
-            .await
-            .map_err(SettingsModelToolError::from)?;
-        let stored = db
-            .board_search()
-            .await
-            .map_err(SettingsModelToolError::from)?
-            .ok_or_else(|| {
-                SettingsModelToolError::from(hylla_settings::SettingsError::CorruptRow(format!(
-                    "settings `{BOARD_SEARCH_KEY}` absent after a successful write"
-                )))
-            })?;
+        let stored = hylla_work::declare_board_search(
+            work,
+            db,
+            self.board_cascade(),
+            params.into_settings(),
+        )
+        .await?;
         Ok(BoardSearchSettingsSetOutput {
             settings: settings_dto(&stored),
         })
@@ -620,9 +569,7 @@ impl HyllaServer {
         let Some(tool) = tools.iter_mut().find(|t| t.name.as_ref() == TOOL) else {
             return;
         };
-        // A setting that cannot be read offers what needs none.
-        let setting = self.board_search_setting().await.ok().flatten();
-        let modes = self.offered_modes(setting.as_ref());
+        let modes = self.offered_board_search_modes().await;
         narrow_modes(tool, &modes);
     }
 }
@@ -783,7 +730,10 @@ mod tests {
                     .await
                     .expect_err("refused");
                 assert!(
-                    matches!(err, BoardSearchToolError::EmbeddingsOff { .. }),
+                    matches!(
+                        err,
+                        BoardSearchToolError::Search(BoardSearchRefusal::EmbeddingsOff { .. })
+                    ),
                     "{err:?}"
                 );
                 let wire = rmcp::ErrorData::from(err);
@@ -856,6 +806,7 @@ mod tests {
         declared.push(
             Layer::defaults(hylla_config::EMBED_BATCH_DEFAULTS_TOML).expect("batch definition"),
         );
+        declared.push(Layer::defaults(hylla_config::WEIGHTS_DEFAULTS_TOML).expect("weights"));
         declared.push(
             Layer::defaults(&format!(
                 "[models.embed_board]\nmodel = \"loopback/fixture-embed\"\nembedding_dim = 8\nmax_input_tokens = 8192\ntokenizer = \"cl100k_base\"\n\n[providers.loopback]\nbase_url = \"{base}/v1\"\nauth_mode = \"none\"\ntimeout_ms = 5000\nconnect_timeout_ms = 2000\n"
@@ -871,7 +822,8 @@ mod tests {
             .run_board_search_settings_set(BoardSearchSettingsDto {
                 embeddings: true,
                 embedding_model: Some("embed_board".to_owned()),
-                rrf_k: 60,
+                keyword_weight: 1.0,
+                vector_weight: 1.0,
             })
             .await
             .expect("on");
@@ -926,11 +878,18 @@ mod tests {
             .run_board_search_settings_set(BoardSearchSettingsDto {
                 embeddings: true,
                 embedding_model: Some("embed_board".to_owned()),
-                rrf_k: 60,
+                keyword_weight: 1.0,
+                vector_weight: 1.0,
             })
             .await
             .expect_err("no models.embed_board declared");
-        assert!(matches!(err, BoardSearchToolError::Model(_)), "{err:?}");
+        assert!(
+            matches!(
+                err,
+                BoardSearchToolError::Search(BoardSearchRefusal::Model(_))
+            ),
+            "{err:?}"
+        );
         assert!(
             !db.board_search()
                 .await
@@ -943,17 +902,22 @@ mod tests {
             .run_board_search_settings_set(BoardSearchSettingsDto {
                 embeddings: false,
                 embedding_model: None,
-                rrf_k: 30,
+                keyword_weight: 0.5,
+                vector_weight: 1.0,
             })
             .await
             .expect("off needs no model");
-        assert_eq!(off.settings.rrf_k, 30);
-        for (embeddings, rrf_k, field) in [(false, 0, "rrf_k"), (true, 60, "embedding_model")] {
+        assert_eq!(off.settings.keyword_weight, 0.5);
+        for (embeddings, weight, field) in [
+            (false, 0.0, "keyword_weight"),
+            (true, 1.0, "embedding_model"),
+        ] {
             let err = server
                 .run_board_search_settings_set(BoardSearchSettingsDto {
                     embeddings,
                     embedding_model: None,
-                    rrf_k,
+                    keyword_weight: weight,
+                    vector_weight: weight,
                 })
                 .await
                 .expect_err("refused");
@@ -964,6 +928,6 @@ mod tests {
             assert_eq!(data["field"], field);
         }
         let read = server.run_board_search_settings_get().await.expect("get");
-        assert_eq!(read.settings.map(|s| s.rrf_k), Some(30));
+        assert_eq!(read.settings.map(|s| s.keyword_weight), Some(0.5));
     }
 }

@@ -487,6 +487,24 @@ pub async fn hylla_kanban_board_mark(
         .map_err(|e| e.to_string())
 }
 
+/// The Tauri leg of the devserver's `POST /board_search`: the one board search
+/// the MCP and the devserver run too, under the declared `board.search`
+/// setting. The phone reaches it through the same command.
+#[tauri::command]
+pub async fn hylla_board_search(
+    state: State<'_, HyllaState>,
+    request: hylla_fe_api::board_search::BoardSearchRequest,
+) -> Result<hylla_fe_api::board_search::BoardSearchAnswer, String> {
+    hylla_fe_api::board_search::board_search(
+        state.work(),
+        state.settings(),
+        Some(state.cascade()),
+        request,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
 /// The Tauri leg of the devserver's `GET /kanban_card`: one card as the board
 /// shows it.
 #[tauri::command]

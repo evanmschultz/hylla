@@ -572,7 +572,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_comment",
-        summary: "Adds a comment to a kanban card. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author. The body is Markdown, shown rendered.",
+        summary: "Adds a comment to a kanban card and notifies the developer as a question does, unless he wrote it or the card is archived, when notify says archived. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author, and with escalate true sends it as an escalation, which also puts the card back on top of its column; an escalation on an archived card, or written as developer, is refused. The body is Markdown, shown rendered.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Wc,
@@ -607,7 +607,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // is mutating because a vector or mixed search first embeds what is missing.
     ToolSpec {
         wire_name: "hylla_board_search",
-        summary: "Orch-only: searches the board in one call. Filters keep cards in any given columns and any given states (active, archived, waiting); omit both for every card. A query matches by keyword (any word in titles, text, comments, questions, answers, outcomes or file names, ranked by relevance), vector (nearest meaning) or mixed (both, fused by reciprocal rank); vector and mixed are offered only while board embeddings are on, and first embed any card text not yet embedded. Each card says why it matched; filtered counts what was left out; limit pages with a cursor.",
+        summary: "Orch-only: searches the board in one call. Filters keep cards in any given columns and any given states (active, archived, waiting); omit both for every card. A query matches by keyword (any word in titles, text, comments, questions, answers, outcomes or file names, ranked by relevance), vector (nearest meaning) or mixed (both, fused by the corpus query's weighted fusion); vector and mixed are offered only while board embeddings are on, and first embed any card text not yet embedded. Each card says why it matched; filtered counts what was left out; limit pages with a cursor.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -615,7 +615,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_settings_board_search_get",
-        summary: "Orch-only: reads the board search setting: whether board embeddings are on, which declared models.<id> row makes them, and mixed search's fusion constant (rrf_k).",
+        summary: "Orch-only: reads the board search setting: whether board embeddings are on, which declared models.<id> row makes them, and how much keyword and meaning each count in a mixed search.",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -695,7 +695,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // batch writes only onto the pinned card as the pinned agent, so it is `Wc`.
     ToolSpec {
         wire_name: "hylla_board_batch",
-        summary: "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask, comment, outcome, attach), each with its single tool's arguments and checks. Every item is checked before any is written, so one bad item writes nothing. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered.",
+        summary: "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask, comment, outcome, attach), each with its single tool's arguments and checks; a comment notifies the developer as a question does unless its card is archived, and escalate true also puts its card back on top of its column. Every item is checked before any is written, so one bad item writes nothing. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,

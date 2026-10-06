@@ -75,6 +75,50 @@ describe("the phone's tab bar", () => {
     // A screen is not a panel: nothing says Board is open or shut.
     expect(attr("Board", "aria-expanded")).toBeNull();
   });
+
+  // What is drawn along the bottom edge stands above the bar by this
+  // (`phoneInputs.css`), so nothing covers the way around.
+  it("says how tall it is to the page, and that it takes nothing once gone", () => {
+    let report: (() => void) | null = null;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb: () => void) {
+          report = cb;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const height = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockReturnValue(53);
+    const root = document.documentElement;
+    try {
+      const onTap = vi.fn();
+      const { unmount } = render(
+        <PhoneTabBar
+          items={WORKSPACE.map((item) => ({
+            item,
+            state: barStateOf(item, undefined, null),
+          }))}
+          onTap={onTap}
+        />,
+      );
+      expect(root.style.getPropertyValue("--phone-tab-bar-height")).toBe(
+        "53px",
+      );
+      // Hidden with the keyboard up: no height of its own.
+      height.mockReturnValue(0);
+      (report as (() => void) | null)?.();
+      expect(root.style.getPropertyValue("--phone-tab-bar-height")).toBe("0px");
+      unmount();
+      expect(root.style.getPropertyValue("--phone-tab-bar-height")).toBe("");
+    } finally {
+      height.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("how a bar item reads", () => {

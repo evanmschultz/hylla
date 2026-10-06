@@ -9,8 +9,10 @@ import { collectBrowserErrors } from "./console-collectors";
  * The phone app renders this same screen, so every viewport project runs it.
  *
  * The oracle is the board read itself: every card carries the write that made
- * it (`created_seq`), which never changes, so the order on screen is checked
- * against it even while other specs answer, attach to or delete seeded cards.
+ * it (`created_seq`), which never changes, and the one that last put it on
+ * top (`topped_seq`), which only an escalation moves, so the order on screen
+ * is checked against them even while other specs answer, attach to or delete
+ * seeded cards.
  * Only cards present in both reads are compared, for the same reason.
  */
 
@@ -21,9 +23,14 @@ interface Card {
   title: string;
   column: string;
   created_seq: number;
+  topped_seq: number;
   updated_seq: number;
   attachments?: unknown[];
 }
+
+/** "Newest first": the card put on top last, then the newer. */
+const newest = (a: Card, b: Card): number =>
+  b.topped_seq - a.topped_seq || b.created_seq - a.created_seq;
 
 async function readBoard(page: Page): Promise<Card[]> {
   const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
@@ -91,7 +98,7 @@ test.describe("board sort and filter (live devserver)", () => {
     await expect(
       page.getByRole("combobox", { name: "Sort:", exact: true }),
     ).toBeVisible();
-    await expectOrder(page, (a, b) => b.created_seq - a.created_seq, "newest");
+    await expectOrder(page, newest, "newest");
     await page.screenshot({
       path: testInfo.outputPath(`board-sort-newest-${project}.png`),
     });
@@ -105,7 +112,7 @@ test.describe("board sort and filter (live devserver)", () => {
         a.title.localeCompare(b.title, undefined, {
           sensitivity: "base",
           numeric: true,
-        }) || b.created_seq - a.created_seq,
+        }) || newest(a, b),
       "title",
     );
     await pickSort(page, "Newest first");
@@ -113,6 +120,8 @@ test.describe("board sort and filter (live devserver)", () => {
     // Search: every card left names the words; the count says how many.
     const search = page.getByRole("searchbox", { name: "Search cards" });
     await search.fill("linked files");
+    const shownCount = page.getByTestId("kanban-shown");
+    await expect(shownCount).toHaveAttribute("aria-busy", "false");
     const titles = page.locator("[data-column] [data-board-card-id]");
     await expect(titles.first()).toBeVisible();
     for (const label of await titles.evaluateAll((b) =>
@@ -168,6 +177,68 @@ test.describe("board sort and filter (live devserver)", () => {
       page.getByRole("button", { name: "Clear filters" }),
     ).toHaveCount(0);
 
+    expect(errors, "browser errors").toEqual([]);
+  });
+
+  test("the search box shows what the one board search finds, a word in a card's question included", async ({
+    page,
+  }, testInfo) => {
+    const project = testInfo.project.name;
+    const errors = collectBrowserErrors(page);
+    await page.goto(KANBAN_URL);
+    await expect(page.getByTestId("kanban-finder")).toBeVisible({
+      timeout: 30_000,
+    });
+    // "Fjord" is in the seeded release cards' questions, never in a title or
+    // a card's own text, so only a search that reads the thread finds them.
+    const search = page.getByRole("searchbox", { name: "Search cards" });
+    await search.fill("Fjord");
+    const shown = page.getByTestId("kanban-shown");
+    await expect(shown).toHaveAttribute("aria-busy", "false");
+
+    // The oracle is the devserver's own board search, the MCP's call.
+    const res = await page.request.post(`${BACKEND_URL}/board_search`, {
+      data: { query: "Fjord", mode: "keyword", every_word: true },
+    });
+    expect(res.ok(), `POST /board_search → ${res.status()}`).toBe(true);
+    const answer = (await res.json()) as {
+      cards: { id: string; reasons: { field: string }[] }[];
+      modes: string[];
+    };
+    expect(answer.modes, "board embeddings ship off").toEqual(["keyword"]);
+    const board = await readBoard(page);
+    const onBoard = new Set(board.map((c) => c.id));
+    const expected = answer.cards
+      .map((c) => c.id)
+      .filter((id) => onBoard.has(id));
+    expect(expected.length, "a seeded card asks about Fjord").toBeGreaterThan(
+      0,
+    );
+    for (const card of answer.cards)
+      expect(card.reasons.map((r) => r.field)).toContain("question");
+    const byId = new Map(board.map((c) => [c.id, c]));
+    for (const id of expected)
+      expect(byId.get(id)?.title.toLowerCase() ?? "").not.toContain("fjord");
+
+    await expect
+      .poll(async () =>
+        (
+          await page
+            .locator("[data-column] [data-board-card-id]")
+            .evaluateAll((cards) =>
+              cards.map((c) => c.getAttribute("data-board-card-id") ?? ""),
+            )
+        ).sort(),
+      )
+      .toEqual([...expected].sort());
+    await expect(shown).toHaveText(
+      new RegExp(`^${expected.length} of \\d+ cards$`),
+    );
+    // With embeddings off, words are the only way offered.
+    await expect(page.getByTestId("kanban-search-mode")).toHaveCount(0);
+    await page.screenshot({
+      path: testInfo.outputPath(`board-search-thread-${project}.png`),
+    });
     expect(errors, "browser errors").toEqual([]);
   });
 

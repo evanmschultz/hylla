@@ -1,6 +1,6 @@
 //! Content-addressed filesystem blob store for Hylla.
 //!
-//! SPEC §6.6.6 / `docs/archive/RUST_REWRITE_EVALUATION.md`: binary content (original
+//! SPEC §6.6.6: binary content (original
 //! doc bytes, rendered page images) must never live in the graph — a graph
 //! node only ever carries a `{hash, content_type, byte_len}` triple pointing
 //! at bytes stored here, under `<root>/blobs/<sha256-hex>`.

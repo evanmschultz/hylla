@@ -554,7 +554,7 @@ const WITNESS_GROUP_MISSING: &str = "group-not-found";
 /// synthesized `enabled: true` with no address could declare. Reaching any of these proves the
 /// parameters deserialized. The board tools' card, column and question refusals come from the
 /// same stage: a synthesized string names no declared column and no stored card or question. A
-/// synthesized board search setting with embeddings on names no model, or a zero `rrf_k`.
+/// synthesized board search setting with embeddings on names no model, or weighs both legs 0.
 ///
 /// ENUMERATED, never "any error": accepting an unnamed tag is how a re-stubbed handler would pass
 /// this test. Each tag owes a nonempty `data` field naming WHAT it refused, asserted below.

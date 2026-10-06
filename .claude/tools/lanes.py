@@ -20,6 +20,11 @@
                                                        put test cards on the lane test app's board
     python3 -B lanes.py release <job>                  what land.py runs: processes, sims, data
 
+A LANE APP NEVER GETS THE DEVELOPER'S HOME. `app` launches it with HOME, ZDOTDIR, HISTFILE and the
+XDG dirs inside `hylla-lanetest-<job>/home`, whose shell startup files source nothing of his, and
+opens it on `home/workspace`; `focus.launch` refuses any launch that would reach his home, and
+`release` deletes it with the test dir (`lanetest.home_env`, `focus.check_app_env`).
+
 APPS AND SIMULATORS LAUNCH IN THE BACKGROUND, NEVER IN FRONT (`focus.py`). `app` and `sim` watch the
 front app through the launch and exit 1 if theirs took it; `focus-check` runs the same watch around
 any later step, and fails when the lane's app is ALREADY in front as it begins. Under AeroSpace,
@@ -75,9 +80,12 @@ in its lock reason. `lanes.py new` exits at once, so the lane is stamped with th
 above it (or `--owner-pid`), which lives as long as the work.
 
 WHY REFRESH IS SAFE WHILE LANES RUN: lanes hold clones, never the seed. A refresh builds in
-`hylla-seeds/build-<set>-<pid>` (itself a clone of the current seed, so only what changed rebuilds),
-from a detached worktree of <base>, and swaps it in under an exclusive lock that every clone takes
-shared. A failed build leaves the current seed untouched.
+`hylla-seeds/build-<set>-<pid>` from a detached worktree of <base>, and swaps it in under an
+exclusive lock that every clone takes shared. A failed build leaves the current seed untouched.
+
+WHY A REFRESH STARTS EMPTY: cargo has no GC, so a build dir cloned from the previous seed keeps every
+unit any earlier build made, and the seed only grows. A refresh is a cold build of each step, and
+the seed holds exactly what those steps make: `--steps` names everything the new seed carries.
 
 EVERY LANE GETS ITS OWN GRAPHIFY GRAPH OF ITS OWN BRANCH (`lanegraph.rebuild`), built last in
 `new`; `new` and `env` print the line an agent in the lane queries it with. A failed build is a
@@ -515,13 +523,11 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
     seed = seed_path(root, set_name)
     build = os.path.join(seeds_dir(root), f"build-{set_name}-{pid}")
     _minted_seed_child(root, build, "build-")
-    if os.path.isdir(seed):
-        with _seed_lock(root, exclusive=False):
-            clone(seed, build)
-    else:
-        # Made here, before cargo runs, so cargo will not tag it.
-        os.mkdir(build)
-        reap.write_cargo_tag(build)
+    # Always EMPTY, never a clone of the current seed: cargo has no GC, so a seed cloned forward
+    # keeps every unit any earlier build made and only grows. Made here, before cargo runs, so
+    # cargo will not tag it.
+    os.mkdir(build)
+    reap.write_cargo_tag(build)
     _placeholder_frontend(src, set_name)
     times = {}
     try:
@@ -539,16 +545,14 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
             _say(f"seed {set_name}: {name} ...")
             times[name] = _run(argv, os.path.join(src, rel), env, log)
             _say(f"seed {set_name}: {name} {times[name]:.0f}s")
-        prior = read_stamp(build) or {}
+        # Every lane `cargo clean -p`s its local packages right after cloning, so in the seed they
+        # are only disk — Hylla's test binaries alone ran to tens of GiB. The stamp's steps still
+        # hold: the dependencies those steps need stay warm.
+        clean_local(src, build, set_name)
         lock_sha, rustc = _sha256(os.path.join(src, SETS[set_name]["lock"])), toolchain(src)
-        # Steps a prior seed built still count only if they were built against this same resolve
-        # under this same profile.
-        same = (prior.get("lock_sha256") == lock_sha and prior.get("toolchain") == rustc
-                and prior.get("profile_env") in (None, PROFILE_ENV))
-        built = sorted(set(prior.get("steps", [])) | set(times)) if same else sorted(times)
         with open(os.path.join(build, STAMP), "w", encoding="utf-8") as fh:
             json.dump({"lock_sha256": lock_sha, "toolchain": rustc, "profile_env": PROFILE_ENV,
-                       "commit": commit, "steps": built,
+                       "commit": commit, "steps": sorted(times),
                        "built_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, fh, indent=1)
     except BaseException:
         shutil.rmtree(build, ignore_errors=True)
@@ -910,17 +914,18 @@ def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH
     """Launch the lane app in the BACKGROUND, park its window off the developer's AeroSpace
     workspace (`focus.park`), and prove it did not take the front.
 
-    Returns (pid, verdict, parked). The app gets launchd's environment plus HYLLA_DATA_DIR and
-    `env`, never this shell's, which may carry a session's tokens. It is recorded before the watch,
-    so a launch that took focus, or a window that could not be parked, is still stopped by
-    `release`.
+    Returns (pid, verdict, parked). The app gets HYLLA_DATA_DIR, `env`, and the job's own HOME,
+    ZDOTDIR, HISTFILE and XDG dirs, and opens on a folder inside that HOME (`focus.lane_env`); never
+    the developer's home, and never this shell's environment, which may carry a session's tokens.
+    It is recorded before the watch, so a launch that took focus, or a window that could not be
+    parked, is still stopped by `release`.
     """
     root = reap._root(root)
     path, _ = lanetest.ensure(job, root)
+    app_env, args = focus.lane_env(job, {"HYLLA_DATA_DIR": data, **(env or {})}, root)
     w = watch([conf["identifier"]]).start()
     try:
-        pid = launch(bundle, {"HYLLA_DATA_DIR": data, **(env or {})},
-                     os.path.join(path, "app.log"))
+        pid = launch(bundle, app_env, os.path.join(path, "app.log"), args=args)
         lanetest.record(job, pid, "app", root)
         w.pids.add(pid)
         parked = park(pid)
