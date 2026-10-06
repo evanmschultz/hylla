@@ -17753,3 +17753,23 @@ vector search is offered while board embeddings are off.
 
 Broken if: the label reads anything but "Details"; the "+" is a different component on phone and
 desktop; an attachment shows without the comment or creation it belongs to.
+
+## DL-533 · DEV TOOLING IS NOT PRODUCT; PYTHON IS ITS PINNED LANGUAGE; IT RETIRES PIECE BY PIECE (dev-ruled 2026-10-05, board card 82396e5c: "All your recs look right. Go")
+
+1. Dev tooling (`.claude/hooks`, `.claude/tools`) is not product. Its language is Python, pinned to
+   an exact version in CI and locally. Nothing of it is built into Hylla.
+2. `subagent_gate.py` is frozen: new bypass spellings are logged, not patched. It is deleted once a
+   probe proves workflow agents obey an agent type's `tools` list and reader/builder agent types
+   exist.
+3. `devices.py` and the reap sweep move into `cargo xtask`. Other tools port only when next
+   touched. `fail_closed.py` is deleted once Python is pinned.
+4. The commit-format and image-location guards move into `.githooks/pre-commit`; the `rg -r` and
+   lane-mint guards become settings deny rules; `board.py` is deleted after a second check finds no
+   caller.
+5. `.claude/tools` suites run in the local gate only; the hook suites run on Linux CI with Python
+   pinned.
+6. The agent-audit trio stays until dev lanes run through Hylla (GDD on a copy), when `audit.db`
+   and lagom replace it. The sandbox is not turned on now.
+
+Broken if: CI's Python is unpinned; `subagent_gate.py` gains a spelling patch; a dev tool lands in
+a product crate.
