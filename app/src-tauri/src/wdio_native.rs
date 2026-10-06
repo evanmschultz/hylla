@@ -24,14 +24,44 @@ use std::sync::OnceLock;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
-use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{
+    define_class, msg_send, sel, DefinedClass, Encode, Encoding, MainThreadMarker, MainThreadOnly,
+};
 use objc2_foundation::{NSArray, NSObject, NSString};
 use serde::Deserialize;
 use tauri::{AppHandle, Listener, Manager};
 
-use crate::file_drop::macos::{class, Point, Rect, Size};
-
 pub const EVENT: &str = "wdio-native-input";
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct Point {
+    x: f64,
+    y: f64,
+}
+unsafe impl Encode for Point {
+    const ENCODING: Encoding = Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct Size {
+    width: f64,
+    height: f64,
+}
+unsafe impl Encode for Size {
+    const ENCODING: Encoding = Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct Rect {
+    origin: Point,
+    size: Size,
+}
+unsafe impl Encode for Rect {
+    const ENCODING: Encoding = Encoding::Struct("CGRect", &[Point::ENCODING, Size::ENCODING]);
+}
 
 /// AppKit's values, from `NSEvent.h`.
 const KEY_DOWN: usize = 10;
@@ -72,41 +102,16 @@ enum Input {
     /// is handed the drag as AppKit hands it a person's: entered, updated,
     /// then performed, with one file URL per item on a private pasteboard, as
     /// Finder writes them. Only AppKit's drag session is replaced; what the web
-    /// view, the app's drop catcher and the page do with the drop is untouched.
+    /// view and the page do with the drop is untouched.
     DropFiles {
         paths: Vec<String>,
         x: f64,
         y: f64,
         device_pixel_ratio: f64,
-        /// The files are removed the moment the drop is performed, before the
-        /// app's event loop runs again: what the screenshot thumbnail's
-        /// staging folder does once its drag ends.
+        /// Each item is the one a screenshot's floating thumbnail drags: its
+        /// staged file's URL beside a file promise and the picture's PNG.
         #[serde(default)]
-        removed_on_drop: bool,
-    },
-    /// Files dragged over a point and held there, not yet dropped: entered and
-    /// updated as `DropFiles` hands them, so a following `DropFiles` lands
-    /// after the page has drawn what a held drag shows, as a person's does.
-    HoverFiles {
-        paths: Vec<String>,
-        x: f64,
-        y: f64,
-        device_pixel_ratio: f64,
-    },
-    /// The PNG at `png` dropped as picture bytes with no file, as a picture
-    /// dragged out of a web page arrives.
-    DropPicture {
-        png: String,
-        x: f64,
-        y: f64,
-        device_pixel_ratio: f64,
-    },
-    /// A promised file dropped, as Photos or Safari drags one: the promise's
-    /// types and no file URL, with nothing behind it to receive.
-    DropPromise {
-        x: f64,
-        y: f64,
-        device_pixel_ratio: f64,
+        screenshot_thumbnail: bool,
     },
     /// Plain text dropped at a point given in the page's CSS pixels: a drag
     /// that carries no file path, handed over as `DropFiles` hands its paths.
@@ -116,20 +121,6 @@ enum Input {
         y: f64,
         device_pixel_ratio: f64,
     },
-    /// Every view in the window with the drag types it is registered for, and
-    /// the view AppKit hit-tests at a point given in the page's CSS pixels: a
-    /// person's drag is delivered by the window server to a registered view
-    /// under the pointer, never handed to the web view by name.
-    DragDestinations {
-        x: f64,
-        y: f64,
-        device_pixel_ratio: f64,
-    },
-    /// What the last drag on this Mac carried: each item's types, and the
-    /// file each file URL names with whether it still exists. Read after a
-    /// person drops on the test app, it tells a saved file from a staged one
-    /// from a promise, which the drop event alone cannot.
-    DragPasteboard,
     /// The private pasteboard (`use_private_pasteboard`) now holds `text`.
     PutText { text: String },
     /// The private pasteboard now holds what Finder's Copy of the file at
@@ -378,31 +369,52 @@ unsafe fn find_view(view: *mut AnyObject, kind: &AnyClass) -> *mut AnyObject {
 
 /// What a drag carries on its pasteboard.
 enum Payload<'a> {
-    /// File paths, one file URL per item, as Finder writes them.
-    Paths(&'a [String]),
+    /// File paths, one file URL per item, as Finder writes them; as a
+    /// screenshot's floating thumbnail writes them when `thumbnail` is set.
+    Paths {
+        paths: &'a [String],
+        thumbnail: bool,
+    },
     /// Plain text, with no file path.
     Text(&'a str),
-    /// Pasteboard items made by the caller.
-    Items(Vec<Retained<AnyObject>>),
 }
 
-/// A promised file as Photos or Safari puts it on a drag: the promise's types
-/// and no file URL. Nothing stands behind it, so it can never be received.
+/// The pasteboard types a screenshot's floating thumbnail adds beside its
+/// staged file's URL, with the values it gives them.
+const THUMBNAIL_PROMISE: &[(&str, &str)] = &[
+    ("com.apple.NSFilePromiseItemMetaData", ""),
+    (
+        "com.apple.pasteboard.promised-file-content-type",
+        "public.png",
+    ),
+];
+
+/// The drag item for the file at `path`: its file URL, and for a screenshot
+/// thumbnail also the file promise and the picture's PNG.
 ///
 /// # Safety
 /// Main thread only.
-unsafe fn promise_item() -> Retained<AnyObject> {
+unsafe fn dragged_file(path: &str, thumbnail: bool) -> Retained<AnyObject> {
     let item: Retained<AnyObject> = msg_send![class(c"NSPasteboardItem"), new];
-    let _: Bool = msg_send![
-        &*item,
-        setString: &*NSString::from_str("public.png"),
-        forType: &*NSString::from_str("com.apple.pasteboard.promised-file-content-type")
-    ];
-    let _: Bool = msg_send![
-        &*item,
-        setString: &*NSString::from_str(""),
-        forType: &*NSString::from_str("com.apple.NSFilePromiseItemMetaData")
-    ];
+    let path = NSString::from_str(path);
+    let url: *mut AnyObject = msg_send![class(c"NSURL"), fileURLWithPath: &*path];
+    let url_text: *mut NSString = msg_send![url, absoluteString];
+    let _: Bool =
+        msg_send![&*item, setString: url_text, forType: &*NSString::from_str("public.file-url")];
+    if thumbnail {
+        for (kind, value) in THUMBNAIL_PROMISE {
+            let _: Bool = msg_send![
+                &*item,
+                setString: &*NSString::from_str(value),
+                forType: &*NSString::from_str(kind)
+            ];
+        }
+        let png: *mut AnyObject = msg_send![class(c"NSData"), dataWithContentsOfFile: &*path];
+        if !png.is_null() {
+            let _: Bool =
+                msg_send![&*item, setData: png, forType: &*NSString::from_str("public.png")];
+        }
+    }
     item
 }
 
@@ -428,46 +440,6 @@ unsafe fn view_classes(view: *mut AnyObject, depth: usize, out: &mut Vec<String>
     }
 }
 
-/// Each view under `view` with its frame and the drag types it is registered
-/// for, indented by depth.
-///
-/// # Safety
-/// Main thread only; `view` is a live NSView or null.
-unsafe fn drag_registrations(view: *mut AnyObject, depth: usize, out: &mut Vec<String>) {
-    if view.is_null() {
-        return;
-    }
-    let frame: Rect = msg_send![view, frame];
-    let types: *mut NSArray<NSString> = msg_send![view, registeredDraggedTypes];
-    let types: Vec<String> = if types.is_null() {
-        Vec::new()
-    } else {
-        (*types).iter().map(|t| t.to_string()).collect()
-    };
-    let hidden: Bool = msg_send![view, isHidden];
-    out.push(format!(
-        "{}{} frame=({:.0},{:.0} {:.0}x{:.0}) hidden={} drag_types={}{:?}",
-        "  ".repeat(depth),
-        (*view).class().name().to_string_lossy(),
-        frame.origin.x,
-        frame.origin.y,
-        frame.size.width,
-        frame.size.height,
-        hidden.as_bool(),
-        types.len(),
-        types
-            .iter()
-            .filter(|t| t.contains("file") || t.contains("Filenames"))
-            .collect::<Vec<_>>()
-    ));
-    let subviews: *mut AnyObject = msg_send![view, subviews];
-    let count: usize = msg_send![subviews, count];
-    for i in 0..count {
-        let sub: *mut AnyObject = msg_send![subviews, objectAtIndex: i];
-        drag_registrations(sub, depth + 1, out);
-    }
-}
-
 /// Drops `payload` on the window's web view at (`x`, `y`) in CSS pixels.
 ///
 /// # Safety
@@ -479,7 +451,6 @@ unsafe fn drop_on_webview(
     x: f64,
     y: f64,
     device_pixel_ratio: f64,
-    perform: bool,
 ) -> serde_json::Value {
     let content: *mut AnyObject = msg_send![window, contentView];
     let webview = find_view(content, class(c"WKWebView"));
@@ -500,12 +471,9 @@ unsafe fn drop_on_webview(
         msg_send![class(c"NSPasteboard"), pasteboardWithUniqueName];
     let _: isize = msg_send![&*pasteboard, clearContents];
     let objects: Vec<Retained<AnyObject>> = match payload {
-        Payload::Paths(paths) => paths
-            .iter()
-            .map(|p| -> Retained<AnyObject> {
-                msg_send![class(c"NSURL"), fileURLWithPath: &*NSString::from_str(p)]
-            })
-            .collect(),
+        Payload::Paths { paths, thumbnail } => {
+            paths.iter().map(|p| dragged_file(p, thumbnail)).collect()
+        }
         Payload::Text(text) => {
             let item: Retained<AnyObject> = msg_send![class(c"NSPasteboardItem"), new];
             let _: Bool = msg_send![
@@ -515,7 +483,6 @@ unsafe fn drop_on_webview(
             ];
             vec![item]
         }
-        Payload::Items(items) => items,
     };
     let objects = NSArray::from_retained_slice(&objects);
     let written: Bool = msg_send![&*pasteboard, writeObjects: &*objects];
@@ -530,20 +497,15 @@ unsafe fn drop_on_webview(
     let info: Retained<DragInfo> = msg_send![super(info), init];
     let entered: usize = msg_send![webview, draggingEntered: &*info];
     let updated: usize = msg_send![webview, draggingUpdated: &*info];
-    let performed = if perform {
-        // AppKit asks before it performs; a refusal here ends a person's drop.
-        let prepared: Bool = msg_send![webview, prepareForDragOperation: &*info];
-        let performed: Bool = msg_send![webview, performDragOperation: &*info];
-        Some((prepared.as_bool(), performed.as_bool()))
-    } else {
-        None
-    };
+    // AppKit asks before it performs; a refusal here ends a person's drop.
+    let prepared: Bool = msg_send![webview, prepareForDragOperation: &*info];
+    let performed: Bool = msg_send![webview, performDragOperation: &*info];
     let _: () = msg_send![&*pasteboard, releaseGlobally];
     serde_json::json!({
         "entered": entered,
         "updated": updated,
-        "prepared": performed.map(|p| p.0),
-        "performed": performed.map(|p| p.1),
+        "prepared": prepared.as_bool(),
+        "performed": performed.as_bool(),
     })
 }
 
@@ -659,6 +621,10 @@ pub fn install(app: &AppHandle) {
             log::error!("wdio native input: main thread unreachable: {e}");
         }
     });
+}
+
+fn class(name: &std::ffi::CStr) -> &'static AnyClass {
+    AnyClass::get(name).unwrap_or_else(|| panic!("AppKit class {name:?} missing"))
 }
 
 /// A Cmd chord's key event addressed to window `number`.
@@ -863,37 +829,7 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                 x,
                 y,
                 device_pixel_ratio,
-                removed_on_drop,
-            } => {
-                let Some(mtm) = MainThreadMarker::new() else {
-                    return serde_json::json!({ "error": "not on the main thread" });
-                };
-                let mut answer = drop_on_webview(
-                    mtm,
-                    window,
-                    Payload::Paths(paths),
-                    *x,
-                    *y,
-                    *device_pixel_ratio,
-                    true,
-                );
-                if *removed_on_drop {
-                    let removed: Vec<String> = paths
-                        .iter()
-                        .map(|p| match std::fs::remove_file(p) {
-                            Ok(()) => format!("removed {p}"),
-                            Err(e) => format!("not removed {p}: {e}"),
-                        })
-                        .collect();
-                    answer["removed"] = serde_json::json!(removed);
-                }
-                return answer;
-            }
-            Input::HoverFiles {
-                paths,
-                x,
-                y,
-                device_pixel_ratio,
+                screenshot_thumbnail,
             } => {
                 let Some(mtm) = MainThreadMarker::new() else {
                     return serde_json::json!({ "error": "not on the main thread" });
@@ -901,51 +837,13 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                 return drop_on_webview(
                     mtm,
                     window,
-                    Payload::Paths(paths),
+                    Payload::Paths {
+                        paths,
+                        thumbnail: *screenshot_thumbnail,
+                    },
                     *x,
                     *y,
                     *device_pixel_ratio,
-                    false,
-                );
-            }
-            Input::DropPicture {
-                png,
-                x,
-                y,
-                device_pixel_ratio,
-            } => {
-                let Some(mtm) = MainThreadMarker::new() else {
-                    return serde_json::json!({ "error": "not on the main thread" });
-                };
-                let Some(item) = picture_item(png) else {
-                    return serde_json::json!({ "error": format!("no picture at {png}") });
-                };
-                return drop_on_webview(
-                    mtm,
-                    window,
-                    Payload::Items(vec![item]),
-                    *x,
-                    *y,
-                    *device_pixel_ratio,
-                    true,
-                );
-            }
-            Input::DropPromise {
-                x,
-                y,
-                device_pixel_ratio,
-            } => {
-                let Some(mtm) = MainThreadMarker::new() else {
-                    return serde_json::json!({ "error": "not on the main thread" });
-                };
-                return drop_on_webview(
-                    mtm,
-                    window,
-                    Payload::Items(vec![promise_item()]),
-                    *x,
-                    *y,
-                    *device_pixel_ratio,
-                    true,
                 );
             }
             Input::DropText {
@@ -964,73 +862,7 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                     *x,
                     *y,
                     *device_pixel_ratio,
-                    true,
                 );
-            }
-            Input::DragPasteboard => {
-                let board: *mut AnyObject = msg_send![
-                    class(c"NSPasteboard"),
-                    pasteboardWithName: &*NSString::from_str("Apple CFPasteboard drag")
-                ];
-                let change: isize = msg_send![board, changeCount];
-                let items: *mut NSArray<AnyObject> = msg_send![board, pasteboardItems];
-                let mut out = Vec::new();
-                if !items.is_null() {
-                    for item in (*items).iter() {
-                        let types: *mut NSArray<NSString> = msg_send![&*item, types];
-                        let types: Vec<String> = if types.is_null() {
-                            Vec::new()
-                        } else {
-                            (*types).iter().map(|t| t.to_string()).collect()
-                        };
-                        let url: *mut NSString = msg_send![
-                            &*item,
-                            stringForType: &*NSString::from_str("public.file-url")
-                        ];
-                        let file = if url.is_null() {
-                            None
-                        } else {
-                            let url: *mut AnyObject =
-                                msg_send![class(c"NSURL"), URLWithString: &*url];
-                            let path: *mut NSString = if url.is_null() {
-                                std::ptr::null_mut()
-                            } else {
-                                msg_send![url, path]
-                            };
-                            (!path.is_null()).then(|| {
-                                let p = (*path).to_string();
-                                let exists = std::path::Path::new(&p).exists();
-                                serde_json::json!({ "path": p, "exists_now": exists })
-                            })
-                        };
-                        out.push(serde_json::json!({ "types": types, "file": file }));
-                    }
-                }
-                return serde_json::json!({ "change_count": change, "items": out });
-            }
-            Input::DragDestinations {
-                x,
-                y,
-                device_pixel_ratio,
-            } => {
-                let content: *mut AnyObject = msg_send![window, contentView];
-                let root: *mut AnyObject = msg_send![content, superview];
-                let root = if root.is_null() { content } else { root };
-                let scale: f64 = msg_send![window, backingScaleFactor];
-                let frame: Rect = msg_send![content, frame];
-                let points = device_pixel_ratio / scale;
-                let at = Point {
-                    x: x * points,
-                    y: frame.size.height - y * points,
-                };
-                let hit: *mut AnyObject = msg_send![root, hitTest: at];
-                let mut tree = Vec::new();
-                drag_registrations(root, 0, &mut tree);
-                return serde_json::json!({
-                    "window_point": [at.x, at.y],
-                    "hit": if hit.is_null() { "none".to_owned() } else { (*hit).class().name().to_string_lossy().into_owned() },
-                    "tree": tree,
-                });
             }
             Input::PutText { text } => {
                 let item: Retained<AnyObject> = msg_send![class(c"NSPasteboardItem"), new];

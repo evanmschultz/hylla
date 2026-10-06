@@ -172,6 +172,20 @@ describe("a file dropped on a terminal", () => {
     expect(clipboardFailure()).toBeNull();
   });
 
+  it("types a screenshot thumbnail's staged file by its own path", async () => {
+    const leaf = nextLeaf++;
+    const term = bind(leaf);
+    paneOnScreen(leaf);
+    await listening();
+    const staged =
+      "/var/folders/79/x/T/TemporaryItems/NSIRD_screencaptureui_1obfAZ/Screenshot 2026-10-05 at 19.21.34.png";
+    drop([staged]);
+    expect(term.pasted).toEqual([
+      "/var/folders/79/x/T/TemporaryItems/NSIRD_screencaptureui_1obfAZ/Screenshot\\ 2026-10-05\\ at\\ 19.21.34.png ",
+    ]);
+    expect(clipboardFailure()).toBeNull();
+  });
+
   it("shows why when the drop carried no file path", async () => {
     const leaf = nextLeaf++;
     const term = bind(leaf);

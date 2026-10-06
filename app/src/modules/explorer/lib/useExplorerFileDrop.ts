@@ -1,7 +1,7 @@
 import { dropPointToCss, NO_PATH_DROP } from "@/lib/dropPoint";
-import { listenFileDrops } from "@/lib/fileDrop";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -34,9 +34,8 @@ function dirAt(
 }
 
 // Accepts files dropped from the OS onto an explorer folder (copy, not move),
-// screenshots and pictures included once the app has saved them. One
-// webview-level listener; ignores drops that land outside the explorer (the
-// terminal handles its own).
+// via Tauri's native drag-drop. One webview-level listener; ignores drops that
+// land outside the explorer (the terminal handles its own).
 export function useExplorerFileDrop({ rootPath, isDir, onCopied }: Options) {
   const [targetDir, setTargetDir] = useState<string | null>(null);
   const optsRef = useRef({ rootPath, isDir, onCopied });
@@ -46,30 +45,35 @@ export function useExplorerFileDrop({ rootPath, isDir, onCopied }: Options) {
     let disposed = false;
     let unlisten: (() => void) | null = null;
 
-    listenFileDrops({
-      hover: (position) => {
-        const { rootPath, isDir } = optsRef.current;
-        setTargetDir(position && dirAt(position, rootPath, isDir));
-      },
-      drop: ({ position, paths, problems }) => {
+    void getCurrentWebview()
+      .onDragDropEvent((e) => {
+        const p = e.payload;
         const { rootPath, isDir, onCopied } = optsRef.current;
-        const dir = dirAt(position, rootPath, isDir);
-        setTargetDir(null);
-        if (!dir) return;
-        for (const problem of problems) toast.error(problem);
-        if (paths.length === 0) {
-          if (problems.length === 0) toast.error(NO_PATH_DROP);
+        if (p.type === "enter" || p.type === "over") {
+          setTargetDir(dirAt(p.position, rootPath, isDir));
           return;
         }
-        void invoke("fs_copy", {
-          sources: paths,
-          destDir: dir,
-          workspace: currentWorkspaceEnv(),
-        })
-          .then(() => onCopied(dir))
-          .catch((err) => toast.error(`Copy failed: ${String(err)}`));
-      },
-    })
+        if (p.type === "leave") {
+          setTargetDir(null);
+          return;
+        }
+        if (p.type === "drop") {
+          const dir = dirAt(p.position, rootPath, isDir);
+          setTargetDir(null);
+          if (!dir) return;
+          if (p.paths.length === 0) {
+            toast.error(NO_PATH_DROP);
+            return;
+          }
+          void invoke("fs_copy", {
+            sources: p.paths,
+            destDir: dir,
+            workspace: currentWorkspaceEnv(),
+          })
+            .then(() => onCopied(dir))
+            .catch((err) => toast.error(`Copy failed: ${String(err)}`));
+        }
+      })
       .then((fn) => {
         if (disposed) fn();
         else unlisten = fn;

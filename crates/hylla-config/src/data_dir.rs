@@ -284,18 +284,6 @@ impl DataDirs {
             provenance: PathProvenance::UnderRoot,
         }
     }
-
-    /// Where the desktop keeps a file dropped on it that would not outlive the
-    /// drag (`drops/` beneath [`DataDirs::root`]): a screenshot thumbnail's
-    /// staging copy, a promised file, a picture with no file at all. Each must
-    /// be written while the drop is still being performed, before anyone can
-    /// be asked where it belongs.
-    pub fn drops(&self) -> ResolvedPath {
-        ResolvedPath {
-            path: self.root.path.join("drops"),
-            provenance: PathProvenance::UnderRoot,
-        }
-    }
 }
 
 /// Resolve all Hylla data paths from a config cascade plus an optional
@@ -879,22 +867,6 @@ mod tests {
         if let Some(home) = dirs::home_dir() {
             assert!(!dir.path.as_std_path().starts_with(&home), "{}", dir.path);
         }
-    }
-
-    /// A drop's rescued files follow the data root, so a lane's test app and
-    /// the installed app never write into each other's, and a corpus path
-    /// override does not move them.
-    #[test]
-    fn drops_are_under_the_data_root() {
-        let cascade = cascade_from(&[
-            (DATA_DIR_VAR, "/fixture/lane/data"),
-            ("HYLLA_STORAGE__DB_PATH", "/elsewhere/corpus.sqlite3"),
-        ]);
-        let dir = resolve_data_dirs(&cascade, None).expect("ok").drops();
-        assert_eq!(
-            (dir.path.as_str(), dir.provenance),
-            ("/fixture/lane/data/drops", PathProvenance::UnderRoot)
-        );
     }
 
     /// The step-cache root lands under the resolved root and is NOT moved by a
