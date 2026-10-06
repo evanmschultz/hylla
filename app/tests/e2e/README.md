@@ -79,8 +79,8 @@ A page taller than one 16,000px pass is judged in overlapping slices. A control 
 past that height, plants a grey line at its bottom, and watches the first pass miss it and
 the slices catch it. A region nobody can see, such as a closed licence list, is left out.
 
-Hosted CI runs none of this. It runs the jsdom tier through `frontend-unit`, on every push
-and in the pre-push hook:
+Hosted CI runs none of this. It runs the jsdom tier through `frontend-unit`, on every push,
+and so does the local gate:
 
 - `src/a11y-surfaces.test.tsx`: the settings shell, every pairing state, the phone screens.
 - `src/settings/a11y-sections.test.tsx`: every settings section, and each form it opens.
