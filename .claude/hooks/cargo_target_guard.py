@@ -7,8 +7,8 @@ rule in a brief did not stop agents building into session scratch, so the rule s
 ONLY AN INVOCATION IS JUDGED. The command is lexed the way a POSIX shell reads it (quotes, escapes,
 `$(...)`, backticks, heredocs, separators, reserved words) and the executable position of every
 simple command is found, after env assignments and through the wrappers in WRAPPERS, `sh -c`,
-`eval`, `find -exec` and `rustup run`. `cargo` and `cargo-<sub>` binaries (`cargo-nextest`,
-`cargo-clippy`) there, by any path, are invocations. A word that merely NAMES cargo — `rg cargo`,
+`eval`, `find -exec`, `rustup run` and the value of an `alias`. `cargo` and `cargo-<sub>` binaries
+(`cargo-nextest`, `cargo-clippy`) there, by any path, are invocations. A word that merely NAMES cargo — `rg cargo`,
 `git commit -m "... cargo ..."`, a heredoc body inside `$(...)`, a `${X:-cargo}` default — is not,
 and passes.
 
@@ -33,6 +33,14 @@ build.target-dir`) is coverage. Without one, cargo's config decides: the config 
 each directory from the cwd up, then CARGO_HOME (`config` over `config.toml` when both exist),
 `include`s followed, the deepest string per key winning. Its `build.target-dir` must land inside
 the root, and a `build.build-dir` or `build.artifact-dir` any config sets must too.
+
+`cargo clean` WRITES NOTHING, so a line whose every invocation is a typed `cargo clean` leaves that
+rule; an alias that expands to clean does not, and one build on the line judges the whole line as
+builds. So does a line whose raw text, nested quotes included, holds anything in RENAMING_TEXT or a
+dot command, or that defines an alias or function the lexer sees: any of those can rename a
+command. Clean removes the WHOLE dir it is given, files cargo never wrote included, so every location
+it would clean must be under the root, a `<dir with a Cargo.toml>/target`, a dir holding cargo's
+CACHEDIR.TAG, or not there yet. With no override and no config, it cleans the default `target/`.
 
 A COMPILING INVOCATION MUST NAME A JOB BOUND. Cargo defaults to one job per core, so every lane
 demands the whole machine and N lanes thrash it. Every invocation that can start rustc (anything
@@ -140,6 +148,8 @@ RESERVED = frozenset({"if", "then", "else", "elif", "fi", "do", "done", "while",
 SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "ash"})
 # Shell options that take a value, so the value is not mistaken for a script path.
 SHELL_ARG_OPTS = frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"})
+# Long shell options that read an rc or profile file, whose aliases and functions are not read here.
+RC_OPTS = frozenset({"--rcfile", "--init-file", "--login"})
 # wrapper -> (options taking a value, positionals before the wrapped command)
 WRAPPERS = {
     "time": ({"-f", "-o", "--format", "--output"}, 0),
@@ -520,6 +530,7 @@ class Analysis:
         self.expanded = []        # invocations with aliases expanded, once the target rule ran
         self.assigned = {}        # the command's own assignments
         self.fed = False          # a cargo invocation takes more words at runtime (`xargs`)
+        self.defines = []         # ways this line can rename a command: an alias, a function, eval
 
 
 def _substitutions(body):
@@ -575,7 +586,12 @@ def _split_wrapper(name, args):
         if a == "--":
             i += 1
             break
-        if ASSIGN_WORD.match(a) and name in ("env", "sudo"):
+        if ASSIGN_WORD.match(a) and name == "sudo":
+            i += 1
+            continue
+        # env reads every non-option word holding `=` as an assignment, whatever precedes it, so
+        # `X%%=1` or a `BASH_FUNC_name%%=...` export is skipped and the command after it judged.
+        if name == "env" and "=" in a and not _is_option(a):
             i += 1
             continue
         if name == "env" and a == "-":
@@ -654,7 +670,27 @@ def _dispatch(argv, assigned, out, depth):
             out.unset.update(a.split("=", 1)[0] for a in args if a[:1] not in ("-", "+"))
         return
     if base == "eval":
+        out.defines.append("`eval`")
         _analyze(" ".join(args), assigned, out, depth + 1)
+        return
+    if base == "alias":
+        # An alias is the command it stands for: `alias x='cargo build'` then `x` builds, and
+        # `alias cargo='cargo build #'` turns a typed `cargo clean` into one.
+        out.defines.append("`alias`")
+        for a in args:
+            name, eq, value = a.partition("=")
+            if eq and not _is_option(name):
+                if UNKNOWN in value:
+                    out.undecidable.append(f"the alias `{name}` stands for a value this cannot "
+                                           "evaluate")
+                else:
+                    _analyze(value, assigned, out, depth + 1)
+        return
+    if base in ("source", "."):
+        out.defines.append(f"`{base}`, whose file can define aliases and functions")
+        return
+    if base == "shopt" and "expand_aliases" in args:
+        out.defines.append("`shopt expand_aliases`")
         return
     if base in SHELLS:
         _shell(args, assigned, out, depth)
@@ -711,8 +747,13 @@ def _shell(args, assigned, out, depth):
             i += 1
             break
         if a in SHELL_ARG_OPTS:
+            if a == "-O" and args[i + 1:i + 2] == ["expand_aliases"] or a in RC_OPTS:
+                out.defines.append(f"a shell started with `{a} {args[i + 1]}`")
             i += 2
             continue
+        if a in RC_OPTS or a[:1] == "-" and not a.startswith("--") and set(a[1:]) & set("il"):
+            # An interactive or login shell reads rc files whose aliases and functions are unread.
+            out.defines.append(f"a shell started with `{a}`, which reads an rc file")
         if a[:1] in "-+" and len(a) > 1:
             if not a.startswith("--") and "c" in a[1:]:
                 script = next((x for x in args[i + 1:] if not _is_option(x)), None)
@@ -756,6 +797,9 @@ def _analyze(command, assigned, out, depth):
                 redirect_next = True
                 heredoc_ops.append(tok)
                 continue
+            if tok == "(" and len(_after_reserved(simple)) == 1:
+                # `name ( )` can only be a function definition, which can rename `cargo`.
+                out.defines.append("a shell function definition")
             close()
             continue
         for sub in tok.subs:
@@ -767,12 +811,31 @@ def _analyze(command, assigned, out, depth):
     close()
 
 
+def _plain(word):
+    """Whether no runtime value shaped `word`, so its text is what the shell reads."""
+    return not word.dynamic and "${" not in word.template
+
+
+def _after_reserved(words):
+    """`words` from the first one a shell does not read as a reserved word."""
+    k = 0
+    while k < len(words) and _plain(words[k]) and words[k].text in RESERVED:
+        k += 1
+    return words[k:]
+
+
 def _simple(words, redirects, assigned, out, depth):
+    rest = _after_reserved(words)
+    lead = [w.text for w in words[:len(words) - len(rest)]]
+    if "function" in lead:
+        # `function name { body`: the name is defined, never run, and the body is a command.
+        out.defines.append("a shell function definition")
+        _simple(rest[1:], redirects, assigned, out, depth)
+        return
     argv = []
     for w in words:
         if not argv:
-            plain = not w.dynamic and "${" not in w.template
-            if plain and w.text in RESERVED:
+            if _plain(w) and w.text in RESERVED:
                 continue
             if ASSIGN_WORD.match(w.text):
                 continue
@@ -1549,6 +1612,56 @@ def _config_file_problem(value, cwd, relocates):
     return None
 
 
+# The first line of the CACHEDIR.TAG cargo writes into every target dir it builds.
+CACHEDIR_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55"
+
+
+# Text that can make a typed `cargo clean` run something else: an alias, a function, an rc file, a
+# sourced file. Read from the WHOLE raw string, so no shell spelling or nesting hides it; a hit
+# only takes the clean exemption away, which refuses more and never less.
+RENAMING_TEXT = ("alias", "eval", "function", "shopt", "source", "-O", "BASH_FUNC", "()",
+                 "--rcfile", "--init-file", "-i ", "-l ", "--login")
+DOT_COMMAND = re.compile(r"(?:^|[\s;&|(){}`'\"])\. ")
+
+
+def _can_rename(command):
+    """Whether the raw `command` holds text that can rename a command, so a typed clean may not be
+    the clean that runs."""
+    return any(t in command for t in RENAMING_TEXT) or bool(DOT_COMMAND.search(command))
+
+
+def _cleans(name, args):
+    """Whether this invocation is `cargo clean` as typed. An alias that expands to clean is not:
+    an alias is judged as the command it stands for, by the build rule."""
+    return name == "cargo" and _subcommand(args)[0] == "clean"
+
+
+def _clean_problem(source, target, root):
+    """Why `cargo clean` must not remove `target`, or None.
+
+    Clean writes nothing, so the root rule does not bind it; but it removes the WHOLE target dir,
+    files cargo never wrote included (measured with `cargo clean --dry-run`). So a location outside
+    the root is cleanable only where it is cargo's: the default `target/` beside a Cargo.toml, a dir
+    cargo tagged, or one not there yet.
+    """
+    real = os.path.realpath(target)
+    if not os.path.lexists(real) or _inside(real, root):
+        return None
+    if os.path.basename(real) == "target" \
+            and os.path.isfile(os.path.join(os.path.dirname(real), "Cargo.toml")):
+        return None
+    try:
+        with open(os.path.join(real, "CACHEDIR.TAG"), encoding="utf-8") as fh:
+            if fh.read(len(CACHEDIR_SIGNATURE)) == CACHEDIR_SIGNATURE:
+                return None
+    except (OSError, UnicodeDecodeError):
+        pass
+    return (f"{source}={target!r} is not a cargo target dir, and `cargo clean` deletes the whole "
+            "directory it is given, files cargo never wrote included. Clean runs anywhere on a "
+            "`<dir with a Cargo.toml>/target`, a dir holding cargo's CACHEDIR.TAG, or a dir under "
+            f"{root}.")
+
+
 def _target_verdict(command, cwd, found):
     if found.undecidable:
         return (f"whether this command runs cargo cannot be read: {found.undecidable[0]}. Name the "
@@ -1565,6 +1678,11 @@ def _target_verdict(command, cwd, found):
     named = env_overrides(assigned) + rustc_flag_overrides(command, assigned)
     invocations = []
     unseen = found.fed
+    # Only a line whose every invocation is a typed `cargo clean` leaves the root rule; one build
+    # beside it and the whole line is judged as builds, the clean's own override included. So is a
+    # line that can rename `cargo` itself, since then the typed clean may not be what runs.
+    clean_only = not found.defines and not _can_rename(command) \
+        and all(_cleans(name, args) for name, args in found.invocations)
     for name, args in found.invocations:
         if name == "cargo":
             try:
@@ -1592,6 +1710,11 @@ def _target_verdict(command, cwd, found):
         if not os.path.isabs(target):
             return (f"{source}={target!r} is relative: it resolves against a working dir this "
                     f"cannot see. Use an absolute path under {root}.")
+        if clean_only:
+            why = _clean_problem(source, target, root)
+            if why:
+                return why
+            continue
         if not _inside(target, root):
             return (f"{source}={target!r} is outside the declared scratch root {root}. Build "
                     "scratch goes on the declared volume and nowhere else — a target dir "
@@ -1626,6 +1749,18 @@ def _target_verdict(command, cwd, found):
         return ("this command moves the working directory, so the cargo config that would "
                 f"carry the default cannot be read from here. Set {VAR} to a dir under {root} "
                 "on this command.")
+    if clean_only:
+        # With no override, clean takes the location from config, else the default `target/`.
+        merged, why = merged_config(cwd)
+        if why:
+            return f"{why}. Set {VAR} to the target dir to clean on this command."
+        for key in FILE_KEYS:
+            if key in merged:
+                path, config = merged[key]
+                why = _clean_problem(f"{config} build.{key}", path, root)
+                if why:
+                    return why
+        return None
     state, why = config_state(cwd, root)
     if why:
         return (f"{why}. A build must land under the declared scratch root. Set "
