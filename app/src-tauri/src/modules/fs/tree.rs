@@ -63,6 +63,8 @@ fn git_non_ignored_names(dir: &Path, show_hidden: bool) -> HashSet<String> {
         .ignore(false)
         .parents(true)
         .follow_links(false)
+        // Every child is refused, so a walker thread has nothing to share.
+        .threads(1)
         .filter_entry(move |d| {
             if let Some(name) = d.file_name().to_str() {
                 record
@@ -76,6 +78,23 @@ fn git_non_ignored_names(dir: &Path, show_hidden: bool) -> HashSet<String> {
         .run(|| Box::new(|_| WalkState::Continue));
     let names = names.lock().unwrap_or_else(|p| p.into_inner());
     names.clone()
+}
+
+/// Whether a child of `root` is itself a declared location. The declaration
+/// names real paths, and a volume that ignores case opens `~/PICTURES` as
+/// `~/Pictures`; so the child is judged under `root`'s recorded name too,
+/// which reads only `root`'s own attributes.
+fn protected_child<'a>(root: &Path, protected: &'a ProtectedSet) -> impl Fn(&Path) -> bool + 'a {
+    let real_root = std::fs::canonicalize(root).ok();
+    let root = root.to_path_buf();
+    move |child: &Path| {
+        protected.is_protected(child)
+            || real_root.as_ref().is_some_and(|real| {
+                child
+                    .strip_prefix(&root)
+                    .is_ok_and(|rel| protected.is_protected(&real.join(rel)))
+            })
+    }
 }
 
 /// A link that would lead into a protected location is named, never
@@ -130,6 +149,7 @@ pub fn read_dir_with(
     } else {
         HashSet::new()
     };
+    let child_named = protected_child(root, protected);
 
     let mut entries: Vec<DirEntry> = read
         .filter_map(Result::ok)
@@ -140,7 +160,7 @@ pub fn read_dir_with(
             }
 
             let path = entry.path();
-            if protected.is_protected(&path) || guarded_link(&entry, root, protected) {
+            if child_named(&path) || guarded_link(&entry, root, protected) {
                 // readdir's d_type, not a stat: statting a guarded bundle or
                 // following a link into one is what raises the OS prompt.
                 let kind = match entry.file_type() {
@@ -241,12 +261,13 @@ pub fn list_subdirs_in(
     // A protected folder is named from its directory entry, which touches
     // nothing. A link is a folder only if followed, so one that is protected
     // or leads into a protected location is left out instead.
+    let child_named = protected_child(root, protected);
     let mut dirs: Vec<String> = read
         .filter_map(Result::ok)
         .filter(|entry| match entry.file_type() {
             Ok(t) if t.is_dir() => true,
             Ok(t) if t.is_symlink() => {
-                !protected.is_protected(&entry.path())
+                !child_named(&entry.path())
                     && !guarded_link(entry, root, protected)
                     && std::fs::metadata(entry.path()).is_ok_and(|m| m.is_dir())
             }

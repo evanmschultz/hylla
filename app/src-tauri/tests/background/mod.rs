@@ -42,6 +42,33 @@ impl Reaped {
         &self.home
     }
 
+    /// The bundle id macOS keeps this launch's state under, when it has one.
+    pub fn bundle_id(&self) -> Option<&str> {
+        self.wrapper.as_ref().map(|(_, id)| id.as_str())
+    }
+
+    /// Ends the app and waits for it, leaving what it wrote in place until
+    /// the drop.
+    pub fn stop(&mut self) {
+        // Best effort throughout: the process may already be gone.
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        } else if let Some(pid) = self.pid {
+            signal("-TERM", pid);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while self.alive() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if self.alive() {
+                signal("-KILL", pid);
+            }
+            // A second stop, from the drop, must not signal a pid the system
+            // may since have given to another process.
+            self.pid = None;
+        }
+    }
+
     pub fn alive(&mut self) -> bool {
         match (&mut self.child, self.pid) {
             (Some(child), _) => matches!(child.try_wait(), Ok(None)),
@@ -75,20 +102,8 @@ fn signal(sig: &str, pid: u32) -> bool {
 
 impl Drop for Reaped {
     fn drop(&mut self) {
-        // Best effort throughout: the process may already be gone, and a drop cannot fail.
-        if let Some(child) = &mut self.child {
-            let _ = child.kill();
-            let _ = child.wait();
-        } else if let Some(pid) = self.pid {
-            signal("-TERM", pid);
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while self.alive() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            if self.alive() {
-                signal("-KILL", pid);
-            }
-        }
+        // Best effort throughout: a drop cannot fail.
+        self.stop();
         if let Some((wrapper, id)) = &self.wrapper {
             // The app's terminal-session daemon outlives the app by design; this
             // launch's copy runs this wrapper's own executable, so the exact path
@@ -148,7 +163,9 @@ pub fn free_port() -> u16 {
 
 /// Every variable that names a place in a home, pointed inside `home`, which
 /// is made with the folders they name. ZDOTDIR holds no startup files, so a
-/// terminal the app opens sources none of the developer's.
+/// terminal the app opens sources none of the developer's. CFFIXED_USER_HOME
+/// places WebKit's store here. It does NOT move preferences: cfprefsd writes
+/// `<id>.plist` under the account's own home whatever the app is given.
 pub fn home_env(home: &Path) -> Vec<(&'static str, String)> {
     let at = |rel: &str| {
         let path = if rel.is_empty() {
@@ -160,6 +177,7 @@ pub fn home_env(home: &Path) -> Vec<(&'static str, String)> {
     };
     let vars = vec![
         ("HOME", at("")),
+        ("CFFIXED_USER_HOME", at("")),
         ("ZDOTDIR", at("")),
         ("HISTFILE", at(".zsh_history")),
         ("XDG_CONFIG_HOME", at(".config")),

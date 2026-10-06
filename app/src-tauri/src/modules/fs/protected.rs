@@ -220,6 +220,12 @@ impl ProtectedSet {
     /// readlink and judged on its path BEFORE anything there is looked up,
     /// so the answer never comes from touching what it guards. A chain too
     /// long, or a link that cannot be read, counts as reaching one.
+    ///
+    /// A volume that ignores case reaches `~/Pictures` by `~/PICTURES` too,
+    /// which no text comparison sees. So each step that is not a link is
+    /// replaced by the name the volume records for it, and judged again,
+    /// before the step after it is looked up: that reads the step's own
+    /// attributes, never what it holds.
     pub fn link_reaches_protected(&self, link: &Path, opened: &Path) -> bool {
         // The listed folder was already read, so resolving it touches nothing
         // new; a `..` hop must leave from where the kernel would, not from
@@ -267,7 +273,16 @@ impl ProtectedSet {
                                 .collect();
                             pending.extend(parts.into_iter().rev());
                         }
-                        _ => resolved = next,
+                        Ok(_) => {
+                            // Not a link and `resolved` is already real, so
+                            // this resolves only the step's own spelling.
+                            let named = real(&next);
+                            if guarded(&named) {
+                                return true;
+                            }
+                            resolved = named;
+                        }
+                        Err(_) => resolved = next,
                     }
                 }
                 Some(Component::CurDir) | None => {}

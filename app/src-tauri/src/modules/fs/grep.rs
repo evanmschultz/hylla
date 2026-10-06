@@ -317,6 +317,9 @@ pub fn glob_in(
         .filter_entry(move |dent| dent.depth() == 0 || filter.admits(dent.path()))
         // Parallel because that walker asks the guard at the parent's listing;
         // the sequential one opens a folder, and reads its ignore files, first.
+        // One thread, so a walk that stops at `cap` met the same files on
+        // every call.
+        .threads(1)
         .build_parallel();
 
     let hits: Mutex<Vec<GlobHit>> = Mutex::new(Vec::new());

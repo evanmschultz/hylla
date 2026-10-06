@@ -42,9 +42,11 @@ pub struct SearchResult {
 }
 
 // Shared by every walk here: heavy-dir pruning plus the protected guard. The
-// walks are parallel because that walker asks this at the parent's listing;
+// walks use the parallel walker because it asks this at the parent's listing;
 // the sequential one opens a folder, and reads its ignore files, before
-// asking, so a "skipped" protected folder would still be entered.
+// asking, so a "skipped" protected folder would still be entered. They run it
+// on ONE thread, so a walk that stops at its limit has met the same entries
+// on every call.
 fn admit(dent: &ignore::DirEntry, guard: &WalkGuard) -> bool {
     if dent.depth() == 0 {
         return true;
@@ -60,7 +62,7 @@ fn admit(dent: &ignore::DirEntry, guard: &WalkGuard) -> bool {
 /// Hard cap on entries the walker is allowed to visit before bailing. Protects
 /// against pathological roots like $HOME where there's no .gitignore and the
 /// tree is effectively unbounded.
-const MAX_SCANNED: usize = 50_000;
+pub const MAX_SCANNED: usize = 50_000;
 
 /// Directory names pruned unconditionally — they're rarely useful in a
 /// file-explorer search and they dominate scan time when present.
@@ -114,11 +116,13 @@ pub fn fs_search(
         offset.unwrap_or(0),
         limit,
         show_hidden,
+        MAX_SCANNED,
         protected,
     ))
 }
 
-/// [`fs_search`] over a resolved, existing root.
+/// [`fs_search`] over a resolved, existing root, visiting at most
+/// `scan_limit` entries.
 #[allow(clippy::too_many_arguments)]
 pub fn search_in(
     root_path: &Path,
@@ -128,6 +132,7 @@ pub fn search_in(
     offset: usize,
     limit: Option<usize>,
     show_hidden: bool,
+    scan_limit: usize,
     protected: Arc<ProtectedSet>,
 ) -> SearchResult {
     let cands: Mutex<Vec<SearchHit>> = Mutex::new(Vec::new());
@@ -144,6 +149,7 @@ pub fn search_in(
         .ignore(true)
         .parents(true)
         .follow_links(false)
+        .threads(1)
         .filter_entry(move |dent| admit(dent, &filter))
         .build_parallel();
 
@@ -153,7 +159,7 @@ pub fn search_in(
             let Ok(dent) = dent else {
                 return WalkState::Continue;
             };
-            if seen.fetch_add(1, AtomicOrdering::Relaxed) >= MAX_SCANNED {
+            if seen.fetch_add(1, AtomicOrdering::Relaxed) >= scan_limit {
                 stopped.store(true, AtomicOrdering::Relaxed);
                 return WalkState::Quit;
             }
@@ -194,7 +200,7 @@ pub fn search_in(
         hits,
         total,
         truncated,
-        scan_limit: MAX_SCANNED,
+        scan_limit,
         skipped_protected: guard.skipped(),
     }
 }
@@ -322,6 +328,7 @@ pub fn list_files_in(
         .parents(true)
         .follow_links(false)
         .max_depth(Some(depth))
+        .threads(1)
         .filter_entry(move |dent| admit(dent, &filter))
         .build_parallel();
 

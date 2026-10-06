@@ -12,7 +12,7 @@ use common::FsFixture;
 use grep_regex::RegexMatcherBuilder;
 use hylla_app_lib::modules::fs::grep::{glob_in, search_tree};
 use hylla_app_lib::modules::fs::protected::ProtectedSet;
-use hylla_app_lib::modules::fs::search::{list_files_in, search_in};
+use hylla_app_lib::modules::fs::search::{list_files_in, search_in, MAX_SCANNED};
 use hylla_app_lib::modules::fs::to_canon;
 use hylla_app_lib::modules::fs::tree::{list_subdirs_in, read_dir_with, EntryKind};
 use hylla_app_lib::modules::workspace::WorkspaceEnv;
@@ -109,6 +109,7 @@ fn fuzzy_search_from_home_skips_and_reports_protected() {
         0,
         Some(100),
         false,
+        MAX_SCANNED,
         set,
     );
     let rels: Vec<_> = res.hits.iter().map(|h| h.rel.as_str()).collect();
@@ -235,6 +236,7 @@ fn fuzzy_search_never_opens_a_protected_folder() {
         0,
         Some(100),
         false,
+        MAX_SCANNED,
         set,
     );
     wires.assert_untouched("fs_search");
@@ -367,4 +369,141 @@ fn guard_matches_a_root_reached_through_a_symlink() {
     let res = list_files_in(&link, 1000, 16, false, set);
     assert_eq!(res.files, ["code/app.rs"]);
     assert_eq!(res.skipped_protected.len(), 2);
+}
+
+/// `path` with its last component in capitals, which a volume that ignores
+/// case opens as the same folder. Refuses a volume that does not, where the
+/// tests below would prove nothing.
+#[cfg(target_os = "macos")]
+fn recased(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap().to_str().unwrap();
+    let upper = path.with_file_name(name.to_uppercase());
+    assert_ne!(upper, path, "{} has no letter to recase", path.display());
+    assert!(
+        upper.is_dir(),
+        "{} is not found as {}: this volume tells case apart",
+        path.display(),
+        upper.display()
+    );
+    upper
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_link_typed_in_another_case_is_named_never_followed() {
+    let (fx, set) = home_like();
+    let pictures = recased(&fx.root.join("Pictures"));
+    std::os::unix::fs::symlink(pictures.join("inner"), fx.root.join("caselink")).unwrap();
+    // Through the folder and back out: only a check that stops AT the
+    // protected folder refuses this; one that steps inside resolves the
+    // `..`s and lands on an ordinary folder.
+    std::os::unix::fs::symlink(pictures.join("inner/../../code"), fx.root.join("through")).unwrap();
+
+    let missed: Vec<&str> = ["caselink", "through"]
+        .into_iter()
+        .filter(|link| !set.link_reaches_protected(&fx.root.join(link), &fx.root))
+        .collect();
+    assert!(
+        missed.is_empty(),
+        "not seen to reach the protected folder: {missed:?}"
+    );
+    let mut statted: Vec<PathBuf> = Vec::new();
+    let entries = read_dir_with(&fx.root, false, false, &set, &mut |p| {
+        statted.push(p.to_path_buf());
+        std::fs::metadata(p)
+    })
+    .expect("read_dir");
+    for link in ["caselink", "through"] {
+        let entry = entries.iter().find(|e| e.name == link).unwrap();
+        assert!(entry.protected, "{link} is not marked protected");
+        assert!(!statted.contains(&fx.root.join(link)), "followed {link}");
+    }
+    let names = list_subdirs_in(&fx.root, false, &set).expect("list");
+    assert_eq!(names, ["code", "Pictures"]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn listing_a_home_typed_in_another_case_does_not_stat_its_protected_child() {
+    let (fx, set) = home_like();
+    let home = recased(&fx.root);
+    let mut statted: Vec<PathBuf> = Vec::new();
+    let entries = read_dir_with(&home, false, false, &set, &mut |p| {
+        statted.push(p.to_path_buf());
+        std::fs::metadata(p)
+    })
+    .expect("read_dir");
+    let pics = entries.iter().find(|e| e.name == "Pictures").unwrap();
+    assert!(pics.protected, "Pictures is not marked protected");
+    assert!(
+        !statted.contains(&home.join("Pictures")),
+        "stat reached a protected path: {statted:?}"
+    );
+    assert!(statted.contains(&home.join("code")), "{statted:?}");
+}
+
+/// Wide enough that a walk stopping at a small limit has met only some of
+/// it, with folders enough for every walker thread to take some.
+fn wide_tree() -> FsFixture {
+    let fx = FsFixture::new();
+    for dir in 0..64 {
+        for file in 0..32 {
+            fx.write(&format!("d{dir:02}/f{file:02}.txt"), "");
+        }
+    }
+    fx
+}
+
+/// Which run of the same call, made `runs` times, first answered differently
+/// from the first run, if any did.
+fn first_difference<T: PartialEq>(runs: usize, call: impl Fn() -> T) -> Option<usize> {
+    let first = call();
+    (1..runs).find(|_| call() != first)
+}
+
+const RUNS: usize = 25;
+/// Most of [`wide_tree`]: a walk this long outlasts the start of every walker
+/// thread, so a walk on many threads meets its files in a different order.
+const CAP: usize = 1500;
+
+#[test]
+fn a_walk_that_stops_at_its_limit_returns_the_same_set_every_time() {
+    let fx = wide_tree();
+    let none = Arc::new(ProtectedSet::default());
+    let ws = WorkspaceEnv::from_option(None);
+    let list = || list_files_in(&fx.root, CAP, 16, false, none.clone());
+    let glob = || glob_in(&fx.root, &fx.root_str(), &ws, "**/*.txt", CAP, none.clone()).unwrap();
+    let search = || {
+        search_in(
+            &fx.root,
+            &fx.root_str(),
+            &ws,
+            "txt",
+            0,
+            None,
+            false,
+            CAP,
+            none.clone(),
+        )
+    };
+    // Each walk did stop at its limit, so the comparison below is of a part.
+    let (l, g, s) = (list(), glob(), search());
+    assert!(l.truncated && l.files.len() == CAP, "{}", l.files.len());
+    assert!(g.truncated && g.hits.len() == CAP, "{}", g.hits.len());
+    assert!(s.truncated && s.scan_limit == CAP, "{}", s.total);
+
+    let glob_rels = || glob().hits.into_iter().map(|h| h.rel).collect::<Vec<_>>();
+    let search_rels = || search().hits.into_iter().map(|h| h.rel).collect::<Vec<_>>();
+    let differing: Vec<(&str, usize)> = [
+        ("list files", first_difference(RUNS, || list().files)),
+        ("glob", first_difference(RUNS, glob_rels)),
+        ("search", first_difference(RUNS, search_rels)),
+    ]
+    .into_iter()
+    .filter_map(|(what, run)| run.map(|r| (what, r)))
+    .collect();
+    assert!(
+        differing.is_empty(),
+        "answered differently on a later run: {differing:?}"
+    );
 }

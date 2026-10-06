@@ -190,11 +190,23 @@ fn a_launch_without_a_home_gets_one_of_its_own() {
         "the launch kept this process's HOME"
     );
     let wrote = wait_for(&mut app, || !files_under(&home).is_empty());
+    // The web view's store follows CFFIXED_USER_HOME, and is made a moment
+    // after the app's first write.
+    let webkit = app
+        .bundle_id()
+        .map(|id| home.join("Library/WebKit").join(id));
+    let webkit_here = webkit
+        .as_ref()
+        .map(|dir| wait_for(&mut app, || !files_under(dir).is_empty()));
+    app.stop();
     let written = files_under(&home);
     drop(app);
+    eprintln!("the app wrote, in its own home: {written:#?}");
     assert!(wrote, "the app wrote nothing under {}", home.display());
     assert!(!home.exists(), "{} outlived the launch", home.display());
-    eprintln!("the app wrote, in its own home: {written:#?}");
+    if let (Some(dir), Some(here)) = (webkit, webkit_here) {
+        assert!(here, "WebKit wrote nothing in {}", dir.display());
+    }
 }
 
 #[test]

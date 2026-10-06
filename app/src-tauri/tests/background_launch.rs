@@ -224,6 +224,7 @@ fn every_home_variable_names_the_launch_home() {
     let names: Vec<&str> = vars.iter().map(|(k, _)| *k).collect();
     for want in [
         "HOME",
+        "CFFIXED_USER_HOME",
         "ZDOTDIR",
         "HISTFILE",
         "XDG_CONFIG_HOME",
