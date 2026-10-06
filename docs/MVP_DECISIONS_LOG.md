@@ -17988,3 +17988,36 @@ chosen without the developer seeing the candidates.
 Broken if: two components do the same job with different looks or behaviour; a lane builds a
 second solution without asking; a change ships with no before-and-after proof; the developer
 misses a comment that asked him something.
+
+## DL-547 · SPEED IS PROVEN BY COUNTED WORK; TIME IS SHOWN, NEVER GATED (dev-ruled 2026-10-05, card 34230b8a)
+
+1. Gates fail on work counts the code reports (language-server requests by kind, SQL statements,
+   rows written, storage calls, front-end renders per action) and on growth checks at n, 2n and
+   4n. Wall time, CPU time, instructions, frame timings and load are recorded and shown, never
+   gated. A number a machine cannot read shows SKIP, never PASS or 0.
+2. The ingest phase timer records one cost record per phase: wall, CPU, waiting for a core,
+   blocked time, instructions and cycles where readable, the language server's CPU, and load.
+3. Every lane shows before and after: old main and the lane run in turns on one fixture, 5 to 10
+   pairs, with medians and ranges. Faster means counts, CPU, instructions or the longest wait went
+   down, even when wall time rose under load.
+4. Hosted CI does not gate on instruction counts (`gungraun` is not adopted). Speed history is one
+   JSON evidence file per lane. Moving the already-pinned `libc` into `hylla-ingest` is a move,
+   not a new dependency.
+
+Broken if: a gate fails on wall time alone; a lane claims a speedup without paired runs; an
+unreadable number reports PASS or 0.
+
+## DL-548 · SAME OR BETTER, NEVER A REGRESSION; INGEST UNDER A MINUTE, ENRICHMENT UNDER 20 MINUTES (dev-ruled 2026-10-05)
+
+1. Every fix and refactor leaves behaviour that was right the same or better, never worse. What
+   it was is captured before the change (graph node and edge sets, API answers, screenshots, work
+   counts), and the change is proven against it with tests and DL-547 metrics.
+2. A structural ingest of a real repository never takes longer than 60 seconds, and should be far
+   faster. An enrichment run finishes in under 20 minutes; the model API sets most of that time, so
+   Hylla's own share must carry no waste.
+3. Duplication and tangled code are fixed deliberately, in measured steps that never break working
+   behaviour, balanced against feature work; Hylla itself becomes the tool for finding them once it
+   is fast, with graphify until then.
+
+Broken if: a change makes something that worked worse; a structural ingest takes over 60 s; a
+refactor lands without a before-capture to compare against.
