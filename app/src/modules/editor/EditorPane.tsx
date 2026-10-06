@@ -60,6 +60,7 @@ import { useAutocompleteKey } from "./lib/useAutocompleteKey";
 import { FORCE_READ_LIMIT, useDocument } from "./lib/useDocument";
 import { useEditorThemeExt } from "./lib/useEditorThemeExt";
 import { initVimGlobals, vimHandlersExtension } from "./lib/vim";
+import { DraftOffer } from "./DraftOffer";
 import { MediaView, mediaKind } from "./MediaView";
 
 initVimGlobals();
@@ -131,6 +132,7 @@ export const EditorPane = memo(
       reload,
       adoptDiskText,
       openAnyway,
+      createFile,
     } = useDocument({
       path,
       onDirtyChange,
@@ -139,6 +141,7 @@ export const EditorPane = memo(
       enabled: isPhoneBuild(),
       path,
       ready: doc.status === "ready",
+      failed: doc.status === "error",
       diskContent: doc.status === "ready" ? doc.content : null,
       dirty,
       apply: (content) => {
@@ -149,6 +152,28 @@ export const EditorPane = memo(
       },
     });
     const noteDraft = draft.note;
+    const [creating, setCreating] = useState(false);
+    const discardDraft = draft.discard;
+    const saveDraftAsNew = useCallback(async () => {
+      const kept = draft.offer;
+      if (!kept) return;
+      setCreating(true);
+      try {
+        const result = await createFile(kept.content);
+        if (result === "saved") discardDraft();
+        else if (result === "exists") {
+          // The file is read again, and the edits are offered against it.
+          toast.error(
+            `Not saved: ${path.split(/[\\/]/).pop() ?? path} is there`,
+            {
+              description: "It was left as it is. Your edits are still kept.",
+            },
+          );
+        }
+      } finally {
+        setCreating(false);
+      }
+    }, [draft.offer, createFile, discardDraft, path]);
     const handleChange = useCallback(
       (next: string) => {
         onChange(next);
@@ -566,8 +591,20 @@ export const EditorPane = memo(
     }
     if (doc.status === "error") {
       return (
-        <div className="flex h-full items-center justify-center px-6 text-center text-xs text-destructive">
-          {doc.message}
+        <div className="flex h-full min-h-0 flex-col">
+          {draft.offer ? (
+            <DraftOffer
+              savedAt={draft.offer.savedAt}
+              unopened
+              busy={creating}
+              onRestore={draft.restore}
+              onSaveAsNew={() => void saveDraftAsNew()}
+              onDiscard={draft.discard}
+            />
+          ) : null}
+          <div className="flex flex-1 items-center justify-center px-6 text-center text-xs text-destructive">
+            {doc.message}
+          </div>
         </div>
       );
     }
@@ -602,30 +639,13 @@ export const EditorPane = memo(
     return (
       <div className="flex h-full min-h-0 flex-col" ref={attachContainer}>
         {draft.offer ? (
-          <div
-            role="alert"
-            data-tone="warning"
-            className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 bg-amber-500/15 px-3 py-2 text-xs"
-          >
-            <span className="min-w-0 flex-1">
-              Unsaved edits from{" "}
-              {new Date(draft.offer.savedAt).toLocaleString()}
-            </span>
-            <button
-              type="button"
-              onClick={draft.restore}
-              className="h-9 rounded-md border border-border bg-background px-3 text-foreground"
-            >
-              Restore
-            </button>
-            <button
-              type="button"
-              onClick={draft.discard}
-              className="h-9 rounded-md px-3 text-muted-foreground"
-            >
-              Discard
-            </button>
-          </div>
+          <DraftOffer
+            savedAt={draft.offer.savedAt}
+            unopened={false}
+            onRestore={draft.restore}
+            onSaveAsNew={() => void saveDraftAsNew()}
+            onDiscard={draft.discard}
+          />
         ) : null}
         <CodeMirror
           ref={cmRef}
