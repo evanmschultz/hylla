@@ -17864,3 +17864,15 @@ question whose words differ from the card.
 
 Broken if: any stored call target holds an absolute path; the same tree ingested on two machines
 stores different call bytes.
+
+## DL-539 · THE BOARD RECORD CARRIES THE FOLDER A CARD FILE IS SAVED IN (orchestrator ruling 2026-10-05 under DL-337 item 10, for DL-532 item 3)
+
+1. A card attachment on the board carries `added_at` (RFC 3339, UTC; absent on older records,
+   shown as "time not recorded") and `folder`, the folder it is saved in, exactly once, so the
+   card can say where the file lives.
+2. This replaces an unrecorded code rule that kept every desktop folder off the board the phone
+   receives. The phone already receives full desktop paths through the trust read and Compose
+   (DL-520), so it gains no new power.
+
+Broken if: a file's folder appears under more than one key; a record without `added_at` fails to
+read.
