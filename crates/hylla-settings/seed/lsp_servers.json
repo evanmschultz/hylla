@@ -43,7 +43,8 @@
         "install_hint": "npm install -g typescript@7",
         "initialization_options": {
           "userPreferences": { "disableAutomaticTypeAcquisition": true }
-        }
+        },
+        "private_home": true
       }
     ]
   },
@@ -115,7 +116,8 @@
         "install_hint": "npm install -g typescript@7",
         "initialization_options": {
           "userPreferences": { "disableAutomaticTypeAcquisition": true }
-        }
+        },
+        "private_home": true
       }
     ]
   },
@@ -128,7 +130,8 @@
         "install_hint": "npm install -g typescript@7",
         "initialization_options": {
           "userPreferences": { "disableAutomaticTypeAcquisition": true }
-        }
+        },
+        "private_home": true
       }
     ]
   }

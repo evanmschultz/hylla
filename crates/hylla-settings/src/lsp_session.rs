@@ -132,11 +132,11 @@ pub struct LspSessionPoolPolicy {
     /// Most of one ingest's language servers queried at once; zero is corrupt,
     /// since it would query none.
     pub query_parallelism: std::num::NonZeroUsize,
-    /// Most requests one server holds unanswered at once. Absent sends one at
-    /// a time, which is what a row written before this field declared; zero is
-    /// corrupt, since it would send none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub query_in_flight: Option<std::num::NonZeroUsize>,
+    /// Most requests one server holds unanswered at once. Required like every
+    /// other field: a row written before it existed declares no window, and
+    /// reading that as one at a time would choose the speed for the user.
+    /// Zero is corrupt, since it would send none.
+    pub query_in_flight: std::num::NonZeroUsize,
 }
 
 /// The shipped pool policy seed, parsed.
@@ -302,10 +302,11 @@ mod tests {
         );
     }
 
-    /// A row written before `query_in_flight` existed still reads, as one
-    /// request at a time; a declared zero is corrupt like a zero parallelism.
+    /// A row written before `query_in_flight` existed declares no window, so
+    /// it is refused by name rather than read as one request at a time; a
+    /// declared zero is corrupt like a zero parallelism.
     #[tokio::test]
-    async fn query_in_flight_absent_reads_as_undeclared_and_zero_is_corrupt() {
+    async fn query_in_flight_absent_or_zero_is_corrupt_never_defaulted() {
         let db = SettingsDb::open_in_memory().await.expect("open");
         let older = serde_json::json!({
             "idle_timeout_ms": 5,
@@ -315,8 +316,18 @@ mod tests {
         db.setting_set(LSP_SESSION_POOL_KEY, &older)
             .await
             .expect("write older row");
-        let read = db.lsp_session_pool().await.expect("older row reads");
-        assert_eq!(read.and_then(|p| p.query_in_flight), None);
+        let err = db
+            .lsp_session_pool()
+            .await
+            .expect_err("a row without query_in_flight refuses");
+        assert!(
+            matches!(
+                &err,
+                SettingsError::CorruptRow(m)
+                    if m.contains(LSP_SESSION_POOL_KEY) && m.contains("query_in_flight")
+            ),
+            "{err:?}"
+        );
 
         let mut zero = older;
         zero["query_in_flight"] = serde_json::json!(0);
@@ -330,6 +341,88 @@ mod tests {
         assert!(
             matches!(&err, SettingsError::CorruptRow(m) if m.contains(LSP_SESSION_POOL_KEY)),
             "{err:?}"
+        );
+    }
+
+    /// A file stamped just before `step`, holding `row` under `key` as an
+    /// earlier build saved it.
+    async fn before_step(
+        key: &str,
+        row: &serde_json::Value,
+        step: i64,
+    ) -> (tempfile::TempDir, camino::Utf8PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf-8 path");
+        let db = SettingsDb::open(&path).await.expect("open");
+        db.setting_set(key, row)
+            .await
+            .expect("the old row is written");
+        db.conn()
+            .execute_batch(&format!("PRAGMA user_version = {}", step - 1))
+            .await
+            .expect("the file predates the step");
+        (dir, path)
+    }
+
+    /// An install whose pool row predates `query_in_flight` keeps reading
+    /// cleanly after the upgrade, with the shipped window written into its
+    /// row; every field it held is kept.
+    #[tokio::test]
+    async fn a_pool_row_from_before_query_in_flight_gains_the_shipped_window() {
+        let older = serde_json::json!({
+            "idle_timeout_ms": 5,
+            "max_idle_sessions": 1,
+            "query_parallelism": 2,
+        });
+        let (_dir, path) = before_step(
+            LSP_SESSION_POOL_KEY,
+            &older,
+            crate::migrate::LSP_IN_FLIGHT_STEP,
+        )
+        .await;
+        let db = SettingsDb::open(&path).await.expect("reopen migrates");
+        assert_eq!(
+            db.lsp_session_pool().await.expect("reads cleanly"),
+            Some(LspSessionPoolPolicy {
+                idle_timeout_ms: 5,
+                max_idle_sessions: 1,
+                query_parallelism: std::num::NonZeroUsize::new(2).expect("nonzero"),
+                query_in_flight: shipped_lsp_session_pool()
+                    .expect("seed parses")
+                    .query_in_flight,
+            })
+        );
+    }
+
+    /// A shipped wait change reaches an existing install: a bound still at
+    /// the 30 s every earlier release shipped is raised, and one the user
+    /// chose is theirs.
+    #[tokio::test]
+    async fn request_waits_still_at_the_old_shipped_value_are_raised_and_chosen_ones_kept() {
+        let shipped = shipped_lsp_session_bounds().expect("seed parses");
+        assert_eq!(
+            (shipped.call_timeout_ms, shipped.query_deadline_ms),
+            (120_000, 120_000)
+        );
+        let older = LspSessionBounds {
+            call_timeout_ms: 30_000,
+            query_deadline_ms: 45_000,
+            ..shipped
+        };
+        let (_dir, path) = before_step(
+            LSP_SESSION_BOUNDS_KEY,
+            &serde_json::to_value(older).expect("json"),
+            crate::migrate::LSP_QUERY_WAIT_STEP,
+        )
+        .await;
+        let db = SettingsDb::open(&path).await.expect("reopen migrates");
+        assert_eq!(
+            db.lsp_session_bounds().await.expect("reads cleanly"),
+            Some(LspSessionBounds {
+                call_timeout_ms: 120_000,
+                ..older
+            })
         );
     }
 

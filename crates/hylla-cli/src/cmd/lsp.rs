@@ -83,6 +83,11 @@ pub enum LspAction {
         /// more. Readiness fails at once while the latest one matches.
         #[arg(long = "ready-failure")]
         ready_failures: Vec<String>,
+        /// Run the server with a home directory of its own, created empty for
+        /// each session and removed with it, so a per-user cache on this
+        /// machine cannot change what it answers. Omit to inherit Hylla's.
+        #[arg(long = "private-home")]
+        private_home: bool,
     },
     /// Removes the registration for a language.
     Remove {
@@ -121,6 +126,8 @@ pub struct LspEntry {
     pub ready_signals: Vec<LspReadySignal>,
     /// Declared "failed" status notifications.
     pub ready_failures: Vec<LspReadyFailure>,
+    /// Whether the server runs with a home directory of its own.
+    pub private_home: bool,
 }
 
 /// `hylla lsp`'s typed result, tagged by `action` so `--json` self-describes.
@@ -196,6 +203,7 @@ async fn dispatch(db: &SettingsDb, action: LspAction) -> anyhow::Result<LspRepor
             experimental_capabilities,
             ready_signals,
             ready_failures,
+            private_home,
         } => {
             // Parsed before any write, so a typo in a blob refuses the whole
             // registration instead of persisting half of it.
@@ -235,6 +243,7 @@ async fn dispatch(db: &SettingsDb, action: LspAction) -> anyhow::Result<LspRepor
                     experimental_capabilities,
                     ready_signals,
                     ready_failures,
+                    private_home,
                     ..LspCandidate::new(command, args)
                 }],
                 Some(root_markers),
@@ -287,6 +296,7 @@ fn to_entry(decl: &LspDeclaration) -> LspEntry {
         experimental_capabilities: primary.experimental_capabilities.clone(),
         ready_signals: primary.ready_signals.clone(),
         ready_failures: primary.ready_failures.clone(),
+        private_home: primary.private_home,
     }
 }
 
@@ -316,6 +326,7 @@ mod tests {
                 experimental_capabilities: None,
                 ready_signals: vec![],
                 ready_failures: vec![],
+                private_home: false,
             },
         )
         .await
@@ -464,6 +475,7 @@ mod tests {
                 experimental_capabilities: None,
                 ready_signals: vec![],
                 ready_failures: vec![],
+                private_home: true,
             },
         )
         .await
@@ -472,6 +484,7 @@ mod tests {
             LspReport::Registered(e) => {
                 assert_eq!(e.initialization_options, Some(declared.clone()));
                 assert!(!e.send_process_id);
+                assert!(e.private_home);
             }
             other => panic!("expected Registered, got {other:?}"),
         }
@@ -480,6 +493,34 @@ mod tests {
         let primary = &primary.candidates()[0];
         assert_eq!(primary.initialization_options, Some(declared));
         assert!(!primary.send_process_id);
+        assert!(primary.private_home);
+    }
+
+    /// `--private-home` is the flag that declares it; omitted, the server
+    /// inherits Hylla's home as every server did before it existed.
+    #[test]
+    fn private_home_is_declared_by_its_flag_and_absent_without_it() {
+        let parse = |extra: &[&str]| {
+            let mut argv = vec![
+                "hylla",
+                "lsp",
+                "add",
+                "typescript",
+                "--command",
+                "tsc",
+                "--arg=--lsp",
+                "--root-marker",
+            ];
+            argv.extend_from_slice(extra);
+            match Cli::parse_from(argv).command {
+                Commands::Lsp(LspArgs {
+                    action: LspAction::Add { private_home, .. },
+                }) => private_home,
+                other => panic!("expected lsp add, got {other:?}"),
+            }
+        };
+        assert!(parse(&["--private-home"]));
+        assert!(!parse(&[]));
     }
 
     /// Status notifications are declarable for any server through the real
@@ -569,6 +610,7 @@ mod tests {
                 experimental_capabilities: None,
                 ready_signals: vec![],
                 ready_failures: vec![],
+                private_home: false,
             },
         )
         .await
@@ -601,6 +643,7 @@ mod tests {
                 experimental_capabilities: None,
                 ready_signals: vec![],
                 ready_failures: vec![],
+                private_home: false,
             },
         )
         .await
@@ -629,6 +672,7 @@ mod tests {
                 experimental_capabilities: None,
                 ready_signals: vec![],
                 ready_failures: vec![],
+                private_home: false,
             },
         )
         .await
@@ -667,8 +711,10 @@ mod tests {
                         experimental_capabilities,
                         ready_signals,
                         ready_failures,
+                        private_home,
                     },
             }) => {
+                assert!(!private_home);
                 assert_eq!(install_hint, None);
                 assert_eq!(experimental_capabilities, None);
                 assert!(ready_signals.is_empty() && ready_failures.is_empty());

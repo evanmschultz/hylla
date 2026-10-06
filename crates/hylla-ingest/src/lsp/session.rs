@@ -203,6 +203,8 @@ struct Session {
 pub struct LspSessions {
     root: Utf8PathBuf,
     sessions: Vec<Session>,
+    /// The declared per-request wait every session was configured with.
+    call_timeout: Duration,
     /// Dropped after [`Self::close`] has awaited every shutdown, so no server
     /// is still writing when its tree is removed.
     _workspace: LspWorkspace,
@@ -235,9 +237,16 @@ impl LspSessions {
                 root: workspace.root().to_owned(),
                 cause,
             })?;
+        let home = std::fs::canonicalize(workspace.home()).map_err(|e| {
+            LanguageServerSessionError::Root {
+                root: workspace.home().to_owned(),
+                cause: e.to_string(),
+            }
+        })?;
         let mut started = Self {
             root: absolute,
             sessions: Vec::with_capacity(detected.len()),
+            call_timeout: bounds.call_timeout,
             _workspace: workspace,
         };
         for DetectedServer { language, server } in detected {
@@ -249,7 +258,16 @@ impl LspSessions {
             // the ingested commit's own pin. Started anywhere else, the server
             // runs whatever toolchain the caller's directory names, and a
             // server that cannot build the project answers with edges missing.
-            match Client::new_stdio_in(&argv, started.root.as_std_path()) {
+            let spawned = if server.private_home {
+                Client::new_stdio_in_with_env(
+                    &argv,
+                    started.root.as_std_path(),
+                    private_home_env(&home),
+                )
+            } else {
+                Client::new_stdio_in(&argv, started.root.as_std_path())
+            };
+            match spawned {
                 Ok(mut client) => {
                     // `Client::configure` consumes the config and each session
                     // owns its own, so the borrow cannot reach the call. The
@@ -278,6 +296,12 @@ impl LspSessions {
     /// The absolute root every server was opened at.
     pub fn root(&self) -> &Utf8Path {
         &self.root
+    }
+
+    /// The declared wait for each request's response, as every session was
+    /// configured.
+    pub(crate) fn call_timeout(&self) -> Duration {
+        self.call_timeout
     }
 
     /// The parser language of every session, in language order.
@@ -434,6 +458,19 @@ fn not_ready(
         initialize_timeout: bounds.initialize_timeout,
         cause: cause.to_string(),
     }
+}
+
+/// Every variable a Unix program reads a per-user directory from, each pointed
+/// inside `home`: `HOME`, and the XDG base directories that outrank it where
+/// they are set.
+fn private_home_env(home: &std::path::Path) -> [(&'static str, std::path::PathBuf); 5] {
+    [
+        ("HOME", home.to_path_buf()),
+        ("XDG_CACHE_HOME", home.join(".cache")),
+        ("XDG_CONFIG_HOME", home.join(".config")),
+        ("XDG_DATA_HOME", home.join(".local/share")),
+        ("XDG_STATE_HOME", home.join(".local/state")),
+    ]
 }
 
 #[cfg(test)]
@@ -654,6 +691,90 @@ mod tests {
             caller,
             "the control: the caller's directory is a different place"
         );
+    }
+
+    /// A server declaring a home of its own runs with every per-user location
+    /// inside an empty directory beside the workspace copy, removed with the
+    /// session; a server that does not inherits the caller's home.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_declared_private_home_is_the_servers_own_and_goes_with_the_session() {
+        let (_source_dir, _base_dir, source, base) = world();
+        let out_dir = tempfile::TempDir::new().expect("tempdir");
+        let print_home = |file: &str, private_home: bool| {
+            let out = out_dir.path().join(file).to_str().expect("utf8").to_owned();
+            let script = "printf '%s|%s|%s|%s|%s\\n' \"$HOME\" \"${XDG_CACHE_HOME-}\" \
+                          \"${XDG_CONFIG_HOME-}\" \"${XDG_DATA_HOME-}\" \"${XDG_STATE_HOME-}\" \
+                          > \"$0\"; exec sleep 3600";
+            let mut server = detected("x", "sh", &["-c", script, &out]).server;
+            server.private_home = private_home;
+            server
+        };
+        let sessions = LspSessions::start(
+            &source,
+            &base,
+            &[
+                DetectedServer {
+                    language: "go".into(),
+                    server: print_home("inherited", false),
+                },
+                DetectedServer {
+                    language: "typescript".into(),
+                    server: print_home("private", true),
+                },
+            ],
+            &short_bounds(Duration::MAX),
+        )
+        .await
+        .expect("sh spawns");
+        let read = |file: &str| {
+            let path = out_dir.path().join(file);
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                match std::fs::read_to_string(&path) {
+                    Ok(text) if text.ends_with('\n') => break text.trim_end().to_owned(),
+                    _ if std::time::Instant::now() > deadline => panic!("{file}: never written"),
+                    _ => std::thread::sleep(Duration::from_millis(10)),
+                }
+            }
+        };
+        let private = read("private");
+        let inherited = read("inherited");
+        let root = sessions.root().to_owned();
+        let fields: Vec<&str> = private.split('|').collect();
+        let home = Utf8PathBuf::from(fields[0]);
+        assert_eq!(
+            fields[1..],
+            [
+                home.join(".cache").as_str(),
+                home.join(".config").as_str(),
+                home.join(".local/share").as_str(),
+                home.join(".local/state").as_str(),
+            ],
+            "every per-user location lies inside the private home"
+        );
+        assert!(
+            home.is_dir(),
+            "the private home exists while the server runs"
+        );
+        assert_eq!(
+            std::fs::read_dir(home.as_std_path()).expect("list").count(),
+            0,
+            "the private home starts empty"
+        );
+        assert_eq!(
+            home.parent(),
+            root.parent(),
+            "the private home sits beside the copy, in Hylla's scratch"
+        );
+        let caller = std::env::var("HOME").expect("the test runs with a HOME");
+        assert_eq!(
+            inherited.split('|').next(),
+            Some(caller.as_str()),
+            "the control: an undeclared server keeps the caller's home"
+        );
+        assert_ne!(home.as_str(), caller);
+        sessions.close().await;
+        assert!(!home.exists(), "the private home outlived its session");
     }
 
     /// A spawn failure after other servers started closes those servers.

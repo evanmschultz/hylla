@@ -803,7 +803,7 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
                 idle_timeout: std::time::Duration::from_millis(idle_timeout_ms),
                 max_idle: max_idle_sessions as usize,
                 query_parallelism,
-                query_in_flight: query_in_flight.unwrap_or(std::num::NonZeroUsize::MIN),
+                query_in_flight,
             }),
             None => servers,
         })
@@ -853,6 +853,7 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> hylla_ingest::Se
         experimental_capabilities,
         ready_signals,
         ready_failures,
+        private_home,
     } = declared;
     hylla_ingest::ServerCandidate {
         command: command.clone(),
@@ -879,6 +880,7 @@ fn server_candidate(declared: &hylla_settings::LspCandidate) -> hylla_ingest::Se
                 mode: hylla_ingest::ReadyMode::Latest,
             })
             .collect(),
+        private_home: *private_home,
     }
 }
 

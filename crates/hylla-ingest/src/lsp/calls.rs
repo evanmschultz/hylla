@@ -36,10 +36,14 @@ pub const LSP_CALLS_PROVENANCE: &str = "lsp.call_hierarchy@0.1.0";
 #[derive(Debug, Error)]
 #[error(
     "`{language}` server `{command}` did not answer {request} for {path} within the declared \
-     {bound} = {} ms. This is a time limit on this system, not a defect in the ingested code, \
-     and nothing was published: retry when the machine is less loaded, or declare a longer \
-     {bound}. Last seen: {cause}",
-    after.as_millis()
+     lsp.session_bounds.{bound} = {} ms{}. This is a time limit on this system, not a defect \
+     in the ingested code, and nothing was published: retry when the machine is less loaded, \
+     or declare longer bounds in the settings row `lsp.session_bounds`. Last seen: {cause}",
+    after.as_millis(),
+    per_attempt.map_or_else(String::new, |each| format!(
+        ", each attempt waiting at most lsp.session_bounds.call_timeout_ms = {} ms",
+        each.as_millis()
+    ))
 )]
 pub struct ServerTimedOut {
     /// Parser language name.
@@ -54,6 +58,10 @@ pub struct ServerTimedOut {
     pub bound: &'static str,
     /// The declared value of `bound`.
     pub after: Duration,
+    /// For a query deadline, the declared `call_timeout_ms`: an attempt
+    /// unanswered that long is abandoned and asked again, so a server slower
+    /// than it fails however long the deadline is.
+    pub per_attempt: Option<Duration>,
     /// bage's refusal, verbatim.
     pub cause: String,
 }
@@ -234,10 +242,11 @@ pub async fn build(
             .or_default()
             .insert(callee.external(root));
     };
+    let call_timeout = sessions.call_timeout();
     for answer in answers {
         let callees = answer
             .output
-            .map_err(|failed| refusal(&answer.language, &answer.command, failed))?;
+            .map_err(|failed| refusal(&answer.language, &answer.command, failed, call_timeout))?;
         let Some(units) = by_language.get(&answer.language) else {
             callees
                 .iter()
@@ -337,17 +346,23 @@ pub async fn warm_up(
             ready.wait(language, client, &absolute, None)
         })
         .await;
+    let call_timeout = sessions.call_timeout();
     for answer in waited {
-        answer
-            .output
-            .map_err(|failed| refusal(&answer.language, &answer.command, failed.into()))?;
+        answer.output.map_err(|failed| {
+            refusal(
+                &answer.language,
+                &answer.command,
+                failed.into(),
+                call_timeout,
+            )
+        })?;
     }
     Ok(())
 }
 
 /// The typed refusal for one server's failure: an expired declared bound is
 /// told apart from every other cause, because only it is cured by time.
-fn refusal(language: &str, command: &str, failed: Failed) -> CallEdgeError {
+fn refusal(language: &str, command: &str, failed: Failed, call_timeout: Duration) -> CallEdgeError {
     let cause = failed.source.to_string();
     let expired = match *failed.source {
         // One declared bound covers both halves of the readiness gate, so a
@@ -355,26 +370,35 @@ fn refusal(language: &str, command: &str, failed: Failed) -> CallEdgeError {
         // `cause` carries which half it was.
         LspError::ReadySignalDeadline { after, .. }
         | LspError::ReadyProbeDeadline { after, .. }
-        | LspError::ReadyProbesDeadline { after, .. } => {
-            Some(("the readiness probe".to_owned(), "ready_deadline_ms", after))
-        }
+        | LspError::ReadyProbesDeadline { after, .. } => Some((
+            "the readiness probe".to_owned(),
+            "ready_deadline_ms",
+            after,
+            None,
+        )),
         // A single unanswered call is retried by bage and only ever surfaces
         // as this deadline.
-        LspError::QueryDeadline { method, after, .. } => {
-            Some((format!("`{method}`"), "query_deadline_ms", after))
-        }
+        LspError::QueryDeadline { method, after, .. } => Some((
+            format!("`{method}`"),
+            "query_deadline_ms",
+            after,
+            Some(call_timeout),
+        )),
         _ => None,
     };
     match expired {
-        Some((request, bound, after)) => CallEdgeError::TimedOut(Box::new(ServerTimedOut {
-            language: language.to_owned(),
-            command: command.to_owned(),
-            path: failed.path,
-            request,
-            bound,
-            after,
-            cause,
-        })),
+        Some((request, bound, after, per_attempt)) => {
+            CallEdgeError::TimedOut(Box::new(ServerTimedOut {
+                language: language.to_owned(),
+                command: command.to_owned(),
+                path: failed.path,
+                request,
+                bound,
+                after,
+                per_attempt,
+                cause,
+            }))
+        }
         None => CallEdgeError::Query {
             language: language.to_owned(),
             command: command.to_owned(),

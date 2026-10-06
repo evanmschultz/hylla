@@ -112,6 +112,18 @@ pub struct LspCandidate {
     /// readiness fails at once while the latest one matches.
     #[serde(default)]
     pub ready_failures: Vec<LspReadyFailure>,
+    /// Whether the server runs with a home directory of its own: created
+    /// empty for the session beside its workspace copy, removed with it, and
+    /// named by every variable a program reads its per-user directories from.
+    /// `false` inherits Hylla's.
+    ///
+    /// A server that reads a per-user cache answers from whatever that cache
+    /// holds on this machine, so the same code ingests to a different graph on
+    /// two machines; a TypeScript server resolves imports from its global
+    /// typings cache whether or not type acquisition is on. Left unset when
+    /// false, so declarations written before it existed hash as they did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private_home: bool,
 }
 
 /// A server status notification whose LATEST params must match `when` before
@@ -161,6 +173,7 @@ impl LspCandidate {
             experimental_capabilities: None,
             ready_signals: Vec::new(),
             ready_failures: Vec::new(),
+            private_home: false,
         }
     }
 }
@@ -395,8 +408,8 @@ fn current_declaration_hash(
 
 /// Binds a declaration's columns in `(language, command, args, root_markers,
 /// install_hint, fallbacks, initialization_options, send_process_id,
-/// experimental_capabilities, ready_signals, ready_failures, updated_at)`
-/// order.
+/// experimental_capabilities, ready_signals, ready_failures, private_home,
+/// updated_at)` order.
 ///
 /// Only the PRIMARY candidate's handshake members take columns; every fallback
 /// carries its own inside the `fallbacks` JSON, so a fallback is declared on
@@ -431,6 +444,7 @@ fn declaration_params(decl: &LspDeclaration, now: String) -> Result<Vec<Value>, 
         json_or_null(&primary.experimental_capabilities)?,
         Value::Text(serde_json::to_string(&primary.ready_signals)?),
         Value::Text(serde_json::to_string(&primary.ready_failures)?),
+        Value::Integer(i64::from(primary.private_home)),
         Value::Text(now),
     ])
 }
@@ -438,13 +452,13 @@ fn declaration_params(decl: &LspDeclaration, now: String) -> Result<Vec<Value>, 
 /// The columns a full declaration reads back, in [`row_to_declaration`] order.
 const DECLARATION_SELECT: &str = "language, command, args, root_markers, install_hint, fallbacks, \
      initialization_options, send_process_id, experimental_capabilities, ready_signals, \
-     ready_failures";
+     ready_failures, private_home";
 
 /// Upserts a whole declaration from [`declaration_params`].
 const DECLARATION_UPSERT: &str = "INSERT INTO lsp_servers (language, command, args, root_markers, \
      install_hint, fallbacks, initialization_options, send_process_id, experimental_capabilities, \
-     ready_signals, ready_failures, updated_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+     ready_signals, ready_failures, private_home, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
      ON CONFLICT(language) DO UPDATE SET
         command = excluded.command, args = excluded.args,
         root_markers = excluded.root_markers,
@@ -454,6 +468,7 @@ const DECLARATION_UPSERT: &str = "INSERT INTO lsp_servers (language, command, ar
         experimental_capabilities = excluded.experimental_capabilities,
         ready_signals = excluded.ready_signals,
         ready_failures = excluded.ready_failures,
+        private_home = excluded.private_home,
         updated_at = excluded.updated_at";
 
 impl SettingsDb {
@@ -678,7 +693,7 @@ impl SettingsDb {
                     install_hint = excluded.install_hint, fallbacks = '[]',
                     initialization_options = NULL, send_process_id = 1,
                     experimental_capabilities = NULL, ready_signals = '[]',
-                    ready_failures = '[]',
+                    ready_failures = '[]', private_home = 0,
                     updated_at = excluded.updated_at",
                     params.clone(),
                 )
@@ -788,6 +803,7 @@ fn row_to_declaration(row: &Row) -> Result<LspDeclaration, SettingsError> {
     let experimental_capabilities: Option<String> = row.get(8).seal()?;
     let ready_signals: String = row.get(9).seal()?;
     let ready_failures: String = row.get(10).seal()?;
+    let private_home: i64 = row.get(11).seal()?;
     let mut candidates = Vec::with_capacity(1 + fallbacks.len());
     candidates.push(LspCandidate {
         command: server.command,
@@ -802,6 +818,7 @@ fn row_to_declaration(row: &Row) -> Result<LspDeclaration, SettingsError> {
             .transpose()?,
         ready_signals: serde_json::from_str(&ready_signals)?,
         ready_failures: serde_json::from_str(&ready_failures)?,
+        private_home: private_home != 0,
     });
     candidates.extend(fallbacks);
     LspDeclaration::new(&server.language, candidates, server.root_markers)
@@ -853,7 +870,9 @@ mod tests {
     ///
     /// Each turns off automatic type acquisition: left on, the server runs
     /// `npm install` during an ingest, reaching the network and a cache nobody
-    /// declared.
+    /// declared. Each runs with a home of its own: with acquisition off the
+    /// server still resolves imports from the global typings cache under the
+    /// user's home, so the graph would depend on what this machine holds.
     #[tokio::test]
     async fn typescript_family_declares_tsc_lsp_only() {
         let db = SettingsDb::open_in_memory().await.expect("open");
@@ -867,11 +886,57 @@ mod tests {
                     initialization_options: Some(serde_json::json!({
                         "userPreferences": {"disableAutomaticTypeAcquisition": true}
                     })),
+                    private_home: true,
                     ..LspCandidate::new("tsc", vec!["--lsp".into(), "--stdio".into()])
                 }],
                 "{language}"
             );
         }
+        for language in ["go", "python", "rust"] {
+            let decl = db.lsp_declaration(language).await.expect("declared");
+            assert!(
+                decl.candidates().iter().all(|c| !c.private_home),
+                "{language}: its toolchain lives under the user's home"
+            );
+        }
+    }
+
+    /// A declared private home survives the store, on the primary candidate's
+    /// column and inside a fallback's JSON; a plain registration clears it with
+    /// every other member shaped for the server it replaces.
+    #[tokio::test]
+    async fn private_home_round_trips_and_a_plain_registration_clears_it() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let candidate = |command: &str| LspCandidate {
+            private_home: true,
+            ..LspCandidate::new(command, vec![])
+        };
+        let decl = LspDeclaration::new(
+            "typescript",
+            vec![candidate("tsc"), candidate("tsgo")],
+            None,
+        )
+        .expect("valid");
+        db.lsp_declare(&decl).await.expect("declare");
+        let read = db.lsp_declaration("typescript").await.expect("read");
+        assert_eq!(
+            read.candidates()
+                .iter()
+                .map(|c| c.private_home)
+                .collect::<Vec<_>>(),
+            [true, true]
+        );
+        db.lsp_set(&LspServer {
+            language: "typescript".into(),
+            command: "tsc".into(),
+            args: vec![],
+            root_markers: None,
+            install_hint: None,
+        })
+        .await
+        .expect("plain registration");
+        let read = db.lsp_declaration("typescript").await.expect("read");
+        assert!(!read.candidates()[0].private_home);
     }
 
     /// A language declares root markers exactly when its server cannot resolve

@@ -62,11 +62,16 @@ pub struct ServerCandidate {
     /// Status notifications that fail readiness at once with the server's own
     /// message.
     pub ready_failures: Vec<ReadyFailure>,
+    /// Whether the server runs with a home directory of its own, created
+    /// empty for its session and removed with it; `false` inherits Hylla's. A
+    /// server that reads a per-user cache would otherwise answer from what
+    /// this machine holds, so one tree could ingest to two graphs.
+    pub private_home: bool,
 }
 
 impl ServerCandidate {
-    /// A candidate declaring the handshake members Hylla has always sent and
-    /// no status notifications.
+    /// A candidate declaring the handshake members Hylla has always sent, no
+    /// status notifications, and Hylla's own home.
     pub fn new(command: impl Into<String>, args: Vec<String>) -> Self {
         Self {
             command: command.into(),
@@ -77,6 +82,7 @@ impl ServerCandidate {
             experimental_capabilities: None,
             ready_signals: Vec::new(),
             ready_failures: Vec::new(),
+            private_home: false,
         }
     }
 

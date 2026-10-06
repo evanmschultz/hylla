@@ -48,10 +48,15 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug)]
 pub struct LspWorkspace {
     root: Utf8PathBuf,
+    home: Utf8PathBuf,
 }
 
 impl LspWorkspace {
-    /// Claims a fresh directory under `base` and fills it with `source`.
+    /// Claims a fresh directory under `base` and fills it with `source`, and
+    /// an empty sibling for the servers that declare a home of their own.
+    ///
+    /// The home sits beside the copy, never inside it: inside, a server would
+    /// read whatever it caches there as part of the project.
     ///
     /// A leftover from a dead process of the same id is removed rather than
     /// refused: this is Hylla-owned scratch keyed to one ingest, so an
@@ -60,23 +65,27 @@ impl LspWorkspace {
     /// the name.
     ///
     /// # Errors
-    /// [`WorkspaceError::Create`] when the directory cannot be claimed;
+    /// [`WorkspaceError::Create`] when either directory cannot be claimed;
     /// [`WorkspaceError::Fill`] when the source cannot be copied into it.
     pub fn open(base: &Utf8Path, source: &SourceTree) -> Result<Self, WorkspaceError> {
-        let root = base.join(format!(
+        let name = format!(
             "{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let create_failed = |source: std::io::Error| WorkspaceError::Create {
-            path: root.clone(),
-            source,
-        };
-        if root.exists() {
-            std::fs::remove_dir_all(root.as_std_path()).map_err(create_failed)?;
+        );
+        let root = base.join(&name);
+        let home = base.join(format!("{name}.home"));
+        for dir in [&root, &home] {
+            let create_failed = |source: std::io::Error| WorkspaceError::Create {
+                path: dir.clone(),
+                source,
+            };
+            if dir.exists() {
+                std::fs::remove_dir_all(dir.as_std_path()).map_err(create_failed)?;
+            }
+            std::fs::create_dir_all(dir.as_std_path()).map_err(create_failed)?;
         }
-        std::fs::create_dir_all(root.as_std_path()).map_err(create_failed)?;
-        let workspace = Self { root };
+        let workspace = Self { root, home };
         source.materialize(&workspace.root)?;
         Ok(workspace)
     }
@@ -85,6 +94,11 @@ impl LspWorkspace {
     pub fn root(&self) -> &Utf8Path {
         &self.root
     }
+
+    /// The empty home directory of this ingest's servers that declare one.
+    pub fn home(&self) -> &Utf8Path {
+        &self.home
+    }
 }
 
 impl Drop for LspWorkspace {
@@ -92,12 +106,14 @@ impl Drop for LspWorkspace {
         // Scratch whose only reader is the server that just exited: a removal
         // failure leaves recoverable bytes under the declared root and must
         // not mask the ingest's own outcome.
-        if let Err(e) = std::fs::remove_dir_all(self.root.as_std_path()) {
-            tracing::warn!(
-                workspace = %self.root,
-                error = %e,
-                "language-server workspace not removed"
-            );
+        for dir in [&self.root, &self.home] {
+            if let Err(e) = std::fs::remove_dir_all(dir.as_std_path()) {
+                tracing::warn!(
+                    workspace = %dir,
+                    error = %e,
+                    "language-server workspace not removed"
+                );
+            }
         }
     }
 }
@@ -165,10 +181,17 @@ mod tests {
         let workspace =
             LspWorkspace::open(&utf8(&base), &dir_source(&origin_root)).expect("open workspace");
         let root = workspace.root().to_owned();
+        let home = workspace.home().to_owned();
         std::fs::create_dir_all(root.join("target/debug").as_std_path()).expect("server build dir");
+        std::fs::create_dir_all(home.join("Library/Caches").as_std_path()).expect("server cache");
+        assert!(
+            !home.starts_with(&root),
+            "a home inside the copy would be read as project files"
+        );
         drop(workspace);
 
         assert!(!root.exists(), "workspace {root} survived its ingest");
+        assert!(!home.exists(), "server home {home} survived its ingest");
     }
 
     #[test]

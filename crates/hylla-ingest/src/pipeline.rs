@@ -4859,6 +4859,7 @@ mod tests {
                     mode: crate::lsp::detect::ReadyMode::Latest,
                 })
                 .collect(),
+            private_home: c.private_home,
         }
     }
 
@@ -5762,6 +5763,19 @@ while True:
             (timed.bound, timed.after),
             ("query_deadline_ms", std::time::Duration::from_millis(300))
         );
+        // The remedy names where the bound is declared, and the per-attempt
+        // wait beside it: raising only the deadline re-asks a request the
+        // server is still answering.
+        let told = error.to_string();
+        for setting in [
+            "lsp.session_bounds.query_deadline_ms = 300 ms",
+            "lsp.session_bounds.call_timeout_ms = 200 ms",
+        ] {
+            assert!(
+                told.contains(setting),
+                "the refusal does not name {setting}: {told}"
+            );
+        }
         assert!(
             matches!(
                 Storage::get_artifact(&storage, &artifact).await,
