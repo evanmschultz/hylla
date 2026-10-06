@@ -44,7 +44,7 @@ function phoneOnly(info: TestInfo): void {
 
 async function mount(
   page: Page,
-  what: "files" | "editor" | "pdf",
+  what: "files" | "editor" | "pdf" | "draft",
 ): Promise<void> {
   await installTauriStub(page);
   await page.goto("/kanban.html", { waitUntil: "load" });
@@ -763,6 +763,62 @@ test.describe("the phone's file editor", () => {
     await expect(bar).toBeHidden();
     await expect(strip).toBeVisible();
     await picture(page, info, "editor-2-keyboard-away");
+  });
+});
+
+/**
+ * Edits the phone kept for a file, offered above it: Restore or Discard over a
+ * file that opened, Save as new file or Discard over one that could not, as
+ * when it was deleted. Each choice a finger's size, the words whole on a
+ * phone's width, and nothing an accessibility scan flags.
+ */
+test.describe("the phone's offer of kept edits", () => {
+  test.describe.configure({ timeout: 90_000 });
+
+  test("over a file that is gone and one that opened, every choice is whole and finger size", async ({
+    page,
+  }, info) => {
+    phoneOnly(info);
+    await mount(page, "draft");
+    const offers = page.getByRole("alert", { name: /^Unsaved edits from/ });
+    await expect(offers).toHaveCount(2);
+    const gone = offers.nth(0);
+    const opened = offers.nth(1);
+    await expect(gone).toContainText("The file could not be opened.");
+    await expect(gone.getByRole("button")).toHaveText([
+      "Save as new file",
+      "Discard",
+    ]);
+    await expect(opened.getByRole("button")).toHaveText(["Restore", "Discard"]);
+
+    const size = page.viewportSize() ?? { width: 375, height: 667 };
+    for (const button of await page.getByRole("button").all()) {
+      const box = await button.boundingBox();
+      const name = await button.textContent();
+      expect(box?.height ?? 0, `${name} height`).toBeGreaterThanOrEqual(43.5);
+      expect(box?.width ?? 0, `${name} width`).toBeGreaterThanOrEqual(43.5);
+      await expect(button).toBeInViewport({ ratio: 1 });
+    }
+    // Nothing runs off the side of the phone.
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(size.width);
+
+    const scan = await new AxeBuilder({ page })
+      .include('[data-testid="phone-draft"]')
+      .withTags(WCAG_TAGS)
+      .analyze();
+    expect(scan.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+    await picture(page, info, "draft-1-offers");
+
+    await gone.getByRole("button", { name: "Save as new file" }).click();
+    await gone.getByRole("button", { name: "Discard" }).click();
+    await opened.getByRole("button", { name: "Restore" }).click();
+    expect(await page.evaluate(() => window.__phoneFiles)).toEqual([
+      "save as new",
+      "discard unopened",
+      "restore",
+    ]);
   });
 });
 

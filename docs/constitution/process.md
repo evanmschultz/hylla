@@ -9,8 +9,8 @@
 Orchestrator = SOLE actor for history/state-mutating git (commit, push, add/stage, merge,
 rebase, reset, checkout, branch, tag, stash, restore, mv). Subagents: read-only git
 (diff/status/log/show) — unconditional, overrides any spawn instruction. Enforcement lives in
-`.claude/hooks/subagent_gate.py` (best-effort — DL-288, below), spawn clauses,
-the orchestrator's complete tool-call stream audit, and the effect-level compare defined below.
+`.claude/hooks/subagent_gate.py` (best-effort — DL-288, below), spawn clauses, the effect-level
+compare defined below, and the independent check stage.
 **PUSH IS STANDING-AUTHORIZED (dev-ruled 2026-08-27).** The orchestrator pushes and watches
 hosted CI without asking each time. The gate is what gates a push, not a permission prompt:
 §2.1 must report `GATE_RESULT: PASS` on a quiet tree first, and CI is then pinned to that exact
@@ -30,27 +30,27 @@ stale branch is not a resource, it is a question nobody can answer. Minting a fr
 worktree costs two commands; leaving trash costs every future reader. *Broken if: a branch surviving
 its work's completion; a `git branch` listing an entry no live lane claims.*
 
-**`.claude/hooks/commit_fmt_guard.py` DENIES `git commit` on a rustfmt-dirty tree, or when a changed
-file under a directory declaring a biome config is biome-format-dirty** (the same check
-`frontend-static` runs), so the miss lands next to its cause instead of surfacing at the pre-push
-gate attributed to whichever commit is under review. **It denies ONLY on parsed rustfmt and biome format
-diffs**; every other failure — no manifest, missing component, no biome binary, a file biome cannot
-parse, broken toolchain — ALLOWS and prints the real error, because denying on an
+**`.githooks/pre-commit` REFUSES a commit on a rustfmt-dirty tree, or when a changed file under a
+directory declaring a biome config is biome-format-dirty** (`.githooks/commit_fmt_guard.py`, the
+same check `frontend-static` runs), so the miss lands next to its cause instead of surfacing at the
+pre-push gate attributed to whichever commit is under review. **It refuses ONLY on parsed rustfmt and
+biome format diffs**; every other failure — no manifest, missing component, no biome binary, a file
+biome cannot parse, broken toolchain — ALLOWS and prints the real error, because refusing on an
 unrecognised cause would hard-stop the only actor permitted to commit and would name a cause that is
-not the real one. It is a convenience, NOT a capability boundary. **Neither is `subagent_gate.py`
-(DL-288): both read a command string, so a shell alias, a function wrapping git, or a glued
-metacharacter (`case x in x)git …`, executed) is invisible to them.** The boundary is two things, both
-the orchestrator's. **(1) the delegate's ACTUAL tool calls, read from the `calls[]` rows** — NOT
-the digest's `git_mut` flag, which tokenizes on whitespace and missed both executed bypasses
-(DL-288). **⚠ THOSE ROWS ARE NOT VERBATIM.** `render_toon` builds each row's final cell through `brief_input`, which keeps at most THREE
-keys, only scalar values, and cuts any value over 80 chars to 77 plus an ellipsis
-(`brief_input` in `.claude/hooks/agent_audit.py`). So a row can CONFIRM that a call happened and can never prove one did
-not: **a FILE-BASENAME search misses `Edit` rows whose path was cut mid-directory.** Search the DIRECTORY PREFIX with
-`rg`, treat any absence as unproven, and let the effect-level compare below close it. **(2) THE EFFECT-LEVEL COMPARE:** before a dispatch the orchestrator holds
-`git status --short` and `git log --oneline -1`; after EVERY delegated result it re-runs both and
-reconciles each change against that dispatch's declared write scope. An unexplained change to tracked
-state, to the index, or to `HEAD` is a forbidden successful call — immediate stop and a security
-finding — whatever the command string looked like. The two known bypasses are kept as dogfood
+not the real one. The same hook refuses an added image outside the places images belong
+(`.githooks/image_location_guard.py`). git runs it for every commit however it is spelled;
+`git commit --no-verify` skips it, and a clone with no pre-commit shim in its hooks dir never runs it.
+It is a convenience, NOT a capability boundary. **Neither is `subagent_gate.py` (DL-288): it reads a
+command string, so a shell alias, a function wrapping git, or a glued metacharacter
+(`case x in x)git …`, executed) is invisible to it.** The boundary is three things (DL-541).
+**(1) The delegate's returned report**: what it changed and what was refused. It is a claim, never
+proof. **(2) THE EFFECT-LEVEL COMPARE**, which checks that claim: before a dispatch the orchestrator
+holds `git status --short` and `git log --oneline -1`; after EVERY delegated result it re-runs both and
+reconciles each change against the report and the dispatch's declared write scope. An unexplained
+change to tracked state, to the index, or to `HEAD` is a forbidden successful call — immediate stop
+and a security finding — whatever the command string looked like. **(3) The independent check
+stage** (`HYLLA.md` §4): a separate agent re-derives the result instead of trusting the report.
+Claude Code keeps each subagent's own transcript; the repo writes no per-tool-call record of its own. The two known bypasses are kept as dogfood
 exhibits (DL-288), not patched — a grammar is not closed one spelling at a
 time. §2.1's `step fmt` remains the authority for formatting.
 **The bare orchestration root's `settings.json` lives ABOVE the worktree and is NOT version

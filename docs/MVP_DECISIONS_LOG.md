@@ -17753,3 +17753,206 @@ vector search is offered while board embeddings are off.
 
 Broken if: the label reads anything but "Details"; the "+" is a different component on phone and
 desktop; an attachment shows without the comment or creation it belongs to.
+
+## DL-533 · DEV TOOLING IS NOT PRODUCT; PYTHON IS ITS PINNED LANGUAGE; IT RETIRES PIECE BY PIECE (dev-ruled 2026-10-05, board card 82396e5c: "All your recs look right. Go")
+
+1. Dev tooling (`.claude/hooks`, `.claude/tools`) is not product. Its language is Python, pinned to
+   an exact version in CI and locally. Nothing of it is built into Hylla.
+2. `subagent_gate.py` is frozen: new bypass spellings are logged, not patched. It is deleted once a
+   probe proves workflow agents obey an agent type's `tools` list and reader/builder agent types
+   exist.
+3. `devices.py` and the reap sweep move into `cargo xtask`. Other tools port only when next
+   touched. `fail_closed.py` is deleted once Python is pinned.
+4. The commit-format and image-location guards move into `.githooks/pre-commit`; the `rg -r` and
+   lane-mint guards become settings deny rules; `board.py` is deleted after a second check finds no
+   caller.
+5. `.claude/tools` suites run in the local gate only; the hook suites run on Linux CI with Python
+   pinned.
+6. The agent-audit trio stays until dev lanes run through Hylla (GDD on a copy), when `audit.db`
+   and lagom replace it. The sandbox is not turned on now.
+
+Broken if: CI's Python is unpinned; `subagent_gate.py` gains a spelling patch; a dev tool lands in
+a product crate.
+
+## DL-534 · BOARD ANSWERS OF 2026-10-05 EVENING (dev-ruled, board cards e2e88424, 60578539, 373fff9b)
+
+1. Card attachments the person adds themselves are trusted (attachments card question 2: "yes").
+2. "Hylla's agents message only through the board" is a suggested best practice and the developer's
+   own setup, shipped as a default definition, never hardcoded (amends how DL-501 is described).
+3. Full phone history: build it in the sessions daemon with `alacritty_terminal` (audit card Q1 a).
+   The new dependency is approved (DL-382), pinned exactly.
+4. The board: the focused card takes the whole space the board had (no nested box look). The
+   search, sort and filter controls sit in a sticky collapsible menu behind a ">" / down-arrow
+   control instead of always open (amends DL-517 items 1 and 3). Design screenshots show only
+   what is being kept.
+5. Corner size (DL-425): screenshots of the options, then the developer picks (14-question card
+   item 1, rec e). Text sizes: name now, cut one area at a time with screenshots (item 2 a).
+6. Sending from the board (item 3): a message goes only to the agents @-mentioned in it, no
+   others; agents never see text the person saved but did not send; an answer closes a question
+   and a comment does not; "last keystroke wins" is enough for MVP across devices; card kinds
+   start from Tillsyn's set as sensible defaults, discussed, and users customise them per project.
+7. Agent levels (item 4): the person or the orchestrator above sets an agent's level; an agent may
+   not read one level up; sibling branches' boards are hidden from each other; the person is above
+   every level; an @ to an ended agent is refused, the text kept, with an option to forward it to
+   the orchestrator or to the next agent of that name (a separate id). Agents carry unique ids;
+   names may repeat.
+8. Outside library docs in code summaries (item 5): the recommendations stand (no condensing model
+   at MVP; measure E1–E3 first; raw docs outside the graph only if E1 fails; skip list and full-doc
+   fetch later; record types, traits, macros and constants before MVP).
+9. Security patches (item 7): a named security fix is taken at once and the phone is told.
+
+Broken if: an @-message reaches an agent it did not name; unsent text reaches any agent; the
+board's controls stay permanently open; agent ids repeat.
+
+## DL-535 · MORE BOARD ANSWERS OF 2026-10-05 (dev-ruled, cards 1c23e4c4, 3d9ae280, 71b78f30; orchestrator ruling on DL-533 item 4 under DL-337 item 10)
+
+1. Agent ids are UUIDv7; names may repeat. A restarted or compacted agent keeps the same id, each
+   restart logged as an event on it.
+2. The two demos (security reach via the dependency graph; a new link across math papers) are
+   release-blocking MVP.
+3. An editable default rule keeps agents out of Downloads, Documents and Desktop.
+4. The 8 compiled code formatters stay for now; whether they become user-declared rows is a
+   decision to finalise before release (prerelease checklist).
+5. Doc-comment ownership rules 2–6 are adopted as recommended.
+6. The system agent is fresh per request, the person's approvals last and are listed with a Remove
+   button, and its actions are plain code, not the model.
+7. The two expired Tillsyn secret memory files are deleted (done 2026-10-05).
+8. The three unruled vision ideas belong in the prototype board, linked to the decisions they
+   touch; they are settled in the walkthrough, not here.
+9. The scroll-back redraw stopgap stays until full phone history (DL-534 item 3) lands, then is
+   deleted in that lane. Phone board columns keep a peek of the next column, as Trello does.
+10. `hylla_researcher` stays: the sealed read-only research server, off for now, turned back on
+    for subagents once the corpus holds real data, with its config moved out of `.codex/`.
+11. DL-533 item 4, deny-rule half: settings deny rules do NOT replace the `rg -r` and lane-mint
+    hooks. They cannot express a third of the refused cases and would refuse read-only searches
+    the hooks allow, so the hooks stay and no deny rules are added.
+
+Broken if: an agent id repeats; a compacted agent gets a new id; a demo is cut from MVP without a
+new ruling; deny rules for those two guards appear in settings.
+
+## DL-536 · AUTO MODE STAYS; SAFETY GUARDS ARE PROVEN RED-FIRST (dev-ruled 2026-10-05, board card dde2ef85: "A")
+
+1. Auto mode stays the default permission mode (set by /doctor, 2026-10-05).
+2. Its classifier refuses edits that weaken a safety guard, so for safety-guard code the verify
+   stage (HYLLA §4) proves a guard by running its test against the code from before the guard (or
+   before the change) — git always has it — and watching it fail. Everything else keeps the
+   ordinary break-on-purpose check.
+3. Hardening a guard is never blocked. If a hand-made break is ever truly needed, the developer
+   switches that session out of auto mode for that check.
+
+Broken if: a safety guard lands with no test watched failing against the earlier code.
+
+## DL-537 · TEST WINDOWS PARK ON AEROSPACE WORKSPACE D; THE AUTO-QUESTION POINTER ONLY WHEN THE WORDS MATCH (dev-ruled 2026-10-05, cards 90ea1912 and c20b580e)
+
+1. Lane test-app windows park on the developer's AeroSpace workspace D (not a separate
+   `hylla-lanes` workspace), so they are in reach and never in the workspace he works in. A demo
+   opened for the developer to look at (a prototype) goes on workspace 2, never on D with the
+   tests (dev-ruled 2026-10-05, card 6e500426).
+2. An auto-question's box says "The card above is the question." only when the question's words
+   match the card's exactly; otherwise it shows the question's own words; once answered, the line
+   is hidden.
+
+Broken if: a test window opens in the developer's current workspace; the pointer shows beside a
+question whose words differ from the card.
+
+## DL-538 · A CALL OUT OF THE ARTIFACT STORES A MACHINE-FREE IDENTITY, NEVER A PATH ON THIS MAC (dev-ruled 2026-10-05, card fd6c3153: "a"; extends DL-348 item 4)
+
+1. A call into the standard library or a dependency is stored as the package, its version and the
+   path inside the package (e.g. `crate:itoa@1.0.18/src/lib.rs`, `std@1.99.0/core/src/fmt/mod.rs`),
+   never an absolute path such as the toolchain or registry directory.
+2. Two machines ingesting the same code store the same bytes, and no user name is stored.
+
+Broken if: any stored call target holds an absolute path; the same tree ingested on two machines
+stores different call bytes.
+
+## DL-539 · THE BOARD RECORD CARRIES THE FOLDER A CARD FILE IS SAVED IN (orchestrator ruling 2026-10-05 under DL-337 item 10, for DL-532 item 3)
+
+1. A card attachment on the board carries `added_at` (RFC 3339, UTC; absent on older records,
+   shown as "time not recorded") and `folder`, the folder it is saved in, exactly once, so the
+   card can say where the file lives.
+2. This replaces an unrecorded code rule that kept every desktop folder off the board the phone
+   receives. The phone already receives full desktop paths through the trust read and Compose
+   (DL-520), so it gains no new power.
+
+Broken if: a file's folder appears under more than one key; a record without `added_at` fails to
+read.
+
+## DL-540 · KEEP NOTHING STALE: GIT IS THE ARCHIVE; THE PERSON CAN CREATE CARDS AND COMMENT (dev-ruled 2026-10-05, cards 5fbb475e and e02fbd4e; supersedes DL-203's keep-in-docs/archive practice)
+
+1. Nothing finished, stale or superseded is kept in the tree or in untracked folders "in case": not
+   plans that are done, not point-in-time snapshots, not old evidence, not `docs/archive/`. Git
+   history is where to find them again. Evidence lives only while a live card, an open lane or
+   the prototype links to it, and is deleted when that ends.
+2. Agent run records and audit summaries are deleted once their session ends.
+3. The person can create a card (title, Details, column, "+ attach") and write a comment on any
+   card ("+ attach", @-mentions reach only the agents named, DL-534), on desktop and phone, through
+   the same composer component as the answer box.
+
+Broken if: a superseded plan or snapshot stays in the tree; evidence outlives its card and lane;
+a near-copy composer appears for cards or comments.
+
+## DL-541 · THE AGENT-RECORD HOOKS GO; DEV WORK FOLLOWS /WORKFLOWS BEST PRACTICE (dev-ruled 2026-10-05, card 314343f0; amends DL-130 and DL-533 item 6)
+
+1. The repo's agent-record and agent-audit hooks (`agent_record.sh`, `agent_record.py`,
+   `agent_record_reconcile.py`, `agent_audit.py`, their tests and settings wiring) are removed:
+   they spend tokens on every tool call and duplicate what Claude Code already keeps (its own
+   subagent transcripts). Hylla will record agents itself (audit.db, lagom) when it runs them.
+2. Until Hylla runs our lanes, dev work uses Claude Code's `/workflows` as its own best practice
+   says; repo machinery that re-implements what Claude Code already does is retired, after a
+   research and debate team names each case.
+3. The proof of what a delegate did is its returned report checked against the effect-level
+   compare (git status and log before and after) and the independent check stage (HYLLA §4, §6).
+
+Broken if: a hook writes per-tool-call agent records again; new repo machinery duplicates a
+Claude Code feature without a written reason.
+
+## DL-542 · `block2 =0.6.2` APPROVED AS A DIRECT DEPENDENCY FOR PROMISED-FILE DROPS (dev-ruled 2026-10-05, card 32d38bf8; DL-382)
+
+1. `app/src-tauri` may depend on `block2 =0.6.2` (MIT), already in the build through wry, so a
+   file promised by Photos, Safari or Preview is received during the drop and saved like any other.
+2. The "save the file first" message is a stopgap and is removed when this lands.
+
+Broken if: a promised-file drop still shows the stopgap message after the lane lands; a second
+version of `block2` enters the build.
+
+## DL-543 · DEV TOOLING: RETIRE, SHRINK, REPLACE; BREAK IT, CONFIRM, HARDEN (dev-ruled 2026-10-05, card c1163d29; extends DL-533 and DL-541)
+
+1. All six recommendations of research team 6 are approved:
+   - retire the dead pieces (board_write_guard's shell half, BOARD_PROTOCOL.md, `.githooks/pre-push`,
+     stale guard mentions, brief boilerplate that repeats CLAUDE.md);
+   - add an auto-mode `soft_deny` line in the developer's user settings: subagents never commit or
+     push;
+   - the sandbox stays off and `secret_guard` stays;
+   - probe the lane `target` link and `WorktreeCreate` in one lane before switching;
+   - delete `targetgc.py`;
+   - DL-431's lane limit stays a written rule.
+2. Fix the fail-opens: `fail_closed.py` gets its own timeout, and `board_write_guard` refuses
+   unreadable input. Shrink `subagent_gate` to git and gh write verbs, and run the shell guards in
+   one process.
+3. No dev tooling simulates the product. Python that stands in for what Hylla will do itself is
+   retired, not grown.
+4. Quality comes from **break it, confirm, harden**, in Claude Code workflow best practice: a builder,
+   then an agent that tries to break the change and confirms the break, then hardening. No
+   cascade-style audit rituals, record-keeping or QA ceremony.
+5. Every builder looks for the obvious, simplest, best-practice solution first. A research step
+   that checks how others solve it, online if needed, comes before anything clever.
+
+Broken if: a workflow adds an audit or QA ritual that does not try to break the change; a builder
+ships a mechanism without first showing the simple, standard way fails.
+
+## DL-544 · RUST TOOLS COME FROM RUSTUP ONLY; REPO CLEANUP PLAN APPROVED (dev-ruled 2026-10-05, card 108a2dd0)
+
+1. Every Rust tool on the developer's Mac and in every lane comes from rustup and the repo's pins,
+   never Homebrew: `~/.cargo/bin` leads `PATH`, and the rust-analyzer the editor plugin runs is the
+   pinned toolchain's own. Homebrew copies of Rust tools are removed once no Rust lane is building.
+   One shared source of tool versions, and the 72-hour bump process, follow from a research team.
+2. The pre-push container run: the minimal path. Install the pre-commit hook, stop requiring
+   pre-push, fix the docs that describe it, and make the hook shim fail loudly when its script is
+   missing.
+3. `.hylla/dogfood-fe3b-e4c0.db` is deleted after the G12 identity preflight.
+4. Research team 5's cleanup plan stands: the QUEUE and OWED_MAP files go and the MVP plan header
+   points at the board; dead docs and `docs/archive/` go; every landing goes through `land.py`;
+   product cards open for the codex/omp seeds (DL-442) and the desktop TOML config (DL-390).
+
+Broken if: `rustc`, `cargo` or `rust-analyzer` resolve to Homebrew in an agent shell or the editor;
+the Rust toolchain stays behind the latest stable more than a few days past its 72-hour window.

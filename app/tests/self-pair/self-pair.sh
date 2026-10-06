@@ -144,8 +144,10 @@ print(data)
 ' "$tools" "$tag" "$identifier")
 say "starting the desktop $identifier in the background (webdriver $wd_port, data $data)"
 focus_rc=0
+#    `--job` gives it the tag's own HOME inside that test dir, never the
+#    developer's: focus.py refuses a launch without one.
 launched=$(python3 -B "$tools/focus.py" open-binary "$bin" \
-  --bundle-id "$identifier" --log "$work/desktop.log" \
+  --bundle-id "$identifier" --job "$tag" --log "$work/desktop.log" \
   --env "HYLLA_DATA_DIR=$data" --env "TAURI_WEBDRIVER_PORT=$wd_port" --seconds 5) || focus_rc=$?
 desktop_pid=${launched#pid }
 [[ "$desktop_pid" =~ ^[0-9]+$ ]] || desktop_pid=""

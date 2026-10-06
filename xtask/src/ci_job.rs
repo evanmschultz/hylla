@@ -513,17 +513,18 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
     .collect()
 }
 
-/// The remaining guard hooks' suites: each refusal is one no other gate re-checks. The first
-/// proves a crashing PreToolUse guard denies, since Claude Code runs a call whose hook exits 1.
+/// The remaining guards' suites: each refusal is one no other gate re-checks. The first proves a
+/// crashing PreToolUse guard denies, since Claude Code runs a call whose hook exits 1. The
+/// `.githooks/` suites drive the commit hook through real `git commit`s.
 const HOOK_GUARD_SUITES: [&str; 8] = [
     ".claude/hooks/fail_closed_test.py",
     ".claude/hooks/subagent_gate_test.py",
     ".claude/hooks/board_write_guard_test.py",
     ".claude/hooks/lane_mint_guard_test.py",
-    ".claude/hooks/commit_fmt_guard_test.py",
     ".claude/hooks/rg_replace_guard_test.py",
-    ".claude/hooks/image_location_guard_test.py",
-    ".claude/hooks/image_location_guard_e2e_test.py",
+    ".githooks/commit_fmt_guard_test.py",
+    ".githooks/image_location_guard_test.py",
+    ".githooks/image_location_guard_e2e_test.py",
 ];
 
 fn steps(job: &Job, root: &Path) -> Vec<Step> {
@@ -1566,10 +1567,10 @@ mod tests {
             ".claude/hooks/subagent_gate_test.py",
             ".claude/hooks/board_write_guard_test.py",
             ".claude/hooks/lane_mint_guard_test.py",
-            ".claude/hooks/commit_fmt_guard_test.py",
             ".claude/hooks/rg_replace_guard_test.py",
-            ".claude/hooks/image_location_guard_test.py",
-            ".claude/hooks/image_location_guard_e2e_test.py",
+            ".githooks/commit_fmt_guard_test.py",
+            ".githooks/image_location_guard_test.py",
+            ".githooks/image_location_guard_e2e_test.py",
         ] {
             let want = format!("python3 -B {suite}");
             assert!(l.contains(&want), "lint no longer runs {suite}: {l:?}");
@@ -1577,30 +1578,33 @@ mod tests {
     }
 
     /// A hook suite added beside the others is a guard no gate runs until someone lists it, so
-    /// the directory is the list: every one runs in `lint` unless it is named here as no guard.
+    /// each directory is the list: every one runs in `lint` unless it is named here as no guard.
     #[test]
     fn lint_runs_every_hook_suite_on_disk() {
-        // Hooks that record or remind; none of them refuses a tool call.
-        const NOT_GUARDS: [&str; 2] = ["agent_audit_test.py", "wave_hygiene_test.py"];
+        // A hook that reminds; it refuses no tool call.
+        const NOT_GUARDS: [&str; 1] = ["wave_hygiene_test.py"];
         let l = labels("lint");
-        let dir = root().join(".claude/hooks");
-        let mut seen = 0;
-        for entry in std::fs::read_dir(&dir).expect("read .claude/hooks") {
-            let name = entry.expect("dir entry").file_name();
-            let name = name.to_string_lossy();
-            if !name.ends_with("_test.py") || NOT_GUARDS.contains(&name.as_ref()) {
-                continue;
+        // Positive control per directory: an empty or unreadable one must not pass as "all
+        // listed".
+        for (rel, at_least) in [(".claude/hooks", 7), (".githooks", 3)] {
+            let dir = root().join(rel);
+            let mut seen = 0;
+            for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {rel}: {e}")) {
+                let name = entry.expect("dir entry").file_name();
+                let name = name.to_string_lossy();
+                if !name.ends_with("_test.py") || NOT_GUARDS.contains(&name.as_ref()) {
+                    continue;
+                }
+                seen += 1;
+                let want = format!("python3 -B {rel}/{name}");
+                assert!(l.contains(&want), "lint does not run {rel}/{name}: {l:?}");
             }
-            seen += 1;
-            let want = format!("python3 -B .claude/hooks/{name}");
-            assert!(l.contains(&want), "lint does not run {name}: {l:?}");
+            assert!(
+                seen >= at_least,
+                "found only {seen} hook suites in {}",
+                dir.display()
+            );
         }
-        // Positive control: an empty or unreadable directory must not pass as "all listed".
-        assert!(
-            seen >= 9,
-            "found only {seen} hook suites in {}",
-            dir.display()
-        );
     }
 
     /// Watch mode never exits, and a project missing from the list is a suite no gate runs.

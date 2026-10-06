@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Falsifier for the image location guard.
+"""Falsifier for the image location check.
 
 Locks the DISCRIMINATION of `classify`, and locks that the UNDECIDABLE case
-denies. The two failure directions cost differently and each case says which it
+refuses. The two failure directions cost differently and each case says which it
 is: a FALSE ALLOW puts a development screenshot in history forever, a FALSE DENY
 blocks a legitimate app icon or documentation image.
 
 `ALLOW_REFERENCED` cases are only allowed BECAUSE a committed document names
 them; the same paths appear in `DENY_UNREFERENCED` with the reference withdrawn,
-so a guard that ignores its `referenced` argument fails here rather than passing
+so a check that ignores its `referenced` argument fails here rather than passing
 both halves.
 """
 
@@ -42,7 +42,7 @@ ALLOW_REFERENCED = [
 ]
 
 # The same documentation locations with NO document naming them. Undecidable
-# from the bytes alone, so it denies and says what would decide it.
+# from the bytes alone, so it refuses and says what would decide it.
 DENY_UNREFERENCED = [
     "app/docs/themes.png",
     "docs/evidence/HM-P1/c_nokey_board.png",
@@ -67,7 +67,7 @@ DENY_BY_LOCATION = [
     "docs/evidence/MOBILE_UX/../../../escape.png",  # traversal must not reach an allowed prefix
 ]
 
-# Not images. The guard must not reach for them at all.
+# Not images. The check must not reach for them at all.
 NOT_IMAGES = [
     "src/main.rs",
     "docs/HANDOFF.md",
@@ -105,7 +105,7 @@ def main() -> int:
             failures.append(f"FALSE DENY (not an image): {path} -> {reason}")
 
     # The undecidable ENVIRONMENT, distinct from the undecidable PATH above: with
-    # no readable index the guard knows nothing about what is being committed,
+    # no readable index the check knows nothing about what is being committed,
     # and knowing nothing must not read as knowing it is clean.
     try:
         staged_images("/nonexistent-directory-for-this-falsifier")
