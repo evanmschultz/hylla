@@ -11,12 +11,12 @@ Recursion is ripgrep's default; `-n` alone is the whole flag.
 
 import json
 import re
-import shlex
 import sys
 
 # The resolver every Bash hook shares: `R=rg; $R -rn x` runs rg, and the
-# subagent gate allows a command word spelled that way.
-from subagent_gate import bound_expansion
+# subagent gate allows a command word spelled that way. The segment splitter is
+# shared for the same reason: every hook must cut a line where the shell does.
+from subagent_gate import _segment_tokens, bound_expansion, split_segments
 
 # A cluster whose FIRST letter is r consumes the rest as the replacement text.
 # `-r n` (separate argument) is a deliberate replace and is allowed through.
@@ -29,21 +29,26 @@ def offending(command: str) -> list[str]:
 
 
 def _offending(command: str) -> list[str]:
-    try:
-        tokens = shlex.split(command)
-    except ValueError:
-        return []
+    """Clusters that reach rg itself. Only words after `rg` in the SAME simple
+    command are its argv; `rg x .; rm -rf y` hands `-rf` to rm, not to rg, so
+    the line is cut at every separator the shell acts on (`; & | && ||`,
+    newline, a glued one too) and at unquoted parens before any word is judged.
+    """
     hits = []
-    rg = False
-    for token in tokens:
-        if token in {"rg", "/opt/homebrew/bin/rg", "/usr/local/bin/rg"}:
-            rg = True
+    for segment in split_segments(command):
+        tokens = _segment_tokens(segment)
+        if tokens is None:
             continue
-        if token in {"|", "&&", ";", "||"}:
-            rg = False
-            continue
-        if rg and CLUSTER.match(token):
-            hits.append(token)
+        rg = False
+        for token in tokens:
+            if token in {"rg", "/opt/homebrew/bin/rg", "/usr/local/bin/rg"}:
+                rg = True
+                continue
+            if token in {"(", ")"}:
+                rg = False
+                continue
+            if rg and CLUSTER.match(token):
+                hits.append(token)
     return hits
 
 
