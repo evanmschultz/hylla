@@ -7,7 +7,7 @@
 //! a fixed version, which is a stringly encoding of a real domain concept —
 //! any query could accidentally write a concept node under a per-artifact
 //! scope. Making `Scope` a real enum makes that mistake unrepresentable at
-//! the type level (`docs/archive/RUST_REWRITE_EVALUATION.md` "CHANGE" list).
+//! the type level.
 
 use std::ops::Range;
 

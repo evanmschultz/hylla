@@ -21,6 +21,7 @@ import {
   readTerminalClipboard,
   writeTerminalClipboard,
 } from "./terminalClipboard";
+import { loadTerminalFace, terminalStack } from "./terminalFace";
 
 export const POOL_MAX_SIZE = 5;
 const FIT_DEBOUNCE_MS = 8;
@@ -117,13 +118,39 @@ export function configureRendererPool(a: SlotAdapter): void {
 }
 
 let terminalFontBound = false;
+let lastTerminalFont: string | null = null;
 
 /** The terminal's font on this build, after the override rule, as xterm takes it. */
 function terminalFontNow(
   prefs: ReturnType<typeof usePreferencesStore.getState>,
 ): TerminalFont {
   const font = terminalFont(prefs, isPhoneBuild());
-  return { ...font, family: resolveFontFamily(font.family) };
+  const stack = resolveFontFamily(font.family);
+  return { ...font, family: terminalStack(stack, font.weight) };
+}
+
+/**
+ * Brings every slot to the font now. Only a change to the font itself: a
+ * mirrored grid's font is the fit's, and an unrelated setting must not put it
+ * back to the reader's.
+ */
+function syncTerminalFont(): void {
+  const font = terminalFontNow(usePreferencesStore.getState());
+  const key = JSON.stringify(font);
+  if (key === lastTerminalFont) return;
+  lastTerminalFont = key;
+  applyTerminalFont(font);
+}
+
+/**
+ * Registers the installed face the terminal font names, then brings every
+ * slot onto it. The phone mirrors a desktop and has no installed faces.
+ */
+export async function ensureTerminalFace(): Promise<void> {
+  if (isPhoneBuild()) return;
+  const font = terminalFont(usePreferencesStore.getState(), false);
+  await loadTerminalFace(resolveFontFamily(font.family), font.weight);
+  syncTerminalFont();
 }
 
 /**
@@ -134,16 +161,14 @@ function terminalFontNow(
 function bindTerminalFont(): void {
   if (terminalFontBound) return;
   terminalFontBound = true;
-  // Only a change to the font itself: a mirrored grid's font is the fit's,
-  // and an unrelated setting must not put it back to the reader's.
-  let last = JSON.stringify(terminalFontNow(usePreferencesStore.getState()));
-  usePreferencesStore.subscribe((now) => {
-    const font = terminalFontNow(now);
-    const key = JSON.stringify(font);
-    if (key === last) return;
-    last = key;
-    applyTerminalFont(font);
+  lastTerminalFont = JSON.stringify(
+    terminalFontNow(usePreferencesStore.getState()),
+  );
+  usePreferencesStore.subscribe(() => {
+    syncTerminalFont();
+    void ensureTerminalFace();
   });
+  void ensureTerminalFace();
 }
 
 export function forEachSlot(fn: (slot: Slot) => void): void {

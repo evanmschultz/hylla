@@ -34,10 +34,8 @@ use crate::{
 /// The default corpus-scope version for fresh concept nodes — COMMITTED band 1
 /// (`1 * SCALE`), the band-encoded equivalent of the old raw `version 1`.
 ///
-/// Mirrors the Go MVP's "fixed CorpusVersion" trick
-/// (`docs/archive/RUST_REWRITE_EVALUATION.md` Q2 evidence: "the fixed-version trick
-/// (equal-version upsert is never a forward-only rewind) is subtle and
-/// load-bearing — port it verbatim"): a normal fresh `Missing` initialization
+/// The "fixed CorpusVersion" trick (an equal-version upsert is never a
+/// forward-only rewind; subtle and load-bearing): a normal fresh `Missing` initialization
 /// uses this fixed lineage, and later grounded submissions converge without a
 /// node write. A legacy `Blank` heal is the exception: it preserves the exact
 /// open `version_start` observed by the caller, so healing a later lineage is

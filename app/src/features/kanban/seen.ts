@@ -1,8 +1,9 @@
 /**
- * Which open questions this reader has already seen, so a card can wear a
- * bubble while it asks something nobody here has looked at, as a mail app
- * marks an unread message. Opening a card sees what it asks; a question asked
- * on it later brings the bubble back.
+ * Which open questions and which comments this reader has already seen, so a
+ * card can wear a bubble while it holds news nobody here has looked at, as a
+ * mail app marks an unread message. Opening a card sees what it holds; a
+ * question asked or a comment written on it later brings the bubble back. The
+ * developer's own comments are never news to him.
  *
  * Kept in this device's `localStorage`, as typed answers are
  * (`lib/fieldDraft.ts`), so a relaunch does not bring cleared bubbles back.
@@ -10,13 +11,20 @@
  * bubble on the desktop.
  */
 
-import type { KanbanCard, KanbanFreeCard } from "@/lib/hylla";
+import type { KanbanBoard, KanbanCard, KanbanFreeCard } from "@/lib/hylla";
+import { DEVELOPER_AUTHOR } from "@/modules/notices/text";
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
 
 type DetailCard = KanbanCard | KanbanFreeCard;
 
 const KEY = "hylla:board-seen";
+/**
+ * Set once this device has counted the comments already on the board as
+ * seen, so the comments written before bubbles covered them do not light up
+ * every card at once.
+ */
+const COMMENTS_COUNTED_KEY = "hylla:board-seen-comments-counted";
 const NOT_KEPT_ID = "board-seen-not-kept";
 const NOT_READ_ID = "board-seen-not-read";
 
@@ -26,6 +34,8 @@ const NONE: ReadonlySet<string> = new Set();
 let last: { raw: string | null; ids: ReadonlySet<string> } | null = null;
 /** What this session has seen when the store refused to keep it. */
 let held: ReadonlySet<string> | null = null;
+/** This session counted the board's comments when the store could not say so. */
+let countedHere = false;
 const listeners = new Set<() => void>();
 
 function storage(): Storage | null {
@@ -48,7 +58,7 @@ function parse(raw: string | null): ReadonlySet<string> {
     if (Array.isArray(value) && value.every((id) => typeof id === "string")) {
       return new Set(value);
     }
-    throw new Error("it is not a list of question ids");
+    throw new Error("it is not a list of ids");
   } catch (e) {
     // Read while a component renders; the toast is told after it.
     queueMicrotask(() =>
@@ -61,7 +71,7 @@ function parse(raw: string | null): ReadonlySet<string> {
   }
 }
 
-/** The questions seen, the same set until it changes. */
+/** The questions and comments seen, the same set until it changes. */
 export function seenQuestions(): ReadonlySet<string> {
   if (held !== null) return held;
   let raw: string | null;
@@ -92,7 +102,7 @@ function save(next: ReadonlySet<string>): void {
   for (const l of listeners) l();
 }
 
-/** Marks these questions seen. */
+/** Marks these questions and comments seen. */
 export function markSeen(ids: readonly string[]): void {
   const was = seenQuestions();
   if (ids.every((id) => was.has(id))) return;
@@ -100,8 +110,8 @@ export function markSeen(ids: readonly string[]): void {
 }
 
 /**
- * Forgets every seen question that is no longer open, so the store holds only
- * what can still wear a bubble and never grows with the board's history.
+ * Forgets every seen id that can no longer wear a bubble, so the store holds
+ * only what is still on the board and never grows with its history.
  */
 export function forgetClosed(open: ReadonlySet<string>): void {
   const was = seenQuestions();
@@ -110,14 +120,54 @@ export function forgetClosed(open: ReadonlySet<string>): void {
   save(new Set(kept));
 }
 
-/** The ids of a card's questions still waiting for an answer. */
-export function openOn(card: DetailCard): string[] {
-  return card.questions.filter((q) => q.answers.length === 0).map((q) => q.id);
+/** The ids of a card's comments written by someone other than the developer. */
+export function othersCommentsOn(card: DetailCard): string[] {
+  return card.comments
+    .filter((c) => c.author !== DEVELOPER_AUTHOR)
+    .map((c) => c.id);
 }
 
-/** Whether a card asks something this reader has not seen yet. */
+/**
+ * The ids on a card that can wear a bubble: its questions still waiting for an
+ * answer, and the comments others wrote on it.
+ */
+export function openOn(card: DetailCard): string[] {
+  return [
+    ...card.questions.filter((q) => q.answers.length === 0).map((q) => q.id),
+    ...othersCommentsOn(card),
+  ];
+}
+
+/** Whether a card holds a question or a comment this reader has not seen. */
 export function unseenOn(card: DetailCard, seen: ReadonlySet<string>): boolean {
-  return card.questions.some((q) => q.answers.length === 0 && !seen.has(q.id));
+  return openOn(card).some((id) => !seen.has(id));
+}
+
+/**
+ * The first time this device reads a board, the comments already on it count
+ * as seen: they were written before a comment could wear a bubble.
+ */
+export function countCommentsOnce(board: KanbanBoard): void {
+  if (counted()) return;
+  markSeen([...board.cards, ...board.free_cards].flatMap(othersCommentsOn));
+  try {
+    const store = storage();
+    if (store === null) throw new Error("this device has no local storage");
+    store.setItem(COMMENTS_COUNTED_KEY, "1");
+  } catch {
+    // Held for this session, as the seen ids are when the store refuses
+    // them; `save` has said so if there were any.
+    countedHere = true;
+  }
+}
+
+function counted(): boolean {
+  if (countedHere) return true;
+  try {
+    return (storage()?.getItem(COMMENTS_COUNTED_KEY) ?? null) !== null;
+  } catch {
+    return false;
+  }
 }
 
 function subscribe(listener: () => void): () => void {
@@ -125,7 +175,7 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** The questions seen, re-rendering when that changes. */
+/** The questions and comments seen, re-rendering when that changes. */
 export function useSeenQuestions(): ReadonlySet<string> {
   return useSyncExternalStore(subscribe, seenQuestions);
 }

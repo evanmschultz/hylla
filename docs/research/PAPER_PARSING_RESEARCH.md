@@ -484,8 +484,8 @@ winner and Hylla's search projection already permits it.
    match, `paragraph-rewrite` aliases) worth building, or is orphan-and-remint sufficient
    because scholarly PDFs rarely re-ingest with edits?
 6. **Leaf size on our embedder:** 2505.21700 shows the optimum is embedder-dependent — sweep
-   the §6.10 cap (250/500/750) against the actual pinned embedding model (docs/DEPENDENCIES.md)
-   before hardcoding config defaults.
+   the §6.10 cap (250/500/750) against the declared embedding model (DL-161; canonical evidence
+   model in HYLLA §8) before shipping a default split-size definition.
 7. **PDF section hierarchy depth** (already tracked as an open quality question in
    CLAUDE.md): does Tier 1 reliably recover *nested* sections (2.1 under 2) or only a flat
    section list? Affects whether the slug-chain is ever deeper than one level for Tier-1-parsed

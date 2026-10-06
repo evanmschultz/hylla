@@ -17,6 +17,11 @@ export type InApp = {
   text?: { title: string; body: string };
   /** The command ended with a failing status: the bell says failed. */
   failed?: boolean;
+  /**
+   * What the bell lists it as, when that differs from the kind the desktop
+   * routes it by: a comment travels as a question but is listed as itself.
+   */
+  bellKind?: NotificationKind;
   onOpen: () => void;
   /** Shows its own toast instead of the plain one. */
   showToast?: () => void;
@@ -53,7 +58,7 @@ export async function sendNotice(
   useAgentStore.getState().pushNotification({
     source: "terminal",
     agent: inApp.agent,
-    kind: inApp.failed ? "error" : BELL_KIND[request.kind],
+    kind: inApp.failed ? "error" : (inApp.bellKind ?? BELL_KIND[request.kind]),
     tabId: target.kind === "terminal" ? target.tabId : 0,
     leafId: target.kind === "terminal" ? target.leafId : 0,
     title: inApp.label,

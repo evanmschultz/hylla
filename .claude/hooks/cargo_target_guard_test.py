@@ -211,6 +211,9 @@ DENIED = [
     "nice --weird v cargo build",
     # env reads every word holding `=` as an assignment, name shape or not, and runs what follows.
     "env 'X%%=1' cargo build",
+    # `--` ends env's options, not its assignments.
+    "env -- 'X%%=1' cargo build",
+    "env -- X=1 'Y%%=2' sh -c 'cargo build'",
 
     # RESERVED WORDS OPEN A COMMAND POSITION.
     "if [ -d x ]; then cargo build; fi",

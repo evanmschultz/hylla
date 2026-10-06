@@ -6,9 +6,8 @@
 #      biome-dirty (commit_fmt_guard.py);
 #   3. an added image outside the places images belong (image_location_guard.py).
 # Run by a pre-commit shim in the clone's hooks dir that calls this tracked copy,
-# so the checks change with the commit being made. `cargo xtask install-hooks`
-# installs only the pre-push shim; a clone without a pre-commit shim runs none
-# of this.
+# so the checks change with the commit being made. Nothing installs that shim;
+# a clone without one runs none of this.
 #
 # WHY the default-branch refusal is a hook and not a convention: eight concurrent
 # agents editing one branch blocks every commit behind the slowest of them, hides
