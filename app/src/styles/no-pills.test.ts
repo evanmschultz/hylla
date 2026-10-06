@@ -1,5 +1,6 @@
 import { glob, readFile } from "node:fs/promises";
 import path from "node:path";
+import { cn } from "@/lib/utils";
 import { beforeAll, describe, expect, it } from "vitest";
 import { APP, loadAppDesign, STYLES } from "./tailwindDesign";
 
@@ -63,6 +64,29 @@ const ROUND_BY_NATURE: ReadonlyArray<{
     has: "h-9 rounded-full pl-9",
     why: "the shortcut search field",
   },
+  // A count badge (DL-551 item 1): a circle for one digit that widens to fit
+  // more, so it sits on a least width.
+  {
+    file: "src/features/kanban/KanbanBoardView.tsx",
+    has: "h-5 min-w-5 rounded-full px-1.5",
+    exact: true,
+    why: "a board column's count",
+  },
+  {
+    file: "src/modules/sidebar/SidebarRail.tsx",
+    has: "inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 bg-card px-1",
+    why: "a rail entry's count",
+  },
+  {
+    file: "src/modules/source-control/SourceControlPanel.tsx",
+    has: "inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 px-1",
+    why: "a change group's count",
+  },
+  {
+    file: "src/modules/agents/components/NotificationBell.tsx",
+    has: "absolute flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary",
+    why: "the bell's unread count",
+  },
 ];
 
 let design: Design;
@@ -98,7 +122,8 @@ function split(token: string): { variants: string; utility: string } {
 
 /**
  * A circle by its own (unvaried) classes: one `size-*`, `aspect-square`, or a
- * height matched by the same width or least width (a count badge).
+ * height matched by the same width. A least width is no circle: it grows with
+ * the label, so a text button or a count badge on it is a pill.
  */
 function isCircle(tokens: string[]): boolean {
   const own = tokens
@@ -107,9 +132,19 @@ function isCircle(tokens: string[]): boolean {
     .map((t) => t.utility);
   if (own.some((u) => /^size-/.test(u) || u === "aspect-square")) return true;
   const heights = own.flatMap((u) => /^h-(.+)$/.exec(u)?.[1] ?? []);
-  return heights.some(
-    (h) => own.includes(`w-${h}`) || own.includes(`min-w-${h}`),
-  );
+  return heights.some((h) => own.includes(`w-${h}`));
+}
+
+const RADIUS = /border(?:-[a-z]+)*-radius:\s*([^;}]+)/g;
+
+/**
+ * The corner classes that win on one element, merged as `cn` merges them: a
+ * later corner class takes the place of an earlier one it overrides.
+ */
+function cornersOf(classString: string): string[] {
+  return cn(classString)
+    .split(/\s+/)
+    .filter((token) => /^rounded(?:-|$)/.test(split(token).utility));
 }
 
 /** A radius value: a pill's, one taken from `--radius`, or a fixed size. */
@@ -130,18 +165,11 @@ function roundByNature(file: string, classString: string): boolean {
 
 /** Why a class string in `file` breaks the rule, or null when it does not. */
 function judge(classString: string, file = ""): string | null {
-  const tokens = classString.trim().split(/\s+/).filter(Boolean);
-  // As `cn` merges: a later corner on the same side and variants wins.
-  const corners = new Map<string, string>();
-  for (const token of tokens) {
-    const { variants, utility } = split(token);
-    const side = /^rounded(-(?:[trblse]{1,2}))?(?:-|$)/.exec(utility);
-    if (side) corners.set(`${variants}|${side[1] ?? ""}`, token);
-  }
-  for (const token of corners.values()) {
+  const tokens = cn(classString).split(/\s+/).filter(Boolean);
+  for (const token of cornersOf(classString)) {
     const css = cssFor(token);
     if (!css) return `${token} is no corner class`;
-    for (const m of css.matchAll(/border(?:-[a-z]+)*-radius:\s*([^;}]+)/g)) {
+    for (const m of css.matchAll(RADIUS)) {
       const kind = kindOf(m[1]);
       if (
         kind === "full" &&
@@ -222,6 +250,30 @@ function classStringsIn(src: string): string[] {
   return out;
 }
 
+/**
+ * Whether a listed shape is drawn round in `src`: it is there, and every class
+ * string that carries it keeps only fully round corners once merged.
+ */
+function stillRound(src: string, a: (typeof ROUND_BY_NATURE)[number]): boolean {
+  const carriers = classStringsIn(withoutLineComments(src)).filter((s) =>
+    a.exact ? s.trim() === a.has : s.includes(a.has),
+  );
+  return (
+    carriers.length > 0 &&
+    carriers.every((s) => {
+      const corners = cornersOf(s);
+      return (
+        corners.length > 0 &&
+        corners.every((token) =>
+          [...(cssFor(token) ?? "").matchAll(RADIUS)].every(
+            (m) => kindOf(m[1]) === "full",
+          ),
+        )
+      );
+    })
+  );
+}
+
 // The frame Hylla draws for its own window where the OS gives none: it matches
 // the platform's window corner, which no app setting moves.
 const WINDOW_FRAME = /html\[data-chrome="borderless"\]/;
@@ -255,6 +307,13 @@ describe("corners", () => {
     ["h-9 rounded-full px-3", /pill/],
     // A size under a variant sizes something else, not this box.
     ["inline-flex h-5 rounded-full px-2 [&>svg]:size-3!", /pill/],
+    // A least width grows with the label: a text button is no circle.
+    [
+      "h-(--touch-target) min-w-(--touch-target) gap-1.5 px-2.5 rounded-full",
+      /pill/,
+    ],
+    ["h-4 min-w-4 rounded-full px-1", /pill/],
+    ["h-5 w-6 rounded-full", /pill/],
     ["rounded-[5px] border", /fixed/],
     ["rounded-[0.75rem]", /fixed/],
     ["rounded", /fixed/],
@@ -266,8 +325,8 @@ describe("corners", () => {
     "size-2 rounded-full bg-primary",
     "size-(--touch-target) rounded-full",
     "aspect-square rounded-full",
-    "h-4 min-w-4 rounded-full px-1",
     "h-5 w-5 rounded-full",
+    "h-(--touch-target) w-(--touch-target) rounded-full",
     "rounded-md px-2 py-0.5",
     "h-9 rounded-md px-3",
     "rounded-2xl p-6",
@@ -295,12 +354,19 @@ describe("corners", () => {
     for (const a of ROUND_BY_NATURE) {
       expect(a.has, a.why).toContain("rounded-full");
       const src = await readFile(path.join(APP, a.file), "utf8");
-      const found = classStringsIn(src).some((s) =>
-        a.exact ? s.trim() === a.has : s.includes(a.has),
-      );
-      if (!found) missing.push(`${a.file}: ${a.has}`);
+      if (!stillRound(src, a)) missing.push(`${a.file}: ${a.has}`);
     }
     expect(missing).toEqual([]);
+  });
+
+  // The class that wins draws the corner; the text of a losing one draws
+  // nothing.
+  it("a later corner class on a shape round by nature squares it", () => {
+    const [track] = ROUND_BY_NATURE;
+    const squared = `cn("${track.has} border-2", "rounded-none")`;
+    expect(stillRound(squared, track)).toBe(false);
+    const kept = `cn("rounded-none", "${track.has} border-2")`;
+    expect(stillRound(kept, track)).toBe(true);
   });
 
   // One element's classes are often spread over several literals.
