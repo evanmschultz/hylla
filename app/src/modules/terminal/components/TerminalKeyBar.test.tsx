@@ -614,6 +614,13 @@ describe("TerminalKeyBar", () => {
   const sheet = () => screen.getByRole("dialog", { name: "Keys" });
   const inSheet = (name: string) =>
     within(sheet()).getByRole("button", { name });
+  /** Opens the group `title`, which closes any other. */
+  const showGroup = (title: string) => {
+    const toggle = within(sheet()).getByTestId(`terminal-keys-group-${title}`);
+    if (toggle.getAttribute("aria-expanded") !== "true")
+      fireEvent.click(toggle);
+  };
+  const GROUPS = ["Key", "Move", "Function", "More"];
 
   it("shown for an active terminal tab in compact only", async () => {
     const leafId = await liveLeaf();
@@ -632,7 +639,8 @@ describe("TerminalKeyBar", () => {
   /**
    * A standing row of fourteen keys took two rows from every terminal, and a
    * full-screen program's prompt and status lines were what it pushed out.
-   * What stands now is the way in, Compose, and the keyboard's own toggle.
+   * What stands now is the "+" for a file at the far left (DL-532), the way
+   * in, Compose, and the keyboard's own toggle.
    */
   it("keeps one button for the keys, and none of the keys, on screen", async () => {
     const leafId = await liveLeaf();
@@ -642,10 +650,11 @@ describe("TerminalKeyBar", () => {
     ).getAllByRole("button");
     expect(
       standing.map((b) => b.getAttribute("aria-label") ?? b.textContent),
-    ).toEqual(["Keys", "Compose", "Show keyboard"]);
+    ).toEqual(["Add file", "Keys", "Compose", "Show keyboard"]);
     expect(screen.queryByRole("dialog")).toBeNull();
     // All at the one touch size, by the shared button's own variants.
     expect(standing.map((b) => b.getAttribute("data-size"))).toEqual([
+      "icon-touch",
       "touch",
       "touch",
       "icon-touch",
@@ -990,23 +999,33 @@ describe("TerminalKeyBar", () => {
     const leafId = await liveLeaf();
     await barFor(leafId);
     openKeys();
-    for (const gone of ["Enter", "Backspace", "Space"]) {
-      expect(within(sheet()).queryByRole("button", { name: gone })).toBeNull();
+    for (const title of GROUPS) {
+      showGroup(title);
+      for (const gone of ["Enter", "Backspace", "Space"]) {
+        expect(
+          within(sheet()).queryByRole("button", { name: gone }),
+          `${gone} in ${title}`,
+        ).toBeNull();
+      }
     }
-    const added = [
-      "Page Up",
-      "Page Down",
-      "Home",
-      "End",
-      "Forward Delete",
-      "Control Home",
-      "Control End",
-      ...Array.from({ length: 12 }, (_, i) => `F${i + 1}`),
+    const added: [string, string[]][] = [
+      ["Key", ["Forward Delete"]],
+      [
+        "Move",
+        ["Page Up", "Page Down", "Home", "End", "Control Home", "Control End"],
+      ],
+      ["Function", Array.from({ length: 12 }, (_, i) => `F${i + 1}`)],
     ];
-    for (const name of added) expect(inSheet(name)).toBeTruthy();
+    for (const [title, names] of added) {
+      showGroup(title);
+      for (const name of names) expect(inSheet(name)).toBeTruthy();
+    }
+    showGroup("Move");
     fireEvent.click(inSheet("Page Up"));
     fireEvent.click(inSheet("Control End"));
+    showGroup("Function");
     fireEvent.click(inSheet("F5"));
+    showGroup("Key");
     fireEvent.click(inSheet("Forward Delete"));
     expect(writes).toEqual(["\x1b[5~", "\x1b[1;5F", "\x1b[15~", "\x1b[3~"]);
   });
@@ -1075,6 +1094,7 @@ describe("TerminalKeyBar", () => {
       ["⌦", "Forward Delete"],
       ...["C", "D", "Z", "L", "R", "A", "E", "U", "W", "K"].map((c) => [c, c]),
     ]);
+    showGroup("Move");
     expect(group("Move")).toEqual([
       ["↖︎", "Home"],
       ["↘︎", "End"],
@@ -1083,12 +1103,17 @@ describe("TerminalKeyBar", () => {
       ["⌃↖︎", "Control Home"],
       ["⌃↘︎", "Control End"],
     ]);
-    // No key carries a word where its mark fits.
-    const words = within(sheet())
-      .getAllByRole("button")
-      .filter((b) => b.closest("[data-keys-hold], section") !== null)
-      .map((b) => b.textContent ?? "")
-      .filter((t) => /[a-z]{2,}/i.test(t) && !/^F\d+$/.test(t));
+    // No key carries a word where its mark fits, in any group.
+    const words = GROUPS.flatMap((title) => {
+      showGroup(title);
+      return within(sheet())
+        .getAllByRole("button")
+        .filter((b) => b.closest("[data-keys-hold], section") !== null)
+        .map((b) => b.textContent ?? "")
+        .filter((t) => /[a-z]{2,}/i.test(t) && !/^F\d+$/.test(t));
+    });
+    // Control: the walk reached the group whose buttons are words.
+    expect(words).toContain("Redraw");
     expect(
       words.filter((w) => !["Paste", "Compose", "Redraw"].includes(w)),
     ).toEqual([]);
@@ -1136,9 +1161,12 @@ describe("TerminalKeyBar", () => {
     await barFor(leafId);
     openKeys();
     await waitFor(() => expect(inSheet("Command")).toBeTruthy());
-    const marks = within(sheet())
-      .getAllByRole("button")
-      .map((b) => b.textContent ?? "");
+    const marks = GROUPS.flatMap((title) => {
+      showGroup(title);
+      return within(sheet())
+        .getAllByRole("button")
+        .map((b) => b.textContent ?? "");
+    });
     const pictures = marks.filter((t) =>
       /\p{Extended_Pictographic}(?!︎)/u.test(t),
     );
@@ -1163,8 +1191,169 @@ describe("TerminalKeyBar", () => {
     expect(root.dataset.terminalKeys).toBeUndefined();
   });
 
+  /**
+   * The sheet stood over most of the terminal, so an arrow pressed in it
+   * moved a cursor no one could see. One group of keys is open at a time:
+   * opening one closes the other, and the open one closes again.
+   */
+  it("opens one group of keys at a time", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    const open = () =>
+      GROUPS.filter(
+        (t) =>
+          within(sheet())
+            .getByTestId(`terminal-keys-group-${t}`)
+            .getAttribute("aria-expanded") === "true",
+      );
+    const regions = () =>
+      within(sheet())
+        .queryAllByRole("region")
+        .map((r) => r.getAttribute("aria-labelledby"))
+        .map((id) => (id ? document.getElementById(id)?.textContent : null));
+    // The arrows' group first: they are what the sheet is opened for.
+    expect(open()).toEqual(["Key"]);
+    expect(regions()).toEqual(["Hold", "Key"]);
+    expect(inSheet("Left")).toBeTruthy();
+
+    fireEvent.click(within(sheet()).getByTestId("terminal-keys-group-Move"));
+    expect(open()).toEqual(["Move"]);
+    expect(regions()).toEqual(["Hold", "Move"]);
+    expect(within(sheet()).queryByRole("button", { name: "Left" })).toBeNull();
+    // The open group's toggle says which part it shows.
+    const move = within(sheet()).getByTestId("terminal-keys-group-Move");
+    const shown = move.getAttribute("aria-controls");
+    expect(
+      shown && document.getElementById(shown)?.contains(inSheet("Home")),
+    ).toBe(true);
+    expect(move.getAttribute("aria-label")).toBe("Hide Move keys");
+    expect(move.textContent).toBe("Move");
+
+    fireEvent.click(move);
+    expect(open()).toEqual([]);
+    expect(regions()).toEqual(["Hold"]);
+  });
+
+  /**
+   * Folded, the sheet is one line, so the terminal above it can be scrolled
+   * and read; unfolded, the keys come back as they were, with what was held
+   * still held.
+   */
+  it("folds to one line and comes back with what is held", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    tap(inSheet("Control"));
+    const fold = within(sheet()).getByTestId("terminal-keys-fold");
+    expect(fold.getAttribute("aria-label")).toBe("Hide keys");
+
+    fireEvent.click(fold);
+    expect(within(sheet()).queryByRole("button", { name: "Left" })).toBeNull();
+    expect(within(sheet()).queryByRole("button", { name: "Send" })).toBeNull();
+    expect(
+      within(sheet()).queryByRole("group", { name: "Key groups" }),
+    ).toBeNull();
+    // What is held stays in sight on the one line, with the way back.
+    expect(sheet().querySelector("[data-key-marks]")?.textContent).toBe("⌃");
+    expect(inSheet("Show keys")).toBeTruthy();
+    expect(inSheet("Close")).toBeTruthy();
+    expect(document.documentElement.dataset.terminalKeys).toBe("open");
+
+    fireEvent.click(inSheet("Show keys"));
+    expect(inSheet("Control").getAttribute("aria-pressed")).toBe("true");
+    tap(inSheet("C"));
+    tap(inSheet("Send"));
+    expect(writes).toEqual(["\x03"]);
+  });
+
+  it("opens unfolded, however it was put away", async () => {
+    const leafId = await liveLeaf();
+    await barFor(leafId);
+    openKeys();
+    fireEvent.click(within(sheet()).getByTestId("terminal-keys-fold"));
+    tap(inSheet("Close"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    openKeys();
+    expect(inSheet("Left")).toBeTruthy();
+  });
+
+  describe("beside a terminal that stays free to touch", () => {
+    const realViewport = window.visualViewport;
+    const realInner = window.innerHeight;
+    let listeners: (() => void)[] = [];
+    const viewport = { height: 874 };
+    /** The visible screen, `height` tall, as the keyboard leaves it. */
+    function screenOf(height: number) {
+      viewport.height = height;
+      act(() => {
+        for (const fn of listeners) fn();
+      });
+    }
+    beforeEach(() => {
+      listeners = [];
+      viewport.height = 874;
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        value: 874,
+      });
+      Object.defineProperty(window, "visualViewport", {
+        configurable: true,
+        value: {
+          get height() {
+            return viewport.height;
+          },
+          offsetTop: 0,
+          addEventListener: (_: string, fn: () => void) => listeners.push(fn),
+          removeEventListener: () => {},
+        },
+      });
+    });
+    afterEach(() => {
+      Object.defineProperty(window, "visualViewport", {
+        configurable: true,
+        value: realViewport,
+      });
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        value: realInner,
+      });
+    });
+
+    /**
+     * A finger on the terminal reads or scrolls it, and the terminal taking
+     * focus back is not the reader either: neither puts the keys away. The
+     * keyboard coming up is the reader typing again, and does.
+     */
+    it("stays for a touch or focus on the terminal, and goes as the keyboard rises", async () => {
+      // Opened from typing: the keyboard is still sliding away.
+      screenOf(500);
+      const leafId = await liveLeaf();
+      await barFor(leafId);
+      openKeys();
+      screenOf(500);
+      screenOf(874);
+      expect(screen.queryByRole("dialog")).not.toBeNull();
+      // The page behind takes a finger: a modal sheet turns that off.
+      expect(document.body.style.pointerEvents).not.toBe("none");
+      expect(sheet().getAttribute("aria-modal")).toBeNull();
+
+      const field = termOf(leafId).textarea;
+      if (!field) throw new Error("xterm opened no input");
+      fireEvent.pointerDown(field);
+      act(() => field.focus());
+      await act(async () => {});
+      expect(screen.queryByRole("dialog")).not.toBeNull();
+
+      screenOf(500);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(document.documentElement.dataset.terminalKeys).toBeUndefined();
+    });
+  });
+
   const openCompose = () => {
     openKeys();
+    showGroup("More");
     fireEvent.click(inSheet("Compose"));
   };
 

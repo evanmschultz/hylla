@@ -2360,6 +2360,39 @@ impl WorkGraph {
             .collect()
     }
 
+    /// Whether `node` is `card` or hangs on it: a comment, question or outcome
+    /// by its `on` edge, an answer through its question's.
+    ///
+    /// # Errors
+    /// Malformed edge row or storage failure.
+    pub async fn hangs_on(&self, node: &WorkNode, card: &NodeId) -> Result<bool, WorkError> {
+        let edge_to = |kind: WorkEdgeKind, id: &NodeId| {
+            let id = id.clone();
+            async move {
+                Ok::<_, WorkError>(
+                    self.edges_from(&id)
+                        .await?
+                        .into_iter()
+                        .find(|e| e.kind == kind)
+                        .map(|e| e.to),
+                )
+            }
+        };
+        Ok(match node.kind {
+            WorkNodeKind::Card => node.id == *card,
+            WorkNodeKind::Comment | WorkNodeKind::Question | WorkNodeKind::Outcome => {
+                edge_to(WorkEdgeKind::On, &node.id).await?.as_ref() == Some(card)
+            }
+            WorkNodeKind::Answer => match edge_to(WorkEdgeKind::Answers, &node.id).await? {
+                Some(question) => {
+                    edge_to(WorkEdgeKind::On, &question).await?.as_ref() == Some(card)
+                }
+                None => false,
+            },
+            _ => false,
+        })
+    }
+
     /// `policy`, also refusing this graph's own data folder, so a probe made
     /// with it refuses before any write what [`attach`](Self::attach) would
     /// refuse after the writes before it.
@@ -2372,8 +2405,9 @@ impl WorkGraph {
     }
 
     /// Records `file` as attached to `target`: a new attachment node holding
-    /// the file's path, size, hash and media type, with its `attached_to` edge,
-    /// in one guarded write. The file itself is never copied.
+    /// the file's path, size, hash, media type and the time it was attached,
+    /// with its `attached_to` edge, in one guarded write. The file itself is
+    /// never copied.
     ///
     /// # Errors
     /// [`WorkError::UnknownRef`] for a missing target,
@@ -2416,7 +2450,7 @@ impl WorkGraph {
             branch: None,
             refs: Vec::new(),
             archived: false,
-            attachment: Some(file),
+            attachment: Some(file.added_now()?),
             escalated: false,
         };
         self.insert(fresh, &key, &[(WorkEdgeKind::AttachedTo, target.clone())])

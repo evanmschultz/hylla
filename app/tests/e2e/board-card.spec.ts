@@ -1,5 +1,4 @@
 import { expect, type Page, test } from "@playwright/test";
-
 import { BACKEND_URL, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 
@@ -102,16 +101,21 @@ test.describe("board card (live devserver)", () => {
 
     const q1 = detail.getByRole("listitem", { name: FIRST });
     const q2 = detail.getByRole("listitem", { name: FOLLOW });
-    const box = q1.getByRole("textbox", { name: `Your answer to: ${FIRST}` });
-    // The open question is why the developer is here.
+    // One box, pinned under the thread, replying to the first open question:
+    // that question is why the developer is here.
+    const dock = detail.locator("[data-card-dock]");
+    const box = dock.getByRole("textbox", { name: `Your reply to: ${FIRST}` });
     await expect(box).toBeFocused();
+    await expect(detail.getByRole("textbox")).toHaveCount(1);
+    await expect(q1.getByTestId("kanban-replying-here")).toBeVisible();
+    await expect(q2.getByRole("button", { name: "Reply" })).toBeVisible();
 
     // The rest of the question waits until asked for.
     const more = q1.getByText("Two options were short-listed", {
       exact: false,
     });
     await expect(more).toBeHidden();
-    await q1.getByText("Show full question").click();
+    await q1.getByRole("button", { name: /^Show full question/ }).click();
     await expect(more).toBeVisible();
 
     // A follow-up links back to its original.
@@ -131,16 +135,31 @@ test.describe("board card (live devserver)", () => {
       path: testInfo.outputPath(`board-card-open-${project}.png`),
     });
 
+    // The box stays in view however far the thread scrolls.
+    const body = detail.getByTestId("kanban-card-body");
+    await body.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await expect(box).toBeInViewport();
+    await body.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await expect(box).toBeInViewport();
+
     await box.fill("Fjord");
-    await q1.getByRole("button", { name: "Send answer" }).click();
+    await dock.getByRole("button", { name: "Send reply" }).click();
 
     const status = detail.getByTestId("kanban-answer-status");
-    await expect(status).toHaveText("Answer saved.");
-    await expect(q1).toContainText("Answered");
-    await expect(q1).toContainText("Fjord");
-    await expect(q1.getByRole("textbox")).toHaveCount(0);
-    // Answering the original leaves its follow-up open.
-    await expect(q2.getByRole("textbox")).toHaveCount(1);
+    await expect(status).toHaveText("Reply saved.");
+    await expect(q1).toContainText("Closed");
+    await expect(q1.getByRole("list", { name: "Replies" })).toContainText(
+      "Fjord",
+    );
+    // Replying to the original leaves its follow-up open, and the box moves
+    // on to it.
+    await expect(
+      dock.getByRole("textbox", { name: `Your reply to: ${FOLLOW}` }),
+    ).toBeVisible();
     await expect(page.locator('[role="alert"]')).toHaveCount(0);
 
     const after = await seededCard(page, project);
@@ -183,14 +202,19 @@ test.describe("board card (live devserver)", () => {
       });
     });
 
-    const q2 = page
-      .getByTestId("kanban-card-detail")
-      .getByRole("listitem", { name: FOLLOW });
-    const box = q2.getByRole("textbox", { name: `Your answer to: ${FOLLOW}` });
+    const detail = page.getByTestId("kanban-card-detail");
+    const q2 = detail.getByRole("listitem", { name: FOLLOW });
+    // The box opens on the first open question, which the other case may
+    // already have closed: a comment first, then the follow-up's Reply.
+    await detail.getByRole("button", { name: "Comment instead" }).click();
+    await q2.getByRole("button", { name: "Reply" }).click();
+    const dock = detail.locator("[data-card-dock]");
+    const box = dock.getByRole("textbox", { name: `Your reply to: ${FOLLOW}` });
+    await expect(box).toBeFocused();
     await box.fill("Yes");
-    await q2.getByRole("button", { name: "Send answer" }).click();
+    await dock.getByRole("button", { name: "Send reply" }).click();
 
-    const alert = q2.getByRole("alert");
+    const alert = dock.getByRole("alert");
     await expect(alert).toBeVisible();
     await expect(alert).toHaveAttribute("data-tone", "error");
     await expect(alert).toContainText("e2e-no-such-question");

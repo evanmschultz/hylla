@@ -42,12 +42,17 @@ beforeEach(() => {
   sent = [];
   desktop = {};
   mockWindows("main");
-  mockIPC((cmd, args) => {
-    sent.push({ cmd, args });
-    const answer = desktop[cmd];
-    if (answer === undefined) throw `the test's desktop has no ${cmd}`;
-    return answer(args);
-  });
+  // Event listens (the card's file drop zone) go to Tauri's own event mock,
+  // as in the app; everything else is a command the desktop answers.
+  mockIPC(
+    (cmd, args) => {
+      sent.push({ cmd, args });
+      const answer = desktop[cmd];
+      if (answer === undefined) throw `the test's desktop has no ${cmd}`;
+      return answer(args);
+    },
+    { shouldMockEvents: true },
+  );
 });
 afterEach(() => {
   cleanup();

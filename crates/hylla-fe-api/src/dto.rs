@@ -993,9 +993,9 @@ pub struct KanbanFreeCard {
 /// copy: its bytes are read by `attachment_id` alone, and only while they still
 /// hash to `sha256`.
 ///
-/// It carries no desktop path. The same board read reaches the phone, where a
-/// path means nothing and tells whoever holds it how the desktop's folders are
-/// laid out; the desktop finds the file from the work graph by id.
+/// It names the folder the file is in, which the card shows as where it was
+/// saved, and never the file's own path: the file is read by id alone, on the
+/// desktop and on the phone alike.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanAttachment {
     /// Work-graph node id of the attachment.
@@ -1010,6 +1010,13 @@ pub struct KanbanAttachment {
     pub media_type: String,
     /// Who attached it.
     pub author: String,
+    /// When it was attached, RFC 3339 in UTC; `None` for a file attached
+    /// before the time was kept.
+    #[serde(default)]
+    pub added_at: Option<String>,
+    /// The folder on the desktop the file is in: where it was saved.
+    #[serde(default)]
+    pub folder: String,
 }
 
 /// One declared board column.
@@ -1107,6 +1114,10 @@ pub struct CardAnswerRequest {
     pub question_id: String,
     /// The answer; on a run's card it is also the value the waiting gate resumes with.
     pub text: String,
+    /// Absolute paths of files on the desktop to attach to the answer, each
+    /// checked before the answer is written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
 }
 
 /// What an accepted answer wrote and how the resumed run ended. The run fields are all `None` for
@@ -1192,6 +1203,53 @@ pub struct CardChangeOutcome {
     pub column: String,
     /// Whether it is off the board.
     pub archived: bool,
+}
+
+/// The person makes a board card, with any files they added in the composer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardCreateRequest {
+    /// A key the composer made for this card. The same key sent again is the
+    /// same card, so a send that got no reply is never saved twice.
+    pub key: String,
+    /// One plain line.
+    pub title: String,
+    /// The card's Details; may be blank.
+    #[serde(default)]
+    pub body: String,
+    /// The declared column it starts in, by id.
+    pub column: String,
+    /// Absolute paths of files on the desktop, each checked before the card is
+    /// written, attached to the card as it is made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+}
+
+/// The person comments on a card, with any files they added in the composer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardCommentRequest {
+    /// Work-graph node id of the card.
+    pub card_id: String,
+    /// A key the composer made for this comment, as [`CardCreateRequest::key`].
+    pub key: String,
+    /// The comment; never blank.
+    pub text: String,
+    /// Absolute paths of files on the desktop, each checked before the comment
+    /// is written, attached to the comment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+}
+
+/// What a card or a comment the person wrote became.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardWriteOutcome {
+    /// Work-graph node id of the card or the comment written.
+    pub node_id: String,
+    /// Work-graph node id of the card it is, or is on.
+    pub card_id: String,
+    /// How many files were attached with it.
+    pub attached: usize,
 }
 
 /// What a delete closed.

@@ -82,6 +82,12 @@ type Props = {
   onAttachToAgent?: (path: string) => void;
   gitStatus?: GitStatusSnapshot | null;
   /**
+   * Told the folder a person choosing a folder here means: the folder row
+   * selected, else the folder on screen. Lets the same browser choose a
+   * folder, as it does when a project's attachments need one.
+   */
+  onFolderShown?: (folder: string) => void;
+  /**
    * One folder at a time, moved through by a finger, as on the phone. The
    * phone build's own default; a page showing the phone's list elsewhere says
    * so.
@@ -478,6 +484,7 @@ export const FileExplorer = memo(
       onRevealInTerminal,
       onAttachToAgent: attachWhenChatOn,
       gitStatus,
+      onFolderShown,
       drill = isPhoneBuild(),
     },
     ref,
@@ -685,6 +692,16 @@ export const FileExplorer = memo(
         setSelectedPath(null);
       }
     }, [entryIndexByPath, selectedPath]);
+
+    // The folder a person choosing one means: the folder row they selected,
+    // or else the folder on screen.
+    const folderShown =
+      selectedPath !== null && isDirAt(selectedPath) === true
+        ? selectedPath
+        : (listRoot ?? rootPath);
+    useEffect(() => {
+      if (folderShown !== null) onFolderShown?.(folderShown);
+    }, [folderShown, onFolderShown]);
 
     const selectedRowIndex =
       selectedPath !== null ? entryIndexByPath.get(selectedPath) : undefined;

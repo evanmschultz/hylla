@@ -437,6 +437,49 @@ describe("the focused field and the keyboard", () => {
     p.remove();
   });
 
+  // A file the "+" refused is said above the box. The box's pane scrolled
+  // down to it, so a refusal drawn above the box landed out of sight.
+  it("brings up what the form says above the field with it, where all of it fits", () => {
+    const fake = install(874);
+    const stop = trackVisualViewport(document.createElement("div"));
+    const p = pane(260, () => {
+      const form = document.createElement("form");
+      const said = document.createElement("div");
+      said.setAttribute("data-shown-with-field", "");
+      said.append(document.createElement("p"));
+      form.append(said, document.createElement("textarea"));
+      const send = document.createElement("button");
+      send.type = "submit";
+      form.append(send);
+      return form;
+    });
+    const at = (el: Element, top: number, height: number) => {
+      el.getBoundingClientRect = () =>
+        new DOMRect(0, top - p.scroller.scrollTop, 390, height);
+    };
+    const said = p.field.querySelector(
+      "[data-shown-with-field]",
+    ) as HTMLElement;
+    const field = p.field.querySelector("textarea") as HTMLTextAreaElement;
+    const send = p.field.querySelector("button") as HTMLButtonElement;
+    at(said, 150, 80);
+    at(field, 260, 40);
+    at(send, 310, 44);
+    // Scrolled to the box: what is said above it is out of sight.
+    p.scroller.scrollTop = 200;
+    field.focus();
+
+    fake.vv.height = 520;
+    fake.fire("resize");
+    runFrames();
+    runFrames();
+
+    expect(said.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+    expect(send.getBoundingClientRect().bottom).toBeLessThanOrEqual(520);
+    stop();
+    p.remove();
+  });
+
   it("keeps the field in view when its Send is too far below to fit with it", () => {
     const fake = install(874);
     const stop = trackVisualViewport(document.createElement("div"));

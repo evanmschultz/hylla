@@ -132,7 +132,7 @@ fn write_number(at: Snapshot) -> i64 {
     at.value() / Snapshot::SCALE
 }
 
-fn attachment_of(node: &WorkNode) -> Result<KanbanAttachment, KanbanBoardError> {
+pub(crate) fn attachment_of(node: &WorkNode) -> Result<KanbanAttachment, KanbanBoardError> {
     let file = node
         .attachment
         .as_ref()
@@ -144,6 +144,8 @@ fn attachment_of(node: &WorkNode) -> Result<KanbanAttachment, KanbanBoardError> 
         sha256: file.sha256().to_owned(),
         media_type: file.media_type().to_owned(),
         author: node.author.as_str().to_owned(),
+        added_at: file.added_at().map(str::to_owned),
+        folder: file.folder().to_owned(),
     })
 }
 
@@ -188,6 +190,20 @@ async fn file_trust(
     file: &hylla_work::AttachmentFile,
 ) -> Result<FileTrust, SettingsError> {
     settings.file_trust_check(file.path(), file.sha256()).await
+}
+
+/// Records that the person trusts a file they attached themselves (DL-534
+/// item 1): they chose it, so opening it asks nothing. Only a surface the
+/// person attaches on calls this; a file an agent attaches is still asked
+/// about.
+///
+/// # Errors
+/// A storage failure.
+pub(crate) async fn trust_own_file(
+    settings: &SettingsDb,
+    file: &hylla_work::AttachmentFile,
+) -> Result<(), SettingsError> {
+    record_file_trust(settings, file, TrustDecision::Trusted).await
 }
 
 /// Records the owner's answer about `file`. See [`file_trust`].
@@ -327,7 +343,7 @@ fn attachment_node_id(attachment_id: &str) -> Result<NodeId, KanbanBoardError> {
     })
 }
 
-fn file_of(node: &WorkNode) -> Result<&hylla_work::AttachmentFile, KanbanBoardError> {
+pub(crate) fn file_of(node: &WorkNode) -> Result<&hylla_work::AttachmentFile, KanbanBoardError> {
     node.attachment
         .as_ref()
         .ok_or_else(|| corrupt(&node.id, "attachment node carries no file"))
@@ -872,7 +888,9 @@ pub async fn kanban_board(
 }
 
 /// The declared columns in declared order.
-async fn declared_columns(settings: &SettingsDb) -> Result<Vec<KanbanColumn>, KanbanBoardError> {
+pub(crate) async fn declared_columns(
+    settings: &SettingsDb,
+) -> Result<Vec<KanbanColumn>, KanbanBoardError> {
     Ok(settings
         .vocab_column_list(None)
         .await?
@@ -1830,12 +1848,18 @@ mod tests {
         assert_eq!(a.media_type, "image/png");
         assert_eq!(a.size, 12);
         assert_eq!(free.comments[0].attachments.len(), 1);
-        // The board is what the phone receives: no folder of the desktop's
-        // may be on it, by any key.
+        // Where each file was saved is shown with it (DL-532 item 3), as its
+        // folder, under that one key and no other.
+        let folder = std::fs::canonicalize(dir.path()).expect("canonical");
+        let folder = folder.to_str().expect("utf-8 temp dir");
+        assert_eq!(a.folder, folder);
         let wire = serde_json::to_string(&board).expect("board serializes");
-        let folder = dir.path().to_str().expect("utf-8 temp dir");
-        assert!(!wire.contains(folder), "{wire}");
+        let keyed = format!("\"folder\":{}", serde_json::to_string(folder).unwrap());
+        assert_eq!(wire.matches(folder).count(), 2, "{wire}");
+        assert_eq!(wire.matches(&keyed).count(), 2, "{wire}");
         assert!(wire.contains("\"file_name\":\"shot.png\""), "{wire}");
+        let at = a.added_at.as_deref().expect("when it was added");
+        assert!(at.ends_with('Z'), "{at}");
 
         // No declared limit: refused before the file is touched.
         assert!(matches!(
@@ -1873,7 +1897,7 @@ mod tests {
     /// No reader gets a linked file's bytes until the owner trusts that file.
     /// The refusal carries what the prompt shows; a denial is kept in the
     /// settings file; new content at the same path is asked about again; and
-    /// attaching, by anyone, grants nothing.
+    /// an attach straight to the work graph, as an agent's is, grants nothing.
     #[tokio::test]
     async fn a_linked_file_is_read_only_once_the_owner_trusts_it() {
         let data = tempfile::tempdir().unwrap();

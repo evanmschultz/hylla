@@ -82,6 +82,8 @@ export const KANBAN_ROUTES: Record<string, string> = {
   hylla_card_delete: "POST /card_delete",
   hylla_card_move: "POST /card_move",
   hylla_card_archive: "POST /card_archive",
+  hylla_card_create: "POST /card_create",
+  hylla_card_comment: "POST /card_comment",
 };
 
 /**

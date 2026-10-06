@@ -2367,7 +2367,8 @@ impl HyllaServer {
                     })) => return Err(not_on_card()),
                     Err(source) => return Err(CardToolError::work(TOOL, source)),
                 };
-                if !hangs_on(work, &node, &card.id)
+                if !work
+                    .hangs_on(&node, &card.id)
                     .await
                     .map_err(|source| CardToolError::work(TOOL, source))?
                 {
@@ -3344,34 +3345,6 @@ async fn attach_files(
         written.extend(attachment_dto(&node));
     }
     Ok(written)
-}
-
-/// Whether `node` is `card` or hangs on it: a comment, question or outcome by
-/// its `on` edge, an answer through its question's.
-async fn hangs_on(work: &WorkGraph, node: &WorkNode, card: &NodeId) -> Result<bool, WorkError> {
-    let edge_to = |kind: WorkEdgeKind, id: &NodeId| {
-        let id = id.clone();
-        async move {
-            Ok::<_, WorkError>(
-                work.edges_from(&id)
-                    .await?
-                    .into_iter()
-                    .find(|e| e.kind == kind)
-                    .map(|e| e.to),
-            )
-        }
-    };
-    Ok(match node.kind {
-        WorkNodeKind::Card => node.id == *card,
-        WorkNodeKind::Comment | WorkNodeKind::Question | WorkNodeKind::Outcome => {
-            edge_to(WorkEdgeKind::On, &node.id).await?.as_ref() == Some(card)
-        }
-        WorkNodeKind::Answer => match edge_to(WorkEdgeKind::Answers, &node.id).await? {
-            Some(question) => edge_to(WorkEdgeKind::On, &question).await?.as_ref() == Some(card),
-            None => false,
-        },
-        _ => false,
-    })
 }
 
 /// The declared columns, and the ones a card entering asks the developer in.

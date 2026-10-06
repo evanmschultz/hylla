@@ -8,6 +8,9 @@
  */
 import "@/mobile/phoneInputs.css";
 import { Button } from "@/components/ui/button";
+import { MobileShell } from "@/mobile/MobileShell";
+import { DEFAULT_PHONE_CONTEXT, PHONE_BARS } from "@/modules/phoneNav/bar";
+import { PhoneTabBar } from "@/modules/phoneNav/PhoneTabBar";
 import { TerminalKeySheet } from "@/modules/terminal/components/TerminalKeySheet";
 import type { ChordAction } from "@/modules/terminal/lib/keyBar";
 import { useState } from "react";
@@ -69,4 +72,28 @@ export function mountTerminalKeys(): void {
   });
   document.body.append(host);
   createRoot(host).render(<Keys />);
+}
+
+/**
+ * The same sheet inside the phone's own frame (`MobileShell`, inset by the
+ * safe areas) with its tab bar at the bottom, as a terminal screen draws it:
+ * for what the sheet must clear down there.
+ */
+export function mountTerminalKeysInShell(): void {
+  window.__terminalKeys = [];
+  const host = document.createElement("div");
+  host.setAttribute("data-testid", "terminal-keys-host");
+  document.body.append(host);
+  const items = PHONE_BARS[DEFAULT_PHONE_CONTEXT].map((item) => ({
+    item,
+    state: { current: item.marks === "terminal", expanded: undefined },
+  }));
+  createRoot(host).render(
+    <MobileShell>
+      <div className="flex min-h-0 flex-1 items-end justify-end p-2">
+        <Keys />
+      </div>
+      <PhoneTabBar items={items} onTap={() => {}} />
+    </MobileShell>,
+  );
 }

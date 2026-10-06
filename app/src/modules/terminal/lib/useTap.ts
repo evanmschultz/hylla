@@ -14,6 +14,10 @@ export const TAP_SLOP_PX = 10;
  */
 const CLICK_AFTER_TAP_MS = 1000;
 
+function cancelLift(e: TouchEvent): void {
+  if (e.cancelable) e.preventDefault();
+}
+
 export type TapHandlers = {
   onPointerDown: (e: ReactPointerEvent<HTMLElement>) => void;
   onPointerMove: (e: ReactPointerEvent<HTMLElement>) => void;
@@ -61,6 +65,12 @@ export function useTap(act: () => void): TapHandlers {
       if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > TAP_SLOP_PX) return;
       tappedAt.current = performance.now();
       liftedHere.current = true;
+      // The lift's touchend comes after this, at this element. A control the
+      // tap takes away has left the page by then, and React hears nothing
+      // from an element off the page, so the element is told itself: else
+      // WebKit's default moves focus out of the field being typed in, and the
+      // keyboard goes with it.
+      e.currentTarget.addEventListener("touchend", cancelLift, { once: true });
       latest.current();
     },
     onPointerCancel: () => {
