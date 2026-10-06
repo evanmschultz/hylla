@@ -17876,3 +17876,66 @@ stores different call bytes.
 
 Broken if: a file's folder appears under more than one key; a record without `added_at` fails to
 read.
+
+## DL-540 · KEEP NOTHING STALE: GIT IS THE ARCHIVE; THE PERSON CAN CREATE CARDS AND COMMENT (dev-ruled 2026-10-05, cards 5fbb475e and e02fbd4e; supersedes DL-203's keep-in-docs/archive practice)
+
+1. Nothing finished, stale or superseded is kept in the tree or in untracked folders "in case": not
+   plans that are done, not point-in-time snapshots, not old evidence, not `docs/archive/`. Git
+   history is where to find them again. Evidence lives only while a live card, an open lane or
+   the prototype links to it, and is deleted when that ends.
+2. Agent run records and audit summaries are deleted once their session ends.
+3. The person can create a card (title, Details, column, "+ attach") and write a comment on any
+   card ("+ attach", @-mentions reach only the agents named, DL-534), on desktop and phone, through
+   the same composer component as the answer box.
+
+Broken if: a superseded plan or snapshot stays in the tree; evidence outlives its card and lane;
+a near-copy composer appears for cards or comments.
+
+## DL-541 · THE AGENT-RECORD HOOKS GO; DEV WORK FOLLOWS /WORKFLOWS BEST PRACTICE (dev-ruled 2026-10-05, card 314343f0; amends DL-130 and DL-533 item 6)
+
+1. The repo's agent-record and agent-audit hooks (`agent_record.sh`, `agent_record.py`,
+   `agent_record_reconcile.py`, `agent_audit.py`, their tests and settings wiring) are removed:
+   they spend tokens on every tool call and duplicate what Claude Code already keeps (its own
+   subagent transcripts). Hylla will record agents itself (audit.db, lagom) when it runs them.
+2. Until Hylla runs our lanes, dev work uses Claude Code's `/workflows` as its own best practice
+   says; repo machinery that re-implements what Claude Code already does is retired, after a
+   research and debate team names each case.
+3. The proof of what a delegate did is its returned report checked against the effect-level
+   compare (git status and log before and after) and the independent check stage (HYLLA §4, §6).
+
+Broken if: a hook writes per-tool-call agent records again; new repo machinery duplicates a
+Claude Code feature without a written reason.
+
+## DL-542 · `block2 =0.6.2` APPROVED AS A DIRECT DEPENDENCY FOR PROMISED-FILE DROPS (dev-ruled 2026-10-05, card 32d38bf8; DL-382)
+
+1. `app/src-tauri` may depend on `block2 =0.6.2` (MIT), already in the build through wry, so a
+   file promised by Photos, Safari or Preview is received during the drop and saved like any other.
+2. The "save the file first" message is a stopgap and is removed when this lands.
+
+Broken if: a promised-file drop still shows the stopgap message after the lane lands; a second
+version of `block2` enters the build.
+
+## DL-543 · DEV TOOLING: RETIRE, SHRINK, REPLACE; BREAK IT, CONFIRM, HARDEN (dev-ruled 2026-10-05, card c1163d29; extends DL-533 and DL-541)
+
+1. All six recommendations of research team 6 are approved:
+   - retire the dead pieces (board_write_guard's shell half, BOARD_PROTOCOL.md, `.githooks/pre-push`,
+     stale guard mentions, brief boilerplate that repeats CLAUDE.md);
+   - add an auto-mode `soft_deny` line in the developer's user settings: subagents never commit or
+     push;
+   - the sandbox stays off and `secret_guard` stays;
+   - probe the lane `target` link and `WorktreeCreate` in one lane before switching;
+   - delete `targetgc.py`;
+   - DL-431's lane limit stays a written rule.
+2. Fix the fail-opens: `fail_closed.py` gets its own timeout, and `board_write_guard` refuses
+   unreadable input. Shrink `subagent_gate` to git and gh write verbs, and run the shell guards in
+   one process.
+3. No dev tooling simulates the product. Python that stands in for what Hylla will do itself is
+   retired, not grown.
+4. Quality comes from **break it, confirm, harden**, in Claude Code workflow best practice: a builder,
+   then an agent that tries to break the change and confirms the break, then hardening. No
+   cascade-style audit rituals, record-keeping or QA ceremony.
+5. Every builder looks for the obvious, simplest, best-practice solution first. A research step
+   that checks how others solve it, online if needed, comes before anything clever.
+
+Broken if: a workflow adds an audit or QA ritual that does not try to break the change; a builder
+ships a mechanism without first showing the simple, standard way fails.

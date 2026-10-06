@@ -158,7 +158,6 @@ DENIED = [
     f"cd /somewhere && CARGO_TARGET_DIR={OUTSIDE}/gate cargo test",
     "cargo build",
     "cargo nextest run --workspace",
-    "cargo clean",
     "CARGO_TARGET_DIR=tgt2 cargo build",
     "CARGO_TARGET_DIR=$NOT_SET_ANYWHERE cargo build",
     "CARGO_TARGET_DIR=$(mktemp -d) cargo build",
@@ -210,6 +209,8 @@ DENIED = [
     "command cargo build",
     # A wrapper option this cannot read might take the word that follows as its value.
     "nice --weird v cargo build",
+    # env reads every word holding `=` as an assignment, name shape or not, and runs what follows.
+    "env 'X%%=1' cargo build",
 
     # RESERVED WORDS OPEN A COMMAND POSITION.
     "if [ -d x ]; then cargo build; fi",
@@ -562,6 +563,134 @@ JOBS_ALLOWED = [
 ]
 
 
+# `cargo clean` REMOVES the whole target dir, files cargo never wrote included (measured with
+# `cargo clean --dry-run`), so it may run outside the root only on a dir that is cargo's: the default
+# `<dir with a Cargo.toml>/target`, a dir cargo tagged, or one not there yet.
+CACHEDIR_TAG = ("Signature: 8a477f597d28d172789f06886806bc55\n"
+                "# This file is a cache directory tag created by cargo.\n")
+WS = tree({"Cargo.toml": "[workspace]\n", "target/debug/.keep": ""})
+WS_TARGET = f"{WS}/target"
+TAGGED = f"{tree({'tgt/CACHEDIR.TAG': CACHEDIR_TAG})}/tgt"
+PLAIN = tree({"notes.txt": "not cargo's\n"})
+CLEAN_ALLOWED = [
+    # The refused command, verbatim in shape: the workspace's own default target dir.
+    f"CARGO_TARGET_DIR={WS_TARGET} cargo clean",
+    f"CARGO_TARGET_DIR={WS_TARGET} cargo clean -p hylla-model",
+    f"CARGO_TARGET_DIR={WS_TARGET} cargo +stable clean --release",
+    f"cargo clean --target-dir {WS_TARGET}",
+    f"CARGO_BUILD_TARGET_DIR={WS_TARGET} cargo clean",
+    f"cd {WS} && CARGO_TARGET_DIR={WS_TARGET} cargo clean",
+    f"CARGO_TARGET_DIR={WS_TARGET} cargo clean && CARGO_TARGET_DIR={LANE} cargo clean",
+    # No override: cargo cleans the default `target/` of the workspace it finds.
+    "cargo clean",
+    "cargo clean -p hylla-model",
+    "cargo clean --doc",
+    # A dir cargo itself built and tagged, and one that does not exist yet.
+    f"CARGO_TARGET_DIR={TAGGED} cargo clean",
+    f"CARGO_TARGET_DIR={OUTSIDE}/not-there-yet cargo clean",
+]
+CLEAN_DENIED = [
+    # A dir that is not cargo's: clean would delete every file in it.
+    f"CARGO_TARGET_DIR={PLAIN} cargo clean",
+    f"cargo clean --target-dir {PLAIN}",
+    f"cargo clean --target-dir={PLAIN}",
+    f"CARGO_TARGET_DIR={WS} cargo clean",
+    # A build on the same line is judged as a build.
+    f"CARGO_TARGET_DIR={WS_TARGET} cargo clean && cargo build",
+    f"CARGO_TARGET_DIR={WS_TARGET} cargo clean -p hylla-model && CARGO_TARGET_DIR={WS_TARGET} "
+    "cargo build",
+    "cargo clean -p hylla-model; cargo build",
+    f"CARGO_TARGET_DIR={WS_TARGET} cargo clean; cargo test",
+    # Every other subcommand on a target outside the root.
+    f"CARGO_TARGET_DIR={WS_TARGET} cargo build",
+    f"CARGO_TARGET_DIR={WS_TARGET} cargo test",
+    f"CARGO_TARGET_DIR={WS_TARGET} cargo check --workspace",
+    f"CARGO_TARGET_DIR={WS_TARGET} cargo run -p hylla-cli",
+    f"CARGO_TARGET_DIR={WS_TARGET} cargo doc",
+    f"CARGO_TARGET_DIR={TAGGED} cargo build",
+    # An alias is the command it stands for, so one spelling `clean` is not exempt.
+    f"CARGO_ALIAS_C=clean CARGO_TARGET_DIR={WS_TARGET} cargo c",
+    f"CARGO_ALIAS_C='clean -p x' CARGO_TARGET_DIR={WS_TARGET} cargo c",
+    # `clean` as a word is not the subcommand.
+    f"CARGO_TARGET_DIR={WS_TARGET} cargo build -p clean",
+    f"CARGO_TARGET_DIR={WS_TARGET} cargo run -- clean",
+    # A line that can rename `cargo` may not run the clean it types (measured: bash with
+    # expand_aliases ran `alias foo="echo X #"` for `X=1 foo clean`, the `#` eating `clean`).
+    # The checker's two lines, verbatim in shape:
+    f"bash -c $'shopt -s expand_aliases\\nalias cargo=\"cargo build #\"\\n"
+    f"CARGO_TARGET_DIR={WS_TARGET} cargo clean'",
+    f"bash -O expand_aliases -c 'alias cargo=\"cargo build #\"\n CARGO_TARGET_DIR={WS_TARGET} "
+    "cargo clean'",
+    # The same with an alias whose value names no cargo, so only the renaming itself refuses.
+    f"bash -O expand_aliases -c $'alias cargo=\"rm -rf /x #\"\\n"
+    f"CARGO_TARGET_DIR={WS_TARGET} cargo clean'",
+    f"alias cargo=true; CARGO_TARGET_DIR={WS_TARGET} cargo clean",
+    f"shopt -s expand_aliases; CARGO_TARGET_DIR={WS_TARGET} cargo clean",
+    f"bash -O expand_aliases -c 'CARGO_TARGET_DIR={WS_TARGET} cargo clean'",
+    f"cargo() {{ :; }}; CARGO_TARGET_DIR={WS_TARGET} cargo clean",
+    f"function cargo {{ :; }}; CARGO_TARGET_DIR={WS_TARGET} cargo clean",
+    f"bash -c 'cargo() {{ :; }}; CARGO_TARGET_DIR={WS_TARGET} cargo clean'",
+    f"eval true; CARGO_TARGET_DIR={WS_TARGET} cargo clean",
+    f"eval 'CARGO_TARGET_DIR={WS_TARGET} cargo clean'",
+    f"source ./env.sh; CARGO_TARGET_DIR={WS_TARGET} cargo clean",
+    f". ./env.sh && CARGO_TARGET_DIR={WS_TARGET} cargo clean",
+    f"bash -ic 'CARGO_TARGET_DIR={WS_TARGET} cargo clean'",
+    f"bash -lc 'CARGO_TARGET_DIR={WS_TARGET} cargo clean'",
+    f"bash --login -c 'CARGO_TARGET_DIR={WS_TARGET} cargo clean'",
+    f"bash --rcfile ./rc -c 'CARGO_TARGET_DIR={WS_TARGET} cargo clean'",
+    "alias cargo=true; cargo clean",
+    # Spellings the lexer's own rename detection misses; the raw-text rule takes the exemption.
+    f"bash --init-file=./rc -c 'CARGO_TARGET_DIR={WS_TARGET} cargo clean'",
+    f"bash --rcfile=./rc -c 'CARGO_TARGET_DIR={WS_TARGET} cargo clean'",
+    f"env BASH_FUNC_x=1 bash -c 'CARGO_TARGET_DIR={WS_TARGET} cargo clean'",
+    # bash's own exported-function spelling, which is no shell name; env still passes it on.
+    f"env 'BASH_FUNC_cargo%%=() {{ :; }}' bash -c 'CARGO_TARGET_DIR={WS_TARGET} cargo clean'",
+    f"bash -c -i 'CARGO_TARGET_DIR={WS_TARGET} cargo clean'",
+    f"bash -c -l 'CARGO_TARGET_DIR={WS_TARGET} cargo clean'",
+    f"f ( ) {{ :; }}; CARGO_TARGET_DIR={WS_TARGET} cargo clean",
+]
+# A renaming line is judged as builds, so a clean inside the root still runs.
+CLEAN_ALLOWED += [
+    f"alias ll='ls -l'; CARGO_TARGET_DIR={LANE} cargo clean",
+    f"eval true; CARGO_TARGET_DIR={LANE} cargo clean",
+]
+# (label, want, files, command) with the cwd at the tree's top.
+CLEAN_CONFIG_CASES = [
+    ("config target-dir on a plain dir", "deny", {CFG: target(PLAIN)}, "cargo clean"),
+    ("config target-dir on a workspace target", "allow", {CFG: target(WS_TARGET)}, "cargo clean"),
+    ("config alias spelling clean", "deny",
+     {CFG: '[alias]\nc = "clean"\n'}, f"CARGO_TARGET_DIR={WS_TARGET} cargo c"),
+]
+
+
+SHELL_SYNTAX_DENIED = [
+    # A quoted or escaped `case` is a command name, not the reserved word, so the next line runs.
+    '"case" x in\ncargo build\n"esac"',
+    "'case' x in\ncargo build\n'esac'",
+    '\\case x in\ncargo build\n\\esac',
+    'ca"se" x in\ncargo build\nesac',
+    # A body that runs the loop variable, or any runtime value, as a command.
+    'while IFS= read -r p; do "$p"; done < list.txt',
+    'while IFS= read -r p; do $cmd "$p"; done < list.txt',
+    'while IFS= read -r p; do case "$p" in a) "$p";; esac; done < list.txt',
+    'while IFS= read -r p; do case "$p" in a) rm -- "$p";; *) $p --x;; esac; done < list.txt',
+    # Cargo in a body, a substitution in a subject or pattern, or after the `case` ends.
+    "case x in a) cargo build;; esac",
+    "case x in a) echo;; b) cargo build;; esac",
+    "case x in (a|b) echo;; esac; cargo build",
+    "case x in a) echo;; esac\ncargo build",
+    "case $(cargo build) in a) echo;; esac",
+    'case x in "$(cargo build)") echo;; esac',
+    "for x in a; do cargo build; done",
+    "for x in $(cargo build); do echo; done",
+    # A function or an alias is the command it stands for.
+    "function f { cargo build; }; f",
+    "bash -O expand_aliases -c $'alias x=\"cargo build\"\\nx'",
+    "bash -O expand_aliases -c $'alias cargo=\"cargo build #\"\\ncargo fmt'",
+    "alias -g X='cargo build'; echo X",
+]
+
+
 # An `[alias]` in the config cargo reads: (label, want, files, command).
 ALIAS_OUT = f"build --target-dir {OUT_ROOT}"
 ALIAS_CASES = [
@@ -725,6 +854,20 @@ def main():
         verdict, _ = decide(command)
         if verdict != "deny":
             failures.append(f"should DENY: {command!r}")
+    for command in CLEAN_ALLOWED:
+        verdict, why = decide(command)
+        if verdict != "allow":
+            failures.append(f"should ALLOW, clean on a dir that is cargo's: {command!r} -> {why}")
+    for command in CLEAN_DENIED:
+        if decide(command)[0] != "deny":
+            failures.append(f"should DENY, clean is not exempt here: {command!r}")
+    for label, want, files, command in CLEAN_CONFIG_CASES:
+        verdict, why = decide(command, cwd=tree(files))
+        if verdict != want:
+            failures.append(f"clean: {label}: want {want}, got {verdict} {why}")
+    for command in SHELL_SYNTAX_DENIED:
+        if decide(command)[0] != "deny":
+            failures.append(f"should DENY, the body runs it: {command!r}")
     for command in ALLOWED:
         verdict, why = decide(command)
         if verdict != "allow":
