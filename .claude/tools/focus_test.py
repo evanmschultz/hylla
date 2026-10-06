@@ -419,7 +419,31 @@ try:
     os.environ.pop("FOCUS_TEST_LEAK")
 
     real_cargo = os.path.join(REAL, ".cargo", "bin")
+    # The developer's home in another letter case: the same folder on a volume that ignores case.
+    upper = os.path.join(BOX, "USERS", "DEV")
+    # A symlink into the developer's home reached through a variable or argument, never HOME.
+    into = os.path.join(BOX, "link-into")
+    os.symlink(REAL, into)
     for name, env, args, log in [
+            ("HOME and its dirs are the developer's home in upper case",
+             home(**{v: os.path.join(upper, os.path.relpath(p, LANE)) if p != LANE else upper
+                     for v, p in home().items() if v in focus.HOME_VARS}), (), None),
+            ("a launch folder in the developer's home in upper case", home(),
+             [os.path.join(upper, "Desktop")], None),
+            ("HYLLA_DATA_DIR in the developer's home in upper case",
+             home(HYLLA_DATA_DIR=os.path.join(upper, "data")), (), None),
+            ("a variable carrying the home after `=`",
+             home(X="--root=" + os.path.join(REAL, "Desktop")), (), None),
+            ("a variable carrying `~` after `=`", home(X="--root=~/Desktop"), (), None),
+            ("a variable carrying the home after a space", home(X="--a " + REAL), (), None),
+            ("a file URL to the home", home(X="file://" + REAL), (), None),
+            ("a launch argument in option form", home(), ["--root=" + REAL], None),
+            ("a launch argument as a glued short option", home(), ["-R" + REAL], None),
+            ("HYLLA_DATA_DIR through a symlink into the developer's home",
+             home(HYLLA_DATA_DIR=os.path.join(into, "data")), (), None),
+            ("a launch argument through a symlink into the developer's home", home(), [into], None),
+            ("an option value through a symlink into the developer's home",
+             home(X="--root=" + os.path.join(into, "Desktop")), (), None),
             ("no HOME at all (the app would get launchd's, the developer's)",
              {"HYLLA_DATA_DIR": "/d"}, (), None),
             ("HOME missing while the rest is set", home(HOME=None), (), None),
@@ -448,6 +472,14 @@ try:
                                               args=args, real=REAL))
         check(f"home REFUSES: {name}, before anything runs",
               isinstance(err, focus.FocusError) and not fl.calls, f"{err} {fl.calls}")
+
+    # Control for the cases above: option forms and spaces naming lane folders still launch.
+    fl = FakeLaunch([], [5150])
+    pid, err = attempt(lambda: focus.launch(
+        app, home(X="--root=" + ws + " --b=" + LANE, PATH=focus.OPEN_PATH), runner=fl,
+        sleep=lambda s: None, args=["--root=" + ws, "-R" + ws], real=REAL))
+    check("home ACCEPTS: option forms and spaces that name only lane folders",
+          pid == 5150, f"{pid} {err}")
 
     fl = FakeLaunch([], [5150])
     _, err = attempt(lambda: focus.launch(app, home(HOME=focus.real_home()), runner=fl,

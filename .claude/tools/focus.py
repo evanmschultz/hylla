@@ -43,7 +43,8 @@ its file explorer, search and terminals at his home folder, its walks opened Des
 Downloads, and macOS asked him for access to them; its terminals ran his own shell startup files
 and history. `launch` refuses before anything runs unless HOME, ZDOTDIR, HISTFILE and the XDG dirs
 are declared, none is or lies inside the account's real home, and no path in any variable or launch
-argument does. The real home is the account's, from the password database, never $HOME, which
+argument does: in any letter case, through any symlink, and wherever in the value it sits, such as
+after `--root=`. The real home is the account's, from the password database, never $HOME, which
 anything can set.
 
 WHY `open` RUNS WITH A SCRUBBED ENV: open(1) says an opened app inherits the environment of the
@@ -62,6 +63,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lanetest  # noqa: E402
@@ -115,13 +117,37 @@ def _within(path, base):
     return path == base or path.startswith(base.rstrip(os.sep) + os.sep)
 
 
+def _fold(path):
+    """`path` as a volume that ignores case and Unicode form compares it. macOS volumes do by
+    default, so `/USERS/x` there is `/Users/x`; on a volume that keeps case, folding only refuses
+    more."""
+    return unicodedata.normalize("NFD", path).casefold()
+
+
 def _in_home(path, real):
-    """Whether absolute `path` is `real` or inside it. Judged on the text first, so a path inside
-    the home is refused without a single lookup inside it; only a path outside is resolved, which
-    catches a symlink that leads in."""
-    if any(_within(os.path.normpath(path), r) for r in real):
+    """Whether absolute `path` is a folded `real` or inside it. Judged on the text first, so a path
+    inside the home is refused without a single lookup inside it; only a path outside is resolved,
+    which catches a symlink that leads in."""
+    if any(_within(_fold(os.path.normpath(path)), r) for r in real):
         return True
-    return any(_within(os.path.realpath(path), r) for r in real)
+    return any(_within(_fold(os.path.realpath(path)), r) for r in real)
+
+
+# What separates the paths one value may carry: `:` lists, `K=V` and `--opt=V`, `,` and `;` lists,
+# quotes, a URL's scheme. Whitespace is split separately, because a path may hold a space.
+_PATH_SEPS = re.compile(r"[:=,;\"'<>|()]+")
+
+
+def _parts(value):
+    """Each word of `value` that could name a path, wherever it sits: after `=`, `:` or a space,
+    or glued to a short option as in `-R/x`. An absolute path is returned from its first `/`."""
+    for piece in _PATH_SEPS.split(value):
+        for word in [piece] + piece.split():
+            if word.startswith("~"):
+                yield word
+            elif "/" in word:
+                # `//x` is `/x` to the kernel, but normpath keeps a leading `//`.
+                yield os.sep + word[word.index("/"):].lstrip("/")
 
 
 def check_app_env(env, args=(), real=None):
@@ -129,7 +155,7 @@ def check_app_env(env, args=(), real=None):
     docstring). `args` are the app's launch arguments and any file it writes to."""
     real_path = real or real_home()
     # The text and the resolved form: either may be what a variable spells.
-    real = {os.path.normpath(real_path), os.path.realpath(real_path)}
+    real = {_fold(os.path.normpath(real_path)), _fold(os.path.realpath(real_path))}
     shown = os.path.realpath(real_path)
     env = env or {}
     missing = [v for v in HOME_VARS if not env.get(v)]
@@ -137,18 +163,18 @@ def check_app_env(env, args=(), real=None):
         raise FocusError(f"a test app must be given {', '.join(missing)}: without them it gets the "
                          f"developer's own ({shown}); refusing to launch")
     for name, value in list(env.items()) + [("launch argument", a) for a in args]:
-        for part in str(value).split(os.pathsep):
+        for part in _parts(str(value)):
             if part.startswith("~"):
                 raise FocusError(f"{name} names {part!r}: `~` is the developer's home to whatever "
                                  "expands it; refusing to launch")
-            if os.path.isabs(part) and _in_home(part, real):
+            if _in_home(part, real):
                 raise FocusError(f"{name} names {part}, the developer's home or inside it "
                                  f"({shown}); refusing to launch")
     home = env["HOME"]
     if not os.path.isabs(home) or not os.path.isdir(home):
         raise FocusError(f"HOME {home!r} is not an existing absolute folder; refusing to launch")
     home = os.path.realpath(home)
-    if any(_within(r, home) for r in real):
+    if any(_within(r, _fold(home)) for r in real):
         raise FocusError(f"HOME {home} holds the developer's home ({shown}); refusing to launch")
     for var in HOME_VARS[1:]:
         if not os.path.isabs(env[var]) or not _within(os.path.realpath(env[var]), home):

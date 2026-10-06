@@ -1029,6 +1029,21 @@ def app_launch_gets_a_lane_home():
         rep = lanetest.release("homed", root, sim_runner=sims, lsof=unheld)
         if os.path.lexists(home):
             fail(f"release left the lane HOME behind: {rep}")
+
+        # A data dir from before lane HOMEs may hold spaces rooted at the developer's home, which
+        # a relaunch restores and authorizes.
+        old, old_data = lanetest.ensure("olddata", root)
+        shutil.rmtree(os.path.join(old, "home"), ignore_errors=True)
+        with open(os.path.join(old_data, "settings.db"), "w") as fh:
+            fh.write("saved spaces\n")
+        before = len(seen)
+        _, err = run("olddata", {})
+        if not isinstance(err, lanetest.LaneTestError) or len(seen) != before \
+                or "lanes.py release olddata" not in str(err):
+            fail(f"a data dir from before lane HOMEs was launched, not refused: {err!r}")
+        if os.path.lexists(os.path.join(old, "home")):
+            fail("the refused launch added a HOME to a data dir from before lane HOMEs")
+        lanetest.release("olddata", root, sim_runner=sims, lsof=unheld)
     finally:
         app.kill()
         app.wait()

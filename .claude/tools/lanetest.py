@@ -118,6 +118,8 @@ def ensure(job, root=None):
     else:
         reap._confine(path)
         os.mkdir(path)
+        # Minted only here, with the dir, so its absence marks a dir from before lane HOMEs.
+        os.mkdir(os.path.join(path, HOME))
         with open(os.path.join(path, MARKER), "x", encoding="utf-8") as fh:
             fh.write(job + "\n")
     data = os.path.join(path, DATA)
@@ -131,10 +133,18 @@ def home_env(job, root=None):
     `env` holds HOME, ZDOTDIR, HISTFILE and the XDG dirs, every one inside the job's test dir; the
     launch dir is the folder the app opens on. The shell startup files are written every time, so
     one a test or a shell edited never carries into the next launch.
+
+    WHY A DIR WITHOUT ONE IS REFUSED: it was minted before lane apps had a HOME, when they ran
+    under the developer's. Its data dir may hold spaces and tabs rooted at his home, which the app
+    restores and authorizes on the next launch. Only `release` clears it.
     """
     root = reap._root(root)
     path, _ = ensure(job, root)
     home = os.path.join(path, HOME)
+    if not os.path.lexists(home):
+        raise LaneTestError(f"{path} was made before lane apps had a HOME of their own; its data "
+                            "may reopen folders in the developer's home. Run `python3 -B "
+                            f".claude/tools/lanes.py release {job}`, then launch again")
     for d in (home, os.path.join(home, WORKSPACE)):
         if os.path.islink(d):
             raise LaneTestError(f"{d} is a symlink; a lane HOME is never followed elsewhere")
