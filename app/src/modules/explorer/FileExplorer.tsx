@@ -44,6 +44,7 @@ import {
 } from "react";
 import { ExplorerSearch, type ExplorerSearchHandle } from "./ExplorerSearch";
 import { InlineInput } from "./InlineInput";
+import { useConfirmedMove } from "./MoveConfirm";
 import {
   copyToClipboard,
   relativePath,
@@ -93,6 +94,12 @@ type Props = {
    * so.
    */
   drill?: boolean;
+  /**
+   * A browser for choosing a folder: nothing in it can be moved, renamed or
+   * deleted, so looking for a place never changes one. A folder can still be
+   * made.
+   */
+  browseOnly?: boolean;
 };
 
 /** How many folders above the path line names; the rest are in its menu. */
@@ -269,6 +276,9 @@ function PathDot() {
     </span>
   );
 }
+
+/** A browser for choosing a folder renames nothing. */
+const NO_RENAME = () => {};
 
 /** A pick from a menu: no tap point that could be the stray half of one. */
 const NO_TAP = { detail: 0 } as React.MouseEvent;
@@ -486,6 +496,7 @@ export const FileExplorer = memo(
       gitStatus,
       onFolderShown,
       drill = isPhoneBuild(),
+      browseOnly = false,
     },
     ref,
   ) {
@@ -619,11 +630,12 @@ export const FileExplorer = memo(
       () => ({
         toggle: openFolder,
         openLink,
-        beginRename: tree.beginRename,
+        beginRename: browseOnly ? NO_RENAME : tree.beginRename,
         commitRename: tree.commitRename,
         cancelRename: tree.cancelRename,
       }),
       [
+        browseOnly,
         openFolder,
         openLink,
         tree.beginRename,
@@ -659,11 +671,16 @@ export const FileExplorer = memo(
       },
       [entryIndexByPath, rows],
     );
+    const confirmedMove = useConfirmedMove({
+      move: tree.movePath,
+      isDir: isDirAt,
+      touch: drill,
+    });
     const dnd = useExplorerDnd({
       // A drop on the list's empty space lands in the folder on screen.
       rootPath: listRoot ?? "",
       isDir: isDirAt,
-      onMove: tree.movePath,
+      onMove: confirmedMove.request,
     });
 
     const fileDrop = useExplorerFileDrop({
@@ -1251,7 +1268,10 @@ export const FileExplorer = memo(
         {!isSearchActive ? (
           <ContextMenu
             onOpenChange={(open) => {
-              if (!open) setDeleteConfirm(false);
+              // A finger held still past the lift opens the row's menu; the
+              // menu is what it asked for, so the lifted row goes back.
+              if (open) dnd.cancel();
+              else setDeleteConfirm(false);
             }}
           >
             <ContextMenuTrigger asChild>
@@ -1273,7 +1293,7 @@ export const FileExplorer = memo(
                   rootIsDropTarget &&
                     "rounded-sm ring-1 ring-inset ring-primary/50",
                 )}
-                onPointerDown={dnd.onPointerDown}
+                onPointerDown={browseOnly ? undefined : dnd.onPointerDown}
                 onClickCapture={(event) => {
                   if (isStrayTap(event)) {
                     event.preventDefault();
@@ -1478,34 +1498,39 @@ export const FileExplorer = memo(
                   >
                     Copy Relative Path
                   </ContextMenuItem>
-                  <ContextMenuSeparator />
                   {onAttachToAgent && (
                     <>
+                      <ContextMenuSeparator />
                       <ContextMenuItem
                         className={COMPACT_ITEM}
                         onSelect={() => onAttachToAgent(menuTarget.path)}
                       >
                         Attach to Agent
                       </ContextMenuItem>
-                      <ContextMenuSeparator />
                     </>
                   )}
-                  <ContextMenuItem
-                    className={COMPACT_ITEM}
-                    variant="destructive"
-                    onSelect={(e) => {
-                      if (deleteConfirm) {
-                        void tree.deletePath(menuTarget.path);
-                      } else {
-                        // Keep the menu open on the first click so the user
-                        // can confirm; let it close normally on the second.
-                        e.preventDefault();
-                        setDeleteConfirm(true);
-                      }
-                    }}
-                  >
-                    {deleteConfirm ? "Click again to confirm" : "Delete"}
-                  </ContextMenuItem>
+                  {browseOnly ? null : (
+                    <>
+                      <ContextMenuSeparator />
+                      <ContextMenuItem
+                        className={COMPACT_ITEM}
+                        variant="destructive"
+                        onSelect={(e) => {
+                          if (deleteConfirm) {
+                            void tree.deletePath(menuTarget.path);
+                          } else {
+                            // Keep the menu open on the first click so the
+                            // user can confirm; let it close normally on the
+                            // second.
+                            e.preventDefault();
+                            setDeleteConfirm(true);
+                          }
+                        }}
+                      >
+                        {deleteConfirm ? "Click again to confirm" : "Delete"}
+                      </ContextMenuItem>
+                    </>
+                  )}
                 </>
               ) : (
                 <>
@@ -1555,14 +1580,18 @@ export const FileExplorer = memo(
           </ContextMenu>
         ) : null}
 
+        {confirmedMove.notice}
+
         {dnd.dragLabel ? (
           <div
             ref={dnd.ghostRef}
+            data-testid="explorer-drag-ghost"
             className="pointer-events-none fixed left-0 top-0 z-50 flex items-center gap-1.5 rounded-sm border border-border/70 bg-card/95 px-2 py-1 text-[0.75rem] text-foreground shadow-md"
           >
             {dnd.dragLabel}
           </div>
         ) : null}
+        {confirmedMove.dialog}
       </div>
     );
   }),

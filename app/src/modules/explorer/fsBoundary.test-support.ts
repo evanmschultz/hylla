@@ -66,6 +66,40 @@ export class FakeDisk {
     private readonly alias: (path: string) => string = (p) => p,
   ) {}
 
+  /**
+   * Moves one entry, and every folder below it, as `fs_rename` does: refused
+   * in the desktop's own words when the source is gone or the target taken.
+   * Not part of `handle`, so a spec that records renames still sees each one.
+   */
+  rename(from: string, to: string): void {
+    const split = (p: string) => {
+      const at = p.lastIndexOf("/");
+      return [this.alias(p.slice(0, at)), p.slice(at + 1)] as const;
+    };
+    const [fromDir, fromName] = split(from);
+    const [toDir, toName] = split(to);
+    const source = this.folders[fromDir] ?? [];
+    const entry = source.find((e) => e.name === fromName);
+    // A command's error reaches the webview as the rejected value.
+    if (!entry) throw `not found: ${from}`;
+    if ((this.folders[toDir] ?? []).some((e) => e.name === toName)) {
+      throw `already exists: ${to}`;
+    }
+    this.folders[fromDir] = source.filter((e) => e !== entry);
+    this.folders[toDir] = [
+      ...(this.folders[toDir] ?? []),
+      { ...entry, name: toName },
+    ];
+    const oldKey = this.alias(from);
+    const newKey = this.alias(to);
+    for (const key of Object.keys(this.folders)) {
+      if (key === oldKey || key.startsWith(`${oldKey}/`)) {
+        this.folders[newKey + key.slice(oldKey.length)] = this.folders[key];
+        delete this.folders[key];
+      }
+    }
+  }
+
   /** The `mockIPC` answer for a file command; `undefined` for any other. */
   handle(cmd: string, args: unknown): unknown {
     const a = (args ?? {}) as Record<string, unknown>;

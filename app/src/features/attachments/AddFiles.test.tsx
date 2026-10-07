@@ -20,6 +20,8 @@ import {
   AddFiles,
   folderLabel,
   NO_FOLDER,
+  NOT_IN_OWN,
+  NOT_IN_REPO,
   pastedName,
   placeLabel,
 } from "./AddFiles";
@@ -29,22 +31,29 @@ import {
 vi.mock("./FolderPicker", () => ({
   default: ({
     project,
+    current,
     onChosen,
     onCancel,
   }: {
     project: string;
+    current: AttachmentPlace | null;
     onChosen: (p: AttachmentPlace) => void;
     onCancel: () => void;
   }) => (
-    <div data-testid="folder-picker" data-project={project}>
+    <div
+      data-testid="folder-picker"
+      data-project={project}
+      data-opens-at={current?.choose_in}
+    >
       <button
         type="button"
         onClick={() =>
           onChosen({
             project,
             in_repo: false,
-            folder: `${project}/files`,
+            folder: `${project}/.hylla/attachments`,
             chosen: true,
+            choose_in: `${project}/.hylla/attachments`,
           })
         }
       >
@@ -64,6 +73,7 @@ const REPO: AttachmentPlace = {
   in_repo: true,
   folder: "/work/hylla/.hylla/attachments",
   chosen: false,
+  choose_in: "/work/hylla/.hylla/attachments",
 };
 
 function savedAs(name: string, folder = REPO.folder): SavedAttachment {
@@ -212,6 +222,7 @@ describe("AddFiles", () => {
       in_repo: false,
       folder: null,
       chosen: false,
+      choose_in: "/work/notes/.hylla/attachments",
     };
     let chosen = false;
     const client = fakeClient({
@@ -229,30 +240,57 @@ describe("AddFiles", () => {
             },
           );
         }
-        return savedAs(name, "/work/notes/files");
+        return savedAs(name, "/work/notes/.hylla/attachments");
       }),
     });
     const onSaved = vi.fn();
     render(<AddFiles client={client} dir="/work/notes" onSaved={onSaved} />);
-    expect(
-      await screen.findByText(
-        "Not in a git repository. You choose where files go.",
-      ),
-    ).toBeTruthy();
+    expect(await screen.findByText(NOT_IN_REPO)).toBeTruthy();
     pick([new File(["x"], "a.png")]);
     const picker = await screen.findByTestId("folder-picker");
     expect(picker.getAttribute("data-project")).toBe("/work/notes");
+    // The browser opens at the project's attachments folder, not its root.
+    expect(picker.getAttribute("data-opens-at")).toBe(
+      "/work/notes/.hylla/attachments",
+    );
     expect(onSaved).not.toHaveBeenCalled();
     chosen = true;
     fireEvent.click(screen.getByText("Use this folder"));
     await waitFor(() =>
       expect(onSaved).toHaveBeenCalledWith(
-        savedAs("a.png", "/work/notes/files"),
+        savedAs("a.png", "/work/notes/.hylla/attachments"),
       ),
     );
     expect(screen.queryByTestId("folder-picker")).toBeNull();
     expect(screen.getByTestId("add-files-place").textContent).toBe(
-      "Saves to notes/files",
+      "Saves to notes/.hylla/attachments",
+    );
+  });
+
+  it("a folder set outside the project's .hylla folder is never shown as where files go", async () => {
+    // A row the desktop keeps but will not save into: the project's root.
+    const stale: AttachmentPlace = {
+      ...REPO,
+      folder: null,
+      chosen: true,
+    };
+    const client = fakeClient({
+      attachmentPlace: vi.fn(async () => stale),
+      attachmentSave: vi.fn(async () => {
+        throw new HyllaClientError("tauri", NOT_IN_OWN, {
+          body: { error: NOT_IN_OWN, choose_folder_for: REPO.project },
+        });
+      }),
+    });
+    render(
+      <AddFiles client={client} dir="/work/hylla/src" onSaved={vi.fn()} />,
+    );
+    expect(await screen.findByText(NOT_IN_OWN)).toBeTruthy();
+    expect(screen.queryByText(/Saves to/)).toBeNull();
+    pick([new File(["x"], "a.png")]);
+    const picker = await screen.findByTestId("folder-picker");
+    expect(picker.getAttribute("data-opens-at")).toBe(
+      "/work/hylla/.hylla/attachments",
     );
   });
 

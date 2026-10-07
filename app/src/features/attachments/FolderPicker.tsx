@@ -1,7 +1,10 @@
 /**
  * Chooses where one project's new attachments are saved, in Hylla's own file
- * browser: the explorer, rooted at the project, where a folder can also be
- * made. The choice is remembered for the project.
+ * browser. It opens at the project's attachments folder inside its `.hylla`
+ * folder and shows nothing above it, so a new file can only go there or in a
+ * folder below, never loose in the project. Nothing in it can be moved,
+ * renamed or deleted; a folder can be made. The choice is remembered for the
+ * project.
  */
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -17,15 +20,31 @@ import {
 import type { AttachmentPlace, HyllaClient } from "@/lib/hylla";
 import { HyllaClientError, isTauriRuntime } from "@/lib/hylla";
 import { FileExplorer } from "@/modules/explorer/FileExplorer";
-import { type ReactElement, useState } from "react";
+import { currentWorkspaceEnv } from "@/modules/workspace";
+import { invoke } from "@tauri-apps/api/core";
+import { type ReactElement, useEffect, useState } from "react";
+import { folderLabel, ownFolderOf } from "./AddFiles";
 
-/** `folder` named from the project, which the person is looking at. */
-function shown(folder: string, project: string): string {
-  const name = project.slice(project.lastIndexOf("/") + 1);
-  if (folder === project) return name;
-  return folder.startsWith(`${project}/`)
-    ? `${name}/${folder.slice(project.length + 1)}`
-    : folder;
+/**
+ * Whether `folder` is there to browse: `null` while asked, then the answer.
+ * A folder not made yet is made by the first save into it, so it is chosen
+ * without being browsed.
+ */
+function useExists(folder: string): boolean | null {
+  const [exists, setExists] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let live = true;
+    setExists(null);
+    invoke("fs_stat", { path: folder, workspace: currentWorkspaceEnv() }).then(
+      () => live && setExists(true),
+      () => live && setExists(false),
+    );
+    return () => {
+      live = false;
+    };
+  }, [folder]);
+  return exists;
 }
 
 export default function FolderPicker({
@@ -36,16 +55,18 @@ export default function FolderPicker({
   onCancel,
 }: {
   client: HyllaClient;
-  /** The project's root, where the browser starts. */
+  /** The project's root, which the choice is remembered for. */
   project: string;
-  /** Where the project's files go now, when it has a place. */
+  /** Where the project's files go now, when it is known. */
   current: AttachmentPlace | null;
   onChosen: (place: AttachmentPlace) => void;
   onCancel: () => void;
 }): ReactElement {
-  const [folder, setFolder] = useState(project);
+  const start = current?.choose_in ?? ownFolderOf(project);
+  const [folder, setFolder] = useState(start);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const exists = useExists(start);
 
   const choose = async (next: string | null): Promise<void> => {
     setSaving(true);
@@ -72,22 +93,31 @@ export default function FolderPicker({
         <DialogHeader className="shrink-0">
           <DialogTitle>Where files go</DialogTitle>
           <DialogDescription>
-            Choose a folder for this project's new files. Hylla remembers it.
+            Choose a folder in this project's .hylla folder. Hylla remembers it.
           </DialogDescription>
         </DialogHeader>
         <div className="min-h-0 flex-1 overflow-hidden rounded-md border">
-          {isTauriRuntime() ? (
+          {!isTauriRuntime() ? (
+            // A page outside the app has no way to list the computer's
+            // folders; the folder it opens at can still be chosen.
+            <p className="p-3 text-sm text-muted-foreground">
+              The file browser opens in the Hylla app.
+            </p>
+          ) : exists === null ? (
+            <p role="status" className="p-3 text-sm text-muted-foreground">
+              Finding the folder…
+            </p>
+          ) : exists ? (
             <FileExplorer
-              rootPath={project}
+              rootPath={start}
+              browseOnly
               // Choosing a folder opens no file.
               onOpenFile={() => {}}
               onFolderShown={setFolder}
             />
           ) : (
-            // A page outside the app has no way to list the computer's
-            // folders; the project's own folder can still be chosen.
             <p className="p-3 text-sm text-muted-foreground">
-              The file browser opens in the Hylla app.
+              Hylla makes this folder when it saves the first file.
             </p>
           )}
         </div>
@@ -95,7 +125,7 @@ export default function FolderPicker({
           data-testid="attachment-folder-chosen"
           className="shrink-0 text-sm break-words"
         >
-          Files will go to {shown(folder, project)}
+          Files will go to {folderLabel(folder, project)}
         </p>
         {problem !== null && (
           <Alert variant="destructive" data-tone="error" role="alert">

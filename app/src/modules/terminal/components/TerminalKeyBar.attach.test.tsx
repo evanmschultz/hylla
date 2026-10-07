@@ -80,6 +80,7 @@ beforeEach(() => {
         in_repo: true,
         folder: "/work/project/.hylla/attachments",
         chosen: false,
+        choose_in: "/work/project/.hylla/attachments",
       };
     }
     if (cmd === "hylla_attachment_save") return saveAnswer();
