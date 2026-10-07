@@ -1,6 +1,10 @@
 import { IS_WINDOWS } from "@/lib/platform";
 import { appliedZoom } from "@/lib/useZoom";
 
+/** What every drop target says when a drag arrives with no file path in it. */
+export const NO_PATH_DROP =
+  "The drop carried no file path. Drop a saved file, for example from Finder.";
+
 /**
  * Where a native file drop landed, in the CSS px that hit-testing needs.
  *

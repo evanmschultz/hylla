@@ -90,6 +90,7 @@ beforeAll(() => {
   configureRendererPool({
     resolveLeaf: () => ({
       writeToPty() {},
+      inputRefusal: () => null,
       resizePty() {},
       kickPty() {},
     }),

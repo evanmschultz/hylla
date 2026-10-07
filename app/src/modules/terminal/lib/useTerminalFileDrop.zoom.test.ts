@@ -22,8 +22,10 @@ vi.mock("@tauri-apps/api/webview", () => ({
   }),
 }));
 vi.mock("./rendererPool", () => ({
-  pasteIntoLeaf: (leaf: number, text: string) =>
-    pasted.calls.push([leaf, text]),
+  pasteIntoLeaf: (leaf: number, text: string) => {
+    pasted.calls.push([leaf, text]);
+    return { reached: true };
+  },
 }));
 
 afterEach(() => {
