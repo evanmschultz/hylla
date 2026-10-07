@@ -18122,3 +18122,16 @@ the message channel; Valv code depends on Hylla or lagom.
 
 Broken if: a comment or card the person writes reaches no one; addressing depends on text in the
 body; Respond or Respond all addresses anyone other than stated.
+
+## DL-555 · DL-554 BUILD: DELIVERY UNTIL RECEIVED; RESPOND IS EXACT; RECEIPT EXTRAS NEXT (dev-ruled 2026-10-07, card 0512e6c9)
+
+1. An item is delivered again until its recipient records it as received, so nothing is lost when
+   a session restarts or misses one (orchestrator's call, accepted).
+2. The three receipt extras DL-439 item 7 asks for (a notice when an item stays unreceived, a
+   failed-delivery state, a channel-not-switched-on state) are built in the lane right after the
+   DL-554 lane. They stay owed until then.
+3. Respond and Respond all address exactly who they say. The orchestrator gets a copy only when
+   added as a recipient; when neither button is used, the default recipients are always included.
+
+Broken if: an unreceived item is never offered again; the three extras are reported done before
+they exist; Respond adds a recipient the person did not see.
