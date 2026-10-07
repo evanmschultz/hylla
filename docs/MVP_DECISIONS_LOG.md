@@ -18070,3 +18070,162 @@ the thing being judged.
 
 Broken if: a row, button or chip is a pill; a switch or other naturally round shape is drawn
 square; corners vary by box size instead of by the one setting.
+
+## DL-552 · EFFECT V4 FOR OUR TYPESCRIPT: ONE-TIME 72-HOUR EXCEPTION; PRERELEASE REFACTOR FOLLOWS THE POCOCK ARTICLE (dev-ruled 2026-10-07)
+
+1. The TypeScript Effect library, version 4, may be adopted now. The 72-hour wait is waived ONCE,
+   for this first adoption only: the pin is the newest stable 4.x that a research team confirms
+   (release date, advisories, licence). Later moves of Effect follow the normal 72-hour rule.
+2. How far it goes now — new code only, or all our TypeScript now — is decided on the research
+   and debate team's recommendation (board card on Effect v4). The DL-382 written justification
+   comes from that team before anything is added.
+3. The prerelease refactor and cleanup, done once Hylla dogfoods, follows Matt Pocock's "How to
+   make codebases AI agents love" (https://aihero.dev/how-to-make-codebases-ai-agents-love), with
+   any Effect conversion not done earlier. It is tracked on the prerelease checklist card.
+
+Broken if: a later Effect bump skips the 72-hour wait citing this entry; Effect is added before
+its written justification.
+
+## DL-553 · VALV: A NEW, SEPARATE PACKAGE; THE OLD REPO IS ARCHIVED PUBLIC; MACHINE OWNERSHIP SPLIT (dev-ruled 2026-10-07)
+
+1. The old `evanmschultz/valv` repo is renamed `old-valv-idea`, its README updated, made public
+   and archived, after a history scan for secrets. Nothing from it is reused.
+2. Valv is a new public repo, `hylla-io/valv`, so Hylla can depend on it as a crate. It starts
+   from scratch with its own orchestrator and a slim CLAUDE.md. Mac only; a crate only for MVP; a
+   standalone CLI or TUI is roadmap.
+3. Valv is a vault and security layer that only the user can read, see or edit, through
+   password-controlled interactive surfaces (Face ID on the phone). It does not depend on lagom;
+   the two are alike in spirit only. Its secret store is its own database, separate from
+   settings.db, so it can be fully password-protected. Dev builds allow clearly fake secrets so
+   agents can test it for real. A future TUI would require sudo.
+4. Its API is general, not fitted to Hylla: easy to use in part, extend, or replace (including
+   the level-limiting model), with Hylla using all of it through its settings.
+5. On this machine, Valv's orchestrator owns only `valv-` prefixed resources; Hylla's owns the
+   rest, lagom included. Neither cleans up the other's.
+6. The two orchestrators talk through Claude Code's cross-session messages, only after a test
+   proves a message never reaches a subagent.
+
+Broken if: either orchestrator deletes or cleans the other's resources; a secret value reaches
+the message channel; Valv code depends on Hylla or lagom.
+
+## DL-554 · RECIPIENTS ARE PICKED, NOT TYPED; RESPOND AND RESPOND ALL; WHAT THE PERSON WRITES REACHES THE ORCHESTRATOR (dev-ruled 2026-10-07, chat; extends DL-439 and board card 25469e82)
+
+1. Whatever the person writes on the board reaches its recipients at once, without needing an
+   open question: a comment, an answer, and a card they create. Today the orchestrator is the only
+   agent, so it receives all of them; as more agents exist, the person picks who.
+2. Recipients are attached in the interface, never parsed from the text. A picker lists the agents
+   and channels to choose from (the base for navigating agents later). Typing `@name` in the body is
+   not how a message is addressed.
+3. Two fast buttons on a comment: **Respond** addresses that comment's author; **Respond all**
+   addresses everyone who has written on the card.
+4. The same works on desktop and phone, and when the person creates a card.
+
+Broken if: a comment or card the person writes reaches no one; addressing depends on text in the
+body; Respond or Respond all addresses anyone other than stated.
+
+## DL-555 · DL-554 BUILD: DELIVERY UNTIL RECEIVED; RESPOND IS EXACT; RECEIPT EXTRAS NEXT (dev-ruled 2026-10-07, card 0512e6c9)
+
+1. An item is delivered again until its recipient records it as received, so nothing is lost when
+   a session restarts or misses one (orchestrator's call, accepted).
+2. The three receipt extras DL-439 item 7 asks for (a notice when an item stays unreceived, a
+   failed-delivery state, a channel-not-switched-on state) are built in the lane right after the
+   DL-554 lane. They stay owed until then.
+3. Respond and Respond all address exactly who they say. The orchestrator gets a copy only when
+   added as a recipient; when neither button is used, the default recipients are always included.
+
+Broken if: an unreceived item is never offered again; the three extras are reported done before
+they exist; Respond adds a recipient the person did not see.
+
+## DL-556 · PHONE CHROME: NO TOP BAR, ONE COLLAPSIBLE BOARD SEARCH, A PLAIN BACK ARROW, NO FORWARD (dev-ruled 2026-10-07, card 69166b20 "UI Fixes Needed")
+
+1. The phone's top bar (title, global search, bell, ⋯) goes. Where you are is shown by the
+   highlighted bottom-bar icon. Desktop is decided separately, from screenshots.
+2. The board has one search: its own. It collapses and expands, on desktop and every iOS size.
+   The global search does not appear on the board.
+3. Notices become count bubbles on the bottom-bar icons, for the level you are at. Tapping one
+   clears it and opens that place. The ⋯ actions move to the sidebar, at your level.
+4. Back is a plain arrow (`<`) that returns to where you came from, never a "Back to board"
+   label. Swipe-back stays. There is no forward control.
+5. The "Connected" strip and the arrow's placement are chosen by the developer from screenshot
+   options, fitting the camera, time and battery on every iPhone.
+6. UI changes are decided from clean screenshot options before they are built.
+
+Broken if: a phone screen shows the old top bar; the board shows two searches or a search that
+cannot collapse; back goes anywhere other than where you came from; a UI change ships without
+the developer's pick.
+
+## DL-557 · THE BOARD'S STICKY HEADER: BOARD, NEW CARD, A SEARCH ICON THAT EXPANDS; A BACK ARROW WHEN A CARD IS OPEN (dev-ruled 2026-10-07, chat; refines DL-556 item 2)
+
+1. The board's header row holds "Board", "New card" and a magnifying-glass icon. The icon expands
+   into the full board search (keyword and meaning) inside that same row.
+2. The row is sticky on desktop and every iOS size, as search already is.
+3. When a card is open, the row shows the back arrow instead and has no search, because search
+   does not happen inside a card.
+4. The desktop keeps this row; it is not the phone top bar DL-556 removes.
+
+Broken if: the header row scrolls away; search opens outside the row; search is offered while a
+card is open; the row disappears on desktop.
+
+## DL-558 · ON THE PHONE, A TAP WHERE TYPING CAN HAPPEN OPENS THE KEYBOARD; A TAP ON OUTPUT DOES NOT (dev-ruled 2026-10-07, chat)
+
+1. A tap on any place a typing cursor can go opens the keyboard at once: every text field in the
+   app, and the terminal's input.
+2. In the terminal, the input is where the live cursor is. A tap on the cursor's line, or the
+   lines around it that form a program's input box, opens the keyboard; a tap on output above it,
+   or while scrolled back, does not, so reading and selecting stay free. This works for any program,
+   not only Claude Code.
+
+Broken if: a tap on a text field or the terminal's input line leaves the keyboard closed; a tap
+on terminal output or scrolled-back history opens it.
+
+## DL-559 · PHONE: THE BOTTOM BAR REACHES THE SCREEN EDGE; THE STATUS STRIP GOES; A QUESTION CARD SHOWS ITS QUESTION ONCE (dev-ruled 2026-10-07, card 453fdc8d)
+
+1. The bottom bar's colour runs to the screen edge; its icons stay above the home indicator.
+2. The phone's one-icon status strip is removed. Its contents move: the terminal keys button and
+   owner mark onto the terminal; workspace, language-server, error and AI status to the sidebar at
+   the level you are at; agent activity as a count bubble on the Terminals icon.
+3. A card that is a question shows the question once and one reply box. No "the card above is the
+   question" block, no repeated question panel, no separate "Reply to" header restating it. The
+   same holds everywhere: one thing is shown once, simply.
+
+Broken if: a band of another colour sits under the bottom bar; the status strip returns; a
+question card shows its question or its reply target twice.
+
+## DL-560 · BOARD SEARCH: PREFIX ON THE LAST WORD, MEANING ABOVE THE MODEL'S THRESHOLD, ONE SHARED RANKING, INSTANT FILTER PLUS DEEPER MATCHES (dev-ruled 2026-10-07, card 033abb71)
+
+1. While typing, the last word matches as a prefix; the other words match whole.
+2. Search by meaning shows only cards above the model's declared similarity threshold, best
+   first.
+3. The board and the corpus share one ranking code; its weights are `keyword_weight` and
+   `vector_weight` (0 to 1), user-set.
+4. The app filters the cards on screen instantly as you type; after the pause, the shared search
+   adds cards that match only in a comment, question or answer, or by meaning, each marked with
+   where it matched. What is already visible never waits.
+
+Broken if: typing "pel" does not find "pelican"; meaning search shows cards below the threshold;
+the board keeps its own ranking copy; the visible filter waits on the backend.
+
+## DL-561 · "WAITING ON YOU" HOLDS ONLY WHAT WAITS ON THE DEVELOPER (dev-ruled 2026-10-07, chat; supersedes the "only he clears his waiting cards" practice)
+
+1. A card stays in Waiting on you only while it needs his answer or his action.
+2. The moment it does not, the orchestrator moves it to where its work is: Running, Ready, Backlog
+   or Done, and updates what it says (a comment while titles cannot be edited) so the board stays
+   organized.
+3. The orchestrator keeps one ordered "start here" card on top listing what waits on him.
+4. Terminals get one user-set name, the same on every device (lane card "NEXT LANE: rename
+   terminals"), so sessions such as `HYLLA - MAIN` and `HYLLA - SIG` can be told apart.
+
+Broken if: a card that needs nothing from him sits in Waiting on you; a card waiting on him is
+moved away before he answers.
+
+## DL-562 · APPLE PUSH DEPENDENCIES APPROVED; IPHONE AND IPAD REGISTERED (dev-ruled 2026-10-07, card f4abc38e; DL-382)
+
+1. Approved as direct dependencies for Apple push (DL-549), at the versions the TestFlight lane
+   pins: `ring` (signs the push token, already in the desktop build), `tauri-plugin` (builds the
+   phone's push plugin), `h2`, `http` and `tokio-rustls` (tests only, the stand-in for Apple's
+   push server), plus `base64`. None adds a new crate to a lock file.
+2. The developer's iPhone and iPad are registered to his paid team (Xcode's run-to-register path),
+   so the TestFlight build can sign for development before the App Store export.
+
+Broken if: a further new dependency rides in under this entry; a dependency here reaches the
+shipped app beyond its stated use.

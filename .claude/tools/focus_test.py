@@ -418,6 +418,17 @@ try:
           env.get("PATH") == focus.OPEN_PATH and "FOCUS_TEST_LEAK" not in env, str(env))
     os.environ.pop("FOCUS_TEST_LEAK")
 
+    _, err = attempt(lambda: focus.check_inherited(home(), {"FOCUS_TEST_INHERITED": "made-up"},
+                                                   real=REAL))
+    check("inherit: a variable the app is not otherwise given passes (control)", err is None,
+          str(err))
+    _, err = attempt(lambda: focus.check_inherited(
+        home(FOCUS_TEST_GIVEN="declared-value"), {"FOCUS_TEST_GIVEN": "made-up-inherited"},
+        real=REAL))
+    check("inherit FIRES: a variable already given to the app is refused, naming it only",
+          isinstance(err, focus.FocusError) and "FOCUS_TEST_GIVEN" in str(err)
+          and "already given" in str(err) and "made-up-inherited" not in str(err), str(err))
+
     real_cargo = os.path.join(REAL, ".cargo", "bin")
     # The developer's home in another letter case: the same folder on a volume that ignores case.
     upper = os.path.join(BOX, "USERS", "DEV")

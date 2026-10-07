@@ -1,4 +1,4 @@
-import { dropPointToCss } from "@/lib/dropPoint";
+import { dropPointToCss, NO_PATH_DROP } from "@/lib/dropPoint";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useEffect } from "react";
 import { useTerminalDropStore } from "./dropStore";
@@ -46,15 +46,16 @@ export function useTerminalFileDrop(): void {
           const leafId = leafIdAt(p.position);
           if (leafId === null) return;
           if (!p.paths.length) {
-            reportDropFailure(
-              "The drop carried no file path. Drop a saved file, for example from Finder.",
-            );
+            reportDropFailure(NO_PATH_DROP);
             return;
           }
-          if (pasteIntoLeaf(leafId, formatDroppedPaths(p.paths))) {
+          const pasted = pasteIntoLeaf(leafId, formatDroppedPaths(p.paths));
+          if (pasted.reached) {
             clearDropFailure();
           } else {
-            reportDropFailure("The terminal under the drop is not open.");
+            reportDropFailure(
+              `The terminal is not taking input right now: ${pasted.reason}.`,
+            );
           }
         }
       })
