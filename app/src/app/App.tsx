@@ -1,6 +1,6 @@
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { SmallTitle, uiOptionsPanel } from "@/devOptions/UiOptionParts";
+import { SmallTitle } from "@/devOptions/UiOptionParts";
 import { setScreenTitle, uiOptionsOn } from "@/devOptions/uiOptions";
 import { PairApproval } from "@/features/pairing/PairApproval";
 import { GddTrustPrompt } from "@/features/trust/GddTrustPrompt";
@@ -92,6 +92,7 @@ import {
 } from "@/modules/spaces";
 import type { ReattachDesktopSession } from "@/modules/spaces/lib/serialize";
 import { StatusBar } from "@/modules/statusbar";
+import { PhoneDrawerStatus } from "@/modules/statusbar/PhoneDrawerStatus";
 import {
   type FeatureKind,
   TabSwitcherHud,
@@ -1813,7 +1814,6 @@ export default function App() {
                   lead={
                     isPhoneBuild()
                       ? [
-                          ...(uiOptionsOn() ? [uiOptionsPanel()] : []),
                           terminalsPanel({
                             terminals: tabs.filter(
                               (t) => t.kind === "terminal",
@@ -1831,6 +1831,15 @@ export default function App() {
                   pick={phoneDrawer.view}
                   onPick={phoneDrawer.pick}
                   onSelectView={cycleSidebarView}
+                  footer={
+                    isPhoneBuild() ? (
+                      <PhoneDrawerStatus
+                        filePath={activeFilePath ?? null}
+                        onWorkspaceChange={handleWorkspaceChange}
+                        hasComposer={hasComposer}
+                      />
+                    ) : undefined
+                  }
                 />
               }
               workspace={withMainViews(
@@ -1881,8 +1890,12 @@ export default function App() {
             </div>
           </main>
 
-          {!zenMode && (
+          {/* The phone has no status strip (DL-559 item 2): only a terminal's
+              own row, or an editor's Save, stands here. */}
+          {!zenMode &&
+          (!isPhoneBuild() || isTerminalTab || activeEditorDirty) ? (
             <StatusBar
+              phone={isPhoneBuild()}
               cwd={activeCwd}
               filePath={activeFilePath}
               home={home}
@@ -1899,7 +1912,7 @@ export default function App() {
               onSave={saveActiveFile}
               showPath={!isPhoneBuild()}
             />
-          )}
+          ) : null}
 
           {/* Phone chrome, keyed to the phone build and never to width: a
               narrow desktop window is still the desktop app. */}

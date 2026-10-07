@@ -6,8 +6,8 @@
  *
  * One letter per item, one number per option:
  *   A  where the screen's title lives once the phone's top bar is gone
- *   B  the Connected strip and the back arrow
- *   C  the board's collapsible search
+ *   B  the Connected indicator
+ *   C  how the board's header row looks with its search expanded (DL-557)
  *   D  how several terminals with notices are picked
  *   E  the desktop's top bar
  */
@@ -23,7 +23,7 @@ export function useCanGoBack(): boolean {
 export type UiOptions = {
   A: 1 | 2 | 3;
   B: 1 | 2 | 3;
-  C: 1 | 2 | 3;
+  C: 1 | 2;
   D: 1 | 2 | 3;
   E: 0 | 1 | 2;
 };
@@ -31,7 +31,7 @@ export type UiOptions = {
 export const UI_OPTION_COUNT: Record<keyof UiOptions, number> = {
   A: 3,
   B: 3,
-  C: 3,
+  C: 2,
   D: 3,
   E: 2,
 };
@@ -51,7 +51,7 @@ function storage(): Storage | null {
   }
 }
 
-/** `A2B1C3D1E2` → options; letters left out keep their defaults. */
+/** `A2B1C2D1E2` → options; letters left out keep their defaults. */
 export function parseUiOptions(text: string): UiOptions {
   const out: UiOptions = { ...DEFAULTS };
   for (const m of text.toUpperCase().matchAll(/([A-E])(\d)/g)) {
@@ -114,83 +114,73 @@ export function useUiOptions(): UiOptions | null {
   return uiOptionsOn() ? o : null;
 }
 
+/** One value the options build shares between places, kept current. */
+function shared<T>(initial: T): {
+  get: () => T;
+  set: (next: T) => void;
+  use: () => T;
+} {
+  let value = initial;
+  const get = () => value;
+  return {
+    get,
+    set: (next) => {
+      if (Object.is(next, value)) return;
+      value = next;
+      emit();
+    },
+    use: () => useSyncExternalStore(subscribe, get, get),
+  };
+}
+
 // ---------------------------------------------------------------- shared bits
 
-/** The open screen's name, said by the App and read by the phone's strip. */
-let title = "";
-export function setScreenTitle(next: string): void {
-  if (next === title) return;
-  title = next;
-  emit();
-}
-export function useScreenTitle(): string {
-  return useSyncExternalStore(
-    subscribe,
-    () => title,
-    () => title,
-  );
-}
+/** The open screen's name, said by the App and read by A2/A3. */
+const title = shared("");
+export const setScreenTitle = title.set;
+export const useScreenTitle = title.use;
 
-/** The link indicator's state, said by the phone's boot and drawn in the bar under B3. */
+/** The link indicator's state, said by the phone's boot and drawn by B2. */
 export type LinkInfo = {
   tone: "live" | "waiting" | "off" | "fault";
   label: string;
   detail: string[];
   actions: { label: string; onClick: () => void; destructive?: boolean }[];
 };
-let link: LinkInfo | null = null;
-export function setLinkInfo(next: LinkInfo | null): void {
-  link = next;
-  emit();
-}
-export function useLinkInfo(): LinkInfo | null {
-  return useSyncExternalStore(
-    subscribe,
-    () => link,
-    () => link,
-  );
+const link = shared<LinkInfo | null>(null);
+export const setLinkInfo = link.set;
+export const useLinkInfo = link.use;
+
+/**
+ * B2: the header rows the indicator folds into. The terminal's row wins over
+ * the board's, because the terminal's row is mounted only while it is shown.
+ */
+const boardSlot = shared<HTMLElement | null>(null);
+const terminalSlot = shared<HTMLElement | null>(null);
+export const setBoardLinkSlot = boardSlot.set;
+export const setTerminalLinkSlot = terminalSlot.set;
+export function useLinkSlot(): HTMLElement | null {
+  const t = terminalSlot.use();
+  const b = boardSlot.use();
+  return t ?? b;
 }
 
 /** The board's search shown open, by a tap or by the options picker. */
-let searchOpen = false;
-export function setSearchOpen(next: boolean): void {
-  if (next === searchOpen) return;
-  searchOpen = next;
-  emit();
-}
-export function useSearchOpen(): boolean {
-  return useSyncExternalStore(
-    subscribe,
-    () => searchOpen,
-    () => searchOpen,
-  );
-}
+const searchOpen = shared(false);
+export const setSearchOpen = searchOpen.set;
+export const useSearchOpen = searchOpen.use;
+
+/** The picker sheet, opened by a long press on the bar's Sidebar item. */
+const pickerOpen = shared(false);
+export const setPickerOpen = pickerOpen.set;
+export const usePickerOpen = pickerOpen.use;
 
 /**
  * SAMPLE notice counts: the per-level notice feed the bubbles would read is
- * not built, so the options build shows fixed numbers. A tap clears one, as
- * the real bubble would.
+ * not built, so the options build shows fixed numbers, the same in every shot.
  */
 export type SampleNotices = { board: number; terminals: number[] };
-let notices: SampleNotices = { board: 3, terminals: [2, 1] };
-export function sampleNotices(): SampleNotices {
-  return notices;
-}
-export function clearBoardNotices(): void {
-  notices = { ...notices, board: 0 };
-  emit();
-}
-export function clearTerminalNotice(index: number): void {
-  notices = {
-    ...notices,
-    terminals: notices.terminals.map((n, i) => (i === index ? 0 : n)),
-  };
-  emit();
-}
-export function resetSampleNotices(): void {
-  notices = { board: 3, terminals: [2, 1] };
-  emit();
-}
+const SAMPLE: SampleNotices = { board: 3, terminals: [2, 1] };
 export function useSampleNotices(): SampleNotices {
-  return useSyncExternalStore(subscribe, sampleNotices, sampleNotices);
+  return SAMPLE;
 }

@@ -12,6 +12,7 @@ import { useShortcutLabel } from "@/modules/shortcuts";
 import { type NewTabHandlers, NewTabMenuItems } from "@/modules/tabs";
 import {
   CommandIcon,
+  HierarchyCircle01Icon,
   Layers01Icon,
   MoreHorizontalIcon,
   PlusSignIcon,
@@ -29,6 +30,8 @@ type Props = NewTabHandlers & {
   onOpenCommandPalette: () => void;
   onSearch: () => void;
   onOpenSpaces: () => void;
+  /** THROWAWAY (dev options build, E1): the graph, offered here. */
+  onOpenGraph?: () => void;
   triggerRef: RefObject<HTMLButtonElement | null>;
 };
 
@@ -44,6 +47,7 @@ export function HeaderMore({
   onOpenCommandPalette,
   onSearch,
   onOpenSpaces,
+  onOpenGraph,
   triggerRef,
   ...newTab
 }: Props) {
@@ -95,6 +99,16 @@ export function HeaderMore({
             <HugeiconsIcon icon={CommandIcon} size={14} strokeWidth={1.75} />
             <span className="flex-1">Command palette</span>
             <Key label={paletteKey} />
+          </DropdownMenuItem>
+        )}
+        {onOpenGraph && (
+          <DropdownMenuItem onSelect={onOpenGraph}>
+            <HugeiconsIcon
+              icon={HierarchyCircle01Icon}
+              size={14}
+              strokeWidth={1.75}
+            />
+            <span className="flex-1">Open the graph</span>
           </DropdownMenuItem>
         )}
         {search && (

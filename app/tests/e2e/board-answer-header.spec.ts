@@ -782,19 +782,21 @@ test.describe("answering a board question (live devserver)", () => {
     await opener.click();
     const detail = page.getByTestId("kanban-card-detail");
     const question = detail.getByRole("listitem", { name: TITLE });
-    const said = question.getByText("The card above is the question.");
-    await expect(said).toBeVisible();
-    // The pinned box says it replies to the card's question, and is heard as
+    await expect(question).toBeVisible();
+    // The question shows once, on the card; nothing points back at it and the
+    // one box restates nothing (DL-559 item 3). It is still heard as
     // replying to the card's title.
+    await expect(
+      question.getByText("The card above is the question."),
+    ).toHaveCount(0);
     const box = detail.getByRole("textbox", {
       name: `Your reply to: ${TITLE}`,
     });
-    await expect(detail.getByTestId("kanban-answer-form")).toContainText(
-      "Reply to: this card's question",
+    await expect(box).toBeVisible();
+    await expect(detail.getByRole("textbox")).toHaveCount(1);
+    await expect(detail.getByTestId("kanban-answer-form")).not.toContainText(
+      "Reply to",
     );
-    const saidAt = await said.boundingBox();
-    const boxAt = await box.boundingBox();
-    expect(saidAt?.y ?? 1e9, "said above the box").toBeLessThan(boxAt?.y ?? 0);
     // Nothing copied: one title, one Details.
     await expect(detail.getByText(TITLE, { exact: true })).toHaveCount(1);
     await detail.getByRole("button", { name: "Show details" }).click();

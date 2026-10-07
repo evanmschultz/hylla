@@ -1,7 +1,7 @@
-import { CountBubble } from "@/devOptions/UiOptionParts";
+import { CountBubble } from "@/components/ui/count-bubble";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { PhoneBarItem } from "./bar";
 import type { PhoneBarState } from "./route";
 
@@ -10,12 +10,12 @@ type Props = {
   items: readonly {
     item: PhoneBarItem;
     state: PhoneBarState;
+    /** A count on the item's icon: what is new at that place. */
     badge?: number;
   }[];
-  onTap: (item: PhoneBarItem) => void;
-  /** THROWAWAY (dev options build): drawn before and after the items. */
-  lead?: ReactNode;
-  trail?: ReactNode;
+  onTap: (item: PhoneBarItem, button: HTMLButtonElement) => void;
+  /** THROWAWAY (dev options build): a held press, which opens the picker. */
+  onHold?: (item: PhoneBarItem) => void;
 };
 
 /**
@@ -25,6 +25,9 @@ type Props = {
  */
 /** The bar's height on the page's root, read by what stands above the bar. */
 const HEIGHT_VAR = "--phone-tab-bar-height";
+
+/** How long a press is held before it counts as held rather than a tap. */
+const HOLD_MS = 600;
 
 /**
  * Says the bar's height on the page's root as it changes, 0 while the bar is
@@ -50,8 +53,15 @@ function useSaysItsHeight(): (el: HTMLElement | null) => void {
   return setBar;
 }
 
-export function PhoneTabBar({ items, onTap, lead, trail }: Props) {
+export function PhoneTabBar({ items, onTap, onHold }: Props) {
   const ref = useSaysItsHeight();
+  const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The click that ends a held press is not a tap.
+  const held = useRef(false);
+  const stopHold = () => {
+    if (holdTimer.current !== null) clearTimeout(holdTimer.current);
+    holdTimer.current = null;
+  };
   return (
     <nav
       ref={ref}
@@ -62,26 +72,51 @@ export function PhoneTabBar({ items, onTap, lead, trail }: Props) {
       // take rows from what is being typed into. It steps aside for the bar
       // above the keyboard too, which can stand with the keyboard down (an
       // answer's Preview): that bar is the bottom row, never under this one.
-      className="flex shrink-0 justify-center border-t border-border/60 bg-card select-none [[data-keyboard=open]_&]:hidden [[data-keyboard-bar]_&]:hidden"
+      //
+      // Its colour runs on under the home indicator to the screen's edge
+      // (DL-559 item 1): while the bar stands, the frame leaves the home
+      // indicator's strip to it (`MobileShell`), and the bar pads its items
+      // above it, so no band of the page's colour shows under the bar.
+      className="flex shrink-0 justify-center border-t border-border/60 bg-card pb-[var(--safe-bottom)] select-none [[data-keyboard=open]_&]:hidden [[data-keyboard-bar]_&]:hidden"
     >
-      {lead}
       {items.map(({ item, state, badge = 0 }) => {
         const lit = state.current || state.expanded === true;
         return (
           <button
             key={item.id}
             type="button"
-            onClick={() => onTap(item)}
+            onPointerDown={
+              onHold
+                ? () => {
+                    held.current = false;
+                    stopHold();
+                    holdTimer.current = setTimeout(() => {
+                      held.current = true;
+                      onHold(item);
+                    }, HOLD_MS);
+                  }
+                : undefined
+            }
+            onPointerUp={onHold ? stopHold : undefined}
+            onPointerCancel={onHold ? stopHold : undefined}
+            onClick={(e) => {
+              if (held.current) {
+                held.current = false;
+                return;
+              }
+              onTap(item, e.currentTarget);
+            }}
             // A page for a screen; a drawer part is a panel over it, so it
             // says open or shut instead.
             aria-current={state.current ? "page" : undefined}
             aria-expanded={state.expanded}
+            data-bar-item={item.id}
             className={cn(
               // 49 pt is the iPhone tab bar; 44 pt is the smallest target a
               // finger hits reliably, and the label may wrap under a big zoom.
               // Capped so an iPad's bar keeps its items together in the middle,
               // as its own tab bar does, rather than at the far edges.
-              "flex min-h-[49px] max-w-32 min-w-11 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 py-1 text-xs leading-tight font-medium outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset",
+              "flex min-h-[49px] max-w-32 min-w-11 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 py-1 text-xs leading-tight font-medium outline-none [-webkit-touch-callout:none] focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset",
               lit ? "text-primary" : "text-muted-foreground",
             )}
           >
@@ -92,12 +127,10 @@ export function PhoneTabBar({ items, onTap, lead, trail }: Props) {
                 strokeWidth={lit ? 2 : 1.75}
                 aria-hidden="true"
               />
-              {badge > 0 ? (
-                <CountBubble
-                  count={badge}
-                  className="absolute -top-1.5 -right-2.5"
-                />
-              ) : null}
+              <CountBubble
+                count={badge}
+                className="absolute -top-1.5 -right-2.5"
+              />
             </span>
             <span className="text-center break-words">
               {item.label}
@@ -108,7 +141,6 @@ export function PhoneTabBar({ items, onTap, lead, trail }: Props) {
           </button>
         );
       })}
-      {trail}
     </nav>
   );
 }

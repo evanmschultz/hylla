@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useAgentStore } from "@/modules/agents/store/agentStore";
 import { PhoneDrawer } from "@/modules/sidebar/PhoneDrawer";
 import type {
   HyllaSidebarPanel,
@@ -211,5 +212,60 @@ describe("what the phone's tab bar does in the app", () => {
     tap("Sidebar");
     tap("Sidebar");
     expect(drawer()).toBeNull();
+  });
+});
+
+describe("agent activity on the bar (DL-559 item 2)", () => {
+  afterEach(() =>
+    useAgentStore.setState({
+      sessions: {},
+      localAgent: null,
+      notifications: [],
+    }),
+  );
+
+  it("is a count on Terminals: agents waiting plus finished runs not yet seen", () => {
+    useAgentStore.setState({
+      sessions: {
+        10: {
+          leafId: 10,
+          tabId: 1,
+          agent: "claude",
+          status: "waiting",
+          startedAt: 0,
+          lastActivityAt: 0,
+          attentionSince: 0,
+        },
+      },
+      notifications: [
+        {
+          id: "n1",
+          source: "terminal",
+          leafId: 30,
+          tabId: 3,
+          agent: "claude",
+          kind: "finished",
+          at: 0,
+          read: false,
+        },
+      ],
+    });
+    render(<Host start={1} />);
+    const terminals = within(bar()).getByRole("button", {
+      name: "Terminals, 2 new",
+    });
+    expect(terminals.querySelector("[data-count-bubble]")?.textContent).toBe(
+      "2",
+    );
+    // No other item carries it.
+    expect(bar().querySelectorAll("[data-count-bubble]")).toHaveLength(1);
+  });
+
+  it("shows no count while no agent wants the reader", () => {
+    render(<Host start={1} />);
+    expect(
+      within(bar()).getByRole("button", { name: "Terminals" }),
+    ).toBeTruthy();
+    expect(bar().querySelector("[data-count-bubble]")).toBeNull();
   });
 });

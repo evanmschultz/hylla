@@ -4,6 +4,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { setTerminalLinkSlot, uiOptionsOn } from "@/devOptions/uiOptions";
 import { PhoneLinkDot } from "@/lib/remote/PhoneLinkDot";
 import { PhoneLinkFault } from "@/lib/remote/PhoneLinkFault";
 import { PhoneWaiting } from "@/lib/remote/PhoneWaiting";
@@ -53,6 +54,12 @@ type Props = {
    * the terminal and the file at the top, so its strip draws none.
    */
   showPath?: boolean;
+  /**
+   * The phone build: no status strip (DL-559 item 2). What stays is the
+   * terminal's own row (its keys, who holds it) and an editor's Save; the
+   * status the strip's menu held is in the sidebar (`PhoneDrawerStatus`).
+   */
+  phone?: boolean;
 };
 
 /**
@@ -94,9 +101,70 @@ export function StatusBar({
   saveDirty = false,
   onSave,
   showPath = true,
+  phone = false,
 }: Props) {
   const panelOpen = useChatStore((s) => s.panelOpen);
   const openPanel = useChatStore((s) => s.openPanel);
+
+  if (phone) {
+    return (
+      <footer
+        data-phone-status
+        data-testid="phone-terminal-row"
+        // The terminal's own row, in the terminal's colour: part of what it
+        // shows, not a band of the app's.
+        className="flex shrink-0 items-center gap-1 border-t border-border/60 bg-background py-1 pr-2 pl-3 text-[0.8125rem]"
+      >
+        {/* Wraps rather than clips: a word cut short says nothing. */}
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+          {/* THROWAWAY (dev options build, B2): the Connected word folds in. */}
+          {uiOptionsOn() ? (
+            <div
+              ref={setTerminalLinkSlot}
+              className="flex shrink-0 items-center empty:hidden"
+            />
+          ) : null}
+          <div
+            ref={setTerminalOwnerSlot}
+            className="flex shrink-0 items-center empty:hidden"
+          />
+          {privateActive ? (
+            <span
+              role="img"
+              aria-label={PRIVATE_LABEL}
+              className="flex shrink-0 text-amber-700 dark:text-amber-400"
+            >
+              <HugeiconsIcon
+                icon={IncognitoIcon}
+                size={13}
+                strokeWidth={2}
+                aria-hidden
+              />
+            </span>
+          ) : null}
+        </div>
+        {saveDirty && onSave ? (
+          <Button
+            variant="ghost"
+            size="touch"
+            className="text-[0.8125rem]"
+            aria-label="Save file"
+            data-testid="status-save"
+            onMouseDown={keepFocus}
+            onClick={onSave}
+          >
+            <HugeiconsIcon icon={FloppyDiskIcon} size={16} strokeWidth={1.75} />
+            Save
+          </Button>
+        ) : null}
+        <div
+          ref={setTerminalKeysSlot}
+          data-keys-slot
+          className="flex shrink-0 items-center"
+        />
+      </footer>
+    );
+  }
 
   if (compact) {
     return (

@@ -28,7 +28,7 @@ import {
   Sorting05Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, useId, useState } from "react";
+import { type ReactElement, type ReactNode, useId, useState } from "react";
 import { columnLabel } from "./board";
 import {
   BOARD_SORTS,
@@ -97,12 +97,17 @@ export function BoardFinder({
   shown,
   total,
   autoFocus = false,
-  onCollapse,
+  lead,
+  afterField,
 }: {
   /** THROWAWAY (dev options build): focus the field as it opens. */
   autoFocus?: boolean;
-  /** THROWAWAY (dev options build): a Done that folds the search away. */
-  onCollapse?: () => void;
+  /**
+   * THROWAWAY (dev options build): drawn in the search's own row, before the
+   * field and after it, so a header row can hold the search (DL-557).
+   */
+  lead?: ReactNode;
+  afterField?: ReactNode;
   sort: BoardSort;
   onSort: (sort: BoardSort) => void;
   filter: BoardFilter;
@@ -128,6 +133,7 @@ export function BoardFinder({
       className="flex flex-col gap-2"
     >
       <div className="flex flex-wrap items-center gap-2">
+        {lead}
         <div className="relative min-w-0 max-w-md flex-[1_1_14rem]">
           <Input
             type="search"
@@ -161,6 +167,7 @@ export function BoardFinder({
             </button>
           )}
         </div>
+        {afterField}
         <Select
           value={sort}
           onValueChange={(v) => {
@@ -206,11 +213,6 @@ export function BoardFinder({
             </Badge>
           )}
         </Button>
-        {onCollapse && (
-          <Button variant="ghost" size="touch" onClick={onCollapse}>
-            Done
-          </Button>
-        )}
       </div>
 
       <fieldset

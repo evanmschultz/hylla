@@ -23,7 +23,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { BackArrow } from "@/devOptions/UiOptionParts";
 import {
+  setBoardLinkSlot,
   setSearchOpen,
   useSearchOpen,
   useUiOptions,
@@ -45,7 +47,11 @@ import {
   dropOpenedQuestions,
 } from "@/modules/notices/bell";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import { Add01Icon, Search01Icon } from "@hugeicons/core-free-icons";
+import {
+  Add01Icon,
+  Cancel01Icon,
+  Search01Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ReactElement,
@@ -219,7 +225,6 @@ export default function KanbanPage({
   const uiOpt = useUiOptions();
   const searchOpen = useSearchOpen();
   const focusSearchOnOpen = useRef(false);
-  const pullRef = useRef<HTMLDivElement | null>(null);
 
   // By id, so each poll's fresh card replaces the one shown.
   const [openCardId, setOpenCardId] = useState<string | null>(null);
@@ -443,37 +448,31 @@ export default function KanbanPage({
     backFromNew.current = then;
     setCreating(false);
   };
-  // THROWAWAY (dev options build): C picks how the board's search folds away;
-  // on the phone A2/A3 put the screen's name elsewhere, so the heading hides.
+  const closeCard = (): void => {
+    setOpenCardId(null);
+    setFocusQuestionId(null);
+    // A tap brought the reader here from another screen; closing
+    // what it opened is going back, as a back swipe says.
+    if (focusQuestionId !== null) leaveLinkedQuestion();
+  };
+  // THROWAWAY (dev options build): the board's one sticky header row
+  // (DL-557): Board, New card and a magnifier that opens the full search in
+  // the row itself; a back arrow and no search while a card is open. C picks
+  // how the opened row looks: C1 the search takes the title's place, C2 it
+  // sits beside the title, made small.
   const opt = uiOpt;
-  const searchMode = opt?.C ?? 0;
+  const rowMode = opt !== null;
   const titleElsewhere = opt !== null && isPhoneBuild() && opt.A !== 1;
+  const canSearch = board !== null && view !== null && view.total > 0 && !away;
+  const searching = rowMode && canSearch && searchOpen;
   const openSearch = (): void => {
     focusSearchOnOpen.current = true;
     setSearchOpen(true);
   };
-  const searchControl =
-    board === null || away ? null : searchMode === 1 ? (
-      <Button
-        variant={searchOpen ? "secondary" : "ghost"}
-        size="icon-touch"
-        aria-label="Search cards"
-        aria-expanded={searchOpen}
-        onClick={() => (searchOpen ? setSearchOpen(false) : openSearch())}
-        className="ml-auto rounded-full"
-      >
-        <HugeiconsIcon icon={Search01Icon} size="1.25rem" aria-hidden="true" />
-      </Button>
-    ) : searchMode === 3 && !searchOpen ? (
-      <button
-        type="button"
-        onClick={openSearch}
-        className="ml-auto flex h-(--touch-target) w-36 items-center gap-2 rounded-full border bg-muted/40 px-3 text-sm text-muted-foreground"
-      >
-        <HugeiconsIcon icon={Search01Icon} size="1rem" aria-hidden="true" />
-        Search
-      </button>
-    ) : null;
+  const closeSearch = (): void => {
+    focusSearchOnOpen.current = false;
+    setSearchOpen(false);
+  };
   const heading = titleElsewhere ? (
     <h1 className="sr-only">{VIEW_NAME.kanban}</h1>
   ) : (
@@ -481,22 +480,14 @@ export default function KanbanPage({
       {VIEW_NAME.kanban}
     </h1>
   );
-  const finderShown = searchMode === 0 || searchMode === 2 || searchOpen;
-  // C2: the field sits above the heading, scrolled out of sight until the
-  // board is pulled down, as an iPhone list hides its search.
-  const pullReady = searchMode === 2 && board !== null && !away;
-  useLayoutEffect(() => {
-    if (!pullReady) return;
-    const bar = pullRef.current;
-    let scroller = rootRef.current?.parentElement ?? null;
-    while (scroller !== null) {
-      const y = getComputedStyle(scroller).overflowY;
-      if (y === "auto" || y === "scroll") break;
-      scroller = scroller.parentElement;
-    }
-    if (bar === null || scroller === null) return;
-    scroller.scrollTop = searchOpen ? 0 : bar.offsetHeight + 16;
-  }, [pullReady, searchOpen]);
+  const rowHeading =
+    searching && opt?.C === 1 ? (
+      <h1 className="sr-only">{VIEW_NAME.kanban}</h1>
+    ) : searching ? (
+      <h1 className="shrink-0 text-base font-semibold">{VIEW_NAME.kanban}</h1>
+    ) : (
+      heading
+    );
   const newCard =
     board !== null && !away ? (
       <Button
@@ -513,6 +504,85 @@ export default function KanbanPage({
         New card
       </Button>
     ) : null;
+  const headerRow = rowMode ? (
+    <header
+      data-board-header=""
+      // Sticky on every size, the row the board scrolls under (DL-557 item
+      // 2). Opaque, so no card shows through it.
+      className="sticky top-0 z-10 -mx-4 -mt-4 border-b bg-background px-4 py-2 @min-[48rem]:-mx-6 @min-[48rem]:-mt-6 @min-[48rem]:px-6"
+    >
+      {/* Wraps rather than squeezes: in a narrow board the row's own
+          actions drop to a line of their own and the search keeps its room. */}
+      <div className="flex min-h-11 flex-wrap items-start gap-x-2">
+        {away ? (
+          <BackArrow
+            onBack={creating ? () => closeNew("button") : closeCard}
+            className="ml-0"
+          />
+        ) : null}
+        <div
+          className={`flex min-h-11 min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 ${searching ? "basis-[min(100%,24rem)]" : ""}`}
+        >
+          {searching && board !== null && view !== null ? (
+            <div className="min-w-0 flex-1">
+              <BoardFinder
+                sort={sort}
+                onSort={setSort}
+                filter={filter}
+                onFilter={setFilter}
+                columns={board.columns}
+                authors={authors}
+                shown={view.shown}
+                total={view.total}
+                autoFocus={focusSearchOnOpen.current}
+                lead={rowHeading}
+                afterField={
+                  <Button
+                    variant="ghost"
+                    size="icon-touch"
+                    aria-label="Close search"
+                    onClick={closeSearch}
+                  >
+                    <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
+                  </Button>
+                }
+              />
+            </div>
+          ) : (
+            <>
+              {rowHeading}
+              {away ? null : newCard}
+            </>
+          )}
+        </div>
+        {/* B2: the Connected word folds in here, at the row's end. */}
+        <div
+          ref={shown === false ? undefined : setBoardLinkSlot}
+          className="flex min-h-11 shrink-0 items-center empty:hidden"
+        />
+        {searching ? null : canSearch ? (
+          <Button
+            variant="ghost"
+            size="icon-touch"
+            aria-label="Search cards"
+            aria-expanded={false}
+            onClick={openSearch}
+          >
+            <HugeiconsIcon
+              icon={Search01Icon}
+              size="1.25rem"
+              aria-hidden="true"
+            />
+          </Button>
+        ) : null}
+        {actions ? (
+          <div className="ml-auto flex min-h-11 shrink-0 flex-wrap items-center gap-1">
+            {actions}
+          </div>
+        ) : null}
+      </div>
+    </header>
+  ) : null;
   return (
     // Container queries, not viewport ones: the board lays out by its own box,
     // which may be a sidebar in a wide window. A card shown is exactly as tall
@@ -529,51 +599,27 @@ export default function KanbanPage({
       // view around it has nothing to scroll, so neither the phone's focus
       // scroll nor a field brought above the keyboard can slide the page
       // and leave a gap under the card.
-      className={`flex ${away ? "h-dvh overflow-clip" : searchMode === 2 ? "min-h-[calc(100dvh+10rem)] overflow-x-clip" : "min-h-dvh overflow-x-clip"} flex-col gap-4 p-4 @min-[48rem]:p-6`}
+      className={`flex ${away ? "h-dvh overflow-clip" : "min-h-dvh overflow-x-clip"} flex-col gap-4 p-4 @min-[48rem]:p-6`}
     >
-      {searchMode === 2 &&
-        board !== null &&
-        view !== null &&
-        view.total > 0 && (
-          <div
-            ref={pullRef}
-            hidden={away}
-            data-testid="kanban-finder-bar"
-            className="-mx-4 border-b bg-background px-4 pb-2 @min-[48rem]:-mx-6 @min-[48rem]:px-6"
-          >
-            <BoardFinder
-              sort={sort}
-              onSort={setSort}
-              filter={filter}
-              onFilter={setFilter}
-              columns={board.columns}
-              authors={authors}
-              shown={view.shown}
-              total={view.total}
-            />
-          </div>
-        )}
-      <header className="flex flex-wrap items-center gap-3">
-        {actions ? (
+      {headerRow}
+      <header
+        hidden={rowMode && sortedRuns.length === 0}
+        className="flex flex-wrap items-center gap-3"
+      >
+        {rowMode ? null : actions ? (
           // Wraps rather than shrinks: in a narrow place the controls drop
           // below the heading, and the heading is never squeezed away.
           <div className="flex w-full flex-wrap items-center gap-x-2 gap-y-1">
             {heading}
             {newCard}
-            {searchControl}
-            <div
-              className={`${searchControl ? "" : "ml-auto"} flex flex-wrap items-center gap-1`}
-            >
+            <div className="ml-auto flex flex-wrap items-center gap-1">
               {actions}
             </div>
           </div>
         ) : (
-          <div
-            className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${searchControl ? "w-full" : ""}`}
-          >
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             {heading}
             {newCard}
-            {searchControl}
           </div>
         )}
         {sortedRuns.length > 0 && (
@@ -625,37 +671,24 @@ export default function KanbanPage({
       {/* Under the heading, above what waits on the developer, and held at
           the top while the board scrolls under it (DL-517). Opaque, so no
           card shows through it. */}
-      {board !== null &&
-        view !== null &&
-        view.total > 0 &&
-        searchMode !== 2 &&
-        finderShown && (
-          <div
-            hidden={away}
-            data-testid="kanban-finder-bar"
-            className="sticky top-0 z-10 -mx-4 border-b bg-background px-4 py-2 @min-[48rem]:-mx-6 @min-[48rem]:px-6"
-          >
-            <BoardFinder
-              sort={sort}
-              onSort={setSort}
-              filter={filter}
-              onFilter={setFilter}
-              columns={board.columns}
-              authors={authors}
-              shown={view.shown}
-              total={view.total}
-              autoFocus={searchMode !== 0 && focusSearchOnOpen.current}
-              onCollapse={
-                searchMode === 1 || searchMode === 3
-                  ? () => {
-                      focusSearchOnOpen.current = false;
-                      setSearchOpen(false);
-                    }
-                  : undefined
-              }
-            />
-          </div>
-        )}
+      {board !== null && view !== null && view.total > 0 && !rowMode && (
+        <div
+          hidden={away}
+          data-testid="kanban-finder-bar"
+          className="sticky top-0 z-10 -mx-4 border-b bg-background px-4 py-2 @min-[48rem]:-mx-6 @min-[48rem]:px-6"
+        >
+          <BoardFinder
+            sort={sort}
+            onSort={setSort}
+            filter={filter}
+            onFilter={setFilter}
+            columns={board.columns}
+            authors={authors}
+            shown={view.shown}
+            total={view.total}
+          />
+        </div>
+      )}
 
       {/* Always mounted: a live region inserted with its text is not announced. */}
       <p
@@ -839,6 +872,8 @@ export default function KanbanPage({
             )}
 
             <footer
+              // THROWAWAY (dev options build): hidden from judged shots.
+              hidden={rowMode}
               className="text-xs text-muted-foreground"
               data-testid="kanban-footer"
             >
@@ -869,13 +904,7 @@ export default function KanbanPage({
         columns={board?.columns}
         client={seam}
         focusQuestionId={focusQuestionId}
-        onClose={() => {
-          setOpenCardId(null);
-          setFocusQuestionId(null);
-          // A tap brought the reader here from another screen; closing
-          // what it opened is going back, as a back swipe says.
-          if (focusQuestionId !== null) leaveLinkedQuestion();
-        }}
+        onClose={closeCard}
         onAnswered={refresh}
         onDeleted={(title) => {
           closedOnTakeOff.current = true;

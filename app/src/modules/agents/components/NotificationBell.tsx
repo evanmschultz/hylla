@@ -19,6 +19,7 @@ import { AgentIcon } from "../lib/agentIcon";
 import { displayAgent } from "../lib/format";
 import type { AgentNotification, AgentStatus } from "../lib/types";
 import { useAgentStore } from "../store/agentStore";
+import { useAgentAttention } from "../store/attention";
 
 type Props = {
   onActivate: (tabId: number, leafId: number) => void;
@@ -226,15 +227,7 @@ export function NotificationBell({
 
   const active = useMemo(() => Object.values(sessions), [sessions]);
   const activeCount = active.length + (localAgent ? 1 : 0);
-  const waitingCount =
-    active.filter((s) => s.status === "waiting").length +
-    (localAgent?.status === "waiting" ? 1 : 0);
-  // attention maps to an active waiting session, so only completed events add
-  // to the badge to avoid double-counting.
-  const unreadDone = notifications.filter(
-    (n) => !n.read && n.kind !== "attention",
-  ).length;
-  const badge = waitingCount + unreadDone;
+  const badge = useAgentAttention();
 
   const refreshHooks = () => {
     for (const id of HOOK_AGENTS) {

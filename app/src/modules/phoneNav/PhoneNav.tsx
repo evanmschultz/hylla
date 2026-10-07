@@ -1,13 +1,12 @@
+import { OptionsSheet, TerminalPicker } from "@/devOptions/UiOptionParts";
 import {
-  BackArrow,
-  BarLinkDot,
-  TerminalPicker,
-} from "@/devOptions/UiOptionParts";
-import {
-  clearBoardNotices,
+  setPickerOpen,
   useSampleNotices,
   useUiOptions,
 } from "@/devOptions/uiOptions";
+// The store alone: the module's index pulls in the terminal, whose import
+// binds a Tauri listener.
+import { useAgentAttention } from "@/modules/agents/store/attention";
 import { desktopSession } from "@/modules/sidebar/lib/desktopSession";
 import { PhoneDrawerSection } from "@/modules/sidebar/PhoneDrawerSection";
 import type { FeatureKind } from "@/modules/tabs/lib/useTabs";
@@ -35,6 +34,9 @@ type Props = {
  * The bar the phone draws at the bottom and what each tap there does, in one
  * place, so the app hands over its own actions and nothing else. Which items
  * show is the context's list; what each does is its declared action.
+ *
+ * Agent activity is a count on Terminals (DL-559 item 2): the agents run in
+ * terminals, so that is the place a tap should take the reader.
  */
 export function PhoneNav({
   tabs,
@@ -46,39 +48,42 @@ export function PhoneNav({
 }: Props) {
   const options = useUiOptions();
   const notices = useSampleNotices();
+  const agents = useAgentAttention();
   const [picking, setPicking] = useState(false);
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const active = tabs.find((t) => t.id === activeId);
-  const terminalCount = notices.terminals.reduce((a, b) => a + b, 0);
+  const sampleTerminals = notices.terminals.reduce((a, b) => a + b, 0);
   const several = notices.terminals.filter((n) => n > 0).length > 1;
   const items = PHONE_BARS[context].map((item) => ({
     item,
     state: barStateOf(item, active, drawer.showing),
     badge:
-      options === null
-        ? 0
-        : item.id === "board"
+      item.id === "terminals"
+        ? options === null
+          ? agents
+          : sampleTerminals
+        : options !== null && item.id === "board"
           ? notices.board
-          : item.id === "terminals"
-            ? terminalCount
-            : 0,
+          : 0,
   }));
   const bar = (
     <PhoneTabBar
       items={items}
-      lead={
-        options !== null && options.B === 3 ? (
-          <BackArrow className="h-auto min-h-[3.0625rem]" />
-        ) : null
+      onHold={
+        options === null
+          ? undefined
+          : (item) => {
+              if (item.id === "sidebar") setPickerOpen(true);
+            }
       }
-      trail={options !== null && options.B === 3 ? <BarLinkDot /> : null}
-      onTap={({ id, action }) => {
-        if (options !== null && id === "board") clearBoardNotices();
+      onTap={({ id, action }, button) => {
         if (
           options !== null &&
           id === "terminals" &&
           several &&
           options.D !== 3
         ) {
+          setAnchor(button);
           setPicking(true);
           return;
         }
@@ -95,16 +100,18 @@ export function PhoneNav({
           how={options.D}
           open={picking}
           onOpenChange={setPicking}
+          anchor={anchor}
         >
           <PickerRows {...terminalPicker} onDone={() => setPicking(false)} />
         </TerminalPicker>
       ) : null}
+      <OptionsSheet />
       {bar}
     </div>
   );
 }
 
-/** D2: the rows alone, in a small list rising from the bar. */
+/** D1 and D2: the drawer's terminal rows alone, in the picker. */
 function PickerRows({
   onDone,
   ...props

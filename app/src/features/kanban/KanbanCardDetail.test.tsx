@@ -600,7 +600,7 @@ describe("KanbanCardDetail", () => {
     );
     // Its line stays, with the way back.
     expect(arrow.getAttribute("aria-label")).toBe("Show comment box");
-    expect(screen.getByText(/^Reply to:/)).toBeTruthy();
+    expect(screen.getByText(/^Your reply$/)).toBeTruthy();
     fireEvent.click(arrow);
     expect(box.closest("[data-composer-body]")?.hasAttribute("hidden")).toBe(
       false,
@@ -872,16 +872,21 @@ describe("a card shows its header and its details once", () => {
     ).toBe(FIRST_Q);
   });
 
-  it("says what it asks, pointing at the card rather than copying it, in the thread and the box", async () => {
+  it("shows the question once and one reply box, restating it nowhere (DL-559 item 3)", async () => {
     renderPanel(vi.fn(), askedInItsOwnWords());
     const panel = screen.getByRole("region", { name: TITLE });
     await within(panel).findByText(BODY);
     const item = screen.getByRole("listitem", { name: TITLE });
-    expect(within(item).getByText(ASKS_THE_CARD)).toBeTruthy();
-    // The pinned box says it replies to the card's question, and is heard
-    // as replying to the card's title.
+    // No block pointing back at the card, and no pointer to the one box.
+    expect(within(item).queryByText(ASKS_THE_CARD)).toBeNull();
+    expect(within(item).queryByTestId("kanban-replying-here")).toBeNull();
+    // The box carries no "Reply to" line restating the question.
     const form = screen.getByTestId("kanban-answer-form");
-    expect(form.textContent).toContain("Reply to: this card's question");
+    expect(form.textContent).not.toContain("Reply to");
+    expect(within(form).getByText(/^Your reply$/)).toBeTruthy();
+    expect(
+      screen.getAllByRole("textbox", { name: /^Your reply/ }),
+    ).toHaveLength(1);
     // Still one title and one Details on the card.
     expect(within(panel).getAllByText(TITLE)).toHaveLength(1);
     expect(within(panel).getAllByText(BODY)).toHaveLength(1);
@@ -897,12 +902,13 @@ describe("a card shows its header and its details once", () => {
     await within(panel).findByText("Pick one per picture.");
   });
 
-  it("points at the card only when the question has no headline of its own", async () => {
+  it("shows a question's own headline once, in the thread, not in the box", async () => {
     const shown = askedInItsOwnWords();
     shown.questions[0].title = "Which picture first?";
     renderPanel(vi.fn(), shown);
     const item = screen.getByRole("listitem", { name: "Which picture first?" });
-    expect(within(item).queryByText(ASKS_THE_CARD)).toBeNull();
+    expect(within(item).getByText("Which picture first?")).toBeTruthy();
+    expect(screen.getAllByText("Which picture first?")).toHaveLength(1);
   });
 });
 
@@ -2053,7 +2059,7 @@ describe("touching the card's text while an answer is typed, on a phone", () => 
       screen.getByTestId("kanban-card-head-toggle"),
       box,
       within(panel).getAllByRole("button", { name: "Send reply" })[0],
-      screen.getByText(/^Reply to:/),
+      screen.getByText(/^Your reply$/),
     ]) {
       tap(el);
       expect(document.activeElement, el.outerHTML.slice(0, 60)).toBe(box);

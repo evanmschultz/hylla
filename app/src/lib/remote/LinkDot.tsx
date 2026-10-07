@@ -29,8 +29,6 @@ export function LinkDot({
   detail,
   actions = [],
   touch = false,
-  strip = false,
-  dotOnly = false,
 }: {
   tone: LinkTone;
   /** What the dot means, read out and shown beside it. */
@@ -39,10 +37,6 @@ export function LinkDot({
   actions?: LinkAction[];
   /** A finger, not a pointer, taps it: the dot and its actions take 44 pt. */
   touch?: boolean;
-  /** THROWAWAY (dev options build): drawn in a thin strip, smaller words. */
-  strip?: boolean;
-  /** THROWAWAY (dev options build): the dot alone; its word shows on a tap. */
-  dotOnly?: boolean;
 }): React.ReactElement {
   const [open, setOpen] = React.useState(false);
   const [place, setPlace] = React.useState<"below" | "above">("below");
@@ -100,20 +94,18 @@ export function LinkDot({
         title={label}
         onClick={toggle}
         className={`inline-flex max-w-full items-center gap-1.5 rounded-sm px-1.5 text-muted-foreground hover:bg-muted/60 ${
-          strip || dotOnly
-            ? `min-h-9 text-xs ${dotOnly ? "min-w-11 justify-center" : ""}`
-            : touch
-              ? "min-h-(--touch-target) text-[0.8125rem]"
-              : "py-0.5 text-[0.625rem]"
+          touch
+            ? "min-h-(--touch-target) text-[0.8125rem]"
+            : "py-0.5 text-[0.625rem]"
         }`}
       >
         <span
           data-testid="link-dot"
           data-tone={tone}
           aria-hidden="true"
-          className={`${dotOnly ? "size-2" : "size-1.5"} shrink-0 rounded-full ${TONE[tone]}`}
+          className={`size-1.5 shrink-0 rounded-full ${TONE[tone]}`}
         />
-        <span className={dotOnly ? "sr-only" : "truncate"}>{label}</span>
+        <span className="truncate">{label}</span>
       </button>
       {open ? (
         <span
@@ -124,15 +116,12 @@ export function LinkDot({
           data-place={place}
           // A phone reads the panel at body size, held further off than a
           // desktop's status bar; a sentence it is owed is not fine print.
-          className={`absolute ${strip || dotOnly ? "left-0" : "right-0"} z-50 flex w-56 flex-col gap-1 rounded-md border bg-popover p-2 shadow-md ${
+          className={`absolute right-0 z-50 flex w-56 flex-col gap-1 rounded-md border bg-popover p-2 shadow-md ${
             touch ? "text-[0.8125rem]" : "text-[0.6875rem]"
           } ${place === "above" ? "bottom-full mb-1" : "top-full mt-1"}`}
         >
           {/* Wraps rather than truncates: a line here is a sentence the user is
               owed in full, and an ellipsis would hide its end. */}
-          {dotOnly ? (
-            <span className="font-medium text-foreground">{label}</span>
-          ) : null}
           {detail.map((line) => (
             <span key={line} className="break-words text-muted-foreground">
               {line}

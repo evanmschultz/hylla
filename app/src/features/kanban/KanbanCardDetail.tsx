@@ -150,9 +150,6 @@ export const THREAD_MIN_PX = 96;
 /** What the way back to the board says, on its button and to a screen reader. */
 export const BACK_TO_BOARD = "Back to board";
 
-/** What a question asked in its card's own words says in its box. */
-const ASKS_THE_CARD = "The card above is the question.";
-
 const NO_COLUMNS: readonly KanbanColumn[] = [];
 const NONE_SENT: Readonly<Record<string, KanbanEntry>> = {};
 
@@ -529,7 +526,6 @@ const DOCK_WHAT = "comment box";
 function AnswerForm({
   cardId,
   question,
-  headline,
   headingId,
   client,
   onAnswered,
@@ -542,8 +538,6 @@ function AnswerForm({
 }: {
   cardId: string;
   question: KanbanQuestion;
-  /** The question's first line as the thread shows it. */
-  headline: string;
   /**
    * The question's heading, which names the box: its words as shown, so a
    * screen reader hears rendered Markdown, not its marks.
@@ -706,19 +700,10 @@ function AnswerForm({
     <Composer
       client={client}
       testId="kanban-answer-form"
-      label={
-        <>
-          Reply to:{" "}
-          <span className="font-normal">
-            <CardText
-              inline
-              text={headline}
-              shownAs="rendered"
-              under={QUESTION_LEVEL}
-            />
-          </span>
-        </>
-      }
+      // The question shows once, above; the box does not restate it
+      // (DL-559 item 3). A screen reader still hears which it answers
+      // (`namedBy`).
+      label="Your reply"
       labelExtra={
         // The reply's own ×, as a chat app's reply line has: it leaves the
         // label the line's width on a narrow phone.
@@ -1092,10 +1077,17 @@ function QuestionItem({
       data-question-id={question.id}
       data-question-open={open}
       data-question-linked={linked || undefined}
-      className={`flex flex-col gap-2 rounded-md border px-4 py-3 focus-visible:outline-2 focus-visible:outline-ring ${
-        linked || replying ? "border-primary" : ""
+      // The card's own question gets no panel of its own: drawn in a box, it
+      // read as the question a second time (DL-559 item 3).
+      className={`flex flex-col gap-2 focus-visible:outline-2 focus-visible:outline-ring ${
+        headline === null
+          ? ""
+          : `rounded-md border px-4 py-3 ${linked || replying ? "border-primary" : ""}`
       }`}
     >
+      {/* Asked in the card's words, which the header already shows: the
+          question is shown once, there, and nothing here points back at it
+          (DL-559 item 3). */}
       {headline !== null ? (
         <h4 id={headingId} className="text-base font-medium break-words">
           <CardText
@@ -1105,11 +1097,7 @@ function QuestionItem({
             under={QUESTION_LEVEL}
           />
         </h4>
-      ) : (
-        // Asked in the card's words, which the header already shows: the box
-        // points there, so it never stands with no question, and copies none.
-        <p className="text-base font-medium">{ASKS_THE_CARD}</p>
-      )}
+      ) : null}
       <EntryHead
         controls={
           <>
@@ -1189,12 +1177,16 @@ function QuestionItem({
         )}
         {open &&
           (replying ? (
-            <p
-              data-testid="kanban-replying-here"
-              className="text-sm text-muted-foreground"
-            >
-              Your reply goes in the box below.
-            </p>
+            // The card's own question needs no pointer to the one box; one
+            // of several does, to say which the box answers.
+            headline === null ? null : (
+              <p
+                data-testid="kanban-replying-here"
+                className="text-sm text-muted-foreground"
+              >
+                Your reply goes in the box below.
+              </p>
+            )
           ) : (
             <div>
               <Button
@@ -2559,9 +2551,9 @@ export function KanbanCardDetail({
             // Inline, so no stylesheet outranks it.
             style={head.hidden ? HEADER_AWAY : undefined}
           >
-            {/* THROWAWAY (dev options build): on the phone, back is the strip's
-                or the bar's plain arrow (B), so no labelled button here. */}
-            {uiOptionsOn() && isPhoneBuild() ? null : (
+            {/* THROWAWAY (dev options build): back is the board header row's
+                plain arrow (DL-557 item 3), so no labelled button here. */}
+            {uiOptionsOn() ? null : (
               <Button
                 variant="outline"
                 size={isPhoneBuild() ? "touch" : "default"}
@@ -2802,7 +2794,6 @@ export function KanbanCardDetail({
               cardId={card.id}
               question={replyTo}
               headingId={replyName?.id ?? titleId}
-              headline={replyName?.headline ?? title}
               client={client}
               onAnswered={(outcome, text) =>
                 answered(card.id, replyTo.id, outcome, text)

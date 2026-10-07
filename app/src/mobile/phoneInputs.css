@@ -379,17 +379,14 @@ html[data-keyboard="open"] [data-card-tight] [data-card-actions-label] {
 /*
  * Folded to its one line, the terminal's keys sheet stays while the reader
  * uses the screen under it, so it stands above the tab bar rather than over
- * it (`PhoneTabBar` says the bar's height). The bar stands above the home
- * bar inside the phone's frame (`MobileShell`), so the sheet stands that far
- * up too, and pads for the home bar itself only where no bar is drawn. The
- * bar's height is 0 or at least its 49pt, so a thousand times it either
+ * it (`PhoneTabBar` says the bar's height). The bar's height takes in the
+ * home bar's strip, which it paints (`MobileShell`), so the sheet stands just
+ * that far up, and pads for the home bar itself only where no bar is drawn.
+ * The bar's height is 0 or at least its 49pt, so a thousand times it either
  * takes nothing or clears any home bar.
  */
 [data-slot="sheet-content"][data-side="bottom"][data-terminal-keys-sheet][data-folded] {
-  bottom: calc(
-    var(--vv-bottom, 0px) + var(--phone-tab-bar-height, 0px) +
-      min(var(--safe-bottom, 0px), var(--phone-tab-bar-height, 0px) * 1000)
-  );
+  bottom: calc(var(--vv-bottom, 0px) + var(--phone-tab-bar-height, 0px));
   padding-bottom: max(
     0px,
     calc(

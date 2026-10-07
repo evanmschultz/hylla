@@ -59,7 +59,7 @@ describe("the phone's tab bar", () => {
     const onTap = drawBar([notes, byId("board")], undefined, null);
     expect(names()).toEqual(["Notes", "Board"]);
     fireEvent.click(screen.getByRole("button", { name: "Notes" }));
-    expect(onTap).toHaveBeenCalledWith(notes);
+    expect(onTap).toHaveBeenCalledWith(notes, expect.any(HTMLButtonElement));
   });
 
   it("marks the open screen, and says which part of the drawer is open", () => {

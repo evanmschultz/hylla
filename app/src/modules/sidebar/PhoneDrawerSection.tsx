@@ -1,9 +1,5 @@
-import { CountBubble } from "@/devOptions/UiOptionParts";
-import {
-  clearTerminalNotice,
-  useSampleNotices,
-  useUiOptions,
-} from "@/devOptions/uiOptions";
+import { CountBubble } from "@/components/ui/count-bubble";
+import { useSampleNotices, useUiOptions } from "@/devOptions/uiOptions";
 import { cn } from "@/lib/utils";
 import { givenTitle, sessionName } from "@/modules/tabs/lib/sessionName";
 import { mirrorsShell } from "@/modules/tabs/lib/shellTabs";
@@ -133,16 +129,13 @@ export function PhoneDrawerSection({
         const count = options === null ? 0 : (notices.terminals[index] ?? 0);
         return (
           <li key={row.key} className="relative">
-            {count > 0 ? (
-              <CountBubble
-                count={count}
-                className="pointer-events-none absolute top-1/2 right-4 -translate-y-1/2"
-              />
-            ) : null}
+            <CountBubble
+              count={count}
+              className="pointer-events-none absolute top-1/2 right-4 -translate-y-1/2"
+            />
             <button
               type="button"
               onClick={() => {
-                if (count > 0) clearTerminalNotice(index);
                 if (row.tabId !== null) onPick(row.tabId);
                 else if (row.session !== null) onOpen(row.session);
               }}
@@ -164,6 +157,9 @@ export function PhoneDrawerSection({
                 )}
               >
                 {row.name}
+                {count > 0 ? (
+                  <span className="sr-only">, {count} new</span>
+                ) : null}
               </span>
               <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-sm text-muted-foreground">
                 <span className="min-w-0 break-words">{runsOn(computer)}</span>

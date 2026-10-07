@@ -1,6 +1,7 @@
 import { Button } from "@/components/ui/button";
+import { CountBubble } from "@/components/ui/count-bubble";
 import { WindowControls } from "@/components/WindowControls";
-import { BackArrow, CountBubble } from "@/devOptions/UiOptionParts";
+import { BackArrow } from "@/devOptions/UiOptionParts";
 import {
   useSampleNotices,
   useScreenTitle,
@@ -249,10 +250,13 @@ function DesktopHeader({
                 strokeWidth={1.75}
               />
               {slim ? (
-                <CountBubble
-                  count={sampleCount}
-                  className="absolute -top-1 -right-1.5"
-                />
+                <>
+                  <CountBubble
+                    count={sampleCount}
+                    className="absolute -top-1 -right-1.5"
+                  />
+                  <span className="sr-only">{sampleCount} new</span>
+                </>
               ) : null}
             </Button>
 
@@ -361,11 +365,13 @@ function DesktopHeader({
         <>
           {minimal &&
             spaceSwitcher({ triggerHidden: true, returnFocus: focusMore })}
-          {tight && (
+          {(tight || slim) && (
             <HeaderMore
               triggerRef={moreRef}
               palette
-              search
+              search={!slim}
+              // E1: the graph's icon left the row, so its way in is here.
+              onOpenGraph={slim ? onOpenGraph : undefined}
               spaces={minimal}
               newTab={minimal || newTabInMore}
               onOpenCommandPalette={onOpenCommandPalette}
@@ -430,8 +436,9 @@ function DesktopTitleStrip({
       >
         <HugeiconsIcon icon={SidebarLeftIcon} size={18} strokeWidth={1.75} />
         <CountBubble count={count} className="absolute -top-1 -right-1.5" />
+        <span className="sr-only">{count} new</span>
       </Button>
-      <BackArrow className="h-8 w-8" />
+      <BackArrow className="ml-0 size-8" />
       <span
         data-tauri-drag-region
         className="pointer-events-none absolute inset-x-40 truncate text-center text-sm font-semibold"

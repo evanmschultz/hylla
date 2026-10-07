@@ -3,65 +3,50 @@
  * Nothing here renders unless the build was made with VITE_HYLLA_UI_OPTIONS=1.
  */
 
+import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { goBack } from "@/lib/back";
 import { LinkDot } from "@/lib/remote/LinkDot";
 import { cn } from "@/lib/utils";
-import type { HyllaSidebarPanel } from "@/modules/sidebar/panels";
-import { ArrowLeft01Icon, Settings01Icon } from "@hugeicons/core-free-icons";
+import { ArrowLeft01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import type * as React from "react";
+import * as React from "react";
+import { createPortal } from "react-dom";
 import {
   formatUiOptions,
-  resetSampleNotices,
+  setPickerOpen,
   setSearchOpen,
   setUiOption,
   UI_OPTION_COUNT,
   type UiOptions,
   useCanGoBack,
   useLinkInfo,
+  useLinkSlot,
+  usePickerOpen,
   useScreenTitle,
   useSearchOpen,
   useUiOptions,
 } from "./uiOptions";
 
-/** A count on an icon: a circle, round by nature (DL-551 item 1). */
-export function CountBubble({
-  count,
-  className,
-}: {
-  count: number;
-  className?: string;
-}): React.ReactElement | null {
-  if (count <= 0) return null;
-  return (
-    <span
-      data-count-bubble=""
-      className={cn(
-        "inline-flex h-[1.125rem] min-w-[1.125rem] items-center justify-center rounded-full bg-destructive px-1 text-[0.6875rem] leading-none font-semibold text-white tabular-nums",
-        className,
-      )}
-    >
-      {count}
-    </span>
-  );
-}
-
 /** The plain back arrow: where you came from, no words (DL-556 item 4). */
 export function BackArrow({
   className,
+  onBack,
 }: {
   className?: string;
+  /** What back does here; by default the app's one way back. */
+  onBack?: () => void;
 }): React.ReactElement {
   const can = useCanGoBack();
   return (
     <button
       type="button"
       aria-label="Back"
-      disabled={!can}
-      onClick={() => goBack()}
+      disabled={onBack === undefined && !can}
+      onClick={() => (onBack ? onBack() : goBack())}
       className={cn(
-        "flex h-9 w-11 shrink-0 items-center justify-center rounded-md text-foreground outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:invisible",
+        // 44 by 44: the smallest target a finger hits reliably.
+        "-ml-2 flex size-11 shrink-0 items-center justify-center rounded-md text-foreground outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:invisible",
         className,
       )}
     >
@@ -75,48 +60,12 @@ export function BackArrow({
   );
 }
 
-/**
- * The thin strip under the phone's status bar (B1, B2): the back arrow at the
- * left, the link dot beside it, and under A3 the screen's name in the middle.
- */
-export function PhoneStrip(): React.ReactElement | null {
-  const opt = useUiOptions();
-  const link = useLinkInfo();
-  const title = useScreenTitle();
-  if (opt === null || opt.B === 3) return null;
-  return (
-    <div
-      data-phone-strip=""
-      className="relative flex h-9 shrink-0 items-center gap-0.5 px-1"
-    >
-      <BackArrow />
-      {link ? (
-        <LinkDot
-          tone={link.tone}
-          label={link.label}
-          detail={link.detail}
-          actions={link.actions}
-          touch
-          strip={opt.B === 1}
-          dotOnly={opt.B === 2}
-        />
-      ) : null}
-      {opt.A === 3 && title !== "" ? (
-        <span className="pointer-events-none absolute inset-x-24 truncate text-center text-sm font-semibold">
-          {title}
-        </span>
-      ) : null}
-    </div>
-  );
-}
-
-/** The screen's name as one small line (A2; A3 too where B3 leaves no strip). */
+/** The screen's name as one small line (A2; A3 too). */
 export function SmallTitle(): React.ReactElement | null {
   const opt = useUiOptions();
   const title = useScreenTitle();
   if (opt === null) return null;
-  const show = opt.A === 2 || (opt.A === 3 && opt.B === 3);
-  if (!show || title === "") return null;
+  if (opt.A === 1 || title === "") return null;
   return (
     <div
       data-small-title=""
@@ -127,28 +76,39 @@ export function SmallTitle(): React.ReactElement | null {
   );
 }
 
-/** The link dot as the bottom bar's last item (B3). */
-export function BarLinkDot(): React.ReactElement | null {
+/**
+ * B2: the dot and its word, folded into the end of the screen's header row.
+ * Drawn into that row's slot; a screen with no header row keeps the strip.
+ */
+export function FoldedLink(): React.ReactElement | null {
   const link = useLinkInfo();
-  if (link === null) return null;
-  return (
-    <div className="flex min-h-[3.0625rem] w-11 shrink-0 items-center justify-center [&_[role=dialog]]:right-0 [&_[role=dialog]]:left-auto">
+  const slot = useLinkSlot();
+  if (link === null || slot === null) return null;
+  return createPortal(
+    <span className="flex shrink-0 items-center [&_[role=dialog]]:right-0 [&_[role=dialog]]:left-auto">
       <LinkDot
         tone={link.tone}
         label={link.label}
         detail={link.detail}
         actions={link.actions}
         touch
-        dotOnly
       />
-    </div>
+    </span>,
+    slot,
   );
+}
+
+/** Whether B2 has a header row to fold into right now. */
+export function useLinkFolded(): boolean {
+  const opt = useUiOptions();
+  const slot = useLinkSlot();
+  return opt?.B === 2 && slot !== null;
 }
 
 const ITEM_NAME: Record<keyof UiOptions, string> = {
   A: "Screen title",
-  B: "Connected strip",
-  C: "Board search",
+  B: "Connected indicator",
+  C: "Board header search",
   D: "Terminal picker",
   E: "Desktop top bar",
 };
@@ -203,38 +163,99 @@ function OptionsPicker(): React.ReactElement {
         </button>
         <button
           type="button"
-          data-uiopt="notices"
-          onClick={resetSampleNotices}
+          onClick={() => setPickerOpen(false)}
           className="h-11 rounded-md border px-3 text-sm"
         >
-          Reset sample notices
+          Close
         </button>
       </div>
     </section>
   );
 }
 
-/** The picker as a drawer view, listed first, only in an options build. */
-export function uiOptionsPanel(): HyllaSidebarPanel {
-  return {
-    id: "uiopt",
-    label: "UI options",
-    icon: Settings01Icon,
-    group: "primary",
-    render: () => <OptionsPicker />,
-  };
+/**
+ * The picker in a sheet of its own, opened by a long press on the bar's
+ * Sidebar item: kept out of the drawer's rail, so the drawer shows as it
+ * would ship.
+ */
+export function OptionsSheet(): React.ReactElement | null {
+  const opt = useUiOptions();
+  const open = usePickerOpen();
+  if (opt === null) return null;
+  return (
+    <Sheet open={open} onOpenChange={setPickerOpen}>
+      <SheetContent
+        side="bottom"
+        showCloseButton={false}
+        aria-describedby={undefined}
+        className="max-h-[85dvh] gap-0 overflow-y-auto"
+      >
+        <SheetTitle className="sr-only">UI options</SheetTitle>
+        <OptionsPicker />
+      </SheetContent>
+    </Sheet>
+  );
 }
 
-/** Several terminals hold notices: which one? D1 a sheet, D2 a list above the bar. */
+/** The grab handle a bottom sheet shows: it says the sheet can be pulled away. */
+function GrabHandle(): React.ReactElement {
+  return (
+    <div aria-hidden="true" className="flex justify-center pt-2 pb-1">
+      <span className="h-1.5 w-10 rounded-full bg-muted-foreground/40" />
+    </div>
+  );
+}
+
+/** The picker's title row: what it asks, and a way out by name. */
+function PickerHead({
+  onCancel,
+  titleAs,
+}: {
+  onCancel: () => void;
+  titleAs: "sheet" | "plain";
+}): React.ReactElement {
+  const words = "Which terminal?";
+  return (
+    <div className="flex min-h-11 shrink-0 items-center gap-2 border-b border-border/60 pr-1 pl-4">
+      {titleAs === "sheet" ? (
+        <SheetTitle className="flex-1 text-base">{words}</SheetTitle>
+      ) : (
+        <h2 className="flex-1 text-base font-semibold">{words}</h2>
+      )}
+      {titleAs === "sheet" ? (
+        <Button variant="ghost" size="touch" onClick={onCancel}>
+          Cancel
+        </Button>
+      ) : (
+        <Button
+          variant="ghost"
+          size="icon-touch"
+          aria-label="Close"
+          onClick={onCancel}
+        >
+          <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Several terminals hold notices: which one? D1 a bottom sheet with a handle
+ * and Cancel; D2 a small list rising from the Terminals item it came from.
+ */
 export function TerminalPicker({
   how,
   open,
   onOpenChange,
+  anchor,
   children,
 }: {
   how: 1 | 2;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** D2: the bar item the list rises from. */
+  anchor: HTMLElement | null;
   children: React.ReactNode;
 }): React.ReactElement | null {
   if (how === 1) {
@@ -246,32 +267,97 @@ export function TerminalPicker({
           aria-describedby={undefined}
           className="max-h-[70dvh] gap-0"
         >
-          <SheetTitle className="flex h-12 shrink-0 items-center border-b border-border/60 px-4 text-base">
-            Which terminal?
-          </SheetTitle>
-          <div className="min-h-0 overflow-y-auto pb-[var(--safe-bottom)]">
-            {children}
-          </div>
+          <GrabHandle />
+          <PickerHead onCancel={() => onOpenChange(false)} titleAs="sheet" />
+          <div className="min-h-0 overflow-y-auto">{children}</div>
         </SheetContent>
       </Sheet>
     );
   }
   if (!open) return null;
   return (
+    <AnchoredList anchor={anchor} onClose={() => onOpenChange(false)}>
+      {children}
+    </AnchoredList>
+  );
+}
+
+/** D2's list: above its bar item, its arrow on that item, kept on screen. */
+function AnchoredList({
+  anchor,
+  onClose,
+  children,
+}: {
+  anchor: HTMLElement | null;
+  onClose: () => void;
+  children: React.ReactNode;
+}): React.ReactElement {
+  const [at, setAt] = React.useState<{
+    left: number;
+    arrow: number;
+    bottom: number;
+  } | null>(null);
+  const boxRef = React.useRef<HTMLDivElement | null>(null);
+  React.useLayoutEffect(() => {
+    const place = () => {
+      const box = boxRef.current;
+      if (anchor === null || box === null) return;
+      const a = anchor.getBoundingClientRect();
+      const width = box.offsetWidth;
+      const gutter = 12;
+      const centre = a.left + a.width / 2;
+      const left = Math.min(
+        Math.max(gutter, centre - width / 2),
+        window.innerWidth - gutter - width,
+      );
+      setAt({
+        left,
+        arrow: centre - left,
+        bottom: window.innerHeight - a.top + 10,
+      });
+    };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [anchor]);
+  React.useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [onClose]);
+  return createPortal(
     <>
       <button
         type="button"
         aria-label="Close"
-        className="fixed inset-0 z-40 cursor-default"
-        onClick={() => onOpenChange(false)}
+        tabIndex={-1}
+        className="fixed inset-0 z-40 cursor-default bg-black/10"
+        onClick={onClose}
       />
       <div
+        ref={boxRef}
         role="dialog"
         aria-label="Which terminal?"
-        className="absolute bottom-full left-1/2 z-50 mb-2 w-[min(20rem,calc(100vw-2rem))] -translate-x-1/2 overflow-hidden rounded-lg border bg-popover shadow-lg"
+        style={
+          at === null
+            ? { visibility: "hidden", left: 0, bottom: 0 }
+            : { left: at.left, bottom: at.bottom }
+        }
+        className="fixed z-50 flex max-h-[min(24rem,calc(100dvh-12rem))] w-[min(20rem,calc(100vw-1.5rem))] flex-col rounded-lg border bg-popover shadow-lg"
       >
-        {children}
+        <PickerHead onCancel={onClose} titleAs="plain" />
+        <div className="min-h-0 overflow-y-auto rounded-b-lg">{children}</div>
+        {at !== null ? (
+          <span
+            aria-hidden="true"
+            style={{ left: at.arrow }}
+            className="absolute top-full -mt-[0.4rem] size-3 -translate-x-1/2 rotate-45 border-r border-b bg-popover"
+          />
+        ) : null}
       </div>
-    </>
+    </>,
+    document.body,
   );
 }
