@@ -133,6 +133,9 @@ keyring = { version = "=3.6.3", default-features = false, features = [
 	"apple-native",
 ] }
 objc2 = "=0.6.4"
+# WHY: a promised or temporary dropped file is copied inside AppKit's drop callback, before
+# macOS removes it; the callback takes a block (DL-542). Already in the build through wry.
+block2 = "=0.6.2"
 # NSUserNotification: a notice's click reaches our own delegate, which the notification plugin
 # drops (src/notices/macos.rs). NSProcessInfo: App Nap activity
 # (src/modules/remote/awake.rs).
