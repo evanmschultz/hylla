@@ -18153,3 +18153,15 @@ they exist; Respond adds a recipient the person did not see.
 Broken if: a phone screen shows the old top bar; the board shows two searches or a search that
 cannot collapse; back goes anywhere other than where you came from; a UI change ships without
 the developer's pick.
+
+## DL-557 · THE BOARD'S STICKY HEADER: BOARD, NEW CARD, A SEARCH ICON THAT EXPANDS; A BACK ARROW WHEN A CARD IS OPEN (dev-ruled 2026-10-07, chat; refines DL-556 item 2)
+
+1. The board's header row holds "Board", "New card" and a magnifying-glass icon. The icon expands
+   into the full board search (keyword and meaning) inside that same row.
+2. The row is sticky on desktop and every iOS size, as search already is.
+3. When a card is open, the row shows the back arrow instead and has no search, because search
+   does not happen inside a card.
+4. The desktop keeps this row; it is not the phone top bar DL-556 removes.
+
+Broken if: the header row scrolls away; search opens outside the row; search is offered while a
+card is open; the row disappears on desktop.
