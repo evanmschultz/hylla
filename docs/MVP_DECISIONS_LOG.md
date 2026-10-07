@@ -18177,3 +18177,16 @@ card is open; the row disappears on desktop.
 
 Broken if: a tap on a text field or the terminal's input line leaves the keyboard closed; a tap
 on terminal output or scrolled-back history opens it.
+
+## DL-559 · PHONE: THE BOTTOM BAR REACHES THE SCREEN EDGE; THE STATUS STRIP GOES; A QUESTION CARD SHOWS ITS QUESTION ONCE (dev-ruled 2026-10-07, card 453fdc8d)
+
+1. The bottom bar's colour runs to the screen edge; its icons stay above the home indicator.
+2. The phone's one-icon status strip is removed. Its contents move: the terminal keys button and
+   owner mark onto the terminal; workspace, language-server, error and AI status to the sidebar at
+   the level you are at; agent activity as a count bubble on the Terminals icon.
+3. A card that is a question shows the question once and one reply box. No "the card above is the
+   question" block, no repeated question panel, no separate "Reply to" header restating it. The
+   same holds everywhere: one thing is shown once, simply.
+
+Broken if: a band of another colour sits under the bottom bar; the status strip returns; a
+question card shows its question or its reply target twice.
