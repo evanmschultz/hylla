@@ -18070,3 +18070,40 @@ the thing being judged.
 
 Broken if: a row, button or chip is a pill; a switch or other naturally round shape is drawn
 square; corners vary by box size instead of by the one setting.
+
+## DL-552 · EFFECT V4 FOR OUR TYPESCRIPT: ONE-TIME 72-HOUR EXCEPTION; PRERELEASE REFACTOR FOLLOWS THE POCOCK ARTICLE (dev-ruled 2026-10-07)
+
+1. The TypeScript Effect library, version 4, may be adopted now. The 72-hour wait is waived ONCE,
+   for this first adoption only: the pin is the newest stable 4.x that a research team confirms
+   (release date, advisories, licence). Later moves of Effect follow the normal 72-hour rule.
+2. How far it goes now — new code only, or all our TypeScript now — is decided on the research
+   and debate team's recommendation (board card on Effect v4). The DL-382 written justification
+   comes from that team before anything is added.
+3. The prerelease refactor and cleanup, done once Hylla dogfoods, follows Matt Pocock's "How to
+   make codebases AI agents love" (https://aihero.dev/how-to-make-codebases-ai-agents-love), with
+   any Effect conversion not done earlier. It is tracked on the prerelease checklist card.
+
+Broken if: a later Effect bump skips the 72-hour wait citing this entry; Effect is added before
+its written justification.
+
+## DL-553 · VALV: A NEW, SEPARATE PACKAGE; THE OLD REPO IS ARCHIVED PUBLIC; MACHINE OWNERSHIP SPLIT (dev-ruled 2026-10-07)
+
+1. The old `evanmschultz/valv` repo is renamed `old-valv-idea`, its README updated, made public
+   and archived, after a history scan for secrets. Nothing from it is reused.
+2. Valv is a new public repo, `hylla-io/valv`, so Hylla can depend on it as a crate. It starts
+   from scratch with its own orchestrator and a slim CLAUDE.md. Mac only; a crate only for MVP; a
+   standalone CLI or TUI is roadmap.
+3. Valv is a vault and security layer that only the user can read, see or edit, through
+   password-controlled interactive surfaces (Face ID on the phone). It does not depend on lagom;
+   the two are alike in spirit only. Its secret store is its own database, separate from
+   settings.db, so it can be fully password-protected. Dev builds allow clearly fake secrets so
+   agents can test it for real. A future TUI would require sudo.
+4. Its API is general, not fitted to Hylla: easy to use in part, extend, or replace (including
+   the level-limiting model), with Hylla using all of it through its settings.
+5. On this machine, Valv's orchestrator owns only `valv-` prefixed resources; Hylla's owns the
+   rest, lagom included. Neither cleans up the other's.
+6. The two orchestrators talk through Claude Code's cross-session messages, only after a test
+   proves a message never reaches a subagent.
+
+Broken if: either orchestrator deletes or cleans the other's resources; a secret value reaches
+the message channel; Valv code depends on Hylla or lagom.
