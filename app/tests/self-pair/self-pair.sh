@@ -62,9 +62,11 @@ hold=${SELFPAIR_HOLD_SECONDS:-0}
 
 repo=$(cd "$here/../../.." && pwd)
 tools="$repo/.claude/tools"
-# Before minutes of building: a list that does not ship refuses now.
+# Before minutes of building: a list that does not ship refuses now. Both apps
+# are built from this checkout, not from a job worktree, so its list is the one
+# the desktop ships and the one declared.
 (( declaring == 0 )) ||
-  python3 -B "$tools/lanes.py" declare "$tag" "$declare_list" --check >/dev/null
+  python3 -B "$tools/lanes.py" declare "$tag" "$declare_list" --check --lane "$repo" >/dev/null
 # The tag is the lane test job, which a bundle identifier carries verbatim.
 python3 -B -c '
 import sys
@@ -171,7 +173,7 @@ say "$sim_out"
 # 4-8. Link on, link minted, typed into the phone, allowed on the desktop,
 #    unlocked, and (with --declare) the list declared: `lanes.py pair`.
 pair_args=(pair "$tag" --port "$wd_port" --udid "$udid" --shot "$shots/terminal.png")
-(( declaring == 0 )) || pair_args+=(--declare "$declare_list")
+(( declaring == 0 )) || pair_args+=(--declare "$declare_list" --lane "$repo")
 python3 -B "$tools/lanes.py" "${pair_args[@]}"
 grep -c 'remote rpc: attached session' "$work/desktop.log" >/dev/null ||
   { echo "self-pair: the desktop logged no attached session" >&2; exit 1; }

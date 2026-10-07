@@ -143,7 +143,7 @@ test.describe("board card delete (live devserver)", () => {
     await expect(ask).toContainText("This can't be undone.");
     // An empty card still says what a delete takes, in words, then the count.
     await expect(ask).toContainText(
-      "Its questions, answers, comments and outcomes go with it.",
+      "Its questions, replies, comments and outcomes go with it.",
     );
     await expect(ask).toContainText("On it now: none of these.");
     const cancel = ask.getByRole("button", { name: "Cancel" });

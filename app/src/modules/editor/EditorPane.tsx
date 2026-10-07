@@ -1,3 +1,4 @@
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { useKeyboardKeys } from "@/mobile/KeyboardKeysBar";
 import { endpointIdFromCompatModel } from "@/modules/ai/config";
 import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
@@ -602,8 +603,11 @@ export const EditorPane = memo(
               onDiscard={draft.discard}
             />
           ) : null}
-          <div className="flex flex-1 items-center justify-center px-6 text-center text-xs text-destructive">
-            {doc.message}
+          <div className="flex flex-1 items-center justify-center p-4">
+            <Alert variant="destructive" data-tone="error" className="max-w-md">
+              <AlertTitle>Can't open this file</AlertTitle>
+              <AlertDescription>{doc.message}</AlertDescription>
+            </Alert>
           </div>
         </div>
       );

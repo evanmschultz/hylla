@@ -167,7 +167,7 @@ function EmptyState() {
         </p>
         <p className="max-w-sm text-xs leading-relaxed text-muted-foreground">
           Type a URL above, or open the{" "}
-          <span className="rounded bg-muted px-1 py-0.5 font-mono text-[0.65625rem]">
+          <span className="rounded-sm bg-muted px-1 py-0.5 font-mono text-[0.65625rem]">
             Ports
           </span>{" "}
           dropdown to jump straight to your running dev server. Public sites

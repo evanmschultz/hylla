@@ -4036,7 +4036,7 @@ impl HyllaServer {
     /// `docs` = **exempt** · `config` grammars = grammar-**only** (exempt) ·
     /// `code` grammars = grammar **+ LSP** (gated). Refuses a CODE-language GDD
     /// write leg whose language has NO server in the BYO L1 registry — placed
-    /// AFTER [`Self::trust_gate`] (docs/archive/GROUP_D_PLAN.md:51) and BEFORE any reserve/
+    /// AFTER [`Self::trust_gate`] and BEFORE any reserve/
     /// disk/graph mutation, so a refusal leaves nothing pinned (the trust gate
     /// itself takes no reserve).
     ///
@@ -4078,7 +4078,7 @@ impl HyllaServer {
     /// code legs — `edit_region`, `create_file`, and a `move_file` DESTINATION.
     /// REMOVAL legs (`delete_file`, `move_file` SOURCE) are NOT gated: removing
     /// bytes / vacating a path makes no structural claim and needs no server, so
-    /// docs/archive/GROUP_D_PLAN.md:51's "every write leg → lsp_gate" reads as "every code-
+    /// the ruled "every write leg → lsp_gate" reads as "every code-
     /// EDITING leg" — a delete of code whose LSP is unregistered still succeeds.
     ///
     /// The grammar-load-failure half of the ratified gate is DROPPED (no reachable

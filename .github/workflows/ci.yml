@@ -36,9 +36,11 @@
 # WHY Python is installed by version (DL-533): the dev tooling is Python, and the
 # runner's own python3 is whatever the image shipped that week. 3.14.8 is the
 # newest stable CPython older than 72h (3.15 is still a release candidate), and
-# the same minor docs/constitution/gate.md asks for locally. Every job that runs
-# Python — the tool and hook suites in `lint`, the Rust tests that start
-# python3 in `test` — installs this one version before its entry point.
+# the version `cargo xtask ci-job lint` and `cargo xtask tool-suites` require
+# locally (`PYTHON` in xtask/src/ci_job.rs). Every job that runs Python — the
+# hook suites in `lint`, the Rust tests that start python3 in `test` — installs
+# this one version before its entry point. The .claude/tools suites run in the
+# local gate only (DL-533 item 5).
 #
 # `fallback: none` on every install-action step here: without it a tool the
 # action has no manifest for is installed by cargo-binstall instead (the
@@ -114,7 +116,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.98.1
+                  toolchain: 1.99.0
 
             - name: Cache cargo build artifacts
               uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
@@ -130,7 +132,7 @@ jobs:
               run: cargo xtask ci-job select --event "$EVENT_NAME" --base "$BASE_SHA" >> "$GITHUB_OUTPUT"
 
     # Lint tier: workflow drift, the static guards, fmt, clippy (deny warnings),
-    # and the .claude/tools tests. Debug build graph only.
+    # and the hook suites. Debug build graph only.
     lint:
         name: lint (guards · fmt · clippy)
         runs-on: ubuntu-latest
@@ -149,7 +151,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.98.1
+                  toolchain: 1.99.0
                   components: rustfmt, clippy
 
             - name: Cache cargo build artifacts
@@ -164,18 +166,11 @@ jobs:
                   # enlarging it. Hard runner loss can also skip the save.
                   cache-on-failure: true
 
-            # The tool and hook suites run under this Python, never the image's.
+            # The hook suites run under this Python, never the image's.
             - name: Install Python
               uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
               with:
                   python-version: 3.14.8
-
-            # The .claude/tools tests confine themselves under /private/tmp, the macOS
-            # temp root Linux lacks.
-            - name: Prepare /private/tmp
-              run: |
-                  sudo mkdir -p /private/tmp
-                  sudo chmod 1777 /private/tmp
 
             # Duplicate crates (cargo-deny bans), every Cargo graph (DL-401).
             - name: Install cargo-deny
@@ -189,11 +184,6 @@ jobs:
             # the pinned ones.
             - name: Install cargo-shear
               run: cargo install --locked cargo-shear --version =1.14.0
-
-            # The scratch tests drive the real lsof, and an image without it fails them as
-            # "lsof unavailable". The local act image ships none; installed only when absent.
-            - name: Install lsof
-              run: command -v lsof || { sudo apt-get update -q && sudo apt-get install -y -q lsof; }
 
             - name: Checks
               run: cargo xtask ci-job lint
@@ -224,7 +214,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.98.1
+                  toolchain: 1.99.0
 
             - name: Cache cargo build artifacts
               uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
@@ -288,7 +278,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.98.1
+                  toolchain: 1.99.0
                   # The default profile is minimal; `lint` is `--workspace` and
                   # cannot reach either excluded manifest, so this job's clippy
                   # is the only one they get.
@@ -357,7 +347,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.98.1
+                  toolchain: 1.99.0
 
             - name: Cache cargo build artifacts
               uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
@@ -407,7 +397,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.98.1
+                  toolchain: 1.99.0
 
             - name: Cache cargo build artifacts
               uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2

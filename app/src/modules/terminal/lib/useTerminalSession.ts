@@ -51,6 +51,7 @@ import {
   configureRendererPool,
   discardRetainedSlot,
   disposeLeafSlot,
+  ensureTerminalFace,
   focusSlot,
   focusSlotOnShow,
   getLiveSlotForLeaf,
@@ -511,6 +512,15 @@ export function ptyIdForLeaf(leafId: number): number | null {
   return sessions.get(leafId)?.pty?.id ?? null;
 }
 
+/**
+ * The desktop's own id for the shell behind `leafId`: the pty it opened
+ * here, or the desktop session this page mirrors. `null` when neither.
+ */
+export function desktopPtyForLeaf(leafId: number): number | null {
+  const s = sessions.get(leafId);
+  return s?.pty?.id ?? s?.remote?.sessionId ?? null;
+}
+
 export function subscribePtyId(leafId: number, cb: () => void): () => void {
   let set = ptyIdListeners.get(leafId);
   if (!set) {
@@ -779,6 +789,8 @@ function ensureSession(
 
   session.ready = (async () => {
     await ensureMonoFontsLoaded();
+    // After detection, which decides what a blank face names.
+    await ensureTerminalFace();
     await document.fonts.ready;
   })();
 

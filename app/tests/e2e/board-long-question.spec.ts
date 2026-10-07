@@ -9,11 +9,11 @@ import { BACKEND_URL } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 
 /**
- * A long board question read and answered, against the LIVE devserver
- * (HYLLA.md §9): the answer box sits under the question in the flow and never
- * covers it, starts at one line and stops at six, the panel resizes by
- * keyboard, typing never moves what the reader is looking at, and a short
- * window still shows the question.
+ * A long board question read and replied to, against the LIVE devserver
+ * (HYLLA.md §9): the reply box is pinned under the thread, never over it, so
+ * it stays in view however far the question scrolls (DL-546 item 2); it
+ * starts at one line and stops at six, typing never moves what the reader is
+ * looking at, and a short window still shows the question.
  *
  * Runs in Chromium and in WebKit, the engine the desktop app renders with:
  * WebKit pulls a scroll position back the moment its scroller shortens, where
@@ -29,7 +29,7 @@ const KANBAN_URL = "/kanban.html";
 const HEADLINE = "Which way should long board questions be shown?";
 /** The last line of the seeded question. */
 const LAST_LINE = "B: the answer box stays in reach";
-/** The most lines the answer box grows to (`ANSWER_MAX_LINES`). */
+/** The most lines the reply box grows to (`COMPOSER_MAX_LINES`). */
 const MAX_LINES = 6;
 
 interface FreeCard {
@@ -68,8 +68,8 @@ async function openLongQuestion(page: Page, card: FreeCard) {
     detail,
     body: detail.getByTestId("kanban-card-body"),
     question,
-    form: question.getByTestId("kanban-answer-form"),
-    box: question.getByRole("textbox", { name: `Your answer to: ${HEADLINE}` }),
+    form: detail.getByTestId("kanban-answer-form"),
+    box: detail.getByRole("textbox", { name: `Your reply to: ${HEADLINE}` }),
   };
 }
 
@@ -93,7 +93,7 @@ async function seenAt(page: Page, body: Locator, fraction: number) {
 }
 
 test.describe("long board question (live devserver)", () => {
-  test("the answer box sits under the question and stops at six lines", async ({
+  test("the reply box is pinned under the thread and stops at six lines", async ({
     page,
   }, testInfo) => {
     const project = testInfo.project.name;
@@ -107,7 +107,7 @@ test.describe("long board question (live devserver)", () => {
     );
     await expect(box).toBeFocused();
 
-    await question.getByText("Show full question").click();
+    await question.getByRole("button", { name: /^Show full question/ }).click();
     // The question is Markdown (DL-464): its numbered lines are a list, and
     // the tenth is its tenth item.
     const midLine = question
@@ -123,29 +123,40 @@ test.describe("long board question (live devserver)", () => {
     }));
     expect(scrollHeight).toBeGreaterThan(clientHeight * 1.5);
 
-    // Mid-question: nothing is pinned over the text. The form is in the flow,
-    // below the question, so the whole scroller shows question.
+    // Mid-question: nothing is pinned OVER the text. The form is pinned
+    // under the thread's scroller, outside it, so the whole scroller shows
+    // question, and the box shows too.
     await body.evaluate((el) => {
       el.scrollTop = (el.scrollHeight - el.clientHeight) / 3;
     });
     expect(
-      await form.evaluate((el) => getComputedStyle(el).position),
-      "the form is never sticky",
-    ).not.toBe("sticky");
+      await form.evaluate(
+        (el) =>
+          el.closest('[data-testid="kanban-card-body"]') === null &&
+          !["sticky", "fixed", "absolute"].includes(
+            getComputedStyle(el).position,
+          ),
+      ),
+      "the form is outside the scroller, never laid over it",
+    ).toBe(true);
     for (const at of [0.1, 0.5, 0.95]) {
       expect(await seenAt(page, body, at), `question at ${at}`).toEqual({
         inForm: false,
         inQuestion: true,
       });
     }
-    const questionBottom = await question
-      .locator("details[open] > div")
-      .first()
-      .evaluate((el) => el.getBoundingClientRect().bottom);
+    const bodyBottom = (await body.boundingBox()) ?? { y: 0, height: 0 };
     const formTop = (await form.boundingBox())?.y ?? 0;
-    expect(formTop, "the form sits under the question").toBeGreaterThanOrEqual(
-      questionBottom - 1,
+    expect(formTop, "the form sits under the thread").toBeGreaterThanOrEqual(
+      bodyBottom.y + bodyBottom.height - 1,
     );
+    // The box stays in view at the thread's top and at its end.
+    for (const top of [0, Number.MAX_SAFE_INTEGER]) {
+      await body.evaluate((el, at) => {
+        el.scrollTop = at;
+      }, top);
+      await expect(box).toBeInViewport({ ratio: 1 });
+    }
 
     // Typing while reading the END of the question: the text lands and the
     // question does not move. Real key presses, so the box re-measures its
@@ -188,9 +199,28 @@ test.describe("long board question (live devserver)", () => {
     await page.keyboard.type("Short again.");
     await expect.poll(heightOf).toBeCloseTo(oneLine, 0);
     // No grip: the box's size follows its text alone.
-    await expect(
-      form.getByRole("separator", { name: "Resize answer box" }),
-    ).toHaveCount(0);
+    await expect(form.getByRole("separator")).toHaveCount(0);
+
+    // The box's text sits well inside its edges, and so does the thread's.
+    const inset = await box.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return Math.min(
+        Number.parseFloat(s.paddingLeft),
+        Number.parseFloat(s.paddingRight),
+        Number.parseFloat(s.paddingTop),
+      );
+    });
+    expect(inset, "the box's text clears its border").toBeGreaterThanOrEqual(
+      12,
+    );
+    const questionInset = await question.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return Math.min(
+        Number.parseFloat(s.paddingLeft),
+        Number.parseFloat(s.paddingTop),
+      );
+    });
+    expect(questionInset).toBeGreaterThanOrEqual(12);
 
     // The card takes the board's own area (DL-460): the board's width is its
     // width, with no handle of its own.
@@ -231,7 +261,9 @@ test.describe("long board question (live devserver)", () => {
       await expect(box).toBeFocused();
 
       // Clickable, not under the box.
-      await question.getByText("Show full question").click({ timeout: 5_000 });
+      await question
+        .getByRole("button", { name: /^Show full question/ })
+        .click({ timeout: 5_000 });
       await expect(
         question
           .locator("[data-card-text] li")
@@ -260,9 +292,9 @@ test.describe("long board question (live devserver)", () => {
         el.scrollTop = el.scrollHeight;
       });
       await box.focus();
-      // The card ends with its Delete section, so at the very end the box is
-      // out of sight and the engine brings it back, WebKit a frame after the
-      // focus. The place it settles is what typing must not move.
+      // The pinned box is in sight, so focus scrolls nothing; WebKit settles a
+      // frame after the focus all the same. Where it settles is what typing
+      // must not move.
       const settled = () =>
         body.evaluate(
           (el) =>

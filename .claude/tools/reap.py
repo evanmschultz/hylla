@@ -58,7 +58,10 @@ every keep with its reason:
                                            in SWEEP_PREFIXES, or `lanes.py` refuses the lane
     hylla-lanetest-<job>                   when no registered lane worktree owns <job>, through
                                            `lanetest.release`: recorded processes stopped by exact
-                                           pid + identity, `cas-sim-<job>-*` simulators deleted
+                                           pid + identity, `cas-sim-<job>-*` simulators deleted;
+                                           one with no marker, or a loose
+                                           hylla-lanetest-<job>.log file: NEVER, listed with size
+                                           and age, since a card may cite it
     hylla-seeds                            NEVER: lanes.py's warm seeds, idle by design
     hylla-evidence-* (dir or file)         NEVER, on every deleting path: agent evidence
     hylla-* / cas-* / bage-gate-* dirs under the scratch root, and
@@ -117,6 +120,9 @@ symlink, NEVER_CLEAN, and the standing gate dirs unless --standing.
     python3 -B reap.py lane <lane>        delete a removed lane's build dirs, every suffix in
                                           LANE_BUILD_SUFFIXES; refuses a live lane
     python3 -B reap.py orphans            print `lane <x>` / `unit <y>` lines, each a valid reap argv
+    python3 -B reap.py evidence-report    list every hylla-evidence-* entry with size and age,
+                                          oldest first; REPORT ONLY: whether a live card or open
+                                          lane still links it is the orchestrator's check
     python3 -B reap.py free               check the declared free-space minimum
     python3 -B reap.py where              print the resolved scratch paths for agent briefs
     python3 -B reap.py root               print the resolved, marker-verified scratch root
@@ -133,7 +139,9 @@ symlink, NEVER_CLEAN, and the standing gate dirs unless --standing.
                                           every session rather than one exporting shell
 
 Every sweep ends with the `worktrees.py stale` report (report only): merged branches and leftover
-worktrees are git trash, and a sweep is where someone is already looking at trash. Then `devices.py`
+worktrees are git trash, and a sweep is where someone is already looking at trash. Then the
+`lanetest.py orphans` report (report only): test-app state under ~/Library that no lane, test dir
+or process owns, with the command that clears it. Then `devices.py`
 sweeps the two resources this module cannot see — orphaned iOS simulators and the containers and
 volumes act leaves behind — under its own ownership rule: a name this tooling minted and nothing else.
 
@@ -1343,7 +1351,7 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
     now = time.time() if now is None else now
     du_unknown = du or (lambda p: _du_bytes(p, UNKNOWN_DU_TIMEOUT_S))
     du = du or _du_bytes
-    report = {"deleted": [], "kept": [], "failed": [], "notes": [], "unknown": [],
+    report = {"deleted": [], "kept": [], "failed": [], "notes": [], "unknown": [], "leftovers": [],
               "dry_run": dry_run}
     units = live_units(registry or registry_path(repo))
     snap = (lsof or lsof_snapshot)()
@@ -1414,7 +1422,7 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
         stamped = set()
         for name in names:
             if name.startswith(TESTDIR_PREFIX):
-                _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report)
+                _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report, now)
                 continue
             if _foreign_lane(name):
                 if _sweep_foreign_lane(name, root_real, keep, consider):
@@ -1510,15 +1518,22 @@ def _sweep_foreign_lane(name, root_real, keep, consider):
     return True
 
 
-def _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report):
+def _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report, now=None):
     """A killed lane's test runtime: stop its recorded processes and simulators, delete its data.
 
     Same ownership rule as a lane build dir — a registered lane owning the job keeps it, an
     undecidable listing keeps it — then `lanetest.release`, which refuses a dir it did not mint.
+
+    An UNMARKED dir or a loose `<prefix><job>.log` file that no lane owns is REPORTED in
+    `report["leftovers"]` with size and age, and never deleted: agents have kept reference data
+    and verify logs there that board cards cite, and that link is not visible from here.
     """
     import lanetest
     path = os.path.join(root_real, name)
     job = name[len(TESTDIR_PREFIX):]
+    loose_log = (job.endswith(".log") and os.path.isfile(path) and not os.path.islink(path))
+    if loose_log:
+        job = job[:-len(".log")]
     if not lanetest.valid_job(job):
         report["kept"].append((path, "name is not a lane test dir this tooling mints"))
         return
@@ -1530,6 +1545,15 @@ def _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report):
         return
     if not _still_unowned(repo, job, report):
         report["kept"].append((path, "a lane worktree claimed it between the listing and the delete"))
+        return
+    unmarked = (os.path.isdir(path) and not os.path.islink(path)
+                and not os.path.lexists(os.path.join(path, lanetest.MARKER)))
+    if loose_log or unmarked:
+        try:
+            age = (time.time() if now is None else now) - _newest_mtime(path)
+        except OSError:
+            age = None
+        report.setdefault("leftovers", []).append((path, du(path), age))
         return
     size = du(path) if os.path.isdir(path) and not os.path.islink(path) else -1
     try:
@@ -1776,6 +1800,11 @@ def _print_sweep(report):
         print(f"keep {path}: {why}")
     for path, err in report["failed"]:
         print(f"FAILED delete {path}: {err}")
+    for path, size, age in report.get("leftovers", []):
+        days = "?" if age is None else f"{age / 86400:.1f}d"
+        mib = "?" if size < 0 else f"{size / 2**20:.1f} MiB"
+        print(f"NOTE unmarked lane test leftover {path} ({mib}, {days} old): no lane owns it; "
+              "reported, never deleted, since a card may cite it")
     unknown = report.get("unknown", [])
     for path, size, mtime, held in unknown:
         when = "?" if mtime is None else time.strftime("%Y-%m-%d %H:%M", time.localtime(mtime))
@@ -1816,6 +1845,67 @@ def print_git_trash(repo=None):
         return 1
 
 
+def evidence_report(root=None, now=None, du=None):
+    """[(path, bytes, age in seconds or None)] for every `hylla-evidence-*` entry, oldest first.
+
+    REPORT ONLY: evidence lives while a live card or open lane links it (DL-540), and that link is
+    on the board, which this cannot read. A symlink is sized as itself and never followed.
+    """
+    root_real = os.path.realpath(_root(root))
+    now = time.time() if now is None else now
+    du = du or (lambda p: _du_bytes(p, UNKNOWN_DU_TIMEOUT_S))
+    rows = []
+    for name in sorted(os.listdir(root_real)):
+        if not name.casefold().startswith(EVIDENCE_PREFIX.casefold()):
+            continue
+        path = os.path.join(root_real, name)
+        try:
+            age = now - _newest_mtime(path)
+        except OSError:
+            age = None
+        size = os.lstat(path).st_size if os.path.islink(path) else du(path)
+        rows.append((path, size, age))
+    return sorted(rows, key=lambda r: (r[2] is None, -(r[2] or 0), r[0]))
+
+
+def _print_evidence(rows):
+    for path, size, age in rows:
+        days = "?" if age is None else f"{age / 86400:.1f}d"
+        mib = "?" if size < 0 else f"{size / 2**20:.1f} MiB"
+        print(f"{mib:>12}  {days:>7}  {path}")
+    total = sum(s for _, s, _ in rows if s > 0)
+    print(f"{len(rows)} entries, {_gib(total)}. Report only: nothing deleted; evidence goes once no "
+          "live card or open lane links it (DL-540).")
+    return 0
+
+
+def print_library_orphans(root=None, repo=None, lsof=None):
+    """The `lanetest.py orphans` listing as sweep report lines, never a delete.
+
+    WHY HERE: test-app state lives under ~/Library, outside every root this sweep reads, and a
+    leftover nobody is shown is never cleared. Imported here, not at module top: lanetest imports
+    reap. A failed report exits non-zero rather than letting a sweep look clean.
+    """
+    import lanetest
+    try:
+        rep = lanetest.orphans(root=root, repo=repo, lsof=lsof)
+    except (ReapError, lanetest.LaneTestError, OSError) as e:
+        print(f"FAILED lane test app state report: {e}")
+        return 1
+    by_job = {}
+    for path in rep["deleted"]:
+        by_job.setdefault(lanetest.library_ident(path), []).append(path)
+    for ident, paths in sorted(by_job.items()):
+        print(f"NOTE lane test app state nothing owns: {ident} ({len(paths)} paths under "
+              f"{lanetest.LIBRARY})")
+    if rep["kept"]:
+        print(f"NOTE lane test app state kept for {len(rep['kept'])} identifiers; "
+              "`lanetest.py orphans` says why")
+    if by_job:
+        print("NOTE clear it with: python3 -B .claude/tools/lanetest.py orphans --execute")
+    return 1 if rep["failed"] else 0
+
+
 def sweep_devices(dry_run=False):
     """The simulator and act-container arms (`devices.py`).
 
@@ -1854,6 +1944,7 @@ def main(argv):
                 return 2
         code = _print_sweep(sweep(**kw))
         code = max(code, print_git_trash())
+        code = max(code, print_library_orphans())
         return max(code, sweep_devices(kw.get("dry_run", False)))
     if argv and argv[0] == "clean-targets":
         kw = {}
@@ -1880,6 +1971,8 @@ def main(argv):
         for kind, ident in list_orphans():
             print(f"{kind} {ident}")
         return 0
+    if argv == ["evidence-report"]:
+        return _print_evidence(evidence_report())
     if argv == ["free"]:
         check_free([_root(None)])
         print("free space above the declared minimum")

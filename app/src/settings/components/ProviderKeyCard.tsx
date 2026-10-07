@@ -177,7 +177,7 @@ export function ProviderKeyCard({
         <div className="flex items-center gap-1.5">
           <code
             className={cn(
-              "flex-1 truncate rounded bg-muted/40 px-2 py-1 font-mono text-[0.6875rem] text-muted-foreground",
+              "flex-1 truncate rounded-sm bg-muted/40 px-2 py-1 font-mono text-[0.6875rem] text-muted-foreground",
             )}
           >
             {maskKey(currentKey ?? "")}

@@ -214,6 +214,140 @@ fn a_leftover_wrapper_of_the_same_id_leaves_the_binary_whole() {
     );
 }
 
+/// Every variable through which a program finds a home names the launch's
+/// own, so the app reaches nothing of the developer's through any of them.
+#[test]
+fn every_home_variable_names_the_launch_home() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path().join("launch.home");
+    let vars = background::home_env(&home);
+    let names: Vec<&str> = vars.iter().map(|(k, _)| *k).collect();
+    for want in [
+        "HOME",
+        "CFFIXED_USER_HOME",
+        "ZDOTDIR",
+        "HISTFILE",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+    ] {
+        assert!(names.contains(&want), "{want} is not set: {names:?}");
+    }
+    for (key, value) in &vars {
+        assert!(
+            Path::new(value).starts_with(&home),
+            "{key}={value} is outside {}",
+            home.display()
+        );
+        if *key != "HISTFILE" {
+            assert!(Path::new(value).is_dir(), "{key}={value} was not made");
+        }
+    }
+    let startup = [".zshenv", ".zprofile", ".zshrc", ".zlogin"];
+    assert!(
+        startup.iter().all(|f| !home.join(f).exists()),
+        "ZDOTDIR holds a startup file"
+    );
+}
+
+/// The cleanup steps for `id`, recorded instead of run: nothing here touches
+/// a file or runs a program.
+fn cleanup_steps(home: &Path, account: Option<&Path>, id: &str) -> Vec<background::Forget> {
+    let mut steps = Vec::new();
+    background::forget_bundle_state_with(home, account, id, &mut |step| steps.push(step));
+    steps
+}
+
+/// A launch's cleanup names that launch's own id and nothing else: the
+/// launch home's state, then its preferences through `defaults` and as the
+/// one plist cfprefsd wrote under the account's home.
+#[test]
+fn the_cleanup_removes_only_the_launchs_own_state() {
+    use background::Forget;
+    let home = Path::new("/Volumes/HyllaBuild/fake/app.hylla.test.bg-4242.home");
+    let account = Path::new("/Volumes/HyllaBuild/fake/account");
+    let id = "app.hylla.test.bg-4242";
+    let steps = cleanup_steps(home, Some(account), id);
+
+    let runs: Vec<&Vec<String>> = steps
+        .iter()
+        .filter_map(|s| match s {
+            Forget::Run(argv) => Some(argv),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        runs,
+        [&vec![
+            "defaults".to_owned(),
+            "delete".to_owned(),
+            id.to_owned()
+        ]]
+    );
+
+    let in_account: Vec<&PathBuf> = steps
+        .iter()
+        .filter_map(|s| match s {
+            Forget::RemoveDir(p) | Forget::RemoveFile(p) if p.starts_with(account) => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        in_account,
+        [&account.join("Library/Preferences/app.hylla.test.bg-4242.plist")],
+        "{steps:#?}"
+    );
+
+    let own = |name: &str| {
+        name == id || name == format!("{id}.plist") || name == format!("{id}.savedState")
+    };
+    for step in &steps {
+        if let Forget::RemoveDir(p) | Forget::RemoveFile(p) = step {
+            assert!(
+                p.starts_with(home.join("Library"))
+                    || p.starts_with(account.join("Library/Preferences")),
+                "{} is outside the launch home and the account's Preferences",
+                p.display()
+            );
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            assert!(own(name), "{} is not named by {id}", p.display());
+        }
+    }
+}
+
+/// Without an account home the preferences go through `defaults` only, and
+/// an id `launch` never mints is never acted on: `defaults delete` takes any
+/// domain, and a wrong one is another app's settings.
+#[test]
+fn the_cleanup_refuses_an_id_no_launch_made() {
+    use background::Forget;
+    let home = Path::new("/Volumes/HyllaBuild/fake/launch.home");
+    let account = Path::new("/Volumes/HyllaBuild/fake/account");
+    let steps = cleanup_steps(home, None, "app.hylla.test.bg-7");
+    assert!(
+        steps
+            .iter()
+            .all(|s| !matches!(s, Forget::RemoveFile(p) if p.starts_with(account))),
+        "{steps:#?}"
+    );
+    assert!(
+        steps.iter().any(|s| matches!(s, Forget::Run(_))),
+        "{steps:#?}"
+    );
+    for id in [
+        "com.apple.finder",
+        "app.hylla.test.bg-",
+        "app.hylla.test.bg-12/../x",
+        "app.hylla.test.bg-12 -g",
+        "app.hylla",
+        "",
+    ] {
+        let steps = cleanup_steps(home, Some(account), id);
+        assert!(steps.is_empty(), "{id:?} was acted on: {steps:#?}");
+    }
+}
+
 #[test]
 fn a_directory_the_suite_did_not_make_is_never_replaced() {
     let dir = tempfile::tempdir().expect("tempdir");

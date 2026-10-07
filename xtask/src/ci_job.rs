@@ -97,8 +97,6 @@ pub enum Probe {
     Reports(&'static str, &'static [&'static str], &'static str),
     /// A file relative to the workspace root.
     File(&'static str),
-    /// An absolute directory the job's scripts require.
-    Dir(&'static str),
 }
 
 pub struct Tool {
@@ -171,6 +169,16 @@ const CARGO_SHEAR: Tool = Tool {
            cargo install --locked cargo-shear --version =1.14.0",
 };
 
+/// The dev tooling's Python, pinned exactly (DL-533 item 1): the version every `python-version:`
+/// in ci.yml installs. Reports, not OnPath: a suite green under another interpreter proves
+/// nothing about CI's.
+pub const PYTHON: Tool = Tool {
+    what: "python3 3.14.8",
+    probe: Probe::Reports("python3", &["--version"], "Python 3.14.8"),
+    hint: "install CPython 3.14.8, the version .github/workflows/ci.yml pins (DL-533), and put \
+           it first on PATH as python3",
+};
+
 /// What cannot reach the Tauri suites. Each entry is prose or process state that no build
 /// compiles and no test reads — `out_of_tree_reads_are_never_on_the_unaffected_list` scans every
 /// crate those suites build for manifest-relative and `include*!` reads and fails if one lands
@@ -182,7 +190,7 @@ pub const TAURI_UNAFFECTED: &[Unaffected] = &[
     Unaffected::UnderWithExt("docs/", ".md"),
     // Measured evidence and captured transcripts, written after the fact.
     Unaffected::Under("docs/evidence/"),
-    // Agent personas, cascade Python, hooks: nothing a Tauri build or test runs.
+    // Dev tooling, hooks and settings: nothing a Tauri build or test runs.
     Unaffected::Under(".claude/"),
     // The code-graph index, regenerated from the tree.
     Unaffected::Under("graphify-out/"),
@@ -222,17 +230,7 @@ pub const JOBS: &[Job] = &[
             CLIPPY,
             CARGO_DENY,
             CARGO_SHEAR,
-            Tool {
-                what: "python3",
-                probe: Probe::OnPath(&["python3"]),
-                hint: "install Python 3 (python.org or your package manager)",
-            },
-            Tool {
-                what: "/private/tmp",
-                probe: Probe::Dir("/private/tmp"),
-                hint: "sudo mkdir -p /private/tmp && sudo chmod 1777 /private/tmp \
-                       (the cascade scratch tests confine themselves under it)",
-            },
+            PYTHON,
         ],
     },
     Job {
@@ -477,19 +475,8 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
                 "warnings",
             ],
         ),
-        // The sweep deletes scratch without asking, so its guards need a test nothing skips.
-        cmd(root, "python3", &["-B", ".claude/tools/reap_test.py"]),
-        cmd(root, "python3", &["-B", ".claude/tools/worktrees_test.py"]),
-        // land.py commits and merges; its refusals are what stop a bad merge.
-        cmd(root, "python3", &["-B", ".claude/tools/land_test.py"]),
-        // The graph rebuild land and lanes wait on; its refusals keep a stale graph from passing.
-        cmd(root, "python3", &["-B", ".claude/tools/lanegraph_test.py"]),
-        // targetgc.py must stay report-only; its suite locks the absence of a delete path.
-        cmd(root, "python3", &["-B", ".claude/tools/targetgc_test.py"]),
-        // The device sweep deletes simulators and containers; its refusals need the same lock.
-        cmd(root, "python3", &["-B", ".claude/tools/devices_test.py"]),
-        // The check that fails an agent whose app or simulator takes the developer's front app.
-        cmd(root, "python3", &["-B", ".claude/tools/focus_test.py"]),
+        // The `.claude/tools` suites are not here: they drive this Mac's lanes and devices, so
+        // the local gate runs them (`cargo xtask tool-suites`, DL-533 item 5).
         // The hook that keeps cargo builds on the scratch volume; a refusal nothing runs is
         // a refusal that has quietly stopped firing.
         cmd(
@@ -945,7 +932,7 @@ fn run_step(root: &Path, step: &Step) -> Result<()> {
     }
 }
 
-fn probe(root: &Path, p: &Probe) -> bool {
+pub(crate) fn probe(root: &Path, p: &Probe) -> bool {
     match p {
         Probe::OnPath(names) => names.iter().any(|n| on_path(n)),
         Probe::Runs(program, args) => Command::new(program)
@@ -968,7 +955,6 @@ fn probe(root: &Path, p: &Probe) -> bool {
                         .starts_with(prefix)
             }),
         Probe::File(rel) => root.join(rel).is_file(),
-        Probe::Dir(abs) => Path::new(abs).is_dir(),
     }
 }
 
@@ -1549,18 +1535,16 @@ mod tests {
         }
     }
 
-    /// A Python suite dropped from `lint` is a set of refusals no gate runs.
+    /// A hook suite dropped from `lint` is a set of refusals no gate runs; a tools suite in it is
+    /// one hosted CI runs against a Mac it is not (DL-533 item 5).
     #[test]
     fn lint_runs_every_guard_suite() {
         let l = labels("lint");
+        assert!(
+            !l.iter().any(|s| s.contains(".claude/tools/")),
+            "lint runs a .claude/tools suite; the local gate owns those: {l:?}"
+        );
         for suite in [
-            ".claude/tools/reap_test.py",
-            ".claude/tools/worktrees_test.py",
-            ".claude/tools/land_test.py",
-            ".claude/tools/lanegraph_test.py",
-            ".claude/tools/targetgc_test.py",
-            ".claude/tools/devices_test.py",
-            ".claude/tools/focus_test.py",
             ".claude/hooks/cargo_target_guard_test.py",
             ".claude/hooks/secret_guard_test.py",
             ".claude/hooks/fail_closed_test.py",
@@ -1577,12 +1561,10 @@ mod tests {
         }
     }
 
-    /// A hook suite added beside the others is a guard no gate runs until someone lists it, so
-    /// each directory is the list: every one runs in `lint` unless it is named here as no guard.
+    /// A hook suite added beside the others is one no gate runs until someone lists it, so each
+    /// directory is the list: every one runs in `lint`.
     #[test]
     fn lint_runs_every_hook_suite_on_disk() {
-        // A hook that reminds; it refuses no tool call.
-        const NOT_GUARDS: [&str; 1] = ["wave_hygiene_test.py"];
         let l = labels("lint");
         // Positive control per directory: an empty or unreadable one must not pass as "all
         // listed".
@@ -1592,7 +1574,7 @@ mod tests {
             for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {rel}: {e}")) {
                 let name = entry.expect("dir entry").file_name();
                 let name = name.to_string_lossy();
-                if !name.ends_with("_test.py") || NOT_GUARDS.contains(&name.as_ref()) {
+                if !name.ends_with("_test.py") {
                     continue;
                 }
                 seen += 1;
@@ -1814,6 +1796,30 @@ mod tests {
             "{CI_WORKFLOW} does not run `{install}`"
         );
         assert!(CARGO_SHEAR.hint.contains(&install), "{}", CARGO_SHEAR.hint);
+    }
+
+    /// The local probe and every hosted install name one Python, so a hook suite green here is
+    /// green under CI's interpreter.
+    #[test]
+    fn the_python_pin_matches_every_hosted_install() {
+        let Probe::Reports("python3", _, want) = PYTHON.probe else {
+            panic!("the Python probe must read python3's version");
+        };
+        let version = want.strip_prefix("Python ").unwrap();
+        assert!(PYTHON.hint.contains(version), "{}", PYTHON.hint);
+        let yaml = std::fs::read_to_string(root().join(CI_WORKFLOW)).unwrap();
+        let installs: Vec<&str> = yaml
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("python-version:"))
+            .map(|v| v.trim().trim_matches(['"', '\'']))
+            .collect();
+        assert!(!installs.is_empty(), "{CI_WORKFLOW} installs no Python");
+        assert!(
+            installs.iter().all(|v| *v == version),
+            "{CI_WORKFLOW} installs {installs:?}; the probe pins {version}"
+        );
+        let lint: Vec<&str> = job("lint").unwrap().tools.iter().map(|t| t.what).collect();
+        assert!(lint.contains(&PYTHON.what), "{lint:?}");
     }
 
     /// osv-scanner judges vulnerabilities; cargo-deny judges yanked crates, licences and sources.

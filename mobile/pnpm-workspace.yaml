@@ -1,0 +1,7 @@
+minimumReleaseAge: 4320
+minimumReleaseAgeStrict: true
+overrides:
+  # WHY: GHSA-68fv-2mgg-jv7q is fixed in 1.2.2; postcss (via vite, dev)
+  # resolved 1.2.1. The pin keeps a re-resolve from landing back on 1.2.1.
+  # 1.2.2 is the newest, older than 72h and inside postcss's ^1.2.1.
+  "source-map-js@^1": 1.2.2

@@ -82,6 +82,12 @@ type Props = {
   onAttachToAgent?: (path: string) => void;
   gitStatus?: GitStatusSnapshot | null;
   /**
+   * Told the folder a person choosing a folder here means: the folder row
+   * selected, else the folder on screen. Lets the same browser choose a
+   * folder, as it does when a project's attachments need one.
+   */
+  onFolderShown?: (folder: string) => void;
+  /**
    * One folder at a time, moved through by a finger, as on the phone. The
    * phone build's own default; a page showing the phone's list elsewhere says
    * so.
@@ -103,6 +109,7 @@ export type ExplorerRow =
       path: string;
       name: string;
       isDir: boolean;
+      isLink: boolean;
       isExpanded: boolean;
       depth: number;
       gitignored: boolean;
@@ -114,6 +121,7 @@ export type ExplorerRow =
       path: string;
       name: string;
       isDir: boolean;
+      isLink: boolean;
       isExpanded: boolean;
       depth: number;
       gitignored: boolean;
@@ -393,7 +401,9 @@ function buildRows(
     if (node?.status !== "loaded") return;
     for (const entry of node.entries) {
       const path = joinPath(parent, entry.name);
-      const isDir = entry.kind === "dir";
+      const isLink = entry.kind === "symlink";
+      // A link shows as a folder only once the person has opened it as one.
+      const isDir = entry.kind === "dir" || (isLink && expandedPaths.has(path));
       const expanded = isDir && expandedPaths.has(path);
       const isRenaming = renaming === path;
       const gitignored = parentIgnored || entry.gitignored;
@@ -405,6 +415,7 @@ function buildRows(
           path,
           name: entry.name,
           isDir,
+          isLink,
           isExpanded: expanded,
           depth,
           gitignored,
@@ -418,6 +429,7 @@ function buildRows(
           path,
           name: entry.name,
           isDir,
+          isLink,
           isExpanded: expanded,
           depth,
           gitignored,
@@ -472,6 +484,7 @@ export const FileExplorer = memo(
       onRevealInTerminal,
       onAttachToAgent: attachWhenChatOn,
       gitStatus,
+      onFolderShown,
       drill = isPhoneBuild(),
     },
     ref,
@@ -589,14 +602,34 @@ export const FileExplorer = memo(
       [beginMove, drill, expand, refresh, toggle],
     );
 
+    const { linkIsDir } = tree;
+    const openLink = useCallback(
+      (path: string) => {
+        void linkIsDir(path).then(
+          (isDir) => (isDir ? openFolder(path) : onOpenFile(path)),
+          // A link that leads nowhere opens as a file, so the editor shows
+          // the OS's own error for it.
+          () => onOpenFile(path),
+        );
+      },
+      [linkIsDir, onOpenFile, openFolder],
+    );
+
     const rowActions = useMemo<RowActions>(
       () => ({
         toggle: openFolder,
+        openLink,
         beginRename: tree.beginRename,
         commitRename: tree.commitRename,
         cancelRename: tree.cancelRename,
       }),
-      [openFolder, tree.beginRename, tree.commitRename, tree.cancelRename],
+      [
+        openFolder,
+        openLink,
+        tree.beginRename,
+        tree.commitRename,
+        tree.cancelRename,
+      ],
     );
     const renameInProgress =
       tree.renaming !== null || tree.pendingCreate !== null;
@@ -659,6 +692,16 @@ export const FileExplorer = memo(
         setSelectedPath(null);
       }
     }, [entryIndexByPath, selectedPath]);
+
+    // The folder a person choosing one means: the folder row they selected,
+    // or else the folder on screen.
+    const folderShown =
+      selectedPath !== null && isDirAt(selectedPath) === true
+        ? selectedPath
+        : (listRoot ?? rootPath);
+    useEffect(() => {
+      if (folderShown !== null) onFolderShown?.(folderShown);
+    }, [folderShown, onFolderShown]);
 
     const selectedRowIndex =
       selectedPath !== null ? entryIndexByPath.get(selectedPath) : undefined;
@@ -1005,6 +1048,7 @@ export const FileExplorer = memo(
           const row = rows[idx];
           if (row.kind !== "entry") break;
           if (row.isDir) openFolder(row.path);
+          else if (row.isLink) openLink(row.path);
           else onOpenFile(row.path);
           break;
         }
@@ -1021,6 +1065,7 @@ export const FileExplorer = memo(
               path={row.path}
               name={row.name}
               isDir={row.isDir}
+              isLink={row.isLink}
               isExpanded={row.isExpanded}
               depth={row.depth}
               actions={rowActions}

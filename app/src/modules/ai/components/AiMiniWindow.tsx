@@ -238,7 +238,7 @@ function PlanModeStrip() {
       <button
         type="button"
         onClick={() => disable()}
-        className="rounded px-1.5 py-0.5 text-[0.65625rem] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+        className="rounded-sm px-1.5 py-0.5 text-[0.65625rem] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
       >
         Exit
       </button>
@@ -541,7 +541,7 @@ function SessionRow({
           onDelete();
         }}
         title="Delete session"
-        className="rounded p-0.5 text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100"
+        className="rounded-sm p-0.5 text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100"
       >
         <HugeiconsIcon icon={Delete02Icon} size={11} strokeWidth={1.75} />
       </button>

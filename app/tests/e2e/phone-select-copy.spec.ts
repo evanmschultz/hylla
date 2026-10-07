@@ -208,11 +208,11 @@ test.describe("phone: text selects and copies (live devserver)", () => {
     await opener.click();
     const detail = page.getByTestId("kanban-card-detail");
     const question = detail.getByRole("listitem", { name: HEADLINE });
-    const box = question.getByRole("textbox", {
-      name: `Your answer to: ${HEADLINE}`,
+    const box = detail.getByRole("textbox", {
+      name: `Your reply to: ${HEADLINE}`,
     });
     await expect(box).toBeFocused();
-    await question.getByText("Show full question").click();
+    await question.getByRole("button", { name: /^Show full question/ }).click();
     // Text in no landmark, paragraph or heading: what the page's own default
     // decides, which everything on the card is nested too deep to show.
     await page.evaluate(() => {

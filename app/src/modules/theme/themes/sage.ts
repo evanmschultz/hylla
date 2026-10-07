@@ -35,7 +35,6 @@ export const sage: Theme = {
         sidebarAccentForeground: "#d8e0d2",
         sidebarBorder: "rgba(216,224,210,0.09)",
         sidebarRing: "#a7c080",
-        radius: "0.5rem",
       },
       terminal: {
         cursor: "#a7c080",
@@ -90,7 +89,6 @@ export const sage: Theme = {
         sidebarAccentForeground: "#36422f",
         sidebarBorder: "rgba(54,66,47,0.12)",
         sidebarRing: "#5a7a3f",
-        radius: "0.5rem",
       },
       terminal: {
         cursor: "#5a7a3f",

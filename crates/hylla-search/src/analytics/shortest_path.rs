@@ -1,6 +1,5 @@
 //! [`shortest_path`] — unweighted shortest path between two nodes
-//! (graphify parity: `docs/archive/RUST_REWRITE_LESSONS.md`'s "shortest_path | none"
-//! row — v1 had no path tool at all).
+//! (graphify parity).
 //!
 //! A naive implementation would stream EVERY edge in `scope` into an
 //! in-memory adjacency structure before searching it — on a large corpus that

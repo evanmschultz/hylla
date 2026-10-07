@@ -121,8 +121,8 @@ Decided and load-bearing:
   `ConceptMutation` CAS substrate = global membership/alias inventory + same-transaction retirement
   guards. Atomic storage-backed refine lowering runs as a typed multi-scope concept transaction —
   **partial per-scope lowering is FORBIDDEN**. Per-model thresholds, never universal constants.
-  *Unit sequencing (CS1, E7b, E7c, E8) lives in `docs/MVP_EXECUTION_PLAN.md` under DL-113, DL-117
-  and DL-119 — including fresh-anchor production CAS, E7c's MCP ownership, and the bar that
+  *Unit sequencing (CS1, E7b, E7c, E8) is ruled by DL-113, DL-117 and DL-119, and its order of
+  work is the board (DL-447) — including fresh-anchor production CAS, E7c's MCP ownership, and the bar that
   cross-artifact polysemous correctness may NOT be claimed until E8 lands.*
 - **Summary enforcement**: `hylla_enrichment_context` + `hylla_submit_summary` +
   `hylla_enrichment_ready` (ready-NOW per-node feed, never level batches), containment-scoped

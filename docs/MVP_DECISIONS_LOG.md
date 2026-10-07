@@ -17939,3 +17939,217 @@ version of `block2` enters the build.
 
 Broken if: a workflow adds an audit or QA ritual that does not try to break the change; a builder
 ships a mechanism without first showing the simple, standard way fails.
+
+## DL-544 · RUST TOOLS COME FROM RUSTUP ONLY; REPO CLEANUP PLAN APPROVED (dev-ruled 2026-10-05, card 108a2dd0)
+
+1. Every Rust tool on the developer's Mac and in every lane comes from rustup and the repo's pins,
+   never Homebrew: `~/.cargo/bin` leads `PATH`, and the rust-analyzer the editor plugin runs is the
+   pinned toolchain's own. Homebrew copies of Rust tools are removed once no Rust lane is building.
+   One shared source of tool versions, and the 72-hour bump process, follow from a research team.
+2. The pre-push container run: the minimal path. Install the pre-commit hook, stop requiring
+   pre-push, fix the docs that describe it, and make the hook shim fail loudly when its script is
+   missing.
+3. `.hylla/dogfood-fe3b-e4c0.db` is deleted after the G12 identity preflight.
+4. Research team 5's cleanup plan stands: the QUEUE and OWED_MAP files go and the MVP plan header
+   points at the board; dead docs and `docs/archive/` go; every landing goes through `land.py`;
+   product cards open for the codex/omp seeds (DL-442) and the desktop TOML config (DL-390).
+
+Broken if: `rustc`, `cargo` or `rust-analyzer` resolve to Homebrew in an agent shell or the editor;
+the Rust toolchain stays behind the latest stable more than a few days past its 72-hour window.
+
+## DL-545 · NO PILL SHAPES; CORNER SIZE PICKED FROM SCREENSHOTS (dev-ruled 2026-10-05; narrows DL-425 and DL-534 item 5)
+
+1. No control, badge, chip, button or menu item is pill-shaped (fully rounded ends). The one
+   exception: a small single-line search text input.
+2. Every other corner uses the one corner-size variable (DL-425). The developer picks its value from
+   real-app screenshots of the candidate sizes, desktop and phone, before any other choice.
+
+Broken if: a fully rounded button, badge or chip appears anywhere in the app; the corner size is
+chosen without the developer seeing the candidates.
+
+## DL-546 · ONE SOLUTION PER JOB: REUSE IT, OR STOP AND ASK; PROOF IS SEEN, ACTED AND TIMED (dev-ruled 2026-10-05; extends DL-543 and the reuse rule)
+
+1. Anything that looks or works one way in one place looks and works the same everywhere: one
+   component, one piece of logic, reused. Expand and collapse is ONE control, an up/down arrow at
+   the right edge, used by card Details, each comment, the input box and every other section.
+2. A card's thread is comments. The person's input box writes a comment; it stays pinned at the
+   bottom while the thread scrolls, and folds with the same arrow control.
+3. Before building something that already has a solution, a builder reuses that solution. If a
+   better way exists, it STOPS and asks; with the developer's yes, every existing use moves to the
+   new way in one change. DRY the right way: for UX, speed and maintainability, not at any cost.
+   This holds for front end, back end and core.
+4. Every lane proves its change against how it worked before, with real visuals, real actions and
+   real measurements of speed that stay meaningful under machine load. It replaces stand-in tests
+   in the area it touches with real integration tests (DL-435).
+5. A new comment on a card notifies the developer like any normal app: a badge on the card and an
+   alert. The orchestrator can send a comment as an escalation, which also moves the card back to
+   the top as if it were new.
+
+Broken if: two components do the same job with different looks or behaviour; a lane builds a
+second solution without asking; a change ships with no before-and-after proof; the developer
+misses a comment that asked him something.
+
+## DL-547 · SPEED IS PROVEN BY COUNTED WORK; TIME IS SHOWN, NEVER GATED (dev-ruled 2026-10-05, card 34230b8a)
+
+1. Gates fail on work counts the code reports (language-server requests by kind, SQL statements,
+   rows written, storage calls, front-end renders per action) and on growth checks at n, 2n and
+   4n. Wall time, CPU time, instructions, frame timings and load are recorded and shown, never
+   gated. A number a machine cannot read shows SKIP, never PASS or 0.
+2. The ingest phase timer records one cost record per phase: wall, CPU, waiting for a core,
+   blocked time, instructions and cycles where readable, the language server's CPU, and load.
+3. Every lane shows before and after: old main and the lane run in turns on one fixture, 5 to 10
+   pairs, with medians and ranges. Faster means counts, CPU, instructions or the longest wait went
+   down, even when wall time rose under load.
+4. Hosted CI does not gate on instruction counts (`gungraun` is not adopted). Speed history is one
+   JSON evidence file per lane. Moving the already-pinned `libc` into `hylla-ingest` is a move,
+   not a new dependency.
+
+Broken if: a gate fails on wall time alone; a lane claims a speedup without paired runs; an
+unreadable number reports PASS or 0.
+
+## DL-548 · SAME OR BETTER, NEVER A REGRESSION; INGEST UNDER A MINUTE, ENRICHMENT UNDER 20 MINUTES (dev-ruled 2026-10-05)
+
+1. Every fix and refactor leaves behaviour that was right the same or better, never worse. What
+   it was is captured before the change (graph node and edge sets, API answers, screenshots, work
+   counts), and the change is proven against it with tests and DL-547 metrics.
+2. A structural ingest of a real repository never takes longer than 60 seconds, and should be far
+   faster. An enrichment run finishes in under 20 minutes; the model API sets most of that time, so
+   Hylla's own share must carry no waste.
+3. Duplication and tangled code are fixed deliberately, in measured steps that never break working
+   behaviour, balanced against feature work; Hylla itself becomes the tool for finding them once it
+   is fast, with graphify until then.
+
+Broken if: a change makes something that worked worse; a structural ingest takes over 60 s; a
+refactor lands without a before-capture to compare against.
+
+## DL-549 · TESTFLIGHT AND APPLE PUSH; NTFY DEPRECATED, THEN REMOVED BEHIND GATES (dev-ruled 2026-10-05, card e51e4c7a; supersedes DL-342 item 1, DL-391 item 3, DL-393 item 2 and DL-403 item 9)
+
+1. The phone app ships to the developer through TestFlight from his personal (individual) Apple
+   developer account, App Store Connect record "Hylla Workbench" (a changeable label),
+   `io.hylla.mobile`, SKU `hylla-mobile`. Dev builds stay direct installs. No public release from
+   this account; a Hylla organisation account comes later.
+2. Pushes go through Apple's push service (APNs), sent by the desktop app itself with the
+   developer's own token key (one key, sandbox and production, team scoped), read from the
+   environment by name and never stored in settings.db or git.
+3. ntfy is marked deprecated and keeps working beside APNs: every notice goes to both. It is
+   switched off only after Apple push is seen on his real phone at home, on cellular, locked and
+   closed, and after an over-the-air TestFlight update; it is removed with nothing left behind
+   only after a full day on APNs alone. The Mac clean-up list is his to approve.
+4. A push says nothing private ("A card needs you" plus the card id); the phone fetches the
+   real text over the link. Version stays 0.0.1; the build number only goes up. The desktop is
+   notarized later. The iPhone side is a small Swift plugin in the repo; the desktop signs with
+   `ring`, already compiled in. The developer answers Apple's encryption question himself.
+
+Broken if: ntfy is switched off before the gates pass; a key or its value reaches git or
+settings.db; a push carries card text.
+
+## DL-550 · SIZES ARE RELATIVE (REM/EM), NOT HARD PIXELS; JUDGING SHOTS SHOW THE THING CLEARLY (dev-ruled 2026-10-06, card 373fff9b; extends DL-545)
+
+1. Front-end sizes, spacing, type, corners and gaps use relative units (rem, or em where a size
+   should follow its own text), so everything scales with the person's text size and zoom. Hard
+   pixels only where a physical pixel is the point (a hairline border, a device-pixel canvas).
+   The corner-size variable is in rem.
+2. Existing hard-pixel sizes move to relative units, and a check stops new ones, counted so the
+   number only goes down (DL-548: same or better, proven with screenshots).
+3. Screenshots for the developer to judge are clean and close: nothing drawn over what is being
+   judged, a plain text label above each one, and the detail large enough to see.
+
+Broken if: a new hard-pixel size appears outside the allowed cases; a judging screenshot hides
+the thing being judged.
+
+## DL-551 · NO PILLS MEANS MODERATE CORNERS, NOT SQUARE ONES; ONE SIMPLE SETTING (dev-ruled 2026-10-06; clarifies DL-545)
+
+1. DL-545 removes PILLS: controls, rows, buttons and chips drawn with fully rounded ends, as in the
+   board's search, sort, filter and card rows. It does not ask for square or near-square corners.
+   Shapes that are round by nature stay round: the search input, switches (rounded track, round
+   knob), circles (dots, avatars, count badges, round icon buttons).
+2. Corners come from the one corner-size variable through the standard steps, the same everywhere.
+   No per-box capping arithmetic: one setting, easy to change.
+3. A lane that turned switches square and boxes nearly square read the rule too far; that look is
+   rejected.
+
+Broken if: a row, button or chip is a pill; a switch or other naturally round shape is drawn
+square; corners vary by box size instead of by the one setting.
+
+## DL-552 · EFFECT V4 FOR OUR TYPESCRIPT: ONE-TIME 72-HOUR EXCEPTION; PRERELEASE REFACTOR FOLLOWS THE POCOCK ARTICLE (dev-ruled 2026-10-07)
+
+1. The TypeScript Effect library, version 4, may be adopted now. The 72-hour wait is waived ONCE,
+   for this first adoption only: the pin is the newest stable 4.x that a research team confirms
+   (release date, advisories, licence). Later moves of Effect follow the normal 72-hour rule.
+2. How far it goes now — new code only, or all our TypeScript now — is decided on the research
+   and debate team's recommendation (board card on Effect v4). The DL-382 written justification
+   comes from that team before anything is added.
+3. The prerelease refactor and cleanup, done once Hylla dogfoods, follows Matt Pocock's "How to
+   make codebases AI agents love" (https://aihero.dev/how-to-make-codebases-ai-agents-love), with
+   any Effect conversion not done earlier. It is tracked on the prerelease checklist card.
+
+Broken if: a later Effect bump skips the 72-hour wait citing this entry; Effect is added before
+its written justification.
+
+## DL-553 · VALV: A NEW, SEPARATE PACKAGE; THE OLD REPO IS ARCHIVED PUBLIC; MACHINE OWNERSHIP SPLIT (dev-ruled 2026-10-07)
+
+1. The old `evanmschultz/valv` repo is renamed `old-valv-idea`, its README updated, made public
+   and archived, after a history scan for secrets. Nothing from it is reused.
+2. Valv is a new public repo, `hylla-io/valv`, so Hylla can depend on it as a crate. It starts
+   from scratch with its own orchestrator and a slim CLAUDE.md. Mac only; a crate only for MVP; a
+   standalone CLI or TUI is roadmap.
+3. Valv is a vault and security layer that only the user can read, see or edit, through
+   password-controlled interactive surfaces (Face ID on the phone). It does not depend on lagom;
+   the two are alike in spirit only. Its secret store is its own database, separate from
+   settings.db, so it can be fully password-protected. Dev builds allow clearly fake secrets so
+   agents can test it for real. A future TUI would require sudo.
+4. Its API is general, not fitted to Hylla: easy to use in part, extend, or replace (including
+   the level-limiting model), with Hylla using all of it through its settings.
+5. On this machine, Valv's orchestrator owns only `valv-` prefixed resources; Hylla's owns the
+   rest, lagom included. Neither cleans up the other's.
+6. The two orchestrators talk through Claude Code's cross-session messages, only after a test
+   proves a message never reaches a subagent.
+
+Broken if: either orchestrator deletes or cleans the other's resources; a secret value reaches
+the message channel; Valv code depends on Hylla or lagom.
+
+## DL-554 · RECIPIENTS ARE PICKED, NOT TYPED; RESPOND AND RESPOND ALL; WHAT THE PERSON WRITES REACHES THE ORCHESTRATOR (dev-ruled 2026-10-07, chat; extends DL-439 and board card 25469e82)
+
+1. Whatever the person writes on the board reaches its recipients at once, without needing an
+   open question: a comment, an answer, and a card they create. Today the orchestrator is the only
+   agent, so it receives all of them; as more agents exist, the person picks who.
+2. Recipients are attached in the interface, never parsed from the text. A picker lists the agents
+   and channels to choose from (the base for navigating agents later). Typing `@name` in the body is
+   not how a message is addressed.
+3. Two fast buttons on a comment: **Respond** addresses that comment's author; **Respond all**
+   addresses everyone who has written on the card.
+4. The same works on desktop and phone, and when the person creates a card.
+
+Broken if: a comment or card the person writes reaches no one; addressing depends on text in the
+body; Respond or Respond all addresses anyone other than stated.
+
+## DL-555 · DL-554 BUILD: DELIVERY UNTIL RECEIVED; RESPOND IS EXACT; RECEIPT EXTRAS NEXT (dev-ruled 2026-10-07, card 0512e6c9)
+
+1. An item is delivered again until its recipient records it as received, so nothing is lost when
+   a session restarts or misses one (orchestrator's call, accepted).
+2. The three receipt extras DL-439 item 7 asks for (a notice when an item stays unreceived, a
+   failed-delivery state, a channel-not-switched-on state) are built in the lane right after the
+   DL-554 lane. They stay owed until then.
+3. Respond and Respond all address exactly who they say. The orchestrator gets a copy only when
+   added as a recipient; when neither button is used, the default recipients are always included.
+
+Broken if: an unreceived item is never offered again; the three extras are reported done before
+they exist; Respond adds a recipient the person did not see.
+
+## DL-556 · PHONE CHROME: NO TOP BAR, ONE COLLAPSIBLE BOARD SEARCH, A PLAIN BACK ARROW, NO FORWARD (dev-ruled 2026-10-07, card 69166b20 "UI Fixes Needed")
+
+1. The phone's top bar (title, global search, bell, ⋯) goes. Where you are is shown by the
+   highlighted bottom-bar icon. Desktop is decided separately, from screenshots.
+2. The board has one search: its own. It collapses and expands, on desktop and every iOS size.
+   The global search does not appear on the board.
+3. Notices become count bubbles on the bottom-bar icons, for the level you are at. Tapping one
+   clears it and opens that place. The ⋯ actions move to the sidebar, at your level.
+4. Back is a plain arrow (`<`) that returns to where you came from, never a "Back to board"
+   label. Swipe-back stays. There is no forward control.
+5. The "Connected" strip and the arrow's placement are chosen by the developer from screenshot
+   options, fitting the camera, time and battery on every iPhone.
+6. UI changes are decided from clean screenshot options before they are built.
+
+Broken if: a phone screen shows the old top bar; the board shows two searches or a search that
+cannot collapse; back goes anywhere other than where you came from; a UI change ships without
+the developer's pick.

@@ -40,6 +40,15 @@ and the live-update leg. That leg re-runs the same two steps mid-test, in the de
 project only: `kanban_demo`'s event ids carry no entropy, so two seeders on one
 `settings.db` in the same millisecond collide.
 
+## New attachments are saved only inside the devserver's open folder
+
+The desktop saves a new file only inside a folder the person opened. The devserver has no
+file browser, so it is told its folders with `--open-folder <dir>`, repeatable; with none,
+every new attachment is refused. `playwright.config.ts` declares one per run, in the
+system's temporary folder (never this checkout, so a project made there is in no git
+repository unless the spec makes it one), and exports it as `HYLLA_E2E_OPEN_DIR`. A spec
+that adds files makes its projects there.
+
 ## The accessibility scan, and why it carries its own control
 
 `a11y.spec.ts` runs over the app window `/` and the dev-only graph route `/graph.html` at all three
@@ -79,8 +88,8 @@ A page taller than one 16,000px pass is judged in overlapping slices. A control 
 past that height, plants a grey line at its bottom, and watches the first pass miss it and
 the slices catch it. A region nobody can see, such as a closed licence list, is left out.
 
-Hosted CI runs none of this. It runs the jsdom tier through `frontend-unit`, on every push
-and in the pre-push hook:
+Hosted CI runs none of this. It runs the jsdom tier through `frontend-unit`, on every push,
+and so does the local gate:
 
 - `src/a11y-surfaces.test.tsx`: the settings shell, every pairing state, the phone screens.
 - `src/settings/a11y-sections.test.tsx`: every settings section, and each form it opens.

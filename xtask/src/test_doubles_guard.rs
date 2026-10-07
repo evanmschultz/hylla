@@ -10,7 +10,7 @@
 //! build without touching a dependency table at all).
 //!
 //! The GRAMMAR is Cargo's, never this file's: every manifest is read with
-//! [`DeTable::parse`] from `toml` 1.1.2 — the version cargo 1.98 resolves and
+//! [`DeTable::parse`] from `toml` 1.1.2 — the version cargo 1.99 resolves and
 //! parses manifests with — so a spelling Cargo BUILDS is a spelling this reads,
 //! by construction rather than by chasing one escape at a time. A manifest that
 //! fails to parse is REPORTED, never skipped: a gate silent over bytes it could

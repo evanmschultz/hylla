@@ -38,17 +38,21 @@ export type AgentNotification = {
   read: boolean;
   /** What the row says, for a notice that is not about one agent. */
   title?: string;
-  /** The board question a `question` row opens. */
+  /** The board question, or comment, a `question` or `comment` row opens. */
   questionId?: string;
 };
 
-/** `command`: a long command ended. `question`: a board question waits. */
+/**
+ * `command`: a long command ended. `question`: a board question waits.
+ * `comment`: someone else commented on a board card.
+ */
 export type NotificationKind =
   | "attention"
   | "finished"
   | "error"
   | "command"
-  | "question";
+  | "question"
+  | "comment";
 
 export type LocalAgentState = {
   agent: string;

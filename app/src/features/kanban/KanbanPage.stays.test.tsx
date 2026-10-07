@@ -52,7 +52,7 @@ afterEach(() => {
 
 const CARD = "hylla.work@main/card/k1";
 const Q = "hylla.work@main/question/k1-q1";
-const BOX = "Your answer to: Which name?";
+const BOX = "Your reply to: Which name?";
 const TYPED = "Fjord, because it is short.";
 /** Any wording that says a text was not sent, or did not reach the desktop. */
 const UNSENT_CLAIM =
@@ -119,6 +119,7 @@ function freeCard(): KanbanFreeCard {
     version: "v1",
     author: "orchestrator",
     created_seq: 1,
+    topped_seq: 1,
     updated_seq: 1,
     comments: [],
     questions: [
@@ -212,15 +213,16 @@ describe("a card open while somebody else changes the board", () => {
       () => expect(panel.textContent).toContain("And the icon?"),
       NEXT_READ,
     );
+    // The pinned box stays on the question being typed for; the new one
+    // offers its own Reply.
     expect(screen.getByLabelText(BOX)).toBe(box);
     expect(box.value).toBe(TYPED);
+    expect(screen.queryByLabelText("Your reply to: And the icon?")).toBeNull();
     expect(
-      (
-        screen.getByLabelText(
-          "Your answer to: And the icon?",
-        ) as HTMLTextAreaElement
-      ).value,
-    ).toBe("");
+      within(
+        within(panel).getByRole("listitem", { name: "And the icon?" }),
+      ).getByRole("button", { name: "Reply" }),
+    ).toBeTruthy();
   });
 
   it("shows the new column after a move and keeps the box and its text", async () => {
@@ -252,14 +254,14 @@ describe("a card open while somebody else changes the board", () => {
       NEXT_READ,
     );
     expect(closed.textContent).toBe(
-      "This question was answered or withdrawn.Your text is kept here to copy.",
+      "This question was closed.Your text is kept here to copy.",
     );
     // The same element: focus, the keyboard under it and the text all stay.
     expect(screen.getByLabelText(BOX)).toBe(box);
     expect(box.value).toBe(TYPED);
     expect(box.disabled).toBe(false);
     expect(panel.textContent).toContain("Withdrawn.");
-    expect(within(panel).queryByRole("button", { name: "Send answer" })).toBe(
+    expect(within(panel).queryByRole("button", { name: "Send reply" })).toBe(
       null,
     );
     expect(
@@ -352,7 +354,7 @@ describe("a card open while somebody else changes the board", () => {
       ],
     }));
     await waitFor(
-      () => expect(panel.textContent).toContain("Answered"),
+      () => expect(panel.textContent).toContain("Closed"),
       NEXT_READ,
     );
     expect(screen.queryByTestId("kanban-answer-closed")).toBe(null);
@@ -505,7 +507,7 @@ describe("a card open while somebody else changes the board", () => {
     const reopened = await screen.findByRole("region", {
       name: "Release name",
     });
-    expect(reopened.textContent).toContain("Questions (0)");
+    expect(reopened.textContent).toContain("Comments (0)");
     // No question holds the text, and it is on the card all the same. With no
     // question to hold it against, nothing is said about whether it was sent.
     expect(reopened.textContent).toContain("Text kept from this card");
@@ -619,7 +621,7 @@ describe("a card open while somebody else changes the board", () => {
     );
     change(() => null);
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
     const ask = await screen.findByRole(
       "alertdialog",
@@ -754,7 +756,7 @@ describe("a card open while somebody else changes the board", () => {
     const reopened = await screen.findByRole("region", {
       name: "Release name",
     });
-    expect(reopened.textContent).toContain("Questions (0)");
+    expect(reopened.textContent).toContain("Comments (0)");
     expect(reopened.textContent).not.toContain("Text kept from this card");
     expect(within(reopened).queryByLabelText("Your kept text")).toBe(null);
   }, 15_000);
@@ -895,7 +897,7 @@ describe("a card open while somebody else changes the board", () => {
         );
         change(() => null);
         await act(async () => {
-          fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+          fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
         });
       },
     ],
@@ -907,7 +909,7 @@ describe("a card open while somebody else changes the board", () => {
           NO_REPLY(),
         );
         await act(async () => {
-          fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+          fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
         });
         // The box is locked until a read shows the board lacks the answer.
         await within(panel).findByRole("alert", undefined, NEXT_READ);
@@ -924,11 +926,11 @@ describe("a card open while somebody else changes the board", () => {
           .mockRejectedValueOnce(NO_REPLY())
           .mockRejectedValue(LINK_DOWN());
         await act(async () => {
-          fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+          fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
         });
         await within(panel).findByRole("alert", undefined, NEXT_READ);
         await act(async () => {
-          fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+          fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
         });
         expect(client.kanbanCardAnswer).toHaveBeenCalledTimes(2);
         // The second send never left; the first, of the same text, may have.
@@ -954,7 +956,7 @@ describe("a card open while somebody else changes the board", () => {
           throw NO_REPLY();
         });
         await act(async () => {
-          fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+          fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
         });
         const alert = await within(panel).findByRole(
           "alert",
@@ -973,7 +975,7 @@ describe("a card open while somebody else changes the board", () => {
           NO_REPLY(),
         );
         await act(async () => {
-          fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+          fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
         });
         await within(panel).findByRole("alert", undefined, NEXT_READ);
         fireEvent.change(box, { target: { value: `${TYPED} Or Lagom.` } });
@@ -1030,7 +1032,7 @@ describe("a card open while somebody else changes the board", () => {
       run_status: null,
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
     expect(keptTexts()).toBe(0);
     change(() => null);
@@ -1072,12 +1074,12 @@ describe("a card open while somebody else changes the board", () => {
     expect(notice.getAttribute("data-slot")).toBe("alert");
     expect(notice.getAttribute("role")).toBe("status");
     expect(notice.textContent).toBe(
-      "This card is no longer on the board.Someone archived or deleted it.You can still send an answer.An archived card saves it.A deleted card refuses it, and your text stays here.",
+      "This card is no longer on the board.Someone archived or deleted it.You can still send a reply.An archived card saves it.A deleted card refuses it, and your text stays here.",
     );
     expect(
       (
         within(panel).getByRole("button", {
-          name: "Send answer",
+          name: "Send reply",
         }) as HTMLButtonElement
       ).disabled,
     ).toBe(false);
@@ -1093,19 +1095,20 @@ describe("a card open while somebody else changes the board", () => {
     });
     await act(async () => {
       fireEvent.click(
-        within(panel).getByRole("button", { name: "Send answer" }),
+        within(panel).getByRole("button", { name: "Send reply" }),
       );
     });
     expect(client.kanbanCardAnswer).toHaveBeenCalledWith(CARD, Q, TYPED);
     expect(screen.getByTestId("kanban-answer-status").textContent).toBe(
-      "Answer saved.",
+      "Reply saved.",
     );
     const item = within(panel).getByRole("listitem", { name: "Which name?" });
     expect(item.getAttribute("data-question-open")).toBe("false");
-    expect(item.textContent).toContain("Answered");
+    expect(item.textContent).toContain("Closed");
     expect(item.textContent).not.toContain("Open");
-    expect(wordsOf(within(item).getByRole("list", { name: "Answer" }))).toBe(
-      `${TYPED}You`,
+    expect(wordsOf(within(item).getByRole("list", { name: "Replies" }))).toBe(
+      // Who wrote it leads, on the line its fold arrow ends.
+      `You${TYPED}`,
     );
     expect(screen.queryByLabelText(BOX)).toBe(null);
     expect(keptTexts()).toBe(0);
@@ -1117,7 +1120,7 @@ describe("a card open while somebody else changes the board", () => {
     await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS * 1.5));
     expect(
       within(panel).getByRole("listitem", { name: "Which name?" }).textContent,
-    ).toContain("Answered");
+    ).toContain("Closed");
   }, 15_000);
 
   it("an answer a deleted card refuses says why and keeps the text", async () => {
@@ -1131,12 +1134,12 @@ describe("a card open while somebody else changes the board", () => {
     );
     await act(async () => {
       fireEvent.click(
-        within(panel).getByRole("button", { name: "Send answer" }),
+        within(panel).getByRole("button", { name: "Send reply" }),
       );
     });
     const alert = within(panel).getByRole("alert");
     expect(alert.getAttribute("data-tone")).toBe("error");
-    expect(alert.textContent).toContain("Answer refused");
+    expect(alert.textContent).toContain("Reply refused");
     expect(alert.textContent).toContain(`no card "${CARD}" in work.db`);
     expect(screen.getByLabelText(BOX)).toBe(box);
     expect(box.value).toBe(TYPED);

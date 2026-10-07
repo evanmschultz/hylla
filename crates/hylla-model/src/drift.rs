@@ -1,7 +1,5 @@
 //! `DriftFinding` — a dependency-drift observation surfaced by
-//! `Storage::dep_drift` and the `hylla-deps` drift-checker (SPEC §6.12,
-//! `docs/archive/RUST_REWRITE_EVALUATION.md` `checks-gdd` KEEP item: "the dep-drift
-//! vuln JOIN... the only piece that ran live end-to-end").
+//! `Storage::dep_drift` and the `hylla-deps` drift-checker (SPEC §6.12).
 //!
 //! This is a pure read-side projection shape, not a `ChangeSet` write item —
 //! it does not implement [`crate::node::Validate`] because it is never

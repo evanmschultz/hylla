@@ -35,7 +35,8 @@ const BODY = '[data-testid="kanban-card-body"]';
 const HEADER = '[data-slot="card-header"]';
 /** The header's arrow: pressing it is not the reader reaching the header. */
 export const HEAD_TOGGLE = "[data-card-head-toggle]";
-const ANSWER_BOX = '[data-testid="kanban-answer-form"] textarea';
+/** A box being typed in: an answer's, a comment's, or a new card's. */
+const ANSWER_BOX = "[data-composer] textarea";
 /** A key pressed on one of these is its own, not a scroll of the card. */
 const CONTROLS =
   'button, a, summary, input, textarea, select, label, [role="separator"], [role="button"], [contenteditable]';

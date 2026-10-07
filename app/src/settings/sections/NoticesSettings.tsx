@@ -44,9 +44,9 @@ const KINDS: {
   },
   {
     key: "question",
-    title: "A board question",
-    desktop: "A question on the board waits for you.",
-    phone: "Sent by the board when the question is asked.",
+    title: "A board question or comment",
+    desktop: "A question waits for you, or someone comments on a card.",
+    phone: "Sent by the board when it is written.",
   },
 ];
 

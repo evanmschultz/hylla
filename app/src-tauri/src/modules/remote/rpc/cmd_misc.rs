@@ -331,6 +331,12 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
             pty::pty_has_foreground_job(state, input.get("id")?).and_then(reply)
         })
     });
+    arm(table, app, "pty_cwd", |app, input| {
+        blocking(move || {
+            let state = managed(&app)?;
+            pty::pty_cwd(state, input.get("id")?).and_then(reply)
+        })
+    });
     arm(table, app, "pty_shell_name", |_, _| {
         blocking(|| reply(pty::pty_shell_name()))
     });
@@ -367,7 +373,7 @@ mod tests {
 
     /// This group as the plan assigns it; the guard reads this list, never the
     /// arms, so a missing arm cannot hide by also being missing here.
-    const GROUP: [&str; 38] = [
+    const GROUP: [&str; 39] = [
         "workspace_authorize",
         "workspace_current_dir",
         "get_launch_dir",
@@ -397,6 +403,7 @@ mod tests {
         "lsp_resolve_root",
         "pty_has_foreground_process",
         "pty_has_foreground_job",
+        "pty_cwd",
         "pty_shell_name",
         "plugin:path|resolve_directory",
         "plugin:path|join",
@@ -426,7 +433,7 @@ mod tests {
             .collect();
         assert_eq!(
             (admitted.len(), armless),
-            (30, Vec::<&str>::new()),
+            (31, Vec::<&str>::new()),
             "admitted: {admitted:?}"
         );
     }
@@ -649,6 +656,7 @@ mod tests {
                 lsp::lsp_resolve_root,
                 pty::pty_has_foreground_process,
                 pty::pty_has_foreground_job,
+                pty::pty_cwd,
                 pty::pty_shell_name,
             ])
             .build(context)
@@ -891,6 +899,7 @@ mod tests {
             json!({"id": 4242}),
         );
         same(&mut phone, "pty_has_foreground_job", json!({"id": 4242}));
+        same(&mut phone, "pty_cwd", json!({"id": 4242}));
         same(&mut phone, "pty_shell_name", json!({}));
         same(&mut phone, "desktop_platform", json!({}));
         same(&mut phone, "desktop_name", json!({}));
