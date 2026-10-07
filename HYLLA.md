@@ -326,8 +326,8 @@ what hosted CI does and does not run.
 - **`GATE_RESULT: PASS` with exit 0 is the ONLY pass.** Never `|| echo`, never pipe to `tail`;
   redirect to a log and read the token. Name every skipped tier.
 - **Hosted CI and this gate overlap; neither contains the other.** CI does not run doctests,
-  `owned-pins`, `xtask size`, `pnpm test:e2e` or the `.claude/tools` suites (`tool-suites`,
-  DL-533 item 5). **`doc-counts` and `doc-foundation` run only in
+  `owned-pins`, `xtask size`, `pnpm test:e2e`, the real-app files tier (`real-app-files`) or
+  the `.claude/tools` suites (`tool-suites`, DL-533 item 5). **`doc-counts` and `doc-foundation` run only in
   `cargo xtask ci`** — neither this recipe nor hosted CI runs them.
 - An enum variant added to a crate the devserver uses → `cargo check --workspace --all-targets
   --all-features`. A `pub` fe-api or devserver-startup change → run the Tauri and e2e steps.
