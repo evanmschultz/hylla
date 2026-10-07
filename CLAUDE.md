@@ -14,8 +14,8 @@
 > the developer. No prose file holds it (DL-447).
 >
 > **"WAITING ON YOU" HOLDS ONLY WHAT WAITS ON HIM (DL-561).** The moment a card no longer needs his
-> answer or action, move it to where its work is (Running, Ready, Backlog or Done). Ask through a
-> question he can answer, so his reply reaches you.
+> answer or action, move it to where its work is (Running, Ready, Backlog or Done). One short card
+> per ask, titled `Q: <what>`, saying what it unblocks and what to reply, pointing to the detail card.
 
 @HYLLA.md
 
