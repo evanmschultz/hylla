@@ -594,6 +594,17 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::Wc,
         planned: false,
     },
+    // A receipt is a work-card write held to the serve's own channel author and,
+    // on a pinned serve, its own card; it names the card `card_key` so the
+    // orchestrator's unpinned ceiling can keep it.
+    ToolSpec {
+        wire_name: "hylla_card_ack",
+        summary: "Records that you read one board item a channel event brought you: pass the event's card_id as card_key and its item_id. Only a serve started with --board-channel can, only for an item on that card addressed to its author, and a pinned serve only on its own card. Once recorded the item is never offered to a session again; a second call writes nothing and returns the first receipt.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Wc,
+        planned: false,
+    },
     ToolSpec {
         wire_name: "hylla_board_get",
         summary: "Orch-only: lists kanban cards with their comments, questions and outcomes. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out.",
@@ -1289,6 +1300,7 @@ mod tests {
             "hylla_card_ask",
             "hylla_card_outcome",
             "hylla_card_batch",
+            "hylla_card_ack",
         ]
         .into_iter()
         .collect();
@@ -1375,6 +1387,7 @@ mod tests {
             ("hylla_card_comment", Wc),
             ("hylla_card_ask", Wc),
             ("hylla_card_outcome", Wc),
+            ("hylla_card_ack", Wc),
             ("hylla_board_get", Sm),
             ("hylla_card_create", Sm),
             ("hylla_card_move", Sm),

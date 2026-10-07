@@ -12,7 +12,8 @@ use hylla_model::{Edge, EdgeQuery, Node, NodeId, NodeQuery, Scope, Snapshot, Sna
 use hylla_storage::StorageError;
 
 use super::{
-    WorkEdge, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind, WorkNodeVersion, decode,
+    Receipt, WorkEdge, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind, WorkNodeVersion,
+    decode, receipt_from,
 };
 
 /// Every work node and edge open at one snapshot.
@@ -133,6 +134,24 @@ impl WorkHead {
             .iter()
             .map(|id| self.node(id))
             .collect()
+    }
+
+    /// The receipts on `item`, in the order they were written.
+    ///
+    /// # Errors
+    /// A receipt edge from a node with no open row, or a malformed row.
+    pub fn receipts_of(&self, item: &NodeId) -> Result<Vec<Receipt>, WorkError> {
+        self.sources_into(item, WorkEdgeKind::ReceiptOf)
+            .iter()
+            .map(|id| receipt_from(item, self.node(id)?))
+            .collect()
+    }
+
+    /// How many rows the read behind this view returned, nodes and edges: what
+    /// one look at the whole board costs.
+    #[must_use]
+    pub fn rows_read(&self) -> usize {
+        self.rows.len() + self.from.values().map(Vec::len).sum::<usize>()
     }
 }
 
