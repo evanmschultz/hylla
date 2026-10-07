@@ -18153,3 +18153,40 @@ they exist; Respond adds a recipient the person did not see.
 Broken if: a phone screen shows the old top bar; the board shows two searches or a search that
 cannot collapse; back goes anywhere other than where you came from; a UI change ships without
 the developer's pick.
+
+## DL-557 · THE BOARD'S STICKY HEADER: BOARD, NEW CARD, A SEARCH ICON THAT EXPANDS; A BACK ARROW WHEN A CARD IS OPEN (dev-ruled 2026-10-07, chat; refines DL-556 item 2)
+
+1. The board's header row holds "Board", "New card" and a magnifying-glass icon. The icon expands
+   into the full board search (keyword and meaning) inside that same row.
+2. The row is sticky on desktop and every iOS size, as search already is.
+3. When a card is open, the row shows the back arrow instead and has no search, because search
+   does not happen inside a card.
+4. The desktop keeps this row; it is not the phone top bar DL-556 removes.
+
+Broken if: the header row scrolls away; search opens outside the row; search is offered while a
+card is open; the row disappears on desktop.
+
+## DL-558 · ON THE PHONE, A TAP WHERE TYPING CAN HAPPEN OPENS THE KEYBOARD; A TAP ON OUTPUT DOES NOT (dev-ruled 2026-10-07, chat)
+
+1. A tap on any place a typing cursor can go opens the keyboard at once: every text field in the
+   app, and the terminal's input.
+2. In the terminal, the input is where the live cursor is. A tap on the cursor's line, or the
+   lines around it that form a program's input box, opens the keyboard; a tap on output above it,
+   or while scrolled back, does not, so reading and selecting stay free. This works for any program,
+   not only Claude Code.
+
+Broken if: a tap on a text field or the terminal's input line leaves the keyboard closed; a tap
+on terminal output or scrolled-back history opens it.
+
+## DL-559 · PHONE: THE BOTTOM BAR REACHES THE SCREEN EDGE; THE STATUS STRIP GOES; A QUESTION CARD SHOWS ITS QUESTION ONCE (dev-ruled 2026-10-07, card 453fdc8d)
+
+1. The bottom bar's colour runs to the screen edge; its icons stay above the home indicator.
+2. The phone's one-icon status strip is removed. Its contents move: the terminal keys button and
+   owner mark onto the terminal; workspace, language-server, error and AI status to the sidebar at
+   the level you are at; agent activity as a count bubble on the Terminals icon.
+3. A card that is a question shows the question once and one reply box. No "the card above is the
+   question" block, no repeated question panel, no separate "Reply to" header restating it. The
+   same holds everywhere: one thing is shown once, simply.
+
+Broken if: a band of another colour sits under the bottom bar; the status strip returns; a
+question card shows its question or its reply target twice.

@@ -55,6 +55,7 @@ const pool = vi.hoisted(() => {
     adapter: {
       resolveLeaf(id: number): {
         writeToPty(d: string): void;
+        inputRefusal(): string | null;
         resizePty(c: number, r: number): void;
         kickPty(c: number, r: number): void;
       } | null;
@@ -447,6 +448,22 @@ describe("useTerminalSession remote leaf", () => {
     await waitFor(() =>
       expect(conn.sendInput.mock.calls.map(([d]) => d)).toEqual(["k", "j"]),
     );
+  });
+
+  // A drop pastes through the pool, which asks this before pasting: typing
+  // muted for a replay must never be shown as delivered.
+  it("says it refuses typing while a replay parses, and takes it after", async () => {
+    const { leafId, conn } = await mountRemote();
+    const term = termOf(leafId);
+    term.flush();
+    const bridge = pool.state.adapter?.resolveLeaf(leafId);
+    expect(bridge?.inputRefusal()).toBeNull();
+    conn.emit("frame", { kind: "replay-begin", truncated: false });
+    conn.emit("frame", { kind: "output", data: bytes("hello") });
+    conn.emit("frame", { kind: "replay-end" });
+    expect(bridge?.inputRefusal()).toMatch(/redrawing its screen/);
+    term.flush();
+    expect(bridge?.inputRefusal()).toBeNull();
   });
 
   it("incoming Size sets the phone's cols/rows and grid, sending nothing", async () => {
@@ -1339,6 +1356,9 @@ describe("useTerminalSession desktop leaf", () => {
     expect(shown).toContain("This shell has ended (exit code 3).");
     expect(shown).toContain("Press Enter for a new shell.");
     expect(exits).toEqual([]);
+    expect(pool.state.adapter?.resolveLeaf(leafId)?.inputRefusal()).toMatch(
+      /press Enter in it for a new shell/,
+    );
 
     // Enter starts a new shell, and only then lets the ended one go.
     pool.state.adapter?.resolveLeaf(leafId)?.writeToPty("\r");

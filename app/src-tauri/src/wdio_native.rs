@@ -100,14 +100,18 @@ enum Input {
     },
     /// Files dropped at a point given in the page's CSS pixels. The web view
     /// is handed the drag as AppKit hands it a person's: entered, updated,
-    /// then performed, with the paths on a private pasteboard in the type
-    /// Finder writes. Only AppKit's drag session is replaced; what the web
+    /// then performed, with one file URL per item on a private pasteboard, as
+    /// Finder writes them. Only AppKit's drag session is replaced; what the web
     /// view and the page do with the drop is untouched.
     DropFiles {
         paths: Vec<String>,
         x: f64,
         y: f64,
         device_pixel_ratio: f64,
+        /// Each item is the one a screenshot's floating thumbnail drags: its
+        /// staged file's URL beside a file promise and the picture's PNG.
+        #[serde(default)]
+        screenshot_thumbnail: bool,
     },
     /// Plain text dropped at a point given in the page's CSS pixels: a drag
     /// that carries no file path, handed over as `DropFiles` hands its paths.
@@ -365,10 +369,53 @@ unsafe fn find_view(view: *mut AnyObject, kind: &AnyClass) -> *mut AnyObject {
 
 /// What a drag carries on its pasteboard.
 enum Payload<'a> {
-    /// File paths, in the type Finder writes.
-    Paths(&'a [String]),
+    /// File paths, one file URL per item, as Finder writes them; as a
+    /// screenshot's floating thumbnail writes them when `thumbnail` is set.
+    Paths {
+        paths: &'a [String],
+        thumbnail: bool,
+    },
     /// Plain text, with no file path.
     Text(&'a str),
+}
+
+/// The pasteboard types a screenshot's floating thumbnail adds beside its
+/// staged file's URL, with the values it gives them.
+const THUMBNAIL_PROMISE: &[(&str, &str)] = &[
+    ("com.apple.NSFilePromiseItemMetaData", ""),
+    (
+        "com.apple.pasteboard.promised-file-content-type",
+        "public.png",
+    ),
+];
+
+/// The drag item for the file at `path`: its file URL, and for a screenshot
+/// thumbnail also the file promise and the picture's PNG.
+///
+/// # Safety
+/// Main thread only.
+unsafe fn dragged_file(path: &str, thumbnail: bool) -> Retained<AnyObject> {
+    let item: Retained<AnyObject> = msg_send![class(c"NSPasteboardItem"), new];
+    let path = NSString::from_str(path);
+    let url: *mut AnyObject = msg_send![class(c"NSURL"), fileURLWithPath: &*path];
+    let url_text: *mut NSString = msg_send![url, absoluteString];
+    let _: Bool =
+        msg_send![&*item, setString: url_text, forType: &*NSString::from_str("public.file-url")];
+    if thumbnail {
+        for (kind, value) in THUMBNAIL_PROMISE {
+            let _: Bool = msg_send![
+                &*item,
+                setString: &*NSString::from_str(value),
+                forType: &*NSString::from_str(kind)
+            ];
+        }
+        let png: *mut AnyObject = msg_send![class(c"NSData"), dataWithContentsOfFile: &*path];
+        if !png.is_null() {
+            let _: Bool =
+                msg_send![&*item, setData: png, forType: &*NSString::from_str("public.png")];
+        }
+    }
+    item
 }
 
 /// The class of every view under `view`, indented by depth, so a missing view
@@ -422,25 +469,23 @@ unsafe fn drop_on_webview(
     // A uniquely named pasteboard, never the general one the developer uses.
     let pasteboard: Retained<AnyObject> =
         msg_send![class(c"NSPasteboard"), pasteboardWithUniqueName];
-    let kind = NSString::from_str(match payload {
-        Payload::Paths(_) => "NSFilenamesPboardType",
-        Payload::Text(_) => "public.utf8-plain-text",
-    });
-    let kinds = NSArray::from_slice(&[&*kind]);
-    let _: isize =
-        msg_send![&*pasteboard, declareTypes: &*kinds, owner: std::ptr::null_mut::<AnyObject>()];
-    let written: Bool = match payload {
-        Payload::Paths(paths) => {
-            let names: Vec<Retained<NSString>> =
-                paths.iter().map(|p| NSString::from_str(p)).collect();
-            let names = NSArray::from_retained_slice(&names);
-            msg_send![&*pasteboard, setPropertyList: &*names, forType: &*kind]
+    let _: isize = msg_send![&*pasteboard, clearContents];
+    let objects: Vec<Retained<AnyObject>> = match payload {
+        Payload::Paths { paths, thumbnail } => {
+            paths.iter().map(|p| dragged_file(p, thumbnail)).collect()
         }
         Payload::Text(text) => {
-            let text = NSString::from_str(text);
-            msg_send![&*pasteboard, setString: &*text, forType: &*kind]
+            let item: Retained<AnyObject> = msg_send![class(c"NSPasteboardItem"), new];
+            let _: Bool = msg_send![
+                &*item,
+                setString: &*NSString::from_str(text),
+                forType: &*NSString::from_str("public.utf8-plain-text")
+            ];
+            vec![item]
         }
     };
+    let objects = NSArray::from_retained_slice(&objects);
+    let written: Bool = msg_send![&*pasteboard, writeObjects: &*objects];
     if !written.as_bool() {
         let _: () = msg_send![&*pasteboard, releaseGlobally];
         return serde_json::json!({ "error": "the drag pasteboard refused the payload" });
@@ -452,11 +497,14 @@ unsafe fn drop_on_webview(
     let info: Retained<DragInfo> = msg_send![super(info), init];
     let entered: usize = msg_send![webview, draggingEntered: &*info];
     let updated: usize = msg_send![webview, draggingUpdated: &*info];
+    // AppKit asks before it performs; a refusal here ends a person's drop.
+    let prepared: Bool = msg_send![webview, prepareForDragOperation: &*info];
     let performed: Bool = msg_send![webview, performDragOperation: &*info];
     let _: () = msg_send![&*pasteboard, releaseGlobally];
     serde_json::json!({
         "entered": entered,
         "updated": updated,
+        "prepared": prepared.as_bool(),
         "performed": performed.as_bool(),
     })
 }
@@ -781,6 +829,7 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                 x,
                 y,
                 device_pixel_ratio,
+                screenshot_thumbnail,
             } => {
                 let Some(mtm) = MainThreadMarker::new() else {
                     return serde_json::json!({ "error": "not on the main thread" });
@@ -788,7 +837,10 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                 return drop_on_webview(
                     mtm,
                     window,
-                    Payload::Paths(paths),
+                    Payload::Paths {
+                        paths,
+                        thumbnail: *screenshot_thumbnail,
+                    },
                     *x,
                     *y,
                     *device_pixel_ratio,
