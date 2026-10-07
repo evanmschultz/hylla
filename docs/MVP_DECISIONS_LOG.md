@@ -18229,3 +18229,17 @@ moved away before he answers.
 
 Broken if: a further new dependency rides in under this entry; a dependency here reaches the
 shipped app beyond its stated use.
+
+## DL-563 · EXPORT COMPLIANCE FOR INTERNAL TESTFLIGHT: STANDARD ALGORITHMS, NO DOCUMENTS; RE-ANSWER BEFORE RELEASE (dev-ruled 2026-10-07, TestFlight steps card, option A)
+
+1. Apple's questionnaire was answered: standard encryption algorithms in addition to Apple's
+   (the phone link's Noise protocol: X25519, ChaCha20-Poly1305, BLAKE2s); no proprietary
+   algorithms; not on the French App Store. Apple required no documents.
+2. The iOS app declares `ITSAppUsesNonExemptEncryption = NO`, so uploads stop asking.
+3. Before any wider release (App Store, outside testers, abroad), the answer is redone: publish
+   a spec of the link protocol, re-check US export rules, file or confirm the French ANSSI
+   declaration (the developer wants France at release), then answer again (prerelease checklist
+   item 13). Not legal advice.
+
+Broken if: a public release ships on this internal answer; the key stays NO after the
+encryption or its exemption changes.
