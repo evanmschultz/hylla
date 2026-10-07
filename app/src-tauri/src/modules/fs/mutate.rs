@@ -159,25 +159,35 @@ fn rename_under_fence(from: &std::path::Path, to: &std::path::Path) -> Result<()
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 Err(format!("already exists: {}", to.display()))
             }
-            Err(error) => {
-                log::debug!(
-                    "fs_rename({} -> {}) failed: {error}",
-                    from.display(),
-                    to.display()
-                );
-                Err(error.to_string())
-            }
+            Err(error) => Err(error.to_string()),
         }
     })
 }
 
 /// Renames (or moves) a path atomically without replacing a target entry.
+///
+/// Every call is logged with both paths, whichever window or phone asked: a
+/// folder that moves is otherwise found only by its absence, and the log is
+/// where the person looks for what moved it. Paths only, never contents.
 #[tauri::command]
 pub fn fs_rename(from: String, to: String, workspace: Option<WorkspaceEnv>) -> Result<(), String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     let from_p = resolve_path(&from, &workspace);
     let to_p = resolve_path(&to, &workspace);
-    with_rename_fence(|| rename_under_fence(&from_p, &to_p))
+    let result = with_rename_fence(|| rename_under_fence(&from_p, &to_p));
+    match &result {
+        Ok(()) => log::info!(
+            "fs_rename: moved {} to {}",
+            from_p.display(),
+            to_p.display()
+        ),
+        Err(error) => log::warn!(
+            "fs_rename: did not move {} to {}: {error}",
+            from_p.display(),
+            to_p.display()
+        ),
+    }
+    result
 }
 
 /// Deletes a file or directory (recursively for dirs). Callers are
@@ -510,6 +520,52 @@ mod tests {
         assert!(err.contains("already exists"), "got: {err}");
         assert_eq!(std::fs::read(&occupied).unwrap(), b"keep");
         assert!(to.exists());
+    }
+
+    /// A move is found in the log by both its paths, and a refused one too;
+    /// the file's bytes never reach the log.
+    #[test]
+    fn every_rename_is_logged_with_both_paths_and_no_contents() {
+        crate::modules::remote::log_capture::install();
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("lanes");
+        let into = dir.path().join("info");
+        std::fs::create_dir(&from).unwrap();
+        std::fs::create_dir(&into).unwrap();
+        std::fs::write(from.join("secret.txt"), b"never-logged-bytes").unwrap();
+        let to = into.join("lanes");
+        // Lines from the set-up above are not this test's to read.
+        crate::modules::remote::log_capture::take();
+
+        fs_rename(s(from.clone()), s(to.clone()), None).expect("move");
+        let moved = crate::modules::remote::log_capture::take();
+        assert_eq!(
+            moved,
+            vec![format!(
+                "INFO hylla_app_lib::modules::fs::mutate: fs_rename: moved {} to {}",
+                from.display(),
+                to.display()
+            )],
+        );
+
+        fs_rename(s(from.clone()), s(to.clone()), None).expect_err("source gone");
+        let refused = crate::modules::remote::log_capture::take();
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(
+            refused[0].starts_with(&format!(
+                "WARN hylla_app_lib::modules::fs::mutate: fs_rename: did not move {} to {}: ",
+                from.display(),
+                to.display()
+            )),
+            "{refused:?}"
+        );
+        assert!(
+            !moved
+                .iter()
+                .chain(&refused)
+                .any(|l| l.contains("never-logged-bytes")),
+            "a file's bytes reached the log"
+        );
     }
 
     #[test]

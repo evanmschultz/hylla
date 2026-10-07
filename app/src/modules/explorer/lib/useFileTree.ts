@@ -38,6 +38,11 @@ export type PendingCreate = {
   kind: "file" | "dir";
 };
 
+/** What one move did: where the item went, or why it stayed. */
+export type MoveOutcome =
+  | { moved: true; from: string; to: string }
+  | { moved: false; reason: string };
+
 export function joinPath(parent: string, name: string): string {
   if (parent.endsWith("/")) return `${parent}${name}`;
   return `${parent}/${name}`;
@@ -1201,8 +1206,13 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     [fetchChildren, options],
   );
 
+  /**
+   * Moves `from` into `toDir`, keeping its name. Says what happened, so the
+   * caller can tell the person a move that did not happen and offer to undo
+   * one that did.
+   */
   const movePath = useCallback(
-    async (from: string, toDir: string) => {
+    async (from: string, toDir: string): Promise<MoveOutcome> => {
       const mutationRoot = rootPathRef.current;
       const mutationEpoch = rootEpochRef.current;
       const mutationWorkspace = cloneWorkspace(workspaceRef.current);
@@ -1211,14 +1221,18 @@ export function useFileTree(rootPath: string | null, options?: Options) {
         rootEpochRef.current === mutationEpoch;
       const name = from.slice(from.lastIndexOf("/") + 1);
       const to = joinPath(toDir, name);
-      if (to === from) return;
+      if (to === from) {
+        return { moved: false, reason: `${name} is already in ${toDir}.` };
+      }
       const target = nodesRef.current[toDir];
       if (
         target?.status === "loaded" &&
         target.entries.some((e) => e.name === name)
       ) {
-        console.warn(`move skipped: "${name}" already exists in ${toDir}`);
-        return;
+        return {
+          moved: false,
+          reason: `${toDir} already has something called ${name}.`,
+        };
       }
       try {
         await invoke("fs_rename", {
@@ -1226,12 +1240,15 @@ export function useFileTree(rootPath: string | null, options?: Options) {
           to,
           workspace: mutationWorkspace,
         });
-        if (!isCurrentMutation()) return;
+      } catch (e) {
+        console.error("fs_rename (move) failed:", e);
+        return { moved: false, reason: String(e) };
+      }
+      if (isCurrentMutation()) {
         options?.onPathRenamed?.(from, to);
         await Promise.all([fetchChildren(dirname(from)), fetchChildren(toDir)]);
-      } catch (e) {
-        if (isCurrentMutation()) console.error("fs_rename (move) failed:", e);
       }
+      return { moved: true, from, to };
     },
     [fetchChildren, options],
   );

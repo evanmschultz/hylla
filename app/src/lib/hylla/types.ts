@@ -947,10 +947,18 @@ export interface AttachmentPlace {
   project: string;
   /** Whether the project is a git repository. */
   in_repo: boolean;
-  /** Where a new file goes; `null` until one is chosen outside a repository. */
+  /**
+   * Where a new file goes; `null` until one is chosen outside a repository,
+   * or while the folder set is not inside the project's `.hylla` folder.
+   */
   folder: string | null;
-  /** Whether `folder` is the project's own choice rather than the default. */
+  /** Whether the project has a choice of its own, usable or not. */
   chosen: boolean;
+  /**
+   * Where Hylla's file browser opens to choose a folder: the attachments
+   * folder inside the project's `.hylla` folder. It may not exist yet.
+   */
+  choose_in: string;
 }
 
 /**

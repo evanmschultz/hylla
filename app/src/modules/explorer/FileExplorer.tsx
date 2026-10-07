@@ -44,6 +44,7 @@ import {
 } from "react";
 import { ExplorerSearch, type ExplorerSearchHandle } from "./ExplorerSearch";
 import { InlineInput } from "./InlineInput";
+import { useConfirmedMove } from "./MoveConfirm";
 import {
   copyToClipboard,
   relativePath,
@@ -93,6 +94,12 @@ type Props = {
    * so.
    */
   drill?: boolean;
+  /**
+   * A browser for choosing a folder: nothing in it can be moved, renamed or
+   * deleted, so looking for a place never changes one, and nothing in it
+   * acts outside it. Making a folder is the one thing it offers.
+   */
+  browseOnly?: boolean;
 };
 
 /** How many folders above the path line names; the rest are in its menu. */
@@ -269,6 +276,9 @@ function PathDot() {
     </span>
   );
 }
+
+/** A browser for choosing a folder renames nothing. */
+const NO_RENAME = () => {};
 
 /** A pick from a menu: no tap point that could be the stray half of one. */
 const NO_TAP = { detail: 0 } as React.MouseEvent;
@@ -486,6 +496,7 @@ export const FileExplorer = memo(
       gitStatus,
       onFolderShown,
       drill = isPhoneBuild(),
+      browseOnly = false,
     },
     ref,
   ) {
@@ -619,11 +630,12 @@ export const FileExplorer = memo(
       () => ({
         toggle: openFolder,
         openLink,
-        beginRename: tree.beginRename,
+        beginRename: browseOnly ? NO_RENAME : tree.beginRename,
         commitRename: tree.commitRename,
         cancelRename: tree.cancelRename,
       }),
       [
+        browseOnly,
         openFolder,
         openLink,
         tree.beginRename,
@@ -659,11 +671,17 @@ export const FileExplorer = memo(
       },
       [entryIndexByPath, rows],
     );
+    const confirmedMove = useConfirmedMove({
+      move: tree.movePath,
+      isDir: isDirAt,
+      touch: drill,
+      root: rootPath,
+    });
     const dnd = useExplorerDnd({
       // A drop on the list's empty space lands in the folder on screen.
       rootPath: listRoot ?? "",
       isDir: isDirAt,
-      onMove: tree.movePath,
+      onMove: confirmedMove.request,
     });
 
     const fileDrop = useExplorerFileDrop({
@@ -672,6 +690,8 @@ export const FileExplorer = memo(
       rootPath: listRoot,
       isDir: isDirAt,
       onCopied: tree.refresh,
+      // Choosing a folder copies nothing into one.
+      enabled: !browseOnly,
     });
 
     const dropTargetDir = dnd.dropTargetDir ?? fileDrop.externalTargetDir;
@@ -929,6 +949,8 @@ export const FileExplorer = memo(
 
     useGlobalShortcuts({
       "explorer.search": () => {
+        // A folder browser has no search: the explorer behind it answers.
+        if (browseOnly) return;
         if (searchRef.current?.isFocused()) {
           setIsSearchOpen(false);
           return;
@@ -1173,25 +1195,32 @@ export const FileExplorer = memo(
             </span>
           )}
 
-          <Button
-            variant="ghost"
-            {...tool}
-            onClick={() => setIsSearchOpen((v) => !v)}
-            title="Search files"
-            aria-label="Search files"
-          >
-            <HugeiconsIcon icon={Search01Icon} size={13} strokeWidth={2} />
-          </Button>
+          {/* A folder browser offers only what chooses a folder: a found
+              file's menu reveals and copies it, and a new file is no
+              folder. */}
+          {browseOnly ? null : (
+            <>
+              <Button
+                variant="ghost"
+                {...tool}
+                onClick={() => setIsSearchOpen((v) => !v)}
+                title="Search files"
+                aria-label="Search files"
+              >
+                <HugeiconsIcon icon={Search01Icon} size={13} strokeWidth={2} />
+              </Button>
 
-          <Button
-            variant="ghost"
-            {...tool}
-            onClick={() => tree.beginCreate(shownPath, "file")}
-            title="New file"
-            aria-label="New file"
-          >
-            <HugeiconsIcon icon={FileAddIcon} size={13} strokeWidth={2} />
-          </Button>
+              <Button
+                variant="ghost"
+                {...tool}
+                onClick={() => tree.beginCreate(shownPath, "file")}
+                title="New file"
+                aria-label="New file"
+              >
+                <HugeiconsIcon icon={FileAddIcon} size={13} strokeWidth={2} />
+              </Button>
+            </>
+          )}
           <Button
             variant="ghost"
             {...tool}
@@ -1214,19 +1243,21 @@ export const FileExplorer = memo(
 
         {/* Above the path line: the box stays where it opened when the first
             typed letter takes the path line away. */}
-        <ExplorerSearch
-          ref={searchRef}
-          rootPath={rootPath}
-          folder={shownPath}
-          onOpenFile={onOpenFile}
-          onOpenFolder={drill ? openFoundFolder : undefined}
-          open={isSearchOpen}
-          onRequestClose={() => setIsSearchOpen(false)}
-          onActiveChange={setIsSearchActive}
-          onRevealInTerminal={onRevealInTerminal}
-          onAttachToAgent={onAttachToAgent}
-          touch={drill}
-        />
+        {browseOnly ? null : (
+          <ExplorerSearch
+            ref={searchRef}
+            rootPath={rootPath}
+            folder={shownPath}
+            onOpenFile={onOpenFile}
+            onOpenFolder={drill ? openFoundFolder : undefined}
+            open={isSearchOpen}
+            onRequestClose={() => setIsSearchOpen(false)}
+            onActiveChange={setIsSearchActive}
+            onRevealInTerminal={onRevealInTerminal}
+            onAttachToAgent={onAttachToAgent}
+            touch={drill}
+          />
+        )}
 
         {drill && inFolder && !isSearchActive ? (
           <PathLine
@@ -1251,7 +1282,10 @@ export const FileExplorer = memo(
         {!isSearchActive ? (
           <ContextMenu
             onOpenChange={(open) => {
-              if (!open) setDeleteConfirm(false);
+              // A finger held still past the lift opens the row's menu; the
+              // menu is what it asked for, so the lifted row goes back.
+              if (open) dnd.cancel();
+              else setDeleteConfirm(false);
             }}
           >
             <ContextMenuTrigger asChild>
@@ -1273,7 +1307,7 @@ export const FileExplorer = memo(
                   rootIsDropTarget &&
                     "rounded-sm ring-1 ring-inset ring-primary/50",
                 )}
-                onPointerDown={dnd.onPointerDown}
+                onPointerDown={browseOnly ? undefined : dnd.onPointerDown}
                 onClickCapture={(event) => {
                   if (isStrayTap(event)) {
                     event.preventDefault();
@@ -1358,15 +1392,20 @@ export const FileExplorer = memo(
                     {shown.message}
                   </div>
                 )}
-                {drill &&
+                {(drill || browseOnly) &&
                 shown?.status === "loaded" &&
                 rows.length === 0 &&
                 !pendingAtRoot ? (
                   <div
                     role="status"
+                    data-testid="explorer-empty"
                     className="px-3 py-2 text-xs text-muted-foreground"
                   >
-                    Empty folder
+                    {/* A blank box in a folder browser reads as broken; it
+                        says what the person can do instead. */}
+                    {browseOnly
+                      ? "No folders here yet. Use this one, or make a new folder."
+                      : "Empty folder"}
                   </div>
                 ) : null}
                 {shown?.status === "loaded" ? (
@@ -1410,7 +1449,25 @@ export const FileExplorer = memo(
                 if (tree.renaming || tree.pendingCreate) e.preventDefault();
               }}
             >
-              {menuTarget ? (
+              {browseOnly ? (
+                // Choosing a folder: a new one may be made where the person
+                // is, and nothing else acts on a file or outside the picker.
+                <ContextMenuItem
+                  className={COMPACT_ITEM}
+                  onSelect={() =>
+                    tree.beginCreate(
+                      !menuTarget
+                        ? shownPath
+                        : menuTarget.isDir
+                          ? menuTarget.path
+                          : parentOf(menuTarget.path, rootPath),
+                      "dir",
+                    )
+                  }
+                >
+                  New Folder
+                </ContextMenuItem>
+              ) : menuTarget ? (
                 <>
                   {!menuTarget.isDir && (
                     <ContextMenuItem
@@ -1478,18 +1535,18 @@ export const FileExplorer = memo(
                   >
                     Copy Relative Path
                   </ContextMenuItem>
-                  <ContextMenuSeparator />
                   {onAttachToAgent && (
                     <>
+                      <ContextMenuSeparator />
                       <ContextMenuItem
                         className={COMPACT_ITEM}
                         onSelect={() => onAttachToAgent(menuTarget.path)}
                       >
                         Attach to Agent
                       </ContextMenuItem>
-                      <ContextMenuSeparator />
                     </>
                   )}
+                  <ContextMenuSeparator />
                   <ContextMenuItem
                     className={COMPACT_ITEM}
                     variant="destructive"
@@ -1555,14 +1612,18 @@ export const FileExplorer = memo(
           </ContextMenu>
         ) : null}
 
+        {confirmedMove.notice}
+
         {dnd.dragLabel ? (
           <div
             ref={dnd.ghostRef}
+            data-testid="explorer-drag-ghost"
             className="pointer-events-none fixed left-0 top-0 z-50 flex items-center gap-1.5 rounded-sm border border-border/70 bg-card/95 px-2 py-1 text-[0.75rem] text-foreground shadow-md"
           >
             {dnd.dragLabel}
           </div>
         ) : null}
+        {confirmedMove.dialog}
       </div>
     );
   }),

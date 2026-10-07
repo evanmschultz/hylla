@@ -98,6 +98,7 @@ const PLACE: AttachmentPlace = {
   in_repo: true,
   folder: "/work/hylla/.hylla/attachments",
   chosen: false,
+  choose_in: "/work/hylla/.hylla/attachments",
 };
 
 function client(over: Partial<HyllaClient> = {}): HyllaClient {
