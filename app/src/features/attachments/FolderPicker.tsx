@@ -88,7 +88,7 @@ export default function FolderPicker({
     <Dialog open onOpenChange={(open) => !open && onCancel()}>
       <DialogContent
         data-testid="attachment-folder-picker"
-        className="flex h-[min(36rem,85vh)] flex-col max-sm:max-w-[calc(100%-1rem)]"
+        className="flex max-h-[85vh] flex-col max-sm:max-w-[calc(100%-1rem)]"
       >
         <DialogHeader className="shrink-0">
           <DialogTitle>Where files go</DialogTitle>
@@ -96,7 +96,16 @@ export default function FolderPicker({
             Choose a folder in this project's .hylla folder. Hylla remembers it.
           </DialogDescription>
         </DialogHeader>
-        <div className="min-h-0 flex-1 overflow-hidden rounded-md border">
+        {/* Sized for a few folders: the attachments folder holds a handful,
+            and a tall empty frame reads as something failed to load. */}
+        <div
+          data-testid="attachment-folder-frame"
+          className={
+            exists
+              ? "flex h-[min(16rem,40vh)] min-h-0 flex-col overflow-hidden rounded-md border"
+              : "rounded-md border"
+          }
+        >
           {!isTauriRuntime() ? (
             // A page outside the app has no way to list the computer's
             // folders; the folder it opens at can still be chosen.

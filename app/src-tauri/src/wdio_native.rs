@@ -66,8 +66,11 @@ unsafe impl Encode for Rect {
 /// AppKit's values, from `NSEvent.h`.
 const KEY_DOWN: usize = 10;
 const KEY_UP: usize = 11;
+const LEFT_MOUSE_DOWN: usize = 1;
+const LEFT_MOUSE_UP: usize = 2;
 const RIGHT_MOUSE_DOWN: usize = 3;
 const RIGHT_MOUSE_UP: usize = 4;
+const LEFT_MOUSE_DRAGGED: usize = 6;
 const COMMAND: usize = 1 << 20;
 
 #[derive(Deserialize)]
@@ -81,6 +84,16 @@ enum Input {
     /// the key window, and an inactive app has none, so that step is taken
     /// here, to the responder the key window would have had.
     MenuItem { chars: String },
+    /// One step of a primary-button drag at a point given in the page's CSS
+    /// pixels: the button going down, the mouse moving with it held, or the
+    /// button coming up. Each step is its own request, so the page handles one
+    /// before the next arrives, as it does a person's.
+    LeftMouse {
+        phase: MousePhase,
+        x: f64,
+        y: f64,
+        device_pixel_ratio: f64,
+    },
     /// A secondary click at a point given in the page's CSS pixels.
     RightClick {
         x: f64,
@@ -127,6 +140,15 @@ enum Input {
     PutPicture { png: String },
     /// The private pasteboard's text and types.
     ReadPasteboard,
+}
+
+/// Which part of a primary-button drag a [`Input::LeftMouse`] is.
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum MousePhase {
+    Down,
+    Drag,
+    Up,
 }
 
 /// The pasteboard this build copies and pastes through, in place of the
@@ -652,6 +674,72 @@ unsafe fn right_click(
     uptime: f64,
     number: isize,
 ) {
+    for kind in [RIGHT_MOUSE_DOWN, RIGHT_MOUSE_UP] {
+        let ev = mouse_event(window, kind, x, y, device_pixel_ratio, uptime, number);
+        let _: () = msg_send![window, sendEvent: ev];
+    }
+}
+
+/// One step of a primary-button drag, handed to the window's web view.
+///
+/// WHY the web view and not the window: AppKit gives a window that is not
+/// key, which the app's always is since it never takes the front, a left
+/// mouse-down only as the click that would activate it, and drops the drag
+/// after it. The web view's own handlers are what the window calls for an
+/// active app, so WebKit and the page see the person's events from there on.
+///
+/// # Safety
+/// Main thread only; `window` is a live NSWindow.
+unsafe fn left_mouse(
+    window: *mut AnyObject,
+    phase: MousePhase,
+    x: f64,
+    y: f64,
+    device_pixel_ratio: f64,
+    uptime: f64,
+    number: isize,
+) -> Result<(), serde_json::Value> {
+    let content: *mut AnyObject = msg_send![window, contentView];
+    let webview = find_view(content, class(c"WKWebView"));
+    if webview.is_null() {
+        let mut seen = Vec::new();
+        view_classes(content, 0, &mut seen);
+        return Err(serde_json::json!({ "error": "no WKWebView in the window", "views": seen }));
+    }
+    let kind = match phase {
+        MousePhase::Down => LEFT_MOUSE_DOWN,
+        MousePhase::Drag => LEFT_MOUSE_DRAGGED,
+        MousePhase::Up => LEFT_MOUSE_UP,
+    };
+    let ev = mouse_event(window, kind, x, y, device_pixel_ratio, uptime, number);
+    match phase {
+        MousePhase::Down => {
+            let _: () = msg_send![webview, mouseDown: ev];
+        }
+        MousePhase::Drag => {
+            let _: () = msg_send![webview, mouseDragged: ev];
+        }
+        MousePhase::Up => {
+            let _: () = msg_send![webview, mouseUp: ev];
+        }
+    }
+    Ok(())
+}
+
+/// One mouse event of `kind` at (`x`, `y`) in the page's CSS pixels, in
+/// `window`'s coordinates.
+///
+/// # Safety
+/// Main thread only; `window` is a live NSWindow.
+unsafe fn mouse_event(
+    window: *mut AnyObject,
+    kind: usize,
+    x: f64,
+    y: f64,
+    device_pixel_ratio: f64,
+    uptime: f64,
+    number: isize,
+) -> *mut AnyObject {
     let scale: f64 = msg_send![window, backingScaleFactor];
     let content: *mut AnyObject = msg_send![window, contentView];
     let frame: Rect = msg_send![content, frame];
@@ -660,21 +748,18 @@ unsafe fn right_click(
         x: x * points,
         y: frame.size.height - y * points,
     };
-    for kind in [RIGHT_MOUSE_DOWN, RIGHT_MOUSE_UP] {
-        let ev: *mut AnyObject = msg_send![
-            class(c"NSEvent"),
-            mouseEventWithType: kind,
-            location: at,
-            modifierFlags: 0usize,
-            timestamp: uptime,
-            windowNumber: number,
-            context: std::ptr::null_mut::<AnyObject>(),
-            eventNumber: 0isize,
-            clickCount: 1isize,
-            pressure: 1.0f32
-        ];
-        let _: () = msg_send![window, sendEvent: ev];
-    }
+    msg_send![
+        class(c"NSEvent"),
+        mouseEventWithType: kind,
+        location: at,
+        modifierFlags: 0usize,
+        timestamp: uptime,
+        windowNumber: number,
+        context: std::ptr::null_mut::<AnyObject>(),
+        eventNumber: 0isize,
+        clickCount: 1isize,
+        pressure: if kind == LEFT_MOUSE_UP { 0.0f32 } else { 1.0f32 }
+    ]
 }
 
 fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
@@ -738,6 +823,19 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                     }
                 }
                 let _: () = msg_send![window, sendEvent: event(KEY_UP)];
+            }
+            Input::LeftMouse {
+                phase,
+                x,
+                y,
+                device_pixel_ratio,
+            } => {
+                if let Err(refused) =
+                    left_mouse(window, *phase, *x, *y, *device_pixel_ratio, uptime, number)
+                {
+                    return refused;
+                }
+                taken_by.push("web view mouse");
             }
             Input::RightClick {
                 x,

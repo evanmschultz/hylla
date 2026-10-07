@@ -96,8 +96,8 @@ type Props = {
   drill?: boolean;
   /**
    * A browser for choosing a folder: nothing in it can be moved, renamed or
-   * deleted, so looking for a place never changes one. A folder can still be
-   * made.
+   * deleted, so looking for a place never changes one, and nothing in it
+   * acts outside it. Making a folder is the one thing it offers.
    */
   browseOnly?: boolean;
 };
@@ -675,6 +675,7 @@ export const FileExplorer = memo(
       move: tree.movePath,
       isDir: isDirAt,
       touch: drill,
+      root: rootPath,
     });
     const dnd = useExplorerDnd({
       // A drop on the list's empty space lands in the folder on screen.
@@ -689,6 +690,8 @@ export const FileExplorer = memo(
       rootPath: listRoot,
       isDir: isDirAt,
       onCopied: tree.refresh,
+      // Choosing a folder copies nothing into one.
+      enabled: !browseOnly,
     });
 
     const dropTargetDir = dnd.dropTargetDir ?? fileDrop.externalTargetDir;
@@ -946,6 +949,8 @@ export const FileExplorer = memo(
 
     useGlobalShortcuts({
       "explorer.search": () => {
+        // A folder browser has no search: the explorer behind it answers.
+        if (browseOnly) return;
         if (searchRef.current?.isFocused()) {
           setIsSearchOpen(false);
           return;
@@ -1190,25 +1195,32 @@ export const FileExplorer = memo(
             </span>
           )}
 
-          <Button
-            variant="ghost"
-            {...tool}
-            onClick={() => setIsSearchOpen((v) => !v)}
-            title="Search files"
-            aria-label="Search files"
-          >
-            <HugeiconsIcon icon={Search01Icon} size={13} strokeWidth={2} />
-          </Button>
+          {/* A folder browser offers only what chooses a folder: a found
+              file's menu reveals and copies it, and a new file is no
+              folder. */}
+          {browseOnly ? null : (
+            <>
+              <Button
+                variant="ghost"
+                {...tool}
+                onClick={() => setIsSearchOpen((v) => !v)}
+                title="Search files"
+                aria-label="Search files"
+              >
+                <HugeiconsIcon icon={Search01Icon} size={13} strokeWidth={2} />
+              </Button>
 
-          <Button
-            variant="ghost"
-            {...tool}
-            onClick={() => tree.beginCreate(shownPath, "file")}
-            title="New file"
-            aria-label="New file"
-          >
-            <HugeiconsIcon icon={FileAddIcon} size={13} strokeWidth={2} />
-          </Button>
+              <Button
+                variant="ghost"
+                {...tool}
+                onClick={() => tree.beginCreate(shownPath, "file")}
+                title="New file"
+                aria-label="New file"
+              >
+                <HugeiconsIcon icon={FileAddIcon} size={13} strokeWidth={2} />
+              </Button>
+            </>
+          )}
           <Button
             variant="ghost"
             {...tool}
@@ -1231,19 +1243,21 @@ export const FileExplorer = memo(
 
         {/* Above the path line: the box stays where it opened when the first
             typed letter takes the path line away. */}
-        <ExplorerSearch
-          ref={searchRef}
-          rootPath={rootPath}
-          folder={shownPath}
-          onOpenFile={onOpenFile}
-          onOpenFolder={drill ? openFoundFolder : undefined}
-          open={isSearchOpen}
-          onRequestClose={() => setIsSearchOpen(false)}
-          onActiveChange={setIsSearchActive}
-          onRevealInTerminal={onRevealInTerminal}
-          onAttachToAgent={onAttachToAgent}
-          touch={drill}
-        />
+        {browseOnly ? null : (
+          <ExplorerSearch
+            ref={searchRef}
+            rootPath={rootPath}
+            folder={shownPath}
+            onOpenFile={onOpenFile}
+            onOpenFolder={drill ? openFoundFolder : undefined}
+            open={isSearchOpen}
+            onRequestClose={() => setIsSearchOpen(false)}
+            onActiveChange={setIsSearchActive}
+            onRevealInTerminal={onRevealInTerminal}
+            onAttachToAgent={onAttachToAgent}
+            touch={drill}
+          />
+        )}
 
         {drill && inFolder && !isSearchActive ? (
           <PathLine
@@ -1378,15 +1392,20 @@ export const FileExplorer = memo(
                     {shown.message}
                   </div>
                 )}
-                {drill &&
+                {(drill || browseOnly) &&
                 shown?.status === "loaded" &&
                 rows.length === 0 &&
                 !pendingAtRoot ? (
                   <div
                     role="status"
+                    data-testid="explorer-empty"
                     className="px-3 py-2 text-xs text-muted-foreground"
                   >
-                    Empty folder
+                    {/* A blank box in a folder browser reads as broken; it
+                        says what the person can do instead. */}
+                    {browseOnly
+                      ? "No folders here yet. Use this one, or make a new folder."
+                      : "Empty folder"}
                   </div>
                 ) : null}
                 {shown?.status === "loaded" ? (
@@ -1430,7 +1449,25 @@ export const FileExplorer = memo(
                 if (tree.renaming || tree.pendingCreate) e.preventDefault();
               }}
             >
-              {menuTarget ? (
+              {browseOnly ? (
+                // Choosing a folder: a new one may be made where the person
+                // is, and nothing else acts on a file or outside the picker.
+                <ContextMenuItem
+                  className={COMPACT_ITEM}
+                  onSelect={() =>
+                    tree.beginCreate(
+                      !menuTarget
+                        ? shownPath
+                        : menuTarget.isDir
+                          ? menuTarget.path
+                          : parentOf(menuTarget.path, rootPath),
+                      "dir",
+                    )
+                  }
+                >
+                  New Folder
+                </ContextMenuItem>
+              ) : menuTarget ? (
                 <>
                   {!menuTarget.isDir && (
                     <ContextMenuItem
@@ -1509,28 +1546,23 @@ export const FileExplorer = memo(
                       </ContextMenuItem>
                     </>
                   )}
-                  {browseOnly ? null : (
-                    <>
-                      <ContextMenuSeparator />
-                      <ContextMenuItem
-                        className={COMPACT_ITEM}
-                        variant="destructive"
-                        onSelect={(e) => {
-                          if (deleteConfirm) {
-                            void tree.deletePath(menuTarget.path);
-                          } else {
-                            // Keep the menu open on the first click so the
-                            // user can confirm; let it close normally on the
-                            // second.
-                            e.preventDefault();
-                            setDeleteConfirm(true);
-                          }
-                        }}
-                      >
-                        {deleteConfirm ? "Click again to confirm" : "Delete"}
-                      </ContextMenuItem>
-                    </>
-                  )}
+                  <ContextMenuSeparator />
+                  <ContextMenuItem
+                    className={COMPACT_ITEM}
+                    variant="destructive"
+                    onSelect={(e) => {
+                      if (deleteConfirm) {
+                        void tree.deletePath(menuTarget.path);
+                      } else {
+                        // Keep the menu open on the first click so the user
+                        // can confirm; let it close normally on the second.
+                        e.preventDefault();
+                        setDeleteConfirm(true);
+                      }
+                    }}
+                  >
+                    {deleteConfirm ? "Click again to confirm" : "Delete"}
+                  </ContextMenuItem>
                 </>
               ) : (
                 <>

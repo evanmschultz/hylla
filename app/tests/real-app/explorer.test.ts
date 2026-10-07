@@ -2,10 +2,13 @@ import { randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
+  mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -34,8 +37,11 @@ import { WebDriver } from "./webdriver";
  *
  * The phone's list is keyed to the phone build, which no desktop window runs;
  * it is driven on the paired simulator. What this proves for it: the phone's
- * tests answer the file commands (`fsBoundary.test-support.ts`) exactly as
- * the desktop's real commands answer the same calls.
+ * tests answer the file commands (`fsBoundary.test-support.ts`), moves
+ * included, exactly as the desktop's real commands answer the same calls.
+ *
+ * The gate runs this file through `src-tauri/tests/real_app_files.rs`, on an
+ * app it starts for the run.
  */
 
 const WEBDRIVER = process.env.HYLLA_REALAPP_WEBDRIVER;
@@ -112,6 +118,19 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
 
   async function shot(name: string): Promise<void> {
     if (!SHOTS) return;
+    // WebKit paints a window behind others late or not at all, and a
+    // screenshot then shows an earlier state than the DOM just asserted on:
+    // measured one step behind. Two frames painted means the pixels are now.
+    const painted = await wd.runAsync<boolean>(
+      `const done = arguments[arguments.length - 1];
+       requestAnimationFrame(() => requestAnimationFrame(() => done(true)));
+       setTimeout(() => done(false), 3000);`,
+    );
+    if (!painted) {
+      throw new Error(
+        `${name}: the window is not painting, so a screenshot would show a stale frame`,
+      );
+    }
     mkdirSync(SHOTS, { recursive: true });
     writeFileSync(path.join(SHOTS, `${name}.png`), await wd.screenshot());
   }
@@ -236,6 +255,132 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
       rmSync(outside, { force: true });
       rmSync(path.join(root, "src", path.basename(outside)), { force: true });
     }
+  });
+
+  describe("moving, as the phone's tests answer it", () => {
+    /** A tree of its own: every case moves things in it. */
+    const MOVE_TREE: Record<string, FakeEntry[]> = {
+      "": [
+        { name: "info", kind: "dir" },
+        { name: "lanes", kind: "dir" },
+        { name: "readme.md", kind: "file" },
+      ],
+      "/info": [],
+      "/lanes": [
+        { name: "sub", kind: "dir" },
+        { name: "a.txt", kind: "file" },
+      ],
+      "/lanes/sub": [{ name: "b.txt", kind: "file" }],
+    };
+    let mroot = "";
+    let disk: FakeDisk;
+    beforeAll(() => {
+      mroot = path.join(HOME as string, `move-${randomUUID().slice(0, 8)}`);
+      makeTree(mroot, MOVE_TREE);
+      disk = new FakeDisk(
+        Object.fromEntries(
+          Object.entries(MOVE_TREE).map(([folder, entries]) => [
+            `${mroot}${folder}`,
+            entries.map((e) => ({ ...e })),
+          ]),
+        ),
+      );
+    });
+    afterAll(() => {
+      if (mroot) rmSync(mroot, { recursive: true, force: true });
+    });
+
+    /** `fs_rename` on the desktop and on the fake: both must answer alike. */
+    async function rename(from: string, to: string) {
+      const args = { from, to, workspace: { kind: "local" } };
+      const real = await wd.invoke("fs_rename", args);
+      let assumed: { ok: unknown } | { err: unknown };
+      try {
+        disk.rename(from, to);
+        assumed = { ok: null };
+      } catch (err) {
+        assumed = { err };
+      }
+      expect(real, `${from} -> ${to}`).toEqual(assumed);
+    }
+
+    /** Every folder the fake holds lists the same on the desktop. */
+    async function sameTree() {
+      const drawn = (rows: Record<string, unknown>[]) =>
+        rows
+          .map((r) => ({ name: r.name, kind: r.kind }))
+          .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+      for (const folder of Object.keys(disk.folders)) {
+        const args = {
+          path: folder,
+          showHidden: false,
+          gitDecorations: false,
+          workspace: { kind: "local" },
+        };
+        const real = (await wd.invoke("fs_read_dir", args)) as {
+          ok: Record<string, unknown>[];
+        };
+        expect(real, folder).toHaveProperty("ok");
+        expect(drawn(real.ok), folder).toEqual(
+          drawn(disk.handle("fs_read_dir", args) as Record<string, unknown>[]),
+        );
+      }
+    }
+
+    it("moves a folder with everything in it, and back, as the fake does", async () => {
+      await rename(`${mroot}/lanes`, `${mroot}/info/lanes`);
+      expect(existsSync(`${mroot}/info/lanes/sub/b.txt`)).toBe(true);
+      await sameTree();
+      await rename(`${mroot}/info/lanes`, `${mroot}/lanes`);
+      expect(existsSync(`${mroot}/lanes/sub/b.txt`)).toBe(true);
+      await sameTree();
+    });
+
+    it("refuses a move from a place that is gone, in the fake's words", async () => {
+      await rename(`${mroot}/gone`, `${mroot}/info/gone`);
+      await sameTree();
+    });
+
+    it("refuses a move onto a name that is taken, in the fake's words", async () => {
+      writeFileSync(path.join(mroot, "info", "readme.md"), "taken\n");
+      disk.folders[`${mroot}/info`].push({ name: "readme.md", kind: "file" });
+      try {
+        await rename(`${mroot}/readme.md`, `${mroot}/info/readme.md`);
+        expect(
+          readFileSync(path.join(mroot, "info", "readme.md"), "utf8"),
+        ).toBe("taken\n");
+        await sameTree();
+      } finally {
+        rmSync(path.join(mroot, "info", "readme.md"));
+        disk.folders[`${mroot}/info`] = disk.folders[`${mroot}/info`].filter(
+          (e) => e.name !== "readme.md",
+        );
+      }
+    });
+
+    it("says what a path is, and that a gone one is gone, as the fake does", async () => {
+      const keys = (o: unknown) => Object.keys(o as object).sort();
+      for (const at of [`${mroot}/lanes`, `${mroot}/readme.md`]) {
+        const args = { path: at, workspace: { kind: "local" } };
+        const real = (await wd.invoke("fs_stat", args)) as {
+          ok: Record<string, unknown>;
+        };
+        const assumed = disk.handle("fs_stat", args) as Record<string, unknown>;
+        expect(keys(real.ok), at).toEqual(keys(assumed));
+        expect({ kind: real.ok.kind, is_dir: real.ok.is_dir }, at).toEqual({
+          kind: assumed.kind,
+          is_dir: assumed.is_dir,
+        });
+      }
+      const gone = { path: `${mroot}/gone`, workspace: { kind: "local" } };
+      let assumed: unknown;
+      try {
+        disk.handle("fs_stat", gone);
+      } catch (err) {
+        assumed = err;
+      }
+      expect(await wd.invoke("fs_stat", gone)).toEqual({ err: assumed });
+    });
   });
 
   describe("search, as the phone's tests answer it", () => {
@@ -578,6 +723,169 @@ describe.skipIf(!declared)("the real desktop app's files", () => {
     await shot("desktop-search-no-bar");
     await wd.click(search);
   }, 60_000);
+
+  /**
+   * A MOUSE DRAG ON THE DESKTOP'S TREE, made by AppKit's own mouse events
+   * (`wdio_native.rs`), so WebKit makes the pointer events a person's hand
+   * makes: a file moves at once and offers Undo; a folder asks first, naming
+   * both places broken only between folder names.
+   */
+  describe("a mouse drag on the desktop's tree", () => {
+    // Outside the HOME the tree shows, so AppKit's reports never appear in
+    // the list being dragged in.
+    let reports = "";
+    const report = () =>
+      path.join(reports, `native-${randomUUID().slice(0, 8)}.json`);
+    afterAll(() => {
+      if (reports) rmSync(reports, { recursive: true, force: true });
+    });
+
+    /** Opens `p`'s folder in place unless it is open already. */
+    async function openFolder(p: string): Promise<void> {
+      const row = await wd.until(`the row for ${p}`, () =>
+        wd.find(TREE_ROW(p)),
+      );
+      const open = await wd.run<string | null>(
+        "return document.querySelector(arguments[0])?.getAttribute('aria-expanded') ?? null",
+        TREE_ROW(p),
+      );
+      if (open !== "true") await wd.click(row);
+    }
+
+    /** The centre of a row, in the page's CSS pixels. */
+    const centre = (p: string) =>
+      wd.until(`the row for ${p}`, () =>
+        wd.run<{ x: number; y: number; dpr: number } | null>(
+          `const row = document.querySelector(arguments[0]);
+           if (!row) return null;
+           const r = row.getBoundingClientRect();
+           return { x: r.left + Math.min(40, r.width / 2), y: r.top + r.height / 2,
+                    dpr: window.devicePixelRatio };`,
+          TREE_ROW(p),
+        ),
+      );
+
+    /** `from`'s row dragged onto `onto`'s and let go, by the OS's mouse. */
+    async function drag(from: string, onto: string): Promise<void> {
+      const a = await centre(from);
+      const b = await centre(onto);
+      const at = (phase: string, x: number, y: number) =>
+        wd.nativeInput(report(), {
+          kind: "left_mouse",
+          phase,
+          x,
+          y,
+          device_pixel_ratio: a.dpr,
+        });
+      await at("down", a.x, a.y);
+      const steps = 8;
+      for (let i = 1; i <= steps; i++) {
+        await at(
+          "drag",
+          a.x + ((b.x - a.x) * i) / steps,
+          a.y + ((b.y - a.y) * i) / steps,
+        );
+      }
+      await at("up", b.x, b.y);
+    }
+
+    const shown = (testid: string) =>
+      wd.run<string | null>(
+        "return document.querySelector('[data-testid=\"' + arguments[0] + '\"]')?.textContent ?? null",
+        testid,
+      );
+    const button = (name: string, within = "body") =>
+      wd.until(`the ${name} button`, () =>
+        wd.find(`${within} button[data-move-action="${name}"]`),
+      );
+
+    let droot = "";
+    beforeAll(() => {
+      reports = mkdtempSync(path.join(tmpdir(), "hylla-native-"));
+      droot = path.join(root, `drag-${randomUUID().slice(0, 6)}`);
+      mkdirSync(path.join(droot, "box"), { recursive: true });
+      mkdirSync(path.join(droot, "crate", "inner"), { recursive: true });
+      writeFileSync(path.join(droot, "note.txt"), "note\n");
+    });
+
+    /** Long enough for the dialog's fade to finish. */
+    const settle = () => new Promise((r) => setTimeout(r, 500));
+
+    /** Folds this run's folder again, so the next case finds it as it was. */
+    async function foldRoot(): Promise<void> {
+      const open = await wd.run<string | null>(
+        "return document.querySelector(arguments[0])?.getAttribute('aria-expanded') ?? null",
+        TREE_ROW(root),
+      );
+      if (open === "true")
+        await wd.click((await wd.find(TREE_ROW(root))) as string);
+    }
+
+    it("a file moves at once and Undo puts it back", async () => {
+      await openFolder(root);
+      try {
+        await openFolder(droot);
+        await drag(`${droot}/note.txt`, `${droot}/box`);
+        await wd.until("the file in its new folder", async () =>
+          existsSync(path.join(droot, "box", "note.txt")) ? true : null,
+        );
+        // Said once the move has answered, which is after the disk changed.
+        expect(
+          await wd.until("the notice of the move", () =>
+            shown("explorer-move-to"),
+          ),
+        ).toMatch(/\/box\/note\.txt$/);
+        await shot("desktop-drag-file-moved");
+        await wd.click(await button("undo"));
+        await wd.until("the file back where it was", async () =>
+          existsSync(path.join(droot, "note.txt")) ? true : null,
+        );
+        expect(existsSync(path.join(droot, "box", "note.txt"))).toBe(false);
+      } finally {
+        await foldRoot();
+      }
+    }, 90_000);
+
+    it("a folder asks first, names both places whole, and Undo puts it back", async () => {
+      await openFolder(root);
+      try {
+        await openFolder(droot);
+        await drag(`${droot}/crate`, `${droot}/box`);
+        const ask = await wd.until("the question", () =>
+          wd.run<{ from: string; to: string; breaks: boolean } | null>(
+            `const d = document.querySelector('[data-testid="explorer-move-confirm"]');
+             if (!d) return null;
+             const from = d.querySelector('[data-testid="explorer-move-from"]');
+             const to = d.querySelector('[data-testid="explorer-move-to"]');
+             // Every folder name sits whole in one unbreakable piece.
+             const whole = [...d.querySelectorAll('[data-testid^="explorer-move-"] span.whitespace-nowrap')]
+               .every((s) => getComputedStyle(s).whiteSpace === "nowrap");
+             return { from: from.textContent, to: to.textContent, breaks: whole };`,
+          ),
+        );
+        expect(ask.from).toMatch(/\/crate$/);
+        expect(ask.to).toMatch(/\/box\/crate$/);
+        expect(ask.breaks).toBe(true);
+        // Nothing moved before the answer.
+        expect(existsSync(path.join(droot, "crate", "inner"))).toBe(true);
+        // The dialog fades in and out; a picture mid-fade shows two states.
+        await settle();
+        await shot("desktop-drag-folder-asks");
+        await wd.click(await button("move"));
+        await wd.until("the folder in its new place", async () =>
+          existsSync(path.join(droot, "box", "crate", "inner")) ? true : null,
+        );
+        await settle();
+        await shot("desktop-drag-folder-moved");
+        await wd.click(await button("undo"));
+        await wd.until("the folder back where it was", async () =>
+          existsSync(path.join(droot, "crate", "inner")) ? true : null,
+        );
+      } finally {
+        await foldRoot();
+      }
+    }, 90_000);
+  });
 
   /**
    * More matches than one page: the list says how many, every one is reachable

@@ -149,10 +149,22 @@ if [ "${GATE_BLIND_SURFACES:-1}" = 1 ]; then
     --manifest-path app/src-tauri/Cargo.toml --all-targets
   step tauri-test  env CARGO_TARGET_DIR="$GATE_ROOT/hylla-gate-tauri" cargo nextest run \
     --manifest-path app/src-tauri/Cargo.toml --no-fail-fast
+  # THE REAL-APP FILES TIER (DL-435 item 4): the front end's boundary fakes (`FakeDisk`,
+  # `FakeAttachments`) checked call for call against the real desktop, and a real AppKit mouse
+  # drag. `real_app_files` starts the app IN THE BACKGROUND on a throwaway home and data dir and
+  # runs `app/tests/real-app/{explorer,attachments}.test.ts` on it; a skipped spec fails it. The
+  # binary embeds the front end, so the front end is built first. The WebDriver build shares
+  # the standing Tauri dir: features are part of cargo's unit hash, so neither build evicts the
+  # other's artifacts, and this step runs after `tauri-test` so its binary is the one at the path.
+  step real-app-frontend env -C app pnpm build
+  step real-app-files env CARGO_TARGET_DIR="$GATE_ROOT/hylla-gate-tauri" \
+    HYLLA_REALAPP_BIN="$GATE_ROOT/hylla-gate-tauri/debug/hylla-app" cargo nextest run \
+    --manifest-path app/src-tauri/Cargo.toml --features wdio,tauri/custom-protocol \
+    --run-ignored only -E 'test(real_app_files)' --no-fail-fast
   # `test:e2e` type-checks only the e2e project; the src project is `frontend-static`'s, above.
   step e2e   env -C app pnpm test:e2e
 else
-  echo "SKIPPED TIER: tauri + e2e (GATE_BLIND_SURFACES=0)"
+  echo "SKIPPED TIER: tauri + real-app files + e2e (GATE_BLIND_SURFACES=0)"
 fi
 
 # LAST, after every suite: a .profraw or a nested .hylla/ dir in the tree is a run that wrote
@@ -263,8 +275,9 @@ host is a NAMED SKIP.
 `git push --no-verify` after `GATE_RESULT: PASS` (DL-436 item 2). Whether the hook is still
 in the tree is state: read `.githooks/` and `xtask/src/`.
 Process records live on the board, not in the tree, so CI has no records tier; do not add one.
-**HOSTED CI DOES NOT RUN doctests, `owned-pins`, `xtask size`, `pnpm test:e2e` or the
-`.claude/tools` suites (`cargo xtask tool-suites`), and coverage runs only nightly.** A `compile_fail` seam lock, the size report and every RUNTIME FE contract remain
+**HOSTED CI DOES NOT RUN doctests, `owned-pins`, `xtask size`, `pnpm test:e2e`, the real-app
+files tier (`real_app_files`) or the `.claude/tools` suites (`cargo xtask tool-suites`), and
+coverage runs only nightly.** A `compile_fail` seam lock, the size report and every RUNTIME FE contract remain
 invisible to it. **Never treat a green CI as evidence for any of them — the local `GATE_RESULT: PASS`
 is the only thing that covers them.**
 **NOTHING ON THE PUSH PATH RUNS `doc-counts` OR `doc-foundation`.** Only `cargo xtask ci` runs them;

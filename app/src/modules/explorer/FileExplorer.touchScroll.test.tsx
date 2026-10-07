@@ -25,9 +25,12 @@ import { LONG_PRESS_MS } from "./lib/useExplorerDnd";
 /**
  * A finger sliding over the phone's file list is the reader scrolling it,
  * never a request to move a folder. The real explorer, its real tree hook and
- * its real drag hook run over a folder tree answered at the Tauri boundary;
- * every `fs_rename` the webview asks for is recorded, so a move the reader
- * never asked for is seen at the command that would make it on disk.
+ * its real drag hook run over a folder tree answered at the Tauri boundary
+ * (Tauri's own `mockIPC`); every `fs_rename` the webview asks for is
+ * recorded, so a move the reader never asked for is seen at the command that
+ * would make it on disk. `FakeDisk` answers each command as the desktop's
+ * does, and the real-app tier (`tests/real-app/explorer.test.ts`) runs the
+ * same calls, renames included, on the real desktop and compares.
  */
 
 const dir = (name: string): FakeEntry => ({ name, kind: "dir" });
@@ -168,6 +171,13 @@ function hitTestByRowOrder(): void {
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** The From and To paths as the reader sees them, inside `where`. */
+function fromTo(where: HTMLElement): string[] {
+  return ["explorer-move-from", "explorer-move-to"].map(
+    (id) => within(where).getByTestId(id).textContent ?? "",
+  );
+}
+
 /**
  * One upward flick that starts on `lanes` and lifts over `info`: how a reader
  * scrolls a list down. `cancelled` is whether WebKit took the gesture as a
@@ -277,10 +287,15 @@ describe("moving a folder asks first, names both paths, and can be undone", () =
     await drag("lanes", "info", "touch");
     const ask = await screen.findByRole("alertdialog");
     expect(within(ask).getByText("Move this folder?")).toBeTruthy();
-    expect(within(ask).getByText(`${ROOT}/lanes`)).toBeTruthy();
-    expect(within(ask).getByText(`${ROOT}/info/lanes`)).toBeTruthy();
+    // Named from the project's folder first, short enough to read at once.
+    expect(fromTo(ask)).toEqual(["hylla/lanes", "hylla/info/lanes"]);
     // The safe answer has focus: Enter keeps the folder where it is.
     expect(document.activeElement?.textContent).toBe("Cancel");
+    // In full on request.
+    fireEvent.click(
+      within(ask).getByRole("button", { name: "Show full paths" }),
+    );
+    expect(fromTo(ask)).toEqual([`${ROOT}/lanes`, `${ROOT}/info/lanes`]);
     expect(renames).toEqual([]);
 
     fireEvent.click(within(ask).getByRole("button", { name: "Move folder" }));
@@ -290,6 +305,16 @@ describe("moving a folder asks first, names both paths, and can be undone", () =
       ]),
     );
 
+    // The notice keeps the reader's choice of full paths.
+    const notice = screen.getByTestId("explorer-move-notice");
+    await waitFor(() =>
+      expect(fromTo(notice)).toEqual([`${ROOT}/lanes`, `${ROOT}/info/lanes`]),
+    );
+    fireEvent.click(
+      within(notice).getByRole("button", { name: "Show short paths" }),
+    );
+    expect(fromTo(notice)).toEqual(["hylla/lanes", "hylla/info/lanes"]);
+
     fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
     await waitFor(() =>
       expect(renames).toEqual([
@@ -298,6 +323,27 @@ describe("moving a folder asks first, names both paths, and can be undone", () =
       ]),
     );
     expect(await screen.findByText("Moved lanes back")).toBeTruthy();
+  });
+
+  it("a long path breaks only after a slash, never inside a name", async () => {
+    await list("phone");
+    await drag("lanes", "info", "touch");
+    const ask = await screen.findByRole("alertdialog");
+    fireEvent.click(
+      within(ask).getByRole("button", { name: "Show full paths" }),
+    );
+    for (const id of ["explorer-move-from", "explorer-move-to"]) {
+      const shown = within(ask).getByTestId(id);
+      const parts = (shown.textContent ?? "").split("/");
+      // Every name is one unbreakable piece; the only break chances are the
+      // <wbr> after each slash.
+      const pieces = [...shown.querySelectorAll("span.whitespace-nowrap")];
+      expect(pieces.map((p) => p.textContent)).toEqual(parts);
+      expect(shown.querySelectorAll("wbr")).toHaveLength(parts.length - 1);
+      for (const wbr of shown.querySelectorAll("wbr")) {
+        expect(wbr.previousSibling?.textContent).toBe("/");
+      }
+    }
   });
 
   it("Cancel moves nothing", async () => {
@@ -314,7 +360,7 @@ describe("moving a folder asks first, names both paths, and can be undone", () =
     await list("desktop");
     await drag("lanes", "info", "mouse");
     const ask = await screen.findByRole("alertdialog");
-    expect(within(ask).getByText(`${ROOT}/info/lanes`)).toBeTruthy();
+    expect(fromTo(ask)[1]).toBe("hylla/info/lanes");
     expect(renames).toEqual([]);
   });
 
@@ -353,19 +399,65 @@ describe("a browser for choosing a folder changes nothing", () => {
     expect(renames).toEqual([]);
   });
 
-  it("its row menu offers no Delete, where the explorer's does", async () => {
+  /** Every item of the menu open now, in order. */
+  const menuItems = async () => {
+    await screen.findByRole("menu");
+    return screen.getAllByRole("menuitem").map((m) => m.textContent);
+  };
+  /** The list's own toolbar buttons, by name. */
+  const tools = () =>
+    ["Search files", "New file", "New folder", "Refresh"].filter(
+      (name) => screen.queryByRole("button", { name }) !== null,
+    );
+
+  it("offers making a folder and nothing else, where the explorer offers everything", async () => {
     await list("desktop", true);
+    expect(tools()).toEqual(["New folder", "Refresh"]);
     fireEvent.contextMenu(rowOf("lanes"));
-    await screen.findByRole("menuitem", { name: "Copy Path" });
-    expect(screen.queryByRole("menuitem", { name: "Delete" })).toBeNull();
+    expect(await menuItems()).toEqual(["New Folder"]);
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    // The list's empty space too.
+    fireEvent.contextMenu(screen.getByRole("tree"));
+    expect(await menuItems()).toEqual(["New Folder"]);
     cleanup();
 
     cases += 1;
     ROOT = `/case${cases}/hylla`;
     await list("desktop", false);
+    expect(tools()).toEqual([
+      "Search files",
+      "New file",
+      "New folder",
+      "Refresh",
+    ]);
     fireEvent.contextMenu(rowOf("lanes"));
-    expect(
-      await screen.findByRole("menuitem", { name: "Delete" }),
-    ).toBeTruthy();
+    expect(await menuItems()).toEqual(
+      expect.arrayContaining([
+        "Reveal in Finder",
+        "New File",
+        "New Folder",
+        "Copy Path",
+        "Delete",
+      ]),
+    );
+  });
+});
+
+describe("an empty folder in the folder browser says what to do", () => {
+  it("one line, never a blank box", async () => {
+    render(
+      <FileExplorer
+        rootPath={`${ROOT}/info`}
+        onOpenFile={() => {}}
+        drill={false}
+        browseOnly
+      />,
+    );
+    expect((await screen.findByTestId("explorer-empty")).textContent).toBe(
+      "No folders here yet. Use this one, or make a new folder.",
+    );
   });
 });

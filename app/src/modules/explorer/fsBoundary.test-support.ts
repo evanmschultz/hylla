@@ -2,9 +2,10 @@
  * The desktop's file commands as the webview sees them, for `mockIPC`: a
  * folder tree held in memory, answered in each command's own reply shape.
  *
- * The shapes are checked against the real commands by the real-app tier
- * (`tests/real-app/explorer.test.ts`), which runs the same calls on the
- * lane's own desktop app and compares what comes back.
+ * Every answer here, `rename` included, is checked against the real command
+ * by the real-app tier (`tests/real-app/explorer.test.ts`), which makes the
+ * same calls on a real desktop app and compares what comes back. The gate
+ * runs that tier through `real_app_files` in `src-tauri/tests`.
  */
 
 /**
@@ -70,6 +71,8 @@ export class FakeDisk {
    * Moves one entry, and every folder below it, as `fs_rename` does: refused
    * in the desktop's own words when the source is gone or the target taken.
    * Not part of `handle`, so a spec that records renames still sees each one.
+   * Its answers are the desktop's: the real-app tier makes the same moves on
+   * a real disk and compares both the answers and the folders after.
    */
   rename(from: string, to: string): void {
     const split = (p: string) => {
