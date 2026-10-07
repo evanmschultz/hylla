@@ -18107,3 +18107,18 @@ its written justification.
 
 Broken if: either orchestrator deletes or cleans the other's resources; a secret value reaches
 the message channel; Valv code depends on Hylla or lagom.
+
+## DL-554 · RECIPIENTS ARE PICKED, NOT TYPED; RESPOND AND RESPOND ALL; WHAT THE PERSON WRITES REACHES THE ORCHESTRATOR (dev-ruled 2026-10-07, chat; extends DL-439 and board card 25469e82)
+
+1. Whatever the person writes on the board reaches its recipients at once, without needing an
+   open question: a comment, an answer, and a card they create. Today the orchestrator is the only
+   agent, so it receives all of them; as more agents exist, the person picks who.
+2. Recipients are attached in the interface, never parsed from the text. A picker lists the agents
+   and channels to choose from (the base for navigating agents later). Typing `@name` in the body is
+   not how a message is addressed.
+3. Two fast buttons on a comment: **Respond** addresses that comment's author; **Respond all**
+   addresses everyone who has written on the card.
+4. The same works on desktop and phone, and when the person creates a card.
+
+Broken if: a comment or card the person writes reaches no one; addressing depends on text in the
+body; Respond or Respond all addresses anyone other than stated.
