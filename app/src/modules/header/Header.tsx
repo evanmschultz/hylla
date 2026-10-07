@@ -1,5 +1,11 @@
 import { Button } from "@/components/ui/button";
 import { WindowControls } from "@/components/WindowControls";
+import { BackArrow, CountBubble } from "@/devOptions/UiOptionParts";
+import {
+  useSampleNotices,
+  useScreenTitle,
+  useUiOptions,
+} from "@/devOptions/uiOptions";
 import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/lib/platform";
 import { NotificationBell } from "@/modules/agents";
 import type { Tab } from "@/modules/tabs";
@@ -108,6 +114,17 @@ export type SpaceSwitcherSlot = {
 
 /** Two headers, never one row bending: a phone is not a narrow desktop. */
 export function Header(props: Props) {
+  // THROWAWAY (dev options build): the phone has no top bar; E picks the desktop's.
+  const opt = useUiOptions();
+  if (opt !== null && props.touch) return null;
+  if (opt !== null && opt.E === 2) {
+    return (
+      <DesktopTitleStrip
+        onToggleSidebar={props.onToggleSidebar}
+        onOpenSettings={props.onOpenSettings}
+      />
+    );
+  }
   return props.touch ? (
     <PhoneHeader
       tabs={props.tabs}
@@ -180,6 +197,13 @@ function DesktopHeader({
     return () => ro.disconnect();
   }, []);
 
+  // THROWAWAY (dev options build): E1 keeps the row but drops what moved
+  // elsewhere — search (the board has its own), the graph and palette icons,
+  // and the bell, whose count rides the sidebar button instead.
+  const slim = useUiOptions()?.E === 1;
+  const notices = useSampleNotices();
+  const sampleCount =
+    notices.board + notices.terminals.reduce((a, b) => a + b, 0);
   const tight = room !== "full";
   const minimal = room === "minimal";
   // The open search field takes the whole row until it closes.
@@ -217,16 +241,22 @@ function DesktopHeader({
               title="Toggle sidebar"
               variant="ghost"
               size="icon-sm"
-              className={`shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground ${leftSize}`}
+              className={`relative shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground ${leftSize}`}
             >
               <HugeiconsIcon
                 icon={SidebarLeftIcon}
                 size={18}
                 strokeWidth={1.75}
               />
+              {slim ? (
+                <CountBubble
+                  count={sampleCount}
+                  className="absolute -top-1 -right-1.5"
+                />
+              ) : null}
             </Button>
 
-            {!tight && (
+            {!tight && !slim && (
               <Button
                 size="icon-sm"
                 variant="ghost"
@@ -242,23 +272,25 @@ function DesktopHeader({
               </Button>
             )}
 
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              onClick={onOpenGraph}
-              title="Open the graph"
-              aria-label="Open the graph"
-              data-testid="open-graph"
-              className={`shrink-0 gap-1.5 rounded-md px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground ${leftSize}`}
-            >
-              <HugeiconsIcon
-                icon={HierarchyCircle01Icon}
-                size={14}
-                strokeWidth={1.75}
-              />
-            </Button>
+            {!slim && (
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                onClick={onOpenGraph}
+                title="Open the graph"
+                aria-label="Open the graph"
+                data-testid="open-graph"
+                className={`shrink-0 gap-1.5 rounded-md px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground ${leftSize}`}
+              >
+                <HugeiconsIcon
+                  icon={HierarchyCircle01Icon}
+                  size={14}
+                  strokeWidth={1.75}
+                />
+              </Button>
+            )}
 
-            {!IS_MAC && (
+            {!IS_MAC && !slim && (
               <NotificationBell
                 onActivate={onActivateAgent}
                 onActivateLocal={onActivateLocalAgent}
@@ -314,14 +346,16 @@ function DesktopHeader({
         </>
       )}
 
-      <SearchInline
-        ref={searchRef}
-        target={searchTarget}
-        compact={compact}
-        triggerHidden={tight}
-        fill={tight}
-        onExpandedChange={setSearching}
-      />
+      {!slim && (
+        <SearchInline
+          ref={searchRef}
+          target={searchTarget}
+          compact={compact}
+          triggerHidden={tight}
+          fill={tight}
+          onExpandedChange={setSearching}
+        />
+      )}
 
       {!searchOnly && (
         <>
@@ -345,7 +379,7 @@ function DesktopHeader({
               onNewGitGraph={onNewGitGraph}
             />
           )}
-          {IS_MAC && (
+          {IS_MAC && !slim && (
             <NotificationBell
               onActivate={onActivateAgent}
               onActivateLocal={onActivateLocalAgent}
@@ -361,6 +395,60 @@ function DesktopHeader({
           <WindowControls />
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * THROWAWAY (dev options build), E2: no tab row. The window's own title strip
+ * carries the sidebar button (with the notice count), the back arrow and the
+ * screen's name; tabs are reached from the sidebar's terminal list.
+ */
+function DesktopTitleStrip({
+  onToggleSidebar,
+  onOpenSettings,
+}: {
+  onToggleSidebar: () => void;
+  onOpenSettings: () => void;
+}) {
+  const title = useScreenTitle();
+  const notices = useSampleNotices();
+  const count = notices.board + notices.terminals.reduce((a, b) => a + b, 0);
+  return (
+    <div
+      data-tauri-drag-region
+      className={`relative flex h-10 shrink-0 items-center gap-1 border-b border-border/60 bg-card select-none ${
+        IS_MAC ? "mac-window-buttons-gap pr-2" : "pr-0 pl-2"
+      }`}
+    >
+      <Button
+        onClick={onToggleSidebar}
+        title="Toggle sidebar"
+        variant="ghost"
+        size="icon-sm"
+        className="relative shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+      >
+        <HugeiconsIcon icon={SidebarLeftIcon} size={18} strokeWidth={1.75} />
+        <CountBubble count={count} className="absolute -top-1 -right-1.5" />
+      </Button>
+      <BackArrow className="h-8 w-8" />
+      <span
+        data-tauri-drag-region
+        className="pointer-events-none absolute inset-x-40 truncate text-center text-sm font-semibold"
+      >
+        {title}
+      </span>
+      <div data-tauri-drag-region className="h-full min-w-2 flex-1" />
+      <Button
+        variant="ghost"
+        size="icon"
+        className="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+        onClick={onOpenSettings}
+        title="Settings"
+      >
+        <HugeiconsIcon icon={Settings01Icon} size={15} strokeWidth={1.75} />
+      </Button>
+      {USE_CUSTOM_WINDOW_CONTROLS && <WindowControls />}
     </div>
   );
 }

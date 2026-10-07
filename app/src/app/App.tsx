@@ -1,5 +1,7 @@
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { SmallTitle, uiOptionsPanel } from "@/devOptions/UiOptionParts";
+import { setScreenTitle, uiOptionsOn } from "@/devOptions/uiOptions";
 import { PairApproval } from "@/features/pairing/PairApproval";
 import { GddTrustPrompt } from "@/features/trust/GddTrustPrompt";
 import { RunWorkflowDialog } from "@/features/workflow/RunWorkflowDialog";
@@ -99,6 +101,7 @@ import {
   useWorkspaceCwd,
 } from "@/modules/tabs";
 import { sessionName } from "@/modules/tabs/lib/sessionName";
+import { labelFor } from "@/modules/tabs/lib/tabLabel";
 import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
 import {
   clearFocusedTerminal,
@@ -152,6 +155,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { boardOnScreen } from "./boardShown";
 import { CloseDialogs } from "./components/CloseDialogs";
 import { FeatureSurface } from "./components/FeatureSurface";
 import { MainViewsArea } from "./components/MainViews";
@@ -169,7 +173,6 @@ import {
   usePhoneLaunchMirror,
 } from "./hooks/useTerminalTargets";
 import { useWorkspaceSwitcher } from "./hooks/useWorkspaceSwitcher";
-import { boardOnScreen } from "./boardShown";
 import { useTabTrail } from "./tabTrail";
 import {
   type DockedSidebar,
@@ -672,6 +675,11 @@ export default function App() {
   const { hasComposer, keysLoaded } = useAiBootstrap();
 
   const activeTab = tabs.find((t) => t.id === activeId);
+  // THROWAWAY (dev options build): the open screen's name, for A2/A3 and E2.
+  const screenTitle = activeTab ? labelFor(activeTab) : "";
+  useEffect(() => {
+    if (uiOptionsOn()) setScreenTitle(screenTitle);
+  }, [screenTitle]);
   const isTerminalTab = activeTab?.kind === "terminal";
   const isBlockTab = activeTerminalTab?.blocks === true;
   const isEditorTab = activeTab?.kind === "editor";
@@ -1789,6 +1797,8 @@ export default function App() {
             />
           )}
 
+          {isPhoneBuild() && !zenMode ? <SmallTitle /> : null}
+
           <main className="flex min-h-0 flex-1 flex-col">
             <WorkspaceLayout
               compact={compact}
@@ -1803,6 +1813,7 @@ export default function App() {
                   lead={
                     isPhoneBuild()
                       ? [
+                          ...(uiOptionsOn() ? [uiOptionsPanel()] : []),
                           terminalsPanel({
                             terminals: tabs.filter(
                               (t) => t.kind === "terminal",
@@ -1898,6 +1909,14 @@ export default function App() {
               activeId={activeId}
               openFeature={openHyllaFeature}
               drawer={phoneDrawer}
+              terminalPicker={{
+                terminals: tabs.filter((t) => t.kind === "terminal"),
+                activeId,
+                onPick: jumpToTab,
+                onNew: openNewTab,
+                desktop: desktopSessions,
+                shells: TERMINAL_SHELLS,
+              }}
             />
           ) : null}
 

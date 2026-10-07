@@ -59,6 +59,7 @@ import {
 import { More } from "@/components/ui/fold-more";
 import { FoldToggle } from "@/components/ui/fold-toggle";
 import { Textarea } from "@/components/ui/textarea";
+import { uiOptionsOn } from "@/devOptions/uiOptions";
 import { useAttachmentPlace } from "@/features/attachments/AddFiles";
 import { useBack } from "@/lib/back";
 import {
@@ -2558,15 +2559,19 @@ export function KanbanCardDetail({
             // Inline, so no stylesheet outranks it.
             style={head.hidden ? HEADER_AWAY : undefined}
           >
-            <Button
-              variant="outline"
-              size={isPhoneBuild() ? "touch" : "default"}
-              onClick={onClose}
-              data-testid="kanban-card-back"
-            >
-              <HugeiconsIcon icon={ArrowLeft01Icon} aria-hidden="true" />
-              {BACK_TO_BOARD}
-            </Button>
+            {/* THROWAWAY (dev options build): on the phone, back is the strip's
+                or the bar's plain arrow (B), so no labelled button here. */}
+            {uiOptionsOn() && isPhoneBuild() ? null : (
+              <Button
+                variant="outline"
+                size={isPhoneBuild() ? "touch" : "default"}
+                onClick={onClose}
+                data-testid="kanban-card-back"
+              >
+                <HugeiconsIcon icon={ArrowLeft01Icon} aria-hidden="true" />
+                {BACK_TO_BOARD}
+              </Button>
+            )}
             {/* Only a board card changes state here; a run's card is its
                 run's projection. It stays while an answer is typed: with the
                 keyboard leaving little room it keeps Back's row by showing

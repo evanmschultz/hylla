@@ -34,13 +34,32 @@ export function nextBackOrder(): number {
   return drawn;
 }
 
+const watchers = new Set<() => void>();
+
+/** Has back somewhere to go: a screen drawn over another, or a tab before? */
+export function canGoBack(): boolean {
+  return steps.length > 0;
+}
+
+/** Tells `run` whenever a screen is drawn over another or taken away. */
+export function watchBack(run: () => void): () => void {
+  watchers.add(run);
+  return () => watchers.delete(run);
+}
+
+function changed(): void {
+  for (const w of watchers) w();
+}
+
 /** Registers `run` as back for a screen drawn at `order`; returns its removal. */
 export function pushBack(order: number, run: () => void): () => void {
   const step: Step = { order, run };
   steps.push(step);
+  changed();
   return () => {
     const at = steps.indexOf(step);
     if (at >= 0) steps.splice(at, 1);
+    changed();
   };
 }
 

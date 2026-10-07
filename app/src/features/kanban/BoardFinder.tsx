@@ -96,7 +96,13 @@ export function BoardFinder({
   authors,
   shown,
   total,
+  autoFocus = false,
+  onCollapse,
 }: {
+  /** THROWAWAY (dev options build): focus the field as it opens. */
+  autoFocus?: boolean;
+  /** THROWAWAY (dev options build): a Done that folds the search away. */
+  onCollapse?: () => void;
   sort: BoardSort;
   onSort: (sort: BoardSort) => void;
   filter: BoardFilter;
@@ -125,6 +131,7 @@ export function BoardFinder({
         <div className="relative min-w-0 max-w-md flex-[1_1_14rem]">
           <Input
             type="search"
+            autoFocus={autoFocus}
             value={filter.text}
             onChange={(e) => set({ text: e.target.value })}
             onKeyDown={(e) => {
@@ -199,6 +206,11 @@ export function BoardFinder({
             </Badge>
           )}
         </Button>
+        {onCollapse && (
+          <Button variant="ghost" size="touch" onClick={onCollapse}>
+            Done
+          </Button>
+        )}
       </div>
 
       <fieldset

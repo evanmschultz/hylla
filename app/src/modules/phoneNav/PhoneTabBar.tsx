@@ -1,13 +1,21 @@
+import { CountBubble } from "@/devOptions/UiOptionParts";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useLayoutEffect, useState } from "react";
+import { type ReactNode, useLayoutEffect, useState } from "react";
 import type { PhoneBarItem } from "./bar";
 import type { PhoneBarState } from "./route";
 
 type Props = {
   /** The context's items, in the order the bar shows them. */
-  items: readonly { item: PhoneBarItem; state: PhoneBarState }[];
+  items: readonly {
+    item: PhoneBarItem;
+    state: PhoneBarState;
+    badge?: number;
+  }[];
   onTap: (item: PhoneBarItem) => void;
+  /** THROWAWAY (dev options build): drawn before and after the items. */
+  lead?: ReactNode;
+  trail?: ReactNode;
 };
 
 /**
@@ -42,7 +50,7 @@ function useSaysItsHeight(): (el: HTMLElement | null) => void {
   return setBar;
 }
 
-export function PhoneTabBar({ items, onTap }: Props) {
+export function PhoneTabBar({ items, onTap, lead, trail }: Props) {
   const ref = useSaysItsHeight();
   return (
     <nav
@@ -56,7 +64,8 @@ export function PhoneTabBar({ items, onTap }: Props) {
       // answer's Preview): that bar is the bottom row, never under this one.
       className="flex shrink-0 justify-center border-t border-border/60 bg-card select-none [[data-keyboard=open]_&]:hidden [[data-keyboard-bar]_&]:hidden"
     >
-      {items.map(({ item, state }) => {
+      {lead}
+      {items.map(({ item, state, badge = 0 }) => {
         const lit = state.current || state.expanded === true;
         return (
           <button
@@ -76,16 +85,30 @@ export function PhoneTabBar({ items, onTap }: Props) {
               lit ? "text-primary" : "text-muted-foreground",
             )}
           >
-            <HugeiconsIcon
-              icon={item.icon}
-              size={22}
-              strokeWidth={lit ? 2 : 1.75}
-              aria-hidden="true"
-            />
-            <span className="text-center break-words">{item.label}</span>
+            <span className="relative">
+              <HugeiconsIcon
+                icon={item.icon}
+                size={22}
+                strokeWidth={lit ? 2 : 1.75}
+                aria-hidden="true"
+              />
+              {badge > 0 ? (
+                <CountBubble
+                  count={badge}
+                  className="absolute -top-1.5 -right-2.5"
+                />
+              ) : null}
+            </span>
+            <span className="text-center break-words">
+              {item.label}
+              {badge > 0 ? (
+                <span className="sr-only">, {badge} new</span>
+              ) : null}
+            </span>
           </button>
         );
       })}
+      {trail}
     </nav>
   );
 }

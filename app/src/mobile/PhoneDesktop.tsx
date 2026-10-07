@@ -1,5 +1,7 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { PhoneStrip } from "@/devOptions/UiOptionParts";
+import { setLinkInfo, useUiOptions } from "@/devOptions/uiOptions";
 import { initLaunchDir } from "@/lib/launchDir";
 import { ConnectionError } from "@/lib/remote/connection";
 import type { CloseInfo } from "@/lib/remote/frames";
@@ -543,14 +545,40 @@ export function PhoneDesktop({
   const body = bodyOf(state);
   const lost = React.useSyncExternalStore(onLinkNotices, linkNotices);
 
+  const detailLines = [
+    `Encrypted link to ${desktop.host}`,
+    desktop.fingerprint,
+    ...(state.kind === "held" ? [UNLOCK] : []),
+    ...(why ? [why] : []),
+    ...(blockedLine ? [blockedLine] : []),
+    ...(reason ? [`The link said: ${reason}`] : []),
+  ];
+  // THROWAWAY (dev options build): the strip options draw the dot themselves.
+  const uiOpt = useUiOptions();
+  const latestLink = React.useRef({ detailLines, actions });
+  latestLink.current = { detailLines, actions };
+  const detailKey = detailLines.join("\n");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: detailKey stands for the lines.
+  React.useEffect(() => {
+    if (uiOpt === null) return;
+    setLinkInfo({
+      tone,
+      label: linkState,
+      detail: latestLink.current.detailLines,
+      actions: latestLink.current.actions,
+    });
+  }, [uiOpt, tone, linkState, detailKey]);
+  const optionStrip = uiOpt !== null && App !== null;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      {optionStrip ? <PhoneStrip /> : null}
       <div
         role="status"
         aria-label="Encrypted link"
         data-link-row
         data-link-tone={tone}
-        className="flex shrink-0 items-center justify-center px-3"
+        className={`${optionStrip ? "hidden" : "flex"} shrink-0 items-center justify-center px-3`}
       >
         <LinkDot
           tone={tone}

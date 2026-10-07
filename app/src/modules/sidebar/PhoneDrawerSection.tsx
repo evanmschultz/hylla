@@ -1,3 +1,9 @@
+import { CountBubble } from "@/devOptions/UiOptionParts";
+import {
+  clearTerminalNotice,
+  useSampleNotices,
+  useUiOptions,
+} from "@/devOptions/uiOptions";
 import { cn } from "@/lib/utils";
 import { givenTitle, sessionName } from "@/modules/tabs/lib/sessionName";
 import { mirrorsShell } from "@/modules/tabs/lib/shellTabs";
@@ -117,15 +123,26 @@ export function PhoneDrawerSection({
   onPick,
   onOpen,
 }: Props) {
+  // THROWAWAY (dev options build): sample notice counts on the rows.
+  const options = useUiOptions();
+  const notices = useSampleNotices();
   return (
     <ul data-testid="terminal-rows">
-      {rows.map((row) => {
+      {rows.map((row, index) => {
         const onScreen = row.tabId !== null && row.tabId === activeId;
+        const count = options === null ? 0 : (notices.terminals[index] ?? 0);
         return (
-          <li key={row.key}>
+          <li key={row.key} className="relative">
+            {count > 0 ? (
+              <CountBubble
+                count={count}
+                className="pointer-events-none absolute top-1/2 right-4 -translate-y-1/2"
+              />
+            ) : null}
             <button
               type="button"
               onClick={() => {
+                if (count > 0) clearTerminalNotice(index);
                 if (row.tabId !== null) onPick(row.tabId);
                 else if (row.session !== null) onOpen(row.session);
               }}
@@ -135,6 +152,7 @@ export function PhoneDrawerSection({
                 // reliably. It grows with its lines at a big text size.
                 "flex min-h-11 w-full flex-col items-start gap-0.5 px-4 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset",
                 onScreen ? "bg-foreground/[0.07]" : "",
+                count > 0 ? "pr-12" : "",
               )}
             >
               <span

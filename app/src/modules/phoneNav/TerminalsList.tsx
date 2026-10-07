@@ -1,11 +1,11 @@
 import { Button } from "@/components/ui/button";
 import { useDesktopSessions } from "@/modules/sidebar/DesktopSessions";
 import { desktopSession } from "@/modules/sidebar/lib/desktopSession";
-import type { HyllaSidebarPanel } from "@/modules/sidebar/panels";
 import {
   PhoneDrawerSection,
   terminalRows,
 } from "@/modules/sidebar/PhoneDrawerSection";
+import type { HyllaSidebarPanel } from "@/modules/sidebar/panels";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import { runsOn, useDesktopName } from "@/modules/terminal/lib/desktopName";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
@@ -34,6 +34,8 @@ type Props = {
   };
 };
 
+export type TerminalsListProps = Props;
+
 /**
  * Every running terminal in ONE list. A terminal never runs on the phone: it
  * runs on the paired computer and the phone shows it, so there is no list of
@@ -48,23 +50,11 @@ export function TerminalsList({
   desktop,
   shells,
 }: Props) {
-  const computer = useDesktopName();
-  // A shell gets its number after its tab is drawn, so the rows are made
-  // again whenever any pane is bound. A string, so an unchanged read is equal.
-  const bound = useSyncExternalStore(shells.subscribe, () =>
-    terminals
-      .map((t) => (t.kind === "terminal" ? shells.of(t.activeLeafId) : null))
-      .join(","),
-  );
-  const { listing, refresh } = useDesktopSessions(
-    desktop !== null,
-    `${terminals.length}|${bound}`,
-  );
-  const rows = terminalRows(
+  const { computer, listing, refresh, rows } = useTerminalRows({
     terminals,
-    listing.kind === "ready" ? listing.sessions : [],
-    shells.of,
-  );
+    desktop,
+    shells,
+  });
 
   return (
     <section
@@ -136,6 +126,32 @@ export function TerminalsList({
       </div>
     </section>
   );
+}
+
+/** Every running terminal as rows, for the drawer's list and the picker. */
+export function useTerminalRows({
+  terminals,
+  desktop,
+  shells,
+}: Pick<Props, "terminals" | "desktop" | "shells">) {
+  const computer = useDesktopName();
+  // A shell gets its number after its tab is drawn, so the rows are made
+  // again whenever any pane is bound. A string, so an unchanged read is equal.
+  const bound = useSyncExternalStore(shells.subscribe, () =>
+    terminals
+      .map((t) => (t.kind === "terminal" ? shells.of(t.activeLeafId) : null))
+      .join(","),
+  );
+  const { listing, refresh } = useDesktopSessions(
+    desktop !== null,
+    `${terminals.length}|${bound}`,
+  );
+  const rows = terminalRows(
+    terminals,
+    listing.kind === "ready" ? listing.sessions : [],
+    shells.of,
+  );
+  return { computer, listing, refresh, rows };
 }
 
 /**
