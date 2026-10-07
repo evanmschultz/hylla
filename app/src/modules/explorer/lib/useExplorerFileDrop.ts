@@ -14,6 +14,8 @@ type Options = {
   rootPath: string | null;
   isDir: (path: string) => boolean | undefined;
   onCopied: (destDir: string) => void;
+  /** False for a list that takes no files: a drop on it copies nothing. */
+  enabled?: boolean;
 };
 
 function parentDir(path: string): string {
@@ -41,12 +43,18 @@ function dirAt(
 // Accepts files dropped from the OS onto an explorer folder (copy, not move),
 // via Tauri's native drag-drop. One webview-level listener; ignores drops that
 // land outside the explorer (the terminal handles its own).
-export function useExplorerFileDrop({ rootPath, isDir, onCopied }: Options) {
+export function useExplorerFileDrop({
+  rootPath,
+  isDir,
+  onCopied,
+  enabled = true,
+}: Options) {
   const [targetDir, setTargetDir] = useState<string | null>(null);
   const optsRef = useRef({ rootPath, isDir, onCopied });
   optsRef.current = { rootPath, isDir, onCopied };
 
   useEffect(() => {
+    if (!enabled) return;
     let disposed = false;
     let unlisten: (() => void) | null = null;
 
@@ -97,7 +105,7 @@ export function useExplorerFileDrop({ rootPath, isDir, onCopied }: Options) {
       setTargetDir(null);
       unlisten?.();
     };
-  }, []);
+  }, [enabled]);
 
   return { externalTargetDir: targetDir };
 }

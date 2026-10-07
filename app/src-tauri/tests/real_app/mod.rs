@@ -87,6 +87,11 @@ impl RealApp {
         real
     }
 
+    /// The app's WebDriver, `http://127.0.0.1:<port>`, for a client of its own.
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
     /// Runs `script` in the page with WebDriver's async arm; the script hands
     /// its answer to the callback it receives last.
     pub async fn run_async(&self, script: &str) -> serde_json::Value {

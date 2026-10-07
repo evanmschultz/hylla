@@ -97,6 +97,11 @@ function answerDesktopFiles(): void {
       window.__phoneFiles.push(`saved ${String(a.path)}`);
       return { status: "saved", mtime: 1, version: "v2" };
     }
+    if (cmd === "fs_rename") {
+      DISK.rename(String(a.from), String(a.to));
+      window.__phoneFiles.push(`moved ${String(a.from)} to ${String(a.to)}`);
+      return null;
+    }
     const answer = DISK.handle(cmd, args);
     return answer === undefined ? rest(cmd, args) : answer;
   };

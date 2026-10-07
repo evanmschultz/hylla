@@ -468,24 +468,32 @@ test.describe("a new file (live devserver)", () => {
     );
     expect(readdirSync(plain, { recursive: true })).toEqual([]);
 
-    // Chosen: the waiting file is saved there, and the choice is kept.
+    // Chosen: the picker opens at the project's attachments folder inside its
+    // .hylla folder, never the project's root; the waiting file is saved
+    // there, and the choice is kept.
     await input.setInputFiles(photo);
     await expect(picker).toBeVisible();
     const name = path.basename(plain);
     await expect(picker.getByTestId("attachment-folder-chosen")).toHaveText(
-      `Files will go to ${name}`,
+      `Files will go to ${name}/.hylla/attachments`,
     );
     await picker.getByRole("button", { name: "Use this folder" }).click();
     await expect(picker).toBeHidden();
     await expect(files.getByTestId("add-files-status")).toHaveText(
       "Added photo.png.",
     );
-    expect(readFileSync(path.join(plain, "photo.png")).equals(PNG)).toBe(true);
+    expect(
+      readFileSync(path.join(plain, ".hylla/attachments/photo.png")).equals(
+        PNG,
+      ),
+    ).toBe(true);
+    // Nothing loose at the project's root.
+    expect(readdirSync(plain)).toEqual([".hylla"]);
     await page.reload();
     const again = await openCard(page, card.nodeId, plain);
     await expect(
       (await commentBox(again)).getByTestId("add-files-place"),
-    ).toHaveText(`Saves to ${name}`);
+    ).toHaveText(`Saves to ${name}/.hylla/attachments`);
   });
 });
 
