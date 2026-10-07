@@ -1442,6 +1442,7 @@ mod tests {
             title: key.to_owned(),
             column: "todo".to_owned(),
             body: String::new(),
+            to: Vec::new(),
         };
         let mine = work.create_card(card("mine"), &cols).await.expect("card");
         let other = work.create_card(card("other"), &cols).await.expect("card");
@@ -1452,6 +1453,7 @@ mod tests {
                     key: "c".to_owned(),
                     author: author.clone(),
                     body: "see".to_owned(),
+                    to: Vec::new(),
                 },
                 &[(hylla_work::WorkEdgeKind::On, other.id.clone())],
             )
@@ -1537,6 +1539,7 @@ mod tests {
                     title: "Shots".to_owned(),
                     column: "todo".to_owned(),
                     body: String::new(),
+                    to: Vec::new(),
                 },
                 &cols,
             )

@@ -961,26 +961,13 @@ impl Payload {
 /// # Errors
 /// [`WorkError::BadRecipient`] naming the first refused name.
 pub fn check_recipients(to: &[String]) -> Result<(), WorkError> {
-    for (i, name) in to.iter().enumerate() {
-        let reason = if name.trim().is_empty() {
-            Some("it is blank")
-        } else if name.trim() != name {
-            Some("it has leading or trailing whitespace")
-        } else if name.chars().any(char::is_control) {
-            Some("it holds a control character")
-        } else if to[..i].contains(name) {
-            Some("it is listed twice")
-        } else {
-            None
-        };
-        if let Some(reason) = reason {
-            return Err(WorkError::BadRecipient {
-                name: name.clone(),
-                reason,
-            });
-        }
+    match hylla_config::recipient_refusal(to) {
+        Some(refused) => Err(WorkError::BadRecipient {
+            name: refused.name,
+            reason: refused.reason,
+        }),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Now, as RFC 3339 in UTC: the one clock every time a work row keeps is

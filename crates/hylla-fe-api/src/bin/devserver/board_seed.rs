@@ -120,6 +120,7 @@ pub(crate) async fn seed_board(
                     title: card.title,
                     column: card.column,
                     body: card.body,
+                    to: Vec::new(),
                 },
                 &columns,
             )
@@ -137,6 +138,7 @@ pub(crate) async fn seed_board(
                         key: question.key.clone(),
                         author: author.clone(),
                         body: question.body,
+                        to: Vec::new(),
                     },
                     &links,
                 )
@@ -241,7 +243,7 @@ mod tests {
         let fixture = Utf8PathBuf::from("../../fixtures/e2e-seed-board.json");
         seed_board(&work, &settings, &fixture).await.expect("seed");
 
-        let board = hylla_fe_api::work_board::kanban_board(&work, &settings)
+        let board = hylla_fe_api::work_board::kanban_board(&work, &settings, None)
             .await
             .expect("board");
         assert_eq!(board.free_cards.len(), 31, "{:?}", board.free_cards);
@@ -353,7 +355,7 @@ mod tests {
             .await
             .expect_err("dangling follow-up refused");
         assert!(err.to_string().contains("\"q1\""), "{err}");
-        let board = hylla_fe_api::work_board::kanban_board(&work, &settings)
+        let board = hylla_fe_api::work_board::kanban_board(&work, &settings, None)
             .await
             .expect("board");
         assert!(board.free_cards.is_empty(), "a refused seed writes nothing");
@@ -384,7 +386,7 @@ mod tests {
             .await
             .expect_err("missing file refused");
         assert!(err.to_string().contains("gone.png"), "{err}");
-        let board = hylla_fe_api::work_board::kanban_board(&work, &settings)
+        let board = hylla_fe_api::work_board::kanban_board(&work, &settings, None)
             .await
             .expect("board");
         assert!(board.free_cards.is_empty(), "a refused seed writes nothing");

@@ -1098,7 +1098,9 @@ describe("a card open while somebody else changes the board", () => {
         within(panel).getByRole("button", { name: "Send reply" }),
       );
     });
-    expect(client.kanbanCardAnswer).toHaveBeenCalledWith(CARD, Q, TYPED);
+    expect(client.kanbanCardAnswer).toHaveBeenCalledWith(CARD, Q, TYPED, [
+      "orchestrator",
+    ]);
     expect(screen.getByTestId("kanban-answer-status").textContent).toBe(
       "Reply saved.",
     );
@@ -1106,10 +1108,16 @@ describe("a card open while somebody else changes the board", () => {
     expect(item.getAttribute("data-question-open")).toBe("false");
     expect(item.textContent).toContain("Closed");
     expect(item.textContent).not.toContain("Open");
-    expect(wordsOf(within(item).getByRole("list", { name: "Replies" }))).toBe(
-      // Who wrote it leads, on the line its fold arrow ends.
-      `You${TYPED}`,
-    );
+    // Who wrote it leads, on the line its fold arrow ends; a desktop that
+    // names no person leaves the reader's own word for it. Where it went
+    // follows, under the text.
+    const leads = `You${TYPED}To orchestrator · Not delivered yet`;
+    expect(
+      wordsOf(within(item).getByRole("list", { name: "Replies" })).slice(
+        0,
+        leads.length,
+      ),
+    ).toBe(leads);
     expect(screen.queryByLabelText(BOX)).toBe(null);
     expect(keptTexts()).toBe(0);
     // Nothing is left to send, so nothing is said about sending.

@@ -517,6 +517,67 @@ async fn the_attachment_limit_is_read_set_and_reset() {
     assert_eq!(stored(data, KEY).await, Some(json!({"max_bytes": shipped})));
 }
 
+/// The default board recipients are a whole row the CLI reads, sets and
+/// resets: a fresh root reads the shipped list and mints nothing, an empty
+/// list or a blank, padded or repeated name writes nothing, and reset returns
+/// to the shipped list.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_default_board_recipients_are_read_set_and_reset() {
+    const KEY: &str = "board.recipients";
+    const FIELD: &str = "board.recipients.default";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    let shipped = hylla_settings::shipped_board_recipients()
+        .expect("shipped")
+        .default;
+
+    let got = json_out(data, &["get", KEY]);
+    assert_eq!(field(&got, FIELD)["value"], json!(shipped));
+    assert_eq!(field(&got, FIELD)["source"], "shipped");
+    let listed = json_out(data, &["list"]);
+    assert!(
+        listed["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .any(|r| r["key"] == json!(KEY)),
+        "{listed}"
+    );
+    assert!(
+        !settings_db(data).exists(),
+        "a read verb created settings.db"
+    );
+
+    settings_set(data, KEY, r#"{"default": ["planner", "builder"]}"#);
+    let mine = json!({"default": ["planner", "builder"]});
+    assert_eq!(stored(data, KEY).await, Some(mine.clone()));
+    let got = json_out(data, &["get", KEY]);
+    assert_eq!(field(&got, FIELD)["value"], json!(["planner", "builder"]));
+    assert_eq!(field(&got, FIELD)["source"], format!("settings:{KEY}"));
+
+    for bad in [
+        r#"{"default": []}"#,
+        r#"{"default": [""]}"#,
+        r#"{"default": ["  "]}"#,
+        r#"{"default": [" planner"]}"#,
+        r#"{"default": ["a", "a"]}"#,
+        r#"{"default": ["a"], "to": ["b"]}"#,
+        r#"{}"#,
+        "orchestrator",
+    ] {
+        let stderr = refused(data, KEY, bad);
+        assert!(stderr.contains("nothing was written"), "{bad}: {stderr}");
+        assert_eq!(
+            stored(data, KEY).await,
+            Some(mine.clone()),
+            "{bad}: a refusal wrote"
+        );
+    }
+
+    json_out(data, &["reset", KEY]);
+    assert_eq!(stored(data, KEY).await, Some(json!({"default": shipped})));
+}
+
 #[test]
 fn an_unknown_key_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");

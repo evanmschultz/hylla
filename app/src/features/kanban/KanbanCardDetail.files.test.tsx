@@ -110,10 +110,15 @@ function pickInto(group: HTMLElement, name: string): void {
   fireEvent.change(input);
 }
 
+/** Whom the board says the reader's writes go to unless picked otherwise. */
+const DEFAULT_TO = ["lead"];
+
 function panel(c: HyllaClient, onStale = vi.fn()) {
   render(
     <KanbanCardDetail
       card={boardCard()}
+      person="developer"
+      recipientsDefault={DEFAULT_TO}
       client={c}
       onAnswered={vi.fn()}
       onClose={vi.fn()}
@@ -133,6 +138,8 @@ describe("a new file on a card", () => {
     render(
       <KanbanCardDetail
         card={boardCard()}
+        person="developer"
+        recipientsDefault={DEFAULT_TO}
         client={c}
         onAnswered={onAnswered}
         onClose={vi.fn()}
@@ -175,6 +182,7 @@ describe("a new file on a card", () => {
         CARD,
         expect.stringMatching(/^[0-9a-f-]{36}$/),
         "The layout I mean",
+        DEFAULT_TO,
         [saved("layout.png").path],
       ),
     );
@@ -249,9 +257,14 @@ describe("a new file on a reply", () => {
     });
     fireEvent.click(within(form).getByRole("button", { name: "Send reply" }));
     await waitFor(() =>
-      expect(c.kanbanCardAnswer).toHaveBeenCalledWith(CARD, Q, "the second", [
-        saved("b.png").path,
-      ]),
+      expect(c.kanbanCardAnswer).toHaveBeenCalledWith(
+        CARD,
+        Q,
+        "the second",
+        // Whoever asked, then the default recipients.
+        ["orchestrator", ...DEFAULT_TO],
+        [saved("b.png").path],
+      ),
     );
     // The card's own files were not touched by the reply's.
     expect(c.cardAttach).not.toHaveBeenCalled();

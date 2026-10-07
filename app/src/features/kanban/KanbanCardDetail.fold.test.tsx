@@ -116,6 +116,8 @@ function client(over: Partial<HyllaClient> = {}): HyllaClient {
 }
 
 const props = {
+  person: "developer",
+  recipientsDefault: ["lead"],
   onAnswered: vi.fn(),
   onClose: vi.fn(),
   onDeleted: vi.fn(),

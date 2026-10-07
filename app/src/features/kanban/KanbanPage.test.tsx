@@ -273,7 +273,10 @@ describe("KanbanPage card detail", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
 
-    expect(kanbanCardAnswer).toHaveBeenCalledWith(CARD_ID, Q_ID, "yes");
+    // A board read that declares no default recipients: whoever asked.
+    expect(kanbanCardAnswer).toHaveBeenCalledWith(CARD_ID, Q_ID, "yes", [
+      "builder",
+    ]);
     // Well inside the poll interval, so only the answer's own re-read can pass.
     const beforeNextPoll = { timeout: POLL_INTERVAL_MS / 4 };
     await waitFor(
@@ -344,6 +347,8 @@ function boardOnly(answered: boolean): KanbanBoard {
         outcomes: [],
       },
     ],
+    person: "developer",
+    recipients_default: ["lead"],
   };
 }
 
@@ -384,7 +389,13 @@ describe("KanbanPage board card", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     });
 
-    expect(kanbanCardAnswer).toHaveBeenCalledWith(BOARD_CARD, BOARD_Q, "Fjord");
+    // Whoever asked, then the default recipients the board read declared.
+    expect(kanbanCardAnswer).toHaveBeenCalledWith(
+      BOARD_CARD,
+      BOARD_Q,
+      "Fjord",
+      ["orchestrator", "lead"],
+    );
     const status = screen.getByTestId("kanban-answer-status");
     expect(status.textContent).toBe("Reply saved.");
     expect(document.activeElement).toBe(status);

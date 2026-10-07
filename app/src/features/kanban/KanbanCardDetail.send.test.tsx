@@ -158,7 +158,10 @@ describe("one press of Send sends the reply, once", () => {
       tapNoClick(sendButton());
     });
     expect(answer).toHaveBeenCalledTimes(1);
-    expect(answer).toHaveBeenCalledWith(CARD, Q, "Yes, ship it.");
+    // To whoever asked: no default recipients are declared here.
+    expect(answer).toHaveBeenCalledWith(CARD, Q, "Yes, ship it.", [
+      "orchestrator",
+    ]);
   });
 
   it("a finger's tap whose click does follow sends once, not twice", async () => {

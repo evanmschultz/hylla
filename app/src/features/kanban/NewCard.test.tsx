@@ -66,13 +66,18 @@ function client(): HyllaClient {
   } as unknown as HyllaClient;
 }
 
-function open(c: HyllaClient) {
+/** Whom the board says a new card goes to unless picked otherwise. */
+const DEFAULT_TO = ["lead", "reviewer"];
+
+function open(c: HyllaClient, defaults: readonly string[] = DEFAULT_TO) {
   const onCreated = vi.fn();
   const onClose = vi.fn();
   render(
     <NewCardPanel
       client={c}
       columns={COLUMNS}
+      person="developer"
+      recipientsDefault={defaults}
       onClose={onClose}
       onCreated={onCreated}
     />,
@@ -118,6 +123,7 @@ describe("a new card", () => {
         title: "Fix the login",
         body: "It fails on the phone.",
         column: "todo",
+        to: DEFAULT_TO,
         attachments: [saved("shot.png").path],
       }),
     );
@@ -154,6 +160,68 @@ describe("a new card", () => {
     expect(
       (within(form).getByLabelText("Title") as HTMLInputElement).value,
     ).toBe("Plan");
+  });
+
+  it("starts addressed to the default recipients, each a chip with its own named ×", () => {
+    const { form } = open(client(), ["lead", "developer", "reviewer"]);
+    const to = within(form).getByRole("group", { name: "To" });
+    // The person is never offered: nobody sends to themself.
+    expect(
+      within(to)
+        .getAllByRole("button", { name: /^Remove / })
+        .map((b) => b.getAttribute("aria-label")),
+    ).toEqual(["Remove lead", "Remove reviewer"]);
+    // The row sits above the box it addresses.
+    const box = within(form).getByLabelText("Details");
+    expect(
+      to.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("holds Create back while it goes to no one, and says to pick someone", async () => {
+    const c = client();
+    const { form } = open(c);
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "Plan" },
+    });
+    const create = within(form).getByRole("button", { name: "Create card" });
+    expect(create.hasAttribute("disabled")).toBe(false);
+    for (const name of DEFAULT_TO) {
+      fireEvent.click(
+        within(form).getByRole("button", { name: `Remove ${name}` }),
+      );
+    }
+    expect(create.hasAttribute("disabled")).toBe(true);
+    expect(within(form).getByTestId("composer-to-none").textContent).toBe(
+      "Pick who gets this.",
+    );
+    fireEvent.keyDown(within(form).getByLabelText("Details"), {
+      key: "Enter",
+      ctrlKey: true,
+    });
+    expect(c.kanbanCardCreate).not.toHaveBeenCalled();
+
+    // Add puts one back, from the names offered, and only that one.
+    fireEvent.keyDown(
+      within(form).getByRole("button", { name: "Add recipient" }),
+      { key: "Enter" },
+    );
+    const menu = await screen.findByRole("menu");
+    const offered = within(menu).getAllByRole("menuitemcheckbox");
+    expect(offered.map((o) => o.textContent)).toEqual(DEFAULT_TO);
+    expect(offered.map((o) => o.getAttribute("aria-checked"))).toEqual([
+      "false",
+      "false",
+    ]);
+    fireEvent.click(
+      within(menu).getByRole("menuitemcheckbox", { name: "reviewer" }),
+    );
+    fireEvent.click(create);
+    await waitFor(() =>
+      expect(c.kanbanCardCreate).toHaveBeenCalledWith(
+        expect.objectContaining({ to: ["reviewer"] }),
+      ),
+    );
   });
 
   it("goes back to the board on Back and on Escape", () => {

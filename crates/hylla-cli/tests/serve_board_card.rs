@@ -149,6 +149,7 @@ async fn an_orchestrator_card_is_asked_answered_and_read_back_over_stdio() {
                     title: TITLE.to_owned(),
                     column: "todo".to_owned(),
                     body: "cards not tied to a run".to_owned(),
+                    to: Vec::new(),
                 },
                 &columns,
             )
@@ -169,6 +170,7 @@ async fn an_orchestrator_card_is_asked_answered_and_read_back_over_stdio() {
                 key: RUN_CARD.to_owned(),
                 author: orch(),
                 body: "todo".to_owned(),
+                to: Vec::new(),
             },
             &[],
         )

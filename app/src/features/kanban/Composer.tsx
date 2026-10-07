@@ -3,8 +3,9 @@
  * answer to a question, a comment on a card, and a new card's Details. Each
  * has the same text box, the same Write and Preview and Markdown keys on the
  * bar above the phone's keyboard (DL-497), the same "+" for files (DL-532),
- * the same list of files waiting to go, and the same Send. What each one
- * sends, and what it says about the send, is its caller's.
+ * the same list of files waiting to go, the same "To" row of who it goes to
+ * (DL-554), and the same Send. What each one sends, and what it says about
+ * the send, is its caller's.
  *
  * A box starts as one line, grows with its text to `maxLines`, then scrolls
  * inside. Plain Enter keeps its newline; Ctrl+Enter or ⌘+Enter sends.
@@ -15,9 +16,16 @@
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { More } from "@/components/ui/fold-more";
 import { FoldToggle } from "@/components/ui/fold-toggle";
 import { Label } from "@/components/ui/label";
+import { RemovableChip } from "@/components/ui/removable-chip";
 import { Textarea } from "@/components/ui/textarea";
 import { AddFiles } from "@/features/attachments/AddFiles";
 import {
@@ -42,6 +50,7 @@ import {
   SourceCodeIcon,
   TextBoldIcon,
   TextItalicIcon,
+  UserAdd01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
@@ -199,6 +208,111 @@ export function SendRefused({
   );
 }
 
+/**
+ * Who a composer's text goes to (DL-554): picked in the interface, never read
+ * from the text.
+ */
+export interface ComposerRecipients {
+  /** Who it goes to now, in the order picked. */
+  picked: readonly string[];
+  /** Everyone who may be picked, in the order offered. */
+  choices: readonly string[];
+  onChange: (picked: string[]) => void;
+}
+
+/** Says, beside the "To" row, why Send waits when no one is picked. */
+export const PICK_RECIPIENT = "Pick who gets this.";
+
+/** Who a composer's text goes to, in one line of words. */
+function toWords(picked: readonly string[]): string {
+  return picked.length === 0 ? PICK_RECIPIENT : `To ${picked.join(", ")}`;
+}
+
+/**
+ * The "To" row: each recipient a chip that takes them off, and "Add", which
+ * offers everyone who may be picked with a tick by each one picked.
+ */
+function ToRow({
+  recipients,
+  disabled,
+}: {
+  recipients: ComposerRecipients;
+  disabled: boolean;
+}): ReactElement {
+  const toId = useId();
+  const { picked, choices, onChange } = recipients;
+  // A name picked by a button stays offered, so it can be taken off here too.
+  const offered = [...choices, ...picked.filter((n) => !choices.includes(n))];
+  return (
+    <>
+      {/* Named by its visible "To" rather than a legend, which a flex row
+          cannot lay out beside the chips. */}
+      <fieldset
+        aria-labelledby={toId}
+        data-composer-to=""
+        data-testid="composer-to"
+        className="m-0 flex min-w-0 flex-wrap items-center gap-2 border-0 p-0"
+      >
+        <span id={toId} className="text-sm font-medium">
+          To
+        </span>
+        {/* In the row's own flow, so "Add" follows the last chip rather than
+          taking a line of its own on a phone. */}
+        {picked.map((name) => (
+          <RemovableChip
+            key={name}
+            data-recipient={name}
+            removeLabel={`Remove ${name}`}
+            disabled={disabled}
+            onRemove={() => onChange(picked.filter((n) => n !== name))}
+          >
+            {name}
+          </RemovableChip>
+        ))}
+        <DropdownMenu modal={false}>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="outline"
+              size="touch"
+              disabled={disabled}
+              aria-label="Add recipient"
+              data-testid="composer-to-add"
+            >
+              <HugeiconsIcon icon={UserAdd01Icon} aria-hidden="true" />
+              Add
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-auto">
+            {offered.map((name) => (
+              <DropdownMenuCheckboxItem
+                key={name}
+                checked={picked.includes(name)}
+                // Stays open, so several can be picked in one go.
+                onSelect={(e) => e.preventDefault()}
+                onCheckedChange={(on) =>
+                  onChange(
+                    on === true
+                      ? [...picked.filter((n) => n !== name), name]
+                      : picked.filter((n) => n !== name),
+                  )
+                }
+              >
+                {name}
+              </DropdownMenuCheckboxItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        {picked.length === 0 && (
+          <p data-testid="composer-to-none" className="text-sm font-medium">
+            {PICK_RECIPIENT}
+          </p>
+        )}
+      </fieldset>
+    </>
+  );
+}
+
 export interface ComposerProps {
   client: HyllaClient;
   /** The form's test id. */
@@ -220,6 +334,11 @@ export interface ComposerProps {
   fold?: { folded: boolean; onToggle: () => void; what: string };
   /** Fields above the box, such as a new card's title and column. */
   fields?: ReactNode;
+  /**
+   * Who it goes to, as a "To" row above the box. Send waits while no one is
+   * picked: an item addressed to no one reaches no one.
+   */
+  recipients?: ComposerRecipients;
   text: string;
   setText: (text: string) => void;
   files: SavedAttachment[];
@@ -268,6 +387,7 @@ export function Composer({
   namedBy,
   fold,
   fields,
+  recipients,
   text,
   setText,
   files,
@@ -275,7 +395,7 @@ export function Composer({
   filesLabel,
   filesTestId,
   sending,
-  sendable,
+  sendable: callerSendable,
   sendLabel,
   onSend,
   closed = false,
@@ -290,6 +410,9 @@ export function Composer({
   className = "",
 }: ComposerProps): ReactElement {
   const boxId = useId();
+  const sendable =
+    callerSendable &&
+    (recipients === undefined || recipients.picked.length > 0);
   const workingFolder = useWorkingFolder((s) => s.folder);
   const box = useRef<HTMLTextAreaElement | null>(null);
   // A keyboard shortcut is no use where there is no keyboard to press it on.
@@ -420,6 +543,19 @@ export function Composer({
         >
           {label}
         </Label>
+        {recipients !== undefined && !closed && (
+          // Shown in place of the "To" row while the box is typed in above a
+          // phone's keyboard (`phoneInputs.css`): the thread needs that row's
+          // room, and who it goes to is still said, on a line already drawn.
+          // Always the box's description, so a screen reader hears it there.
+          <span
+            id={`${boxId}-recipients`}
+            data-composer-to-summary=""
+            className="hidden max-w-[45%] min-w-0 shrink truncate text-sm text-muted-foreground"
+          >
+            {toWords(recipients.picked)}
+          </span>
+        )}
         {labelExtra}
         {fold !== undefined && (
           <FoldToggle
@@ -452,6 +588,9 @@ export function Composer({
         hidden={fold?.folded === true}
         className="flex flex-col gap-1.5"
       >
+        {recipients !== undefined && !closed && (
+          <ToRow recipients={recipients} disabled={sending} />
+        )}
         <div ref={declareKeys} data-composer-box="" className="flex flex-col">
           <Textarea
             id={boxId}
@@ -464,7 +603,12 @@ export function Composer({
             onKeyDown={onKeyDown}
             disabled={sending}
             aria-describedby={
-              shortcutHint && !closed ? `${boxId}-hint` : undefined
+              [
+                recipients !== undefined && !closed && `${boxId}-recipients`,
+                shortcutHint && !closed && `${boxId}-hint`,
+              ]
+                .filter(Boolean)
+                .join(" ") || undefined
             }
             // One line until there is more to say, so what it answers stays in view.
             maxLines={maxLines}

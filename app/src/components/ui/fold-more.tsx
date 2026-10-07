@@ -10,12 +10,18 @@ import { type ReactElement, type ReactNode, useId, useState } from "react";
 
 export function More({
   title,
+  summary,
   ofId,
   testId,
   children,
 }: {
   /** The line's words, which also name the arrow: "Details" gives "Show details". */
   title: string;
+  /**
+   * What the line shows in place of `title`, where it says more than a
+   * name: a state with its icon. `title` then only names the arrow.
+   */
+  summary?: ReactNode;
   /**
    * The element whose words are heard after the arrow's own where several
    * share its words, so each names what it opens.
@@ -31,7 +37,11 @@ export function More({
   return (
     <div data-testid={testId} className="flex flex-col">
       <div className="flex min-w-0 items-center gap-2">
-        <span className="min-w-0 flex-1 text-sm font-medium">{title}</span>
+        {summary === undefined ? (
+          <span className="min-w-0 flex-1 text-sm font-medium">{title}</span>
+        ) : (
+          <div className="min-w-0 flex-1">{summary}</div>
+        )}
         {ofId !== undefined && (
           <span id={nameId} hidden>
             {folded ? "Show" : "Hide"} {what}

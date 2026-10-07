@@ -1,0 +1,549 @@
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { cliEnv, workWrite, workWrites } from "../e2e/work-writes";
+import { WebDriver } from "./webdriver";
+
+/**
+ * WHAT THE PERSON WRITES ON THE REAL DESKTOP APP REACHES WHOM THEY PICK
+ * (DL-554), and the card says how far it got (DL-439 item 7). The screen is
+ * the real WKWebView over real IPC; the session it reaches is the product's
+ * own `hylla serve --board-channel`, started here as a long-running child on
+ * the app's own data dir, as the orchestrator's session runs it.
+ *
+ * Opt-in, as every test that opens a window is: it needs a desktop built with
+ * the `wdio` feature, running in the background on a data dir of its own
+ * (`lanes.py app <job> --wdio`). Without that it reports SKIP. Run it between
+ * `lanes.py focus-check <job>` calls.
+ *
+ *   HYLLA_REALAPP_WEBDRIVER  the app's WebDriver, http://127.0.0.1:<port>
+ *   HYLLA_REALAPP_DATA_DIR   the app's HYLLA_DATA_DIR
+ *   HYLLA_REALAPP_CLI        the `hylla` binary built from the same tree
+ *   HYLLA_REALAPP_SHOTS      where screenshots go (optional; read them)
+ *
+ * The in-app driver sends keys as synthetic DOM events, which never move
+ * focus, so Tab order is read from the page here and pressed for real in the
+ * Playwright tier (`tests/e2e/board-send.spec.ts`).
+ */
+
+const WEBDRIVER = process.env.HYLLA_REALAPP_WEBDRIVER;
+const DATA = process.env.HYLLA_REALAPP_DATA_DIR;
+const CLI = process.env.HYLLA_REALAPP_CLI;
+const SHOTS = process.env.HYLLA_REALAPP_SHOTS;
+const declared =
+  WEBDRIVER !== undefined && DATA !== undefined && CLI !== undefined;
+
+const ORCH = "realapp-orchestrator";
+const BUILDER = "realapp-builder";
+const CHANNEL_METHOD = "notifications/claude/channel";
+const POLL_MS = 200;
+const WCAG = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
+
+interface ChannelEvent {
+  at: number;
+  content: string;
+  meta: Record<string, string>;
+}
+
+/** The orchestrator's session: the product's serve, watching the board. */
+class Channel {
+  readonly events: ChannelEvent[] = [];
+  private readonly replies = new Map<number, Record<string, unknown>>();
+  private nextId = 1;
+  private constructor(private readonly child: ChildProcess) {
+    let buffered = "";
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      buffered += chunk;
+      for (
+        let nl = buffered.indexOf("\n");
+        nl >= 0;
+        nl = buffered.indexOf("\n")
+      ) {
+        const line = buffered.slice(0, nl);
+        buffered = buffered.slice(nl + 1);
+        if (!line.startsWith("{")) continue;
+        const msg = JSON.parse(line) as {
+          id?: number;
+          method?: string;
+          params?: { content: string; meta: Record<string, string> };
+        };
+        if (msg.method === CHANNEL_METHOD && msg.params)
+          this.events.push({ at: Date.now(), ...msg.params });
+        else if (typeof msg.id === "number") this.replies.set(msg.id, msg);
+      }
+    });
+  }
+
+  static async start(): Promise<Channel> {
+    const child = spawn(CLI as string, ["serve", "--board-channel", ORCH], {
+      env: cliEnv(),
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    const channel = new Channel(child);
+    await channel.call("initialize", {
+      protocolVersion: "2025-11-25",
+      capabilities: {},
+      clientInfo: { name: "realapp-board-send", version: "0.1.0" },
+    });
+    channel.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+    return channel;
+  }
+
+  private send(msg: unknown): void {
+    this.child.stdin?.write(`${JSON.stringify(msg)}\n`);
+  }
+
+  /** One request; its reply, or a throw with the server's own error. */
+  async call(method: string, params: unknown): Promise<unknown> {
+    const id = this.nextId++;
+    this.send({ jsonrpc: "2.0", id, method, params });
+    const deadline = Date.now() + 60_000;
+    while (!this.replies.has(id)) {
+      if (Date.now() > deadline) throw new Error(`${method}: no reply in 60s`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const reply = this.replies.get(id) as { error?: unknown; result?: unknown };
+    if (reply.error !== undefined)
+      throw new Error(`${method} refused: ${JSON.stringify(reply.error)}`);
+    return reply.result;
+  }
+
+  /** The events about one card. */
+  about(cardKey: string): ChannelEvent[] {
+    return this.events.filter((e) => e.meta.card_id === cardKey);
+  }
+
+  stop(): void {
+    this.child.stdin?.end();
+    this.child.kill();
+  }
+}
+
+/** Polls `check` until it is not null, or throws naming `what`. */
+async function until<T>(
+  what: string,
+  check: () => T | null,
+  ms = 30_000,
+): Promise<T> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const got = check();
+    if (got !== null) return got;
+    if (Date.now() > deadline) throw new Error(`${what}: not within ${ms} ms`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+function settingsSet(key: string, value: unknown): void {
+  const set = spawnSync(
+    CLI as string,
+    ["settings", "set", key, JSON.stringify(value)],
+    { env: cliEnv(), encoding: "utf8", timeout: 60_000 },
+  );
+  if (set.status !== 0)
+    throw new Error(`settings set ${key}: ${set.stderr ?? ""}`);
+}
+
+describe.skipIf(!declared)(
+  "sending from the board on the real desktop app",
+  () => {
+    let wd: WebDriver;
+    let channel: Channel;
+    const stamp = Date.now().toString(36);
+    /** Send to event, per kind, in ms: shown, never gated (DL-546 item 4). */
+    const timings: Record<string, number> = {};
+
+    async function shot(name: string): Promise<void> {
+      if (!SHOTS) return;
+      mkdirSync(SHOTS, { recursive: true });
+      writeFileSync(path.join(SHOTS, `${name}.png`), await wd.screenshot());
+    }
+
+    async function axe(selector: string): Promise<unknown[]> {
+      const require = createRequire(import.meta.url);
+      const source = readFileSync(
+        require.resolve("axe-core/axe.min.js"),
+        "utf8",
+      );
+      await wd.run(`${source}; return true;`);
+      return wd.runAsync<unknown[]>(
+        `const done = arguments[arguments.length - 1];
+       window.axe.run(document.querySelector(arguments[0]), { runOnly: { type: "tag", values: arguments[1] } })
+         .then((r) => done(r.violations.map((v) => ({ id: v.id, nodes: v.nodes.map((n) => n.html) }))))
+         .catch((e) => done([{ id: "axe failed", nodes: [String(e)] }]));`,
+        selector,
+        WCAG,
+      );
+    }
+
+    /** Marks the first element `script` finds with `attr` and returns it. */
+    async function mark(
+      what: string,
+      script: string,
+      ...args: unknown[]
+    ): Promise<string> {
+      const attr = `data-realapp-${what.replace(/[^a-z]/gi, "-").toLowerCase()}`;
+      return wd.until(what, () =>
+        wd
+          .run<boolean>(
+            `document.querySelector("[${attr}]")?.removeAttribute("${attr}");
+           const el = (() => { ${script} })();
+           el?.setAttribute("${attr}", "");
+           return el != null;`,
+            ...args,
+          )
+          .then((found) => (found ? wd.find(`[${attr}]`) : null)),
+      );
+    }
+
+    /** The names on a form's chips, in order. */
+    const chips = (form: string) =>
+      wd.run<string[]>(
+        `return [...document.querySelectorAll(arguments[0] + " [data-recipient]")]
+         .map((c) => c.getAttribute("data-recipient"));`,
+        `[data-testid="${form}"]`,
+      );
+
+    /** One entry's delivery lines, by its words. */
+    const delivery = (words: string) =>
+      wd.run<string[] | null>(
+        `const e = [...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')]
+         .find((x) => (x.textContent ?? "").includes(arguments[0]));
+       return e ? [...e.querySelectorAll("[data-delivery-state]")].map((l) => l.textContent.trim()) : null;`,
+        words,
+      );
+
+    async function showBoard(): Promise<void> {
+      if (await wd.find('[data-testid="kanban-card-detail"]'))
+        await wd.click(
+          await wd.until("Back", () =>
+            wd.find('[data-testid="kanban-card-back"]'),
+          ),
+        );
+      if (await wd.find("[data-board-page]")) return;
+      const rail = await wd.find('button[aria-label="Show Hylla"]');
+      if (rail) await wd.click(rail);
+      const tab = await mark(
+        "the Board tab",
+        `return [...document.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "Board");`,
+      );
+      if (!(await wd.find("[data-board-page]"))) await wd.click(tab);
+      await wd.until("the board in the page", () =>
+        wd.find("[data-board-page]"),
+      );
+    }
+
+    async function openCard(id: string): Promise<void> {
+      await showBoard();
+      const opener = await wd.until(
+        "the card on the board",
+        () => wd.find(`[data-board-card-id="${id}"]`),
+        30_000,
+      );
+      await wd.run(
+        `document.querySelector('[data-board-card-id="${id}"]')?.scrollIntoView({ block: "center" });`,
+      );
+      await wd.click(opener);
+      await wd.until("the card open", () =>
+        wd.find('[data-testid="kanban-card-detail"]'),
+      );
+    }
+
+    /** Types into a form's box and presses its Send; returns when it was pressed. */
+    async function send(form: string, text: string): Promise<number> {
+      const box = await wd.until(`the ${form} box`, () =>
+        wd.find(`[data-testid="${form}"] textarea`),
+      );
+      await wd.type(box, text);
+      await wd.until("the typed text", async () =>
+        (await wd.run<string | null>(
+          `return document.querySelector(arguments[0])?.value ?? null;`,
+          `[data-testid="${form}"] textarea`,
+        )) === text
+          ? true
+          : null,
+      );
+      const button = await wd.until("Send", () =>
+        wd.find(`[data-testid="${form}"] button[type="submit"]`),
+      );
+      const pressed = Date.now();
+      await wd.click(button);
+      return pressed;
+    }
+
+    /** A card the orchestrator made, which the builder then commented on. */
+    function mint(what: string): { key: string; id: string } {
+      const key = `realapp-send-${what}-${stamp}`;
+      const card = workWrite("hylla_card_create", {
+        card_id: key,
+        author: ORCH,
+        column: "backlog",
+        title: `Real app send ${what}`,
+        body: "Minted by board-send.test.ts.",
+      }) as { node_id: string };
+      workWrites(
+        [
+          [
+            "hylla_card_comment",
+            { card_id: key, agent_id: BUILDER, body: "Built it." },
+          ],
+        ],
+        { cardKey: key, agentId: BUILDER },
+      );
+      return { key, id: card.node_id };
+    }
+
+    beforeAll(async () => {
+      process.env.HYLLA_WORK_DB = path.join(DATA as string, "work.db");
+      process.env.HYLLA_E2E_HYLLA_BIN = CLI;
+      settingsSet("board.recipients", { default: [ORCH] });
+      settingsSet("board.channel", { poll_interval_ms: POLL_MS });
+      channel = await Channel.start();
+      wd = await WebDriver.open(WEBDRIVER as string);
+      await wd.until("the IPC bridge in the page", async () =>
+        (await wd.run<boolean>(
+          "return typeof window.__TAURI_INTERNALS__?.invoke === 'function'",
+        ))
+          ? true
+          : null,
+      );
+    }, 120_000);
+
+    afterAll(async () => {
+      channel?.stop();
+      await wd?.close();
+      // Shown, never gated.
+      console.log(`send-to-event ms: ${JSON.stringify(timings)}`);
+    });
+
+    it("starts the comment box at the default recipient, and the card says Delivered, then Received once acknowledged", async () => {
+      const card = mint("comment");
+      await openCard(card.id);
+      expect(await chips("kanban-comment-form")).toEqual([ORCH]);
+      await shot("send-1-to-chip");
+
+      const TEXT = `Does this reach you? ${stamp}`;
+      const pressed = await send("kanban-comment-form", TEXT);
+      const event = await until(
+        "the comment's channel event",
+        () =>
+          channel.about(card.key).find((e) => e.content.includes(TEXT)) ?? null,
+      );
+      timings.comment = event.at - pressed;
+      expect(event.meta).toMatchObject({
+        kind: "comment",
+        card_id: card.key,
+        to: ORCH,
+      });
+      expect(event.meta.item_id).toBeTruthy();
+
+      await wd.until("Delivered, not yet received", async () =>
+        JSON.stringify(await delivery(TEXT)) ===
+        JSON.stringify([`To ${ORCH} · Delivered, not yet received`])
+          ? true
+          : null,
+      );
+      await shot("send-2-delivered");
+
+      await channel.call("tools/call", {
+        name: "hylla_card_ack",
+        arguments: { card_key: card.key, item_id: event.meta.item_id },
+      });
+      await wd.until("Received", async () =>
+        JSON.stringify(await delivery(TEXT)) ===
+        JSON.stringify([`To ${ORCH} · Received`])
+          ? true
+          : null,
+      );
+      await shot("send-3-received");
+      // The times, on request.
+      await wd.click(
+        await mark(
+          "the delivery times arrow",
+          `const e = [...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')]
+           .find((x) => (x.textContent ?? "").includes(arguments[0]));
+         return e?.querySelector('[data-testid="delivery"] button');`,
+          TEXT,
+        ),
+      );
+      await wd.until("the times", async () =>
+        (await wd.run<number>(
+          `const e = [...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')]
+           .find((x) => (x.textContent ?? "").includes(arguments[0]));
+         return e?.querySelectorAll('[data-testid="delivery"] time').length ?? 0;`,
+          TEXT,
+        )) === 3
+          ? true
+          : null,
+      );
+      await shot("send-3b-received-times");
+      expect(await axe('[data-testid="kanban-card-detail"]')).toEqual([]);
+      // One comment, one event: nothing else on this card was addressed here.
+      expect(channel.about(card.key)).toHaveLength(1);
+    }, 180_000);
+
+    it("Respond addresses one, Respond all the others who wrote, and the Tab order runs entry, Respond, then each chip's ×, Add and the box", async () => {
+      const card = mint("respond");
+      await openCard(card.id);
+      const built = `[...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')].find((x) => (x.textContent ?? "").includes("Built it."))`;
+
+      await wd.click(
+        await mark(
+          "Respond",
+          `return ${built}?.querySelector('button[aria-label="Respond to ${BUILDER}"]');`,
+        ),
+      );
+      await wd.until("one chip", async () =>
+        JSON.stringify(await chips("kanban-comment-form")) ===
+        JSON.stringify([BUILDER])
+          ? true
+          : null,
+      );
+      // Focus moved into the box by the app, not left on the button pressed.
+      expect(
+        await wd.run<boolean>(
+          `return document.activeElement === document.querySelector('[data-testid="kanban-comment-form"] textarea');`,
+        ),
+      ).toBe(true);
+      await shot("send-4-respond-one");
+
+      /**
+       * The sequential focus order of the card, as a browser builds it with no
+       * positive tabindex: what Tab visits, by role and name.
+       */
+      const order = await wd.run<string[]>(
+        `const detail = document.querySelector('[data-testid="kanban-card-detail"]');
+       const dock = document.querySelector('[data-testid="kanban-comment-form"]');
+       const focusable = 'a[href], button, input, textarea, select, [tabindex]';
+       const shown = (el) => el.getClientRects().length > 0 && !el.closest('[hidden], [inert], [aria-hidden="true"]');
+       const name = (el) => el.getAttribute("aria-label") ?? (el.textContent ?? "").trim().slice(0, 30);
+       const entry = ${built};
+       const seq = [...document.querySelectorAll(focusable)]
+         .filter((el) => (detail.contains(el) || dock?.contains(el)) && el.tabIndex >= 0 && !el.disabled && shown(el));
+       const from = seq.findIndex((el) => entry.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING || entry.contains(el));
+       const inDock = seq.filter((el) => dock.contains(el));
+       return [name(seq[from]), "|", ...inDock.slice(0, 4).map((el) => el.tagName === "TEXTAREA" ? "the box" : name(el))];`,
+      );
+      expect(order[0]).toBe(`Respond to ${BUILDER}`);
+      expect(order.slice(1, 5)).toEqual([
+        "|",
+        `Remove ${BUILDER}`,
+        "Add recipient",
+        expect.any(String),
+      ]);
+
+      // Respond all: everyone who wrote on the card but the person.
+      await wd.click(
+        await mark(
+          "Respond all",
+          `return ${built}?.querySelector('button[aria-label^="Respond all"]');`,
+        ),
+      );
+      await wd.until("two chips", async () => {
+        const names = await chips("kanban-comment-form");
+        return names.length === 2 &&
+          names.includes(ORCH) &&
+          names.includes(BUILDER)
+          ? true
+          : null;
+      });
+      await shot("send-5-respond-all");
+      expect(await axe('[data-testid="kanban-card-detail"]')).toEqual([]);
+
+      // Sent to both: one event reaches the orchestrator.
+      const TEXT = `To you both ${stamp}`;
+      const pressed = await send("kanban-comment-form", TEXT);
+      const event = await until(
+        "the reply-all's channel event",
+        () =>
+          channel.about(card.key).find((e) => e.content.includes(TEXT)) ?? null,
+      );
+      timings.respond_all = event.at - pressed;
+      expect(event.meta.kind).toBe("comment");
+      // The delivery line names both, and the builder has no session here.
+      await wd.until("both named", async () => {
+        const lines = (await delivery(TEXT)) ?? [];
+        return lines.some((l) => l.includes(ORCH)) &&
+          lines.some((l) => l.includes(BUILDER))
+          ? true
+          : null;
+      });
+      await shot("send-6-respond-all-sent");
+    }, 180_000);
+
+    it("a new card and a reply each reach the session as their own event", async () => {
+      await showBoard();
+      await wd.click(
+        await wd.until("New card", () =>
+          wd.find('[data-testid="kanban-new-card-open"]'),
+        ),
+      );
+      await wd.until("the new card's To", async () =>
+        JSON.stringify(await chips("kanban-new-card-form")) ===
+        JSON.stringify([ORCH])
+          ? true
+          : null,
+      );
+      const TITLE = `Made on the desktop ${stamp}`;
+      const title = await mark(
+        "the Title box",
+        `const label = [...document.querySelectorAll('[data-testid="kanban-new-card"] label')].find((l) => l.textContent === "Title");
+       return label ? document.getElementById(label.htmlFor) : null;`,
+      );
+      await wd.type(title, TITLE);
+      await shot("send-7-new-card");
+      const made = Date.now();
+      await wd.click(
+        await wd.until("Create card", () =>
+          wd.find('[data-testid="kanban-new-card-form"] button[type="submit"]'),
+        ),
+      );
+      const cardEvent = await until(
+        "the card's channel event",
+        () =>
+          channel.events.find(
+            (e) => e.meta.kind === "card" && e.content.includes(TITLE),
+          ) ?? null,
+      );
+      timings.card = cardEvent.at - made;
+      expect(cardEvent.meta.item_id).toBeTruthy();
+
+      // A question the builder asked: the reply goes to the builder, then the default.
+      const key = `realapp-send-ask-${stamp}`;
+      const asked = workWrite("hylla_card_create", {
+        card_id: key,
+        author: ORCH,
+        column: "backlog",
+        title: "Real app send ask",
+        body: "Minted by board-send.test.ts.",
+      }) as { node_id: string };
+      workWrite("hylla_question_ask", {
+        card_id: key,
+        author: BUILDER,
+        title: "Ship it?",
+        body: "Say yes or no.",
+      });
+      await openCard(asked.node_id);
+      await wd.until("the reply's To", async () =>
+        JSON.stringify(await chips("kanban-answer-form")) ===
+        JSON.stringify([BUILDER, ORCH])
+          ? true
+          : null,
+      );
+      await shot("send-8-reply-to");
+      const REPLY = `Yes, ship it ${stamp}.`;
+      const replied = await send("kanban-answer-form", REPLY);
+      const answerEvent = await until(
+        "the reply's channel event",
+        () => channel.about(key).find((e) => e.content.includes(REPLY)) ?? null,
+      );
+      timings.answer = answerEvent.at - replied;
+      expect(answerEvent.meta.kind).toBe("answer");
+      expect(answerEvent.meta.item_id).toBeTruthy();
+      await shot("send-9-reply-sent");
+    }, 180_000);
+  },
+);

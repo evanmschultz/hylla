@@ -13,6 +13,7 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { RemovableChip } from "@/components/ui/removable-chip";
 import {
   Select,
   SelectContent,
@@ -40,6 +41,7 @@ import {
   NO_FILTER,
   SORT_LABEL,
 } from "./boardView";
+import { NOT_YET_RECEIVED } from "./recipients";
 
 const ALL = "all";
 const COLUMN = "column:";
@@ -84,6 +86,12 @@ function onFilters(
     });
   if (filter.files)
     on.push({ key: "files", words: "Has files", off: { files: false } });
+  if (filter.unreceived)
+    on.push({
+      key: "unreceived",
+      words: NOT_YET_RECEIVED,
+      off: { unreceived: false },
+    });
   return on;
 }
 
@@ -270,6 +278,13 @@ export function BoardFinder({
         >
           Has files
         </TickToggle>
+        <TickToggle
+          pressed={filter.unreceived}
+          onPressedChange={(unreceived) => set({ unreceived })}
+          data-testid="kanban-filter-unreceived"
+        >
+          {NOT_YET_RECEIVED}
+        </TickToggle>
       </fieldset>
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -281,22 +296,13 @@ export function BoardFinder({
           >
             {chips.map((chip) => (
               <li key={chip.key}>
-                <button
-                  type="button"
+                <RemovableChip
                   data-filter-chip={chip.key}
-                  aria-label={`Remove filter ${chip.words}`}
-                  onClick={() => set(chip.off)}
-                  className={`${TALL} flex max-w-full items-center gap-1.5 rounded-md border border-primary/60 bg-secondary px-3 text-sm text-secondary-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring`}
+                  removeLabel={`Remove filter ${chip.words}`}
+                  onRemove={() => set(chip.off)}
                 >
-                  <span className="truncate">{chip.words}</span>
-                  <HugeiconsIcon
-                    icon={Cancel01Icon}
-                    size={14}
-                    strokeWidth={2}
-                    aria-hidden="true"
-                    className="shrink-0"
-                  />
-                </button>
+                  {chip.words}
+                </RemovableChip>
               </li>
             ))}
           </ul>

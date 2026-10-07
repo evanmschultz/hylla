@@ -106,6 +106,14 @@ fn stub_upstream(dir: &Path) -> PathBuf {
             "required": ["card_id", "agent_id", "body"]
         }}));
     }
+    tools.push(json!({"name": "hylla_card_ack", "inputSchema": {
+        "type": "object",
+        "properties": {
+            "card_key": {"type": "string"},
+            "item_id": {"type": "string"}
+        },
+        "required": ["card_key", "item_id"]
+    }}));
     let initialize = json!({"jsonrpc": "2.0", "id": 1, "result": {
         "protocolVersion": "2025-11-25", "capabilities": {},
         "serverInfo": {"name": "stub", "version": "0.0.0"}}});
