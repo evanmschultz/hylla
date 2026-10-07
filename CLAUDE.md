@@ -12,6 +12,10 @@
 >
 > **THE ORDER OF WORK is the board**: the newest order card, the running column, and what waits on
 > the developer. No prose file holds it (DL-447).
+>
+> **"WAITING ON YOU" HOLDS ONLY WHAT WAITS ON HIM (DL-561).** The moment a card no longer needs his
+> answer or action, move it to where its work is (Running, Ready, Backlog or Done). Ask through a
+> question he can answer, so his reply reaches you.
 
 @HYLLA.md
 
