@@ -18217,3 +18217,15 @@ the board keeps its own ranking copy; the visible filter waits on the backend.
 
 Broken if: a card that needs nothing from him sits in Waiting on you; a card waiting on him is
 moved away before he answers.
+
+## DL-562 · APPLE PUSH DEPENDENCIES APPROVED; IPHONE AND IPAD REGISTERED (dev-ruled 2026-10-07, card f4abc38e; DL-382)
+
+1. Approved as direct dependencies for Apple push (DL-549), at the versions the TestFlight lane
+   pins: `ring` (signs the push token, already in the desktop build), `tauri-plugin` (builds the
+   phone's push plugin), `h2`, `http` and `tokio-rustls` (tests only, the stand-in for Apple's
+   push server), plus `base64`. None adds a new crate to a lock file.
+2. The developer's iPhone and iPad are registered to his paid team (Xcode's run-to-register path),
+   so the TestFlight build can sign for development before the App Store export.
+
+Broken if: a further new dependency rides in under this entry; a dependency here reaches the
+shipped app beyond its stated use.
