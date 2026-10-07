@@ -18243,3 +18243,15 @@ shipped app beyond its stated use.
 
 Broken if: a public release ships on this internal answer; the key stays NO after the
 encryption or its exemption changes.
+
+## DL-564 · A FOLDING SECTION OPENS FROM ITS WHOLE BAR; THE PHONE BOARD KEEPS ITS COLUMN PEEK (dev-ruled 2026-10-07, card 43db7bbc)
+
+1. Every expandable section, on desktop and phone (a card's details, folds, comment threads,
+   question panels, settings groups): the whole header bar is the button. A click or tap anywhere
+   on the bar, its label or the space between, opens or closes it; the arrow only shows the state.
+   One shared component does this everywhere, keyboard and screen-reader correct.
+2. The phone board keeps the peek of the next column (78% wide columns). It may be revisited in
+   the UI overhaul, from screenshot options, during the joint planning push.
+
+Broken if: a folding section opens only from its arrow; two fold components differ in what
+they treat as the button; the peek changes without the developer's pick.
