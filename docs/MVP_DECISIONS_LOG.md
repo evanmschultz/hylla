@@ -18135,3 +18135,21 @@ body; Respond or Respond all addresses anyone other than stated.
 
 Broken if: an unreceived item is never offered again; the three extras are reported done before
 they exist; Respond adds a recipient the person did not see.
+
+## DL-556 · PHONE CHROME: NO TOP BAR, ONE COLLAPSIBLE BOARD SEARCH, A PLAIN BACK ARROW, NO FORWARD (dev-ruled 2026-10-07, card 69166b20 "UI Fixes Needed")
+
+1. The phone's top bar (title, global search, bell, ⋯) goes. Where you are is shown by the
+   highlighted bottom-bar icon. Desktop is decided separately, from screenshots.
+2. The board has one search: its own. It collapses and expands, on desktop and every iOS size.
+   The global search does not appear on the board.
+3. Notices become count bubbles on the bottom-bar icons, for the level you are at. Tapping one
+   clears it and opens that place. The ⋯ actions move to the sidebar, at your level.
+4. Back is a plain arrow (`<`) that returns to where you came from, never a "Back to board"
+   label. Swipe-back stays. There is no forward control.
+5. The "Connected" strip and the arrow's placement are chosen by the developer from screenshot
+   options, fitting the camera, time and battery on every iPhone.
+6. UI changes are decided from clean screenshot options before they are built.
+
+Broken if: a phone screen shows the old top bar; the board shows two searches or a search that
+cannot collapse; back goes anywhere other than where you came from; a UI change ships without
+the developer's pick.
