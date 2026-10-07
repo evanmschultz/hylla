@@ -18204,3 +18204,16 @@ question card shows its question or its reply target twice.
 
 Broken if: typing "pel" does not find "pelican"; meaning search shows cards below the threshold;
 the board keeps its own ranking copy; the visible filter waits on the backend.
+
+## DL-561 · "WAITING ON YOU" HOLDS ONLY WHAT WAITS ON THE DEVELOPER (dev-ruled 2026-10-07, chat; supersedes the "only he clears his waiting cards" practice)
+
+1. A card stays in Waiting on you only while it needs his answer or his action.
+2. The moment it does not, the orchestrator moves it to where its work is: Running, Ready, Backlog
+   or Done, and updates what it says (a comment while titles cannot be edited) so the board stays
+   organized.
+3. The orchestrator keeps one ordered "start here" card on top listing what waits on him.
+4. Terminals get one user-set name, the same on every device (lane card "NEXT LANE: rename
+   terminals"), so sessions such as `HYLLA - MAIN` and `HYLLA - SIG` can be told apart.
+
+Broken if: a card that needs nothing from him sits in Waiting on you; a card waiting on him is
+moved away before he answers.
