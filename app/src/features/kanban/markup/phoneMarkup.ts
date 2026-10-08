@@ -24,7 +24,10 @@ export interface PhoneMarkup {
   attachment_id: string;
   file_name: string;
   media_type: string;
-  /** The desktop folder the file is in; its copies are saved beside it. */
+  /**
+   * The desktop folder the file is in. It names the project a copy is saved
+   * for; the copy goes where that project keeps new files, not beside it.
+   */
   folder: string;
   copies: PhoneMarkupCopy[];
 }

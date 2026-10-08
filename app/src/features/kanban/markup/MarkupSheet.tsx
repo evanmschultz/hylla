@@ -251,6 +251,7 @@ export function MarkupSheet({
               failure !== null && (
                 <SendRefused
                   what="Comment"
+                  kept="Your drawing and text are kept."
                   failure={failure}
                   onDismiss={() => setFailure(null)}
                 />

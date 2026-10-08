@@ -120,6 +120,7 @@ pub fn recipient_refusal(e: &RecipientError) -> AttachmentSaveRefusal {
         error,
         detail: Some(e.to_string()),
         choose_folder_for: None,
+        open_folder: None,
     }
 }
 
@@ -203,6 +204,7 @@ pub fn card_write_refusal(e: &CardWriteError) -> AttachmentSaveRefusal {
         error: error.to_owned(),
         detail,
         choose_folder_for: None,
+        open_folder: None,
     };
     match e {
         CardWriteError::BlankText => words("Write something first.", None),

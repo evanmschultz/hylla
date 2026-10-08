@@ -3000,6 +3000,7 @@ mod tests {
                     if what == "file" { "File" } else { "Folder" },
                     path.display()
                 ),
+                "open_folder": path.display().to_string(),
             })
         };
 

@@ -227,6 +227,11 @@ pub struct AttachmentSaveRefusal {
     /// the person is asked to choose one for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choose_folder_for: Option<String>,
+    /// Present when the place is outside every folder open in Hylla: the
+    /// path as given, which a folder opened in Hylla must hold. A caller on
+    /// another device, such as the phone, names it as the thing to open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_folder: Option<String>,
 }
 
 /// `e` in words the person adding a file can act on.
@@ -237,11 +242,13 @@ pub fn attachment_save_refusal(e: &AttachmentSaveError) -> AttachmentSaveRefusal
         error,
         detail: None,
         choose_folder_for: None,
+        open_folder: None,
     };
     let with_detail = |error: String| AttachmentSaveRefusal {
         error,
         detail: Some(e.to_string()),
         choose_folder_for: None,
+        open_folder: None,
     };
     match e {
         E::NoFolder { project } => AttachmentSaveRefusal {
@@ -249,11 +256,13 @@ pub fn attachment_save_refusal(e: &AttachmentSaveError) -> AttachmentSaveRefusal
                 .to_owned(),
             detail: Some(format!("Project: {project}")),
             choose_folder_for: Some(project.clone()),
+            open_folder: None,
         },
         E::OutsideOwnFolder { project } => AttachmentSaveRefusal {
             error: "Files go in this project's .hylla folder. Choose a folder there.".to_owned(),
             detail: Some(format!("Project: {project}")),
             choose_folder_for: Some(project.clone()),
+            open_folder: None,
         },
         E::TooLarge {
             name,
@@ -343,6 +352,7 @@ pub fn inside_open_folders(
             error: format!("That {word} is outside the folders open in Hylla."),
             detail: Some(format!("{label}: {path}")),
             choose_folder_for: None,
+            open_folder: Some(path.to_owned()),
         }),
     }
 }

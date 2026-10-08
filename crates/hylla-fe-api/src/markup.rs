@@ -43,6 +43,7 @@ pub fn markup_copy_refusal(e: &MarkupCopyError) -> AttachmentSaveRefusal {
                 error: said.error,
                 detail: said.detail,
                 choose_folder_for: None,
+                open_folder: None,
             }
         }
         MarkupCopyError::Save(inner) => attachment_save_refusal(inner),
@@ -50,6 +51,7 @@ pub fn markup_copy_refusal(e: &MarkupCopyError) -> AttachmentSaveRefusal {
             error: "Hylla could not read the marked copy.".to_owned(),
             detail: Some(inner.to_string()),
             choose_folder_for: None,
+            open_folder: None,
         },
     }
 }

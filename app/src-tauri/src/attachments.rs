@@ -433,6 +433,7 @@ pub(crate) async fn attachment_save_impl(
         error: "Hylla could not read which file this is. Add it again.".to_owned(),
         detail: Some(format!("{PART_HEADER}: {e}")),
         choose_folder_for: None,
+        open_folder: None,
     })?;
     authorized(registry, &part.dir)?;
     state
@@ -455,6 +456,7 @@ pub async fn hylla_attachment_save(
         error: "Hylla could not read this file. Add it again.".to_owned(),
         detail: Some(format!("hylla_attachment_save: {what}")),
         choose_folder_for: None,
+        open_folder: None,
     };
     let part = request
         .headers()
@@ -663,6 +665,7 @@ pub async fn hylla_markup_open_elsewhere(
             error: "Marking up a copy in another app works on a Mac.".to_owned(),
             detail: None,
             choose_folder_for: None,
+            open_folder: None,
         });
     }
     app.opener()
@@ -671,6 +674,7 @@ pub async fn hylla_markup_open_elsewhere(
             error: format!("{MARKUP_APP} did not open the copy."),
             detail: Some(e.to_string()),
             choose_folder_for: None,
+            open_folder: None,
         })
 }
 

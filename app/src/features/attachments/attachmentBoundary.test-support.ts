@@ -41,6 +41,7 @@ export type Refusal = {
   error: string;
   detail?: string;
   choose_folder_for?: string;
+  open_folder?: string;
 };
 
 /** The `x-hylla-part` header of one part, as the client writes it. */
@@ -99,20 +100,23 @@ export class FakeAttachments {
   >();
   /** The declared size limit. */
   readonly maxBytes: number;
+  /** The folders open in Hylla; every folder when absent. */
+  open: string[] | undefined;
 
   /**
    * @param project the project's root, as the desktop names it (its real path).
    * @param inRepo whether the project is a git repository.
    * @param options a choice already recorded for the project, usable or not,
-   *   and the declared size limit.
+   *   the declared size limit, and the folders open in Hylla.
    */
   constructor(
     readonly project: string,
     readonly inRepo: boolean,
-    options: { chosen?: string; maxBytes?: number } = {},
+    options: { chosen?: string; maxBytes?: number; open?: string[] } = {},
   ) {
     this.chosen = options.chosen;
     this.maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
+    this.open = options.open;
   }
 
   /** The project's own `.hylla` folder: only a folder below it is used. */
@@ -167,7 +171,17 @@ export class FakeAttachments {
   ): { state: "saved"; saved: SavedAttachment } {
     this.parts.push(part);
     // Everything the desktop checks before a byte arrives, in its order:
-    // where the file goes, then its size.
+    // the folder named is open in Hylla, where the file goes, then its size.
+    if (
+      this.open !== undefined &&
+      !this.open.some((f) => part.dir === f || part.dir.startsWith(`${f}/`))
+    ) {
+      throw {
+        error: "That folder is outside the folders open in Hylla.",
+        detail: `Folder: ${part.dir}`,
+        open_folder: part.dir,
+      } satisfies Refusal;
+    }
     const place = this.place();
     if (place.folder === null) {
       throw this.nowhere(place);

@@ -6,7 +6,11 @@
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import type { HyllaClient, MarkupCopySend } from "@/lib/hylla";
+import {
+  type HyllaClient,
+  HyllaClientError,
+  type MarkupCopySend,
+} from "@/lib/hylla";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -20,10 +24,36 @@ const NO_FOLDER =
   "Hylla does not know where to save the marked copy. Open a terminal or folder.";
 
 /**
- * Each kept copy saved on the desktop beside its original, then linked to it.
- * Each is saved for this markup's comment: a send dropped before the comment
- * landed and tried again, even after a relaunch, gets the copy the desktop
- * already holds, and one the comment never links is removed there.
+ * A desktop refusal of a copy, reworded for the phone: the desktop's own
+ * words ask for what only the Mac can do, so these say it is the Mac's to do
+ * and how. Branches on the refusal's typed fields, never its words.
+ */
+function onTheMac(e: unknown): unknown {
+  if (!(e instanceof HyllaClientError) || e.body === undefined) return e;
+  const open = e.body.open_folder;
+  const choose = e.body.choose_folder_for;
+  const words =
+    typeof open === "string"
+      ? `The folder ${open} isn't open there. On your Mac, open it in Hylla, then press Send again.`
+      : typeof choose === "string"
+        ? `No folder is chosen there for files from ${choose}. On your Mac, add a file to a card and choose a folder when Hylla asks, then press Send again.`
+        : null;
+  if (words === null) return e;
+  return new HyllaClientError(
+    e.kind,
+    `Hylla on your Mac can't save this copy. ${words}`,
+    { status: e.status, cause: e, body: e.body },
+  );
+}
+
+/**
+ * Each kept copy saved on the desktop, then linked to its original. The
+ * desktop puts it where the original's project keeps new files, its
+ * `.hylla/attachments` folder unless another is chosen; the original's folder
+ * only names that project. Each is saved for this markup's comment: a send
+ * dropped before the comment landed and tried again, even after a relaunch,
+ * gets the copy the desktop already holds, and one the comment never links is
+ * removed there.
  */
 async function uploadCopies(
   client: HyllaClient,
@@ -35,12 +65,11 @@ async function uploadCopies(
   const sent: MarkupCopySend[] = [];
   for (const copy of markup.copies) {
     const blob = await readCopy(markup.id, copy.name);
-    const saved = await client.attachmentSave(
-      folder,
-      blob,
-      copy.name,
-      markup.id,
-    );
+    const saved = await client
+      .attachmentSave(folder, blob, copy.name, markup.id)
+      .catch((e: unknown) => {
+        throw onTheMac(e);
+      });
     sent.push({
       path: saved.path,
       original: { kind: "attachment", attachment_id: markup.attachment_id },

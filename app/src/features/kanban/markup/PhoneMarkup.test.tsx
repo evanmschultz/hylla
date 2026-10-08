@@ -205,7 +205,7 @@ describe("marking up a file from a card on the phone", () => {
         },
       ]),
     );
-    // Saved beside its original, from the original's folder.
+    // Sent naming the original's folder, which names the project it goes to.
     expect(d.files.parts.map((p) => [p.dir, p.name])).toEqual([
       [FOLDER, "shot-markup.png"],
     ]);
@@ -284,6 +284,63 @@ describe("marking up a file from a card on the phone", () => {
     await waitFor(() => expect(d.phone.kept.size).toBe(0));
     expect(d.calls("hylla_card_comment")).toHaveLength(2);
     expect(d.files.saved).toHaveLength(1);
+  });
+
+  it("says what to do on the Mac when the original's folder is not open there, and keeps the drawing and the words", async () => {
+    vi.stubEnv("MODE", "mobile");
+    const d = desk();
+    d.files.open = ["/elsewhere"];
+    d.phone.viewer = () => [{ name: "shot-markup.png", bytes: INKED }];
+    open(d, [file("shot.png", "image/png")]);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open linked file shot.png" }),
+    );
+    const sheet = await screen.findByTestId("markup-sheet");
+    const box = within(sheet).getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "Fix this" } });
+    fireEvent.click(within(sheet).getByRole("button", { name: "Send" }));
+    const alert = (await within(sheet).findByText("Comment not saved")).closest(
+      "[role=alert]",
+    ) as HTMLElement;
+    expect(alert.textContent).toContain(
+      `Hylla on your Mac can't save this copy. The folder ${FOLDER} isn't open there. On your Mac, open it in Hylla, then press Send again.`,
+    );
+    expect(alert.textContent).toContain("Your drawing and text are kept.");
+    expect(alert.textContent).not.toContain("outside the folders");
+    expect(box.value).toBe("Fix this");
+    expect(d.phone.kept.size).toBe(1);
+    expect(d.calls("hylla_card_comment")).toEqual([]);
+
+    // Opened on the Mac, the same Send goes through.
+    d.files.open = undefined;
+    fireEvent.click(within(sheet).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(d.phone.kept.size).toBe(0));
+    expect(d.files.saved).toHaveLength(1);
+  });
+
+  it("says what to do on the Mac when no folder is chosen for files there", async () => {
+    vi.stubEnv("MODE", "mobile");
+    const d = desk();
+    const notes = new FakeAttachments("/work/notes", false);
+    answerAttachments(notes);
+    d.phone.viewer = () => [{ name: "shot-markup.png", bytes: INKED }];
+    open(d, [file("shot.png", "image/png")]);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open linked file shot.png" }),
+    );
+    const sheet = await screen.findByTestId("markup-sheet");
+    fireEvent.change(within(sheet).getByRole("textbox"), {
+      target: { value: "Fix this" },
+    });
+    fireEvent.click(within(sheet).getByRole("button", { name: "Send" }));
+    const alert = (await within(sheet).findByText("Comment not saved")).closest(
+      "[role=alert]",
+    ) as HTMLElement;
+    expect(alert.textContent).toContain(
+      "Hylla on your Mac can't save this copy. No folder is chosen there for files from /work/notes. On your Mac, add a file to a card and choose a folder when Hylla asks, then press Send again.",
+    );
+    expect(alert.textContent).toContain("Your drawing and text are kept.");
+    expect(d.phone.kept.size).toBe(1);
   });
 
   it("opens the sheet again from the card when it was closed unsent, as a second Done closes it", async () => {
