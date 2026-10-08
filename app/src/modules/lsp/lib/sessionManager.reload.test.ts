@@ -13,7 +13,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type Sent = { cmd: string; args: Record<string, unknown> };
 
-function desktop(): Sent[] {
+/** What this desktop answers differently from one where every server starts. */
+type Desk = {
+  /** Where `lsp_detect` finds the server, or null for not found. */
+  detect?: string | null;
+  /** The project folder `lsp_resolve_root` answers, or what it throws. */
+  root?: () => string | null;
+  /** When set, `lsp_spawn` refuses with these words, as the desktop does. */
+  refuse?: () => string | null;
+};
+
+function desktop(desk: Desk = {}): Sent[] {
   const sent: Sent[] = [];
   let next = 40;
   let replies = 0;
@@ -25,12 +35,16 @@ function desktop(): Sent[] {
       sent.push({ cmd, args });
       switch (cmd) {
         case "lsp_detect":
-          return "/opt/homebrew/bin/tsc";
+          return desk.detect === undefined
+            ? "/opt/homebrew/bin/tsc"
+            : desk.detect;
         case "lsp_resolve_root":
-          return "/proj";
+          return desk.root ? desk.root() : "/proj";
         case "lsp_host_pid":
           return 1;
         case "lsp_spawn": {
+          const refused = desk.refuse?.() ?? null;
+          if (refused !== null) throw refused;
           const id = next++;
           channels.set(id, (args.onMessage as { id: number }).id);
           return id;
@@ -144,6 +158,81 @@ describe("language servers across a reload", () => {
     const mod = await page();
     await mod.reaped;
     expect(kills(sent)).toEqual([]);
+  });
+
+  // After a relaunch the desktop has given Hylla only the folders the restored
+  // terminals sit in, so a restored file's project folder above them is
+  // refused: the server never ran, and nothing may call that a crash.
+  it("a server the desktop refuses to start says why every time, never as a crash, and starts on Restart once allowed", async () => {
+    const REFUSAL = "cwd is outside the authorized workspace: /proj";
+    let refuse: string | null = REFUSAL;
+    desktop({ refuse: () => refuse });
+    const mod = await page();
+    const { useLspRuntimeStore } = await import("./runtimeStore");
+    const why = () => useLspRuntimeStore.getState().unserved["/proj/a.ts"];
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const said: (string | undefined)[] = [];
+    for (let i = 0; i < 4; i++) {
+      expect(await mod.acquireDocExtension("/proj/a.ts", "ts")).toBeNull();
+      said.push(why());
+    }
+    expect(said).toEqual(
+      Array(4).fill(
+        `The TypeScript language server did not start in /proj: ${REFUSAL}. Restart tries again.`,
+      ),
+    );
+    // A refusal is not retried by itself, so it never spins.
+    expect(useLspRuntimeStore.getState().generations.typescript ?? 0).toBe(0);
+
+    refuse = null;
+    await mod.restartPresetSessions("typescript");
+    const h = await mod.acquireDocExtension("/proj/a.ts", "ts");
+    expect(h).not.toBeNull();
+    expect(why()).toBeUndefined();
+  });
+
+  it("every other way a file gets no server says why, in words", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const cases: [string, Desk, string, string][] = [
+      [
+        "no server for the language",
+        {},
+        "md",
+        "No language server is set up for md files.",
+      ],
+      [
+        "not found on the PATH",
+        { detect: null },
+        "ts",
+        "Hylla found no tsc on your PATH.",
+      ],
+      [
+        "no project folder",
+        { root: () => null },
+        "ts",
+        "No project folder found. TypeScript needs one of tsconfig.json, jsconfig.json, package.json in a folder above this file, below your home folder.",
+      ],
+      [
+        "the folder lookup failed",
+        {
+          root: () => {
+            throw "permission denied";
+          },
+        },
+        "ts",
+        "Hylla could not look for this file's project folder: permission denied",
+      ],
+    ];
+    const got: string[] = [];
+    for (const [, desk, lang] of cases) {
+      desktop(desk);
+      const mod = await page();
+      const { useLspRuntimeStore } = await import("./runtimeStore");
+      expect(await mod.acquireDocExtension("/proj/x.ts", lang)).toBeNull();
+      got.push(useLspRuntimeStore.getState().unserved["/proj/x.ts"] ?? "");
+    }
+    expect(got).toEqual(cases.map((c) => c[3]));
   });
 
   it("the page asks every server it started to stop as it goes", async () => {

@@ -15,9 +15,11 @@
  */
 
 import { judge } from "@/a11y.test-support";
-import type { TrustedPath } from "@/lib/hylla";
+import {
+  clearDesktop,
+  type PairingDesktop,
+} from "@/features/pairing/desktop.test-support";
 import { ThemeProvider } from "@/modules/theme";
-import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -27,26 +29,34 @@ import {
 } from "@testing-library/react";
 import type * as React from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import shippedNotices from "../../../crates/hylla-settings/seed/notices.json";
+import { settingsHost } from "./sections/settingsHost.test-support";
 
-/**
- * Every native read answers empty or with its shipped defaults; anything else
- * resolves with nothing. The app store holds nothing saved yet.
- */
-function answer(cmd: string): unknown {
-  if (cmd === "hylla_app_store_entries") return [];
-  // No Notices row yet: the desktop answers with the seed it ships.
-  if (cmd === "hylla_notices_get") {
-    return { notices: null, shipped: shippedNotices };
-  }
-  if (cmd === "plugin:autostart|is_enabled") return false;
-  if (cmd === "plugin:app|name") return "Hylla";
-  if (cmd === "plugin:app|version") return "0.0.0";
-  if (cmd === "plugin:os|arch") return "aarch64";
-  if (cmd === "plugin:os|platform") return "macos";
-  if (cmd.includes("_list")) return [];
-  return null;
-}
+/** Both decisions, so both labels and every Remove button are judged. */
+const TRUSTED = [
+  {
+    path: "/Users/me/code/hylla",
+    kind: "repo",
+    decision: "trusted",
+    decided_at: "2026-09-21T12:00:00Z",
+  },
+  {
+    path: "/Users/me/Downloads",
+    kind: "dir",
+    decision: "denied",
+    decided_at: "2026-09-21T12:01:40Z",
+  },
+];
+/** Both file decisions too, for the same reason. */
+const TRUSTED_FILES = [
+  {
+    path: "/w/papers/paper.pdf",
+    decision: "trusted",
+    decided_at: 1_790_000_000,
+  },
+  { path: "/w/inbox/scan.pdf", decision: "denied", decided_at: 1_790_000_000 },
+];
+
+let desktop: PairingDesktop;
 
 beforeAll(() => {
   // jsdom lacks these; Radix Select and Slider call them.
@@ -60,31 +70,17 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  mockWindows("settings");
-  mockIPC((cmd) => answer(cmd), { shouldMockEvents: true });
+  ({ desktop } = settingsHost({
+    hylla_trust_list: () => ({ items: TRUSTED, truncated: false }),
+    hylla_file_trust_list: () => TRUSTED_FILES,
+  }));
 });
 
 afterEach(async () => {
   cleanup();
   // Unmounting unlistens asynchronously; the mocks it calls must still exist.
-  await new Promise((r) => setTimeout(r, 0));
-  clearMocks();
+  await clearDesktop();
 });
-
-const TRUSTED: TrustedPath[] = [
-  {
-    path: "/Users/me/code/hylla",
-    kind: "repo",
-    decision: "trusted",
-    decided_at: 1_790_000_000,
-  },
-  {
-    path: "/Users/me/Downloads",
-    kind: "dir",
-    decision: "denied",
-    decided_at: 1_790_000_100,
-  },
-];
 
 type Section = {
   name: string;
@@ -148,32 +144,10 @@ const SECTIONS: readonly Section[] = [
   },
   {
     name: "Trusted folders",
-    load: async () => {
-      const { TrustedFoldersSection } = await import(
-        "./sections/TrustedFoldersSection"
-      );
-      // Both decisions, so both labels and every Remove button are judged.
-      const client = {
-        trustList: async () => ({ items: TRUSTED, truncated: false }),
-        trustRevoke: async () => true,
-        // Both file decisions too, for the same reason.
-        fileTrustList: async () => [
-          {
-            path: "/w/papers/paper.pdf",
-            decision: "trusted" as const,
-            decided_at: 1_790_000_000,
-          },
-          {
-            path: "/w/inbox/scan.pdf",
-            decision: "denied" as const,
-            decided_at: 1_790_000_000,
-          },
-        ],
-        fileTrustRevoke: async () => true,
-      };
-      return () => <TrustedFoldersSection client={client} />;
-    },
-    min: 2,
+    load: async () =>
+      (await import("./sections/TrustedFoldersSection")).TrustedFoldersSection,
+    // A Remove button for each folder and each file.
+    min: 4,
   },
   {
     name: "About",
@@ -220,6 +194,7 @@ describe("settings sections, rendered for real", { timeout: 60_000 }, () => {
         `${name} drew fewer controls than it has`,
       ).toBeGreaterThanOrEqual(min);
       await judge(document.body);
+      expect(desktop.refused()).toEqual([]);
     });
 
     for (const label of opens) {
@@ -233,6 +208,7 @@ describe("settings sections, rendered for real", { timeout: 60_000 }, () => {
         // A modal hides the page behind it from assistive tech, so the dialog
         // is the whole surface a reader meets.
         await judge(screen.queryByRole("dialog") ?? document.body);
+        expect(desktop.refused()).toEqual([]);
       });
     }
   }

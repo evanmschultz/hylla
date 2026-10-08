@@ -3,7 +3,7 @@ import { diagnosticsReporter } from "@/modules/editor/lib/diagnosticsReporter";
 import { useDiagnosticsStore } from "@/modules/editor/lib/diagnosticsStore";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { useWorkspaceEnvStore } from "@/modules/workspace";
-import { EditorState } from "@codemirror/state";
+import { EditorState, StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { acquireDocExtension, type LspDocHandle } from "./sessionManager";
@@ -279,6 +279,35 @@ describe("diagnostics from a server that answers only when asked", () => {
     await new Promise((r) => setTimeout(r, 50));
 
     expect(counts("/proj/same.ts")).toEqual({ errors: 2, warnings: 1 });
+  });
+
+  // The editor's host reconfigures it whenever a prop changes, as a tab
+  // switch does; the squiggles and the counter went with each one, and no
+  // new answer was asked for, so they stayed gone.
+  it("keeps what the server found when the editor is reconfigured", async () => {
+    const view = await open("/proj/kept.ts");
+    await vi.waitFor(
+      () => expect(counts("/proj/kept.ts")).toEqual({ errors: 2, warnings: 1 }),
+      { timeout: 3000 },
+    );
+    const asked = pulls("/proj/kept.ts");
+
+    view.dispatch({
+      effects: StateEffect.reconfigure.of([
+        handles[handles.length - 1].extension,
+        diagnosticsReporter(() => "/proj/kept.ts"),
+      ]),
+    });
+
+    expect({
+      counter: counts("/proj/kept.ts"),
+      squiggles: view.dom.querySelectorAll(".cm-lintRange").length,
+      askedAgain: pulls("/proj/kept.ts") - asked,
+    }).toEqual({
+      counter: { errors: 2, warnings: 1 },
+      squiggles: 3,
+      askedAgain: 0,
+    });
   });
 
   it("stops asking once the editor closes", async () => {

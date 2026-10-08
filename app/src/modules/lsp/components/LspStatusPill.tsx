@@ -81,6 +81,18 @@ export function LspStatusPill({ filePath }: Props) {
         key={`error-${hint.preset.id}`}
         preset={hint.preset}
         reason={hint.reason}
+        heading={`${hint.preset.name} language server stopped`}
+      />
+    );
+  }
+
+  if (hint.kind === "unserved") {
+    return (
+      <ErrorPill
+        key={`unserved-${hint.preset.id}`}
+        preset={hint.preset}
+        reason={hint.reason}
+        heading={`No ${hint.preset.name} language server for this file`}
       />
     );
   }
@@ -94,15 +106,19 @@ export function LspStatusPill({ filePath }: Props) {
   );
 }
 
-function ErrorPill({ preset, reason }: { preset: LspPreset; reason: string }) {
+function ErrorPill({
+  preset,
+  reason,
+  heading,
+}: {
+  preset: LspPreset;
+  reason: string;
+  heading: string;
+}) {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <button
-          type="button"
-          className={pillClass()}
-          title="Language server stopped"
-        >
+        <button type="button" className={pillClass()} title={heading}>
           <span className="size-1.5 rounded-full bg-destructive" />
           <span>{preset.name} LSP</span>
         </button>
@@ -112,9 +128,7 @@ function ErrorPill({ preset, reason }: { preset: LspPreset; reason: string }) {
         align="start"
         className="w-72 p-3 text-xs [&_button]:cursor-pointer"
       >
-        <div className="mb-1 font-medium text-foreground">
-          {preset.name} language server stopped
-        </div>
+        <div className="mb-1 font-medium text-foreground">{heading}</div>
         <p className="mb-2 text-muted-foreground">{reason}</p>
         <div className="flex items-center gap-1.5">
           <button

@@ -29,9 +29,10 @@ async function bar(
   page: Page,
   width: number,
   open: { cwd?: string; filePath?: string },
+  height = 600,
 ): Promise<void> {
   await installTauriStub(page);
-  await page.setViewportSize({ width, height: 600 });
+  await page.setViewportSize({ width, height });
   await page.goto("/kanban.html", { waitUntil: "load" });
   await page.addScriptTag({
     type: "module",
@@ -64,7 +65,9 @@ async function drawn(page: Page, selector: string) {
         box.top + box.height / 2,
       );
       const list = el.closest("[data-fold]");
+      const name = list?.querySelector("[data-crumb-name]") ?? null;
       return {
+        nameCut: name === null ? null : name.scrollWidth > name.clientWidth + 1,
         left: box.left,
         right: box.right,
         width: box.width,
@@ -119,6 +122,84 @@ for (const width of [520, 800, 1024]) {
   });
 }
 
+/**
+ * The current folder's name gives way before the path folds, so only a bar
+ * this narrow, about 140 px for the path, folds it all the way.
+ */
+const NARROW = 160;
+/** DEEP, one folder deeper, its name longer than the bar. */
+const LAST = "a-folder-whose-name-alone-fills-the-bar";
+const DEEPEST = `${DEEP}/${LAST}`;
+/** Every folder above DEEPEST's last, as the "…" menu names them, top first. */
+const DEEPEST_PARENTS = ["Home", ...DEEP.slice(HOME.length + 1).split("/")];
+
+test("folded all the way, the bar draws only the menu and the current folder", async ({
+  page,
+}, info) => {
+  oneProjectPerEngine(info);
+  await bar(page, NARROW, { cwd: DEEPEST });
+  const strip = page.getByTestId("status-host").locator("[data-fold]");
+  await expect(strip).toHaveAttribute("data-fold", "2");
+  // Nothing of the path is drawn but the menu's button and the last folder.
+  expect(
+    await strip
+      .getByRole("button")
+      .evaluateAll((all) =>
+        all.map((b) => b.getAttribute("aria-label") ?? b.textContent?.trim()),
+      ),
+  ).toEqual(["Go to a folder in this path", LAST]);
+  const current = await drawn(page, "[aria-current=page]");
+  // Its name may end in an ellipsis inside its own box, never past the bar.
+  expect(current.cut.filter((c) => c !== "span")).toEqual([]);
+  expect(current.left).toBeGreaterThanOrEqual(0);
+  expect(current.right).toBeLessThanOrEqual(NARROW);
+  expect(current.onTop).toBe(true);
+  expect(current.overflow, "the path runs past the bar").toBe(false);
+
+  // Every folder above it is in the menu, in order.
+  await page
+    .getByRole("button", { name: "Go to a folder in this path" })
+    .click();
+  await expect(page.getByRole("menuitem")).toHaveText(DEEPEST_PARENTS);
+  await picture(page, info, `status-path-${NARROW}-deepest`);
+});
+
+// A deep path in a short window: the menu drew 564 px tall in a 600 px window,
+// taller than the room above the bar, so its top folders were off screen.
+test("in a short window the folded folders' menu stops at the folder menu's height and scrolls", async ({
+  page,
+}, info) => {
+  oneProjectPerEngine(info);
+  await bar(page, 520, { cwd: DEEPEST }, 400);
+  await page
+    .getByRole("button", { name: "Go to a folder in this path" })
+    .click();
+  const menu = page.getByRole("menu");
+  // Folded once: Home stays in the bar and every folder below it is here.
+  await expect(menu.getByRole("menuitem")).toHaveText(DEEPEST_PARENTS.slice(1));
+  const held = await menu.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return {
+      top: box.top,
+      bottom: box.bottom,
+      height: box.height,
+      scrolls: el.scrollHeight > el.clientHeight + 1,
+      overflowY: getComputedStyle(el).overflowY,
+    };
+  });
+  // max-h-72: 18rem, as the current folder's own menu.
+  expect(held.height).toBeLessThanOrEqual(288.5);
+  expect(held.top).toBeGreaterThanOrEqual(0);
+  expect(held.bottom).toBeLessThanOrEqual(400);
+  expect(held.scrolls, "more folders than fit, so the menu scrolls").toBe(true);
+  expect(held.overflowY).toBe("auto");
+  // The folder furthest down is reached by scrolling, and lands on screen.
+  const last = menu.getByRole("menuitem").last();
+  await last.scrollIntoViewIfNeeded();
+  await expect(last).toBeInViewport();
+  await picture(page, info, "status-path-520x400-folded-menu");
+});
+
 test("a short path is drawn whole, with no menu of folded folders", async ({
   page,
 }, info) => {
@@ -147,6 +228,33 @@ test("the bar unfolds the path when the window widens", async ({
   await expect(page.locator("[data-fold]")).toHaveAttribute("data-fold", "0");
   expect(narrow).not.toBe("0");
   expect((await drawn(page, "[aria-current=page]")).overflow).toBe(false);
+});
+
+// The name shrank before the path overflowed, so the path never folded: a
+// deep "a.ts" read "a." beside every folder above it.
+test("at every width the folders fold before the file name is cut", async ({
+  page,
+}, info) => {
+  oneProjectPerEngine(info);
+  const path = `${HOME}/Developer/hylla/app/src/modules/statusbar/a.ts`;
+  await bar(page, 1280, { filePath: path });
+  const cutWhileFolders: number[] = [];
+  let seen = 0;
+  for (let width = 1280; width >= 200; width -= 8) {
+    await page.setViewportSize({ width, height: 600 });
+    // Each fold is a resize, then a render, then a measure.
+    for (let i = 0; i < 4; i++) {
+      await page.evaluate(
+        () => new Promise((r) => requestAnimationFrame(() => r(null))),
+      );
+    }
+    const at = await drawn(page, "[aria-current=page]");
+    if (at.nameCut && at.fold !== "2") cutWhileFolders.push(width);
+    if (at.nameCut) seen++;
+  }
+  expect(cutWhileFolders, "widths where the name was cut first").toEqual([]);
+  // The sweep reached widths narrow enough to cut it.
+  expect(seen).toBeGreaterThan(0);
 });
 
 for (const width of [520, 800]) {

@@ -17,6 +17,10 @@ type State = {
   generations: Record<string, number>;
   /** presetId -> reason the server was given up on (crash loop, budget) */
   failed: Record<string, string>;
+  /** file path -> why it has no language server, in words a person reads */
+  unserved: Record<string, string>;
+  setUnserved: (path: string, why: string) => void;
+  clearUnserved: (path: string) => void;
   upsertSession: (s: LspRuntimeSession) => void;
   removeSession: (key: string, presetId: string) => void;
   removeSessionQuiet: (key: string) => void;
@@ -32,6 +36,20 @@ export const useLspRuntimeStore = create<State>((set) => ({
   detected: {},
   generations: {},
   failed: {},
+  unserved: {},
+  setUnserved: (path, why) =>
+    set((state) =>
+      state.unserved[path] === why
+        ? state
+        : { unserved: { ...state.unserved, [path]: why } },
+    ),
+  clearUnserved: (path) =>
+    set((state) => {
+      if (!(path in state.unserved)) return state;
+      const unserved = { ...state.unserved };
+      delete unserved[path];
+      return { unserved };
+    }),
   upsertSession: (s) =>
     set((state) => ({ sessions: { ...state.sessions, [s.key]: s } })),
   removeSession: (key, presetId) =>

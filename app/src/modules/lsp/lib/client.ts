@@ -1,5 +1,5 @@
 import { highlightingFor, indentUnit, language } from "@codemirror/language";
-import { type Diagnostic, setDiagnostics } from "@codemirror/lint";
+import { type Diagnostic, linter, setDiagnostics } from "@codemirror/lint";
 import {
   type Extension,
   StateEffect,
@@ -432,8 +432,21 @@ function toDiagnostics(doc: Text, items: LspDiagnostic[]): Diagnostic[] {
  * the file is open, after each edit settles, and when the server says its
  * answers changed. A server that pushes instead offers no provider and is
  * never asked.
+ *
+ * It carries the lint state the answers are held in. Left to
+ * `setDiagnostics`, that state is appended to the editor's configuration,
+ * and the editor's host replaces the whole configuration whenever one of its
+ * props changes: each tab switch dropped every squiggle and the counter with
+ * it, and nothing asked again.
  */
 export function pullDiagnostics(opts: {
+  client: HyllaLspClient;
+  documentUri: string;
+}): Extension {
+  return [linter(null), pullPlugin(opts)];
+}
+
+function pullPlugin(opts: {
   client: HyllaLspClient;
   documentUri: string;
 }): Extension {

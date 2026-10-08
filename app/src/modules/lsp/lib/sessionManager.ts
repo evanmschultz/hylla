@@ -40,7 +40,8 @@ export type LspDocHandle = {
 };
 
 const sessions = new Map<string, Managed>();
-const creating = new Map<string, Promise<Managed | null>>();
+/** Sessions starting, each settling to the session or why it did not start. */
+const creating = new Map<string, Promise<Managed | string>>();
 const crashTimes = new Map<string, number[]>();
 
 /**
@@ -131,40 +132,84 @@ function recordCrash(key: string): void {
   crashTimes.set(key, times);
 }
 
+/**
+ * The file at `path` gets no language server, and `why` says so: in the
+ * console, and to the status bar's pill, which shows it while the file is
+ * open with its server turned on.
+ */
+function unserved(path: string, why: string): null {
+  console.warn(`[lsp] no language server for ${path}: ${why}`);
+  useLspRuntimeStore.getState().setUnserved(path, why);
+  return null;
+}
+
+/**
+ * The language server's extension for the file at `path`, or null with the
+ * reason recorded where the status bar reads it (`unserved`).
+ */
 export async function acquireDocExtension(
   path: string,
   langId: string,
 ): Promise<LspDocHandle | null> {
-  if (currentWorkspaceEnv().kind !== "local") return null;
+  if (currentWorkspaceEnv().kind !== "local") {
+    return unserved(
+      path,
+      "Language servers run only on this computer, not in WSL.",
+    );
+  }
   const prefs = usePreferencesStore.getState();
   const preset = serverForLanguage(
     langId,
     prefs.lspCustomServers,
     prefs.lspActivation,
   );
-  if (!preset) return null;
-  if (prefs.lspActivation[preset.id] !== "enabled") return null;
-  if (!(await detectBinary(preset.command))) return null;
+  if (!preset) {
+    return unserved(path, `No language server is set up for ${langId} files.`);
+  }
+  if (prefs.lspActivation[preset.id] !== "enabled") {
+    return unserved(
+      path,
+      `The ${preset.name} language server is not turned on.`,
+    );
+  }
+  if (!(await detectBinary(preset.command))) {
+    return unserved(path, `Hylla found no ${preset.command} on your PATH.`);
+  }
 
   // No project root means no session: a per-directory fallback multiplied
   // servers per open file and burned gigabytes.
   const markers = preset.rootMarkers.length > 0 ? preset.rootMarkers : [".git"];
-  const root = await invoke<string | null>("lsp_resolve_root", {
-    path,
-    markers,
-  }).catch(() => null);
-  if (!root) return null;
+  let root: string | null;
+  try {
+    root = await invoke<string | null>("lsp_resolve_root", { path, markers });
+  } catch (e) {
+    return unserved(
+      path,
+      `Hylla could not look for this file's project folder: ${String(e)}`,
+    );
+  }
+  if (!root) {
+    return unserved(
+      path,
+      `No project folder found. ${preset.name} needs one of ${markers.join(", ")} in a folder above this file, below your home folder.`,
+    );
+  }
   const key = `${preset.id}\u0000${root}`;
-  if (crashedOut(key)) return null;
+  if (crashedOut(key)) {
+    return unserved(
+      path,
+      `The ${preset.name} language server crashed ${MAX_CRASHES} times in five minutes in ${root}, so Hylla stopped starting it there. Restart tries again.`,
+    );
+  }
   if (
     !sessions.has(key) &&
     [...sessions.values()].filter((m) => m.preset.id === preset.id).length >=
       MAX_SESSIONS_PER_PRESET
   ) {
-    console.warn(
-      `[lsp] session cap reached for ${preset.id}, skipping ${root}`,
+    return unserved(
+      path,
+      `${preset.name} already runs for ${MAX_SESSIONS_PER_PRESET} projects, the most at once. Close the files of another project, then press Restart.`,
     );
-    return null;
   }
 
   // Evict idle sessions of other roots; the age guard keeps simultaneous
@@ -185,7 +230,7 @@ export async function acquireDocExtension(
 
   const managed =
     sessions.get(key) ?? (await getOrCreateSession(key, preset, root));
-  if (!managed) return null;
+  if (typeof managed === "string") return unserved(path, managed);
 
   const uri = pathToFileUri(path);
   const languageId = preset.languages[langId] ?? langId;
@@ -216,6 +261,7 @@ export async function acquireDocExtension(
   ];
 
   addRef(managed, uri);
+  useLspRuntimeStore.getState().clearUnserved(path);
   let released = false;
   return {
     extension,
@@ -231,7 +277,7 @@ function getOrCreateSession(
   key: string,
   preset: LspPreset,
   root: string,
-): Promise<Managed | null> {
+): Promise<Managed | string> {
   let inflight = creating.get(key);
   if (!inflight) {
     inflight = createSession(key, preset, root).finally(() =>
@@ -246,7 +292,7 @@ async function createSession(
   key: string,
   preset: LspPreset,
   root: string,
-): Promise<Managed | null> {
+): Promise<Managed | string> {
   const existing = sessions.get(key);
   if (existing) return existing;
 
@@ -274,12 +320,14 @@ async function createSession(
       maxMemoryMb: preset.maxMemoryMb,
     });
   } catch (e) {
-    recordCrash(key);
-    store.removeSession(key, preset.id);
+    // Never a crash, and never retried by itself: a server the desktop
+    // refused never ran, so the crash budget would lock the folder out and a
+    // retry would meet the same refusal. Restart asks again.
+    store.removeSessionQuiet(key);
     toast.error(`${preset.name} language server failed to start`, {
       description: String(e),
     });
-    return null;
+    return `The ${preset.name} language server did not start in ${root}: ${String(e)}. Restart tries again.`;
   }
   const serverId = transport.id;
   if (serverId !== null) started(serverId);
@@ -313,7 +361,9 @@ async function createSession(
   // rustup proxy for an uninstalled component); reap it here.
   if (transport.exitInfo) {
     handleServerExit(key);
-    return null;
+    const said =
+      transport.exitInfo.reason ?? transport.exitInfo.stderrTail.slice(-300);
+    return `The ${preset.name} language server stopped as it started${said ? `: ${said}` : "."}`;
   }
 
   void client.initializePromise.then(() => {

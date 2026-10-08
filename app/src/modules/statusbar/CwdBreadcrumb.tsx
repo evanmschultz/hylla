@@ -43,12 +43,6 @@ type Segment = ReturnType<typeof segmentsFromCwd>[number];
 type Fold = 0 | 1 | 2;
 
 /**
- * Folds the path until it fits the strip, and unfolds it once there is room
- * again. Measured, never guessed from the window: the strip's room depends on
- * what sits beside it, and a path that did not fit pushed the current folder,
- * and the menu it opens, past the window's edge.
- */
-/**
  * The width the path may take: its own, plus whatever its row leaves empty.
  * The path is sized to what it draws, so a folded path is only as wide as the
  * fold, and only the row knows how much more room there is.
@@ -71,6 +65,12 @@ function room(list: HTMLElement): number {
   return list.clientWidth + Math.max(0, inner - used);
 }
 
+/**
+ * Folds the path until it fits the strip, and unfolds it once there is room
+ * again. Measured, never guessed from the window: the strip's room depends on
+ * what sits beside it, and a path that did not fit pushed the current folder,
+ * and the menu it opens, past the window's edge.
+ */
 function useFold(path: string): [Fold, RefObject<HTMLOListElement | null>] {
   const list = useRef<HTMLOListElement>(null);
   const [fold, setFold] = useState<Fold>(0);
@@ -89,10 +89,16 @@ function useFold(path: string): [Fold, RefObject<HTMLOListElement | null>] {
     const el = list.current;
     if (!el) return;
     const measure = () => {
-      needed.current[fold] = el.scrollWidth;
-      if (fold < 2 && el.scrollWidth > el.clientWidth + 1) {
+      // The last name shrinks before the path overflows, so its own cut
+      // counts: folders give way first and the name only once all are folded.
+      const name = el.querySelector<HTMLElement>("[data-crumb-name]");
+      const cut = name ? Math.max(0, name.scrollWidth - name.clientWidth) : 0;
+      needed.current[fold] = el.scrollWidth + cut;
+      if (fold < 2 && (el.scrollWidth > el.clientWidth + 1 || cut > 1)) {
         setFold((fold + 1) as Fold);
-      } else if (fold > 0 && (needed.current[fold - 1] ?? 0) <= room(el)) {
+        // Widths read as whole pixels, so a path that fits only to the pixel
+        // would fold and unfold forever; it unfolds with a pixel to spare.
+      } else if (fold > 0 && (needed.current[fold - 1] ?? 0) + 1 < room(el)) {
         setFold((fold - 1) as Fold);
       }
     };
@@ -218,7 +224,10 @@ function FoldingPath({
         ))}
         <BreadcrumbItem className="min-w-0">
           {filePath ? (
-            <BreadcrumbPage className="min-w-0 truncate text-foreground">
+            <BreadcrumbPage
+              data-crumb-name
+              className="min-w-0 truncate text-foreground"
+            >
               {basename(filePath)}
             </BreadcrumbPage>
           ) : (
@@ -329,7 +338,7 @@ function CurrentSegmentDropdown({
           />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="max-h-72 overflow-y-auto">
+      <DropdownMenuContent align="start" className={MENU_HEIGHT}>
         {children === null ? (
           <MenuNote>Loading…</MenuNote>
         ) : error !== null ? (
@@ -359,6 +368,12 @@ function CurrentSegmentDropdown({
     </DropdownMenu>
   );
 }
+
+/**
+ * Both path menus stop at this height and scroll: a deep path or a busy folder
+ * otherwise draws a menu taller than a short window.
+ */
+const MENU_HEIGHT = "max-h-72 overflow-y-auto";
 
 /**
  * A line in a menu that is not a choice. A menu must own at least one item and
@@ -463,7 +478,10 @@ function CollapsedSegments({
               />
             </button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="min-w-44">
+          <DropdownMenuContent
+            align="start"
+            className={`min-w-44 ${MENU_HEIGHT}`}
+          >
             {segments.map((s) => (
               // The name is the row's own text, wrapping where it is long: a
               // box that clipped it made VoiceOver read each row as reaching

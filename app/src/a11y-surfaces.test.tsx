@@ -37,8 +37,8 @@ import {
 } from "@testing-library/react";
 import type * as React from "react";
 import {
-  afterAll,
   afterEach,
+  beforeAll,
   beforeEach,
   describe,
   expect,
@@ -46,6 +46,7 @@ import {
   vi,
 } from "vitest";
 import { judge } from "./a11y.test-support";
+import { settingsHost } from "./settings/sections/settingsHost.test-support";
 
 // jsdom has no ResizeObserver; WKWebView does, and the phone build watches its
 // iOS text size with one.
@@ -96,51 +97,31 @@ describe("the instrument", () => {
 
 // ---------------------------------------------------------------- settings
 
-vi.mock("@tauri-apps/api/webviewWindow", () => ({
-  getCurrentWebviewWindow: () => ({ listen: () => new Promise(() => {}) }),
-}));
-
 /**
- * Each section is its own surface with its own tests; this judges the shell
- * that frames them, so each section stands in as one plain line. Mocked only
- * for the dynamic import below, so the pairing screens further down are real.
+ * The whole settings app as the build draws it, every section real, on a
+ * desktop with nothing declared: the shell and each panel it frames are
+ * judged together, as a reader meets them. Loaded fresh, because the tabs a
+ * build shows are fixed as the modules load.
  */
-const SECTIONS = [
-  ["@/settings/sections/AboutSection", "AboutSection"],
-  ["@/settings/sections/AgentsSection", "AgentsSection"],
-  ["@/settings/sections/EditorSection", "EditorSection"],
-  ["@/settings/sections/GeneralSection", "GeneralSection"],
-  ["@/settings/sections/HarnessSection", "HarnessSection"],
-  ["@/settings/sections/ModelsSection", "ModelsSection"],
-  ["@/settings/sections/ShortcutsSection", "ShortcutsSection"],
-  ["@/settings/sections/ThemesSection", "ThemesSection"],
-  ["@/settings/sections/TrustedFoldersSection", "TrustedFoldersSection"],
-  ["@/settings/sections/PromptTemplatesSection", "PromptTemplatesSection"],
-  ["@/features/pairing/PairingPanel", "PairingPanel"],
-] as const;
-
 async function settingsApp() {
   vi.resetModules();
-  for (const [path, name] of SECTIONS) {
-    vi.doMock(path, () => ({ [name]: () => <p>{name} body</p> }));
-  }
-  // The shell applies the font settings, so it reads real default values.
-  const { DEFAULT_PREFERENCES } = await import("@/modules/settings/store");
-  vi.doMock("@/modules/settings/preferences", () => ({
-    usePreferencesStore: (select: (s: object) => unknown) =>
-      select({ ...DEFAULT_PREFERENCES, hydrated: true, init: async () => {} }),
-  }));
-  vi.doMock("@/settings/components/ShippedDefaultsNotice", () => ({
-    ShippedDefaultsNotice: () => null,
-  }));
-  return (await import("@/settings/SettingsApp")).SettingsApp;
+  const { ThemeProvider } = await import("@/modules/theme");
+  const { SettingsApp } = await import("@/settings/SettingsApp");
+  return (props: { embedded: boolean }) => (
+    <ThemeProvider>
+      <SettingsApp {...props} />
+    </ThemeProvider>
+  );
 }
 
-/** Kept until the shell's tests end: the Prompts tab imports its section lazily. */
-function unmockSections(): void {
-  for (const [path] of SECTIONS) vi.doUnmock(path);
-  vi.doUnmock("@/modules/settings/preferences");
-  vi.doUnmock("@/settings/components/ShippedDefaultsNotice");
+/** The open panel has drawn its section, not a loading line. */
+function expectPanelDrawn(): void {
+  const panel = screen.getByRole("tabpanel");
+  const loading = [...panel.querySelectorAll('[role="status"]')].filter((s) =>
+    /^Loading/.test(s.textContent ?? ""),
+  );
+  expect(loading.map((s) => s.textContent)).toEqual([]);
+  expect(panel.textContent?.trim()).not.toBe("");
 }
 
 /** Every tab controls a panel that exists, named by the tab showing. */
@@ -163,9 +144,18 @@ function expectTabsWired(): void {
   });
 }
 
-// One axe pass per tab: well past the 5s default on a loaded machine.
-describe("settings window shell", { timeout: 60_000 }, () => {
-  afterAll(unmockSections);
+// One axe pass per real section: well past the 5s default on a loaded machine.
+describe("settings window shell", { timeout: 120_000 }, () => {
+  beforeAll(() => {
+    // jsdom lacks these; Radix Select and Slider call them.
+    Element.prototype.scrollIntoView ??= () => {};
+    Element.prototype.hasPointerCapture ??= () => false;
+  });
+  // Unmounted first, so each listener's unlisten reaches the desktop.
+  afterEach(async () => {
+    cleanup();
+    await clearDesktop();
+  });
 
   for (const [embedded, mode] of [
     [false, "development"],
@@ -175,18 +165,24 @@ describe("settings window shell", { timeout: 60_000 }, () => {
   ] as const) {
     it(`${embedded ? "sheet" : "window"} (${mode} build): every tab and its panel pass axe`, async () => {
       vi.stubEnv("MODE", mode);
+      const host = settingsHost({}, undefined, embedded ? "main" : "settings");
       const SettingsApp = await settingsApp();
       const { container } = render(<SettingsApp embedded={embedded} />);
       const labels = screen.getAllByRole("tab").map((t) => t.textContent ?? "");
       expect(labels.length).toBeGreaterThan(5);
       for (const label of labels) {
         fireEvent.mouseDown(screen.getByRole("tab", { name: label }));
-        await vi.waitFor(() =>
-          expect(screen.getByRole("tabpanel").textContent).toMatch(/ body$/),
-        );
+        await vi.waitFor(expectPanelDrawn);
+        // The section's own reads land before axe walks it.
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 0));
+        });
         expectTabsWired();
-        await judge(container);
+        await judge(container).catch((e: Error) => {
+          throw new Error(`the ${label} tab: ${e.message}`);
+        });
       }
+      expect(host.desktop.refused()).toEqual([]);
     });
   }
 });
