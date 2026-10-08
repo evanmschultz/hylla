@@ -40,6 +40,9 @@ export type SlotAdapter = {
 
 export type LeafBridge = {
   writeToPty(data: string): void;
+  // Why typing sent now would reach no shell, in words for the person; null
+  // when it would. A paste must not report success for bytes dropped here.
+  inputRefusal(): string | null;
   resizePty(cols: number, rows: number): void;
   // Force a SIGWINCH on the underlying PTY at the given dims. Implemented
   // as a +1 row / restore bump because the Linux kernel suppresses winsize
@@ -205,13 +208,25 @@ export function poolSlotStats(): PoolSlotStat[] {
   }));
 }
 
+export type PasteOutcome =
+  | { reached: true }
+  | { reached: false; reason: string };
+
 // Bracketed paste via xterm, so an app that enabled it (Claude Code) treats a
 // dropped path as a real paste while a plain shell gets the literal text.
-export function pasteIntoLeaf(leafId: number, text: string): boolean {
+// xterm discards a paste while stdin is disabled and the bridge drops typing
+// it cannot deliver, both silently, so either is reported rather than pasted.
+export function pasteIntoLeaf(leafId: number, text: string): PasteOutcome {
   const slot = slots.find((s) => s.currentLeafId === leafId);
-  if (!slot) return false;
+  if (!slot) return { reached: false, reason: "it is not open" };
+  const bridge = adapter?.resolveLeaf(leafId);
+  const reason = bridge
+    ? (bridge.inputRefusal() ??
+      (slot.term.options.disableStdin ? "it is not accepting typing" : null))
+    : "it has no shell";
+  if (reason !== null) return { reached: false, reason };
   slot.term.paste(text);
-  return true;
+  return { reached: true };
 }
 
 function getRecycler(): HTMLDivElement {

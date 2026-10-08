@@ -52,6 +52,7 @@ const APP_WORDS = [
   "Clear filters",
   "Waiting on you",
   "Has files",
+  "Not yet received",
   "All columns",
   "Anyone",
   "Column:",
@@ -249,6 +250,7 @@ const NO_FILTER = {
   author: null,
   waiting: false,
   files: false,
+  unreceived: false,
 };
 
 test.describe("the board's search, sort and filters in a narrow panel", () => {
@@ -274,6 +276,7 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
           author: "orchestrator",
           waiting: true,
           files: true,
+          unreceived: true,
         },
         sort: "best",
         mode: "mixed",

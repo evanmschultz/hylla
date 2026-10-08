@@ -58,12 +58,11 @@ import { isBoardCard, type RunStatus, type RunSummary } from "./board";
 import {
   type BoardFilter,
   cardAuthors,
-  compareCards,
   NO_FILTER,
   type ShownSort,
   viewBoard,
 } from "./boardView";
-import { KanbanBoardView, NEW_WORDS, UnseenBubble } from "./KanbanBoardView";
+import { KanbanBoardView } from "./KanbanBoardView";
 import {
   type DetailCard,
   KanbanCardDetail,
@@ -76,11 +75,11 @@ import {
   forgetClosed,
   markSeen,
   openOn,
-  unseenOn,
   useSeenQuestions,
 } from "./seen";
 import { useBoardSearch } from "./useBoardSearch";
 import { useBoardSort } from "./useBoardSort";
+import { useFitsSticky } from "./useFitsSticky";
 import { useKanbanBoard } from "./useKanbanBoard";
 import { useWorkflowEvents } from "./useWorkflowEvents";
 
@@ -131,12 +130,6 @@ function StatusBadge({ status }: { status: RunStatus }): ReactElement {
     </Badge>
   );
 }
-
-/**
- * How many cards "Waiting on you" lists before "+N more" (DL-517 item 2): a
- * long list would push the board itself off screen.
- */
-export const WAITING_SHOWN = 3;
 
 /** A card's own button in the board's columns, by the card's id. */
 function cardOnBoard(root: HTMLElement, cardId: string): HTMLElement | null {
@@ -368,21 +361,12 @@ export default function KanbanPage({
     if (!searchOn) setSearchSort("best");
   }, [searchOn]);
   const shownSort: ShownSort = searchOn ? searchSort : sort;
+  const [finderBar, setFinderBar] = useState<HTMLDivElement | null>(null);
+  const finderSticks = useFitsSticky(finderBar);
   const chooseSort = (next: ShownSort): void => {
     if (searchOn) setSearchSort(next);
     else if (next !== "best") setSort(next);
   };
-  // Filters never hide what waits on the developer; only the order follows the sort.
-  const waiting = (board?.free_cards ?? [])
-    .map((card) => ({
-      card,
-      open: card.questions.filter((q) => q.answers.length === 0).length,
-    }))
-    .filter(({ open }) => open > 0)
-    .sort((a, b) => compareCards(sort)(a.card, b.card));
-  const [allWaiting, setAllWaiting] = useState(false);
-  const waitingShown = allWaiting ? waiting : waiting.slice(0, WAITING_SHOWN);
-  const waitingMore = waiting.length - WAITING_SHOWN;
 
   // Newest-first (recency = `lastTsMs`) — the selector lists the freshest run at
   // the top and drives the default selection.
@@ -410,15 +394,8 @@ export default function KanbanPage({
     () =>
       board === null
         ? null
-        : viewBoard(
-            board,
-            shownRunId,
-            shownSort,
-            filter,
-            search.found,
-            search.rank,
-          ),
-    [board, shownRunId, shownSort, filter, search.found, search.rank],
+        : viewBoard(board, shownRunId, shownSort, filter, search.answer),
+    [board, shownRunId, shownSort, filter, search.answer],
   );
   const authors = useMemo(
     () => (board === null ? [] : cardAuthors(board, shownRunId)),
@@ -566,14 +543,16 @@ export default function KanbanPage({
         )}
       </header>
 
-      {/* Under the heading, above what waits on the developer, and held at
-          the top while the board scrolls under it (DL-517). Opaque, so no
-          card shows through it. */}
+      {/* Under the heading and held at the top while the board scrolls under
+          it (DL-517), while it takes no more than half the view. Opaque, so
+          no card shows through it. */}
       {board !== null && view !== null && view.total > 0 && (
         <div
+          ref={setFinderBar}
           hidden={away}
           data-testid="kanban-finder-bar"
-          className="sticky top-0 z-10 -mx-4 border-b bg-background px-4 py-2 @min-[48rem]:-mx-6 @min-[48rem]:px-6"
+          data-sticky={finderSticks ? "" : undefined}
+          className={`${finderSticks ? "sticky top-0 z-10" : ""} -mx-4 border-b bg-background px-4 py-2 @min-[48rem]:-mx-6 @min-[48rem]:px-6`}
         >
           <BoardFinder
             sort={shownSort}
@@ -674,61 +653,6 @@ export default function KanbanPage({
         </div>
       )}
 
-      {/* The strip can put a question's column off-screen on a phone, so what
-          waits on the developer is named up top, one action each. */}
-      {waiting.length > 0 && (
-        <section
-          hidden={away}
-          aria-labelledby="kanban-waiting-title"
-          data-testid="kanban-waiting"
-          className="flex flex-col gap-2"
-        >
-          <h2 id="kanban-waiting-title" className="text-base font-medium">
-            Waiting on you
-          </h2>
-          <ul id="kanban-waiting-list" className="flex flex-wrap gap-2">
-            {waitingShown.map(({ card, open }) => {
-              const unseen = unseenOn(card, seen);
-              return (
-                <li key={card.id}>
-                  <Button
-                    variant="outline"
-                    data-waiting-card-id={card.id}
-                    aria-label={`${card.title}, ${open} open${unseen ? NEW_WORDS : ""}`}
-                    onClick={(e) => {
-                      setNotice(null);
-                      setFocusQuestionId(null);
-                      showCard(card.id, e.currentTarget);
-                    }}
-                    className="relative h-auto max-w-full whitespace-normal text-left"
-                  >
-                    {unseen && <UnseenBubble />}
-                    <span className="break-words" data-waiting-title>
-                      {card.title}
-                    </span>
-                    <Badge variant="secondary">{open} open</Badge>
-                  </Button>
-                </li>
-              );
-            })}
-            {waitingMore > 0 && (
-              <li>
-                <Button
-                  variant="ghost"
-                  size="touch"
-                  aria-expanded={allWaiting}
-                  aria-controls="kanban-waiting-list"
-                  data-testid="kanban-waiting-more"
-                  onClick={() => setAllWaiting((v) => !v)}
-                >
-                  {allWaiting ? "Show fewer" : `+${waitingMore} more`}
-                </Button>
-              </li>
-            )}
-          </ul>
-        </section>
-      )}
-
       {board !== null && sortedRuns.length === 0 && (
         <p
           hidden={away}
@@ -753,6 +677,7 @@ export default function KanbanPage({
             <KanbanBoardView
               board={board}
               shown={view?.board}
+              marks={view?.marks}
               onlyColumn={filter.column}
               runId={shownRunId}
               seen={seen}
@@ -788,6 +713,8 @@ export default function KanbanPage({
         <NewCardPanel
           client={seam}
           columns={board.columns}
+          person={board.person ?? null}
+          recipientsDefault={board.recipients_default}
           onClose={() => closeNew("button")}
           onCreated={(title) => {
             setNotice(`Created “${title}”.`);
@@ -803,6 +730,8 @@ export default function KanbanPage({
         card={openCard}
         gone={openCardGone}
         columns={board?.columns}
+        person={board?.person ?? null}
+        recipientsDefault={board?.recipients_default}
         client={seam}
         focusQuestionId={focusQuestionId}
         onClose={() => {

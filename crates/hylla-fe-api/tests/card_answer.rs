@@ -170,6 +170,7 @@ async fn card_answer_refuses_a_question_on_a_step_with_no_gate() {
                 key: card_key(RUN_ID, AFTER),
                 author: Author::new("card-answer-runner").expect("author"),
                 body: "backlog".to_owned(),
+                to: Vec::new(),
             },
             &[(WorkEdgeKind::StepOf, run)],
         )
@@ -182,6 +183,7 @@ async fn card_answer_refuses_a_question_on_a_step_with_no_gate() {
                 key: "q-ungated".to_owned(),
                 author: Author::new(AGENT).expect("author"),
                 body: "anyone?".to_owned(),
+                to: Vec::new(),
             },
             &[(WorkEdgeKind::On, card.id.clone())],
         )
@@ -212,6 +214,7 @@ async fn board_card_with_question(work: &hylla_work::WorkGraph, key: &str) -> (S
                 title: "free card".to_owned(),
                 column: "todo".to_owned(),
                 body: String::new(),
+                to: Vec::new(),
             },
             &DeclaredColumns::new(["todo"]).expect("columns"),
         )
@@ -224,6 +227,7 @@ async fn board_card_with_question(work: &hylla_work::WorkGraph, key: &str) -> (S
                 key: format!("q-{key}"),
                 author: author(),
                 body: "which?".to_owned(),
+                to: Vec::new(),
             },
             &[(WorkEdgeKind::On, card.id.clone())],
         )
@@ -324,6 +328,7 @@ async fn card_answer_with_files_attaches_them_or_writes_nothing() {
                 shot.clone(),
                 files.path().join("gone.png").display().to_string(),
             ],
+            vec!["orchestrator".to_owned()],
         )
         .await
         .expect_err("one file is missing");
@@ -337,7 +342,13 @@ async fn card_answer_with_files_attaches_them_or_writes_nothing() {
     );
 
     let outcome = runner
-        .answer_with_files(&card, &question, ANSWER, vec![shot])
+        .answer_with_files(
+            &card,
+            &question,
+            ANSWER,
+            vec![shot],
+            vec!["orchestrator".to_owned()],
+        )
         .await
         .expect("answered with the file");
     let answer_id = parse_node_id(&outcome.answer_id).expect("answer id");
@@ -358,6 +369,112 @@ async fn card_answer_with_files_attaches_them_or_writes_nothing() {
             .expect("trust"),
         hylla_settings::FileTrust::Trusted
     );
+}
+
+/// An answer goes to exactly the names picked: the asker and a declared default may both be
+/// picked, and the answer keeps them. No one, a repeat, the developer themself, or a name nobody
+/// can pick is refused before the answer is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn card_answer_goes_to_exactly_the_names_picked() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    fixture
+        .settings()
+        .await
+        .board_recipients_set(&hylla_settings::BoardRecipients {
+            default: vec!["planner".to_owned()],
+        })
+        .await
+        .expect("recipients");
+    let work = fixture.work().await;
+    let (card, question) = board_card_with_question(&work, "to").await;
+    let runner = fixture.runner().await;
+    let names = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+
+    for (to, refused) in [
+        (names(&[]), "Pick who gets this."),
+        (
+            names(&["planner", "planner"]),
+            "planner is picked twice. Remove one.",
+        ),
+        (
+            names(&[DEVELOPER]),
+            "You cannot send this to yourself. Remove developer.",
+        ),
+        (
+            names(&["stranger"]),
+            "stranger cannot get this. Pick from the list.",
+        ),
+    ] {
+        let err = runner
+            .answer_with_files(&card, &question, ANSWER, Vec::new(), to.clone())
+            .await
+            .expect_err("refused");
+        let CardAnswerError::Recipients(inner) = &err else {
+            panic!("{to:?}: {err:?}");
+        };
+        assert_eq!(
+            hylla_fe_api::card_write::recipient_refusal(inner).error,
+            refused,
+            "{to:?}"
+        );
+    }
+    assert!(
+        work.nodes_of(WorkNodeKind::Answer)
+            .await
+            .expect("answers")
+            .is_empty(),
+        "a refused answer was written"
+    );
+
+    let outcome = runner
+        .answer_with_files(
+            &card,
+            &question,
+            ANSWER,
+            Vec::new(),
+            names(&["orchestrator", "planner"]),
+        )
+        .await
+        .expect("the asker and a default may both be picked");
+    let answer = work
+        .node(&parse_node_id(&outcome.answer_id).expect("answer id"))
+        .await
+        .expect("the answer");
+    assert_eq!(answer.to, names(&["orchestrator", "planner"]));
+    assert!(answer.sent_at.is_some());
+}
+
+/// An archived card's questions still take a reply, and the reply may go to whoever asked: the
+/// card's writers are read from its thread, which archiving keeps, not from the board it left.
+#[tokio::test(flavor = "multi_thread")]
+async fn card_answer_on_an_archived_card_goes_to_whoever_asked() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let work = fixture.work().await;
+    let (card, question) = board_card_with_question(&work, "archived").await;
+    let card_node = work
+        .node(&parse_node_id(&card).expect("card id"))
+        .await
+        .expect("the card");
+    work.archive_card(&card_node, Author::new("orchestrator").expect("author"))
+        .await
+        .expect("archived");
+    let outcome = fixture
+        .runner()
+        .await
+        .answer_with_files(
+            &card,
+            &question,
+            ANSWER,
+            Vec::new(),
+            vec!["orchestrator".to_owned()],
+        )
+        .await
+        .expect("an archived card's question takes a reply to its asker");
+    let answer = work
+        .node(&parse_node_id(&outcome.answer_id).expect("answer id"))
+        .await
+        .expect("the answer");
+    assert_eq!(answer.to, ["orchestrator"]);
 }
 
 /// A board answer resumes nothing, so a host declaring no run bounds still takes it.
@@ -426,6 +543,7 @@ async fn card_answer_refuses_an_unknown_card_and_a_question_on_another_card() {
                 key: "q-elsewhere".to_owned(),
                 author: Author::new(AGENT).expect("author"),
                 body: "unattached".to_owned(),
+                to: Vec::new(),
             },
             &[],
         )

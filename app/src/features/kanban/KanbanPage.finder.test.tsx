@@ -19,7 +19,7 @@ import {
 } from "@testing-library/react";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import KanbanPage, { WAITING_SHOWN } from "./KanbanPage";
+import KanbanPage from "./KanbanPage";
 
 // The page, its finder and Hylla's own client and board reader run for real.
 // Only the desktop answers, through Tauri's own IPC mock, at the true
@@ -123,24 +123,17 @@ function page() {
   );
 }
 
-const waitingShown = () =>
-  [
-    ...screen
-      .getByTestId("kanban-waiting")
-      .querySelectorAll("[data-waiting-card-id]"),
-  ].map((e) => e.getAttribute("data-waiting-card-id")?.split("/").pop());
-
 describe("the board's finder (DL-517)", () => {
-  it("sits under the heading and above what waits on you, in a bar that holds at the top", async () => {
+  it("sits under the heading and above the columns, in a bar that holds at the top", async () => {
     const { container } = page();
     const bar = await screen.findByTestId("kanban-finder-bar");
     const heading = screen.getByRole("heading", { level: 1 });
-    const waiting = screen.getByTestId("kanban-waiting");
+    const columns = screen.getByTestId("kanban-board");
     expect(
       heading.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(
-      bar.compareDocumentPosition(waiting) & Node.DOCUMENT_POSITION_FOLLOWING,
+      bar.compareDocumentPosition(columns) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(within(bar).getByTestId("kanban-finder")).toBeTruthy();
 
@@ -306,6 +299,58 @@ describe("the search box asks the one board search (DL-531)", () => {
     });
   }, 60_000);
 
+  it("shows the cards holding the words at once, then adds and marks what it found only in a thread (DL-560)", async () => {
+    board.free_cards[0] = { ...board.free_cards[0], title: "Heron count" };
+    const hit = (key: string, field: "title" | "comment") => ({
+      id: `hylla.work@main/card/${key}`,
+      key,
+      score: 1,
+      reasons: [
+        {
+          via: "keyword" as const,
+          field,
+          node: `hylla.work@main/${field}/${key}`,
+          score: 1,
+          terms: ["heron"],
+        },
+      ],
+    });
+    answer = (request) => ({
+      at_seq: 1,
+      cards:
+        request.query === "her" ? [hit("a", "title"), hit("d", "comment")] : [],
+      matched: request.query === "her" ? 2 : 0,
+      truncated: false,
+      next_cursor: null,
+      modes: ["keyword"],
+    });
+    page();
+    const box = await screen.findByRole("searchbox", { name: "Search cards" });
+    await waitFor(() => expect(asked).toHaveLength(1));
+    fireEvent.change(box, { target: { value: "her" } });
+    // At once, before the desktop is asked: the card whose title begins
+    // with the word being typed.
+    expect(shownIds()).toEqual(["a"]);
+    expect(asked).toHaveLength(1);
+    expect(screen.getByTestId("kanban-shown").textContent).toBe(
+      "1 of 5 cards. Searching more…",
+    );
+    // After the pause: the card found only in its comment joins, marked.
+    await waitFor(() => expect(shownIds()).toEqual(["a", "d"]));
+    expect(asked[asked.length - 1]?.query).toBe("her");
+    expect(screen.getByTestId("kanban-shown").textContent).toBe("2 of 5 cards");
+    const d = screen.getByRole("button", {
+      name: "Open Card d, found in a comment, 1 open question, new",
+    });
+    expect(d.querySelector("[data-match-mark='comment']")?.textContent).toBe(
+      "In a comment",
+    );
+    // The card its own title shows wears no mark.
+    const a = screen.getByRole("button", { name: /^Open Heron count/ });
+    expect(a.querySelector("[data-match-mark]")).toBeNull();
+    expect(a.getAttribute("aria-label")).not.toContain("found");
+  }, 60_000);
+
   it("says a refused search out loud and shows no card as a match", async () => {
     answer = (request) => {
       if (request.query !== undefined)
@@ -329,33 +374,51 @@ describe("the search box asks the one board search (DL-531)", () => {
     expect(alert.getAttribute("data-tone")).toBe("error");
     expect(alert.textContent).toContain("board.search");
     expect(shownIds()).toEqual([]);
+    // A card whose own text holds the words still shows: the failure adds
+    // nothing, and takes nothing away.
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search cards" }), {
+      target: { value: "card a" },
+    });
+    await screen.findByTestId("kanban-search-error");
+    expect(shownIds()).toEqual(["a"]);
   }, 60_000);
 });
 
-describe("what waits on you (DL-517 item 2)", () => {
-  it("lists the first three, then +N more, which shows the rest and folds them again", async () => {
+describe("what waits on you is a column, not a section (DL-531 item 1)", () => {
+  it("shows no list of asking cards above the columns, even for a card in Done", async () => {
+    board.columns = [
+      { name: "waiting_on_human", label: "Waiting on you", position: 0 },
+      ...board.columns.map((c) => ({ ...c, position: c.position + 1 })),
+    ];
+    board.free_cards[0] = {
+      ...board.free_cards[0],
+      column: "waiting_on_human",
+    };
     page();
-    await screen.findByTestId("kanban-waiting");
-    expect(WAITING_SHOWN).toBe(3);
-    expect(waitingShown()).toEqual(["a", "b", "c"]);
-    const more = screen.getByRole("button", { name: "+2 more" });
-    expect(more.getAttribute("aria-expanded")).toBe("false");
-    expect(more.getAttribute("aria-controls")).toBe(
-      screen.getByTestId("kanban-waiting").querySelector("ul")?.id,
-    );
-    fireEvent.click(more);
-    expect(waitingShown()).toEqual(["a", "b", "c", "d", "e"]);
-    const fewer = screen.getByRole("button", { name: "Show fewer" });
-    expect(fewer.getAttribute("aria-expanded")).toBe("true");
-    fireEvent.click(fewer);
-    expect(waitingShown()).toEqual(["a", "b", "c"]);
-  });
-
-  it("offers no +N more when three or fewer wait", async () => {
-    board.free_cards = board.free_cards.slice(0, 3);
-    page();
-    await screen.findByTestId("kanban-waiting");
-    expect(waitingShown()).toEqual(["a", "b", "c"]);
-    expect(screen.queryByTestId("kanban-waiting-more")).toBeNull();
+    const strip = await screen.findByTestId("kanban-board");
+    // Every card asks a question, two of them from Done: each shows once,
+    // in its own column, and nowhere else on the page.
+    for (const card of board.free_cards) {
+      expect(
+        screen.getAllByRole("button", {
+          name: new RegExp(`^Open ${card.title},`),
+        }),
+      ).toHaveLength(1);
+      expect(screen.getAllByText(card.title)).toHaveLength(1);
+    }
+    expect(screen.queryByTestId("kanban-waiting")).toBeNull();
+    expect(
+      screen.queryByRole("heading", { name: "Waiting on you" }),
+    ).toBeNull();
+    expect(screen.queryByText(/^\+\d+ more$/)).toBeNull();
+    // The one "Waiting on you" on the page, beside the finder's filter, is
+    // the column, and it is the first, furthest left.
+    const waiting = screen
+      .getAllByText("Waiting on you")
+      .filter((el) => !el.closest("[data-testid='kanban-finder-bar']"));
+    expect(waiting).toHaveLength(1);
+    const first = strip.querySelector("[data-column]");
+    expect(first?.getAttribute("data-column")).toBe("waiting_on_human");
+    expect(waiting[0].closest("[data-column]")).toBe(first);
   });
 });

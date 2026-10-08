@@ -10,11 +10,13 @@
  */
 
 import type {
+  BoardMatchReason,
   KanbanBoard,
   KanbanCard,
   KanbanFreeCard,
 } from "@/lib/hylla/types";
 import { attachmentCount, isBoardCard } from "./board";
+import { cardUnreceived } from "./recipients";
 
 export const BOARD_SORTS = ["newest", "oldest", "updated", "title"] as const;
 export type BoardSort = (typeof BOARD_SORTS)[number];
@@ -53,8 +55,9 @@ export function sortLabel(sort: ShownSort): string {
 /** What the reader narrowed the board to. `null` and `false` narrow nothing. */
 export interface BoardFilter {
   /**
-   * What the search box holds. The board search (the MCP's own) finds the
-   * cards that match it; the board shows only those.
+   * What the search box holds. A card whose name or text holds the words
+   * shows at once; the board search (the MCP's own) then adds the cards it
+   * finds only in a thread or by meaning (DL-560).
    */
   text: string;
   /** One declared column, by id. */
@@ -65,6 +68,11 @@ export interface BoardFilter {
   waiting: boolean;
   /** Cards with a file on them or on their thread. */
   files: boolean;
+  /**
+   * Cards where something was sent and one of its recipients has not said
+   * it was received (DL-439 item 7).
+   */
+  unreceived: boolean;
 }
 
 export const NO_FILTER: Readonly<BoardFilter> = {
@@ -73,6 +81,7 @@ export const NO_FILTER: Readonly<BoardFilter> = {
   author: null,
   waiting: false,
   files: false,
+  unreceived: false,
 };
 
 /** How many of the filters under "Filters" are on. The search box is not one. */
@@ -81,7 +90,8 @@ export function filtersOn(filter: BoardFilter): number {
     (filter.column === null ? 0 : 1) +
     (filter.author === null ? 0 : 1) +
     (filter.waiting ? 1 : 0) +
-    (filter.files ? 1 : 0)
+    (filter.files ? 1 : 0) +
+    (filter.unreceived ? 1 : 0)
   );
 }
 
@@ -102,20 +112,121 @@ export function openQuestions(card: AnyCard): number {
 }
 
 /**
- * Whether `card` passes every part of `filter`. `found` is the ids the board
- * search answered for `filter.text`; `null` while there is no answer to
- * narrow by, so the search box never matches text on its own.
+ * The words of `text` as the board search compares them: runs of letters
+ * and digits, lowercased, with accents taken off.
+ */
+export function searchWords(text: string): string[] {
+  return text
+    .normalize("NFD")
+    .replace(/\p{M}+/gu, "")
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+}
+
+/**
+ * What the search box asks, by the board search's own rule (DL-560): the
+ * last word, while nothing follows it, is the start of a word; every other
+ * word is whole.
+ */
+export interface AskedWords {
+  whole: readonly string[];
+  /** The last word while it is still being typed; `null` once it ends. */
+  prefix: string | null;
+}
+
+export function askedWords(text: string): AskedWords {
+  const words = searchWords(text);
+  const typing = /[\p{L}\p{N}]$/u.test(text.normalize("NFC"));
+  const prefix = typing ? (words.pop() ?? null) : null;
+  return { whole: words, prefix };
+}
+
+function asksNothing(asked: AskedWords): boolean {
+  return asked.whole.length === 0 && asked.prefix === null;
+}
+
+/** Whether a card's own name and text hold every word asked. */
+export function textMatches(card: AnyCard, asked: AskedWords): boolean {
+  const held = new Set(
+    searchWords(
+      isBoardCard(card) ? `${card.title}\n${card.body}` : card.step_key,
+    ),
+  );
+  const { prefix } = asked;
+  return (
+    asked.whole.every((w) => held.has(w)) &&
+    (prefix === null || [...held].some((w) => w.startsWith(prefix)))
+  );
+}
+
+/** What the board search answered for the words now in the box. */
+export interface SearchAnswer {
+  /** Each card it found, by id, at its place in the answer, best first. */
+  rank: ReadonlyMap<string, number>;
+  /** Why each card it found matched, best reason first. */
+  reasons: ReadonlyMap<string, readonly BoardMatchReason[]>;
+}
+
+/**
+ * Whether `card` passes every part of `filter`. With words in the box, a
+ * card passes when its name or text holds them, at once, or when the board
+ * search's `answer` found it anywhere else; `null` while there is no answer
+ * for these words yet.
  */
 export function cardMatches(
   card: AnyCard,
   filter: BoardFilter,
-  found: ReadonlySet<string> | null = null,
+  answer: SearchAnswer | null = null,
+  asked: AskedWords = askedWords(filter.text),
 ): boolean {
   if (filter.column !== null && card.column !== filter.column) return false;
   if (filter.author !== null && card.author !== filter.author) return false;
   if (filter.waiting && openQuestions(card) === 0) return false;
   if (filter.files && attachmentCount(card) === 0) return false;
-  return found === null || found.has(card.id);
+  if (filter.unreceived && !cardUnreceived(card)) return false;
+  if (asksNothing(asked)) return true;
+  return textMatches(card, asked) || (answer?.rank.has(card.id) ?? false);
+}
+
+/** Where a card the board search added matched: the words it is marked with. */
+export const MATCH_MARK = {
+  comment: "In a comment",
+  question: "In a question",
+  answer: "In an answer",
+  outcome: "In an outcome",
+  attachment: "In a file name",
+  meaning: "By meaning",
+} as const;
+export type MatchMark = keyof typeof MATCH_MARK;
+
+/**
+ * The mark for a card shown only because the board search found it: where
+ * its best reason outside the card's own text matched. `null` for a card its
+ * own text already shows.
+ */
+export function matchMark(
+  card: AnyCard,
+  asked: AskedWords,
+  reasons: readonly BoardMatchReason[] | undefined,
+): MatchMark | null {
+  if (reasons === undefined || textMatches(card, asked)) return null;
+  for (const reason of reasons) {
+    if (reason.via === "vector") return "meaning";
+    switch (reason.field) {
+      case "comment":
+      case "question":
+      case "answer":
+      case "outcome":
+      case "attachment":
+        return reason.field;
+      case "title":
+      case "body":
+      case "step_key":
+        break;
+    }
+  }
+  return null;
 }
 
 const byTitle = new Intl.Collator(undefined, {
@@ -174,10 +285,12 @@ export interface BoardView {
   shown: number;
   /** Cards there are to see: every board card, and the shown run's steps. */
   total: number;
+  /** Each shown card the board search added, by id, with where it matched. */
+  marks: ReadonlyMap<string, MatchMark>;
 }
 
 /**
- * The cards `filter` and the board search's `found` let through, in `sort`
+ * The cards `filter` and the board search's `answer` let through, in `sort`
  * order, for the run `runId` (`null` for board cards only). The columns are
  * untouched: which to show is the caller's, and a card in an undeclared
  * column must still be refused from the whole board, never hidden by a filter.
@@ -187,19 +300,26 @@ export function viewBoard(
   runId: string | null,
   sort: ShownSort,
   filter: BoardFilter,
-  found: ReadonlySet<string> | null = null,
-  rank: ReadonlyMap<string, number> | null = null,
+  answer: SearchAnswer | null = null,
 ): BoardView {
-  const order = compareCards(sort, rank);
+  const order = compareCards(sort, answer?.rank ?? null);
+  const asked = askedWords(filter.text);
+  const passes = (c: AnyCard) => cardMatches(c, filter, answer, asked);
   const steps = board.cards.filter((c) => c.run_id === runId);
-  const cards = steps.filter((c) => cardMatches(c, filter, found)).sort(order);
-  const free_cards = board.free_cards
-    .filter((c) => cardMatches(c, filter, found))
-    .sort(order);
+  const cards = steps.filter(passes).sort(order);
+  const free_cards = board.free_cards.filter(passes).sort(order);
+  const marks = new Map<string, MatchMark>();
+  if (answer !== null && !asksNothing(asked)) {
+    for (const c of [...cards, ...free_cards]) {
+      const mark = matchMark(c, asked, answer.reasons.get(c.id));
+      if (mark !== null) marks.set(c.id, mark);
+    }
+  }
   return {
     board: { ...board, cards, free_cards },
     shown: cards.length + free_cards.length,
     total: steps.length + board.free_cards.length,
+    marks,
   };
 }
 

@@ -234,21 +234,39 @@ impl BoardEmbedder {
     }
 }
 
+/// Refuses a threshold that is not a cosine similarity, NaN included.
+fn cosine(value: f64) -> Result<(), WorkError> {
+    if (-1.0..=1.0).contains(&value) {
+        Ok(())
+    } else {
+        Err(WorkError::BadSimilarityThreshold { value })
+    }
+}
+
 /// The board's vector side: a handle on `work.db` whose store carries a
-/// vector index at the embedder's width, and the embedder itself.
+/// vector index at the embedder's width, the embedder itself, and the least
+/// similarity a card must reach for that model to return it.
 pub struct BoardVectors {
     graph: WorkGraph,
     embedder: BoardEmbedder,
+    min_similarity: f64,
 }
 
 impl BoardVectors {
-    /// Pairs a vector-capable handle with the embedder that fills it.
+    /// Pairs a vector-capable handle with the embedder that fills it and the
+    /// similarity threshold declared for its model.
     ///
     /// # Errors
-    /// [`WorkError::VectorIndexAbsent`] when `graph`'s store carries no
-    /// vector index; [`WorkError::VectorWidthMismatch`] when its width is not
-    /// the model's.
-    pub fn new(graph: WorkGraph, embedder: BoardEmbedder) -> Result<Self, WorkError> {
+    /// [`WorkError::BadSimilarityThreshold`] for a threshold that is not a
+    /// cosine similarity; [`WorkError::VectorIndexAbsent`] when `graph`'s
+    /// store carries no vector index; [`WorkError::VectorWidthMismatch`] when
+    /// its width is not the model's.
+    pub fn new(
+        graph: WorkGraph,
+        embedder: BoardEmbedder,
+        min_similarity: f64,
+    ) -> Result<Self, WorkError> {
+        cosine(min_similarity)?;
         let index = graph
             .storage()
             .vector()
@@ -259,7 +277,11 @@ impl BoardVectors {
                 model: embedder.dim(),
             });
         }
-        Ok(Self { graph, embedder })
+        Ok(Self {
+            graph,
+            embedder,
+            min_similarity,
+        })
     }
 
     /// Opens a second handle on `work`'s file with a vector index at the
@@ -271,9 +293,20 @@ impl BoardVectors {
         work: &WorkGraph,
         cascade: &Cascade,
         embedder: BoardEmbedder,
+        min_similarity: f64,
     ) -> Result<Self, WorkError> {
+        // Before the file is touched: a threshold no cosine can be is the
+        // declaration's fault, whatever the index holds.
+        cosine(min_similarity)?;
         let graph = work.with_vectors(cascade, embedder.dim()).await?;
-        Self::new(graph, embedder)
+        Self::new(graph, embedder, min_similarity)
+    }
+
+    /// The least cosine similarity a card's nearest piece must reach to be
+    /// returned by meaning.
+    #[must_use]
+    pub fn min_similarity(&self) -> f64 {
+        self.min_similarity
     }
 
     /// The vector-capable handle.

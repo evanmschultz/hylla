@@ -18070,3 +18070,316 @@ the thing being judged.
 
 Broken if: a row, button or chip is a pill; a switch or other naturally round shape is drawn
 square; corners vary by box size instead of by the one setting.
+
+## DL-552 · EFFECT V4 FOR OUR TYPESCRIPT: ONE-TIME 72-HOUR EXCEPTION; PRERELEASE REFACTOR FOLLOWS THE POCOCK ARTICLE (dev-ruled 2026-10-07)
+
+1. The TypeScript Effect library, version 4, may be adopted now. The 72-hour wait is waived ONCE,
+   for this first adoption only: the pin is the newest stable 4.x that a research team confirms
+   (release date, advisories, licence). Later moves of Effect follow the normal 72-hour rule.
+2. How far it goes now — new code only, or all our TypeScript now — is decided on the research
+   and debate team's recommendation (board card on Effect v4). The DL-382 written justification
+   comes from that team before anything is added.
+3. The prerelease refactor and cleanup, done once Hylla dogfoods, follows Matt Pocock's "How to
+   make codebases AI agents love" (https://aihero.dev/how-to-make-codebases-ai-agents-love), with
+   any Effect conversion not done earlier. It is tracked on the prerelease checklist card.
+
+Broken if: a later Effect bump skips the 72-hour wait citing this entry; Effect is added before
+its written justification.
+
+## DL-553 · VALV: A NEW, SEPARATE PACKAGE; THE OLD REPO IS ARCHIVED PUBLIC; MACHINE OWNERSHIP SPLIT (dev-ruled 2026-10-07)
+
+1. The old `evanmschultz/valv` repo is renamed `old-valv-idea`, its README updated, made public
+   and archived, after a history scan for secrets. Nothing from it is reused.
+2. Valv is a new public repo, `hylla-io/valv`, so Hylla can depend on it as a crate. It starts
+   from scratch with its own orchestrator and a slim CLAUDE.md. Mac only; a crate only for MVP; a
+   standalone CLI or TUI is roadmap.
+3. Valv is a vault and security layer that only the user can read, see or edit, through
+   password-controlled interactive surfaces (Face ID on the phone). It does not depend on lagom;
+   the two are alike in spirit only. Its secret store is its own database, separate from
+   settings.db, so it can be fully password-protected. Dev builds allow clearly fake secrets so
+   agents can test it for real. A future TUI would require sudo.
+4. Its API is general, not fitted to Hylla: easy to use in part, extend, or replace (including
+   the level-limiting model), with Hylla using all of it through its settings.
+5. On this machine, Valv's orchestrator owns only `valv-` prefixed resources; Hylla's owns the
+   rest, lagom included. Neither cleans up the other's.
+6. The two orchestrators talk through Claude Code's cross-session messages, only after a test
+   proves a message never reaches a subagent.
+
+Broken if: either orchestrator deletes or cleans the other's resources; a secret value reaches
+the message channel; Valv code depends on Hylla or lagom.
+
+## DL-554 · RECIPIENTS ARE PICKED, NOT TYPED; RESPOND AND RESPOND ALL; WHAT THE PERSON WRITES REACHES THE ORCHESTRATOR (dev-ruled 2026-10-07, chat; extends DL-439 and board card 25469e82)
+
+1. Whatever the person writes on the board reaches its recipients at once, without needing an
+   open question: a comment, an answer, and a card they create. Today the orchestrator is the only
+   agent, so it receives all of them; as more agents exist, the person picks who.
+2. Recipients are attached in the interface, never parsed from the text. A picker lists the agents
+   and channels to choose from (the base for navigating agents later). Typing `@name` in the body is
+   not how a message is addressed.
+3. Two fast buttons on a comment: **Respond** addresses that comment's author; **Respond all**
+   addresses everyone who has written on the card.
+4. The same works on desktop and phone, and when the person creates a card.
+
+Broken if: a comment or card the person writes reaches no one; addressing depends on text in the
+body; Respond or Respond all addresses anyone other than stated.
+
+## DL-555 · DL-554 BUILD: DELIVERY UNTIL RECEIVED; RESPOND IS EXACT; RECEIPT EXTRAS NEXT (dev-ruled 2026-10-07, card 0512e6c9)
+
+1. An item is delivered again until its recipient records it as received, so nothing is lost when
+   a session restarts or misses one (orchestrator's call, accepted).
+2. The three receipt extras DL-439 item 7 asks for (a notice when an item stays unreceived, a
+   failed-delivery state, a channel-not-switched-on state) are built in the lane right after the
+   DL-554 lane. They stay owed until then.
+3. Respond and Respond all address exactly who they say. The orchestrator gets a copy only when
+   added as a recipient; when neither button is used, the default recipients are always included.
+
+Broken if: an unreceived item is never offered again; the three extras are reported done before
+they exist; Respond adds a recipient the person did not see.
+
+## DL-556 · PHONE CHROME: NO TOP BAR, ONE COLLAPSIBLE BOARD SEARCH, A PLAIN BACK ARROW, NO FORWARD (dev-ruled 2026-10-07, card 69166b20 "UI Fixes Needed")
+
+1. The phone's top bar (title, global search, bell, ⋯) goes. Where you are is shown by the
+   highlighted bottom-bar icon. Desktop is decided separately, from screenshots.
+2. The board has one search: its own. It collapses and expands, on desktop and every iOS size.
+   The global search does not appear on the board.
+3. Notices become count bubbles on the bottom-bar icons, for the level you are at. Tapping one
+   clears it and opens that place. The ⋯ actions move to the sidebar, at your level.
+4. Back is a plain arrow (`<`) that returns to where you came from, never a "Back to board"
+   label. Swipe-back stays. There is no forward control.
+5. The "Connected" strip and the arrow's placement are chosen by the developer from screenshot
+   options, fitting the camera, time and battery on every iPhone.
+6. UI changes are decided from clean screenshot options before they are built.
+
+Broken if: a phone screen shows the old top bar; the board shows two searches or a search that
+cannot collapse; back goes anywhere other than where you came from; a UI change ships without
+the developer's pick.
+
+## DL-557 · THE BOARD'S STICKY HEADER: BOARD, NEW CARD, A SEARCH ICON THAT EXPANDS; A BACK ARROW WHEN A CARD IS OPEN (dev-ruled 2026-10-07, chat; refines DL-556 item 2)
+
+1. The board's header row holds "Board", "New card" and a magnifying-glass icon. The icon expands
+   into the full board search (keyword and meaning) inside that same row.
+2. The row is sticky on desktop and every iOS size, as search already is.
+3. When a card is open, the row shows the back arrow instead and has no search, because search
+   does not happen inside a card.
+4. The desktop keeps this row; it is not the phone top bar DL-556 removes.
+
+Broken if: the header row scrolls away; search opens outside the row; search is offered while a
+card is open; the row disappears on desktop.
+
+## DL-558 · ON THE PHONE, A TAP WHERE TYPING CAN HAPPEN OPENS THE KEYBOARD; A TAP ON OUTPUT DOES NOT (dev-ruled 2026-10-07, chat)
+
+1. A tap on any place a typing cursor can go opens the keyboard at once: every text field in the
+   app, and the terminal's input.
+2. In the terminal, the input is where the live cursor is. A tap on the cursor's line, or the
+   lines around it that form a program's input box, opens the keyboard; a tap on output above it,
+   or while scrolled back, does not, so reading and selecting stay free. This works for any program,
+   not only Claude Code.
+
+Broken if: a tap on a text field or the terminal's input line leaves the keyboard closed; a tap
+on terminal output or scrolled-back history opens it.
+
+## DL-559 · PHONE: THE BOTTOM BAR REACHES THE SCREEN EDGE; THE STATUS STRIP GOES; A QUESTION CARD SHOWS ITS QUESTION ONCE (dev-ruled 2026-10-07, card 453fdc8d)
+
+1. The bottom bar's colour runs to the screen edge; its icons stay above the home indicator.
+2. The phone's one-icon status strip is removed. Its contents move: the terminal keys button and
+   owner mark onto the terminal; workspace, language-server, error and AI status to the sidebar at
+   the level you are at; agent activity as a count bubble on the Terminals icon.
+3. A card that is a question shows the question once and one reply box. No "the card above is the
+   question" block, no repeated question panel, no separate "Reply to" header restating it. The
+   same holds everywhere: one thing is shown once, simply.
+
+Broken if: a band of another colour sits under the bottom bar; the status strip returns; a
+question card shows its question or its reply target twice.
+
+## DL-560 · BOARD SEARCH: PREFIX ON THE LAST WORD, MEANING ABOVE THE MODEL'S THRESHOLD, ONE SHARED RANKING, INSTANT FILTER PLUS DEEPER MATCHES (dev-ruled 2026-10-07, card 033abb71)
+
+1. While typing, the last word matches as a prefix; the other words match whole.
+2. Search by meaning shows only cards above the model's declared similarity threshold, best
+   first.
+3. The board and the corpus share one ranking code; its weights are `keyword_weight` and
+   `vector_weight` (0 to 1), user-set.
+4. The app filters the cards on screen instantly as you type; after the pause, the shared search
+   adds cards that match only in a comment, question or answer, or by meaning, each marked with
+   where it matched. What is already visible never waits.
+
+Broken if: typing "pel" does not find "pelican"; meaning search shows cards below the threshold;
+the board keeps its own ranking copy; the visible filter waits on the backend.
+
+## DL-561 · "WAITING ON YOU" HOLDS ONLY WHAT WAITS ON THE DEVELOPER (dev-ruled 2026-10-07, chat; supersedes the "only he clears his waiting cards" practice)
+
+1. A card stays in Waiting on you only while it needs his answer or his action.
+2. The moment it does not, the orchestrator moves it to where its work is: Running, Ready, Backlog
+   or Done, and updates what it says (a comment while titles cannot be edited) so the board stays
+   organized.
+3. The orchestrator keeps one ordered "start here" card on top listing what waits on him.
+4. Terminals get one user-set name, the same on every device (lane card "NEXT LANE: rename
+   terminals"), so sessions such as `HYLLA - MAIN` and `HYLLA - SIG` can be told apart.
+
+Broken if: a card that needs nothing from him sits in Waiting on you; a card waiting on him is
+moved away before he answers.
+
+## DL-562 · APPLE PUSH DEPENDENCIES APPROVED; IPHONE AND IPAD REGISTERED (dev-ruled 2026-10-07, card f4abc38e; DL-382)
+
+1. Approved as direct dependencies for Apple push (DL-549), at the versions the TestFlight lane
+   pins: `ring` (signs the push token, already in the desktop build), `tauri-plugin` (builds the
+   phone's push plugin), `h2`, `http` and `tokio-rustls` (tests only, the stand-in for Apple's
+   push server), plus `base64`. None adds a new crate to a lock file.
+2. The developer's iPhone and iPad are registered to his paid team (Xcode's run-to-register path),
+   so the TestFlight build can sign for development before the App Store export.
+
+Broken if: a further new dependency rides in under this entry; a dependency here reaches the
+shipped app beyond its stated use.
+
+## DL-563 · EXPORT COMPLIANCE FOR INTERNAL TESTFLIGHT: STANDARD ALGORITHMS, NO DOCUMENTS; RE-ANSWER BEFORE RELEASE (dev-ruled 2026-10-07, TestFlight steps card, option A)
+
+1. Apple's questionnaire was answered: standard encryption algorithms in addition to Apple's
+   (the phone link's Noise protocol: X25519, ChaCha20-Poly1305, BLAKE2s); no proprietary
+   algorithms; not on the French App Store. Apple required no documents.
+2. The iOS app declares `ITSAppUsesNonExemptEncryption = NO`, so uploads stop asking.
+3. Before any wider release (App Store, outside testers, abroad), the answer is redone: publish
+   a spec of the link protocol, re-check US export rules, file or confirm the French ANSSI
+   declaration (the developer wants France at release), then answer again (prerelease checklist
+   item 13). Not legal advice.
+
+Broken if: a public release ships on this internal answer; the key stays NO after the
+encryption or its exemption changes.
+
+## DL-564 · A FOLDING SECTION OPENS FROM ITS WHOLE BAR; THE PHONE BOARD KEEPS ITS COLUMN PEEK (dev-ruled 2026-10-07, card 43db7bbc)
+
+1. Every expandable section, on desktop and phone (a card's details, folds, comment threads,
+   question panels, settings groups): the whole header bar is the button. A click or tap anywhere
+   on the bar, its label or the space between, opens or closes it; the arrow only shows the state.
+   One shared component does this everywhere, keyboard and screen-reader correct.
+2. The phone board keeps the peek of the next column (78% wide columns). It may be revisited in
+   the UI overhaul, from screenshot options, during the joint planning push.
+
+Broken if: a folding section opens only from its arrow; two fold components differ in what
+they treat as the button; the peek changes without the developer's pick.
+
+## DL-565 · EFFECT V4: START SMALL WITH 4.0.2 (dev-ruled 2026-10-07, card 9a4d8c68; carries out DL-552)
+
+1. Add `effect` =4.0.2 to `app/` only, with one exact `minimumReleaseAgeExclude: effect@4.0.2`
+   entry and its WHY; remove the entry once 4.0.2 is 72 hours old (2026-10-10). Approved as a
+   new dependency (DL-382) on the research team's justification.
+2. A seed lane converts the inside of Hylla's desktop connection code (`lib/hylla`, a new
+   `lib/ipc`); exports stay Promise-based. Effect is allowed only in those folders (a lint rule
+   fires outside them); the phone link folders join after TestFlight lands. Never in `.tsx` render
+   code, terax-origin code, the AI module, or terminal, editor and graph drawing.
+3. Guards: an `effect-v4` skill, a lint banning v3 names and Effect outside the allowlist, the
+   type-check, and a break test; tests use the current vitest plus Effect's test clock. Typed
+   errors from the Rust side come after TestFlight. Context7 is signed in again for docs.
+
+Broken if: Effect appears outside the allowlist; a bare `effect` exclude lets later versions
+skip the wait; the exclude outlives 2026-10-10.
+
+## DL-566 · EVERY LANE CLEANS THE TESTS OF EVERY PACKAGE IT TOUCHES, WHOLE; THEN A SWEEP AND ONE CLEANUP LANE (dev-ruled 2026-10-07, chat; strengthens DL-436 item 1)
+
+1. A lane that touches a package (a crate, or a front-end module tree such as `app/src/lib/hylla`)
+   brings the whole package's tests to DL-435, not only the lines it changed: stand-ins for
+   Hylla's own code become the real thing, and tests that never really tested are fixed.
+2. When a replaced test shows the code was broken all along, the lane fixes the code too, with the
+   test watched failing first.
+3. The lane's independent check refuses it if a stand-in for Hylla's own code remains anywhere in
+   a touched package. This applies to the Effect seed lane and to every other lane.
+4. Once lanes stop finding bad tests, a research and debate team sweeps the whole repository for
+   what remains, and one cleanup lane fixes the rest.
+5. Finding what to change uses graphify and, once its ingest is proven on fixtures and fast enough,
+   Hylla's own structural and embedding search alongside it (e.g. stripping ntfy completely).
+
+Broken if: a lane lands with a stand-in for Hylla's own code left in a package it touched; a
+test that hid a real defect is replaced without the defect being fixed.
+
+## DL-567 · PACKAGE-ONLY IMPORTS: RESOLVE THROUGH THE LANGUAGE SERVER, ELSE INGEST AND SAY SO LOUDLY (dev-ruled 2026-10-07, card 6db3a4d6; applies DL-528 item 1)
+
+1. A file whose imports are only packages (e.g. `import { chromium } from "playwright"`) is never
+   a reason to refuse an ingest.
+2. The language server resolves package imports, so the graph carries their real types and calls.
+3. Where it cannot (a package not installed, a server without that resolution), the ingest
+   continues and reports each unresolved import loudly, per file, in the result and the graph.
+
+Broken if: an artifact is refused for package-only imports; an unresolved import is dropped
+without a per-file report.
+
+## DL-568 · BOARD COLUMNS ARE THE USER'S; "DRAFTS" SHIPS AS A DEFAULT; TOOLS AND ERRORS USE WHAT THE USER SET (dev-ruled 2026-10-07, card ad1156cc; applies DL-312 and HARDCODES-NOTHING)
+
+1. A "Drafts" column ships among the default columns: the person's scratch pad for ideas and
+   message starts. Nothing in it reaches anyone until the person sends a card (recipients,
+   DL-554, or a move).
+2. Users may have any columns they like: add, rename, reorder, hide, remove (DL-531).
+3. Every surface follows the user's set, never a compiled list: the MCP tools (through lagom)
+   tell agents the user's columns and which ones need the person; validation checks against the
+   user's set; an error names the column the user set and lists the valid ones as the user named
+   them.
+
+Broken if: a column name is compiled into a check or a tool description; an error names a
+column the user does not have; an agent's tool list omits a column the user added.
+
+## DL-569 · THIS MACHINE'S SETUP STAYS OUT OF THE REPO (dev-ruled 2026-10-07, chat; restates the local-only rule)
+
+1. Nothing specific to the developer's machine is tracked: his window manager (AeroSpace) and its
+   workspaces, his home folder path, his build volume (`/Volumes/HyllaBuild`), his device names.
+   Those live in untracked local files (`.hylla/MACHINE.md` and siblings, `.gitignore`d).
+2. The repo's tooling offers generic, declared hooks instead: e.g. an optional local command run
+   when a test app opens a window; the scratch root read from its declaration, never written as a
+   literal path. With no declaration, the tooling does the plain thing and says so.
+3. Tests use temporary roots and declared values, never this machine's paths. Recorded real-world
+   data (fixtures such as a captured SARIF file) may keep the paths it was captured with.
+
+Broken if: a tracked file names AeroSpace, a workspace letter, `/Volumes/HyllaBuild` or
+`/Users/evanschultz` as something the tooling relies on; the tooling fails on a machine without
+this one's setup instead of doing the plain thing.
+
+## DL-570 · LOGICAL DEFAULTS, SHOWN UP FRONT: A PAIRED DEVICE GETS THE FULL BOARD; NO BOARD-READ-ONLY OPTION (dev-ruled 2026-10-07, card 4d691895)
+
+1. A paired device can use the board fully by default: read it, answer, comment, create and move
+   cards. The person can opt out at pairing or later.
+2. A board-read-only choice does not exist: being away and unable to act on the board is useless.
+3. Every choice that matters is shown at the start: first install of the desktop, first pairing of
+   a device. Nothing is hidden or confusing; each choice says what it does in plain words.
+4. Defaults are what the person would obviously want. A default that is off must have a stated
+   reason; the orchestrator audits every off-by-default setting and brings the list to the
+   developer with a recommendation each.
+
+Broken if: a freshly paired device shows "Board unavailable" until the person declares commands;
+a board-read-only option appears; a first-run or first-pairing choice is buried in settings.
+
+## DL-571 · MARK UP IMAGES AND ANCHOR COMMENTS IS MVP; EVERY SURFACE IS LAGOM (dev-ruled 2026-10-07)
+
+1. **Image markup is MVP.** On an image attached to a card (a screenshot first), a person can
+   draw on it and leave a comment pinned to a spot or region of it, like a comment in a shared
+   doc. iPad takes Apple Pencil; iPhone takes a finger ("draw"); desktop takes a mouse or
+   trackpad. The original image is kept; the markup is its own layer.
+2. **A comment can anchor to a section of a card's body.** It links straight to that part of the
+   text, the way a doc comment points at a passage.
+3. Both are built into Hylla, not into a throwaway prototype. They are the same machinery applets
+   will use for marking up and commenting.
+4. **Every decision item shows the recommendation and its reasoning, labelled**, on the item
+   itself: which option is recommended, and one line on why.
+5. **LAGOM IS THE DESIGN BAR**: nothing more than is needed, and everything that is needed, in the
+   smallest space where it still reads at a glance. The feel of opening an iPhone box.
+
+Broken if: a person cannot mark up a screenshot on a card from iPad, iPhone or desktop; a comment
+cannot point at a spot on an image or a passage of a card body; a decision item shows options
+without a labelled recommendation and its reason; a surface carries chrome nobody needs.
+
+## DL-572 · OFF-BY-DEFAULT AUDIT: FOUR FLIP ON, FIVE ASKED AT FIRST RUN, SEVEN STAY OFF (dev-ruled 2026-10-07, card 49fcaea9, "all recs"; carries out DL-570 item 4)
+
+1. **On by default:**
+   - an editor language server starts when it is found on the machine;
+   - `hylla ingest repo` with no mode runs a mode that works today (structure plus embeddings) and
+     says what it did, instead of refusing;
+   - a workflow step retries once by default (still a declared setting);
+   - audit history clean-up is a shown setting that runs on a schedule.
+2. **A first-run screen exists, short and plain, and asks:** phone link on (it opens a network
+   listener); start Hylla at login (asked at first pairing); agent hooks (they write the global
+   Claude settings); phone notifications (iOS permission, at the app's first launch); where
+   attachments are saved (default `.hylla/attachments` in the project, with Change).
+3. **Stay off, each for its stated reason:** in-app AI chat and autocomplete (they skip audit and
+   lagom, need a key); format on save (rewrites files); `--allow-dirty` (correctness);
+   structure-only and plain-text ingest (weaker, opt-in by ruling); one agent finishing another's
+   claimed summary; the trust prompt is never turned off (safety); cursor blink, vim mode, word
+   wrap, hidden files (taste).
+
+Broken if: plain `hylla ingest repo` refuses; an installed language server waits for a click; the
+audit file grows without a running clean-up; a fresh install starts the phone listener or writes
+Claude hooks without asking.

@@ -79,6 +79,7 @@ mod tests {
                     title: format!("card {key}"),
                     column: column.to_owned(),
                     body: body.to_owned(),
+                    to: Vec::new(),
                 },
                 &columns,
             )
@@ -172,6 +173,7 @@ mod tests {
             BoardSearchSettings {
                 embeddings: true,
                 embedding_model: Some("embed_board".to_owned()),
+                similarity_threshold: Some(0.3),
                 keyword_weight: 1.0,
                 vector_weight: 1.0,
             },

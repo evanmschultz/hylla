@@ -4,9 +4,9 @@ Nothing here runs simctl or docker. Every case drives the same decision function
 drives, through a recorded command runner, so a test can assert that a mutating argv was NEVER
 issued — which is the only way to prove a refusal rather than a quiet no-op.
 
-The fixtures are this host's measured state, names included: the developer's booted `iPhone 17 Pro`,
-the orphaned `hylla-selfpair-wt`, the three running `act-ci-*` containers, and the dangling
-`hylla-lin-target` volume holding 4.07 GiB of Linux cargo output.
+The fixtures are measured state: a developer's own booted simulators (under made-up names: his
+device names are his machine's), the orphaned `hylla-selfpair-wt`, the three running `act-ci-*`
+containers, and the dangling `hylla-lin-target` volume holding 4.07 GiB of Linux cargo output.
 """
 
 import json
@@ -53,6 +53,9 @@ class Fake:
 
 
 LIVE_PID, DEAD_PID = 111, 222
+# A developer's own simulators. Made up: no list of them is declared anywhere, so the tooling must
+# keep them for their names alone.
+OWN_PHONE, OWN_SMALL_PHONE = "Dev Phone", "Dev Phone Small"
 
 
 def live(pid):
@@ -71,7 +74,7 @@ check("a job ending in -<digits> is refused: its suffix would read as the owning
 _, err = attempt(lambda: dv.sim_name("../../etc"))
 check("a job name with path separators is refused", isinstance(err, dv.DeviceError), repr(err))
 
-for foreign in ("iPhone 17 Pro", "hylla-selfpair-wt", "selfpair-iphone17", "cas-sim-nopid",
+for foreign in (OWN_PHONE, "hylla-selfpair-wt", "selfpair-iphone17", "cas-sim-nopid",
                 "cas-sim--7", "Xcas-sim-job-7"):
     check(f"{foreign!r} does not parse as a device this tool minted",
           dv.parse_sim(foreign) is None, repr(dv.parse_sim(foreign)))
@@ -79,8 +82,8 @@ for foreign in ("iPhone 17 Pro", "hylla-selfpair-wt", "selfpair-iphone17", "cas-
 # --------------------------------------------------------- simulator refusal
 
 FLEET = [
-    dev("iPhone 17 Pro", "U-DEVPRO", "Booted"),
-    dev("iPhone 17e", "U-DEV17E", "Booted"),
+    dev(OWN_PHONE, "U-DEVPRO", "Booted"),
+    dev(OWN_SMALL_PHONE, "U-DEVSMALL", "Booted"),
     dev("hylla-selfpair-wt", "U-ORPHAN", "Booted"),
     dev("cas-sim-phoneui-%d" % LIVE_PID, "U-LIVE", "Booted"),
     dev("cas-sim-killed-job-%d" % DEAD_PID, "U-DEAD", "Booted"),
@@ -95,7 +98,8 @@ kept = {label.split(" (")[0]: why for label, why in rep["kept"]}
 check("a KILLED job's booted simulator is reaped", any("U-DEAD" in d for d in deleted), str(deleted))
 check("a LIVE job's simulator is refused", "cas-sim-phoneui-%d" % LIVE_PID in kept,
       str(sorted(kept)))
-check("the developer's booted iPhone 17 Pro is refused", "iPhone 17 Pro" in kept, str(sorted(kept)))
+check("the developer's own booted simulators are refused, with no list of them declared",
+      OWN_PHONE in kept and OWN_SMALL_PHONE in kept, str(sorted(kept)))
 check("the orphaned hylla-selfpair-wt is refused: this tool did not mint it",
       "hylla-selfpair-wt" in kept, str(sorted(kept)))
 check("exactly one device was deleted", len(deleted) == 1, str(deleted))
@@ -237,7 +241,7 @@ PS = ("  501 /opt/homebrew/bin/idb_companion --udid " + GONE + " --grpc-domain-s
       "  504 /opt/homebrew/bin/idb_companion --notify 1\n"
       "  505 /usr/bin/python3 /x/not_idb_companion.py --udid " + GONE + "\n"
       "  506 /bin/zsh -c idb_companion --udid " + GONE + "\n")
-COMP_DEVICES = [dev("iPhone 17 Pro", "AAAA1111-0000-4000-8000-000000000001", "Booted"),
+COMP_DEVICES = [dev(OWN_PHONE,"AAAA1111-0000-4000-8000-000000000001", "Booted"),
                 dev("cas-sim-phone-ui-111", "BBBB2222-0000-4000-8000-000000000002", "Booted")]
 found = dv.list_companions(Fake({("ps", "-Ao"): (0, PS, "")}))
 check("only processes whose program IS idb_companion are listed",

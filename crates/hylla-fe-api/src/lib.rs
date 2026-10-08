@@ -70,7 +70,7 @@ pub use dto::{
     GraphExclusions, GraphNode, GraphView, GraphViewQuery, IngestChoices, IngestRequest,
     IngestSummary, IngestTypeDefaultRequest, KanbanAttachment, KanbanBoard, KanbanBoardMark,
     KanbanCard, KanbanCardRead, KanbanColumn, KanbanEntry, KanbanFreeCard, KanbanQuestion,
-    KanbanRun, NodeDetail, PromptSetChoice, SearchRequest, ServerWithoutReadySignal,
+    KanbanReceipt, KanbanRun, NodeDetail, PromptSetChoice, SearchRequest, ServerWithoutReadySignal,
     UnservedLanguage, VectorMode, VectorRefusal, WorkflowEvent, WorkflowEventPage,
     WorkflowStartOutcome, WorkflowStartRequest, parse_node_id, passes_decl_level_filter,
 };

@@ -935,10 +935,11 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
   }, 120_000);
 
   /**
-   * DL-517: search, sort and filters sit under the heading, above what waits
-   * on the person. DL-434 item 2: one control moves and archives a card.
+   * DL-517: search, sort and filters sit under the heading, right above the
+   * columns; DL-531 item 1: nothing lists what waits on the person apart from
+   * its column. DL-434 item 2: one control moves and archives a card.
    */
-  it("keeps the finder above what waits on you, and moves and archives a card from its one actions control", async () => {
+  it("keeps the finder right above the columns with no waiting list, and moves and archives a card from its one actions control", async () => {
     await showBoard();
     const q = mint("actions", "Plain text.", "Move me?");
     await wd.until(
@@ -946,15 +947,24 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       () => wd.find(`[data-board-card-id="${q.cardId}"]`),
       30_000,
     );
-    const order = await wd.run<{ bar: number; waiting: number } | null>(
+    const order = await wd.run<{
+      bar: number;
+      strip: number;
+      waitingList: boolean;
+    } | null>(
       `const bar = document.querySelector('[data-testid="kanban-finder-bar"]');
-       const waiting = document.querySelector('[data-testid="kanban-waiting"]');
-       if (!bar || !waiting) return null;
-       return { bar: bar.getBoundingClientRect().bottom, waiting: waiting.getBoundingClientRect().top };`,
+       const strip = document.querySelector('[data-column-strip]');
+       if (!bar || !strip) return null;
+       return {
+         bar: bar.getBoundingClientRect().bottom,
+         strip: strip.getBoundingClientRect().top,
+         waitingList: document.querySelector('[data-testid="kanban-waiting"]') !== null,
+       };`,
     );
     expect(order).not.toBeNull();
-    expect(order?.bar ?? 0).toBeLessThanOrEqual((order?.waiting ?? 0) + 1);
-    await shot("board-17-finder-above-waiting");
+    expect(order?.waitingList).toBe(false);
+    expect(order?.bar ?? 0).toBeLessThanOrEqual((order?.strip ?? 0) + 1);
+    await shot("board-17-finder-above-columns");
 
     await wd.click(
       await wd.until("the card", () =>

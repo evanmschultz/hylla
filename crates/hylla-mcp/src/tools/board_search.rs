@@ -183,6 +183,9 @@ pub struct BoardSearchReportDto {
     pub not_embedded: Vec<String>,
     /// Vector hits on nodes written after this read, left out.
     pub newer_than_view: usize,
+    /// Cards whose nearest piece is under the model's declared similarity
+    /// threshold, so meaning did not return them.
+    pub below_threshold: usize,
 }
 
 /// `hylla_board_search` output.
@@ -214,6 +217,11 @@ pub struct BoardSearchSettingsDto {
     /// The `models.<id>` row (see `hylla_settings_model_set`) whose model
     /// embeds the board. Required while `embeddings` is true.
     pub embedding_model: Option<String>,
+    /// The least cosine similarity, -1.0 to 1.0, a card must reach for a
+    /// search by meaning to return it, for `embedding_model`'s scores.
+    /// Required while `embeddings` is true.
+    #[serde(default)]
+    pub similarity_threshold: Option<f64>,
     /// How much the keyword ranking counts in a mixed search, 0.0 to 1.0.
     pub keyword_weight: f64,
     /// How much the meaning ranking counts in a mixed search, 0.0 to 1.0;
@@ -226,6 +234,7 @@ impl BoardSearchSettingsDto {
         BoardSearchSettings {
             embeddings: self.embeddings,
             embedding_model: self.embedding_model,
+            similarity_threshold: self.similarity_threshold,
             keyword_weight: self.keyword_weight,
             vector_weight: self.vector_weight,
         }
@@ -346,6 +355,7 @@ fn settings_dto(s: &BoardSearchSettings) -> BoardSearchSettingsDto {
     BoardSearchSettingsDto {
         embeddings: s.embeddings,
         embedding_model: s.embedding_model.clone(),
+        similarity_threshold: s.similarity_threshold,
         keyword_weight: s.keyword_weight,
         vector_weight: s.vector_weight,
     }
@@ -416,6 +426,7 @@ fn output(page: BoardSearchAnswer) -> BoardSearchOutput {
                 .map(ToString::to_string)
                 .collect(),
             newer_than_view: page.filtered.newer_than_view,
+            below_threshold: page.filtered.below_threshold,
         },
         modes: page.modes.into_iter().map(BoardSearchMode::of).collect(),
     }
@@ -426,7 +437,7 @@ impl HyllaServer {
     /// One search over the board (orch-only).
     #[tool(
         name = "hylla_board_search",
-        description = "Orch-only: searches the board in one call. Filters keep cards in any of the given columns and any of the given states (active, archived, waiting); omit both for every card. A query matches by keyword (any word in a card's title, text, comments, questions, answers, outcomes or file names, ranked by relevance), vector (nearest meaning) or mixed (both, fused by the declared keyword and vector weights). Each card says why it matched. Every match is returned unless limit pages them; filtered counts what was left out."
+        description = "Orch-only: searches the board in one call. Filters keep cards in any of the given columns and any of the given states (active, archived, waiting); omit both for every card. A query matches by keyword (any word in a card's title, text, comments, questions, answers, outcomes or file names, ranked by relevance; the last word, with nothing after it, also matches words it begins), vector (nearest meaning, only cards at or above the model's declared similarity threshold) or mixed (both, fused by the declared keyword and vector weights). Each card says why it matched. Every match is returned unless limit pages them; filtered counts what was left out."
     )]
     async fn hylla_board_search_tool(
         &self,
@@ -442,7 +453,7 @@ impl HyllaServer {
     /// Reads the board search setting (orch-only).
     #[tool(
         name = "hylla_settings_board_search_get",
-        description = "Orch-only: reads whether board embeddings are on, which model makes them, and mixed search's fusion constant."
+        description = "Orch-only: reads whether board embeddings are on, which model makes them, its similarity threshold, and mixed search's keyword and vector weights."
     )]
     async fn hylla_settings_board_search_get_tool(
         &self,
@@ -458,7 +469,7 @@ impl HyllaServer {
     /// Declares the board search setting (orch-only).
     #[tool(
         name = "hylla_settings_board_search_set",
-        description = "Orch-only: turns board embeddings on or off. On needs embedding_model naming a declared models.<id> embedding row; the model is checked, and the board's vector index made, before anything is written. Off by default."
+        description = "Orch-only: turns board embeddings on or off. On needs embedding_model naming a declared models.<id> embedding row and similarity_threshold, the least cosine similarity a card must reach for that model; the model is checked, and the board's vector index made, before anything is written. Off by default."
     )]
     async fn hylla_settings_board_search_set_tool(
         &self,
@@ -666,6 +677,7 @@ mod tests {
                     title: format!("card {key}"),
                     column: column.to_owned(),
                     body: body.to_owned(),
+                    to: Vec::new(),
                 },
                 &columns,
             )
@@ -720,10 +732,15 @@ mod tests {
         for settings in [Some(seeded().await), None] {
             let dir = tempfile::tempdir().expect("tempdir");
             let server = server(&dir, settings).await;
-            for mode in [BoardSearchMode::Vector, BoardSearchMode::Mixed] {
+            for (mode, query) in [
+                (BoardSearchMode::Vector, Some("heron")),
+                (BoardSearchMode::Mixed, Some("heron")),
+                (BoardSearchMode::Vector, None),
+                (BoardSearchMode::Mixed, None),
+            ] {
                 let err = server
                     .run_board_search(BoardSearchParams {
-                        query: Some("heron".to_owned()),
+                        query: query.map(str::to_owned),
                         mode: Some(mode),
                         ..BoardSearchParams::default()
                     })
@@ -822,12 +839,14 @@ mod tests {
             .run_board_search_settings_set(BoardSearchSettingsDto {
                 embeddings: true,
                 embedding_model: Some("embed_board".to_owned()),
+                similarity_threshold: Some(0.3),
                 keyword_weight: 1.0,
                 vector_weight: 1.0,
             })
             .await
             .expect("on");
         assert!(on.settings.embeddings);
+        assert_eq!(on.settings.similarity_threshold, Some(0.3));
 
         let mut tools = HyllaServer::combined_tool_router().list_all();
         server.advertise_board_search_modes(&mut tools).await;
@@ -878,6 +897,7 @@ mod tests {
             .run_board_search_settings_set(BoardSearchSettingsDto {
                 embeddings: true,
                 embedding_model: Some("embed_board".to_owned()),
+                similarity_threshold: Some(0.3),
                 keyword_weight: 1.0,
                 vector_weight: 1.0,
             })
@@ -902,20 +922,23 @@ mod tests {
             .run_board_search_settings_set(BoardSearchSettingsDto {
                 embeddings: false,
                 embedding_model: None,
+                similarity_threshold: None,
                 keyword_weight: 0.5,
                 vector_weight: 1.0,
             })
             .await
             .expect("off needs no model");
         assert_eq!(off.settings.keyword_weight, 0.5);
-        for (embeddings, weight, field) in [
-            (false, 0.0, "keyword_weight"),
-            (true, 1.0, "embedding_model"),
+        for (embeddings, model, weight, field) in [
+            (false, None, 0.0, "keyword_weight"),
+            (true, None, 1.0, "embedding_model"),
+            (true, Some("embed_board"), 1.0, "similarity_threshold"),
         ] {
             let err = server
                 .run_board_search_settings_set(BoardSearchSettingsDto {
                     embeddings,
-                    embedding_model: None,
+                    embedding_model: model.map(str::to_owned),
+                    similarity_threshold: None,
                     keyword_weight: weight,
                     vector_weight: weight,
                 })

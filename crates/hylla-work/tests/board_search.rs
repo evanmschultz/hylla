@@ -64,6 +64,7 @@ async fn card(
             title: title.to_owned(),
             column: column.to_owned(),
             body: body.to_owned(),
+            to: Vec::new(),
         },
         &columns(),
     )
@@ -84,6 +85,7 @@ async fn note(
             key: key.to_owned(),
             author: orch(),
             body: body.to_owned(),
+            to: Vec::new(),
         },
         &[(WorkEdgeKind::On, on.id.clone())],
     )
@@ -106,6 +108,7 @@ async fn ask(
             title: title.to_owned(),
             body: body.to_owned(),
             refs: Vec::new(),
+            to: Vec::new(),
         },
         &limits(),
         &[],
@@ -198,6 +201,7 @@ async fn a_word_found_only_in_stored_metadata_is_counted_never_returned() {
             title: "plain title".to_owned(),
             column: "backlog".to_owned(),
             body: "plain body".to_owned(),
+            to: Vec::new(),
         },
         &columns(),
     )
@@ -465,6 +469,124 @@ async fn every_word_keeps_only_cards_holding_all_the_words_across_their_thread()
     assert_eq!(all.report.not_matched, 1);
 }
 
+/// Searching as one types: the last word, while nothing follows it, finds
+/// every word it begins, in any piece of a card's thread; every other word,
+/// and a last word with a space after it, matches whole.
+#[tokio::test]
+async fn the_last_word_typed_matches_as_a_prefix_and_the_others_whole() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let bird = card(&work, "bird", "backlog", "Fix the pelican", "x").await;
+    note(
+        &work,
+        WorkNodeKind::Comment,
+        "bird-c",
+        &bird,
+        "a pelagic route",
+    )
+    .await;
+    card(&work, "other", "backlog", "fix the gull", "y").await;
+    fn found(page: &BoardSearchPage) -> BTreeSet<&str> {
+        keys(page).into_iter().collect()
+    }
+
+    // "pel" begins "pelican" and "pelagic"; both are named as found.
+    let pel = work
+        .search_board(&search(keyword("pel")), None)
+        .await
+        .expect("pel");
+    assert_eq!(found(&pel), BTreeSet::from(["bird"]));
+    let terms: BTreeSet<&str> = pel.cards[0]
+        .reasons
+        .iter()
+        .flat_map(|r| r.terms.iter().map(String::as_str))
+        .collect();
+    assert_eq!(terms, BTreeSet::from(["pelagic", "pelican"]));
+    assert_eq!(
+        found(
+            &work
+                .search_board(&search(keyword("PÉL")), None)
+                .await
+                .expect("case and accent")
+        ),
+        BTreeSet::from(["bird"])
+    );
+
+    // A space, or any mark, after the last word ends it: whole words only.
+    for done in ["pel ", "pel.", "pel?"] {
+        let page = work
+            .search_board(&search(keyword(done)), None)
+            .await
+            .expect("ended");
+        assert!(page.cards.is_empty(), "{done:?}: {:?}", keys(&page));
+    }
+    // Only the last word is a beginning; an earlier one matches whole.
+    let earlier = work
+        .search_board(
+            &BoardSearch {
+                query: keyword("pel fix"),
+                every_word: true,
+                ..BoardSearch::default()
+            },
+            None,
+        )
+        .await
+        .expect("earlier");
+    assert!(earlier.cards.is_empty(), "{:?}", keys(&earlier));
+    // Every word asked, the beginning among them, across the thread.
+    let every = work
+        .search_board(
+            &BoardSearch {
+                query: keyword("fix pela"),
+                every_word: true,
+                ..BoardSearch::default()
+            },
+            None,
+        )
+        .await
+        .expect("every");
+    assert_eq!(keys(&every), vec!["bird"]);
+    // Control: without "pela" on the board, every-word keeps nothing.
+    let none = work
+        .search_board(
+            &BoardSearch {
+                query: keyword("fix pex"),
+                every_word: true,
+                ..BoardSearch::default()
+            },
+            None,
+        )
+        .await
+        .expect("none");
+    assert!(none.cards.is_empty(), "{:?}", keys(&none));
+}
+
+/// One letter can begin hundreds of the board's words; every one is asked
+/// of the index, and every card holding one is found.
+#[tokio::test]
+async fn a_one_letter_beginning_finds_every_card_whatever_it_expands_to() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let n = 300;
+    for i in 0..n {
+        card(
+            &work,
+            &format!("w{i:03}"),
+            "backlog",
+            &format!("w{i}x"),
+            &format!("wave{i} wind{i}"),
+        )
+        .await;
+    }
+    card(&work, "none", "backlog", "calm", "sea").await;
+    let page = work
+        .search_board(&search(keyword("w")), None)
+        .await
+        .expect("search");
+    assert_eq!(page.matched, n, "{:?}", page.report);
+    assert_eq!(page.report.not_matched, 1);
+}
+
 #[tokio::test]
 async fn a_query_with_no_word_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -486,6 +608,7 @@ async fn a_run_steps_key_is_searchable_and_its_column_is_its_body() {
                 key: "run1".to_owned(),
                 author: orch(),
                 body: "wf".to_owned(),
+                to: Vec::new(),
             },
             &[],
         )
@@ -497,6 +620,7 @@ async fn a_run_steps_key_is_searchable_and_its_column_is_its_body() {
             key: "run1:bisonstep".to_owned(),
             author: orch(),
             body: "running".to_owned(),
+            to: Vec::new(),
         },
         &[(WorkEdgeKind::StepOf, run.id.clone())],
     )
@@ -601,8 +725,21 @@ fn fixture() -> Arc<Fixture> {
     })
 }
 
+/// The lowest threshold a cosine allows, so the plumbing tests see every
+/// embedded card; the threshold has its own test.
+const KEEP_ALL: f64 = -1.0;
+
 async fn vectors(work: &WorkGraph, fixture: Arc<Fixture>, cap: usize) -> BoardVectors {
-    BoardVectors::open(work, &cascade(), embedder(fixture, cap))
+    vectors_above(work, fixture, cap, KEEP_ALL).await
+}
+
+async fn vectors_above(
+    work: &WorkGraph,
+    fixture: Arc<Fixture>,
+    cap: usize,
+    min_similarity: f64,
+) -> BoardVectors {
+    BoardVectors::open(work, &cascade(), embedder(fixture, cap), min_similarity)
         .await
         .expect("vectors")
 }
@@ -831,7 +968,7 @@ async fn a_failing_model_fails_the_search_loudly_and_writes_no_vector() {
         refused_sends: AtomicUsize::new(0),
     });
     let one_at_a_time = embedder_batching(down.clone(), 8192, NonZeroUsize::new(1));
-    let broken = BoardVectors::open(&work, &cascade(), one_at_a_time)
+    let broken = BoardVectors::open(&work, &cascade(), one_at_a_time, KEEP_ALL)
         .await
         .expect("vectors");
     let err = work
@@ -984,13 +1121,132 @@ async fn vectors_need_a_file_and_a_matching_width() {
         .await
         .expect("handle");
     assert!(matches!(
-        BoardVectors::new(wide, embedder(fixture(), 8192)),
+        BoardVectors::new(wide, embedder(fixture(), 8192), KEEP_ALL),
         Err(WorkError::VectorWidthMismatch { .. })
     ));
     assert!(matches!(
-        BoardVectors::new(work, embedder(fixture(), 8192)),
+        BoardVectors::new(work, embedder(fixture(), 8192), KEEP_ALL),
         Err(WorkError::VectorIndexAbsent)
     ));
+
+    // A threshold no cosine can be is refused, on a board that is otherwise
+    // fine.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fresh = open(&dir).await;
+    for bad in [1.5, -1.01, f64::NAN, f64::INFINITY] {
+        assert!(
+            matches!(
+                BoardVectors::open(&fresh, &cascade(), embedder(fixture(), 8192), bad).await,
+                Err(WorkError::BadSimilarityThreshold { .. })
+            ),
+            "{bad}"
+        );
+    }
+    BoardVectors::open(&fresh, &cascade(), embedder(fixture(), 8192), 1.0)
+        .await
+        .expect("control: 1.0 is a cosine");
+}
+
+/// Meaning search returns only cards whose nearest piece reaches the
+/// threshold declared for the model, best first, and counts the rest, so a
+/// card is never cut silently. Mixed search holds its vector leg to it too.
+#[tokio::test]
+async fn meaning_search_returns_only_cards_at_or_above_the_models_threshold() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    card(&work, "garden", "backlog", "garden", "water the tomatoes").await;
+    card(&work, "half", "backlog", "tomatoes", "release build").await;
+    card(&work, "far", "backlog", "release", "ship the build").await;
+    let f = fixture();
+    let query = "water tomatoes";
+
+    // The similarities the fixture gives, best first, so each threshold
+    // below sits between two of them.
+    let all = work
+        .search_board(
+            &search(vector(query)),
+            Some(&vectors(&work, f.clone(), 8192).await),
+        )
+        .await
+        .expect("search");
+    assert_eq!(all.report.below_threshold, 0);
+    let ranked: Vec<(&str, f64)> = all
+        .cards
+        .iter()
+        .map(|c| (c.key.as_str(), c.score.expect("scored")))
+        .collect();
+    assert_eq!(ranked.len(), 3, "{ranked:?}");
+    let [(first, s1), (second, s2), (third, s3)] = ranked[..] else {
+        unreachable!()
+    };
+    assert!(
+        s1 > s2 && s2 > s3,
+        "three distinct similarities: {ranked:?}"
+    );
+
+    let between = (s2 + s3) / 2.0;
+    let page = work
+        .search_board(
+            &search(vector(query)),
+            Some(&vectors_above(&work, f.clone(), 8192, between).await),
+        )
+        .await
+        .expect("search");
+    assert_eq!(keys(&page), vec![first, second], "best first");
+    assert_eq!(page.report.below_threshold, 1);
+    assert_eq!(page.report.not_matched, 1);
+    assert!(
+        page.cards
+            .iter()
+            .all(|c| c.score.is_some_and(|s| s >= between))
+    );
+
+    // Exactly at the threshold is kept.
+    let at = work
+        .search_board(
+            &search(vector(query)),
+            Some(&vectors_above(&work, f.clone(), 8192, s2).await),
+        )
+        .await
+        .expect("search");
+    assert_eq!(keys(&at), vec![first, second]);
+
+    // Mixed holds its meaning leg to the threshold: only the first card is
+    // near enough, and the others come back only by a word they hold.
+    let high = (s1 + s2) / 2.0;
+    let mixed = work
+        .search_board(
+            &search(Some(BoardQuery::Mixed {
+                text: query.to_owned(),
+                weights: mixed_weights(1.0, 1.0),
+            })),
+            Some(&vectors_above(&work, f, 8192, high).await),
+        )
+        .await
+        .expect("mixed");
+    assert_eq!(mixed.report.below_threshold, 2);
+    let words = work
+        .search_board(&search(keyword(query)), None)
+        .await
+        .expect("keyword");
+    let by_word: BTreeSet<&str> = keys(&words).into_iter().collect();
+    assert!(
+        !by_word.contains(third),
+        "control: {third} holds no query word"
+    );
+    let mut expected: BTreeSet<&str> = by_word.clone();
+    expected.insert(first);
+    assert_eq!(keys(&mixed).into_iter().collect::<BTreeSet<_>>(), expected);
+    for hit in &mixed.cards {
+        let by_meaning = hit.reasons.iter().any(|r| r.via == MatchVia::Vector);
+        assert_eq!(
+            by_meaning,
+            hit.key == first,
+            "{}: {:?}",
+            hit.key,
+            hit.reasons
+        );
+    }
 }
 
 /// A comment, a question and an answer are each their own embedded unit, so a
@@ -1270,7 +1526,7 @@ async fn real_model_ranks_a_card_by_meaning_not_shared_words() {
         "Water the tomatoes and weed the beds",
     )
     .await;
-    let vectors = BoardVectors::open(&work, &declared, model)
+    let vectors = BoardVectors::open(&work, &declared, model, KEEP_ALL)
         .await
         .expect("vectors");
     let page = work

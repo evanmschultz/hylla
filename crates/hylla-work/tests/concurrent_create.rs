@@ -40,6 +40,7 @@ async fn race(handles: &[Arc<WorkGraph>], key: &str) -> Vec<(String, Result<Work
                         key,
                         author: Author::new(format!("racer-{i}")).expect("author"),
                         body: body.clone(),
+                        to: Vec::new(),
                     },
                     &[],
                 )

@@ -132,6 +132,12 @@
             "override": "Searches the board in one call: by column, state, keyword, and by meaning while board embeddings are on."
           }
         },
+        "hylla_card_ack": {
+          "presence": "keep",
+          "description": {
+            "override": "Records that you read one board item a channel event brought you: pass the event's card_id as card_key and its item_id."
+          }
+        },
         "hylla_card_archive": {
           "presence": "keep",
           "description": {
@@ -392,6 +398,12 @@
       "lagom_policy": 1,
       "default_presence": "drop",
       "tools": {
+        "hylla_card_ack": {
+          "presence": "keep",
+          "description": {
+            "override": "Records that you read one item on this step's card that a channel event brought you."
+          }
+        },
         "hylla_card_ask": {
           "presence": "keep",
           "description": {

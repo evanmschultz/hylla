@@ -6,9 +6,11 @@
  * takes it off again, so what narrows the board is always on screen. The
  * count says how many cards show.
  *
- * The search box asks the board search the MCP runs too (DL-531), which also
- * reads comments, questions and answers. "Search by" appears only when the
- * host offers more than words, that is while board embeddings are on.
+ * Cards whose own text holds the words show as they are typed; the board
+ * search the MCP runs too (DL-531) then adds those it finds in comments,
+ * questions and answers, or by meaning (DL-560). "Search by" appears only
+ * when the host offers more than words, that is while board embeddings are
+ * on.
  *
  * Select values carry a prefix because Radix keeps "" for "nothing chosen",
  * and a declared column or author may be named anything.
@@ -17,6 +19,7 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { RemovableChip } from "@/components/ui/removable-chip";
 import {
   Select,
   SelectContent,
@@ -44,6 +47,7 @@ import {
   type ShownSort,
   sortLabel,
 } from "./boardView";
+import { NOT_YET_RECEIVED } from "./recipients";
 
 const ALL = "all";
 const COLUMN = "column:";
@@ -67,6 +71,9 @@ const WRAPS =
  */
 const NARROW_ICON = "@max-[10rem]:hidden";
 const NARROW_PAD = "@max-[10rem]:px-1.5";
+
+/** A toggle's words: its tick drops above them before a word would break. */
+const TOGGLE = `${WRAPS} ${NARROW_PAD} flex-wrap`;
 
 /** The same for a select, whose own height and one-line value are keyed to
  * its `data-size` and its value slot. */
@@ -119,6 +126,12 @@ function onFilters(
     });
   if (filter.files)
     on.push({ key: "files", words: "Has files", off: { files: false } });
+  if (filter.unreceived)
+    on.push({
+      key: "unreceived",
+      words: NOT_YET_RECEIVED,
+      off: { unreceived: false },
+    });
   return on;
 }
 
@@ -355,7 +368,7 @@ export function BoardFinder({
           pressed={filter.waiting}
           onPressedChange={(waiting) => set({ waiting })}
           data-testid="kanban-filter-waiting"
-          className={`${WRAPS} ${NARROW_PAD}`}
+          className={TOGGLE}
         >
           Waiting on you
         </TickToggle>
@@ -363,9 +376,17 @@ export function BoardFinder({
           pressed={filter.files}
           onPressedChange={(files) => set({ files })}
           data-testid="kanban-filter-files"
-          className={`${WRAPS} ${NARROW_PAD}`}
+          className={TOGGLE}
         >
           Has files
+        </TickToggle>
+        <TickToggle
+          pressed={filter.unreceived}
+          onPressedChange={(unreceived) => set({ unreceived })}
+          data-testid="kanban-filter-unreceived"
+          className={TOGGLE}
+        >
+          {NOT_YET_RECEIVED}
         </TickToggle>
       </fieldset>
 
@@ -378,22 +399,15 @@ export function BoardFinder({
           >
             {chips.map((chip) => (
               <li key={chip.key}>
-                <button
-                  type="button"
+                <RemovableChip
                   data-filter-chip={chip.key}
-                  aria-label={`Remove filter ${chip.words}`}
-                  onClick={() => set(chip.off)}
-                  className={`${WRAPS} flex items-center gap-1.5 rounded-md border border-primary/60 bg-secondary px-3 ${NARROW_PAD} @max-[10rem]:gap-1 @max-[10rem]:pr-1 text-sm text-secondary-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring`}
+                  removeLabel={`Remove filter ${chip.words}`}
+                  onRemove={() => set(chip.off)}
+                  wrap
+                  className={`${NARROW_PAD} @max-[10rem]:gap-1 @max-[10rem]:pr-1`}
                 >
-                  <span className="min-w-0">{chip.words}</span>
-                  <HugeiconsIcon
-                    icon={Cancel01Icon}
-                    size={14}
-                    strokeWidth={2}
-                    aria-hidden="true"
-                    className="shrink-0"
-                  />
-                </button>
+                  {chip.words}
+                </RemovableChip>
               </li>
             ))}
           </ul>
@@ -409,9 +423,9 @@ export function BoardFinder({
               : "text-sm text-muted-foreground"
           }
         >
-          {searching
-            ? "Searching…"
-            : `${shown === 0 ? "No cards match. " : ""}${shown} of ${total} card${total === 1 ? "" : "s"}`}
+          {/* The count is the cards on screen now, never held for the
+              deeper search (DL-560), which only adds to it. */}
+          {`${shown === 0 && !searching ? "No cards match. " : ""}${shown} of ${total} card${total === 1 ? "" : "s"}${searching ? ". Searching more…" : ""}`}
         </p>
         {isFiltered(filter) && (
           <Button

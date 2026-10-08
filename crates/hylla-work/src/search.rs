@@ -13,16 +13,19 @@
 //! the names of files attached to any of them. That index also holds each
 //! row's stored metadata (author, ids), so a hit counts only when a query word
 //! is in the text itself. A hit on metadata alone is counted in the report and
-//! never returned.
+//! never returned. The last word, while nothing follows it, matches any word
+//! it begins, so a search typed a letter at a time finds as it goes.
 //!
 //! VECTOR ranks every card by its nearest piece of text, each piece its own
-//! embedded unit. Before ranking it embeds any piece not embedded yet, so a
-//! card written by any process, on any path, is searchable on the next search
-//! with no hook on each write.
+//! embedded unit, and returns only cards at or above the similarity threshold
+//! declared for the model: each model scores on its own scale, so no one
+//! number fits them all. Before ranking it embeds any piece not embedded yet,
+//! so a card written by any process, on any path, is searchable on the next
+//! search with no hook on each write.
 //!
-//! MIXED is the corpus fusion stage: each card's best keyword and best vector
-//! score is put on the one declared range, then averaged by the declared leg
-//! weights.
+//! MIXED is the corpus fusion stage over both legs as above, the threshold
+//! included: each card's best keyword and best vector score is put on the one
+//! declared range, then averaged by the declared leg weights.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -262,6 +265,10 @@ pub struct BoardSearchReport {
     pub not_embedded: Vec<NodeId>,
     /// Vector hits on nodes written after the pinned write, left out.
     pub newer_than_view: usize,
+    /// Kept cards whose nearest piece is under the model's declared
+    /// similarity threshold, so meaning did not return them.
+    #[serde(default)]
+    pub below_threshold: usize,
     /// Node and edge rows read to see the board at the pinned write: the
     /// search's own cost, counted so a change to it can be compared.
     #[serde(default)]
@@ -344,10 +351,68 @@ fn checked_scan(
 /// letters and digits, lowercased, accents folded as the full-text index
 /// folds them.
 fn words(text: &str) -> BTreeSet<String> {
+    word_list(text).into_iter().collect()
+}
+
+/// [`words`] in the order they are written, repeats kept.
+fn word_list(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(|w| w.to_lowercase().chars().map(unaccent).collect())
         .collect()
+}
+
+/// What a keyword query asks of the text. A person searches as they type, so
+/// the last word, while nothing follows it, may be only the start of the word
+/// they mean: it matches any word that begins with it. Every other word, and a
+/// last word followed by a space or a mark, matches whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Asked {
+    whole: BTreeSet<String>,
+    prefix: Option<String>,
+}
+
+impl Asked {
+    fn of(text: &str) -> Self {
+        let mut list = word_list(text);
+        let typing = text.chars().last().is_some_and(char::is_alphanumeric);
+        let prefix = if typing { list.pop() } else { None };
+        Self {
+            whole: list.into_iter().collect(),
+            prefix,
+        }
+    }
+
+    /// The whole words the index is asked for: every whole word, the last
+    /// word itself, and every word of `board` the last word begins. The index
+    /// matches whole words only, so the board's own words are what a
+    /// beginning can stand for; the last word goes too, so a hit on it in
+    /// stored metadata alone is still counted.
+    fn sought(&self, board: &Board) -> BTreeSet<String> {
+        let mut sought = self.whole.clone();
+        if let Some(prefix) = &self.prefix {
+            sought.insert(prefix.clone());
+            for piece in board.pieces.values() {
+                for (_, text) in &piece.fields {
+                    sought.extend(
+                        word_list(text)
+                            .into_iter()
+                            .filter(|w| w.starts_with(prefix.as_str())),
+                    );
+                }
+            }
+        }
+        sought
+    }
+
+    /// Whether `held`, the words found on one card, answer every part asked.
+    fn all_held(&self, held: &BTreeSet<&str>) -> bool {
+        self.whole.iter().all(|w| held.contains(w.as_str()))
+            && self
+                .prefix
+                .as_ref()
+                .is_none_or(|p| held.iter().any(|w| w.starts_with(p.as_str())))
+    }
 }
 
 /// A lowercase Latin letter without its accent. The index removes accents,
@@ -693,8 +758,8 @@ impl WorkGraph {
     }
 
     /// Keyword ranking: every corpus keyword hit in this board's scope at the
-    /// pinned write, drained page by page, kept only where a query word is in
-    /// the text, and with `every_word` only on cards holding all of them.
+    /// pinned write, drained page by page, kept only where a sought word is in
+    /// the text, and with `every_word` only on cards holding every part asked.
     async fn keyword(
         &self,
         head: &WorkHead,
@@ -703,14 +768,22 @@ impl WorkGraph {
         every_word: bool,
         report: &mut BoardSearchReport,
     ) -> Result<Ranked, WorkError> {
-        let asked = words(text);
+        let asked = Asked::of(text);
+        let sought = asked.sought(board);
         let mut ranked = Ranked::default();
+        // Words only, so no mark in the text is read as a qualified name and
+        // narrowed away before the index sees it.
+        let sent = sought
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" ");
         let mut after = None;
         loop {
             let page = hylla_search::search(
                 self.storage.as_ref(),
                 SearchQuery {
-                    query: text.to_owned(),
+                    query: sent.clone(),
                     scope: Some(self.scope.clone()),
                     snapshot: Some(SnapshotPredicate::At(head.at())),
                     after,
@@ -729,7 +802,7 @@ impl WorkGraph {
                 }
                 let mut any = false;
                 for (field, text) in &piece.fields {
-                    let terms: Vec<String> = words(text).intersection(&asked).cloned().collect();
+                    let terms: Vec<String> = words(text).intersection(&sought).cloned().collect();
                     if terms.is_empty() {
                         continue;
                     }
@@ -756,8 +829,11 @@ impl WorkGraph {
         }
         if every_word {
             ranked.by_card.retain(|_, (_, reasons)| {
-                let held: BTreeSet<&String> = reasons.iter().flat_map(|r| &r.terms).collect();
-                asked.iter().all(|word| held.contains(word))
+                let held: BTreeSet<&str> = reasons
+                    .iter()
+                    .flat_map(|r| r.terms.iter().map(String::as_str))
+                    .collect();
+                asked.all_held(&held)
             });
         }
         Ok(ranked)
@@ -896,6 +972,10 @@ impl WorkGraph {
             .collect();
         refused.sort_by(|a, b| a.as_str().cmp(b.as_str()));
         report.not_embedded = refused;
+        let floor = vectors.min_similarity();
+        let near = ranked.by_card.len();
+        ranked.by_card.retain(|_, (best, _)| *best >= floor);
+        report.below_threshold += near - ranked.by_card.len();
         Ok(ranked)
     }
 }

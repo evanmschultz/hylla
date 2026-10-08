@@ -31,6 +31,9 @@ overrides:
   # pin keeps a re-resolve from landing back on 1.8.0. 1.9.0 is the newest,
   # past minimumReleaseAge and inside knip's ^1.6.1.
   "smol-toml@^1": 1.9.0
+  # WHY: GHSA-6qxp-vccf-f47h is fixed from 1.31.0; shadcn (dev) resolved 1.29.0.
+  # 1.32.0 is the newest past minimumReleaseAge and inside shadcn's ^1.26.0.
+  "@modelcontextprotocol/sdk@^1": 1.32.0
   # WHY: GHSA-238p-pmpm-9mq7 is fixed only from 0.18.2. mermaid@11.17.2 (via
   # streamdown, shipped) declares katex ^0.16.47, so no in-range version is
   # fixed and only an override reaches one. 0.18.10 is OUTSIDE mermaid's range;

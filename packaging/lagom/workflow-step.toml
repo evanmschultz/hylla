@@ -23,3 +23,9 @@ description = "Asks an open question on this step's card."
 [tools.hylla_card_outcome]
 presence = "keep"
 description = "Records this step's outcome on its card."
+
+# Names its card `card_key`; the wrapped serve's own card pin refuses any card
+# but this step's, and only items addressed to this agent can be acknowledged.
+[tools.hylla_card_ack]
+presence = "keep"
+description = "Records that you read one item on this step's card that a channel event brought you."

@@ -28,6 +28,12 @@ pub struct BoardSearchSettings {
     /// `embeddings` is on: Hylla names no model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding_model: Option<String>,
+    /// The least cosine similarity, from -1 to 1, a card must reach for a
+    /// search by meaning to return it, declared for `embedding_model`: each
+    /// model scores on its own scale, so Hylla holds no number of its own.
+    /// Required while `embeddings` is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub similarity_threshold: Option<f64>,
     /// How much the keyword ranking counts in a mixed search, from 0 to 1. The
     /// corpus query's fusion stage takes it as its keyword leg weight.
     pub keyword_weight: f64,
@@ -44,6 +50,16 @@ impl BoardSearchSettings {
         } else {
             None
         }
+    }
+
+    /// The model board text embeds through and the similarity threshold
+    /// declared for it, when embeddings are on.
+    ///
+    /// # Errors
+    /// [`SettingsError::InvalidBoardSearch`] as [`validate`](Self::validate).
+    pub fn embedding(&self) -> Result<Option<(&str, f64)>, SettingsError> {
+        self.validate()?;
+        Ok(self.embedding_algo().zip(self.similarity_threshold))
     }
 
     /// Mixed search's keyword and vector leg weights, as the fusion stage
@@ -75,24 +91,38 @@ impl BoardSearchSettings {
     /// [`SettingsError::InvalidBoardSearch`] naming what is wrong.
     pub fn validate(&self) -> Result<(), SettingsError> {
         self.mixed_weights()?;
-        let bad = |reason| {
-            Err(SettingsError::InvalidBoardSearch {
-                field: "embedding_model",
-                reason,
-            })
-        };
+        let bad = |field, reason| Err(SettingsError::InvalidBoardSearch { field, reason });
         match self.embedding_model.as_deref() {
             None if self.embeddings => {
-                bad("embeddings are on but no embedding_model names the model to use")
+                return bad(
+                    "embedding_model",
+                    "embeddings are on but no embedding_model names the model to use",
+                );
             }
-            Some(model) if model.trim().is_empty() => bad("embedding_model is blank"),
+            Some(model) if model.trim().is_empty() => {
+                return bad("embedding_model", "embedding_model is blank");
+            }
             Some(model)
                 if !model
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') =>
             {
-                bad("embedding_model must be a models.<id> id: lowercase letters, digits and _")
+                return bad(
+                    "embedding_model",
+                    "embedding_model must be a models.<id> id: lowercase letters, digits and _",
+                );
             }
+            _ => {}
+        }
+        match self.similarity_threshold {
+            None if self.embeddings => bad(
+                "similarity_threshold",
+                "embeddings are on but no similarity_threshold says how near in meaning a card must be for this model",
+            ),
+            Some(t) if !(-1.0..=1.0).contains(&t) => bad(
+                "similarity_threshold",
+                "similarity_threshold is a number from -1.0 to 1.0",
+            ),
             _ => Ok(()),
         }
     }
@@ -176,9 +206,48 @@ mod tests {
         BoardSearchSettings {
             embeddings: true,
             embedding_model: Some(model.to_owned()),
+            similarity_threshold: Some(0.3),
             keyword_weight: 1.0,
             vector_weight: 1.0,
         }
+    }
+
+    /// Each model scores on its own scale, so meaning search with no
+    /// threshold declared for the model is refused, as is a number no cosine
+    /// similarity can be; off needs none.
+    #[tokio::test]
+    async fn embeddings_on_need_a_similarity_threshold_a_cosine_can_reach() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        for bad in [None, Some(1.01), Some(-1.5), Some(f64::NAN)] {
+            let mut declared = on("embed_board");
+            declared.similarity_threshold = bad;
+            let err = db.board_search_set(&declared).await.expect_err("refused");
+            assert!(
+                matches!(
+                    err,
+                    SettingsError::InvalidBoardSearch {
+                        field: "similarity_threshold",
+                        ..
+                    }
+                ),
+                "{bad:?}: {err:?}"
+            );
+            assert_eq!(db.board_search().await.expect("read"), None, "{bad:?}");
+        }
+        for edge in [-1.0, 0.0, 1.0] {
+            let mut declared = on("embed_board");
+            declared.similarity_threshold = Some(edge);
+            db.board_search_set(&declared).await.expect("in range");
+            assert_eq!(
+                declared.embedding().expect("valid"),
+                Some(("embed_board", edge))
+            );
+        }
+        let mut off = on("embed_board");
+        off.embeddings = false;
+        off.similarity_threshold = None;
+        db.board_search_set(&off).await.expect("off needs none");
+        assert_eq!(off.embedding().expect("valid"), None);
     }
 
     #[test]
@@ -237,6 +306,17 @@ mod tests {
         db.setting_set(
             BOARD_SEARCH_KEY,
             &serde_json::json!({"embeddings": true, "keyword_weight": 1.0, "vector_weight": 1.0}),
+        )
+        .await
+        .expect("write");
+        assert!(matches!(
+            db.board_search().await,
+            Err(SettingsError::CorruptRow(_))
+        ));
+        // A model named but no threshold for it is as unusable.
+        db.setting_set(
+            BOARD_SEARCH_KEY,
+            &serde_json::json!({"embeddings": true, "embedding_model": "embed_board", "keyword_weight": 1.0, "vector_weight": 1.0}),
         )
         .await
         .expect("write");

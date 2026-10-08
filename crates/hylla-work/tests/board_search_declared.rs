@@ -29,6 +29,7 @@ async fn board(dir: &tempfile::TempDir, cards: usize) -> WorkGraph {
                 title: "plover".to_owned(),
                 column: "backlog".to_owned(),
                 body: "count them".to_owned(),
+                to: Vec::new(),
             },
             &columns,
         )
@@ -45,6 +46,7 @@ async fn settings(embeddings_on: bool) -> SettingsDb {
         db.board_search_set(&BoardSearchSettings {
             embeddings: true,
             embedding_model: Some("embed_board".to_owned()),
+            similarity_threshold: Some(0.3),
             keyword_weight: 1.0,
             vector_weight: 1.0,
         })
@@ -77,20 +79,45 @@ async fn with_embeddings_off_keyword_alone_is_offered_and_the_rest_refused_namin
         assert_eq!(found.modes, vec![SearchMode::Keyword]);
         assert_eq!(found.cards.len(), 1);
         for mode in [SearchMode::Vector, SearchMode::Mixed] {
-            let err = search_board_as_declared(&work, db, Some(&cascade()), asking(mode))
+            // With words and without: an unfiltered board must never pass for
+            // a search by meaning.
+            for query in [Some("plover".to_owned()), None] {
+                let err = search_board_as_declared(
+                    &work,
+                    db,
+                    Some(&cascade()),
+                    BoardSearchRequest {
+                        query: query.clone(),
+                        ..asking(mode)
+                    },
+                )
                 .await
                 .expect_err("refused");
-            assert!(
-                matches!(err, BoardSearchRefusal::EmbeddingsOff { mode: m } if m == mode),
-                "{err:?}"
-            );
-            assert!(err.is_caller_error());
-            let said = err.to_string();
-            assert!(
-                said.contains(BOARD_SEARCH_KEY) && said.contains(mode.as_str()),
-                "{said}"
-            );
+                assert!(
+                    matches!(err, BoardSearchRefusal::EmbeddingsOff { mode: m } if m == mode),
+                    "{query:?}: {err:?}"
+                );
+                assert!(err.is_caller_error());
+                let said = err.to_string();
+                assert!(
+                    said.contains(BOARD_SEARCH_KEY) && said.contains(mode.as_str()),
+                    "{said}"
+                );
+            }
         }
+        // Control: keyword with no words lists the board.
+        let listed = search_board_as_declared(
+            &work,
+            db,
+            Some(&cascade()),
+            BoardSearchRequest {
+                query: None,
+                ..asking(SearchMode::Keyword)
+            },
+        )
+        .await
+        .expect("keyword lists");
+        assert_eq!(listed.cards.len(), 1);
     }
 }
 

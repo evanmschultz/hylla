@@ -442,6 +442,10 @@ pub async fn open_settings_db(config_path: Option<&Utf8Path>) -> anyhow::Result<
     db.seed_default_board_search()
         .await
         .with_context(|| format!("seed the board search setting into {path}"))?;
+    // Insert-if-absent: what the person writes starts addressed to these.
+    db.seed_default_board_recipients()
+        .await
+        .with_context(|| format!("seed the default board recipients into {path}"))?;
     Ok(db)
 }
 

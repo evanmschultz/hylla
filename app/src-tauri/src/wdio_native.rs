@@ -66,8 +66,11 @@ unsafe impl Encode for Rect {
 /// AppKit's values, from `NSEvent.h`.
 const KEY_DOWN: usize = 10;
 const KEY_UP: usize = 11;
+const LEFT_MOUSE_DOWN: usize = 1;
+const LEFT_MOUSE_UP: usize = 2;
 const RIGHT_MOUSE_DOWN: usize = 3;
 const RIGHT_MOUSE_UP: usize = 4;
+const LEFT_MOUSE_DRAGGED: usize = 6;
 const COMMAND: usize = 1 << 20;
 
 #[derive(Deserialize)]
@@ -81,6 +84,16 @@ enum Input {
     /// the key window, and an inactive app has none, so that step is taken
     /// here, to the responder the key window would have had.
     MenuItem { chars: String },
+    /// One step of a primary-button drag at a point given in the page's CSS
+    /// pixels: the button going down, the mouse moving with it held, or the
+    /// button coming up. Each step is its own request, so the page handles one
+    /// before the next arrives, as it does a person's.
+    LeftMouse {
+        phase: MousePhase,
+        x: f64,
+        y: f64,
+        device_pixel_ratio: f64,
+    },
     /// A secondary click at a point given in the page's CSS pixels.
     RightClick {
         x: f64,
@@ -100,14 +113,18 @@ enum Input {
     },
     /// Files dropped at a point given in the page's CSS pixels. The web view
     /// is handed the drag as AppKit hands it a person's: entered, updated,
-    /// then performed, with the paths on a private pasteboard in the type
-    /// Finder writes. Only AppKit's drag session is replaced; what the web
+    /// then performed, with one file URL per item on a private pasteboard, as
+    /// Finder writes them. Only AppKit's drag session is replaced; what the web
     /// view and the page do with the drop is untouched.
     DropFiles {
         paths: Vec<String>,
         x: f64,
         y: f64,
         device_pixel_ratio: f64,
+        /// Each item is the one a screenshot's floating thumbnail drags: its
+        /// staged file's URL beside a file promise and the picture's PNG.
+        #[serde(default)]
+        screenshot_thumbnail: bool,
     },
     /// Plain text dropped at a point given in the page's CSS pixels: a drag
     /// that carries no file path, handed over as `DropFiles` hands its paths.
@@ -127,6 +144,15 @@ enum Input {
     PutPicture { png: String },
     /// The private pasteboard's text and types.
     ReadPasteboard,
+}
+
+/// Which part of a primary-button drag a [`Input::LeftMouse`] is.
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum MousePhase {
+    Down,
+    Drag,
+    Up,
 }
 
 /// The pasteboard this build copies and pastes through, in place of the
@@ -365,10 +391,53 @@ unsafe fn find_view(view: *mut AnyObject, kind: &AnyClass) -> *mut AnyObject {
 
 /// What a drag carries on its pasteboard.
 enum Payload<'a> {
-    /// File paths, in the type Finder writes.
-    Paths(&'a [String]),
+    /// File paths, one file URL per item, as Finder writes them; as a
+    /// screenshot's floating thumbnail writes them when `thumbnail` is set.
+    Paths {
+        paths: &'a [String],
+        thumbnail: bool,
+    },
     /// Plain text, with no file path.
     Text(&'a str),
+}
+
+/// The pasteboard types a screenshot's floating thumbnail adds beside its
+/// staged file's URL, with the values it gives them.
+const THUMBNAIL_PROMISE: &[(&str, &str)] = &[
+    ("com.apple.NSFilePromiseItemMetaData", ""),
+    (
+        "com.apple.pasteboard.promised-file-content-type",
+        "public.png",
+    ),
+];
+
+/// The drag item for the file at `path`: its file URL, and for a screenshot
+/// thumbnail also the file promise and the picture's PNG.
+///
+/// # Safety
+/// Main thread only.
+unsafe fn dragged_file(path: &str, thumbnail: bool) -> Retained<AnyObject> {
+    let item: Retained<AnyObject> = msg_send![class(c"NSPasteboardItem"), new];
+    let path = NSString::from_str(path);
+    let url: *mut AnyObject = msg_send![class(c"NSURL"), fileURLWithPath: &*path];
+    let url_text: *mut NSString = msg_send![url, absoluteString];
+    let _: Bool =
+        msg_send![&*item, setString: url_text, forType: &*NSString::from_str("public.file-url")];
+    if thumbnail {
+        for (kind, value) in THUMBNAIL_PROMISE {
+            let _: Bool = msg_send![
+                &*item,
+                setString: &*NSString::from_str(value),
+                forType: &*NSString::from_str(kind)
+            ];
+        }
+        let png: *mut AnyObject = msg_send![class(c"NSData"), dataWithContentsOfFile: &*path];
+        if !png.is_null() {
+            let _: Bool =
+                msg_send![&*item, setData: png, forType: &*NSString::from_str("public.png")];
+        }
+    }
+    item
 }
 
 /// The class of every view under `view`, indented by depth, so a missing view
@@ -422,25 +491,23 @@ unsafe fn drop_on_webview(
     // A uniquely named pasteboard, never the general one the developer uses.
     let pasteboard: Retained<AnyObject> =
         msg_send![class(c"NSPasteboard"), pasteboardWithUniqueName];
-    let kind = NSString::from_str(match payload {
-        Payload::Paths(_) => "NSFilenamesPboardType",
-        Payload::Text(_) => "public.utf8-plain-text",
-    });
-    let kinds = NSArray::from_slice(&[&*kind]);
-    let _: isize =
-        msg_send![&*pasteboard, declareTypes: &*kinds, owner: std::ptr::null_mut::<AnyObject>()];
-    let written: Bool = match payload {
-        Payload::Paths(paths) => {
-            let names: Vec<Retained<NSString>> =
-                paths.iter().map(|p| NSString::from_str(p)).collect();
-            let names = NSArray::from_retained_slice(&names);
-            msg_send![&*pasteboard, setPropertyList: &*names, forType: &*kind]
+    let _: isize = msg_send![&*pasteboard, clearContents];
+    let objects: Vec<Retained<AnyObject>> = match payload {
+        Payload::Paths { paths, thumbnail } => {
+            paths.iter().map(|p| dragged_file(p, thumbnail)).collect()
         }
         Payload::Text(text) => {
-            let text = NSString::from_str(text);
-            msg_send![&*pasteboard, setString: &*text, forType: &*kind]
+            let item: Retained<AnyObject> = msg_send![class(c"NSPasteboardItem"), new];
+            let _: Bool = msg_send![
+                &*item,
+                setString: &*NSString::from_str(text),
+                forType: &*NSString::from_str("public.utf8-plain-text")
+            ];
+            vec![item]
         }
     };
+    let objects = NSArray::from_retained_slice(&objects);
+    let written: Bool = msg_send![&*pasteboard, writeObjects: &*objects];
     if !written.as_bool() {
         let _: () = msg_send![&*pasteboard, releaseGlobally];
         return serde_json::json!({ "error": "the drag pasteboard refused the payload" });
@@ -452,11 +519,14 @@ unsafe fn drop_on_webview(
     let info: Retained<DragInfo> = msg_send![super(info), init];
     let entered: usize = msg_send![webview, draggingEntered: &*info];
     let updated: usize = msg_send![webview, draggingUpdated: &*info];
+    // AppKit asks before it performs; a refusal here ends a person's drop.
+    let prepared: Bool = msg_send![webview, prepareForDragOperation: &*info];
     let performed: Bool = msg_send![webview, performDragOperation: &*info];
     let _: () = msg_send![&*pasteboard, releaseGlobally];
     serde_json::json!({
         "entered": entered,
         "updated": updated,
+        "prepared": prepared.as_bool(),
         "performed": performed.as_bool(),
     })
 }
@@ -652,6 +722,72 @@ unsafe fn right_click(
     uptime: f64,
     number: isize,
 ) {
+    for kind in [RIGHT_MOUSE_DOWN, RIGHT_MOUSE_UP] {
+        let ev = mouse_event(window, kind, x, y, device_pixel_ratio, uptime, number);
+        let _: () = msg_send![window, sendEvent: ev];
+    }
+}
+
+/// One step of a primary-button drag, handed to the window's web view.
+///
+/// WHY the web view and not the window: AppKit gives a window that is not
+/// key, which the app's always is since it never takes the front, a left
+/// mouse-down only as the click that would activate it, and drops the drag
+/// after it. The web view's own handlers are what the window calls for an
+/// active app, so WebKit and the page see the person's events from there on.
+///
+/// # Safety
+/// Main thread only; `window` is a live NSWindow.
+unsafe fn left_mouse(
+    window: *mut AnyObject,
+    phase: MousePhase,
+    x: f64,
+    y: f64,
+    device_pixel_ratio: f64,
+    uptime: f64,
+    number: isize,
+) -> Result<(), serde_json::Value> {
+    let content: *mut AnyObject = msg_send![window, contentView];
+    let webview = find_view(content, class(c"WKWebView"));
+    if webview.is_null() {
+        let mut seen = Vec::new();
+        view_classes(content, 0, &mut seen);
+        return Err(serde_json::json!({ "error": "no WKWebView in the window", "views": seen }));
+    }
+    let kind = match phase {
+        MousePhase::Down => LEFT_MOUSE_DOWN,
+        MousePhase::Drag => LEFT_MOUSE_DRAGGED,
+        MousePhase::Up => LEFT_MOUSE_UP,
+    };
+    let ev = mouse_event(window, kind, x, y, device_pixel_ratio, uptime, number);
+    match phase {
+        MousePhase::Down => {
+            let _: () = msg_send![webview, mouseDown: ev];
+        }
+        MousePhase::Drag => {
+            let _: () = msg_send![webview, mouseDragged: ev];
+        }
+        MousePhase::Up => {
+            let _: () = msg_send![webview, mouseUp: ev];
+        }
+    }
+    Ok(())
+}
+
+/// One mouse event of `kind` at (`x`, `y`) in the page's CSS pixels, in
+/// `window`'s coordinates.
+///
+/// # Safety
+/// Main thread only; `window` is a live NSWindow.
+unsafe fn mouse_event(
+    window: *mut AnyObject,
+    kind: usize,
+    x: f64,
+    y: f64,
+    device_pixel_ratio: f64,
+    uptime: f64,
+    number: isize,
+) -> *mut AnyObject {
     let scale: f64 = msg_send![window, backingScaleFactor];
     let content: *mut AnyObject = msg_send![window, contentView];
     let frame: Rect = msg_send![content, frame];
@@ -660,21 +796,18 @@ unsafe fn right_click(
         x: x * points,
         y: frame.size.height - y * points,
     };
-    for kind in [RIGHT_MOUSE_DOWN, RIGHT_MOUSE_UP] {
-        let ev: *mut AnyObject = msg_send![
-            class(c"NSEvent"),
-            mouseEventWithType: kind,
-            location: at,
-            modifierFlags: 0usize,
-            timestamp: uptime,
-            windowNumber: number,
-            context: std::ptr::null_mut::<AnyObject>(),
-            eventNumber: 0isize,
-            clickCount: 1isize,
-            pressure: 1.0f32
-        ];
-        let _: () = msg_send![window, sendEvent: ev];
-    }
+    msg_send![
+        class(c"NSEvent"),
+        mouseEventWithType: kind,
+        location: at,
+        modifierFlags: 0usize,
+        timestamp: uptime,
+        windowNumber: number,
+        context: std::ptr::null_mut::<AnyObject>(),
+        eventNumber: 0isize,
+        clickCount: 1isize,
+        pressure: if kind == LEFT_MOUSE_UP { 0.0f32 } else { 1.0f32 }
+    ]
 }
 
 fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
@@ -739,6 +872,19 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                 }
                 let _: () = msg_send![window, sendEvent: event(KEY_UP)];
             }
+            Input::LeftMouse {
+                phase,
+                x,
+                y,
+                device_pixel_ratio,
+            } => {
+                if let Err(refused) =
+                    left_mouse(window, *phase, *x, *y, *device_pixel_ratio, uptime, number)
+                {
+                    return refused;
+                }
+                taken_by.push("web view mouse");
+            }
             Input::RightClick {
                 x,
                 y,
@@ -781,6 +927,7 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                 x,
                 y,
                 device_pixel_ratio,
+                screenshot_thumbnail,
             } => {
                 let Some(mtm) = MainThreadMarker::new() else {
                     return serde_json::json!({ "error": "not on the main thread" });
@@ -788,7 +935,10 @@ fn deliver(app: &AppHandle, input: &Input) -> serde_json::Value {
                 return drop_on_webview(
                     mtm,
                     window,
-                    Payload::Paths(paths),
+                    Payload::Paths {
+                        paths,
+                        thumbnail: *screenshot_thumbnail,
+                    },
                     *x,
                     *y,
                     *device_pixel_ratio,

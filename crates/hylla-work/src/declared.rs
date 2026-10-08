@@ -179,11 +179,11 @@ pub async fn board_search_setting(
 async fn vectors(
     work: &WorkGraph,
     cascade: Option<&Cascade>,
-    algo: &str,
+    (algo, min_similarity): (&str, f64),
 ) -> Result<BoardVectors, BoardSearchRefusal> {
     let cascade = cascade.ok_or(BoardSearchRefusal::ModelsNotWired)?;
     let embedder = BoardEmbedder::resolve(cascade, algo)?;
-    Ok(BoardVectors::open(work, cascade, embedder).await?)
+    Ok(BoardVectors::open(work, cascade, embedder, min_similarity).await?)
 }
 
 /// Mixed search's weights: the setting's leg weights on the corpus's
@@ -223,20 +223,30 @@ pub async fn search_board_as_declared(
     };
     let mode = req.mode.unwrap_or(SearchMode::Keyword);
     let off = || BoardSearchRefusal::EmbeddingsOff { mode };
-    let algo = setting
-        .as_ref()
-        .and_then(BoardSearchSettings::embedding_algo);
+    let embedding = match &setting {
+        Some(setting) => setting.embedding()?,
+        None => None,
+    };
+    // A mode this host does not offer is refused whether or not words came
+    // with it, so no caller reads an unfiltered board as a search by meaning.
+    if !modes.contains(&mode) {
+        return Err(match embedding {
+            None => off(),
+            Some(_) => BoardSearchRefusal::ModelsNotWired,
+        });
+    }
     let query: Option<BoardQuery> = match (req.query, &setting) {
         (None, _) => None,
-        (Some(_), _) if mode.needs_vectors() && algo.is_none() => return Err(off()),
         (Some(text), Some(setting)) if mode == SearchMode::Mixed => Some(
             mode.query(text, Some(mixed_weights(setting, cascade)?))
                 .ok_or_else(off)?,
         ),
         (Some(text), _) => Some(mode.query(text, None).ok_or_else(off)?),
     };
-    let vectors = match (&query, algo) {
-        (Some(q), Some(algo)) if q.needs_vectors() => Some(vectors(work, cascade, algo).await?),
+    let vectors = match (&query, embedding) {
+        (Some(q), Some(embedding)) if q.needs_vectors() => {
+            Some(vectors(work, cascade, embedding).await?)
+        }
         _ => None,
     };
     let search = BoardSearch {
@@ -271,9 +281,8 @@ pub async fn declare_board_search(
     cascade: Option<&Cascade>,
     declared: BoardSearchSettings,
 ) -> Result<BoardSearchSettings, BoardSearchRefusal> {
-    declared.validate()?;
-    if let Some(algo) = declared.embedding_algo() {
-        vectors(work, cascade, algo).await?;
+    if let Some(embedding) = declared.embedding()? {
+        vectors(work, cascade, embedding).await?;
     }
     settings.board_search_set(&declared).await?;
     settings.board_search().await?.ok_or_else(|| {

@@ -322,12 +322,12 @@ what hosted CI does and does not run.
   pre-push hook's container run is retired (DL-440 item 3); hosted CI is the second check, watched.
 - Quiet tree only: no agent building, no other Cargo process.
 - `GATE_TARGET` is ONE standing path, reused, never `mktemp -d` (DL-167), exported to every Cargo
-  step including `xtask`; `PATH` starts with `/Users/evanschultz/.cargo/bin`.
+  step including `xtask`; `PATH` starts with `$HOME/.cargo/bin`.
 - **`GATE_RESULT: PASS` with exit 0 is the ONLY pass.** Never `|| echo`, never pipe to `tail`;
   redirect to a log and read the token. Name every skipped tier.
 - **Hosted CI and this gate overlap; neither contains the other.** CI does not run doctests,
-  `owned-pins`, `xtask size`, `pnpm test:e2e` or the `.claude/tools` suites (`tool-suites`,
-  DL-533 item 5). **`doc-counts` and `doc-foundation` run only in
+  `owned-pins`, `xtask size`, `pnpm test:e2e`, the real-app files tier (`real-app-files`) or
+  the `.claude/tools` suites (`tool-suites`, DL-533 item 5). **`doc-counts` and `doc-foundation` run only in
   `cargo xtask ci`** — neither this recipe nor hosted CI runs them.
 - An enum variant added to a crate the devserver uses → `cargo check --workspace --all-targets
   --all-features`. A `pub` fe-api or devserver-startup change → run the Tauri and e2e steps.
@@ -380,9 +380,12 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
   THEM (DL-431).** A front-end-only lane closes with no cargo test, clippy or nextest, after a check
   that no Rust file changed; if one did, it is a Rust lane and takes the Rust gate. It still proves
   itself on a real Rust backend, the real app and a simulator, seen.
-- **UNTIL MVP, SPEED FIRST (DL-436).** Each lane brings the code area it touches up to DL-435; its
-  independent check refuses the lane if a stand-in for Hylla's own code is left there. Fixing all
-  the tests is never one separate job that blocks feature work. The orchestrator uses the board ONLY
+- **UNTIL MVP, SPEED FIRST (DL-436).** Each lane brings **every package it touches, whole,** up to
+  DL-435 (DL-566): it replaces stand-ins for Hylla's own code with the real thing, and where a
+  replaced test shows something was broken all along, it fixes that too. Its independent check
+  refuses the lane if a stand-in for Hylla's own code is left in a touched package. Fixing all the
+  tests is never one separate job that blocks feature work; once lanes stop finding bad tests, a
+  research team sweeps for the rest and one cleanup lane finishes them. The orchestrator uses the board ONLY
   through the MCP; a workaround is reported to the developer.
 - **The orchestrator does not write production Rust or TS**; it plans, dispatches, verifies,
   commits, and writes governance, docs and config.
@@ -475,7 +478,7 @@ changing it. It holds no state; state lives in graphify, git and the board.
 
 Before trusting a surprising tool result, read `docs/constitution/gotchas.md`. In brief:
 
-- Homebrew Rust shadows rustup: `/Users/evanschultz/.cargo/bin` first on `PATH` for every cargo
+- Homebrew Rust shadows rustup: `$HOME/.cargo/bin` first on `PATH` for every cargo
   call. Under shadowing, `cargo fmt` exits 0 without running and coverage fails.
 - A nextest filter selecting zero looks like a pass; `-E 'test(a|b)'` selects ZERO. Check the count.
 - Three standing gate dirs (`hylla-gate`, `-tauri`, `-mobile`), reused, never rotated (DL-167).
