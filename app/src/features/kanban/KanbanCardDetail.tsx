@@ -2755,9 +2755,11 @@ export function KanbanCardDetail({
             foldsTo="top"
             pressTestId="kanban-card-head-toggle"
             data-card-head-bar=""
-            // One line: Back and the actions wrap inside their own row, and
-            // the arrow never drops under them.
-            className="flex-nowrap gap-x-2"
+            // Back and the actions wrap inside their own row, beside the
+            // arrow. Where the card is too narrow for even Back and the arrow
+            // side by side, the arrow takes the line under them, clear of
+            // both, rather than be drawn over Back.
+            className="gap-x-2"
           >
             {/* Back, and on a board card the one control that changes its
                 state (DL-434 item 2), share the top row: the header is no
@@ -2767,7 +2769,7 @@ export function KanbanCardDetail({
               className={
                 head.hidden
                   ? undefined
-                  : "flex min-w-0 flex-wrap items-center gap-2"
+                  : "flex min-w-min grow basis-0 flex-wrap items-center gap-2"
               }
               // Inline, so no stylesheet outranks it.
               style={head.hidden ? HEADER_AWAY : undefined}

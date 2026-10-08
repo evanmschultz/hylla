@@ -20,9 +20,12 @@
  * status line opens it, so a keyboard or a screen reader is never left on
  * something that is not drawn.
  *
- * Folding never moves the line being read: the body is scrolled by what the
- * header gave up, and at the top of the card, where it cannot scroll that far,
- * the difference is held as room above the text until it scrolls away.
+ * Folded by the reader, folding never moves the line being read: the body is
+ * scrolled by what the header gave up, and at the top of the card, where it
+ * cannot scroll that far, the difference is held as room above the text until
+ * it scrolls away. Folded or opened for writing, the body keeps its scroll:
+ * the room goes to the box and the thread around it, and the thread stays
+ * where the writer left it, so the round trip puts everything back.
  *
  * Only the reader's own scrolling counts. The panel scrolls by itself to keep
  * the typed line in view and to reach a linked question, and a header that
@@ -153,6 +156,27 @@ export function useCardHeader(
   // is read whole, and holding room above it would leave a gap for good.
   const scrolledBefore = useRef(false);
   const settleUntil = useRef(0);
+  // The body's scroll as the header folded or opened for writing, kept as it
+  // was: the writer's eye is on the box, and a thread scrolled under it as
+  // they type reads as the box jumping.
+  const heldTop = useRef<number | null>(null);
+  // That scroll, kept while the card settles: the box's own area resizes a
+  // frame later as its rows rearrange for the room, and WebKit pulls the
+  // body's scroll back the moment it is briefly taller.
+  const keptTop = useRef<number | null>(null);
+
+  /** Notes where things are as the header moves `was` → `next`. */
+  const noteBefore = useCallback(
+    (was: Folded | null, next: Folded | null) => {
+      const body = panel?.querySelector<HTMLElement>(BODY);
+      const writing = next === "typing" || was === "typing";
+      heldTop.current = body != null && writing ? body.scrollTop : null;
+      textTopBefore.current = body == null ? null : textTop(body);
+      scrolledBefore.current =
+        body != null && body.scrollHeight > body.clientHeight;
+    },
+    [panel],
+  );
 
   const flip = useCallback(
     (next: Folded | null) => {
@@ -161,14 +185,11 @@ export function useCardHeader(
         // swipe while typing is reading on, not asking it to stay away.
         if (was !== null && next !== null) return was;
         if (was === next) return was;
-        const body = panel?.querySelector<HTMLElement>(BODY);
-        textTopBefore.current = body == null ? null : textTop(body);
-        scrolledBefore.current =
-          body != null && body.scrollHeight > body.clientHeight;
+        noteBefore(was, next);
         return next;
       });
     },
-    [panel],
+    [noteBefore],
   );
   const fold = useCallback(
     (why: Folded) => {
@@ -181,11 +202,10 @@ export function useCardHeader(
     () =>
       setFolded((was) => {
         if (was !== "typing") return was;
-        const body = panel?.querySelector<HTMLElement>(BODY);
-        textTopBefore.current = body == null ? null : textTop(body);
+        noteBefore(was, null);
         return null;
       }),
-    [panel],
+    [noteBefore],
   );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new card resets it.
@@ -193,6 +213,7 @@ export function useCardHeader(
     setFolded(null);
     kept.current = false;
     textTopBefore.current = null;
+    heldTop.current = null;
   }, [cardId]);
 
   /** Gives back the room held above the text, keeping the text where it is. */
@@ -204,21 +225,31 @@ export function useCardHeader(
     body.scrollTop = Math.max(0, body.scrollTop - was);
   }, []);
 
-  // The header folding hands its height to the body, which would slide the
-  // text up by that much; the body is scrolled back by the same amount, so the
-  // line being read stays where it is. Before paint, so nothing is seen to jump.
+  // The header folding for the reader hands its height to the body, which
+  // would slide the text up by that much; the body is scrolled back by the
+  // same amount, so the line being read stays where it is. For writing, the
+  // body keeps the scroll it had. Before paint, so nothing is seen to jump.
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the header moved.
   useLayoutEffect(() => {
     const was = textTopBefore.current;
+    const held = heldTop.current;
     textTopBefore.current = null;
+    heldTop.current = null;
+    keptTop.current = null;
     const body = panel?.querySelector<HTMLElement>(BODY);
     if (body == null || was === null) return;
     settleUntil.current = performance.now() + SETTLE_MS;
     if (!hidden) dropLead(body);
+    if (held !== null) {
+      body.scrollTop = held;
+      // Only while folding for the writing: opened again, the card may then
+      // scroll on purpose, to the line saying a reply was sent.
+      if (hidden) keptTop.current = held;
+      return;
+    }
     const moved = textTop(body) - was;
     if (moved === 0) return;
     const want = body.scrollTop + moved;
-    // Folded for typing, the room is the point: the text may move up into it.
     if (want < 0 && folded === "reader" && scrolledBefore.current) {
       // The top of a card being read down: the body cannot scroll back that
       // far, so the text is held down by the difference instead.
@@ -241,6 +272,8 @@ export function useCardHeader(
     const own = (way: "up" | "down") => {
       ownWay = way;
       ownScrollUntil = performance.now() + OWN_SCROLL_MS;
+      // The reader scrolling is theirs to keep.
+      keptTop.current = null;
     };
     const body = () => panel.querySelector<HTMLElement>(BODY);
     let lastTop = body()?.scrollTop ?? 0;
@@ -248,6 +281,16 @@ export function useCardHeader(
     const onScroll = (e: Event) => {
       const el = body();
       if (el === null || e.target !== el) return;
+      // Once: the browser's own pull is one scroll.
+      const kept = keptTop.current;
+      keptTop.current = null;
+      if (kept !== null && performance.now() < settleUntil.current) {
+        // Put back where the writer left it; where the body can no longer
+        // scroll that far, as much as it can.
+        if (Math.abs(el.scrollTop - kept) > 1) el.scrollTop = kept;
+        lastTop = el.scrollTop;
+        return;
+      }
       const top = el.scrollTop;
       const by = top - lastTop;
       lastTop = top;
@@ -310,8 +353,17 @@ export function useCardHeader(
     // card gives its box unasked as it opens is not them starting to write,
     // and the header they came to read stays.
     let movedAt = Number.NEGATIVE_INFINITY;
-    const onOwnMove = () => {
+    // Where the person last pressed, until they next use a key. WebKit gives
+    // a pressed button no focus and moves it to the card itself instead, so
+    // a press on Send would read as the writer leaving the box, and the
+    // header opening under the pointer moved Send away before the press
+    // ended.
+    let pressedOn: Element | null = null;
+    const onOwnMove = (e: Event) => {
       movedAt = performance.now();
+      if (e.type === "pointerdown")
+        pressedOn = e.target instanceof Element ? e.target : null;
+      else if (e.type === "keydown") pressedOn = null;
     };
 
     const onFocusIn = (e: FocusEvent) => {
@@ -332,8 +384,12 @@ export function useCardHeader(
       }
       // With no keyboard to go away, focus going back to the card, the thread
       // or the card itself, is the writer done for now. The box's own "To"
-      // row and Send are still the writing.
-      if (!keyboardUp() && el.closest(COMPOSER) === null) doneWriting();
+      // row and Send are still the writing, pressed or reached by the keys.
+      const went =
+        el === panel && pressedOn !== null && panel.contains(pressedOn)
+          ? pressedOn
+          : el;
+      if (!keyboardUp() && went.closest(COMPOSER) === null) doneWriting();
     };
     // On the next frame, never inside the event: React has not yet read the
     // key just typed, and a render made here puts the box's old text back

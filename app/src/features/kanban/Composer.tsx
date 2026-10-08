@@ -104,6 +104,22 @@ function setRef<T>(ref: Ref<T> | undefined, value: T | null): void {
 }
 
 /**
+ * Scrolls `area`, and only `area`, so `box` shows in it clear of its scroll
+ * margin, moving it as little as it can. `scrollIntoView` scrolls every box
+ * around it as well, and WebKit scrolled the card's thread with it: the
+ * thread jumped under the person typing.
+ */
+export function revealInArea(box: HTMLElement, area: HTMLElement): void {
+  const margin = Number.parseFloat(getComputedStyle(box).scrollMarginTop) || 0;
+  const r = box.getBoundingClientRect();
+  const top = area.getBoundingClientRect().top + area.clientTop;
+  const bottom = top + area.clientHeight;
+  if (r.top - margin < top) area.scrollTop -= top - (r.top - margin);
+  else if (r.bottom > bottom)
+    area.scrollTop += Math.min(r.bottom - bottom, r.top - margin - top);
+}
+
+/**
  * Focus a text box with the caret after its text: a kept draft is carried on
  * from where it stopped, and WebKit would put the caret before its first word.
  */
@@ -738,9 +754,10 @@ export function Composer({
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs when what is held changes.
   useLayoutEffect(() => {
     const b = box.current;
-    if (!pinned || b === null || document.activeElement !== b) return;
-    // jsdom has no scrolling to do.
-    b.scrollIntoView?.({ block: "nearest" });
+    const area = top?.parentElement?.parentElement;
+    if (!pinned || b === null || area == null) return;
+    if (document.activeElement !== b) return;
+    revealInArea(b, area);
   }, [pinned, held, heldHeight]);
 
   const labelLine = (

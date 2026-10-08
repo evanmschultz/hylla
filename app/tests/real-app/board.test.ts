@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { entryHeadClashes } from "../e2e/entry-head";
+import { foldBarFaults } from "../e2e/fold-bars";
 import { workWrite, workWrites } from "../e2e/work-writes";
 import { WebDriver } from "./webdriver";
 
@@ -730,6 +731,44 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       }),
     ).toEqual([]);
     await shot("board-6-markdown-rendered");
+    // The app's own window, where the board is a side column: the comment's
+    // bar holds Respond, Respond all and Rendered and Raw, each inside it and
+    // clear of its ring, as is every other bar on the card.
+    const was = await wd.size();
+    try {
+      for (const [width, height] of [
+        [was.width, was.height],
+        [480, 700],
+        [360, 640],
+      ]) {
+        await wd.setSize(width, height);
+        const at = await wd.size();
+        // Settled: the side column eases to its new width after a resize,
+        // and a bar caught on the way is judged at no width the app rests at.
+        // Every bar where it was a moment ago.
+        const where = () =>
+          wd.run<string>(
+            `return [...document.querySelectorAll("[data-fold-bar]")]
+               .map((b) => { const r = b.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].join(","); })
+               .join(";");`,
+          );
+        let before = await where();
+        await wd.until("the card at rest", async () => {
+          await new Promise((r) => setTimeout(r, 250));
+          const now = await where();
+          const still = now === before;
+          before = now;
+          return still ? true : null;
+        });
+        expect(
+          await wd.run<string[]>(`return (${foldBarFaults.toString()})();`),
+          `fold bars in a ${at.width}x${at.height} window`,
+        ).toEqual([]);
+        await shot(`board-6b-bars-${at.width}x${at.height}`);
+      }
+    } finally {
+      await wd.setSize(was.width, was.height);
+    }
     const raw = await wd.until("the comment's Raw", () =>
       wd
         .run<boolean>(
@@ -1125,6 +1164,19 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       "the card",
       () => wd.find(`[data-board-card-id="${q.cardId}"]`),
       30_000,
+    );
+    // From the board's top, where its heading is. The driver's own click
+    // centres what it presses, so an earlier test's click on a card left the
+    // board scrolled, and the Back that followed kept it there, as it keeps
+    // the board where the person left it. Scrolled, the finder holds at the
+    // top over the columns by design, and the order is not what is judged.
+    await wd.until("the board at its top", () =>
+      wd.run<boolean | null>(
+        `const view = document.querySelector("[data-board-page]")?.parentElement;
+         if (!view) return null;
+         view.scrollTop = 0;
+         return view.scrollTop === 0 ? true : null;`,
+      ),
     );
     const order = await wd.run<{
       bar: number;

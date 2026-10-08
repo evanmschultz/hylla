@@ -170,11 +170,23 @@ test.describe("long board question (live devserver)", () => {
     await expect(question.getByText(LAST_LINE, { exact: false })).toBeVisible();
     await page.keyboard.type("B, with a note.");
     await expect(box).toHaveValue("B, with a note.");
-    const after = await body.evaluate((el) => el.scrollTop);
+    // Where the typing needs the header's room (a narrow window), the header
+    // folds and the thread grows. It keeps its scroll; where it grew taller
+    // than its end allows that scroll, it stays at its end, the question's
+    // last line still just above the box.
+    const after = await body.evaluate((el) => ({
+      top: el.scrollTop,
+      end: el.scrollHeight - el.clientHeight,
+    }));
     expect(
-      Math.abs(after - before),
-      `scrollTop ${before} → ${after} after typing`,
+      Math.abs(after.top - Math.min(before, after.end)),
+      `scrollTop ${before} → ${after.top} (end ${after.end}) after typing`,
     ).toBeLessThanOrEqual(1);
+    // In view as the thread clips it, not merely laid out.
+    await expect(
+      question.getByText(LAST_LINE, { exact: false }),
+    ).toBeInViewport({ ratio: 1 });
+    await expect(box).toBeInViewport({ ratio: 1 });
     await shot("long-question-typing");
 
     // Untouched, the box is one line and grows with its text, measured from
@@ -317,9 +329,15 @@ test.describe("long board question (live devserver)", () => {
       const head = await page
         .getByTestId("kanban-card-detail")
         .getAttribute("data-card-head");
+      // As in the first test: a thread that grew as the header folded keeps
+      // its scroll, and at its end it stays at its end.
+      const after = await body.evaluate((el) => ({
+        top: el.scrollTop,
+        end: el.scrollHeight - el.clientHeight,
+      }));
       expect(
-        Math.abs((await body.evaluate((el) => el.scrollTop)) - before),
-        `scrolled from ${before} with the header ${head}`,
+        Math.abs(after.top - Math.min(before, after.end)),
+        `scrolled from ${before} to ${after.top} (end ${after.end}) with the header ${head}`,
       ).toBeLessThanOrEqual(1);
 
       expect(
