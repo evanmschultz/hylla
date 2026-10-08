@@ -204,12 +204,10 @@ mod tests {
 
     use camino::Utf8PathBuf;
     use hylla_model::{
-        ArtifactRef, ContainerScope, LanguageContainer, Node, NodeId, Scope, Snapshot, UnitClass,
-        UnitRules,
+        ArtifactRef, ContainerScope, LanguageContainer, Scope, Snapshot, UnitClass, UnitRules,
     };
 
     use super::*;
-    use crate::builder::registry::NodeLookup;
     use crate::builder::{
         CodeBuilder, MARKDOWN_FILE_KIND, MARKDOWN_SECTION_KIND, PAGE_CHUNK_KIND, PAGED_DOC_KIND,
         PAGED_PAGE_KIND,
@@ -326,17 +324,6 @@ mod tests {
         assert!(plan.sources("code.function_item").is_none());
     }
 
-    struct FreshStore;
-
-    #[async_trait::async_trait]
-    impl NodeLookup for FreshStore {
-        type Error = std::convert::Infallible;
-
-        async fn lookup(&self, _scope: &Scope, _id: &NodeId) -> Result<Option<Node>, Self::Error> {
-            Ok(None)
-        }
-    }
-
     const ACQUIRES: &str = "pub fn open() {\n    let _f = std::fs::File::open(\"x\");\n}\n";
 
     /// A user-declared tier-2 kind classed as a summarized unit plans under the
@@ -361,7 +348,13 @@ mod tests {
             .parse_bytes(Utf8Path::new("src/lib.rs"), ACQUIRES.as_bytes())
             .expect("parse");
         let artifact = ArtifactRef::new("github.com/me/acquires", "main").expect("artifact");
-        let built = CodeBuilder::new(&FreshStore)
+        // A first ingest's base: a real store holding nothing.
+        let store = crate::pipeline::StorageNodeLookup::holding(
+            &Scope::Artifact(artifact.clone()),
+            Vec::new(),
+        )
+        .await;
+        let built = CodeBuilder::new(&store)
             .build_file(
                 &artifact,
                 Snapshot::committed(1).expect("snapshot"),
